@@ -34,3 +34,6 @@ rayon = { workspace = true }
 rustc-hash = { workspace = true }
 target-lexicon = { workspace = true }
 thiserror = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

@@ -20,3 +20,6 @@ baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 regex = { workspace = true }
 walkdir = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

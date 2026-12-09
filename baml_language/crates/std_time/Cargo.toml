@@ -21,3 +21,6 @@ std_common_bindings = { workspace = true }
 jiff = { workspace = true }
 num-bigint = { workspace = true }
 time = { workspace = true, features = [ "formatting", "macros", "parsing" ] }
+
+[package.metadata.ci]
+wasm_support = false

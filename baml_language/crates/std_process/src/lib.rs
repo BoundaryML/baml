@@ -1,7 +1,21 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::sys::_SubprocessState {
+        type Marker = crate::bindings::sys::_SubprocessState::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::sys::ReadPipe {
+        type Marker = crate::bindings::sys::ReadPipe::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::sys::WritePipe {
+        type Marker = crate::bindings::sys::WritePipe::Instance;
+    }
+}
 
 use std::{
     future::{Future as _, poll_fn},

@@ -1,6 +1,7 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
 
 use std::{

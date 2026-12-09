@@ -17,7 +17,15 @@ use std::{
 use num_bigint::{BigInt as NumBigInt, BigUint, Sign};
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::hash::DefaultHasher {
+        type Marker = crate::bindings::hash::DefaultHasher::Instance;
+    }
+}
 
 pub struct Natives;
 

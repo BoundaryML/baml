@@ -22,3 +22,6 @@ getrandom = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }
 rand_xoshiro = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

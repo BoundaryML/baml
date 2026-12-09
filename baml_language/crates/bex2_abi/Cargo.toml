@@ -26,3 +26,6 @@ baml_type = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 borsh = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

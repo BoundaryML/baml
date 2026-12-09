@@ -1,7 +1,15 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
+        type Marker = crate::bindings::glob::Glob::Instance;
+    }
+}
 
 use std::{
     future::Future,

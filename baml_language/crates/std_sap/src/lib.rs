@@ -1,7 +1,15 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::sap::_ParseCache {
+        type Marker = crate::bindings::sap::_ParseCache::Instance;
+    }
+}
 
 use crate::bindings::{
     Any, AsyncCx, AsyncGcThrow, AsyncRoot, AsyncType, Gc, GcThrow, Panic, Root, Str, Type,

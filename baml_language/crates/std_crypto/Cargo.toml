@@ -21,3 +21,6 @@ std_common_bindings = { workspace = true }
 aes-gcm-siv = { workspace = true, default-features = false, features = [ "aes", "alloc", "zeroize" ] }
 chacha20poly1305 = { workspace = true, default-features = false, features = [ "alloc", "zeroize" ] }
 sha2 = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

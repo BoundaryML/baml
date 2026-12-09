@@ -3,6 +3,7 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
 
 pub struct Natives;

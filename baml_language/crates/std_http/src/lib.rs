@@ -1,7 +1,24 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::http::_ResponseBody {
+        type Marker = crate::bindings::http::_ResponseBody::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::http::_SseState {
+        type Marker = crate::bindings::http::_SseState::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::http::_ServerState {
+        type Marker = crate::bindings::http::_ServerState::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::http::_TlsKeys {
+        type Marker = crate::bindings::http::_TlsKeys::Instance;
+    }
+}
 
 use std::{
     str::FromStr as _,

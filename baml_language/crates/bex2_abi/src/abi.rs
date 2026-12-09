@@ -193,7 +193,7 @@ pub unsafe fn lookup_class_cleanup(
 /// Builtin heap object [`TruncatedTypeTag`]s (`> TAG_OMITTED (4)` and `< CLASS_BASE (100)`).
 ///
 /// Used when constructing [`Value`]s for built-in heap layouts. Runtime type
-/// inspection always dispatches on `val.is_object()` + [`ObjectHeader::layout`]
+/// inspection always dispatches on `val.is_object()` + [`bex2_heap_types::ObjectHeader::layout`]
 /// (and `InstanceObject::type_tag` / `EnumVariantObject::type_tag` for nominal types).
 pub const TAG_OBJ_STRING: TruncatedTypeTag = TruncatedTypeTag::from_raw(7);
 pub const TAG_OBJ_ARRAY: TruncatedTypeTag = TruncatedTypeTag::from_raw(8);
@@ -264,7 +264,7 @@ pub unsafe fn enum_variant_to_value(ev: ThinPtr<EnumVariantObject>) -> Value {
 }
 
 /// Wraps ANY live [`ThinPtr<Object>`] into a [`Value`] by inspecting its
-/// [`ObjectHeader::layout`] and applying the appropriate [`TruncatedTypeTag`]
+/// [`bex2_heap_types::ObjectHeader::layout`] and applying the appropriate [`TruncatedTypeTag`]
 /// (and `IS_PANIC` for panic-class instances).
 #[inline]
 pub unsafe fn object_to_value(obj: ThinPtr<Object>) -> Value {

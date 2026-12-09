@@ -1,7 +1,18 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::fs::File {
+        type Marker = crate::bindings::fs::File::Instance;
+    }
+    impl ::baml_native_rt::RustClassBacking for crate::fs::Lock {
+        type Marker = crate::bindings::fs::Lock::Instance;
+    }
+}
 
 use std::{
     io::SeekFrom,

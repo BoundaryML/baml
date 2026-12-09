@@ -39,3 +39,6 @@ libc = { workspace = true }
 
 [dev-dependencies]
 borsh = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

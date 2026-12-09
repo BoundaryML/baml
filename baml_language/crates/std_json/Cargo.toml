@@ -20,3 +20,6 @@ baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
+
+[package.metadata.ci]
+wasm_support = false

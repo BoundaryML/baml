@@ -445,11 +445,46 @@ mod slot {
 #[cfg(all(not(miri), target_arch = "x86_64"))]
 #[expect(unsafe_code)]
 mod slot {
-    use std::{arch::x86_64::cmpxchg16b, mem, sync::atomic::Ordering};
+    use std::arch::asm;
 
     use super::SlotSync;
 
     pub(super) const SYNC: SlotSync = SlotSync::Atomic128;
+
+    /// Raw 16-byte compare-exchange via inline `lock cmpxchg16b`.
+    ///
+    /// We use inline assembly rather than `std::arch::x86_64::cmpxchg16b`
+    /// because the stdlib intrinsic delegates to `core::sync::atomic`, which
+    /// emits an unresolved `__atomic_compare_exchange_16` libcall at
+    /// `opt-level = 0` / without crate-wide `-C target-feature=+cmpxchg16b`.
+    ///
+    /// # Safety
+    ///
+    /// `slot` must be 16-byte aligned, writable, and valid for 16 bytes, and
+    /// the host CPU must support `cmpxchg16b` (asserted at runtime startup).
+    #[inline]
+    #[target_feature(enable = "cmpxchg16b")]
+    unsafe fn cmpxchg16b_raw(slot: *mut [u64; 2], expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
+        let cur_lo: u64;
+        let cur_hi: u64;
+        // SAFETY: caller's contract. `rbx` is reserved by LLVM, so we swap
+        // `new[0]` into `rbx` for the instruction and restore `rbx` before
+        // exiting the asm block.
+        unsafe {
+            asm!(
+                "xchg {new_lo}, rbx",
+                "lock cmpxchg16b xmmword ptr [{slot}]",
+                "mov rbx, {new_lo}",
+                slot = in(reg) slot,
+                new_lo = inout(reg) new[0] => _,
+                in("rcx") new[1],
+                inout("rax") expected[0] => cur_lo,
+                inout("rdx") expected[1] => cur_hi,
+                options(nostack),
+            );
+        }
+        [cur_lo, cur_hi]
+    }
 
     /// # Safety
     ///
@@ -461,9 +496,7 @@ mod slot {
         // The instruction always says what the slot held. Where that is the
         // zero it is compared with, it stores the same zero back.
         // SAFETY: the caller's contract, and `cmpxchg16b` is enabled on this fn.
-        let held = unsafe { cmpxchg16b(slot.cast(), 0, 0, Ordering::SeqCst, Ordering::SeqCst) };
-        // SAFETY: sixteen initialized bytes either way.
-        unsafe { mem::transmute::<u128, [u64; 2]>(held) }
+        unsafe { cmpxchg16b_raw(slot, [0, 0], [0, 0]) }
     }
 
     /// # Safety
@@ -476,7 +509,7 @@ mod slot {
             let (lo, hi): (u64, u64);
             // SAFETY: with AVX, 16-byte-aligned `vmovdqa` is single-copy atomic.
             unsafe {
-                std::arch::asm!(
+                asm!(
                     "vmovdqa {tmp}, xmmword ptr [{slot}]",
                     "vmovq {lo}, {tmp}",
                     "vpextrq {hi}, {tmp}, 1",
@@ -502,23 +535,12 @@ mod slot {
     /// As for [`load`].
     #[target_feature(enable = "cmpxchg16b")]
     pub(super) unsafe fn swap(slot: *mut [u64; 2], new: [u64; 2]) -> [u64; 2] {
-        // SAFETY: sixteen initialized bytes either way.
-        let new = unsafe { mem::transmute::<[u64; 2], u128>(new) };
-        let mut expected = 0;
+        let mut expected = [0, 0];
         loop {
             // SAFETY: as in `load`.
-            let held = unsafe {
-                cmpxchg16b(
-                    slot.cast(),
-                    expected,
-                    new,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-            };
+            let held = unsafe { cmpxchg16b_raw(slot, expected, new) };
             if held == expected {
-                // SAFETY: sixteen initialized bytes either way.
-                return unsafe { mem::transmute::<u128, [u64; 2]>(held) };
+                return held;
             }
             expected = held;
         }
@@ -533,7 +555,7 @@ mod slot {
         {
             // SAFETY: x86-TSO orders Store-Store; 16-byte-aligned `vmovdqa` is single-copy atomic.
             unsafe {
-                std::arch::asm!(
+                asm!(
                     "vmovq {lo_xmm}, {lo}",
                     "vmovq {hi_xmm}, {hi}",
                     "vpunpcklqdq {lo_xmm}, {lo_xmm}, {hi_xmm}",
@@ -564,23 +586,9 @@ mod slot {
         expected: [u64; 2],
         new: [u64; 2],
     ) -> Result<[u64; 2], [u64; 2]> {
-        // SAFETY: sixteen initialized bytes either way.
-        let exp_u128 = unsafe { mem::transmute::<[u64; 2], u128>(expected) };
-        // SAFETY: sixteen initialized bytes either way.
-        let new_u128 = unsafe { mem::transmute::<[u64; 2], u128>(new) };
         // SAFETY: caller's contract.
-        let held = unsafe {
-            cmpxchg16b(
-                slot.cast(),
-                exp_u128,
-                new_u128,
-                Ordering::SeqCst,
-                Ordering::SeqCst,
-            )
-        };
-        // SAFETY: sixteen initialized bytes either way.
-        let observed = unsafe { mem::transmute::<u128, [u64; 2]>(held) };
-        if held == exp_u128 {
+        let observed = unsafe { cmpxchg16b_raw(slot, expected, new) };
+        if observed == expected {
             Ok(observed)
         } else {
             Err(observed)

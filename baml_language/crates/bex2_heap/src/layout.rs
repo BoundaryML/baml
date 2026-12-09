@@ -343,7 +343,7 @@ pub const fn impl_rule_table_alloc_size(len: usize) -> usize {
 // ============================================================================
 
 /// Truncates a class [`TypeTag`] into a 32-bit [`TruncatedTypeTag`] suitable for
-/// a [`ValueHeader`], falling back to [`TAG_TRUNC_CLASS`] when the full 64-bit
+/// a `ValueHeader`, falling back to [`TAG_TRUNC_CLASS`] when the full 64-bit
 /// tag exceeds `u32::MAX`.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]
@@ -357,7 +357,7 @@ pub const fn truncate_class_tag(tag: TypeTag) -> TruncatedTypeTag {
 }
 
 /// Truncates an enum [`TypeTag`] into a 32-bit [`TruncatedTypeTag`] suitable for
-/// a [`ValueHeader`], falling back to [`TAG_TRUNC_ENUM`] when the full 64-bit
+/// a `ValueHeader`, falling back to [`TAG_TRUNC_ENUM`] when the full 64-bit
 /// tag exceeds `u32::MAX`.
 #[inline]
 #[allow(clippy::cast_possible_truncation)]

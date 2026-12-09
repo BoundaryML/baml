@@ -858,7 +858,11 @@ pub unsafe extern "C" fn baml_rt_main(
     }
 }
 
-#[cfg(all(not(test), feature = "entry"))]
+// Windows native packing is not yet implemented; gating `c_main_entry` avoids
+// duplicate `main` linker errors when `cargo test --workspace --all-features`
+// builds `bex2_runtime` tests on `x86_64-pc-windows-msvc` while keeping
+// `baml_rt_main` exported on all targets.
+#[cfg(all(not(test), feature = "entry", not(windows)))]
 mod c_main_entry {
     use std::ffi::{c_char, c_int, c_void};
 

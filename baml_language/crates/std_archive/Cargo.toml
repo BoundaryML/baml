@@ -21,3 +21,6 @@ std_common_bindings = { workspace = true }
 flate2 = { workspace = true }
 tar = { workspace = true }
 zip = { workspace = true, default-features = false, features = [ "deflate" ] }
+
+[package.metadata.ci]
+wasm_support = false

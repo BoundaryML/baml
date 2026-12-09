@@ -1,12 +1,12 @@
 //! Two-tier package `$init` once-guard and dynamic loading/grafting
-//! [`PackageInitTable`] owned per-[`bex2_heap::Runtime`] on [`Scheduler`].
+//! [`PackageInitTable`] owned per-[`bex2_abi::Runtime`] on [`Scheduler`].
 //!
 //! ## Architecture
 //! - **Tier 1 (Static AOT `baml_program_init`)**:
-//!   - Runs inside a real [`BexTask`] after [`bex2_heap::Runtime`] + [`OSWorker`]
+//!   - Runs inside a real [`BexTask`] after [`bex2_abi::Runtime`] + [`OSWorker`]
 //!     pool + [`Scheduler`] are up, so static `$init` can freely `spawn`, `await`,
 //!     `sleep`, suspend on async I/O, and migrate across [`OSWorker`]s.
-//!   - Guarded per-[`bex2_heap::Runtime`] via `static_init_done: AtomicBool`
+//!   - Guarded per-[`bex2_abi::Runtime`] via `static_init_done: AtomicBool`
 //!     (NEVER a `.bss` process-global static). Once static init succeeds,
 //!     `baml_rt_program_init_once` and `baml_rt_pkg_init_begin` for any
 //!     `pkg_id < static_pkg_count` return immediately with **zero locks**.
@@ -135,7 +135,7 @@ struct PackageInitInner {
     dynamic_entries: Vec<DynamicPackageSlot>,
 }
 
-/// Per-[`bex2_heap::Runtime`] two-tier package `$init` coordinator owned by [`Scheduler`].
+/// Per-[`bex2_abi::Runtime`] two-tier package `$init` coordinator owned by [`Scheduler`].
 ///
 /// Completely separate from `Runtime.globals_ptr` so Cheney GC never scans
 /// completed guards and only visits active `Initializing.future` and
@@ -169,7 +169,7 @@ impl PackageInitTable {
     }
 
     /// Lock-free fast-path check: returns `true` iff Tier-1 static
-    /// `baml_program_init` has completed successfully on this [`bex2_heap::Runtime`].
+    /// `baml_program_init` has completed successfully on this [`bex2_abi::Runtime`].
     #[inline]
     pub fn is_static_init_done(&self) -> bool {
         self.static_init_done.load(Ordering::Acquire)
@@ -827,7 +827,7 @@ unsafe fn reload_live_worker(task: *mut BexTask, fallback: *mut OSWorker) -> *mu
 // ============================================================================
 
 /// Allocates a fresh dynamic package ID (`static_pkg_count + idx`) in `Uninit` state
-/// on `scheduler`'s per-[`bex2_heap::Runtime`] [`PackageInitTable`].
+/// on `scheduler`'s per-[`bex2_abi::Runtime`] [`PackageInitTable`].
 pub fn allocate_dynamic_package_id(scheduler: &Scheduler, has_own_init: bool) -> u32 {
     scheduler.pkg_init.allocate_dynamic_package_id(has_own_init)
 }
@@ -865,11 +865,11 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
     live.cast::<OSWorkerHeader>()
 }
 
-/// Tier-1 per-[`bex2_heap::Runtime`] once-guard for static `baml_program_init`.
+/// Tier-1 per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
 ///
 /// - Fast path: `static_init_done.load(Acquire) == true` returns immediately with
 ///   **zero locks**.
-/// - Slow path: guarantees `init_fn` runs at most once per [`bex2_heap::Runtime`];
+/// - Slow path: guarantees `init_fn` runs at most once per [`bex2_abi::Runtime`];
 ///   concurrent [`BexTask`]s await the static init [`bex2_heap_types::FutureObject`]
 ///   without blocking their [`OSWorker`]; failures are recorded as `Failed` (GC-rooted)
 ///   and propagated to waiters and subsequent callers.

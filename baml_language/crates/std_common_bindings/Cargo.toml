@@ -14,3 +14,6 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

@@ -6,6 +6,7 @@ use baml_native_rt::{Any, AsyncCx, AsyncRoot, AsyncType, Gc, Root, Str};
 use num_bigint::BigInt as NumBigInt;
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
 
 pub struct Natives;

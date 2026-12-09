@@ -22,3 +22,6 @@ fancy-regex = { workspace = true }
 indexmap = { workspace = true }
 regex = { workspace = true }
 regex-syntax = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

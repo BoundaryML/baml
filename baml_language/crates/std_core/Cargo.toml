@@ -19,3 +19,6 @@ workspace = true
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

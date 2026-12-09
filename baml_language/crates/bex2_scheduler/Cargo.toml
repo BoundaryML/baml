@@ -28,3 +28,6 @@ bex2_heap_types = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

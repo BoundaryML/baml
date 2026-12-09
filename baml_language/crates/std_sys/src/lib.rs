@@ -8,6 +8,7 @@ use std::{
 };
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
 
 pub struct Natives;

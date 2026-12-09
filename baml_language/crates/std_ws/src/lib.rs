@@ -1,7 +1,15 @@
 #![allow(non_snake_case, non_camel_case_types)]
 
 pub mod bindings;
+#[cfg(not(test))]
 mod glue;
+
+#[cfg(test)]
+mod test_backing {
+    impl ::baml_native_rt::RustClassBacking for crate::ws::WebSocket {
+        type Marker = crate::bindings::ws::WebSocket::Instance;
+    }
+}
 
 use std::{
     sync::{Arc, OnceLock},
