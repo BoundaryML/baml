@@ -1077,6 +1077,139 @@ mod tests {
         }
     }
 
+    /// Regression test for `x86_64` portable `cmpxchg16b` (`Inst::Atomic128XchgSeq`)
+    /// when both 64-bit halves of an `i128` `atomic_store` / `atomic_rmw(Xchg)` share
+    /// the SAME SSA vreg (e.g. `Value::int(2)` = `[2, 2]`, `Value::bool(true)` = `[1, 1]`,
+    /// `Value::NULL` = `[0, 0]`).
+    ///
+    /// Previously `Atomic128XchgSeq` collected `operand_low` (`rbx`) and `operand_high`
+    /// (`rcx`) with `reg_fixed_late_use`, causing regalloc2 to emit `movq %rcx, %rbx`
+    /// AFTER the `lock cmpxchg16b` loop instead of before it — storing whatever stale
+    /// value happened to be in `%rbx` as the low 64-bit `ValueHeader` word!
+    #[test]
+    fn verifies_x64_cmpxchg16b_atomic_store_with_duplicate_halves() {
+        use std::str::FromStr;
+
+        use cranelift_codegen::{
+            Context,
+            control::ControlPlane,
+            ir::{AbiParam, AtomicRmwOp, Function, InstBuilder, MemFlagsData, Signature, types},
+            isa,
+            settings::{self, Configurable},
+        };
+        use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+        use target_lexicon::Triple;
+
+        let mut flag_builder = settings::builder();
+        flag_builder.set("opt_level", "speed").unwrap();
+        flag_builder.set("enable_verifier", "true").unwrap();
+        flag_builder.set("regalloc_checker", "true").unwrap();
+        let mut isa_builder =
+            isa::lookup(Triple::from_str("x86_64-unknown-linux-gnu").unwrap()).unwrap();
+        isa_builder.set("has_cmpxchg16b", "true").unwrap();
+        isa_builder.set("has_avx", "false").unwrap();
+        let isa = isa_builder
+            .finish(settings::Flags::new(flag_builder))
+            .unwrap();
+
+        // Case 1: `atomic_store` of `iconcat(x, x)` where `x` is a single shared SSA vreg
+        // (matching `Value::int(2)` = `[TAG_INT=2, 2]` after GVN).
+        {
+            let mut sig = Signature::new(isa.default_call_conv());
+            sig.params.push(AbiParam::new(types::I64)); // addr
+            sig.params.push(AbiParam::new(types::I64)); // shared half `x`
+            sig.returns.push(AbiParam::new(types::I64)); // keep `x` live across store
+
+            let mut func =
+                Function::with_name_signature(cranelift_codegen::ir::UserFuncName::user(0, 0), sig);
+            let mut fb_ctx = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+
+            let addr = builder.block_params(block)[0];
+            let x = builder.block_params(block)[1];
+            let dup = builder.ins().iconcat(x, x);
+            builder
+                .ins()
+                .atomic_store(MemFlagsData::trusted().with_relaxed(true), dup, addr);
+            builder.ins().return_(&[x]);
+            builder.finalize(isa.frontend_config());
+
+            let mut ctx = Context::for_function(func);
+            ctx.set_disasm(true);
+            let mut ctrl = ControlPlane::default();
+            let compiled = ctx.compile(isa.as_ref(), &mut ctrl).unwrap();
+            let vcode = compiled.vcode.as_deref().expect("vcode emitted");
+
+            let atomic_pos = vcode
+                .find("atomically {")
+                .unwrap_or_else(|| panic!("expected Atomic128XchgSeq in vcode:\n{vcode}"));
+            let before = &vcode[..atomic_pos];
+            let after_line_start = vcode[atomic_pos..]
+                .find('\n')
+                .map_or(vcode.len(), |n| atomic_pos + n);
+            let after = &vcode[after_line_start..];
+
+            assert!(
+                before.contains("%rbx") && before.contains("%rcx"),
+                "both %rbx and %rcx must be initialized BEFORE Atomic128XchgSeq:\n{vcode}"
+            );
+            assert!(
+                !after.contains("movq %rcx, %rbx") && !after.contains("movq %rbx, %rcx"),
+                "regalloc2 must NOT emit %rbx/%rcx copy AFTER Atomic128XchgSeq:\n{vcode}"
+            );
+        }
+
+        // Case 2: `atomic_rmw(Xchg)` of `iconcat(x, x)` where `addr` itself is also `x`
+        // (self-referential store + live return value from `rax`/`rdx`), verified by `regalloc_checker`.
+        {
+            let mut sig = Signature::new(isa.default_call_conv());
+            sig.params.push(AbiParam::new(types::I64)); // addr == x
+            sig.returns.push(AbiParam::new(types::I64));
+            sig.returns.push(AbiParam::new(types::I64));
+
+            let mut func =
+                Function::with_name_signature(cranelift_codegen::ir::UserFuncName::user(0, 1), sig);
+            let mut fb_ctx = FunctionBuilderContext::new();
+            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+            let block = builder.create_block();
+            builder.append_block_params_for_function_params(block);
+            builder.switch_to_block(block);
+            builder.seal_block(block);
+
+            let x = builder.block_params(block)[0];
+            let dup = builder.ins().iconcat(x, x);
+            let old = builder.ins().atomic_rmw(
+                types::I128,
+                MemFlagsData::trusted(),
+                AtomicRmwOp::Xchg,
+                x,
+                dup,
+            );
+            let (lo, hi) = builder.ins().isplit(old);
+            builder.ins().return_(&[lo, hi]);
+            builder.finalize(isa.frontend_config());
+
+            let mut ctx = Context::for_function(func);
+            ctx.set_disasm(true);
+            let mut ctrl = ControlPlane::default();
+            let compiled = ctx.compile(isa.as_ref(), &mut ctrl).unwrap();
+            let vcode = compiled.vcode.as_deref().expect("vcode emitted");
+
+            let atomic_pos = vcode
+                .find("atomically {")
+                .unwrap_or_else(|| panic!("expected Atomic128XchgSeq in vcode:\n{vcode}"));
+            let before = &vcode[..atomic_pos];
+            assert!(
+                before.contains("%rbx") && before.contains("%rcx"),
+                "both %rbx and %rcx must be initialized BEFORE Atomic128XchgSeq:\n{vcode}"
+            );
+        }
+    }
+
     /// Companion test covering:
     /// - `Place::Capture` atomic read & write inside a closure lambda
     /// - `StatementKind::FreshCell { carry_value: true }` atomic cell load

@@ -514,6 +514,21 @@ unsafe fn walk_stack_with(
     }
 }
 
+#[cfg(feature = "checks")]
+thread_local! {
+    static GC_ROOT_ORIGIN: std::cell::Cell<&'static str> = const { std::cell::Cell::new("unknown") };
+}
+
+#[cfg(feature = "checks")]
+#[inline]
+fn set_gc_root_origin(origin: &'static str) {
+    GC_ROOT_ORIGIN.with(|c| c.set(origin));
+}
+
+#[cfg(not(feature = "checks"))]
+#[inline]
+fn set_gc_root_origin(_origin: &'static str) {}
+
 fn walk_all_roots(
     heap: &Heap,
     roots: &StopTheWorldRoots<'_>,
@@ -521,6 +536,7 @@ fn walk_all_roots(
     visitor: &mut dyn RootVisitor,
 ) {
     // 1. Registered `PackageArena` roots (`PackageObject::global_consts`).
+    set_gc_root_origin("package_arena_global_consts");
     {
         let arenas_guard = heap.arenas.lock().unwrap();
         for entry in arenas_guard.iter() {
@@ -541,14 +557,17 @@ fn walk_all_roots(
 
     // 2. Every registered Mutator's stack anchors, root_values, external_roots, and Ext roots.
     for mutator in roots.mutators {
+        set_gc_root_origin("mutator_stack");
         unsafe { walk_stack_with(roots.stack_maps, mutator.anchor_head, visitor) };
 
+        set_gc_root_origin("mutator_root_values");
         if !mutator.root_values_ptr.is_null() {
             for i in 0..mutator.root_values_len {
                 unsafe { visitor.visit_value(mutator.root_values_ptr.add(i), false) };
             }
         }
 
+        set_gc_root_origin("mutator_external_roots");
         if !mutator.external_roots_ptr.is_null() {
             for i in 0..mutator.external_roots_len {
                 let entry = unsafe { *mutator.external_roots_ptr.add(i) };
@@ -560,20 +579,24 @@ fn walk_all_roots(
             }
         }
 
+        set_gc_root_origin("mutator_ext_roots");
         if let Some(visit_ext) = mutator.visit_ext_roots {
             unsafe { visit_ext(mutator.ext_ptr, visitor) };
         }
     }
 
     // 3. Optional external root visitors (Runtime globals, Scheduler suspended tasks).
+    set_gc_root_origin("extra_visitor");
     for &(visitor_fn, ctx) in roots.extra_visitors {
         unsafe { visitor_fn(ctx, visitor) };
     }
 
     // 4. Previously revived cleanup instances.
+    set_gc_root_origin("cleanup_instances");
     for ci in cleanup_instances {
         unsafe { visitor.visit_word((&raw mut ci.instance).cast::<usize>()) };
     }
+    set_gc_root_origin("none");
 }
 
 // ============================================================================
@@ -800,26 +823,81 @@ unsafe fn scan_object_slots(
 }
 
 #[cfg(feature = "checks")]
-unsafe fn validate_value_slot(slot: *mut Value, val: Value, in_frame: bool) {
+unsafe fn format_slot_context(
+    slot: *mut Value,
+    origin: &'static str,
+    parent_obj: Option<usize>,
+) -> String {
+    if let Some(obj_addr) = parent_obj {
+        let obj_ptr =
+            unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(obj_addr as *mut ())) };
+        let layout = unsafe { obj_ptr.as_ref() }.layout();
+        let size = unsafe { obj_ptr.as_ref() }.size_in_bytes();
+        let offset = (slot as usize).saturating_sub(obj_addr);
+        let word_count = (size / 8).min(6);
+        let mut words = [0u64; 6];
+        for (i, w) in words.iter_mut().take(word_count).enumerate() {
+            *w = unsafe { *((obj_addr as *const u64).add(i)) };
+        }
+        let extra = if layout == ObjectLayout::Instance {
+            let inst_ref = unsafe { obj_ptr.cast::<InstanceObject>().as_ref() };
+            let cls = *inst_ref.class();
+            let cls_ref = unsafe { cls.as_ref() };
+            format!(
+                " class={} type_args={} fields={}",
+                &**cls_ref.name(),
+                *inst_ref.type_args(),
+                *inst_ref.fields()
+            )
+        } else {
+            String::new()
+        };
+        format!(
+            "origin={origin} parent=({obj_addr:#x}, {layout:?}{extra}, size={size}, slot_off={offset:#x}) first_words={:#x?}",
+            &words[..word_count]
+        )
+    } else {
+        let root_origin = GC_ROOT_ORIGIN.with(std::cell::Cell::get);
+        format!("origin={origin} root_origin={root_origin}")
+    }
+}
+
+#[cfg(feature = "checks")]
+unsafe fn validate_value_slot(
+    slot: *mut Value,
+    val: Value,
+    in_frame: bool,
+    origin: &'static str,
+    parent_obj: Option<usize>,
+) {
     assert!(
         !val.header().flags().contains(ValueHeaderFlags::BUSY),
-        "GC invariant violation: BUSY flag still set on Value header {:?} during STW GC at {slot:p}",
-        val.header()
+        "GC invariant violation: BUSY flag still set on Value header {:?} during STW GC at {slot:p} ({})",
+        val.header(),
+        unsafe { format_slot_context(slot, origin, parent_obj) },
     );
     if !val.is_object() && !in_frame {
         assert!(
             !val.is_omitted(),
-            "GC invariant violation: OMITTED value outside stack frame at {slot:p}"
+            "GC invariant violation: OMITTED value outside stack frame at {slot:p} ({})",
+            unsafe { format_slot_context(slot, origin, parent_obj) },
         );
     }
     if val.is_object() {
-        let [_, payload_word] = val.to_words();
+        let [hdr_word, payload_word] = val.to_words();
         #[allow(clippy::cast_possible_truncation)]
         let addr = payload_word as usize;
         assert!(
             addr != 0,
-            "GC invariant violation: null payload for object tag {:?} at {slot:p}",
-            val.type_tag()
+            "GC invariant violation: null payload for object tag {:?} at {slot:p} ({})",
+            val.type_tag(),
+            unsafe { format_slot_context(slot, origin, parent_obj) },
+        );
+        assert!(
+            addr >= 0x1000 && addr.is_multiple_of(8),
+            "GC invariant violation: invalid object pointer {addr:#x} for header {:?} (words=[{hdr_word:#x}, {payload_word:#x}], in_frame={in_frame}) at slot {slot:p} ({})",
+            val.header(),
+            unsafe { format_slot_context(slot, origin, parent_obj) },
         );
         let target_ptr =
             unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
@@ -834,8 +912,9 @@ unsafe fn validate_value_slot(slot: *mut Value, val: Value, in_frame: bool) {
         };
         assert!(
             !real_hdr.flags().contains(ObjectHeaderFlags::LOCKED),
-            "GC invariant violation: LOCKED flag still set on object header {:?} during Stop-The-World GC at {slot:p}",
-            real_hdr.layout
+            "GC invariant violation: LOCKED flag still set on object header {:?} during Stop-The-World GC at {slot:p} ({})",
+            real_hdr.layout,
+            unsafe { format_slot_context(slot, origin, parent_obj) },
         );
     }
 }
@@ -950,13 +1029,19 @@ impl MinorCopier<'_> {
     }
 
     #[inline]
-    unsafe fn forward_value(&mut self, slot: *mut Value, in_frame: bool) -> bool {
+    unsafe fn forward_value(
+        &mut self,
+        slot: *mut Value,
+        in_frame: bool,
+        origin: &'static str,
+        parent_obj: Option<usize>,
+    ) -> bool {
         let val = unsafe { *slot };
         #[cfg(feature = "checks")]
         unsafe {
-            validate_value_slot(slot, val, in_frame);
+            validate_value_slot(slot, val, in_frame, origin, parent_obj);
         }
-        let _ = in_frame;
+        let _ = (in_frame, origin, parent_obj);
 
         if !val.is_object() {
             return false;
@@ -989,7 +1074,7 @@ impl MinorCopier<'_> {
                             let _ = self.forward_word(w);
                         }
                         SlotRef::Value(v) => {
-                            let _ = self.forward_value(v, false);
+                            let _ = self.forward_value(v, false, "minor_nursery_scan", Some(cur));
                         }
                     })
                 };
@@ -1007,7 +1092,7 @@ impl MinorCopier<'_> {
                             }
                         }
                         SlotRef::Value(v) => {
-                            if self.forward_value(v, false) {
+                            if self.forward_value(v, false, "minor_promoted_scan", Some(old_obj)) {
                                 cards.mark_card_dirty_stw(stw, v as usize);
                             }
                         }
@@ -1027,7 +1112,7 @@ impl RootVisitor for MinorCopier<'_> {
     }
 
     unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
-        let _ = unsafe { self.forward_value(slot, in_frame) };
+        let _ = unsafe { self.forward_value(slot, in_frame, "minor_root", None) };
     }
 
     #[inline]
@@ -1163,7 +1248,12 @@ fn collect_minor_stw(
                                         }
                                     }
                                     SlotRef::Value(v) => {
-                                        if copier.forward_value(v, false) {
+                                        if copier.forward_value(
+                                            v,
+                                            false,
+                                            "minor_dirty_card_old",
+                                            Some(obj_addr),
+                                        ) {
                                             still_has_young = true;
                                         }
                                     }
@@ -1207,7 +1297,12 @@ fn collect_minor_stw(
                                     }
                                 }
                                 SlotRef::Value(v) => {
-                                    if copier.forward_value(v, false) {
+                                    if copier.forward_value(
+                                        v,
+                                        false,
+                                        "minor_dirty_card_los",
+                                        Some(large_object_start),
+                                    ) {
                                         still_has_young = true;
                                     }
                                 }
@@ -1489,13 +1584,19 @@ impl MajorMarker<'_> {
     }
 
     #[inline]
-    unsafe fn visit_value_slot(&mut self, slot: *mut Value, in_frame: bool) {
+    unsafe fn visit_value_slot(
+        &mut self,
+        slot: *mut Value,
+        in_frame: bool,
+        origin: &'static str,
+        parent_obj: Option<usize>,
+    ) {
         let val = unsafe { *slot };
         #[cfg(feature = "checks")]
         unsafe {
-            validate_value_slot(slot, val, in_frame);
+            validate_value_slot(slot, val, in_frame, origin, parent_obj);
         }
-        let _ = in_frame;
+        let _ = (in_frame, origin, parent_obj);
         if !val.is_object() {
             return;
         }
@@ -1518,7 +1619,9 @@ impl MajorMarker<'_> {
             unsafe {
                 scan_object_slots(obj_addr, 0, usize::MAX, true, |slot| match slot {
                     SlotRef::Word(w) => self.visit_word_slot(w),
-                    SlotRef::Value(v) => self.visit_value_slot(v, false),
+                    SlotRef::Value(v) => {
+                        self.visit_value_slot(v, false, "major_mark_scan", Some(obj_addr));
+                    }
                 });
             }
         }
@@ -1531,7 +1634,7 @@ impl RootVisitor for MajorMarker<'_> {
     }
 
     unsafe fn visit_value(&mut self, slot: *mut Value, in_frame: bool) {
-        unsafe { self.visit_value_slot(slot, in_frame) };
+        unsafe { self.visit_value_slot(slot, in_frame, "major_root", None) };
     }
 }
 
