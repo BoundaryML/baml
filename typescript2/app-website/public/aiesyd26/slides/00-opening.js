@@ -15,6 +15,9 @@
         .opening h1{font-size:120px;line-height:1.02;letter-spacing:-.02em}
         .opening .o-logo{display:flex;align-items:center;gap:16px;margin-top:56px;font:500 26px/1 var(--sans);color:var(--muted)}
         .opening .o-logo img{width:40px;height:40px}
+        .opening .o-deck{margin-top:44px;display:flex;align-items:baseline;gap:18px;font:400 26px/1 var(--sans);color:var(--muted)}
+        .opening .o-deck a{font:500 32px/1.2 var(--mono);color:var(--ink);text-decoration:none}
+        .opening .o-deck a:hover{color:var(--accent)}
         .opening .o-qr{position:absolute;right:140px;top:50%;transform:translateY(-50%);width:560px;padding:44px;text-align:center}
         .opening .o-qr .q{background:#fff;border-radius:16px;padding:34px;border:1.6px solid var(--rule)}
         .opening .o-qr .lbl{display:block;margin:34px 0 12px}
@@ -23,6 +26,7 @@
       <div class="o-left">
         <h1>Agents that write their own code</h1>
         <div class="o-logo"><img src="assets/baml-logomark-black.svg" alt="">Aaron Villalpando · Boundary</div>
+        <div class="o-deck">Slides <a href="https://boundaryml.com/aiesyd26/deck" target="_blank">boundaryml.com/aiesyd26/deck</a></div>
       </div>
       <div class="o-qr panel">
         <div class="q">${qr(410)}</div>

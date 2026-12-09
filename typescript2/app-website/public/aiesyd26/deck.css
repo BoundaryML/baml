@@ -192,3 +192,44 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .term pre{margin:0;padding:12px 28px 22px;font:inherit;font-family:var(--mono);line-height:1.6}
 .term .l{display:block;white-space:pre-wrap;overflow-wrap:anywhere}
 .term .cmd{color:var(--ink)}.term .p{color:var(--accent)}.term .out{color:#504945}.term .note{color:var(--faint);font-style:italic}
+
+/* ---- the outline down the right (deck.js renderAside, arch.js Deck.aside) ---- */
+.ready #stage{transition:transform .35s var(--ease)}
+.outline{display:none;position:fixed;top:0;right:0;bottom:0;z-index:5;width:clamp(240px,19vw,400px);overflow:auto;
+  padding:clamp(18px,2.2vw,44px) clamp(14px,1.4vw,28px) 40px;background:var(--panel);border-left:1px solid var(--rule);
+  font-family:var(--sans);color:var(--muted)}
+.has-outline .outline{display:block}
+.outline ol{list-style:none;margin:0;padding:0}
+.o-head{display:flex;justify-content:space-between;align-items:baseline;gap:10px;margin-bottom:clamp(10px,1.1vw,22px);
+  font:500 clamp(10px,.7vw,14px)/1 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--faint)}
+.o-head .o-url{letter-spacing:0;text-transform:none;font-family:var(--mono)}
+.o-ch,.o-subs li{display:flex;align-items:baseline;gap:.6em;border-radius:8px;cursor:pointer}
+.o-ch{padding:.34em .5em;font:400 clamp(13px,1.05vw,21px)/1.3 var(--sans);color:var(--faint)}
+.o-n{flex:none;min-width:1.6em;font-family:var(--mono);font-size:.86em;font-variant-numeric:tabular-nums}
+.o-t{flex:1;min-width:0}
+.o-t i{font-style:normal;font-size:.78em;color:var(--faint);white-space:nowrap}
+.o-list>li.done .o-ch{color:var(--muted)}
+.o-list>li.talk .o-ch{cursor:default}
+.o-list>li.cur{margin:.3em 0 .5em}
+.o-list>li.cur .o-ch{background:var(--accent-soft);color:var(--accent);font-weight:500}
+.o-tag{flex:none;font:400 .72em/1 var(--mono);color:var(--accent);opacity:.75}
+.o-subs{margin:.25em 0 0 1.15em!important;padding-left:.75em!important;border-left:2px solid var(--accent-b)}
+.o-subs li{padding:.22em .45em;font:400 clamp(12px,.9vw,18px)/1.3 var(--sans);color:var(--muted)}
+.o-subs li.done{color:var(--faint)}
+.o-subs li.cur{color:var(--ink);font-weight:500;background:var(--bg);box-shadow:var(--shadow)}
+.o-subs li.cur .o-n{color:var(--accent)}
+.o-subs li.skip{color:var(--faint);font-style:italic;cursor:default}
+.o-ch:hover,.o-subs li[data-go]:hover{background:var(--raised)}
+.o-list>li.cur .o-ch:hover{background:var(--accent-soft)}
+
+/* ---- the question board corner: on every slide, inside the canvas (deck.js, ASK) ---- */
+/* one row, the QR on the right, so it ends above y=110, where kickers and code panels start */
+.deck-ask{position:absolute;right:20px;top:16px;z-index:4;display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;
+  column-gap:12px;row-gap:7px;justify-items:end;text-decoration:none;color:var(--muted)}
+.deck-ask img{grid-column:2;grid-row:1 / 5;display:block;width:84px;height:84px;padding:5px;background:#fff;border:1.6px solid var(--rule);border-radius:10px}
+.deck-ask .deck-ask-url{grid-column:1;grid-row:2;font:500 16px/1 var(--mono);color:var(--muted)}
+.deck-ask .deck-ask-n{grid-column:1;grid-row:3;display:none;font:500 15px/1 var(--sans);padding:6px 11px;border-radius:999px;background:var(--accent-soft);
+  color:var(--accent);white-space:nowrap}
+.deck-ask.has-n .deck-ask-n{display:block}
+.deck-ask.bump .deck-ask-n{animation:ask-bump 1.2s var(--ease)}
+@keyframes ask-bump{0%{transform:scale(1)}20%{transform:scale(1.25);background:var(--accent);color:#fff}100%{transform:scale(1)}}

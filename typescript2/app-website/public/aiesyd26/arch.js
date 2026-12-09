@@ -49,15 +49,15 @@
       { hot: ["model"], path: "one turn: loop model loop apis | then again, until it replies" }),
     5: T(5, "Make it dynamic: code mode", "code-mode", ["step-5"], "loop", 2,
       { hot: ["loop", "model"], path: "one turn: loop model sandbox apis | many calls in one program" }),
-    6: T(6, "What is it doing?", "observe", ["step-6"], "tools", "strict", { hot: ["loop", "sandbox"] }),
+    6: T(6, "Emitting events", "observe", ["step-6"], "tools", "strict", { hot: ["loop", "sandbox"] }),
     7: T(7, "Tools the agent makes itself", "save-tools", ["step-7"], "tools", 3, { hot: ["sandbox"] }),
-    8: T(8, "Look tools up", "search", ["step-8"], "tools", 2,
+    8: T(8, "Save context with search tool", "search", ["step-8"], "tools", 2,
       { hot: ["search"], path: "a request: loop search sandbox mail | the agent's own code" }),
     9: T(9, "A dashboard for the agent", "dashboard", ["step-9"], "tools", "strict", { hot: ["cloud"] }),
     10: T(10, "Remember conversations", "persist", ["step-10"], "tools", null, { hot: ["loop"] }),
     11: T(11, "Repair a broken tool", "repair", ["step-11"], "repair", 3,
       { hot: ["loop", "sandbox", "toolbox"], path: "the self-repair loop: sandbox mail loop toolbox sandbox | until the email sends" }),
-    12: T(12, "Ask before sending", "approvals", ["step-12"], "repair", "strict",
+    12: T(12, "Human approvals", "approvals", ["step-12"], "repair", "strict",
       { hot: ["loop", "chats", "browser"], path: "a paused step: sandbox approvals chats browser loop sandbox | after you approve" }),
     13: T(13, "Keep keys secret", "secrets", ["step-13"], "repair", "strict",
       { hot: ["sandbox"], path: "the key: browser secrets sandbox | never the model" }),
@@ -71,6 +71,88 @@
   const reached = (n) => [1, 2, 3].filter((r) => Object.values(CH).some((c) => c.n <= n && c.rung === r));
   Deck.ch = (n) => CH[n];
   Deck.ARCH_BOXES = BOXES;
+
+  // ---- the outline: the guide's contents, down the right side of every chapter slide (ids ch<n>...).
+  // Each chapter lists the guide's h3s as [anchor, title]. Keep these in step with the guide.
+  const SUBS = {
+    1: [["what-you-build", "What we're building"], ["before-you-begin", "Before you begin"], ["verify-setup", "Check your setup"]],
+    2: [["code-mode-why", "Code mode"], ["what-is-it", "Dynamic compilation"], ["ways", "Ways to do it"],
+      ["where-code-runs", "Where does the code run?"], ["security", "Security"]],
+    3: [["serve-ui", "Set up the UI"], ["what-is-an-agent", "An agent is just a while loop"], ["ai-function", "AI functions"],
+      ["client", "Clients"], ["http-tool", "Give it a tool"]],
+    4: [["agent-loop", "Let the model choose"], ["history", "Watch the history grow"]],
+    5: [["return-code", "Return code, not a request"], ["timeouts", "When the code never finishes"], ["run-again", "Run it again"]],
+    6: [["trace", "Trace calls"], ["query", "Query it with BAML Query"]],
+    7: [["problem", "The problem"], ["about-reflection", "Reflection: holding up a mirror"], ["reflect-api", "Reflection playground"],
+      ["tools-how", "Build dynamic tools"], ["validate-save", "Store and load them"], ["exercise", "Chat with it"],
+      ["mail-api", "A mail API to play with"]],
+    8: [["search-why", "The problem"], ["search-how", "Search and describe"], ["search-run", "Run it again"], ["search-try", "Try it"]],
+    9: [["dashboard-why", "The problem"], ["dashboard-build", "Build it"], ["dashboard-rules", "Rules for a Boundary dashboard"],
+      ["dashboard-preview", "Preview it, then upload it"]],
+    10: [["save-chats", "Save each chat to a file"], ["events", "Show what the agent is doing"]],
+    11: [["mail-tool", "Save a mail tool"], ["break-it", "Break it"], ["how-repair", "How it fixes itself"]],
+    12: [["approvals-why", "What should happen?"], ["approvals-how", "How it works"]],
+    13: [["secrets-why", "Don't paste keys into the chat"], ["secrets-how", "How it works"], ["secrets-replace", "When a key is wrong"],
+      ["secrets-try", "Try it"]],
+    14: [["memory-why", "Things worth remembering"], ["memory-how", "How it works"], ["memory-try", "Try it"]],
+    15: [["users-why", "Who is using it?"], ["users-api", "The trace context, in brief"], ["users-tag", "Tag each turn"],
+      ["users-query", "Query by user"], ["users-funnel", "A funnel on the dashboard"], ["users-try", "Try it"]],
+    16: [["architecture", "What we built"]],
+  };
+  // The guide section(s) each slide covers, lit up in the outline. Slides left out (title, arch, build,
+  // checkpoint) light up none. The deck has no chapter 2 slides: the talk covers it.
+  const AT = {
+    "ch1-arch": "what-you-build", "ch1-setup": "verify-setup", "ch1-prompt": "verify-setup", "ch1-server": "verify-setup",
+    "ch3-loop": "what-is-an-agent", "ch3-ai": ["ai-function", "client"], "ch3-tools": "http-tool", "ch3-run": "http-tool",
+    "ch3-prompt": "http-tool", "ch3-watch": "http-tool",
+    "ch4-union": "agent-loop", "ch4-loop": "agent-loop", "ch4-run": "history", "ch4-prompt": "history", "ch4-tape": "history",
+    "ch5-problem": "return-code", "ch5-runcode": "return-code", "ch5-sandbox": "return-code", "ch5-problem-2": "timeouts",
+    "ch5-watchdog": "timeouts", "ch5-timeout": "timeouts", "ch5-ends": "timeouts", "ch5-run": "run-again",
+    "ch5-prompt": "run-again", "ch5-program": "run-again", "ch5-lanes": "run-again",
+    "ch6-problem": "trace", "ch6-code": "trace", "ch6-wf": "query", "ch6-run": "trace", "ch6-prompt": "query",
+    "ch7-problem": "problem", "ch7-mirror": ["about-reflection", "reflect-api"], "ch7-run": "exercise", "ch7-prompt": "exercise",
+    "ch7-watch": ["validate-save", "exercise"],
+    "ch8-problem": "search-why", "ch8-prompt-1": "search-why", "ch8-catalog": "search-how", "ch8-run": "search-run",
+    "ch8-prompt-2": "search-try",
+    "ch9-problem": "dashboard-why", "ch9-spans": "dashboard-why", "ch9-run": "dashboard-preview", "ch9-prompt": "dashboard-preview",
+    "ch10-problem": "save-chats", "ch10-defer": "save-chats", "ch10-run": "save-chats", "ch10-prompt": "save-chats",
+    "ch10-restart": "save-chats",
+    "ch11-repair": "how-repair", "ch11-run": "mail-tool", "ch11-prompt-1": "mail-tool", "ch11-break": "break-it",
+    "ch11-prompt-2": "break-it",
+    "ch12-problem": "approvals-why", "ch12-seq": "approvals-how", "ch12-run": "approvals-how", "ch12-prompt": "approvals-why",
+    "ch12-card": "approvals-why",
+    "ch13-problem": "secrets-why", "ch13-seq": "secrets-how", "ch13-run": "secrets-try", "ch13-prompt-1": "secrets-why",
+    "ch13-prompt-2": "secrets-replace",
+    "ch14-problem": "memory-why", "ch14-memory": "memory-why", "ch14-run": "memory-try", "ch14-prompt-1": "memory-try",
+    "ch14-prompt-2": "memory-try",
+    "ch15-problem": "users-why", "ch15-users": ["users-tag", "users-funnel"], "ch15-run": "users-try", "ch15-prompt": "users-try",
+    "ch16-arch": "architecture", "ch16-ladder": "architecture", "ch16-close": "architecture",
+  };
+  Deck.SUBS = SUBS;
+  // Deck.aside(slide): the outline's HTML for a chapter slide, or "" for any other slide (see deck.js)
+  Deck.aside = (s) => {
+    const m = /^ch(\d+)(?:-|$)/.exec(s.id);
+    if (!m || !CH[m[1]]) return "";
+    const cur = +m[1];
+    const lit = [].concat(AT[s.id] || []);
+    const subs = SUBS[cur] || [];
+    const first = subs.findIndex(([a]) => lit.includes(a));
+    const chapters = Object.values(CH).map((c) => {
+      const talk = c.n === 2;
+      const st = c.n === cur ? "cur" : c.n < cur ? "done" : "next";
+      const tags = c.n === cur && c.tags.length ? `<span class="o-tag">${c.tags.join(" · ")}</span>` : "";
+      const head = `<div class="o-ch" ${talk ? "" : `data-go="ch${c.n}"`}><span class="o-n">${c.n}</span>
+        <span class="o-t">${c.title}${talk ? ` <i>in the talk</i>` : ""}</span>${tags}</div>`;
+      if (c.n !== cur) return `<li class="${st}${talk ? " talk" : ""}">${head}</li>`;
+      const rows = subs.map(([a, t], i) => {
+        const go = Object.keys(AT).find((id) => id.startsWith(`ch${cur}-`) && [].concat(AT[id]).includes(a));
+        const ss = lit.includes(a) ? "cur" : first >= 0 && i < first ? "done" : "";
+        return `<li class="${ss}${go ? "" : " skip"}" ${go ? `data-go="${go}"` : ""}><span class="o-n">${cur}.${i + 1}</span><span class="o-t">${t}</span></li>`;
+      }).join("");
+      return `<li class="cur">${head}<ol class="o-subs">${rows}</ol></li>`;
+    }).join("");
+    return `<div class="o-head"><span>Outline</span><span class="o-url">boundaryml.com${Deck.guide}</span></div><ol class="o-list">${chapters}</ol>`;
+  };
 
   // ---- geometry, on an internal canvas (W wide), scaled to the style's width
   const W = 1680;
@@ -380,15 +462,20 @@
   };
   Deck.build = (n) => {
     const c = CH[n], text = Deck.buildText(n), tag = c.tags[c.tags.length - 1];
+    // where the chapter starts: the tag just before its first one (chapter 3 builds step-2 and step-3 on step-1)
+    const from = `step-${+c.tags[0].split("-")[1] - 1}`;
+    const co = `git checkout ${from}`;
     Deck.add({
       id: `ch${n}-build`,
       section: c.section,
       kind: "kit-prompt kit-build",
-      notes: [`Building it yourself? Paste this into Claude Code or Codex in your clone of the repo. It reads the chapter in the guide and writes the code. Short on time: check out <code>${tag}</code> instead, on the next slide.`],
+      notes: [`Building it yourself? First check out <code>${from}</code>, where this chapter starts, then paste the prompt into Claude Code or Codex in your clone of the repo. It reads the chapter in the guide and writes the code. Short on time: check out <code>${tag}</code> instead, on the next slide.`],
       html: `
         <div class="kicker">Chapter ${n}</div>
         <div class="pp">
-          <div class="pl">Tell Claude Code</div>
+          <div class="pl"><span class="stp">1</span>Start from ${from}</div>
+          <div class="co"><div class="cc"><span class="gt">$</span>${co}</div>${copyBtn(co, "sm")}</div>
+          <div class="pl"><span class="stp">2</span>Tell Claude Code</div>
           <div class="pb"><div class="cc"><span class="gt">&gt;</span>${esc(text)}</div></div>
           ${copyBtn(text)}
           <div class="look">Or skip it: <code>git checkout ${tag}</code></div>
@@ -537,6 +624,12 @@
   .kit-build .cc .gt{color:var(--faint)}
   .kit-build .p-copy{border-color:var(--node);color:var(--body)}
   .kit-build .p-copy:hover{background:var(--raised)}
+  .kit-build .pl .stp{display:inline-grid;place-items:center;width:38px;height:38px;margin-right:16px;border-radius:999px;
+    background:var(--raised);border:1.6px solid var(--node);color:var(--body);letter-spacing:0;vertical-align:middle}
+  .kit-build .co{display:flex;align-items:center;gap:20px;margin:26px 0 64px}
+  .kit-build .co .cc{padding:20px 36px}
+  .kit-build .co .p-copy.sm{margin-left:0}
+  .kit-build .pp .pb{margin:26px 0 36px}
   .pcorner .pl{font-size:20px;margin-bottom:10px}
   .pcorner .bubble.user{font-size:24px;padding:12px 20px;border-radius:22px 22px 6px 22px;text-align:left}
 
