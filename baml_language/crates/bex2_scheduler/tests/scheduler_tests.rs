@@ -887,7 +887,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
 }
 
 #[test]
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn io_wait_dekker_stress_never_loses_wakeup() {
     use std::sync::atomic::AtomicUsize;
 

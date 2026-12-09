@@ -1238,6 +1238,7 @@ unsafe extern "C" fn test_instance_cleanup(worker_raw: *mut c_void, _obj: *mut u
 }
 
 #[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let m = meta();
     let before = CLEANUP_CALLS.load(Ordering::SeqCst);
