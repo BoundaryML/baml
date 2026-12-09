@@ -850,9 +850,11 @@ fn bcu_lowering_populates_rust_fn_and_class_meta_and_round_trips() {
     db.file(
         "<builtin>/std_test/rust_meta.baml",
         r#"
+//baml:effects none
 //rust:async
 rust "http" function fetch(url: string) -> string
 
+//baml:dispatches none
 //rust:gc
 //rust:async
 rust function gc_and_async() -> int
@@ -861,6 +863,7 @@ builtin function intrinsic_only() -> int
 
 rust "http" class HttpHandle {
     rust function status(self) -> int
+    //baml:effects none
     //rust:async
     rust function connect() -> HttpHandle
     rust "net" function socket_helper() -> int
