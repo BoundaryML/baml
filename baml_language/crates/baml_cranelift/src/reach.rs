@@ -1897,8 +1897,7 @@ impl<'a> ReachState<'a> {
                 | PureHeapOp::SemaphoreCapacity
                 | PureHeapOp::SemaphoreActiveCount
                 | PureHeapOp::SemaphoreQueuedCount
-                | PureHeapOp::SyncAdmitted
-                | PureHeapOp::CleanupBegin => {}
+                | PureHeapOp::SyncAdmitted => {}
             },
             InlineHeapOp::Alloc(sub) => match sub {
                 AllocHeapOp::CancelTokenNew | AllocHeapOp::CancelTokenAny => {
@@ -1931,7 +1930,8 @@ impl<'a> ReachState<'a> {
                 | InPlaceMutHeapOp::FutureCancel
                 | InPlaceMutHeapOp::CancelTokenCancel
                 | InPlaceMutHeapOp::PermitRelease
-                | InPlaceMutHeapOp::SyncExit => {}
+                | InPlaceMutHeapOp::SyncExit
+                | InPlaceMutHeapOp::CleanupBegin => {}
             },
             InlineHeapOp::InPlaceMutAlloc(sub) => match sub {
                 InPlaceMutAllocHeapOp::SemaphoreAdmit => {
