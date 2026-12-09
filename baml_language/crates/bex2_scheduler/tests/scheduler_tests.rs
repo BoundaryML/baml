@@ -18,14 +18,12 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread,
+    time::Duration,
 };
-#[cfg(target_arch = "aarch64")]
-use std::{
-    sync::atomic::AtomicI64,
-    time::{Duration, Instant},
-};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use std::{sync::atomic::AtomicI64, time::Instant};
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
@@ -41,7 +39,7 @@ use bex2_scheduler::{
     future_read_settled, future_settle, future_status, future_try_push_waiter,
     instance_identity_id,
 };
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
     TelemetryHooks, alloc_rust_task_closure, baml_rt_semaphore_admit, baml_rt_semaphore_new,
     baml_rt_semaphore_wait_permit, semaphore_permit, task_await_future, task_io_wait,
@@ -87,7 +85,7 @@ impl TestClassBox {
         unsafe { ThinPtr::from_addr(self.ptr.cast()) }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     fn as_raw(&self) -> *const u8 {
         self.ptr.as_ptr().cast_const()
     }
