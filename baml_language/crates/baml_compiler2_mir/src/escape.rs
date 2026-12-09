@@ -456,10 +456,7 @@ pub(crate) fn may_finalize(db: &dyn crate::Db, caller: SourceRoot, class: &Class
     if root != caller && root.kind(db) != SourceRootKind::Stdlib {
         return true;
     }
-    baml_compiler2_hir::item_data::class_data(db, class)
-        .methods
-        .iter()
-        .any(|&method| baml_compiler2_hir_ty::cleanup::cleanup_method(db, method).is_some())
+    baml_compiler2_hir_ty::layout::class_cleanup_method(db, class).is_some()
 }
 
 /// The constraint graph of one body, before its parameters are classified.

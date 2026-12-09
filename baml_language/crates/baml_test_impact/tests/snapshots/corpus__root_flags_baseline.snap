@@ -928,7 +928,7 @@ rwe g0 ns_compiler/ns_positive_compilation/positive_compilation.baml::test:"pani
 rwe g0 ns_compiler/ns_reflection_fidelity/reflection_fidelity.baml::test:"const introducer warns in if let"
 --- g0 ns_compiler/ns_reflection_fidelity/reflection_fidelity.baml::test:"failed compile exposes structured diagnostic fidelity"
 rwe g0 ns_compiler/ns_reflection_fidelity/reflection_fidelity.baml::test:"successful public compile exposes warnings"
---- g0 ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml::test:"cleanup reserved-name shape matrix reports E0144"
+--- g0 ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml::test:"baml.Cleanup signature mismatch matrix reports E0120"
 --- g0 ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml::test:"integer and hash-bounded generic map key annotations compile"
 --- g0 ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml::test:"integer literals in the 64-bit range are accepted"
 --- g0 ns_compiler/ns_regression_diagnostics/regression_diagnostics.baml::test:"integer literals outside the 64-bit range are rejected"

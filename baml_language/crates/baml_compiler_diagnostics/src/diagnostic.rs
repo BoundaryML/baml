@@ -266,8 +266,10 @@ pub enum DiagnosticId {
     /// A class declares a `from_json` method directly; it must be provided by
     /// implementing the `baml.FromJson` interface instead.
     FromJsonMustImplementInterface,
-    /// A class declares a `cleanup` method whose signature is not the reserved
-    /// magic-finalizer shape `cleanup(self) -> void` (BEP-042).
+    /// Retired (E0144): a class declared a `cleanup` method whose signature
+    /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
+    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// stays so later variants keep their cached discriminants.
     CleanupMagicMethodSignature,
 
     // Aliasing lints (E0148)
