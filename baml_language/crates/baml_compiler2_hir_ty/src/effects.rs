@@ -1495,14 +1495,44 @@ impl<'db> Walker<'_, 'db> {
     /// values that can end up wherever `expr`'s value goes.
     fn mentions(&self, expr: ExprId, scope: FileScopeId) -> Vec<usize> {
         let mut out = Vec::new();
-        for node in self.body.reachable_excluding_lambdas(expr) {
-            let BodyNode::Expr(id) = node else { continue };
-            if let Expr::Path(_) = &self.body.exprs[id]
-                && let Some(binding) = self.path_binding(id, scope)
-                && let Some(&class) = self.class_of.get(&binding)
-            {
-                out.push(class);
+        let mut seen: HashSet<BodyNode> = HashSet::new();
+        let mut stack = vec![BodyNode::Expr(expr)];
+        let mut children = Vec::new();
+        while let Some(node) = stack.pop() {
+            if !seen.insert(node) {
+                continue;
             }
+            children.clear();
+            match node {
+                BodyNode::Expr(id) => match &self.body.exprs[id] {
+                    Expr::Path(_) => {
+                        if let Some(binding) = self.path_binding(id, scope)
+                            && let Some(&class) = self.class_of.get(&binding)
+                        {
+                            out.push(class);
+                        }
+                    }
+                    Expr::Call { callee, args, .. } | Expr::OptionalCall { callee, args } => {
+                        let peeled = self.peel(*callee);
+                        if matches!(
+                            self.inference.callee_resolution(peeled),
+                            Some(MemberResolution::Method {
+                                receiver: Receiver::Bound,
+                                ..
+                            })
+                        ) && let Some(recv) = self.receiver_expr(peeled)
+                        {
+                            children.push(BodyNode::Expr(recv));
+                        }
+                        for arg in args {
+                            children.push(BodyNode::Expr(arg.expr));
+                        }
+                    }
+                    _ => self.body.expr_children(id, &mut children),
+                },
+                BodyNode::Stmt(id) => self.body.stmt_children(id, &mut children),
+            }
+            stack.extend(children.iter().rev().copied());
         }
         out
     }
@@ -2556,11 +2586,6 @@ impl<'db> Walker<'_, 'db> {
                 }
                 self.bags.borrow()[class].clone()
             }
-            None if binding.scope == self.owner_scope => match self.param_name(binding) {
-                Some(name) => Effects::hole(Hole::Param(name)),
-                // A local that holds no callable.
-                None => Effects::default(),
-            },
             None => Effects::default(),
         }
     }
@@ -3060,15 +3085,27 @@ pub fn callback_arguments<'db>(
             .into_iter()
             .collect();
     }
-    if crate::callable::callable_display_name(db, DeclRef::Source(func)).as_str() == "map"
-        && crate::callable::callable_owner_type(db, DeclRef::Source(func)).is_some_and(|owner| {
-            owner.is_lang_root_type(
-                baml_compiler2_hir::package::lang_roots(db),
-                baml_base::LangPackage::Baml,
-                "Array",
-            )
-        })
-    {
+    if matches!(
+        crate::callable::callable_display_name(db, DeclRef::Source(func)).as_str(),
+        "map"
+            | "filter"
+            | "filter_map"
+            | "flat_map"
+            | "for_each"
+            | "some"
+            | "every"
+            | "find"
+            | "find_index"
+            | "find_last"
+            | "find_last_index"
+            | "reduce"
+    ) && crate::callable::callable_owner_type(db, DeclRef::Source(func)).is_some_and(|owner| {
+        owner.is_lang_root_type(
+            baml_compiler2_hir::package::lang_roots(db),
+            baml_base::LangPackage::Baml,
+            "Array",
+        )
+    }) {
         let recv = match receiver {
             Receiver::Bound => bound_receiver(body, callee),
             Receiver::Unbound => plan.and_then(|plan| provided_argument(plan, 0)),
@@ -3076,6 +3113,14 @@ pub fn callback_arguments<'db>(
         if recv.is_some_and(|expr| matches!(&body.exprs[peel(body, expr)], Expr::Array { elements } if elements.is_empty())) {
             return Vec::new();
         }
+        let Some(plan) = plan else {
+            return args.iter().map(|arg| Callback::Arg(arg.expr)).collect();
+        };
+        let callback_index = usize::from(receiver != Receiver::Bound);
+        return provided_argument(plan, callback_index)
+            .map(Callback::Arg)
+            .into_iter()
+            .collect();
     }
     let analysis = function_analysis(db, func);
     if analysis.called_params.is_empty()

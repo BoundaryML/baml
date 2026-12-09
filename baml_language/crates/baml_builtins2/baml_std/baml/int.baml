@@ -99,7 +99,6 @@ class Int {
             }
             x = y;
         }
-        x
     }
 
     /// Returns `self ** exp`, saturating instead of wrapping on overflow:
@@ -366,7 +365,6 @@ class Int {
                 };
             }
         }
-        lower
     }
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────
