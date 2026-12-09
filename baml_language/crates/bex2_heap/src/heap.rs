@@ -879,6 +879,7 @@ impl Heap {
     /// concurrent lock-free readers (`as_atomic_slice()`) cannot UAF.
     #[inline]
     pub fn retire_cow_bytes(&self, old: ThinArc<[u8]>) {
+        self.record_external_bytes(old.len());
         self.retired_cow_bytes.lock().unwrap().push(old);
     }
 

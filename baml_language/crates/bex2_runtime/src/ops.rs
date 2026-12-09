@@ -1266,10 +1266,15 @@ pub unsafe fn array_set(w: &mut OSWorker, arr: Value, index: i64, val: Value) {
                 old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
             }
             unsafe { unlock_container(obj) };
+            w.pop_roots_to(mark);
             if let Some(old) = old_arc {
                 w.heap().retire_cow_bytes(old);
+                if w.heap().should_collect_for_external() {
+                    w.collect_minor(0);
+                } else {
+                    w.poll_safepoint();
+                }
             }
-            w.pop_roots_to(mark);
             return;
         }
 
@@ -6547,10 +6552,15 @@ pub unsafe fn bytes_sort(w: &mut OSWorker, bytes_val: Value) {
         }
     }
     unsafe { unlock_container(obj) };
+    w.pop_roots_to(mark);
     if let Some(old) = old_arc {
         w.heap().retire_cow_bytes(old);
+        if w.heap().should_collect_for_external() {
+            w.collect_minor(0);
+        } else {
+            w.poll_safepoint();
+        }
     }
-    w.pop_roots_to(mark);
 }
 
 /// Moving-GC-sound O(1) amortized visited map for [`deep_copy`] (`NB-126`):
