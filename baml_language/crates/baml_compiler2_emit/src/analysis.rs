@@ -1694,6 +1694,12 @@ fn call_result_carried_into(terminator: Option<&Terminator>, block: BlockId) -> 
         target,
         unwind,
         ..
+    }
+    | Terminator::HeapCall {
+        destination,
+        target,
+        unwind,
+        ..
     }) = terminator?
     else {
         return None;
@@ -1937,7 +1943,8 @@ fn is_call_result_immediate(local: Local, du: &LocalDefUse, body: &MirFunctionBo
         Some(
             Terminator::Call { destination, .. }
             | Terminator::CallValue { destination, .. }
-            | Terminator::VirtualCall { destination, .. },
+            | Terminator::VirtualCall { destination, .. }
+            | Terminator::HeapCall { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)
         }
@@ -2011,7 +2018,8 @@ pub(crate) fn stack_prefix_operands<'a>(
         StatementRef::Terminator => match block.terminator.as_ref()? {
             Terminator::Call { args, .. }
             | Terminator::CallValue { args, .. }
-            | Terminator::VirtualCall { args, .. } => Some(args.iter().collect()),
+            | Terminator::VirtualCall { args, .. }
+            | Terminator::HeapCall { args, .. } => Some(args.iter().collect()),
             _ => None,
         },
     }
@@ -2096,6 +2104,7 @@ fn is_call_like_result_local(local: Local, du: &LocalDefUse, body: &MirFunctionB
             Terminator::Call { destination, .. }
             | Terminator::CallValue { destination, .. }
             | Terminator::VirtualCall { destination, .. }
+            | Terminator::HeapCall { destination, .. }
             | Terminator::Await { destination, .. },
         ) => {
             matches!(destination, Place::Local(l) if *l == local)

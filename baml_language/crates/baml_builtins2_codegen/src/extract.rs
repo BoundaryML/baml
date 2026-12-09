@@ -1125,13 +1125,13 @@ mod tests {
             .expect("missing String.length");
         assert_eq!(string_length.fn_name, "baml_string_length");
 
-        let trunc_to_int = vm_builtins
+        let regex_escape = vm_builtins
             .iter()
-            .find(|b| b.path == "baml._trunc_to_int")
-            .expect("missing _trunc_to_int");
-        assert!(trunc_to_int.receiver.is_none());
-        assert_eq!(trunc_to_int.params.len(), 1);
-        assert!(matches!(trunc_to_int.params[0].ty, BamlType::Float));
+            .find(|b| b.path == "baml.regex.escape")
+            .expect("missing baml.regex.escape");
+        assert!(regex_escape.receiver.is_none());
+        assert_eq!(regex_escape.params.len(), 1);
+        assert!(matches!(regex_escape.params[0].ty, BamlType::String));
 
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
@@ -1143,7 +1143,7 @@ mod tests {
         assert_eq!(to_string_primitive.vm_usage, VmUsage::MutRef);
 
         assert_eq!(array_reverse.vm_usage, VmUsage::None);
-        assert_eq!(trunc_to_int.vm_usage, VmUsage::None);
+        assert_eq!(regex_escape.vm_usage, VmUsage::None);
 
         let string_split = vm_builtins
             .iter()

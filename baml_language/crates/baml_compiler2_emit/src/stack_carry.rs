@@ -233,6 +233,11 @@ fn is_stack_carry_use_safe(
                             destination,
                             target,
                             ..
+                        }
+                        | Terminator::HeapCall {
+                            destination,
+                            target,
+                            ..
                         },
                     ) => {
                         if !matches!(destination, Place::Local(l) if *l == local) {
@@ -363,6 +368,7 @@ fn is_stack_carry_use_safe(
             Terminator::Call { target, .. }
             | Terminator::CallValue { target, .. }
             | Terminator::VirtualCall { target, .. }
+            | Terminator::HeapCall { target, .. }
             | Terminator::Await { target, .. }
                 if kind == StackCarryKind::AggregateOperand =>
             {
@@ -811,7 +817,61 @@ fn simulate_terminator_stack(
             // RETHROW consumes the value and its context when unwinding.
             sim.pop_n(2)
         }
-        Terminator::HeapCall { .. } => false,
+        Terminator::HeapCall {
+            type_args,
+            args,
+            destination,
+            ..
+        } => {
+            if type_args.is_empty() && args.iter().any(|arg| is_operand_local(arg, carried_local)) {
+                let values = args.iter().collect::<Vec<_>>();
+                let trailing = [];
+                return simulate_stack_consuming_aggregate(
+                    AggregateStackShape {
+                        value_operands: &values,
+                        trailing_operands: &trailing,
+                        total_pops: values.len() + trailing.len() + 1,
+                        extra_pushes_before_alloc: 1,
+                    },
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                ) && simulate_store_place_stack(destination, sim, classifications);
+            }
+            {
+                let mut sink = StackCarryPullSink {
+                    sim,
+                    carried_local,
+                    classifications,
+                    def_use,
+                };
+                if pull_semantics::walk_call_direct_args(&mut sink, args).is_err() {
+                    return false;
+                }
+                for ty_arg in type_args {
+                    if pull_semantics::walk_operand_pull(&mut sink, ty_arg).is_err() {
+                        return false;
+                    }
+                }
+            }
+            // After value args and type args, emit pushes the builtin function
+            // (`LoadConst`), optionally specializes it with `type_args`
+            // (`MakeGenericFunctionFromValue`), then `CallIndirect` pops the
+            // args plus the callable and pushes the result.
+            sim.push();
+            if !type_args.is_empty() {
+                if !sim.pop_n(type_args.len() + 1) {
+                    return false;
+                }
+                sim.push();
+            }
+            if !sim.pop_n(args.len() + 1) {
+                return false;
+            }
+            sim.push();
+            simulate_store_place_stack(destination, sim, classifications)
+        }
     }
 }
 
