@@ -1004,10 +1004,45 @@ function buildEnc(st: State, t: any): Enc {
       };
     }
   }
+  if (t.kind === "function") {
+    const spec = describedFnSpec(st, t);
+    if (spec !== null) return (v, w) => encFn(v, w, spec);
+  }
   // Leaves the SDK has no generated codec for here (a literal, an enum by
   // its describe variants, a handle, a host value, `unknown`).
   return (v, w) => encodeTyped(t, v, w);
 }
+
+/** The function type `t` of a generic function's derived description (a
+ * host function or a function value in its arguments, a function value in
+ * its result), as a FnSpec: arguments and results self-describing, bound
+ * to `t` for what the library sends. Null when `t` has no parts. */
+function describedFnSpec(st: State, t: any): FnSpec | null {
+  const full = t.params !== undefined ? t : t.signature ? { kind: "function", ...t.signature } : null;
+  if (full === null) return null;
+  const key = st.ckey(full);
+  let spec = describedFnSpecs.get(key);
+  if (spec === undefined) {
+    const n: number = (full.params ?? []).length;
+    const thrown = full.throws?.kind;
+    spec = {
+      names: Array.from({ length: n }, (_, i) => `arg${i}`),
+      ret: encAny,
+      throws: thrown === undefined || thrown === "unknown" ? null : thrown === "never" ? false : encAny,
+      args: (xs: unknown[], w: Writer) => {
+        w.u32(xs.length);
+        for (const x of xs) encAny(x, w);
+      },
+      key,
+      sites: [],
+      described: full,
+    };
+    describedFnSpecs.set(key, spec);
+  }
+  return spec;
+}
+
+const describedFnSpecs = new Map<string, FnSpec>();
 
 function buildDec(st: State, t: any): (r: Reader) => any {
   const prim = PRIMITIVE_DECODERS[t.kind];
@@ -1086,6 +1121,10 @@ function buildDec(st: State, t: any): (r: Reader) => any {
         return o;
       };
     }
+  }
+  if (t.kind === "function") {
+    const spec = describedFnSpec(st, t);
+    if (spec !== null) return (r) => closure(spec, r.u64());
   }
   return (r) => decodeTyped(t, r);
 }

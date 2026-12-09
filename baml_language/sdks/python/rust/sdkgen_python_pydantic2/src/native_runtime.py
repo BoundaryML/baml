@@ -585,6 +585,33 @@ def _codec_enum(st, tid):
     return hit
 
 
+def _described_fn_spec(st, t):
+    """The function type `t` of a generic function's derived description
+    (a host function or a function value in its arguments, a function value
+    in its result), as a FnSpec: arguments and results self-describing,
+    bound to `t` for what the library sends. None when `t` has no parts."""
+    full = t if "params" in t else ({"kind": "function", **t["signature"]} if isinstance(t.get("signature"), dict) else None)
+    if full is None:
+        return None
+    key = st.ckey(full)
+    cache = st.__dict__.setdefault("_described_fn_specs", {})
+    spec = cache.get(key)
+    if spec is None:
+        n = len(full.get("params", ()))
+
+        def args(xs, w):
+            w += _U32p(len(xs))
+            for x in xs:
+                e_any(x, w)
+
+        thrown = (full.get("throws") or {}).get("kind")
+        throws = None if thrown in (None, "unknown") else (False if thrown == "never" else e_any)
+        spec = FnSpec(tuple(None for _ in range(n)), e_any, throws, args, key)
+        st.fn_types[spec] = full
+        cache[key] = spec
+    return spec
+
+
 def _unavailable_arg(k):
     def enc(v, w):
         raise NativeUnavailableError(f"a value of kind `{k}` is not available as a generic function's argument on the native back end")
@@ -746,6 +773,10 @@ def _build_enc(st, t):
         return enc
     if k == "host_value":
         return lambda x, w: w.__iadd__(host_value_bytes(x))
+    if k == "function":
+        spec = _described_fn_spec(st, t)
+        if spec is not None:
+            return lambda x, w: enc_fn(x, w, spec)
     return _unavailable_arg(k)
 
 
@@ -832,6 +863,10 @@ def _build_dec(st, t):
         holder["cls"] = _pytype_of_desc(st, t)
         fields.extend((fd["name"], _dec_of(st, _subst_t(fd["type"], args) if args else fd["type"])) for fd in entry.get("fields", ()))
         return dec
+    if k == "function":
+        spec = _described_fn_spec(st, t)
+        if spec is not None:
+            return lambda b, p: (closure(spec, _U64u(b, p)[0]), p + 8)
     return _unavailable_result(k)
 
 
