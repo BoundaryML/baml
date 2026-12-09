@@ -6,10 +6,10 @@ import {
   deleteQuestion,
   isAdmin,
   KEYS,
-  listQuestions,
   MAX_QUESTION_LENGTH,
   MAX_QUESTIONS,
   parseQuestionText,
+  readBoard,
   setAnswered,
   sortQuestions,
   voteQuestion,
@@ -85,18 +85,35 @@ const token = process.env.AIESYD26_TEST_REDIS_TOKEN;
 
 describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
   const redis = url ? new Redis({ token, url }) : undefined;
-  const reset = () => redis.del(KEYS.questions, KEYS.votes, KEYS.answered);
+  const reset = () =>
+    redis.del(KEYS.questions, KEYS.votes, KEYS.answered, KEYS.rev);
+  const list = async () => (await readBoard(redis)).questions;
+  const rev = async () => (await readBoard(redis)).rev;
 
   test('an empty board lists nothing', async () => {
     await reset();
-    assert.deepEqual(await listQuestions(redis), []);
+    assert.deepEqual(await readBoard(redis), { questions: [], rev: 0 });
+  });
+
+  test('every write moves the revision forward', async () => {
+    await reset();
+    const seen = [await rev()];
+    const id = await addQuestion(redis, 'a');
+    seen.push(await rev());
+    await voteQuestion(redis, id);
+    seen.push(await rev());
+    await setAnswered(redis, id, true);
+    seen.push(await rev());
+    await deleteQuestion(redis, id);
+    seen.push(await rev());
+    assert.deepEqual(seen, [0, 1, 2, 3, 4]);
   });
 
   test('stores text verbatim, including text that is itself JSON', async () => {
     await reset();
     const texts = ['what is "SAP"?', '{"a": 1}', '42', 'null', 'emoji? 🐑'];
     for (const text of texts) await addQuestion(redis, text);
-    const listed = (await listQuestions(redis)).map((x) => x.text).sort();
+    const listed = (await list()).map((x) => x.text).sort();
     assert.deepEqual(listed, [...texts].sort());
   });
 
@@ -107,7 +124,7 @@ describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
 
     assert.equal(await voteQuestion(redis, b), true);
     assert.equal(await voteQuestion(redis, b), true);
-    let listed = await listQuestions(redis);
+    let listed = await list();
     assert.deepEqual(
       listed.map((x) => [x.id, x.votes, x.answered]),
       [
@@ -117,7 +134,7 @@ describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
     );
 
     assert.equal(await setAnswered(redis, b, true), true);
-    listed = await listQuestions(redis);
+    listed = await list();
     assert.deepEqual(
       listed.map((x) => [x.id, x.answered]),
       [
@@ -126,11 +143,11 @@ describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
       ],
     );
     assert.equal(await setAnswered(redis, b, false), true);
-    assert.equal((await listQuestions(redis))[0].answered, false);
+    assert.equal((await list())[0].answered, false);
 
     assert.equal(await deleteQuestion(redis, b), true);
     assert.deepEqual(
-      (await listQuestions(redis)).map((x) => x.id),
+      (await list()).map((x) => x.id),
       [a],
     );
     assert.equal(await redis.hexists(KEYS.votes, b), 0);
@@ -142,6 +159,7 @@ describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
     assert.equal(await setAnswered(redis, 'nope', true), false);
     assert.equal(await deleteQuestion(redis, 'nope'), false);
     assert.equal(await redis.exists(KEYS.votes, KEYS.answered), 0);
+    assert.equal(await rev(), 0);
   });
 
   test('stops accepting questions once the board is full', async () => {
@@ -154,6 +172,7 @@ describe('the board in Redis', { skip: !url && 'no test Redis' }, () => {
     );
     await redis.hset(KEYS.questions, filler);
     assert.equal(await addQuestion(redis, 'one too many'), undefined);
+    assert.equal(await rev(), 0);
     assert.equal(await redis.hlen(KEYS.questions), MAX_QUESTIONS);
     await reset();
   });

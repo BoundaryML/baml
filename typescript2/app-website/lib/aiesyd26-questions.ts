@@ -14,9 +14,17 @@ export const KEYS = {
   answered: 'aiesyd26:answered',
   /** Hash from id to the JSON `StoredQuestion`. */
   questions: 'aiesyd26:questions',
+  /** Counter bumped by every write, so clients can drop a cached read older than one they saw. */
+  rev: 'aiesyd26:rev',
   /** Hash from id to its upvote count. */
   votes: 'aiesyd26:votes',
 } as const;
+
+/** The questions, ranked, and the revision they were read at. */
+export interface Board {
+  questions: Question[];
+  rev: number;
+}
 
 export interface Question {
   id: string;
@@ -78,35 +86,42 @@ export function sortQuestions(questions: Question[]): Question[] {
   );
 }
 
-export async function listQuestions(redis: Redis): Promise<Question[]> {
-  const [stored, votes, answered] = await redis
-    .pipeline()
+// A transaction rather than a pipeline, so the revision matches the questions it is read with.
+export async function readBoard(redis: Redis): Promise<Board> {
+  const [stored, votes, answered, rev] = await redis
+    .multi()
     .hgetall<Record<string, StoredQuestion>>(KEYS.questions)
     .hgetall<Record<string, number>>(KEYS.votes)
     .smembers<string[]>(KEYS.answered)
+    .get<number>(KEYS.rev)
     .exec<
       [
         Record<string, StoredQuestion> | null,
         Record<string, number> | null,
         string[],
+        number | null,
       ]
     >();
   const answeredIds = new Set(answered.map(String));
-  return sortQuestions(
-    Object.entries(stored ?? {}).map(([id, q]) => ({
-      answered: answeredIds.has(id),
-      createdAt: q.createdAt,
-      id,
-      text: q.text,
-      votes: Number(votes?.[id] ?? 0),
-    })),
-  );
+  return {
+    questions: sortQuestions(
+      Object.entries(stored ?? {}).map(([id, q]) => ({
+        answered: answeredIds.has(id),
+        createdAt: q.createdAt,
+        id,
+        text: q.text,
+        votes: Number(votes?.[id] ?? 0),
+      })),
+    ),
+    rev: Number(rev ?? 0),
+  };
 }
 
 // The check and the write run in one script so the cap holds under concurrent posts.
 const ADD = `
 if redis.call('HLEN', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
 redis.call('HSET', KEYS[1], ARGV[2], ARGV[3])
+redis.call('INCR', KEYS[2])
 return 1
 `;
 
@@ -120,7 +135,7 @@ export async function addQuestion(
   const stored: StoredQuestion = { createdAt: now, text };
   const added = await redis.eval<string[], number>(
     ADD,
-    [KEYS.questions],
+    [KEYS.questions, KEYS.rev],
     [String(MAX_QUESTIONS), id, JSON.stringify(stored)],
   );
   return added === 1 ? id : undefined;
@@ -131,6 +146,7 @@ export async function addQuestion(
 const VOTE = `
 if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 0 then return 0 end
 redis.call('HINCRBY', KEYS[2], ARGV[1], 1)
+redis.call('INCR', KEYS[3])
 return 1
 `;
 
@@ -138,7 +154,7 @@ return 1
 export async function voteQuestion(redis: Redis, id: string): Promise<boolean> {
   const voted = await redis.eval<string[], number>(
     VOTE,
-    [KEYS.questions, KEYS.votes],
+    [KEYS.questions, KEYS.votes, KEYS.rev],
     [id],
   );
   return voted === 1;
@@ -151,6 +167,7 @@ if ARGV[2] == '1' then
 else
   redis.call('SREM', KEYS[2], ARGV[1])
 end
+redis.call('INCR', KEYS[3])
 return 1
 `;
 
@@ -162,22 +179,29 @@ export async function setAnswered(
 ): Promise<boolean> {
   const set = await redis.eval<string[], number>(
     SET_ANSWERED,
-    [KEYS.questions, KEYS.answered],
+    [KEYS.questions, KEYS.answered, KEYS.rev],
     [id, answered ? '1' : '0'],
   );
   return set === 1;
 }
+
+const DELETE = `
+if redis.call('HDEL', KEYS[1], ARGV[1]) == 0 then return 0 end
+redis.call('HDEL', KEYS[2], ARGV[1])
+redis.call('SREM', KEYS[3], ARGV[1])
+redis.call('INCR', KEYS[4])
+return 1
+`;
 
 /** Deletes a question with its votes. Returns false when there was no such question. */
 export async function deleteQuestion(
   redis: Redis,
   id: string,
 ): Promise<boolean> {
-  const [removed] = await redis
-    .multi()
-    .hdel(KEYS.questions, id)
-    .hdel(KEYS.votes, id)
-    .srem(KEYS.answered, id)
-    .exec<[number, number, number]>();
+  const removed = await redis.eval<string[], number>(
+    DELETE,
+    [KEYS.questions, KEYS.votes, KEYS.answered, KEYS.rev],
+    [id],
+  );
   return removed === 1;
 }

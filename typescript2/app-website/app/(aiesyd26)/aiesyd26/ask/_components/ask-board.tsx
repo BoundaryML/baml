@@ -3,8 +3,14 @@
 import lamb from '@boundaryml/brand/logo/svg/baml-logomark-black.svg';
 import Image from 'next/image';
 import { useSearchParams } from 'next/navigation';
-import { type FormEvent, useCallback, useEffect, useState } from 'react';
-import type { Question } from '@/lib/aiesyd26-questions';
+import {
+  type FormEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from 'react';
+import type { Board, Question } from '@/lib/aiesyd26-questions';
 
 // The server's MAX_QUESTION_LENGTH, which it enforces. Only types can come from that module here,
 // because it imports node:crypto.
@@ -33,7 +39,7 @@ function save(storage: () => Storage, key: string, value: string | null) {
 async function send(
   path: string,
   init: RequestInit,
-): Promise<{ questions?: Question[]; error?: string; status: number }> {
+): Promise<Partial<Board> & { error?: string; status: number }> {
   const res = await fetch(path, { cache: 'no-store', ...init });
   const body = await res.json().catch(() => ({}));
   return { ...body, status: res.status };
@@ -48,17 +54,26 @@ export default function AskBoard() {
   const [error, setError] = useState<string | undefined>();
   const [voted, setVoted] = useState<Set<string>>(new Set());
   const [password, setPassword] = useState<string | undefined>();
+  const shownRev = useRef(-1);
 
   useEffect(() => {
     setVoted(new Set(JSON.parse(load(() => localStorage, VOTED_KEY) ?? '[]')));
     setPassword(load(() => sessionStorage, ADMIN_KEY) ?? undefined);
   }, []);
 
+  // The CDN can answer a poll with a copy from before a write this page already shows, so only
+  // a board at least as new as the one on screen replaces it.
+  const show = useCallback((board: Board) => {
+    if (board.rev < shownRev.current) return;
+    shownRev.current = board.rev;
+    setQuestions(board.questions);
+  }, []);
+
   const refresh = useCallback(async () => {
     const res = await send(API, {}).catch(() => undefined);
-    if (res?.questions) setQuestions(res.questions);
+    if (res?.questions) show({ questions: res.questions, rev: res.rev ?? 0 });
     else if (res?.error) setError(res.error);
-  }, []);
+  }, [show]);
 
   useEffect(() => {
     refresh();
@@ -81,7 +96,7 @@ export default function AskBoard() {
   /** Applies a write's response, or shows its error and signs out on a 401. */
   function apply(res: Awaited<ReturnType<typeof send>>) {
     if (res.questions) {
-      setQuestions(res.questions);
+      show({ questions: res.questions, rev: res.rev ?? 0 });
       setError(undefined);
       return true;
     }

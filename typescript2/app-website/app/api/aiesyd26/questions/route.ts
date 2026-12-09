@@ -1,9 +1,9 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import {
   addQuestion,
-  listQuestions,
   MAX_QUESTION_LENGTH,
   parseQuestionText,
+  readBoard,
 } from '@/lib/aiesyd26-questions';
 import { board, error, redisOr503 } from '../_lib/respond';
 
@@ -12,16 +12,13 @@ export const dynamic = 'force-dynamic';
 export async function GET() {
   const redis = redisOr503();
   if (redis instanceof NextResponse) return redis;
-  return NextResponse.json(
-    { questions: await listQuestions(redis) },
-    {
-      // Every open page polls this, so the CDN answers most of them: Redis sees about one read
-      // every two seconds however many people are watching.
-      headers: {
-        'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=5',
-      },
+  return NextResponse.json(await readBoard(redis), {
+    // Every open page polls this, so the CDN answers most of them: Redis sees about one read
+    // every two seconds however many people are watching.
+    headers: {
+      'Cache-Control': 'public, s-maxage=2, stale-while-revalidate=5',
     },
-  );
+  });
 }
 
 export async function POST(request: NextRequest) {
