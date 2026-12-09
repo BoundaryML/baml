@@ -608,9 +608,20 @@ test "int_trailing_zeros_one" {
     assert.equal((1).trailing_zeros(), 0)
 }
 
+// Runtime loop helper so `int.trailing_zeros()` runs the VM `IntCtz` opcode
+// rather than being completely constant-folded away across literal-only tests.
+function sum_trailing_zeros(xs: int[]) -> int {
+    let total = 0;
+    for (let n in xs) {
+        total += n.trailing_zeros();
+    }
+    total
+}
+
 // 8 = 0b1000 → three trailing zeros.
 test "int_trailing_zeros_eight" {
-    assert.equal((8).trailing_zeros(), 3)
+    assert.equal((8).trailing_zeros(), 3);
+    assert.equal(sum_trailing_zeros([0, 1, 8, -1]), 67)
 }
 
 test "int_trailing_ones_zero" {
@@ -652,9 +663,20 @@ function count_zeros_plus_ones(n: int) -> int {
     n.count_zeros() + n.count_ones()
 }
 
+// Runtime loop helper so `int.count_ones()` runs the VM `IntPopcnt` opcode
+// rather than being completely constant-folded away across literal-only tests.
+function sum_count_ones(xs: int[]) -> int {
+    let total = 0;
+    for (let n in xs) {
+        total += n.count_ones();
+    }
+    total
+}
+
 test "int_count_zeros_plus_count_ones_equals_64" {
-    // 51966 = 0xCAFE — arbitrary mixed bit pattern
-    assert.equal(count_zeros_plus_ones(51966), 64)
+    // 51966 = 0xCAFE — arbitrary mixed bit pattern (11 one bits)
+    assert.equal(count_zeros_plus_ones(51966), 64);
+    assert.equal(sum_count_ones([0, 1, 7, 51966, -1]), 79)
 }
 
 // ─── Operator overflow & boundary arithmetic ────────────────────────────────

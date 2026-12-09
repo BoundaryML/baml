@@ -31,7 +31,6 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
                 (BuiltinKind::Vm, "baml.sync.Semaphore.queued_count")
             }
             PureHeapOp::SyncAdmitted => (BuiltinKind::Vm, "baml.sync._admitted"),
-            PureHeapOp::CleanupBegin => (BuiltinKind::Vm, "baml._cleanup_begin"),
         },
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),
@@ -63,6 +62,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
             }
             InPlaceMutHeapOp::PermitRelease => (BuiltinKind::Vm, "baml.sync.Permit.release"),
             InPlaceMutHeapOp::SyncExit => (BuiltinKind::Vm, "baml.sync._exit"),
+            InPlaceMutHeapOp::CleanupBegin => (BuiltinKind::Vm, "baml._cleanup_begin"),
             InPlaceMutHeapOp::PreserveErrorContext => (
                 BuiltinKind::Vm,
                 "baml.errors.UnknownError._preserve_context",

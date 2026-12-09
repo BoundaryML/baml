@@ -2085,7 +2085,7 @@ fn infer_body_impl<'db>(
             .trust_me_bro
             .is_some()
     {
-        if let Some(expr_body) = body.expr_body() {
+        let invalid_anchor = body.expr_body().and_then(|expr_body| {
             let valid = expr_body.root_expr.is_some_and(|root| {
                 matches!(
                     &expr_body.exprs[root],
@@ -2106,28 +2106,29 @@ fn infer_body_impl<'db>(
                         }
                 )
             });
-            if !valid {
-                let anchor = expr_body.root_expr.map_or_else(
+            (!valid).then(|| {
+                expr_body.root_expr.map_or_else(
                     || {
                         crate::diagnostics::DiagnosticLocation::Span(
                             baml_compiler2_hir::item_data::function_source_map(db, function).span,
                         )
                     },
                     crate::diagnostics::DiagnosticLocation::Expr,
-                );
-                ctx.result
-                    .diagnostics
-                    .push(crate::diagnostics::TirDiagnostic {
-                        error: crate::diagnostics::TirTypeError::InvalidTrustMeBroBody {
-                            message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
-                        },
-                        severity: crate::diagnostics::DiagnosticSeverity::Error,
-                        primary: anchor,
-                        related: Vec::new(),
-                    });
-            }
+                )
+            })
+        });
+        let mut result = ctx.finish(None);
+        if let Some(anchor) = invalid_anchor {
+            result.diagnostics.push(crate::diagnostics::TirDiagnostic {
+                error: crate::diagnostics::TirTypeError::InvalidTrustMeBroBody {
+                    message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
+                },
+                severity: crate::diagnostics::DiagnosticSeverity::Error,
+                primary: anchor,
+                related: Vec::new(),
+            });
         }
-        return ctx.finish(None);
+        return result;
     } else if let Some(expr_body) = body.expr_body() {
         ctx.infer_expr_body(expr_body);
     }

@@ -1233,6 +1233,10 @@ impl Rvalue {
             Self::MakeVirtualBoundMethod { .. }
             | Self::MakeVirtualFunction { .. }
             | Self::MakeGenericFunctionFromValue { .. } => false,
+            Self::Heap {
+                op: InlineHeapOp::Alloc(AllocHeapOp::DeepCopy),
+                ..
+            } => false,
             Self::Heap { op, args } => !op.has_side_effects() && args.iter().all(operand),
         }
     }

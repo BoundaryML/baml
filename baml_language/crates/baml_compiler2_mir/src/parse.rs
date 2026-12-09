@@ -34,8 +34,10 @@ pub fn parse_mir_body_text(
 
 /// Bidirectionally validate that a parsed `//baml:trust_me_bro` body matches its
 /// declared [`baml_compiler2_ast::TrustMeBroKind`]:
-/// - `Sync` (`//baml:trust_me_bro`): must NOT contain any `CallHeapOp::Suspend`.
-/// - `Suspend` (`//baml:trust_me_bro(suspend)`): MUST contain at least one `CallHeapOp::Suspend`.
+/// - `Sync` (`//baml:trust_me_bro`): must NOT contain any suspending operation
+///   (`CallHeapOp::Suspend`, `Terminator::Await`, or `Terminator::Spawn`).
+/// - `Suspend` (`//baml:trust_me_bro(suspend)`): MUST contain at least one
+///   suspending operation.
 pub fn validate_trust_me_bro_kind(
     body: &MirFunctionBody,
     kind: baml_compiler2_ast::TrustMeBroKind,
@@ -44,15 +46,17 @@ pub fn validate_trust_me_bro_kind(
         Some(Terminator::HeapCall {
             op: CallHeapOp::Suspend(sub),
             ..
-        }) => Some(*sub),
+        }) => Some(sub.name()),
+        Some(Terminator::Await { .. }) => Some("await"),
+        Some(Terminator::Spawn { .. }) => Some("spawn"),
         _ => None,
     });
     match (kind, first_suspend) {
-        (baml_compiler2_ast::TrustMeBroKind::Sync, Some(sub)) => Err(format!(
-            "suspending heap operation `{sub}` requires `//baml:trust_me_bro(suspend)`"
+        (baml_compiler2_ast::TrustMeBroKind::Sync, Some(op_name)) => Err(format!(
+            "suspending operation `{op_name}` requires `//baml:trust_me_bro(suspend)`"
         )),
         (baml_compiler2_ast::TrustMeBroKind::Suspend, None) => Err(
-            "`//baml:trust_me_bro(suspend)` declared, but body contains no suspending heap operation; use `//baml:trust_me_bro`"
+            "`//baml:trust_me_bro(suspend)` declared, but body contains no suspending operation; use `//baml:trust_me_bro`"
                 .to_string(),
         ),
         _ => Ok(()),
@@ -1382,19 +1386,20 @@ impl<'a> MirParser<'a> {
             }
             if b == b'\\' {
                 self.pos += 1;
-                let esc = self
-                    .peek_byte()
-                    .ok_or_else(|| self.err("unterminated escape sequence in string literal"))?;
-                self.pos += 1;
+                let esc =
+                    self.rest().chars().next().ok_or_else(|| {
+                        self.err("unterminated escape sequence in string literal")
+                    })?;
+                self.pos += esc.len_utf8();
                 match esc {
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'\\' => out.push('\\'),
-                    b'"' => out.push('"'),
-                    b'\'' => out.push('\''),
-                    b'0' => out.push('\0'),
-                    b'u' => {
+                    'n' => out.push('\n'),
+                    'r' => out.push('\r'),
+                    't' => out.push('\t'),
+                    '\\' => out.push('\\'),
+                    '"' => out.push('"'),
+                    '\'' => out.push('\''),
+                    '0' => out.push('\0'),
+                    'u' => {
                         if self.peek_byte() != Some(b'{') {
                             return Err(self.err("expected `{` in `\\u{...}` escape"));
                         }
@@ -1420,7 +1425,7 @@ impl<'a> MirParser<'a> {
                     }
                     other => {
                         out.push('\\');
-                        out.push(other as char);
+                        out.push(other);
                     }
                 }
             } else {

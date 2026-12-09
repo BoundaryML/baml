@@ -426,8 +426,8 @@ define_heap_ops! {
     }
 
     group Runtime {
-        pure         CleanupBegin             = cleanup_begin(obj);
         alloc        DeepCopy                 = deep_copy(val);
+        in_place_mut CleanupBegin             = cleanup_begin(obj);
         in_place_mut PreserveErrorContext     = preserve_error_context(err, ctx);
         fallible     ToStringDefault          = to_string_default(val);
         fallible     ToStringPrimitive        = to_string_primitive(val);

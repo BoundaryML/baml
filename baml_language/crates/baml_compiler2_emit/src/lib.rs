@@ -392,14 +392,16 @@ pub(crate) fn builtin_emit_function(
 }
 
 /// Returns `true` when `mir` is a stdlib inline-MIR (`//baml:trust_me_bro`)
-/// wrapper around a heap op (`Rvalue::Heap` or `Terminator::HeapCall`) that
-/// makes no BAML/virtual/indirect calls of its own.
+/// wrapper around an inline heap op (`Rvalue::Heap`) that makes no
+/// `HeapCall`/BAML/virtual/indirect calls of its own.
 ///
-/// Such wrappers replaced `rust function` builtins (which never produced
-/// telemetry frames because `FunctionKind != Bytecode`). Setting
+/// Such wrappers replaced synchronous `rust function` builtins (which never
+/// produced telemetry frames because `FunctionKind != Bytecode`). Setting
 /// `Function::trace_passthrough` at emit time preserves that observability
 /// contract at O0/O1 without setting `mir.trace_passthrough` (which would
-/// prevent O2 inlining).
+/// prevent O2 inlining). Suspending/fallible `Terminator::HeapCall` wrappers
+/// (such as `baml.sys._sleep`) must NOT be marked passthrough so their
+/// frames remain visible to telemetry wait attribution.
 pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool {
     let baml_compiler2_mir::MirFunctionKind::Bytecode(body) = &mir.kind else {
         return false;
@@ -417,18 +419,16 @@ pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool 
                 has_heap_op = true;
             }
         }
-        match &block.terminator {
-            Some(baml_compiler2_mir::Terminator::HeapCall { .. }) => {
-                has_heap_op = true;
-            }
+        if matches!(
+            &block.terminator,
             Some(
-                baml_compiler2_mir::Terminator::Call { .. }
-                | baml_compiler2_mir::Terminator::CallValue { .. }
-                | baml_compiler2_mir::Terminator::VirtualCall { .. },
-            ) => {
-                return false;
-            }
-            _ => {}
+                baml_compiler2_mir::Terminator::HeapCall { .. }
+                    | baml_compiler2_mir::Terminator::Call { .. }
+                    | baml_compiler2_mir::Terminator::CallValue { .. }
+                    | baml_compiler2_mir::Terminator::VirtualCall { .. }
+            )
+        ) {
+            return false;
         }
     }
     has_heap_op
