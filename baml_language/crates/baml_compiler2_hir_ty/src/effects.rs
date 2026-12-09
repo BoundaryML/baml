@@ -1520,9 +1520,12 @@ impl<'db> Walker<'_, 'db> {
                                 receiver: Receiver::Bound,
                                 ..
                             })
-                        ) && let Some(recv) = self.receiver_expr(peeled)
-                        {
-                            children.push(BodyNode::Expr(recv));
+                        ) {
+                            if let Some(recv) = self.receiver_expr(peeled) {
+                                children.push(BodyNode::Expr(recv));
+                            }
+                        } else if !matches!(self.body.exprs[peeled], Expr::Path(_)) {
+                            children.push(BodyNode::Expr(peeled));
                         }
                         for arg in args {
                             children.push(BodyNode::Expr(arg.expr));
