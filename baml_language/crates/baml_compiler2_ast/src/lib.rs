@@ -1604,6 +1604,7 @@ class C {
     #[test]
     fn rust_crate_syntax_lowers_crate_name_and_directives() {
         let source = r#"
+//baml:effects none
 //rust:async
 rust "http" function get(url: string) -> string
 
