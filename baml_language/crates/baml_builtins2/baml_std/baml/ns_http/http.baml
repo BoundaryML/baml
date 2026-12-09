@@ -120,11 +120,9 @@ class Response {
     /// `body` is sent verbatim as the response body. `headers` should include a
     /// `Content-Type` if the client needs one; `Content-Length` is set for you.
     //baml:effects none
-    function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
+    //rust:async
+    rust function new(status_code: int, headers: map<string, string>, body: uint8array) -> Response
         throws never
-    {
-        $rust_io_function
-    }
 
     /// Builds a *streaming* response to return from an `http.Server` handler: the
     /// status line and `headers` are sent immediately, then the body is written
@@ -147,11 +145,9 @@ class Response {
     /// resp
     /// ```
     //baml:effects Net
-    function new_streaming(status_code: int, headers: map<string, string>) -> Response
+    //rust:async
+    rust function new_streaming(status_code: int, headers: map<string, string>) -> Response
         throws never
-    {
-        $rust_io_function
-    }
 
     /// Writes one chunk to a streaming response body (see `new_streaming`),
     /// flushing it to the client. Applies backpressure: `write` suspends until the
@@ -172,28 +168,22 @@ class Response {
 
 /// (internal) The body of a `Response`: a client response's, read at most
 /// once, or a server response's, buffered or written incrementally.
-class _ResponseBody {
+rust class _ResponseBody {
     //baml:effects Net
-    function text(self) -> string throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+    //rust:async
+    rust function text(self) -> string throws root.errors.Io | root.errors.Timeout
 
     //baml:effects Net
-    function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+    //rust:async
+    rust function bytes(self) -> uint8array throws root.errors.Io | root.errors.Timeout
 
     //baml:effects Net
-    function write(self, data: uint8array) -> null throws root.errors.Io {
-        $rust_io_function
-    }
+    //rust:async
+    rust function write(self, data: uint8array) -> null throws root.errors.Io
 
     //baml:effects Net
-    function end(self) -> null throws root.errors.Io {
-        $rust_io_function
-    }
-
-    @@rust_type("HttpBody")
+    //rust:async
+    rust function end(self) -> null throws root.errors.Io
 }
 
 /// A Server-Sent Events (SSE) stream. Created by `baml.http.send_sse`.
@@ -220,18 +210,14 @@ class SseStream {
 }
 
 /// (internal) The open event stream behind an `SseStream`.
-class _SseState {
+rust class _SseState {
     //baml:effects Net
-    function next(self) -> string? throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
-    }
+    //rust:async
+    rust function next(self) -> string? throws root.errors.Io | root.errors.Timeout
 
     //baml:effects Net
-    function close(self) -> null throws never {
-        $rust_io_function
-    }
-
-    @@rust_type("SseStream")
+    //rust:async
+    rust function close(self) -> null throws never
 }
 
 /// (internal) The limit a request runs under, as the nanosecond count carried
@@ -265,7 +251,7 @@ function _default_connect_timeout() -> root.time.Duration throws never {
 function fetch(url: string, timeout: root.time.Duration? = null) -> Response
     throws root.errors.Io | root.errors.Timeout
 {
-    // Thin wrapper resolving the default: `$rust_io_function` sys-ops don't fill
+    // Thin wrapper resolving the default: async rust functions don't fill
     // omitted args, so `fetch` forwards to the all-required `_fetch` sys-op.
     _fetch(
         url,
@@ -275,11 +261,9 @@ function fetch(url: string, timeout: root.time.Duration? = null) -> Response
 }
 
 //baml:effects Net
-function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
+//rust:async
+rust function _fetch(url: string, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
     throws root.errors.Io | root.errors.Timeout
-{
-    $rust_io_function
-}
 
 /// Sends an HTTP request and returns the response.
 ///
@@ -305,11 +289,12 @@ function send(request: Request, timeout: root.time.Duration? = null) -> Response
 }
 
 //baml:effects Net
-function _send(request: Request, timeout_nanos: bigint, connect_timeout_nanos: bigint) -> Response
-    throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
-{
-    $rust_io_function
-}
+//rust:async
+rust function _send(
+    request: Request,
+    timeout_nanos: bigint,
+    connect_timeout_nanos: bigint,
+) -> Response throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
 /// Sends an HTTP request and returns a Server-Sent Events stream for streaming responses.
 ///
@@ -335,10 +320,9 @@ function send_sse(request: Request, timeout: root.time.Duration? = null) -> SseS
 }
 
 //baml:effects Net
-function _send_sse(
+//rust:async
+rust function _send_sse(
     request: Request,
     timeout_nanos: bigint,
     connect_timeout_nanos: bigint,
-) -> SseStream throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
-    $rust_io_function
-}
+) -> SseStream throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument

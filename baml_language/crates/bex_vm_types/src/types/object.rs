@@ -126,7 +126,7 @@ pub enum Object {
     /// int with an inline encoding is never boxed.
     Int(i64) = cell_tag(25),
 
-    /// An instance of a `@@rust_type` class: its class, its type arguments,
+    /// An instance of a `rust class`: its class, its type arguments,
     /// and its Rust-owned state in place of fields. Unlike a field-backed
     /// instance, it is an object cell: its state is one Rust value, not a
     /// run of slots its class lays out.
@@ -194,7 +194,7 @@ impl Object {
     }
 
     /// The class the instance at `ptr` belongs to and the type arguments it
-    /// was built at, for a field-backed or a `@@rust_type` instance alike:
+    /// was built at, for a field-backed or a `rust class` instance alike:
     /// what every class test (`is`, `match`, a typed `catch`) and every
     /// class-keyed dispatch asks of a value. A field-backed instance keeps
     /// both in its cell, so this reads the pointer, not an `Object`.
@@ -457,7 +457,7 @@ impl BorshSerialize for Object {
             Self::RustInstance(_) => {
                 return Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
-                    "a `@@rust_type` instance cannot be serialized",
+                    "a `rust class` instance cannot be serialized",
                 ));
             }
             Self::HostClosure(_) => {
@@ -605,7 +605,7 @@ pub enum ObjectType {
     Variant,
     Future(FutureType),
     Type,
-    /// An instance of a `@@rust_type` class.
+    /// An instance of a `rust class`.
     RustInstance,
     Float,
     Int,
@@ -763,7 +763,7 @@ mod wire_tests {
 }
 
 /// The instance a BEP-042 `cleanup` finalizer runs on: its class and its
-/// run-once latch. Field-backed and `@@rust_type` instances both qualify, so
+/// run-once latch. Field-backed and `rust class` instances both qualify, so
 /// the collector and the run-once guard read every instance the same way;
 /// whether the class has a finalizer is the class's to say.
 #[derive(Clone, Copy)]
@@ -771,7 +771,7 @@ pub enum CleanupSubject {
     /// A field-backed instance, whose latch is its cell header's
     /// [`CLEANED`](crate::CLEANED) bit.
     Instance(crate::InstanceRef),
-    /// A `@@rust_type` instance, an object cell whose header is its variant
+    /// A `rust class` instance, an object cell whose header is its variant
     /// tag, so its latch is inline.
     Rust {
         class: HeapPtr,

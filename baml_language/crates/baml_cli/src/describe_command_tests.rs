@@ -1405,7 +1405,7 @@ fn describe_user_method_drill_in_shows_body() {
 }
 
 /// Drilling into a builtin method (`string.length`, via the alias) resolves and
-/// shows the signature, with the native body elided.
+/// shows its bodiless signature.
 #[test]
 fn describe_builtin_method_drill_in_via_alias() {
     let db = simple_project();
@@ -1413,10 +1413,6 @@ fn describe_builtin_method_drill_in_via_alias() {
     assert!(
         output.contains("function length(self) -> int"),
         "expected resolved builtin method signature:\n{output}"
-    );
-    assert!(
-        !output.contains("$rust_function"),
-        "native body marker must not appear:\n{output}"
     );
     assert!(
         !output.starts_with("NOT FOUND") && !output.starts_with("NO DESCRIPTION"),

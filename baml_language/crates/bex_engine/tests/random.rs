@@ -1,6 +1,6 @@
 //! End-to-end tests for the `baml.random` generators, run through the engine
 //! with the real native `SysOps` (so `SystemRandom` draws real OS entropy and
-//! the `$rust_io_function` dispatch path is exercised).
+//! the IO `rust function` dispatch path is exercised).
 
 mod common;
 
@@ -77,7 +77,7 @@ function main(seed: uint8array) -> int {
 
 #[tokio::test]
 async fn system_random_draws_through_native_sysops() {
-    // Exercises the `$rust_io_function` path end-to-end: `SystemRandom.random`
+    // Exercises the IO `rust function` path end-to-end: `SystemRandom.random`
     // is dispatched to `sys_native` and must return the requested bytes.
     let source = r#"
 function main() -> int {
@@ -97,7 +97,7 @@ function main() -> int {
 #[tokio::test]
 async fn new_without_seed_uses_system_entropy() {
     // No explicit seed → `ChaCha20.new`'s BAML wrapper fills the default arg
-    // `Rng.random(SystemRandom.get(), 32)` (the native `$rust_function` `_new`
+    // `Rng.random(SystemRandom.get(), 32)` (the native `rust function` `_new`
     // it forwards to takes a required seed), exercising the IO seeding path
     // through interface dispatch.
     let source = r#"
@@ -142,7 +142,7 @@ function main(seed: uint8array) -> bool {
 
 #[tokio::test]
 async fn sysop_dispatches_through_interface_typed_param() {
-    // A `$rust_io_function` impl method reached through an `Rng`-typed
+    // A IO `rust function` impl method reached through an `Rng`-typed
     // parameter: the `VirtualCall` resolves `SystemRandom`'s impl at runtime
     // and the call funnel yields the sys-op to the engine — the analogue of
     // `rng_dispatches_through_interface` for the IO (sys-op) dispatch kind.
@@ -166,7 +166,7 @@ function main() -> int {
 
 #[tokio::test]
 async fn sysop_bound_method_value_invokes() {
-    // Tearing a `$rust_io_function` impl method off its receiver as a value
+    // Tearing a IO `rust function` impl method off its receiver as a value
     // and calling it indirectly routes the same call funnel into the sys-op
     // yield — the value analogue of the virtual call above.
     let source = r#"

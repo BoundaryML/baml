@@ -1,4 +1,4 @@
-// A `@@rust_type` class's state is the runtime's own: no decoder, parser or
+// A `rust class`'s state is the runtime's own: no decoder, parser or
 // reflection builds one from fields, and a generic one is still a member of
 // its own type.
 

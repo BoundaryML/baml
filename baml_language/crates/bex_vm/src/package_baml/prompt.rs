@@ -369,7 +369,7 @@ impl BamlClassPrompt for PackageAiImpl {
         bex_str::BexStr::from(prompt.payload().render_text())
     }
 
-    fn messages(vm: &mut BexVm, prompt: &Value) -> Vec<Value> {
+    fn messages(vm: &mut BexVm, prompt: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let messages = {
             let instance = vm
                 .as_rust_instance(prompt)
@@ -379,7 +379,7 @@ impl BamlClassPrompt for PackageAiImpl {
                 .to_structured_messages()
         };
         let message_class = vm.lang_object(crate::lang_items::AI_PROMPT_MESSAGE);
-        messages
+        Ok(messages
             .into_iter()
             .map(|(role, content, metadata)| {
                 let role = Value::object(vm.alloc_string(role));
@@ -392,7 +392,7 @@ impl BamlClassPrompt for PackageAiImpl {
                     vm.alloc_instance(message_class, vec![role, readable, parts, metadata]),
                 )
             })
-            .collect()
+            .collect())
     }
 }
 

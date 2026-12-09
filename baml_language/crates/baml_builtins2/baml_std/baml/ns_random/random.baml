@@ -42,14 +42,22 @@ class SystemRandom {
         SystemRandom {}
     }
 
+    /// (internal) The Rust implementation of `random`.
+    //baml:effects Random
+    //rust:async
+    rust function _random(self, bytes: int) -> uint8array throws never
+
+    /// (internal) The Rust implementation of `random_int`.
+    //baml:effects Random
+    //rust:async
+    rust function _random_int(self) -> int throws never
+
     implements Rng {
-        //baml:effects Random
         function random(self, bytes: int) -> uint8array throws never {
-            $rust_io_function
+            self._random(bytes)
         }
-        //baml:effects Random
         function random_int(self) -> int throws never {
-            $rust_io_function
+            self._random_int()
         }
     }
 }
@@ -64,7 +72,7 @@ class SystemRandom {
 ///
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values.
-class Xoshiro256PlusPlus {
+rust class Xoshiro256PlusPlus {
     /// Creates a new `Xoshiro256PlusPlus` pseudo-random number generator.
     ///
     /// # Parameters
@@ -77,31 +85,31 @@ class Xoshiro256PlusPlus {
     function new(seed: uint8array = SystemRandom.get().random(32)) -> Xoshiro256PlusPlus
         throws never
     {
-        // A `$rust_function` builtin can't fill omitted default args, so this
+        // A `rust function` can't fill omitted default args, so this
         // thin wrapper resolves the default seed and forwards to `_new` (whose
         // `seed` is required) — the `net.TcpStream.connect`/`_connect` convention.
         Xoshiro256PlusPlus._new(seed)
     }
 
-    //baml:mut_vm
-    //baml:fallible
-    function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _new(seed: uint8array) -> Xoshiro256PlusPlus throws never
+
+    /// (internal) The Rust implementation of `random`.
+    //rust:gc
+    rust function _random(self, bytes: int) -> uint8array throws never
+
+    /// (internal) The Rust implementation of `random_int`.
+    //rust:gc
+    rust function _random_int(self) -> int throws never
 
     implements Rng {
-        //baml:vm
-        //baml:fallible
         function random(self, bytes: int) -> uint8array throws never {
-            $rust_function
+            self._random(bytes)
         }
-        //baml:vm
         function random_int(self) -> int throws never {
-            $rust_function
+            self._random_int()
         }
     }
-
-    @@rust_type("Xoshiro256PlusPlus")
 }
 
 /// A seedable, deterministic CSPRNG (ChaCha20). Given the same seed it always
@@ -113,7 +121,7 @@ class Xoshiro256PlusPlus {
 /// `baml.deep_copy` forks the generator: the copy starts from the original's
 /// current state, so both go on to draw the same values. Anything drawn from
 /// one is known to whoever holds the other; never draw secrets from both.
-class ChaCha20 {
+rust class ChaCha20 {
     /// Creates a new `ChaCha20` pseudo-random number generator.
     ///
     /// # Parameters
@@ -124,29 +132,29 @@ class ChaCha20 {
     /// # Panics
     /// If `seed` is shorter than 32 bytes.
     function new(seed: uint8array = SystemRandom.get().random(32)) -> ChaCha20 throws never {
-        // A `$rust_function` builtin can't fill omitted default args, so this
+        // A `rust function` can't fill omitted default args, so this
         // thin wrapper resolves the default seed and forwards to `_new` (whose
         // `seed` is required) — the `net.TcpStream.connect`/`_connect` convention.
         ChaCha20._new(seed)
     }
 
-    //baml:mut_vm
-    //baml:fallible
-    function _new(seed: uint8array) -> ChaCha20 throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _new(seed: uint8array) -> ChaCha20 throws never
+
+    /// (internal) The Rust implementation of `random`.
+    //rust:gc
+    rust function _random(self, bytes: int) -> uint8array throws never
+
+    /// (internal) The Rust implementation of `random_int`.
+    //rust:gc
+    rust function _random_int(self) -> int throws never
 
     implements Rng {
-        //baml:vm
-        //baml:fallible
         function random(self, bytes: int) -> uint8array throws never {
-            $rust_function
+            self._random(bytes)
         }
-        //baml:vm
         function random_int(self) -> int throws never {
-            $rust_function
+            self._random_int()
         }
     }
-
-    @@rust_type("ChaCha20")
 }

@@ -37,11 +37,11 @@ pub struct Function {
     /// Mirrors `ast::FunctionDef::is_tagged_template_tag` so TIR can validate
     /// tagged-template tags without re-reading the CST.
     pub is_tagged_template_tag: bool,
-    /// The `//baml:effects` declaration of a `$rust_io_function` (BEP-91).
+    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
     pub effects: Option<ast::EffectTags>,
-    /// The `//baml:` directives a native function is declared with.
-    pub directives: ast::NativeDirectives,
-    /// The `//baml:dispatches` declaration of a `//baml:may_yield` native.
+    /// The `//rust:` directives a rust function is declared with.
+    pub directives: ast::RustDirectives,
+    /// The `//baml:dispatches` declaration of an async GC `rust function`.
     pub dispatches: Option<ast::DispatchMethods>,
     pub trace_hook: Option<ast::TraceHookDirective>,
     /// Full source span of the function.

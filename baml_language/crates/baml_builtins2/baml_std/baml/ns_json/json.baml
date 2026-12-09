@@ -82,7 +82,6 @@ class SerializationError {
     reason: string,
 }
 
-//baml:mut_vm
 /// Parses one JSON document into an untyped `json` value.
 ///
 /// The whole string must be that document; trailing content is a syntax error,
@@ -96,9 +95,8 @@ class SerializationError {
 ///
 /// - `baml.json.ParseError` if `s` is not valid JSON, or holds a number with
 ///   a fraction or exponent too large for a `float`.
-function parse(s: string) -> json throws ParseError {
-    $rust_function
-}
+//rust:gc
+rust function parse(s: string) -> json throws ParseError
 
 /// Parses JSON text and decodes it into `T`.
 ///
@@ -145,12 +143,10 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 
 /// (internal) `decode<T>`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:mut_vm
-//baml:may_yield
 //baml:dispatches from_json
-function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError
 
 /// Writes any BAML value as JSON text.
 ///
@@ -195,14 +191,15 @@ function stringify(
 
 /// (internal) `stringify`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
-//baml:mut_vm
-//baml:may_yield
 //baml:dispatches to_json
-function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
-    throws SerializationError
-{
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _stringify(
+    value: unknown,
+    aliased: bool,
+    indent: int | string,
+    omit_nulls: bool,
+) -> string throws SerializationError
 
 /// Converts any BAML value to a `json` value.
 ///
@@ -247,12 +244,11 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 
 /// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:mut_vm
-//baml:may_yield
 //baml:dispatches to_json
-function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json
+    throws SerializationError
 
 /// Decodes a `json` value into `T`.
 ///
@@ -329,12 +325,10 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 
 /// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
-//baml:mut_vm
-//baml:may_yield
 //baml:dispatches from_json
-function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function _to<T>(j: json, aliased: bool) -> T throws DecodeError
 
 /// Looks up `key` in a `json` value, or `null` if `j` is not a map or the key
 /// is absent.
@@ -651,6 +645,5 @@ function schema(t: reflect.Type, naming: Naming = Naming.Declared) -> json
 
 /// `schema`, with `naming` as a flag: aliased names when `aliased` holds.
 //baml:effects none
-function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported {
-    $rust_io_function
-}
+//rust:async
+rust function _schema(t: reflect.Type, aliased: bool) -> json throws root.errors.Unsupported

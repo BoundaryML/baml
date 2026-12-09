@@ -471,7 +471,7 @@ test "instantiate rejects a class that a class literal cannot build" {
         instantiate_non_class(reflect.Type.of<baml.hash.DefaultHasher>()),
         "reflect.Class.instantiate cannot build `baml.hash.DefaultHasher`: its state is the runtime's own, which only the class's own functions create",
     );
-    // `@@rust_type` classes that cross by a form of their own, not by
+    // `rust class` types that cross by a form of their own, not by
     // reference.
     assert.equal(
         instantiate_non_class(reflect.Type.of<ai.Prompt>()),

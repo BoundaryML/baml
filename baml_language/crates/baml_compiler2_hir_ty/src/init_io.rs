@@ -20,7 +20,7 @@
 //! # The analysis
 //!
 //! A body is **tainted** when its evaluated path performs an init-unsafe
-//! effect directly — calls an io sysop (a `$rust_io_function` builtin,
+//! effect directly — calls an io sysop (a IO `rust function` builtin,
 //! [`BuiltinKind::Io`]), launches a task (`baml.spawn.__spawn`, which `spawn
 //! { … }` lowers to), or suspends (`await`, `baml.future.__await_any`) — or
 //! calls a function that is itself tainted. Two memoized layers:

@@ -2,12 +2,12 @@
 //!
 //! Architecture: the streaming reader is the only parser. All tokenization,
 //! typed decoding, and encoding happens here, synchronously, against an
-//! in-memory byte buffer held in the reader's `@@rust_type` state. File IO is
+//! in-memory byte buffer held in the reader's `rust class` state. File IO is
 //! *not* done here: the BAML-level method bodies in `ns_csv/csv.baml` pump
 //! chunks from a `baml.fs.File` into `_feed` / `_feed_eof` whenever a native
 //! poll returns the `_NeedData` marker. That keeps every heap `Value` (the
 //! `File` handle, the `on_skip` closure) in regular GC-traced instance
-//! fields — the `@@rust_type` state holds plain Rust data only.
+//! fields — the `rust class` state holds plain Rust data only.
 //!
 //! Error values are `baml.csv.Error` instances built from plain-Rust
 //! [`ErrInfo`] records; skip diagnostics are retained as `ErrInfo` and
@@ -1679,7 +1679,7 @@ fn cell_text_err_info(e: CellTextErr, context: &str) -> ErrInfo {
 
 /// Field names and per-row field values for a typed row instance.
 fn row_fields(vm: &BexVm, row: Value) -> Result<(Vec<String>, Vec<Field>), ErrInfo> {
-    // A `@@rust_type` class instance holds native state, not fields.
+    // A `rust class` instance holds native state, not fields.
     if let Some(ptr) = row.as_object_ptr()
         && let Object::RustInstance(inst) = vm.get_object(ptr)
     {
@@ -1817,23 +1817,27 @@ fn render_markdown(headers: &[String], rows: &[Vec<String>], total_rows: usize) 
 // =============================================================================
 
 impl BamlClassCsvReader for PackageBamlImpl {
-    fn skipped(vm: &mut BexVm, csvreader: &Value) -> Vec<Value> {
+    fn skipped(vm: &mut BexVm, csvreader: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let Ok(st) = reader_state_of(vm, *csvreader) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let infos: Vec<ErrInfo> = lock(&st, vm).skipped.clone();
-        infos
+        Ok(infos
             .iter()
             .filter_map(|info| error_value(vm, info).ok())
-            .collect()
+            .collect())
     }
 
-    fn skipped_count(vm: &BexVm, csvreader: &view::csv::Reader<'_>) -> i64 {
-        lock(&reader_state_in(vm, csvreader._state()), vm).skipped_count
+    fn skipped_count(vm: &mut BexVm, csvreader: &Value) -> Result<i64, VmRustFnError> {
+        let instance = vm.as_instance(csvreader)?;
+        let csvreader = view::csv::Reader {
+            instance: &instance,
+        };
+        Ok(lock(&reader_state_in(vm, csvreader._state()), vm).skipped_count)
     }
 
-    fn position(vm: &mut BexVm, csvreader: &Value) -> Value {
-        match reader_state_of(vm, *csvreader) {
+    fn position(vm: &mut BexVm, csvreader: &Value) -> Result<Value, VmRustFnError> {
+        Ok(match reader_state_of(vm, *csvreader) {
             Ok(st) => {
                 let (byte, line, record) = {
                     let s = lock(&st, vm);
@@ -1847,7 +1851,7 @@ impl BamlClassCsvReader for PackageBamlImpl {
                 record: 0,
             }
             .to_value(vm),
-        }
+        })
     }
 
     fn _poll(vm: &mut BexVm, csvreader: &Value) -> Result<Value, VmRustFnError> {
@@ -1897,42 +1901,65 @@ impl BamlClassCsvReader for PackageBamlImpl {
         }
     }
 
-    fn _feed(vm: &BexVm, csvreader: &view::csv::Reader<'_>, chunk: &[u8]) {
+    fn _feed(vm: &mut BexVm, csvreader: &Value, chunk: &[u8]) -> Result<(), VmRustFnError> {
+        let instance = vm.as_instance(csvreader)?;
+        let csvreader = view::csv::Reader {
+            instance: &instance,
+        };
         let state = reader_state_in(vm, csvreader._state());
         lock(&state, vm).buf.extend_from_slice(chunk);
+        Ok(())
     }
 
-    fn _feed_eof(vm: &BexVm, csvreader: &view::csv::Reader<'_>) {
+    fn _feed_eof(vm: &mut BexVm, csvreader: &Value) -> Result<(), VmRustFnError> {
+        let instance = vm.as_instance(csvreader)?;
+        let csvreader = view::csv::Reader {
+            instance: &instance,
+        };
         lock(&reader_state_in(vm, csvreader._state()), vm).eof = true;
+        Ok(())
     }
 
-    fn _mark_closed(vm: &BexVm, csvreader: &view::csv::Reader<'_>) {
+    fn _mark_closed(vm: &mut BexVm, csvreader: &Value) -> Result<(), VmRustFnError> {
+        let instance = vm.as_instance(csvreader)?;
+        let csvreader = view::csv::Reader {
+            instance: &instance,
+        };
         lock(&reader_state_in(vm, csvreader._state()), vm).closed = true;
+        Ok(())
     }
 
-    fn _mark_exhausted(vm: &BexVm, csvreader: &view::csv::Reader<'_>) {
+    fn _mark_exhausted(vm: &mut BexVm, csvreader: &Value) -> Result<(), VmRustFnError> {
+        let instance = vm.as_instance(csvreader)?;
+        let csvreader = view::csv::Reader {
+            instance: &instance,
+        };
         lock(&reader_state_in(vm, csvreader._state()), vm).finished = true;
+        Ok(())
     }
 }
 
 impl BamlClassCsvRecord for PackageBamlImpl {
-    fn fields(vm: &mut BexVm, csvrecord: &Value) -> Vec<bex_str::BexStr> {
-        match record_arc(vm, *csvrecord) {
+    fn fields(vm: &mut BexVm, csvrecord: &Value) -> Result<Vec<bex_str::BexStr>, VmRustFnError> {
+        Ok(match record_arc(vm, *csvrecord) {
             Ok(rd) => rd
                 .cells
                 .iter()
                 .map(|c| bex_str::BexStr::from(c.text.as_str()))
                 .collect(),
             Err(_) => Vec::new(),
-        }
+        })
     }
 
-    fn length(_vm: &BexVm, csvrecord: &view::csv::Record<'_>) -> i64 {
-        csvrecord.payload().cells.len() as i64
+    fn length(vm: &mut BexVm, csvrecord: &Value) -> Result<i64, VmRustFnError> {
+        let csvrecord = view::csv::Record {
+            instance: vm.as_rust_instance(csvrecord)?,
+        };
+        Ok(csvrecord.payload().cells.len() as i64)
     }
 
-    fn position(vm: &mut BexVm, csvrecord: &Value) -> Value {
-        match record_arc(vm, *csvrecord) {
+    fn position(vm: &mut BexVm, csvrecord: &Value) -> Result<Value, VmRustFnError> {
+        Ok(match record_arc(vm, *csvrecord) {
             Ok(rd) => copy::csv::Position {
                 byte: rd.byte,
                 line: rd.line,
@@ -1945,7 +1972,7 @@ impl BamlClassCsvRecord for PackageBamlImpl {
                 record: 0,
             }
             .to_value(vm),
-        }
+        })
     }
 
     fn to_map(
@@ -1982,8 +2009,12 @@ impl BamlClassCsvRecord for PackageBamlImpl {
 }
 
 impl BamlClassCsvWriter for PackageBamlImpl {
-    fn records_written(vm: &BexVm, csvwriter: &view::csv::Writer<'_>) -> i64 {
-        lock(&writer_state_in(vm, csvwriter._state()), vm).records_written
+    fn records_written(vm: &mut BexVm, csvwriter: &Value) -> Result<i64, VmRustFnError> {
+        let instance = vm.as_instance(csvwriter)?;
+        let csvwriter = view::csv::Writer {
+            instance: &instance,
+        };
+        Ok(lock(&writer_state_in(vm, csvwriter._state()), vm).records_written)
     }
 
     fn text(vm: &mut BexVm, csvwriter: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
@@ -2072,12 +2103,21 @@ impl BamlClassCsvWriter for PackageBamlImpl {
         Ok(bex_str::BexStr::from(out.as_str()))
     }
 
-    fn _bytes_written(vm: &BexVm, csvwriter: &view::csv::Writer<'_>) -> i64 {
-        lock(&writer_state_in(vm, csvwriter._state()), vm).bytes_written
+    fn _bytes_written(vm: &mut BexVm, csvwriter: &Value) -> Result<i64, VmRustFnError> {
+        let instance = vm.as_instance(csvwriter)?;
+        let csvwriter = view::csv::Writer {
+            instance: &instance,
+        };
+        Ok(lock(&writer_state_in(vm, csvwriter._state()), vm).bytes_written)
     }
 
-    fn _mark_closed(vm: &BexVm, csvwriter: &view::csv::Writer<'_>) {
+    fn _mark_closed(vm: &mut BexVm, csvwriter: &Value) -> Result<(), VmRustFnError> {
+        let instance = vm.as_instance(csvwriter)?;
+        let csvwriter = view::csv::Writer {
+            instance: &instance,
+        };
         lock(&writer_state_in(vm, csvwriter._state()), vm).closed = true;
+        Ok(())
     }
 }
 
@@ -2351,7 +2391,11 @@ impl BamlNamespaceCsv for PackageBamlImpl {
         Ok(bex_str::BexStr::from(out.as_str()))
     }
 
-    fn _to_markdown(vm: &mut BexVm, rows: &[Value], max_rows: i64) -> bex_str::BexStr {
+    fn _to_markdown(
+        vm: &mut BexVm,
+        rows: &[Value],
+        max_rows: i64,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         use bex_vm_types::RealizedTy;
         let ty = vm.current_call_type_args().first().cloned();
         let max = usize::try_from(max_rows).unwrap_or(0);
@@ -2396,7 +2440,9 @@ impl BamlNamespaceCsv for PackageBamlImpl {
             ),
         };
 
-        bex_str::BexStr::from(render_markdown(&headers, &row_cells, rows.len()).as_str())
+        Ok(bex_str::BexStr::from(
+            render_markdown(&headers, &row_cells, rows.len()).as_str(),
+        ))
     }
 }
 

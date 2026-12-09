@@ -35,18 +35,10 @@ use bex_vm_types::{
 };
 
 use super::{
-    BamlClassOpsEquals_for_uint8array, BamlNamespaceOps, Continuation, NativeCallResult,
-    PackageBamlImpl, PassThroughContinuation, resolve,
+    BamlNamespaceOps, Continuation, NativeCallResult, PackageBamlImpl, PassThroughContinuation,
+    resolve,
 };
 use crate::BexVm;
-
-// ── uint8array ─────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_uint8array for PackageBamlImpl {
-    fn eq(uint8array: &[u8], other: &[u8]) -> bool {
-        uint8array == other
-    }
-}
 
 // ── containers ─────────────────────────────────────────────────────────────
 //

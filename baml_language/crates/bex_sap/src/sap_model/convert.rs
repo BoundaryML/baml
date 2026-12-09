@@ -179,7 +179,7 @@ impl crate::sap_model::TypeIdent for NamedTy {}
 pub enum ParseClass {
     /// A class a parse builds from its fields.
     Fields(ParseClassFields),
-    /// A class only the runtime builds (a `@@rust_type` class, a capability
+    /// A class only the runtime builds (a `rust class`, a capability
     /// such as `reflect.Package`): no value has a JSON form, so no parse
     /// builds one.
     RuntimeOwned,

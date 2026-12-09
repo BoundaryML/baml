@@ -840,7 +840,7 @@ pub enum EngineError {
     /// Function exists, but its `FunctionKind` is not invokable as an
     /// engine entry point. Only bytecode functions can be called via
     /// [`BexEngine::call_function`] / [`BexEngine::call_function_bound_args`]:
-    /// native (`$rust_function`) entries would re-enter the VM through
+    /// native (`rust function`) entries would re-enter the VM through
     /// `YieldToCall` with no bytecode frame to return to. Sysops + builtins
     /// reach their natives from inside a calling bytecode body.
     #[error("Function `{name}` is not invokable as an entry point (kind: {kind})")]
@@ -1466,7 +1466,7 @@ fn host_callee(
 
 /// Convert a sysop `OpError`'s inner `VmRustFnError` into a heap-allocated
 /// VM exception `Value` using the VM's own conversion helpers — the same
-/// path a `$rust_function` error or `throw` opcode takes:
+/// path a `rust function` error or `throw` opcode takes:
 ///   * `VmBamlError`  → [`BexVm::error_to_exception_value`] (a `baml.errors.*` instance)
 ///   * `VmPanic`      → [`BexVm::panic_to_exception_value`] (a `baml.panics.*` instance)
 ///   * pre-built `Thrown(value)` → returned as-is
@@ -9014,7 +9014,7 @@ mod trace_control_tests {
             // SAFETY: the permit keeps the collector from moving or freeing
             // the object while it is read.
             let bex_vm_types::Object::RustInstance(instance) = (unsafe { ptr.get() }) else {
-                panic!("a trace control is a `@@rust_type` instance")
+                panic!("a trace control is a `rust class` instance")
             };
             assert_eq!(
                 TraceControl::of(&instance.payload).as_ref(),

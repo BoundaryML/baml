@@ -316,7 +316,7 @@ test "chained_optional_calls_thread_type_args" {
 
 // ─── Sys-ops through `?.` ─────────────────────────────────────────────────────
 //
-// A `$rust_io_function` method lowers to an inline `sys_op`, not a call, and
+// An async `rust function` method lowers to an inline `sys_op`, not a call, and
 // the op is picked by inspecting the callee expression — which `?.` reshapes.
 // Reading the optional spelling as an ordinary call left a body-less builtin
 // invoked through the generic call path, which also skips the omitted-default

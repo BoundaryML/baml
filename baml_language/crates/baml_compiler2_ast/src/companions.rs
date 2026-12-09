@@ -99,7 +99,7 @@ fn companion_def(
         docstring: parent.docstring.clone(),
         header_title: None,
         is_tagged_template_tag: parent.is_tagged_template_tag,
-        directives: crate::ast::NativeDirectives::default(),
+        directives: crate::ast::RustDirectives::NONE,
         effects: None,
         dispatches: None,
         trace_hook: None,

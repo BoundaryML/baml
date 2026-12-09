@@ -2,7 +2,7 @@ use bex_vm_types::Value;
 
 use super::{BamlClassUint8Array, PackageBamlImpl};
 use crate::{
-    VmPanic,
+    BexVm, VmPanic,
     array_index::{resolve_index, resolve_slice_bound},
     errors::{VmBamlError, VmRustFnError},
 };
@@ -151,8 +151,12 @@ impl BamlClassUint8Array for PackageBamlImpl {
         bex_str::BexStr::from(String::from_utf8_lossy(uint8array).into_owned())
     }
 
-    #[allow(clippy::unused_unit)]
-    fn sort(uint8array: &mut Vec<u8>) -> () {
-        uint8array.sort_unstable();
+    fn _eq(uint8array: &[u8], other: &[u8]) -> bool {
+        uint8array == other
+    }
+
+    fn sort(vm: &mut BexVm, uint8array: &Value) -> Result<(), VmRustFnError> {
+        vm.as_uint8array_mut(uint8array)?.sort_unstable();
+        Ok(())
     }
 }

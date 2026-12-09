@@ -67,7 +67,7 @@ pub struct HeapStats {
 /// BEP-042: the instances a collection checks for finalization, so it need not
 /// walk every object in from-space.
 ///
-/// Invariant, unless `stale`: every instance (plain or `@@rust_type`, see
+/// Invariant, unless `stale`: every instance (plain or `rust class`, see
 /// [`Object::cleanup_subject`]) in gen0 or gen2 whose
 /// class has a `cleanup` finalizer is in `instances`. Entries may repeat, and
 /// may name an instance whose class has since lost its finalizer or that was
@@ -958,7 +958,7 @@ impl BexHeap {
         self.has_finalizable_classes.store(true, Ordering::Release);
     }
 
-    /// BEP-042: whether `object` is a `@@rust_type` instance of a class with
+    /// BEP-042: whether `object` is a `rust class` instance of a class with
     /// a `cleanup` finalizer, and so belongs in the collector's finalizable
     /// list. A field-backed instance is never an `Object`: it registers when
     /// `alloc_instance` builds its cell (see `needs_finalizer`).

@@ -26,6 +26,9 @@ pub struct Class {
     /// Generic type parameters (e.g., `["T"]` for `Array<T>`), each with its
     /// bounds. Empty for non-generic classes.
     pub generic_params: Vec<GenericParam>,
+    /// Declared `rust class`: its state is a Rust value, it declares no
+    /// fields, and only its own functions create an instance.
+    pub is_rust: bool,
     /// Fields of the class, in declaration order.
     pub fields: Vec<ClassField>,
     /// Methods defined at the class level, referencing their `Function`

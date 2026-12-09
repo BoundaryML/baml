@@ -28,8 +28,8 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// `baml._is_primitive_array(arr)` — `Sortable.sort`'s dispatch guard:
     /// whether the first element's runtime tag is a natural-sort primitive
     /// (int/bigint/string/float). Empty arrays report `true`.
-    fn _is_primitive_array(vm: &BexVm, arr: &[Value]) -> bool {
-        is_primitive_array_values(vm, arr)
+    fn _is_primitive_array(vm: &mut BexVm, arr: &[Value]) -> Result<bool, VmRustFnError> {
+        Ok(is_primitive_array_values(vm, arr))
     }
 
     /// `baml._rust_sort(arr)` — the primitive fast path of `Sortable.sort`.
@@ -107,14 +107,17 @@ impl BamlPackageBaml for PackageBamlImpl {
     /// `baml._to_string_primitive(value)` renders an `int`, `float`, `bool` or
     /// `null` exactly as `_to_string_default` does. The compiler calls it only
     /// for those types; any other value still renders, structurally.
-    fn _to_string_primitive(vm: &BexVm, value: &Value) -> bex_str::BexStr {
+    fn _to_string_primitive(
+        vm: &mut BexVm,
+        value: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         if let Some(text) = primitive_text(vm, *value) {
-            return text;
+            return Ok(text);
         }
         let mut state = StringRenderState::with_overrides(&[], &[]);
         let mut sink = StringRenderSink::default();
         let Ok(()) = render_to_sink(vm, *value, false, 0, &mut state, &mut sink);
-        sink.0.into()
+        Ok(sink.0.into())
     }
 
     /// `baml._to_json_default(value)` renders
@@ -154,7 +157,7 @@ impl BamlPackageBaml for PackageBamlImpl {
     ///
     /// The guard is only emitted for in-body `implements baml.Cleanup` methods,
     /// whose `self` is always an instance.
-    fn _cleanup_begin(vm: &BexVm, value: &Value) -> bool {
+    fn _cleanup_begin(vm: &mut BexVm, value: &Value) -> Result<bool, VmRustFnError> {
         let subject = value
             .as_object_ptr()
             .and_then(|ptr| vm.cleanup_subject(ptr));
@@ -162,7 +165,7 @@ impl BamlPackageBaml for PackageBamlImpl {
             subject.is_some(),
             "the `cleanup` guard runs on an instance receiver"
         );
-        subject.is_none_or(bex_vm_types::CleanupSubject::begin)
+        Ok(subject.is_none_or(bex_vm_types::CleanupSubject::begin))
     }
 
     /// `baml._trunc_to_int(value)` — saturating truncation toward zero (formerly

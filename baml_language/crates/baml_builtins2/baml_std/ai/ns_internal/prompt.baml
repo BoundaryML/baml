@@ -41,9 +41,8 @@ function validate_output_type(return_type: reflect.Type) -> void
 
 /// Render a return type's schema with the default output-format options.
 //baml:effects none
-function render_output_format(return_type: reflect.Type) -> string throws never {
-    $rust_io_function
-}
+//rust:async
+rust function render_output_format(return_type: reflect.Type) -> string throws never
 
 /// Whether a value of `t` can hold media anywhere a model's JSON answer fills:
 /// in a union member, a list element, a map value, a class field that is not
@@ -53,9 +52,8 @@ function render_output_format(return_type: reflect.Type) -> string throws never 
 /// generates as content of its own, never inside its text, so a client that
 /// holds the answer to a JSON Schema rejects an output type that can.
 //baml:effects none
-function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported {
-    $rust_io_function
-}
+//rust:async
+rust function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported
 
 /// Local spelling of the public handle, so the builtin-IO extractor keeps
 /// resolving the return type to `ai.OutputFormat`'s generated struct.
@@ -63,9 +61,8 @@ type OutputFormat = root.OutputFormat;
 
 /// Build the output-format handle used by render contexts.
 //baml:effects none
-function build_output_format(return_type: reflect.Type) -> OutputFormat throws never {
-    $rust_io_function
-}
+//rust:async
+rust function build_output_format(return_type: reflect.Type) -> OutputFormat throws never
 
 /// Marker used to distinguish an omitted output-format option from an
 /// explicit `null`.
@@ -96,6 +93,6 @@ function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws n
 /// Look up an LLM function's declared return type. Retained for type-reflection
 /// compatibility; the `ai.Agent` path uses lexical type arguments instead.
 //baml:effects none
-function get_return_type(function_name: string) -> reflect.Type throws baml.errors.InvalidArgument {
-    $rust_io_function
-}
+//rust:async
+rust function get_return_type(function_name: string) -> reflect.Type
+    throws baml.errors.InvalidArgument

@@ -118,7 +118,7 @@ fn find_user_function_does_not_expose_stdlib() {
     assert_eq!(main_info.qualified_name, "user.main");
 }
 
-/// `baml.fs.exists(path: string) -> bool` is a `$rust_io_function` →
+/// `baml.fs.exists(path: string) -> bool` is a IO `rust function` →
 /// `FunctionKind::SysOp`. Calling it as an entry point should yield to the
 /// engine, resume the synthesized entry frame, and return the sysop result.
 #[tokio::test]
@@ -151,7 +151,7 @@ async fn sysop_fs_exists_callable_as_entry_point() {
     assert!(ok.is_ok(), "bytecode entry must still resolve: {ok:?}");
 }
 
-/// `baml.sys.argv() -> string[]` is a `$rust_function` → `FunctionKind::Native`.
+/// `baml.sys.argv() -> string[]` is a `rust function` → `FunctionKind::Native`.
 /// Calling it as an entry point should run the native and return the argument
 /// array, not reject with `NotInvokableAsEntry`. The engine here is built
 /// without host argv, so the array is legitimately empty — the shape is what
@@ -175,7 +175,7 @@ async fn native_argv_callable_as_entry_point() {
     }
 }
 
-/// Generic `$rust_function` entries must still expose host-provided type args
+/// Generic `rust function` entries must still expose host-provided type args
 /// to the native through `current_call_type_args()`.
 #[tokio::test]
 async fn generic_native_json_from_string_callable_as_entry_point() {

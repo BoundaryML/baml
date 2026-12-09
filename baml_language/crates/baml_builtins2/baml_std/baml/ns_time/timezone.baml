@@ -219,9 +219,8 @@ class TimeZoneOffset {
 ///   all. Nothing the caller could have done differently, so it takes the panic
 ///   channel rather than the error one.
 //baml:effects Clock
-function system_timezone() -> string throws root.errors.Io {
-    $rust_io_function
-}
+//rust:async
+rust function system_timezone() -> string throws root.errors.Io
 
 /// (internal) Resolves an IANA identifier to its offset (in nanoseconds) at the
 /// absolute time `at_ns` (nanoseconds since the Unix epoch), using the host's
@@ -244,13 +243,10 @@ function system_timezone() -> string throws root.errors.Io {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable. `throws
-///   never` still holds: this is the panic channel, not the error one, which is
-///   exactly what `//baml:fallible` marks.
-//baml:fallible
+///   never` still holds: this is the panic channel, not the error one.
 //baml:effects Clock
-function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never {
-    $rust_io_function
-}
+//rust:async
+rust function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never
 
 /// (internal) Locates a civil ("wall-clock") reading in an IANA timezone,
 /// producing an absolute time. The lookup behind `PlainDateTime.to_zoned`.
@@ -281,8 +277,6 @@ function _tz_offset_at(timezone: string, at_ns: bigint) -> int? throws never {
 ///
 /// - `baml.panics.HostUnavailable` if timezone data is unavailable.
 //baml:effects Clock
-function _tz_to_instant(timezone: string, civil_ns: bigint, disambiguation: string) -> bigint?
+//rust:async
+rust function _tz_to_instant(timezone: string, civil_ns: bigint, disambiguation: string) -> bigint?
     throws root.errors.Io
-{
-    $rust_io_function
-}

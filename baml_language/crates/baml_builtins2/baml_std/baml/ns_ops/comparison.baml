@@ -174,12 +174,10 @@ enum Ordering {
 /// - It terminates on cyclic data. A pair of objects already being compared
 ///   higher up the walk is taken as equal, so a self-referential value does not
 ///   spin; every other reachable element is still compared.
-//baml:mut_vm
-//baml:may_yield
 //baml:dispatches eq neq
-function equals_equals(a: unknown, b: unknown) -> bool throws never {
-    $rust_function
-}
+//rust:gc
+//rust:async
+rust function equals_equals(a: unknown, b: unknown) -> bool throws never
 
 // Implement for primitives, containers, and `null`.
 //
@@ -320,7 +318,7 @@ implement Compare for string {
 
 implement Equals for uint8array {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self._eq(other)
     }
 }
 

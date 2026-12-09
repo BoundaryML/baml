@@ -48,9 +48,7 @@ class Array<T> {
     /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
     /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
-    function filled(length: int, value: T) -> T[] throws never {
-        $rust_function
-    }
+    rust function filled(length: int, value: T) -> T[] throws never
 
     /// Returns an array of `length` elements, where element `i` is `f(i)`.
     ///
@@ -84,10 +82,7 @@ class Array<T> {
 
     /// Returns the number of elements. `O(1)` — the length is stored, not
     /// counted.
-    //baml:local_twin
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    rust function length(self) -> int throws never
 
     /// Returns the element at `index`, or `null` if out of bounds.
     ///
@@ -106,18 +101,12 @@ class Array<T> {
     /// [10, 20, 30].at(-1)   // 30
     /// [10, 20, 30].at(99)   // null
     /// ```
-    //baml:local_twin
-    function at(self, index: int) -> T? throws never {
-        $rust_function
-    }
+    rust function at(self, index: int) -> T? throws never
 
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
-    //baml:mut_self
-    //baml:local_twin
-    function push(self, item: T) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function push(self, item: T) -> int throws never
 
     /// Removes and returns the last element, or `null` if the array is empty.
     /// `O(1)` — the inverse of `push`.
@@ -125,11 +114,8 @@ class Array<T> {
     /// When `T` is nullable, `null` means either "the array was empty" or "the
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
-    //baml:mut_self
-    //baml:local_twin
-    function pop(self) -> T? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function pop(self) -> T? throws never
 
     /// Removes and returns the element at `index`, or `null` if out of bounds.
     ///
@@ -144,18 +130,12 @@ class Array<T> {
     /// xs.remove_at(-1)  // 30   xs is now [10]
     /// xs.remove_at(99)  // null
     /// ```
-    //baml:mut_self
-    //baml:local_twin
-    function remove_at(self, index: int) -> T? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function remove_at(self, index: int) -> T? throws never
 
     /// Returns the elements of `self` followed by the elements of `other`.
     /// Neither input is mutated.
-    //baml:local_twin
-    function concat(self, other: T[]) -> T[] throws never {
-        $rust_function
-    }
+    rust function concat(self, other: T[]) -> T[] throws never
 
     /// Calls `fn` once for each element, left to right.
     function for_each<E>(self, fn: (T) -> void throws E) -> void throws E {
@@ -216,10 +196,7 @@ class Array<T> {
     /// let reversed = arr.reverse();
     /// assert.equal(reversed, [3, 2, 1]);
     /// ```
-    //baml:local_twin
-    function reverse(self) -> T[] throws never {
-        $rust_function
-    }
+    rust function reverse(self) -> T[] throws never
 
     // `sort()` is no longer a method of `Array<T>`: it is provided by the
     // `Sortable` interface (`baml/sortable.baml`), blanket-implemented for
@@ -251,7 +228,6 @@ class Array<T> {
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    //baml:mut_self
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
         let n = self.length();
         if (n <= 1) {
@@ -325,7 +301,6 @@ class Array<T> {
     ///
     /// The key type must implement `baml.ops.Compare`, whose ordering is total
     /// and `throws never`, so the only error is the key callback's own `E`.
-    //baml:mut_self
     function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
         throws E
     {
@@ -367,10 +342,7 @@ class Array<T> {
     /// [1, 2, 3].slice(-2, 3)     // [2, 3]
     /// [1, 2, 3].slice(2, 1)      // []
     /// ```
-    //baml:local_twin
-    function slice(self, start: int, end: int) -> T[] throws never {
-        $rust_function
-    }
+    rust function slice(self, start: int, end: int) -> T[] throws never
 
     /// Joins the elements into one string, separated by `separator`.
     ///
@@ -386,12 +358,10 @@ class Array<T> {
     /// [1, 2, 3].join(",")  // "1,2,3"
     /// [true, false, true].join("||")  // "true||false||true"
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches to_string
-    function join(self, separator: string) -> string throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function join(self, separator: string) -> string throws never
 
     /// Applies `f` to each element and returns the results, in order.
     ///
@@ -682,11 +652,8 @@ class Array<T> {
     /// The array object is emptied, not replaced, so every other reference to
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
-    //baml:mut_self
-    //baml:local_twin
-    function clear(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function clear(self) -> null throws never
 
     /// Removes and returns the first element, or `null` if the array is empty.
     ///
@@ -701,11 +668,8 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    //baml:mut_self
-    //baml:local_twin
-    function shift(self) -> T? throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function shift(self) -> T? throws never
 
     /// Inserts `item` at the front of the array and returns the new length.
     ///
@@ -718,11 +682,8 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    //baml:mut_self
-    //baml:local_twin
-    function unshift(self, item: T) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function unshift(self, item: T) -> int throws never
 
     /// Inserts `item` at index `idx` and returns the new length. `O(n)`, since
     /// the elements at `[idx, length())` shift one position right.
@@ -744,11 +705,8 @@ class Array<T> {
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
-    //baml:mut_self
-    //baml:local_twin
-    function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument
 
     /// Replaces the elements at `[start, start + count)` with the contents of
     /// `replace`.
@@ -779,12 +737,9 @@ class Array<T> {
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
-    //baml:mut_self
-    function splice(self, start: int, count: int, replace: T[]) -> null
+    //rust:gc
+    rust function splice(self, start: int, count: int, replace: T[]) -> null
         throws root.errors.InvalidArgument
-    {
-        $rust_function
-    }
 }
 
 /// An insertion-ordered collection of key-value pairs.
@@ -814,22 +769,16 @@ class Array<T> {
 /// the way to tell the two apart.
 class Map<K extends root.Hash & root.ops.Equals, V> {
     /// Returns the number of entries. `O(1)`.
-    //baml:local_twin
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    rust function length(self) -> int throws never
 
     /// Returns `true` if the map contains an entry for `key`. `O(1)`.
     ///
     /// Prefer this to `get(key) != null`: a key mapped to `null` is present,
     /// but `get` cannot say so.
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:local_twin
-    function has(self, key: K) -> bool throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function has(self, key: K) -> bool throws never
 
     /// Lazily yields keys in insertion order. The map is read as the iterator
     /// advances; call `collect()` to capture an array. The caller must prevent
@@ -858,10 +807,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// another task change the map between the two reads, and pair a key with
     /// a value it never had. The values are not copied: a reference type is
     /// shared with the map.
-    //baml:local_twin
-    function _entries(self) -> unknown[] throws never {
-        $rust_function
-    }
+    rust function _entries(self) -> unknown[] throws never
 
     /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
     /// when the iterator advances; creating the iterator does not copy entries.
@@ -873,10 +819,7 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
 
     /// (internal) Reads one insertion-ordered pair, or `null` past the end.
     /// The pair's declared slot types and reference sharing are preserved.
-    //baml:local_twin
-    function _entry_at(self, index: int) -> (K, V)? throws never {
-        $rust_function
-    }
+    rust function _entry_at(self, index: int) -> (K, V)? throws never
 
     /// Builds a map from pairs in source order. A repeated key replaces its
     /// value while keeping its first insertion position. Source errors propagate.
@@ -911,14 +854,10 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.set("a", 1)         // null  (was absent)
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:mut_self
-    //baml:local_twin
-    function set(self, key: K, value: V) -> V? throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function set(self, key: K, value: V) -> V? throws never
 
     /// Returns the value for `key`, or `null` if the key is absent. `O(1)`.
     ///
@@ -931,22 +870,16 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get("a")     // 1
     /// m.get("b")     // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:local_twin
-    function get(self, key: K) -> V? throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function get(self, key: K) -> V? throws never
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:local_twin
-    function index(self, key: K) -> V throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function index(self, key: K) -> V throws never
 
     /// Removes the entry for `key` and returns its value, or `null` if the key
     /// was absent.
@@ -962,14 +895,10 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.delete("a")     // 1
     /// m.delete("a")     // null  (already gone)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:mut_self
-    //baml:local_twin
-    function delete(self, key: K) -> V? throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function delete(self, key: K) -> V? throws never
 
     /// Returns the value for `key`, inserting `default` first if the key was
     /// absent. Python's
@@ -988,25 +917,18 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     //baml:dispatches hash eq
-    //baml:mut_self
-    //baml:local_twin
-    function get_or_insert(self, key: K, default: V) -> V throws never {
-        $rust_function
-    }
+    //rust:gc
+    //rust:async
+    rust function get_or_insert(self, key: K, default: V) -> V throws never
 
     /// Removes every entry, leaving `length() == 0`.
     ///
     /// The map object is emptied, not replaced, so every other reference to it
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
-    //baml:mut_self
-    //baml:local_twin
-    function clear(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function clear(self) -> null throws never
 }
 
 /// Summation for numeric arrays.
