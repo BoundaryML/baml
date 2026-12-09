@@ -968,32 +968,58 @@ async fn await_child_exit(state: Arc<LiveProcessState>, pid: u32) {
     #[cfg(not(unix))]
     let _ = pid;
 
-    // Fallback: blocking `waitpid` / `WaitForSingleObject` on `BlockingPool`.
-    let state_bg = Arc::clone(&state);
-    let res = bex2_blocking::spawn_blocking(move || {
-        loop {
-            let mut guard = state_bg
-                .child
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let Some(child) = guard.as_mut() else {
-                return Err("Process handle was dropped before exit".to_string());
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    guard.take();
-                    return Ok(process_exit_from_status(status));
-                }
-                Ok(None) => {
-                    drop(guard);
-                    std::thread::sleep(Duration::from_millis(5));
-                }
-                Err(e) => return Err(format!("Failed to wait on process: {e}")),
+    // Fallback: non-blocking `try_wait()` polling with async timer sleep
+    // (zero blocking-pool threads pinned).
+    loop {
+        let check = {
+            let mut guard = state.child.lock().unwrap_or_else(PoisonError::into_inner);
+            match guard.as_mut() {
+                Some(child) => match child.try_wait() {
+                    Ok(Some(status)) => {
+                        guard.take();
+                        Some(Ok(process_exit_from_status(status)))
+                    }
+                    Ok(None) => None,
+                    Err(e) => Some(Err(format!("Failed to wait on process: {e}"))),
+                },
+                None => Some(Err("Process handle was dropped before exit".to_string())),
             }
+        };
+        if let Some(res) = check {
+            state.set_exit(res);
+            return;
         }
-    })
-    .await;
-    state.set_exit(res);
+        bex2_async_io::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+/// RAII guard that kills and reaps a freshly spawned child if pipe setup fails
+/// before `LiveProcessState` takes ownership.
+struct SpawnSetupGuard {
+    child: Option<Child>,
+}
+
+impl SpawnSetupGuard {
+    fn new(child: Child) -> Self {
+        Self { child: Some(child) }
+    }
+
+    fn child_mut(&mut self) -> &mut Child {
+        self.child.as_mut().expect("SpawnSetupGuard already taken")
+    }
+
+    fn into_inner(mut self) -> Child {
+        self.child.take().expect("SpawnSetupGuard already taken")
+    }
+}
+
+impl Drop for SpawnSetupGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
 }
 
 enum RunOutcomeError {
@@ -1043,68 +1069,35 @@ async fn run_command_async(
     cmd.args(&args);
     configure_command(&mut cmd, &opts).map_err(RunOutcomeError::InvalidArgument)?;
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| RunOutcomeError::Io(format!("Failed to spawn '{program}': {e}")))?;
+    let mut child_guard = SpawnSetupGuard::new(
+        cmd.spawn()
+            .map_err(|e| RunOutcomeError::Io(format!("Failed to spawn '{program}': {e}")))?,
+    );
 
-    let pid = child.id();
-    let stdin_pipe = child
+    let pid = child_guard.child_mut().id();
+    let stdin_pipe = child_guard
+        .child_mut()
         .stdin
         .take()
         .map(|p| wrap_stdin(p, format!("{program} stdin")))
         .transpose()
         .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stdin pipe: {e}")))?;
-    let stdout_pipe = child
+    let stdout_pipe = child_guard
+        .child_mut()
         .stdout
         .take()
         .map(|p| wrap_stdout(p, format!("{program} stdout")))
         .transpose()
         .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stdout pipe: {e}")))?;
-    let stderr_pipe = child
+    let stderr_pipe = child_guard
+        .child_mut()
         .stderr
         .take()
         .map(|p| wrap_stderr(p, format!("{program} stderr")))
         .transpose()
         .map_err(|e| RunOutcomeError::Io(format!("Failed to configure stderr pipe: {e}")))?;
+    let child = child_guard.into_inner();
     let input_bytes = opts.input;
-
-    /// RAII guard killing the spawned child if `io_and_wait` is dropped early due to
-    /// task cancellation or timeout (`NB-61`). Disarmed only after normal completion.
-    #[allow(clippy::items_after_statements)]
-    struct ChildKillGuard {
-        state: Arc<LiveProcessState>,
-        disarmed: bool,
-    }
-
-    #[allow(clippy::items_after_statements)]
-    impl ChildKillGuard {
-        fn new(state: Arc<LiveProcessState>) -> Self {
-            Self {
-                state,
-                disarmed: false,
-            }
-        }
-
-        fn disarm(&mut self) {
-            self.disarmed = true;
-        }
-    }
-
-    #[allow(clippy::items_after_statements)]
-    impl Drop for ChildKillGuard {
-        fn drop(&mut self) {
-            if !self.disarmed
-                && let Some(child) = self
-                    .state
-                    .child
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .as_mut()
-            {
-                let _ = child.kill();
-            }
-        }
-    }
 
     let state = Arc::new(LiveProcessState {
         child: Mutex::new(Some(child)),
@@ -1121,12 +1114,10 @@ async fn run_command_async(
 
     let prog_for_io = program.clone();
     let state_for_wait = Arc::clone(&state);
-    let state_for_kill = Arc::clone(&state);
 
     // Concurrently drive stdin write, stdout drain, stderr drain, and exit wait inside
     // one composite `poll_fn` (zero extra threads, zero deadlock on full pipe buffers!).
     let io_and_wait = async move {
-        let mut kill_guard = ChildKillGuard::new(state_for_kill);
         let mut stdin_fut: Option<BoxFuture<Result<(), String>>> = Some(Box::pin(async move {
             if let (Some(bytes), Some(stdin)) = (input_bytes, stdin_pipe) {
                 if let Err(e) = stdin.write_all(&bytes).await
@@ -1209,8 +1200,6 @@ async fn run_command_async(
         })
         .await;
 
-        kill_guard.disarm();
-
         stdin_res
             .unwrap()
             .map_err(|e| RunOutcomeError::Io(format!("'{prog_for_io}': {e}")))?;
@@ -1283,33 +1272,38 @@ fn spawn_subprocess_native(
     cmd.args(args);
     configure_command(&mut cmd, &opts).map_err(SubprocessSpawnError::InvalidArgument)?;
 
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| SubprocessSpawnError::Io(format!("Failed to spawn '{program}': {e}")))?;
+    let mut child_guard = SpawnSetupGuard::new(
+        cmd.spawn()
+            .map_err(|e| SubprocessSpawnError::Io(format!("Failed to spawn '{program}': {e}")))?,
+    );
 
-    let pid_u32 = child.id();
+    let pid_u32 = child_guard.child_mut().id();
     let pid = i64::from(pid_u32);
 
-    let raw_stdin = child
+    let raw_stdin = child_guard
+        .child_mut()
         .stdin
         .take()
         .map(|p| wrap_stdin(p, format!("{program} stdin")))
         .transpose()
         .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stdin pipe: {e}")))?;
-    let stdout = child
+    let stdout = child_guard
+        .child_mut()
         .stdout
         .take()
         .map(|p| wrap_stdout(p, format!("{program} stdout")))
         .transpose()
         .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stdout pipe: {e}")))?
         .map(crate::sys::ReadPipe::new);
-    let stderr = child
+    let stderr = child_guard
+        .child_mut()
         .stderr
         .take()
         .map(|p| wrap_stderr(p, format!("{program} stderr")))
         .transpose()
         .map_err(|e| SubprocessSpawnError::Io(format!("Failed to configure stderr pipe: {e}")))?
         .map(crate::sys::ReadPipe::new);
+    let child = child_guard.into_inner();
 
     let stdin = match (raw_stdin, opts.input) {
         (Some(pipe), Some(data)) if expose_stdin => {

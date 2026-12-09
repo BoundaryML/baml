@@ -5916,6 +5916,7 @@ function main_test() -> string {
 }
 
 #[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
     let src = r#"
 class Counter {

@@ -1283,6 +1283,9 @@ impl EqDriver {
                     continue;
                 }
 
+                // Reload after `value_eq_depth_fast` in case a moving GC safepoint ran.
+                let vl = pool.get(w, r_l);
+                let vr = pool.get(w, r_r);
                 // Only Cell / Instance / Array / Tuple / Map can return `NeedsResumable`.
                 let ll = unsafe { value_layout(vl) };
                 let rl = unsafe { value_layout(vr) };
@@ -3925,6 +3928,16 @@ fn start_with_2_roots(
     start_driver(w, &pool, mark, build(r_a, r_b), step)
 }
 
+/// Initializes a caller-allocated (potentially uninitialized) `HookStepOut`
+/// stack slot before forming `&mut HookStepOut`.
+#[inline]
+unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
+    unsafe {
+        step.write(HookStepOut::ZERO);
+        &mut *step
+    }
+}
+
 /// Shared C-ABI resume entrypoint invoked by compiled `emit_resumable_op_loop`
 /// (and `cli_entry::run_driver_in_cli`) after each `HOOK_STEP_CALL` returns.
 #[unsafe(no_mangle)]
@@ -3939,7 +3952,7 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let state_val = value_from_parts(state_hdr, state_pay);
     let roots_val = value_from_parts(roots_hdr, roots_pay);
     let hook_ret = value_from_parts(ret_hdr, ret_pay);
@@ -4008,12 +4021,17 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let lhs = value_from_parts(lhs_hdr, lhs_pay);
-    let rhs = value_from_parts(rhs_hdr, rhs_pay);
-    if let Ok(eq) = unsafe { value_eq_fast(w, lhs, rhs) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_lhs = w.push_root(value_from_parts(lhs_hdr, lhs_pay));
+    let r_rhs = w.push_root(value_from_parts(rhs_hdr, rhs_pay));
+    if let Ok(eq) = unsafe { value_eq_fast(w, w.get_root(r_lhs), w.get_root(r_rhs)) } {
+        w.pop_roots_to(mark);
         return step.write_done(Value::boolean(eq));
     }
+    let lhs = w.get_root(r_lhs);
+    let rhs = w.get_root(r_rhs);
+    w.pop_roots_to(mark);
     // Single-step tail call when top-level `(lhs, rhs)` is a class with `$hook.eq`!
     if unsafe { value_layout(lhs) } == Some(ObjectLayout::Instance)
         && unsafe { value_layout(rhs) } == Some(ObjectLayout::Instance)
@@ -4053,7 +4071,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
         return step.write_done(w.alloc_string_val(&s));
@@ -4097,7 +4115,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     if let Ok(s) = unsafe { format_value_fast(w, val, true) } {
         return step.write_done(w.alloc_string_val(&s));
@@ -4124,7 +4142,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
 ) -> u8 {
     const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let mark = w.root_mark();
     let mut links: Vec<(usize, usize)> = Vec::new();
     let mut cur = value_from_parts(hdr, pay);
@@ -4193,7 +4211,7 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let arr = value_from_parts(arr_hdr, arr_pay);
     let sep = value_from_parts(sep_hdr, sep_pay);
     if let Ok(res) = unsafe { array_join_fast(w, arr, sep) } {
@@ -4226,7 +4244,7 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
         w.in_native(|| {
@@ -4300,12 +4318,17 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    if let Ok(found) = unsafe { map_has_fast(w, map, key) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    if let Ok(found) = unsafe { map_has_fast(w, w.get_root(r_map), w.get_root(r_key)) } {
+        w.pop_roots_to(mark);
         return step.write_done(Value::boolean(found));
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::Has, map, key, Value::NULL, step)
 }
 
@@ -4319,12 +4342,17 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    if let Ok(val) = unsafe { map_get_or_null_fast(w, map, key) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    if let Ok(val) = unsafe { map_get_or_null_fast(w, w.get_root(r_map), w.get_root(r_key)) } {
+        w.pop_roots_to(mark);
         return step.write_done(val);
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::GetOrNull, map, key, Value::NULL, step)
 }
 
@@ -4338,12 +4366,17 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    if let Ok(val) = unsafe { map_get_fast(w, map, key) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    if let Ok(val) = unsafe { map_get_fast(w, w.get_root(r_map), w.get_root(r_key)) } {
+        w.pop_roots_to(mark);
         return step.write_done(val);
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::Get, map, key, Value::NULL, step)
 }
 
@@ -4360,13 +4393,21 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    let val = value_from_parts(val_hdr, val_pay);
-    if let Ok(prev) = unsafe { map_set_fast(w, map, key, val) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    let r_val = w.push_root(value_from_parts(val_hdr, val_pay));
+    if let Ok(prev) =
+        unsafe { map_set_fast(w, w.get_root(r_map), w.get_root(r_key), w.get_root(r_val)) }
+    {
+        w.pop_roots_to(mark);
         return step.write_done(prev);
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    let val = w.get_root(r_val);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::SetReturningPrev, map, key, val, step)
 }
 
@@ -4380,12 +4421,17 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    if let Ok(removed) = unsafe { map_remove_fast(w, map, key) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    if let Ok(removed) = unsafe { map_remove_fast(w, w.get_root(r_map), w.get_root(r_key)) } {
+        w.pop_roots_to(mark);
         return step.write_done(removed);
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::Remove, map, key, Value::NULL, step)
 }
 
@@ -4401,13 +4447,21 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let map = value_from_parts(map_hdr, map_pay);
-    let key = value_from_parts(key_hdr, key_pay);
-    let def = value_from_parts(def_hdr, def_pay);
-    if let Ok(val) = unsafe { map_get_or_insert_fast(w, map, key, def) } {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_map = w.push_root(value_from_parts(map_hdr, map_pay));
+    let r_key = w.push_root(value_from_parts(key_hdr, key_pay));
+    let r_def = w.push_root(value_from_parts(def_hdr, def_pay));
+    if let Ok(val) = unsafe {
+        map_get_or_insert_fast(w, w.get_root(r_map), w.get_root(r_key), w.get_root(r_def))
+    } {
+        w.pop_roots_to(mark);
         return step.write_done(val);
     }
+    let map = w.get_root(r_map);
+    let key = w.get_root(r_key);
+    let def = w.get_root(r_def);
+    w.pop_roots_to(mark);
     start_map_op_driver(w, MapOpKind::GetOrInsert, map, key, def, step)
 }
 
@@ -4423,7 +4477,7 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     if let Ok(ord) = unsafe { compare_structural_fast(w, compare_iface, lhs, rhs) } {
@@ -4458,12 +4512,19 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
-    let val = value_from_parts(val_hdr, val_pay);
-    let state = value_from_parts(state_hdr, state_pay);
-    if unsafe { hash_structural_fast(w, hash_iface, val, state) }.is_ok() {
+    let step = unsafe { init_step_out(step) };
+    let mark = w.root_mark();
+    let r_val = w.push_root(value_from_parts(val_hdr, val_pay));
+    let r_state = w.push_root(value_from_parts(state_hdr, state_pay));
+    if unsafe { hash_structural_fast(w, hash_iface, w.get_root(r_val), w.get_root(r_state)) }
+        .is_ok()
+    {
+        w.pop_roots_to(mark);
         return step.write_done(Value::NULL);
     }
+    let val = w.get_root(r_val);
+    let state = w.get_root(r_state);
+    w.pop_roots_to(mark);
     start_with_2_roots(
         w,
         val,
@@ -4497,7 +4558,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     match unsafe { dispatch_binary_op_fast(w, op_ifaces, op_tag, lhs, rhs) } {
@@ -4582,7 +4643,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
             value_from_parts(json_hdr, json_pay),
             ty,
             false,
-            &mut *step,
+            init_step_out(step),
         )
     }
 }
@@ -4601,7 +4662,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_structural_start(
             value_from_parts(json_hdr, json_pay),
             ty,
             true,
-            &mut *step,
+            init_step_out(step),
         )
     }
 }
@@ -4648,7 +4709,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
             value_from_parts(val_hdr, val_pay),
             ty,
             false,
-            &mut *step,
+            init_step_out(step),
         )
     }
 }
@@ -4667,7 +4728,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_structural_start(
             value_from_parts(val_hdr, val_pay),
             ty,
             true,
-            &mut *step,
+            init_step_out(step),
         )
     }
 }

@@ -29,7 +29,7 @@ use std::{
 use ::http::{
     HeaderMap, HeaderName, HeaderValue, Method, Request as HttpRequest, Response as HttpResponse,
     StatusCode, Uri,
-    header::{AUTHORIZATION, COOKIE, HOST, LOCATION},
+    header::{AUTHORIZATION, COOKIE, HOST, LOCATION, PROXY_AUTHORIZATION},
 };
 use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, BigInt, Bigint, Bytes, Func, Map, Str};
 use bex2_async_io::{
@@ -446,6 +446,7 @@ async fn execute_http_request(
                 if origin_key(&current_url) != origin_key(&next_url) {
                     headers.retain(|(k, _)| {
                         !k.eq_ignore_ascii_case(AUTHORIZATION.as_str())
+                            && !k.eq_ignore_ascii_case(PROXY_AUTHORIZATION.as_str())
                             && !k.eq_ignore_ascii_case(COOKIE.as_str())
                     });
                 }

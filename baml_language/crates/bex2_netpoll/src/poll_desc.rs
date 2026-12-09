@@ -318,6 +318,17 @@ impl PollDirectionGate {
         self.readiness.load(Ordering::Acquire) >> 1
     }
 
+    /// Clears `READY_BIT` iff `readiness_gen` still equals `expected_gen` (meaning
+    /// no newer readiness edge arrived since `expected_gen` was snapshotted).
+    #[inline]
+    fn clear_ready_if_gen(&self, expected_gen: u64) {
+        let expected = (expected_gen << 1) | READY_BIT;
+        let cleared = expected_gen << 1;
+        let _ =
+            self.readiness
+                .compare_exchange(expected, cleared, Ordering::AcqRel, Ordering::Acquire);
+    }
+
     #[inline]
     fn bump_gen_and_mark_ready(&self) {
         let mut cur = self.readiness.load(Ordering::Acquire);
@@ -548,6 +559,13 @@ impl PollDescriptor {
         self.dir(mode).readiness_gen()
     }
 
+    /// Clears `READY_BIT` on `mode` iff `readiness_gen` still equals `expected_gen`
+    /// (used after a non-blocking syscall returned `WouldBlock`).
+    #[inline]
+    pub fn clear_ready_if_gen(&self, mode: PollMode, expected_gen: u64) {
+        self.dir(mode).clear_ready_if_gen(expected_gen);
+    }
+
     #[inline]
     fn dir(&self, mode: PollMode) -> &PollDirectionGate {
         match mode {
@@ -663,6 +681,36 @@ impl PollDescriptor {
         waker: &Waker,
         active_waiters: &AtomicUsize,
     ) -> (Poll<io::Result<()>>, u64) {
+        self.poll_waker_ready_with_dedup(
+            mode,
+            expected_seq,
+            observed_gen,
+            prev_waiter_id,
+            true,
+            waker,
+            active_waiters,
+        )
+    }
+
+    /// Like [`Self::poll_waker_ready`], controlling whether an initial registration
+    /// (`prev_waiter_id == 0`) deduplicates against an existing entry with the same `Waker`.
+    ///
+    /// Tracked futures (`ReadSliceFuture`, `WriteSliceFuture`, `ReadyFuture`, etc.) that
+    /// call [`Self::clear_waker`] on `Drop` MUST pass `dedup_waker = false` so two futures
+    /// sharing a task waker (e.g. inside `select!` or `join!`) receive independent waiter IDs
+    /// and dropping one never cancels the other. Untracked callers that discard the returned
+    /// ID pass `dedup_waker = true`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn poll_waker_ready_with_dedup(
+        &self,
+        mode: PollMode,
+        expected_seq: Option<u64>,
+        observed_gen: Option<u64>,
+        prev_waiter_id: u64,
+        dedup_waker: bool,
+        waker: &Waker,
+        active_waiters: &AtomicUsize,
+    ) -> (Poll<io::Result<()>>, u64) {
         let dir = self.dir(mode);
         let mut list = dir.waiters.lock().unwrap();
 
@@ -707,8 +755,8 @@ impl PollDescriptor {
                     return (Poll::Pending, prev_waiter_id);
                 }
             }
-        } else {
-            // Untracked caller (e.g., `hyper::rt::Read`): deduplicate identical wakers.
+        } else if dedup_waker {
+            // Untracked caller: deduplicate identical wakers.
             for entry in &list.entries {
                 if let WaiterEntry::Waker { id, waker: w } = entry
                     && w.will_wake(waker)

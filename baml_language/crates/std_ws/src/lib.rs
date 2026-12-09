@@ -397,8 +397,10 @@ async fn run_ws_driver(
 
         ws.get_mut().set_cx(cx);
         let mut made_progress = true;
+        let mut read_skipped = false;
         while made_progress {
             made_progress = false;
+            read_skipped = false;
 
             // 1. Flush any previously buffered outgoing frame.
             if pending_flush {
@@ -486,7 +488,9 @@ async fn run_ws_driver(
                 let g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
                 g.incoming.len() < MAX_INCOMING_QUEUE
             };
-            if can_read {
+            if !can_read {
+                read_skipped = true;
+            } else {
                 match ws.read() {
                     Ok(WsMessage::Text(text)) => {
                         let waker = {
@@ -517,8 +521,16 @@ async fn run_ws_driver(
                             |f| close_event(u16::from(f.code), f.reason.as_str().to_string()),
                         );
                         // Best-effort flush any queued close-echo frame.
-                        let _ = ws.flush();
+                        let flush_res = ws.flush();
                         ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            match flush_res {
+                                Ok(()) => ack.complete(Ok(())),
+                                Err(_) => ack.complete(Err(
+                                    "WebSocket send failed: the connection is closed".to_string(),
+                                )),
+                            }
+                        }
                         state.finish_driver(close, None);
                         return Poll::Ready(());
                     }
@@ -537,11 +549,19 @@ async fn run_ws_driver(
                     Err(e) if is_would_block(&e) => {}
                     Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
                         ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Err(
+                                "WebSocket send failed: the connection is closed".to_string()
+                            ));
+                        }
                         state.finish_driver(close_event(1006, String::new()), None);
                         return Poll::Ready(());
                     }
                     Err(e) => {
                         ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Err(format!("WebSocket send failed: {e}")));
+                        }
                         state.finish_driver(
                             close_event(1006, String::new()),
                             Some(format!("WebSocket receive failed: {e}")),
@@ -566,7 +586,9 @@ async fn run_ws_driver(
             state.finish_driver(close_event(1006, String::new()), None);
             return Poll::Ready(());
         }
-        if !pending_flush && !g.outgoing.is_empty() {
+        if (!pending_flush && !g.outgoing.is_empty())
+            || (read_skipped && g.incoming.len() < MAX_INCOMING_QUEUE)
+        {
             cx.waker().wake_by_ref();
         } else {
             g.driver_waker = Some(cx.waker().clone());
@@ -814,13 +836,25 @@ impl std::future::Future for NextWsFrameFuture {
 impl Drop for NextWsFrameFuture {
     fn drop(&mut self) {
         if let Some(id) = self.reader_id.take() {
-            let mut g = self
-                .inner
-                .chan
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id) {
-                g.reader_wakers.remove(pos);
+            let next_waker = {
+                let mut g = self
+                    .inner
+                    .chan
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id) {
+                    g.reader_wakers.remove(pos);
+                    None
+                } else if !g.incoming.is_empty() || g.recv_closed {
+                    // Our waiter was already popped to consume a frame/close; relay wakeup to
+                    // the next waiting reader so it does not stall.
+                    g.reader_wakers.pop_front().map(|(_, w)| w)
+                } else {
+                    None
+                }
+            };
+            if let Some(w) = next_waker {
+                w.wake();
             }
         }
     }

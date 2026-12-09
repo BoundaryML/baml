@@ -524,6 +524,12 @@ fn torture_native_future_task_concurrent_execution_and_cancellation() {
         let deadline = Instant::now() + Duration::from_secs(5);
         while (COMPLETED.load(Ordering::Relaxed) < 32
             || CANCELLED_DROPS.load(Ordering::Relaxed) < 16
+            || !handles
+                .iter()
+                .all(bex2_scheduler::NativeFutureHandle::is_completed)
+            || !cancel_handles
+                .iter()
+                .all(bex2_scheduler::NativeFutureHandle::is_completed)
             || C_ABI_DROPPED.load(Ordering::Relaxed) < 16)
             && Instant::now() < deadline
         {

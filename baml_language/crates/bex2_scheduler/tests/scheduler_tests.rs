@@ -1249,6 +1249,7 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
 /// `NB-93`/`NB-94`: Attempting to park (`return_to_scheduler`) while
 /// `worker.ext.rust_depth != 0` immediately aborts via `baml_rt_park_invalid_state`.
 #[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn nb93_park_with_nonzero_rust_depth_hard_traps() {
     if std::env::var_os("BAML_NB93_TRAP_CHILD").is_some() {
         unsafe extern "C" fn park_with_rust_depth(

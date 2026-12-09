@@ -157,6 +157,22 @@ impl InFlightGuard<'_> {
     pub fn prepare_write(&self) -> u64 {
         self.prepare(PollMode::Write)
     }
+
+    /// Lock-free snapshot of the current monotonic `readiness_gen` for `mode`
+    /// without clearing `READY_BIT`.
+    #[inline]
+    pub fn readiness_gen(&self, mode: PollMode) -> u64 {
+        // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
+        unsafe { &*self.desc }.readiness_gen(mode)
+    }
+
+    /// Clears `READY_BIT` on `mode` iff `readiness_gen` is still `expected_gen`
+    /// (called only after a non-blocking syscall returned `WouldBlock`).
+    #[inline]
+    pub fn clear_ready_if_gen(&self, mode: PollMode, expected_gen: u64) {
+        // SAFETY: Holding `in_flight` ref guarantees `self.desc` is alive at its exact `fd_generation`.
+        unsafe { &*self.desc }.clear_ready_if_gen(mode, expected_gen);
+    }
 }
 
 #[cfg(not(baml_loom))]
@@ -283,18 +299,18 @@ impl OwnedPollHandle {
             );
         }
         // SAFETY: Non-moving slab pointer.
-        unsafe { &*self.desc }.poll_waker_ready(
+        unsafe { &*self.desc }.poll_waker_ready_with_dedup(
             mode,
             Some(self.fd_generation),
             Some(observed_gen),
             prev_waiter_id,
+            false,
             cx.waker(),
             &self.poller.active_waiters,
         )
     }
 
-    /// Generation-checked multi-waiter edge readiness poll (for standalone `readable()`/`writable()`
-    /// or `ProcExitHandle`).
+    /// Generation-checked multi-waiter edge readiness poll (for standalone `readable()`/`writable()`).
     #[inline]
     pub fn poll_ready(
         &self,
@@ -312,14 +328,39 @@ impl OwnedPollHandle {
             );
         }
         // SAFETY: Non-moving slab pointer.
-        unsafe { &*self.desc }.poll_waker_ready(
+        unsafe { &*self.desc }.poll_waker_ready_with_dedup(
             mode,
             Some(self.fd_generation),
             None,
             prev_waiter_id,
+            false,
             cx.waker(),
             &self.poller.active_waiters,
         )
+    }
+
+    /// Untracked generation-checked edge readiness poll deduplicating identical wakers
+    /// (for callers like `ProcExitHandle::poll_exit` that do not store a `waiter_id`).
+    #[inline]
+    pub fn poll_ready_dedup(&self, mode: PollMode, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        if self.desc.is_null() {
+            return Poll::Ready(Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "descriptor is closed",
+            )));
+        }
+        // SAFETY: Non-moving slab pointer.
+        unsafe { &*self.desc }
+            .poll_waker_ready_with_dedup(
+                mode,
+                Some(self.fd_generation),
+                None,
+                0,
+                true,
+                cx.waker(),
+                &self.poller.active_waiters,
+            )
+            .0
     }
 
     /// Generation-checked removal of a registered waker on future `Drop`.
@@ -408,7 +449,7 @@ impl ProcExitHandle {
         if (desc.flags.load(Ordering::Acquire) & POLL_DESC_FLAG_PROC_EXITED) != 0 {
             return Poll::Ready(Ok(()));
         }
-        match handle.poll_ready(PollMode::Read, 0, cx).0 {
+        match handle.poll_ready_dedup(PollMode::Read, cx) {
             Poll::Ready(res) => Poll::Ready(res),
             Poll::Pending => {
                 if (desc.flags.load(Ordering::Acquire) & POLL_DESC_FLAG_PROC_EXITED) != 0 {

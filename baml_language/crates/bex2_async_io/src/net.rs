@@ -616,7 +616,7 @@ impl AsyncTcpStream {
     #[cfg(unix)]
     fn try_read_with_gen(&self, buf: &mut [u8]) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_read();
+        let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
         loop {
             // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid writable memory.
@@ -626,6 +626,9 @@ impl AsyncTcpStream {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -641,7 +644,7 @@ impl AsyncTcpStream {
     #[cfg(all(unix, feature = "hyper"))]
     fn try_read_raw_with_gen(&self, dst: *mut u8, len: usize) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_read();
+        let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
         loop {
             // SAFETY: Holding `in_flight` ref; caller guarantees `dst..dst+len` is writable.
@@ -651,6 +654,9 @@ impl AsyncTcpStream {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -669,7 +675,7 @@ impl AsyncTcpStream {
     #[cfg(unix)]
     fn try_write_with_gen(&self, buf: &[u8]) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_write();
+        let obs_gen = guard.readiness_gen(PollMode::Write);
         let fd = guard.raw_fd() as RawFd;
         loop {
             // SAFETY: Holding generation-checked `in_flight` ref; `buf` is valid readable memory.
@@ -679,6 +685,9 @@ impl AsyncTcpStream {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -759,7 +768,6 @@ impl AsyncTcpStream {
             mode: PollMode::Read,
             observed_gen: None,
             registered_waker: 0,
-            armed: false,
         }
         .await
     }
@@ -772,7 +780,6 @@ impl AsyncTcpStream {
             mode: PollMode::Read,
             observed_gen: Some(observed_gen),
             registered_waker: 0,
-            armed: false,
         }
         .await
     }
@@ -784,7 +791,6 @@ impl AsyncTcpStream {
             mode: PollMode::Write,
             observed_gen: None,
             registered_waker: 0,
-            armed: false,
         }
         .await
     }
@@ -795,32 +801,12 @@ struct ReadyFuture<'a> {
     mode: PollMode,
     observed_gen: Option<u64>,
     registered_waker: u64,
-    armed: bool,
 }
 
 impl Future for ReadyFuture<'_> {
     type Output = io::Result<()>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        if self.armed {
-            // We were woken after parking on edge-triggered `PollDescriptor`. Clear any leftover
-            // waker in case of spurious poll and return `Ready` so the caller retries its syscall!
-            if self.registered_waker != 0 {
-                let _ = self
-                    .inner
-                    .handle
-                    .clear_waker(self.mode, self.registered_waker);
-                self.registered_waker = 0;
-            }
-            return if self.inner.handle.is_closed() {
-                Poll::Ready(Err(io::Error::new(
-                    io::ErrorKind::BrokenPipe,
-                    "descriptor is closed",
-                )))
-            } else {
-                Poll::Ready(Ok(()))
-            };
-        }
         let (res, waiter_id) = if let Some(obs_gen) = self.observed_gen {
             self.inner
                 .handle
@@ -830,10 +816,7 @@ impl Future for ReadyFuture<'_> {
                 .handle
                 .poll_ready(self.mode, self.registered_waker, cx)
         };
-        if res.is_pending() {
-            self.registered_waker = waiter_id;
-            self.armed = true;
-        }
+        self.registered_waker = waiter_id;
         res
     }
 }
@@ -903,7 +886,7 @@ impl Future for ConnectFuture<'_> {
                         return Poll::Ready(Err(e));
                     }
                 };
-                let obs_gen = guard.prepare_write();
+                let obs_gen = guard.readiness_gen(PollMode::Write);
                 let raw_fd = guard.raw_fd() as RawFd;
                 if let Some(so_err) = match sys_sock::take_so_error(raw_fd) {
                     Ok(v) => v,
@@ -917,7 +900,10 @@ impl Future for ConnectFuture<'_> {
                 }
                 let conn = match sys_sock::getpeername(raw_fd) {
                     Ok(_) => true,
-                    Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => false,
+                    Err(e) if e.raw_os_error() == Some(libc::ENOTCONN) => {
+                        guard.clear_ready_if_gen(PollMode::Write, obs_gen);
+                        false
+                    }
                     Err(e) => {
                         self.registered_waker = 0;
                         return Poll::Ready(Err(e));
@@ -1269,7 +1255,7 @@ impl AsyncTcpListener {
     #[cfg(unix)]
     fn try_accept_with_gen(&self) -> Result<(AsyncTcpStream, SocketAddr), (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_read();
+        let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
         loop {
             // SAFETY: Zeroed storage.
@@ -1298,6 +1284,9 @@ impl AsyncTcpListener {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -1485,7 +1474,7 @@ impl AsyncUdpSocket {
         target: SocketAddr,
     ) -> Result<usize, (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_write();
+        let obs_gen = guard.readiness_gen(PollMode::Write);
         let fd = guard.raw_fd() as RawFd;
         let (storage, len) = sys_sock::socket_addr_to_storage(target);
         loop {
@@ -1505,6 +1494,9 @@ impl AsyncUdpSocket {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Write, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -1536,7 +1528,7 @@ impl AsyncUdpSocket {
         buf: &mut [u8],
     ) -> Result<(usize, SocketAddr), (io::Error, u64)> {
         let guard = self.inner.handle.try_acquire().map_err(|e| (e, 0))?;
-        let obs_gen = guard.prepare_read();
+        let obs_gen = guard.readiness_gen(PollMode::Read);
         let fd = guard.raw_fd() as RawFd;
         loop {
             // SAFETY: Zeroed storage.
@@ -1560,6 +1552,9 @@ impl AsyncUdpSocket {
             }
             let err = io::Error::last_os_error();
             if err.kind() != io::ErrorKind::Interrupted {
+                if err.kind() == io::ErrorKind::WouldBlock {
+                    guard.clear_ready_if_gen(PollMode::Read, obs_gen);
+                }
                 return Err((err, obs_gen));
             }
         }
@@ -1612,7 +1607,6 @@ impl AsyncUdpSocket {
             mode: PollMode::Read,
             observed_gen: None,
             registered_waker: 0,
-            armed: false,
         }
         .await
     }
@@ -1624,7 +1618,6 @@ impl AsyncUdpSocket {
             mode: PollMode::Read,
             observed_gen: Some(observed_gen),
             registered_waker: 0,
-            armed: false,
         }
         .await
     }
