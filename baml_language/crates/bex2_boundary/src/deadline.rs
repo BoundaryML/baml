@@ -1,11 +1,10 @@
 //! Deadlines (`timeout_ms`): one timer thread that cancels a call with
 //! cause `TimedOut` (`engine::CallCtl::cancel(engine, CAUSE_TIMED_OUT)`).
 //!
-//! **Seam.** Track B owns this file. Ported from the old `deadline.rs`
-//! (2d7a79548e): an ordered map of `(deadline, seq) → call` entries and a
+//! An ordered map of `(deadline, seq) → call` entries and a
 //! condition variable, on one library thread started on first use. A call
 //! that finishes removes its entry ([`DeadlineTimer::disarm`]), so finished
-//! calls hold no memory here. Firing a cancel token is safe from any thread
+//! calls hold no memory here. Cancelling a call is safe from any thread
 //! and touches no BAML memory. The runtime's own timers are polled by
 //! workers, which are late when every worker computes; this thread is not.
 

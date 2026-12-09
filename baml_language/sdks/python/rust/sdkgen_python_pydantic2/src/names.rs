@@ -114,7 +114,27 @@ pub(crate) struct PythonNames {
     renames: Vec<IdentifierRename>,
     /// How each declared class crosses the boundary.
     class_crossings: HashMap<Name, ClassCrossing>,
+    /// The native back end: its generated code also binds the names in
+    /// [`NATIVE_HELPER_NAMES`], and the root exports `init_native`.
+    native: bool,
+    /// Per free function whose signature reads `T.Item`, its signature once
+    /// per implementation (the `.pyi` overloads). Read from the pool before
+    /// its projections are erased.
+    projection_instances: HashMap<Name, Vec<baml_sdkgen_types::ProjectionInstance>>,
+    /// Per class, the methods of its interface implementations (native back
+    /// end only), for its views.
+    interface_methods: HashMap<Name, Vec<baml_sdkgen_types::ExportedMethod>>,
 }
+
+/// Names the native back end's generated code binds in a leaf (module
+/// aliases and the omitted-argument sentinel). Parameters and leaf symbols
+/// are allocated around them, so a BAML name can never shadow one.
+/// The runtime and codec modules the native back end adds to the package
+/// root, reserved there as symbol and namespace names.
+pub(crate) const NATIVE_MODULE_NAMES: &[&str] = &["_baml_codecs", "_baml_native"];
+
+pub(crate) const NATIVE_HELPER_NAMES: &[&str] =
+    &["_baml_c", "_baml_rt", "_baml_UNSET", "_baml_extra"];
 
 #[derive(Clone)]
 struct Entry {
@@ -156,8 +176,11 @@ fn host_control_param(spelling: &str) -> Option<IdentifierRenameReason> {
 }
 
 impl PythonNames {
-    pub(crate) fn build(pool: &SymbolPool, convention: NamingConvention) -> Self {
+    /// The names of every binding, for the native back end when `native`
+    /// (more reserved names; the default back end's names are unchanged).
+    pub(crate) fn build_for(pool: &SymbolPool, convention: NamingConvention, native: bool) -> Self {
         let mut names = Self {
+            native,
             convention,
             module_segments: HashMap::new(),
             symbol_names: HashMap::new(),
@@ -167,11 +190,16 @@ impl PythonNames {
             param_names: HashMap::new(),
             generic_names: HashMap::new(),
             renames: Vec::new(),
+            projection_instances: HashMap::new(),
+            interface_methods: HashMap::new(),
             class_crossings: pool
                 .iter()
                 .filter_map(|(name, symbol)| match symbol {
                     Symbol::Class(class) => Some((name.clone(), class.crossing)),
-                    Symbol::Enum(_) | Symbol::TypeAlias(_) | Symbol::Function(_) => None,
+                    Symbol::Enum(_)
+                    | Symbol::TypeAlias(_)
+                    | Symbol::Function(_)
+                    | Symbol::Interface(_) => None,
                 })
                 .collect(),
         };
@@ -267,6 +295,51 @@ impl PythonNames {
             })
     }
 
+    /// The `.pyi` overloads of the free function `key`, when its signature
+    /// reads `T.Item`; empty otherwise.
+    pub(crate) fn projection_instances(
+        &self,
+        key: &Name,
+    ) -> &[baml_sdkgen_types::ProjectionInstance] {
+        self.projection_instances
+            .get(key)
+            .map_or(&[], Vec::as_slice)
+    }
+
+    /// Record each free function's `T.Item` overloads from the pool as it
+    /// was before `without_projections`.
+    pub(crate) fn set_projection_instances(&mut self, pool: &SymbolPool) {
+        /// More overloads than this and the signature keeps `typing.Any`.
+        const LIMIT: usize = 16;
+        self.projection_instances = pool
+            .iter()
+            .filter_map(|(name, symbol)| match symbol {
+                Symbol::Function(function) => {
+                    baml_sdkgen_types::projection_instances(pool, function, LIMIT)
+                        .map(|instances| (name.clone(), instances))
+                }
+                _ => None,
+            })
+            .collect();
+    }
+
+    /// The methods of `class`'s interface implementations, empty unless
+    /// the native back end set them.
+    pub(crate) fn interface_methods(&self, class: &Name) -> &[baml_sdkgen_types::ExportedMethod] {
+        self.interface_methods.get(class).map_or(&[], Vec::as_slice)
+    }
+
+    /// Record the methods of interface implementations, by class.
+    pub(crate) fn set_interface_methods(&mut self, exported: &[baml_sdkgen_types::ExportedMethod]) {
+        self.interface_methods.clear();
+        for method in exported {
+            self.interface_methods
+                .entry(method.class.clone())
+                .or_default()
+                .push(method.clone());
+        }
+    }
+
     pub(crate) fn generic<'a>(&'a self, owner: &str, raw: &str) -> std::borrow::Cow<'a, str> {
         self.generic_names
             .get(&(owner.to_string(), raw.to_string()))
@@ -320,11 +393,23 @@ impl PythonNames {
                     }
                 })
                 .collect();
-            let reserved = if parent.is_empty() {
+            let mut reserved = if parent.is_empty() {
                 vec!["_invocation_types", "trace", "experimental", "BamlOptions"]
             } else {
                 vec![]
             };
+            if self.native {
+                // A leaf binds the helper aliases as module attributes, which
+                // a child namespace of that name would lose to; a directory
+                // named `__init__` is the package itself.
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                reserved.push("__init__");
+                if parent.is_empty() {
+                    // The root also binds the modules and the loader.
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                    reserved.push("init_native");
+                }
+            }
             for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
                 let mut key = parent.clone();
                 key.push(entry.raw.clone());
@@ -353,6 +438,7 @@ impl PythonNames {
                         Symbol::Enum(_) => ("enum", Case::UpperCamel),
                         Symbol::TypeAlias(_) => ("type alias", Case::UpperCamel),
                         Symbol::Function(_) => ("function", Case::Snake),
+                        Symbol::Interface(_) => ("interface", Case::UpperCamel),
                     };
                     let fqn = name.to_string();
                     Entry {
@@ -373,6 +459,16 @@ impl PythonNames {
             let mut reserved = LEAF_HELPER_NAMES.to_vec();
             if leaf.segments.is_empty() {
                 reserved.extend(["BamlOptions", "trace", "experimental"]);
+            }
+            if self.native {
+                reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+                if leaf.segments.is_empty() {
+                    // The root binds these modules as attributes: a symbol of
+                    // that name would replace the module (`from . import
+                    // _baml_codecs` would then give the function).
+                    reserved.push("init_native");
+                    reserved.extend(NATIVE_MODULE_NAMES.iter().copied());
+                }
             }
             for (entry, generated, reason) in allocate(primaries, &reserved, self.convention) {
                 used.insert(generated.clone());
@@ -487,6 +583,7 @@ impl PythonNames {
                     );
                 }
                 Symbol::TypeAlias(_) => {}
+                Symbol::Interface(_) => {}
             }
         }
     }
@@ -600,11 +697,14 @@ impl PythonNames {
                 }
             })
             .collect();
-        let reserved = if instance {
+        let mut reserved = if instance {
             vec!["self", "_baml", "_types"]
         } else {
             vec!["_baml", "_types"]
         };
+        if self.native {
+            reserved.extend(NATIVE_HELPER_NAMES.iter().copied());
+        }
         for (entry, generated, reason) in allocate(entries, &reserved, self.convention) {
             self.param_names
                 .insert((fqn.to_string(), entry.raw.clone()), generated.clone());

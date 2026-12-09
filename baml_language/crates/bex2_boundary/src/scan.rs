@@ -2,11 +2,9 @@
 //! building anything: handles (to pin), host value tokens and host function
 //! ids (to report dropped exactly once, README "Host values").
 //!
-//! **Seam.** Track C owns this file (phase 1 decision 5: it walks bytes by
-//! type exactly as the decoder does, and must stay in step with it: same
-//! tags, same union rule). Track B only consumes [`Found`] and
-//! [`ScanPlan`]. It reads types through `program.rs` only. The old
-//! `scan.rs` (2d7a79548e) is the reference, ported onto [`Ty`].
+//! It walks bytes by type exactly as the decoder does, and must stay in step
+//! with it: same tags, same union rule. The library consumes [`Found`] and
+//! [`ScanPlan`]; types are read through `program.rs` only.
 //!
 //! It touches no BAML memory and needs no worker, so it runs on any thread.
 //! It follows the decoder's layout exactly but is lenient where the decoder
@@ -282,8 +280,8 @@ impl<'p, 'a> Scan<'p, 'a> {
                     self.charge(depth)?;
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
-                    let member = ms.get(idx).ok_or(())?;
-                    self.typed(member, depth + 1)
+                    let written = *self.program.canonical_order(ms).get(idx).ok_or(())?;
+                    self.typed(&ms[written], depth + 1)
                 }
                 [only] if next != Some(dyn_tag::NULL) => self.dynamic_as(only, depth),
                 _ => self.dynamic(depth),
@@ -422,8 +420,8 @@ impl<'p, 'a> Scan<'p, 'a> {
                     self.charge(depth)?;
                     let _ = self.u8()?;
                     let idx = self.u32()? as usize;
-                    let member = members.get(idx).ok_or(())?;
-                    return self.typed(member, depth + 1);
+                    let written = *self.program.canonical_order(members).get(idx).ok_or(())?;
+                    return self.typed(&members[written], depth + 1);
                 }
                 return self.dynamic(depth);
             }

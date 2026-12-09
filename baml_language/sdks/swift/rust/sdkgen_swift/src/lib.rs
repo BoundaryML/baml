@@ -69,6 +69,7 @@ fn to_source_code_with_optional_metadata(
     baml_bytecode: &[u8],
     embedded_baml_toml: Option<&str>,
 ) -> HashMap<PathBuf, String> {
+    let pool = &baml_sdkgen_types::without_projections(pool);
     let mut out: HashMap<PathBuf, String> = HashMap::new();
 
     out.insert(
@@ -154,6 +155,8 @@ fn to_source_code_with_optional_metadata(
                 }
             }
             Symbol::Enum(enum_) => Some(render_enum(enum_, key)),
+            // An interface is a table for generators, never emitted.
+            Symbol::Interface(_) => continue,
             Symbol::TypeAlias(alias) => {
                 if ctx.supported_aliases.contains(&fqn) {
                     render_alias(alias, key, &ctx)

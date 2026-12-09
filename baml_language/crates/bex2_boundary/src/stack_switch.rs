@@ -7,8 +7,7 @@
 //! this module's small frame.
 //!
 //! Compiled as `crate::stack_switch` on aarch64 (from `lib.rs`) and as
-//! `engine::stack_switch_x86` on x86-64 (from `engine.rs`, so the frozen
-//! module list stays as it is).
+//! `engine::stack_switch_x86` on x86-64 (declared in `engine.rs`).
 
 use std::{
     ffi::c_void,

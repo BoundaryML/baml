@@ -10,6 +10,11 @@ pub enum Symbol {
     Class(Class),
     Enum(Enum),
     TypeAlias(TypeAlias),
+    /// A BAML interface with its associated types and the implementations
+    /// the program's packages declare. No generator has to emit it: it is
+    /// the table a generator reads to type an associated-type projection
+    /// (`T.Item`).
+    Interface(Interface),
 }
 
 /// Where the symbol was defined in user BAML source.
@@ -50,6 +55,101 @@ pub struct Function {
     /// Source-origin info: the defining `.baml` file and byte span start.
     /// Used by the emitter to order symbols deterministically within a leaf.
     pub origin: Origin,
+}
+
+/// A BAML interface: the table behind an associated-type projection
+/// (`T.Item` with `T extends Source`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Interface {
+    pub name: super::Name,
+    /// The interface's own generic parameters (`Converter<T>`), in
+    /// declaration order. `Self` is not among them.
+    pub generic_params: Vec<baml_base::Name>,
+    /// Its associated types, in declaration order.
+    pub associated_types: Vec<AssociatedType>,
+    /// The name its methods' signatures give the implementing type
+    /// (`Self`).
+    pub self_param: baml_base::Name,
+    /// Its methods, required and default, in declaration order; their
+    /// signatures over `self_param` and `generic_params`.
+    pub methods: Vec<InterfaceMethod>,
+    /// Every implementation of it in the program, in package order, then
+    /// in each package's order.
+    pub implementations: Vec<Implementation>,
+    pub origin: Origin,
+}
+
+/// An interface's associated type (`type Item;`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct AssociatedType {
+    pub name: baml_base::Name,
+    /// The interface its value must implement, when it is bounded.
+    pub bound: Option<super::InterfaceBound>,
+    pub default: Option<super::Ty>,
+}
+
+/// One implementation of an interface: the implementor's pattern and what
+/// it binds each associated type to.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Implementation {
+    /// The implementing type. For a generic implementation
+    /// (`impl<T> Source for Box<T>`) it holds `Ty::TypeVar`s of
+    /// `generic_params`.
+    pub for_ty: super::Ty,
+    /// The implementation's own generic parameters, in declaration order.
+    pub generic_params: Vec<baml_base::Name>,
+    /// The interface's generic arguments it implements (`Converter<int>`).
+    pub interface_args: Vec<super::Ty>,
+    /// Each associated type's binding (`type Item = string`), by name. Over
+    /// `generic_params` for a generic implementation.
+    pub associated_types: Vec<(baml_base::Name, super::Ty)>,
+    /// The implementation's methods: those it writes, then the interface's
+    /// defaults it does not write, instantiated for it. How a host reaches
+    /// each one is [`ImplementationMethod::access`].
+    pub methods: Vec<ImplementationMethod>,
+}
+
+/// One method of an interface.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InterfaceMethod {
+    /// The signature; for an instance method `self` is not among the
+    /// arguments, as for a class's instance methods.
+    pub function: Function,
+    pub is_instance: bool,
+    /// The interface gives a body (a default method).
+    pub default: bool,
+}
+
+/// One method of an implementation, as a host may call it on the class.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ImplementationMethod {
+    /// The signature, over the implementation's own type parameters; for an
+    /// instance method `self` is not among the arguments.
+    pub function: Function,
+    pub is_instance: bool,
+    /// The body is the interface's default (the implementation does not
+    /// write the method).
+    pub default: bool,
+    /// Whether `obj.method()` reaches it in BAML, so the host offers it as a
+    /// plain method of the class; otherwise only through the interface's
+    /// view (BAML's `obj.upcast<Interface>().method()`).
+    pub access: MethodAccess,
+}
+
+/// How a host reaches an implementation's method, by BAML's own rule for
+/// `obj.method()` on a class ([`resolve_method_access`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MethodAccess {
+    /// A plain method of the class: one interface gives the name and the
+    /// class has no own method of it.
+    Plain,
+    /// Only through the interface's view: the class's own method takes the
+    /// plain name.
+    ViewOwnMethod,
+    /// Only through the interface's view: two or more of the class's
+    /// implementations give the name (BAML rejects `obj.method()`, E0121),
+    /// whether or not the class has its own method of that name.
+    ViewAmbiguous,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -156,6 +256,160 @@ impl Symbol {
             Symbol::Class(class) => class.walk_all_unions(),
             Symbol::Enum(_) => HashSet::default(),
             Symbol::TypeAlias(type_alias) => type_alias.walk_all_unions(),
+            Symbol::Interface(_) => HashSet::default(),
+        }
+    }
+}
+
+/// Decide, in one place, how a host reaches each implementation's method
+/// ([`ImplementationMethod::access`]), by BAML's rule for `obj.method()` on
+/// a class (`baml_compiler2_hir_ty`, `concrete_member_ambiguity`):
+///
+/// 1. A name two or more of the class's implementations give (different
+///    interfaces, or one interface at different arguments: `Into<string>`
+///    and `Into<int>`) is ambiguous, even when the class has its own method
+///    of that name: view only.
+/// 2. Otherwise the class's own method takes the plain name: the
+///    implementation's is view only.
+/// 3. Otherwise the one implementation's method is plain.
+///
+/// An implementation for a narrower pattern (`Crate<int>` beside
+/// `Crate<T>`) counts for the class: BAML rejects the name on that
+/// instantiation, so the host makes it view only for the class rather than
+/// pick where BAML would refuse.
+pub fn resolve_method_access(pool: &mut SymbolPool) {
+    use std::collections::{HashMap, HashSet};
+    // Per class: per method name, the implementations (interface, its
+    // arguments) that give it.
+    let mut givers: HashMap<super::Name, HashMap<String, HashSet<String>>> = HashMap::new();
+    for symbol in pool.values() {
+        let Symbol::Interface(interface) = symbol else {
+            continue;
+        };
+        for implementation in &interface.implementations {
+            let super::Ty::Class(class, _) = &implementation.for_ty else {
+                continue;
+            };
+            let giver = format!("{}<{:?}>", interface.name, implementation.interface_args);
+            let names = givers.entry(class.clone()).or_default();
+            for method in &interface.methods {
+                names
+                    .entry(method.function.name.to_string())
+                    .or_default()
+                    .insert(giver.clone());
+            }
+        }
+    }
+    let own: HashMap<super::Name, HashSet<String>> = pool
+        .iter()
+        .filter_map(|(name, symbol)| match symbol {
+            Symbol::Class(class) => Some((
+                name.clone(),
+                class
+                    .static_methods
+                    .iter()
+                    .chain(&class.instance_methods)
+                    .map(|m| m.name.to_string())
+                    .collect(),
+            )),
+            _ => None,
+        })
+        .collect();
+    for symbol in pool.values_mut() {
+        let Symbol::Interface(interface) = symbol else {
+            continue;
+        };
+        for implementation in &mut interface.implementations {
+            let super::Ty::Class(class, _) = &implementation.for_ty else {
+                continue;
+            };
+            for method in &mut implementation.methods {
+                let name = method.function.name.to_string();
+                let count = givers
+                    .get(class)
+                    .and_then(|names| names.get(&name))
+                    .map_or(1, HashSet::len);
+                method.access = if count >= 2 {
+                    MethodAccess::ViewAmbiguous
+                } else if own.get(class).is_some_and(|names| names.contains(&name)) {
+                    MethodAccess::ViewOwnMethod
+                } else {
+                    MethodAccess::Plain
+                };
+            }
+        }
+    }
+}
+
+/// The pool as a generator that types no associated-type projection reads
+/// it: without the interface tables, and with each projection `unknown`
+/// ([`super::Ty::projections_unknown`]), as the pool was before it carried
+/// them. Such a generator calls it once at its entry, so neither adds a
+/// module, a name, a file or a type.
+#[must_use]
+pub fn without_projections(pool: &SymbolPool) -> SymbolPool {
+    pool.iter()
+        .filter(|(_, symbol)| !matches!(symbol, Symbol::Interface(_)))
+        .map(|(name, symbol)| (name.clone(), symbol.projections_unknown()))
+        .collect()
+}
+
+impl Symbol {
+    fn projections_unknown(&self) -> Symbol {
+        match self {
+            Symbol::Function(function) => Symbol::Function(function.projections_unknown()),
+            Symbol::Class(class) => Symbol::Class(Class {
+                properties: class
+                    .properties
+                    .iter()
+                    .map(|property| ClassProperty {
+                        ty: property.ty.projections_unknown(),
+                        ..property.clone()
+                    })
+                    .collect(),
+                static_methods: class
+                    .static_methods
+                    .iter()
+                    .map(Function::projections_unknown)
+                    .collect(),
+                instance_methods: class
+                    .instance_methods
+                    .iter()
+                    .map(Function::projections_unknown)
+                    .collect(),
+                ..class.clone()
+            }),
+            Symbol::TypeAlias(alias) => Symbol::TypeAlias(TypeAlias {
+                resolves_to: alias.resolves_to.projections_unknown(),
+                ..alias.clone()
+            }),
+            Symbol::Enum(_) | Symbol::Interface(_) => self.clone(),
+        }
+    }
+}
+
+impl Function {
+    /// This signature with each projection `unknown`, as
+    /// [`without_projections`] gives it.
+    #[must_use]
+    pub fn projections_unknown(&self) -> Function {
+        Function {
+            arguments: self
+                .arguments
+                .iter()
+                .map(|argument| FunctionArgument {
+                    ty: argument.ty.projections_unknown(),
+                    ..argument.clone()
+                })
+                .collect(),
+            return_type: self.return_type.projections_unknown(),
+            throws: self.throws.as_ref().map(super::Ty::projections_unknown),
+            watchers: self
+                .watchers
+                .iter()
+                .map(|(name, ty)| (name.clone(), ty.projections_unknown()))
+                .collect(),
+            ..self.clone()
         }
     }
 }
@@ -171,7 +425,7 @@ pub fn validate_symbol_pool_map_keys(pool: &SymbolPool) -> Result<(), CodegenTyp
         match symbol {
             Symbol::Function(function) => function.validate_map_keys(pool)?,
             Symbol::Class(class) => class.validate_map_keys(pool)?,
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
             Symbol::TypeAlias(alias) => {
                 validate_map_keys_ty(&alias.resolves_to, pool, &mut HashSet::new())?;
             }
@@ -263,6 +517,7 @@ impl WalkAllUnions for Ty {
             | Ty::Resource
             | Ty::PromptAst
             | Ty::Unknown
+            | Ty::AssociatedTypeProjection { .. }
             | Ty::Never
             | Ty::Literal(..) => {}
             Ty::Class(_, args) => {

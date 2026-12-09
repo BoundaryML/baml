@@ -1,5 +1,6 @@
 //! The `baml_lib_*` C functions. The C declarations are in `baml_lib.h` at
-//! the crate root; keep the two in sync.
+//! the crate root, written by hand; `tests/header.rs` fails when the two
+//! disagree (functions, records, constants).
 //!
 //! Every function may be called from any host thread. None of them hands out
 //! a pointer into BAML memory: results are copied into buffers the host passes.

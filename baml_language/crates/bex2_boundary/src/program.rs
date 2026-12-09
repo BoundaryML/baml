@@ -1,8 +1,7 @@
 //! The type model: every fact about the program's functions and types that
 //! the rest of the library reads, built once at `baml_lib_init`.
 //!
-//! **Seam (frozen for phase 1, plus seam change 1).** Track A owns this file
-//! and `describe.rs`; the decoder, the encoder, the library and the host
+//! The decoder, the encoder, the library and the host
 //! functions read types only through [`Program`], [`Function`], [`TypeDef`]
 //! and [`Ty`]. Nobody outside this file looks at `TypeObject`, `RealizedTy`,
 //! `TyTemplate` or the export table.
@@ -73,7 +72,7 @@ pub enum Ty {
     Literal(Lit),
     /// A class `describe` lists with its fields, not generic.
     Class(TypeId),
-    /// A class that crosses as a handle (private field, Rust-backed, ...).
+    /// A class that crosses as a handle: a Rust-backed class (`rust class`).
     Opaque(TypeId),
     Enum(TypeId),
     /// One variant of an enum, as a type.
@@ -97,7 +96,7 @@ pub enum Ty {
     Erased,
     /// `reflect.Type`: refused in both directions.
     Type,
-    /// Seam change 1. The i-th type parameter of the enclosing generic
+    /// The i-th type parameter of the enclosing generic
     /// declaration:
     /// - in a function's signature, slot `i` of the function's frame, as
     ///   listed by [`Function::type_param_names`]. For a method of a generic
@@ -108,7 +107,7 @@ pub enum Ty {
     ///
     /// With no enclosing instantiation the codec treats it as [`Ty::Erased`].
     TypeParam(u32),
-    /// Seam change 1. An instantiated generic class: the class (whose
+    /// An instantiated generic class: the class (whose
     /// `TypeDef` has `type_params > 0`) and its type arguments, as many as
     /// the class has parameters ([`Ty::Erased`] where one is not known).
     Generic(TypeId, Vec<Ty>),
@@ -123,10 +122,121 @@ pub enum Ty {
     AliasRef(u32),
     /// An associated-type projection whose base is not known yet (`T.Item`
     /// with `T extends Source`, `Item` not pinned): erased until a
-    /// substitution makes the base one of `impls`' implementors, then that
-    /// implementor's binding. `impls` lists the program's `implements`
-    /// blocks for the projection's interface member: (implementor, binding).
-    Projection(Box<Ty>, Vec<(Ty, Ty)>),
+    /// substitution makes the base match one of the implementors, then that
+    /// implementor's binding (see [`Projection`]).
+    Projection(Box<Ty>, Box<Projection>),
+}
+
+/// The program's `implements` blocks for a projection's interface member.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Projection {
+    /// `(implementor pattern, binding)`. The implementation's own type
+    /// parameters are `Ty::TypeParam` here, slots of the implementation's
+    /// frame, never of the function's: matching the pattern against the
+    /// base binds them (`Wrap<U>` against `Wrap<int>`: `U = int`), then the
+    /// binding is substituted (`U[]`: `int[]`).
+    pub impls: Vec<(Ty, Ty)>,
+    /// `Interface.Member`, for a refusal.
+    pub member: String,
+}
+
+impl Projection {
+    /// The binding for a base with no type parameter left: an implementor
+    /// with no type parameter equal to it first, else the first pattern
+    /// that matches. None when no implementation matches.
+    fn resolve(&self, base: &Ty) -> Option<Ty> {
+        if !concrete(base) {
+            return None;
+        }
+        if let Some((_, binding)) = self.impls.iter().find(|(p, _)| concrete(p) && p == base) {
+            return Some(binding.clone());
+        }
+        self.impls.iter().find_map(|(pattern, binding)| {
+            let mut bound: Vec<Option<Ty>> = Vec::new();
+            if !unify(pattern, base, &mut bound) {
+                return None;
+            }
+            let args: Vec<Ty> = bound.into_iter().collect::<Option<_>>()?;
+            let t = Program::substitute(binding, &args);
+            concrete(&t).then_some(t)
+        })
+    }
+}
+
+/// True when `t` has no type parameter, erased part or unresolved
+/// projection left.
+pub fn concrete(t: &Ty) -> bool {
+    match t {
+        Ty::TypeParam(_) | Ty::Erased | Ty::Projection(..) => false,
+        Ty::List(i) | Ty::Optional(i) => concrete(i),
+        Ty::Map(k, v) | Ty::Future(k, v) => concrete(k) && concrete(v),
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => ts.iter().all(concrete),
+        Ty::Function(f) => f.params.iter().all(concrete) && concrete(&f.ret) && concrete(&f.throws),
+        _ => true,
+    }
+}
+
+/// The first unresolved projection in `t` whose base is concrete (no
+/// implementation matches it): `(Interface.Member, base)`.
+pub fn unresolved_projection(t: &Ty) -> Option<(&str, &Ty)> {
+    match t {
+        Ty::Projection(base, p) => {
+            if concrete(base) {
+                Some((p.member.as_str(), base))
+            } else {
+                unresolved_projection(base)
+            }
+        }
+        Ty::List(i) | Ty::Optional(i) => unresolved_projection(i),
+        Ty::Map(k, v) | Ty::Future(k, v) => {
+            unresolved_projection(k).or_else(|| unresolved_projection(v))
+        }
+        Ty::Tuple(ts) | Ty::Union(ts) | Ty::Generic(_, ts) => {
+            ts.iter().find_map(unresolved_projection)
+        }
+        Ty::Function(f) => f
+            .params
+            .iter()
+            .chain([&f.ret, &f.throws])
+            .find_map(unresolved_projection),
+        _ => None,
+    }
+}
+
+/// Matches an implementor pattern against a concrete type, binding the
+/// pattern's type parameters in `bound` (one binding per slot, equal at
+/// every use).
+fn unify(pattern: &Ty, actual: &Ty, bound: &mut Vec<Option<Ty>>) -> bool {
+    let all = |xs: &[Ty], ys: &[Ty], bound: &mut Vec<Option<Ty>>| {
+        xs.len() == ys.len() && xs.iter().zip(ys).all(|(x, y)| unify(x, y, bound))
+    };
+    match (pattern, actual) {
+        (Ty::TypeParam(i), a) => {
+            let i = *i as usize;
+            if bound.len() <= i {
+                bound.resize(i + 1, None);
+            }
+            match &bound[i] {
+                Some(t) => t == a,
+                None => {
+                    bound[i] = Some(a.clone());
+                    true
+                }
+            }
+        }
+        (Ty::Generic(x, xs), Ty::Generic(y, ys)) => x == y && all(xs, ys, bound),
+        (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => unify(x, y, bound),
+        (Ty::Map(k, v), Ty::Map(k2, v2)) | (Ty::Future(k, v), Ty::Future(k2, v2)) => {
+            unify(k, k2, bound) && unify(v, v2, bound)
+        }
+        (Ty::Tuple(xs), Ty::Tuple(ys)) | (Ty::Union(xs), Ty::Union(ys)) => all(xs, ys, bound),
+        (Ty::Function(f), Ty::Function(g)) => {
+            all(&f.params, &g.params, bound)
+                && unify(&f.ret, &g.ret, bound)
+                && unify(&f.throws, &g.throws, bound)
+        }
+        (p, a) => p == a,
+    }
 }
 
 /// A recursive type alias of the program.
@@ -146,7 +256,8 @@ pub enum Lit {
     Bigint(String),
     /// The literal as written in the source.
     Float(String),
-    String(String),
+    /// Shared, so a decoded value of a literal type takes it without a copy.
+    String(std::sync::Arc<str>),
     Bool(bool),
 }
 
@@ -190,7 +301,7 @@ pub struct Param {
     pub ty: Ty,
     pub has_default: bool,
     /// Digest of the default expression (`default_digest` in `describe`).
-    /// `None` on this base: the linked program keeps no default expression.
+    /// `None` today: the linked program keeps no default expression.
     pub default_digest: Option<u64>,
 }
 
@@ -222,6 +333,52 @@ pub struct Function {
     /// generic's `trampoline` at every call. Its own signature is already
     /// substituted and its `type_params` is 0.
     pub instance_of: Option<(FuncId, Vec<Ty>)>,
+    /// Per frame slot, the interface bounds a type argument must satisfy
+    /// (empty for a function that is not generic, and for a derived one).
+    pub bounds: Vec<Vec<Bound>>,
+    /// A method of an `implements` block on a class.
+    pub implements: Option<ImplOf>,
+    /// A default method's frame (`[Self, interface arguments.., own type
+    /// parameters..]`) over this function's own type parameters: the type
+    /// arguments its `trampoline` takes, after substituting the host's.
+    pub frame: Option<Vec<Ty>>,
+}
+
+impl Function {
+    /// The type arguments a call passes to the trampoline when they are
+    /// fixed: a derived function's, or a default method's frame on a class
+    /// with no type parameters.
+    pub fn fixed_type_args(&self) -> Option<&[Ty]> {
+        match (&self.instance_of, &self.frame) {
+            (Some((_, tys)), _) => Some(tys),
+            (None, Some(frame)) if self.type_params == 0 => Some(frame),
+            _ => None,
+        }
+    }
+}
+
+/// The `implements` block a method comes from: `describe` lists the class
+/// (`method_of`), the method's name, the interface with its arguments, and
+/// whether the body is the interface's default.
+#[derive(Clone, Debug)]
+pub struct ImplOf {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface.
+    pub interface: Ty,
+    pub args: Vec<Ty>,
+    pub method: String,
+    pub default: bool,
+}
+
+/// One interface bound of a type parameter: `T extends Iface<args, Name =
+/// pin>`, its parts as types over the function frame's slots.
+#[derive(Clone, Debug)]
+pub struct Bound {
+    /// `Ty::Interface`, or `Ty::Erased` when the program has no run-time
+    /// object for the interface (the bound is then not checked).
+    pub iface: Ty,
+    pub args: Vec<Ty>,
+    pub assoc: Vec<(String, Ty)>,
 }
 
 pub enum TypeKind {
@@ -369,6 +526,66 @@ impl Program {
             let method_of = facts
                 .and_then(|m| m.method_of.as_deref())
                 .and_then(|q| b.class_by_qualified_name(q));
+            let implements = facts.and_then(|m| m.implements.as_ref());
+            // A default method: its signature is over the interface's frame;
+            // the export's is that frame substituted.
+            let frame: Option<Vec<Ty>> = implements
+                .and_then(|i| i.frame.as_ref())
+                .map(|fr| fr.iter().map(|t| b.template_json(t)).collect());
+            if let Some(fr) = &frame {
+                for t in &mut param_tys {
+                    *t = Program::substitute(t, fr);
+                }
+                returns = Program::substitute(&returns, fr);
+                throws = Program::substitute(&throws, fr);
+                // The default's `self` is typed as the interface; here it is
+                // the implementing class (`Self`, the frame's first slot).
+                let is_self = params
+                    .first()
+                    .is_some_and(|p| unsafe { raw_str(p.name_ptr, p.name_len) } == "self");
+                if let (true, Some(slot), Some(this)) = (is_self, param_tys.first_mut(), fr.first())
+                {
+                    *slot = this.clone();
+                }
+            }
+            let implements = implements.map(|i| ImplOf {
+                interface: b.template_json(&i.interface),
+                args: i.args.iter().map(|t| b.template_json(t)).collect(),
+                method: i.method.clone(),
+                default: i.default,
+            });
+            let bounds: Vec<Vec<Bound>> = facts
+                .and_then(|m| m.generic.as_ref())
+                .map(|g| {
+                    g.bounds
+                        .iter()
+                        .map(|slot| {
+                            slot.iter()
+                                .map(|bj| Bound {
+                                    iface: b.template_json(&bj["iface"]),
+                                    args: bj["args"]
+                                        .as_array()
+                                        .map(|a| a.iter().map(|t| b.template_json(t)).collect())
+                                        .unwrap_or_default(),
+                                    assoc: bj["assoc"]
+                                        .as_array()
+                                        .map(|a| {
+                                            a.iter()
+                                                .map(|pair| {
+                                                    (
+                                                        pair[0].as_str().unwrap_or("").to_string(),
+                                                        b.template_json(&pair[1]),
+                                                    )
+                                                })
+                                                .collect()
+                                        })
+                                        .unwrap_or_default(),
+                                })
+                                .collect()
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             functions.push(Function {
                 qualified_name: facts
                     .and_then(|m| m.qualified_name.clone())
@@ -393,6 +610,9 @@ impl Program {
                 type_param_names,
                 trampoline: f.trampoline,
                 instance_of: None,
+                bounds,
+                implements,
+                frame,
             });
         }
         b.finish_pending();
@@ -523,6 +743,169 @@ impl Program {
             .len()
     }
 
+    /// The canonical order of a union's flat `members` (README, "Union
+    /// member numbers"): for each canonical position, the index of that
+    /// member in `members` (the order written). Member numbers on the wire
+    /// and in `describe` are canonical positions; matching a value to a
+    /// member still follows the order written.
+    pub fn canonical_order(&self, members: &[Ty]) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..members.len()).collect();
+        order.sort_by(|&a, &b| self.cmp_canonical(&members[a], &members[b]));
+        order
+    }
+
+    /// The canonical position of the member written at `written` among
+    /// `members`.
+    pub fn canonical_position(&self, members: &[Ty], written: usize) -> usize {
+        self.canonical_order(members)
+            .iter()
+            .position(|&i| i == written)
+            .unwrap_or(written)
+    }
+
+    /// The structural, total order of union members (README, "Union member
+    /// numbers"), on the types as `describe` writes them: a recursive alias
+    /// is its body, its self-reference `unknown`; a type parameter or a
+    /// projection is `erased`.
+    #[allow(clippy::many_single_char_names)]
+    pub fn cmp_canonical(&self, a: &Ty, b: &Ty) -> std::cmp::Ordering {
+        use std::cmp::Ordering;
+        fn kind(t: &Ty) -> u8 {
+            match t {
+                Ty::Null => 0,
+                Ty::Bool => 1,
+                Ty::Int => 2,
+                Ty::Float => 3,
+                Ty::String => 4,
+                Ty::Bytes => 5,
+                Ty::Bigint => 6,
+                Ty::Literal(_) => 7,
+                Ty::Enum(_) | Ty::EnumVariant(..) => 8,
+                Ty::Class(_) | Ty::Opaque(_) | Ty::Generic(..) => 9,
+                Ty::Interface(_) => 10,
+                Ty::HostValue => 11,
+                Ty::List(_) => 12,
+                Ty::Map(..) => 13,
+                Ty::Tuple(_) => 14,
+                Ty::Optional(_) => 15,
+                Ty::Union(_) => 16,
+                Ty::Function(_) => 17,
+                Ty::Future(..) => 18,
+                Ty::Unknown | Ty::AliasRef(_) => 19,
+                Ty::Never => 20,
+                Ty::Type => 21,
+                Ty::Erased | Ty::TypeParam(_) | Ty::Projection(..) => 22,
+                Ty::Alias(_, body) => kind(body),
+            }
+        }
+        fn lit_kind(l: &Lit) -> u8 {
+            match l {
+                Lit::Bool(_) => 0,
+                Lit::Int(_) => 1,
+                Lit::Float(_) => 2,
+                Lit::String(_) => 3,
+                Lit::Bigint(_) => 4,
+            }
+        }
+        /// Decimal integers (`-` when negative) by value.
+        fn cmp_decimal(a: &str, b: &str) -> Ordering {
+            let (na, da) = a.strip_prefix('-').map_or((false, a), |d| (true, d));
+            let (nb, db) = b.strip_prefix('-').map_or((false, b), |d| (true, d));
+            let da = da.trim_start_matches('0');
+            let db = db.trim_start_matches('0');
+            let zero = |d: &str| d.is_empty();
+            let (na, nb) = (na && !zero(da), nb && !zero(db));
+            let mag = da.len().cmp(&db.len()).then_with(|| da.cmp(db));
+            match (na, nb) {
+                (false, false) => mag,
+                (true, true) => mag.reverse(),
+                (true, false) => Ordering::Less,
+                (false, true) => Ordering::Greater,
+            }
+        }
+        fn all(p: &Program, a: &[Ty], b: &[Ty]) -> Ordering {
+            a.len().cmp(&b.len()).then_with(|| {
+                a.iter()
+                    .zip(b)
+                    .map(|(x, y)| p.cmp_canonical(x, y))
+                    .find(|o| o.is_ne())
+                    .unwrap_or(Ordering::Equal)
+            })
+        }
+        let name = |id: TypeId| self.type_def(id).qualified_name.as_bytes();
+        match (a, b) {
+            (Ty::Alias(_, x), _) => return self.cmp_canonical(x, b),
+            (_, Ty::Alias(_, y)) => return self.cmp_canonical(a, y),
+            _ => {}
+        }
+        let by_kind = kind(a).cmp(&kind(b));
+        if by_kind.is_ne() {
+            return by_kind;
+        }
+        match (a, b) {
+            (Ty::Literal(x), Ty::Literal(y)) => {
+                lit_kind(x).cmp(&lit_kind(y)).then_with(|| match (x, y) {
+                    (Lit::Bool(x), Lit::Bool(y)) => x.cmp(y),
+                    (Lit::Int(x), Lit::Int(y)) => x.cmp(y),
+                    (Lit::Float(x), Lit::Float(y)) => {
+                        let f = |s: &str| s.parse::<f64>().unwrap_or(f64::NAN);
+                        f(x).total_cmp(&f(y))
+                    }
+                    (Lit::String(x), Lit::String(y)) => x.as_bytes().cmp(y.as_bytes()),
+                    (Lit::Bigint(x), Lit::Bigint(y)) => cmp_decimal(x, y),
+                    _ => Ordering::Equal,
+                })
+            }
+            (Ty::Enum(x) | Ty::EnumVariant(x, _), Ty::Enum(y) | Ty::EnumVariant(y, _)) => {
+                let variant = |t: &Ty| match t {
+                    Ty::EnumVariant(_, v) => Some(*v),
+                    _ => None,
+                };
+                name(*x)
+                    .cmp(name(*y))
+                    .then_with(|| variant(a).cmp(&variant(b)))
+            }
+            (
+                Ty::Class(x) | Ty::Opaque(x) | Ty::Generic(x, _),
+                Ty::Class(y) | Ty::Opaque(y) | Ty::Generic(y, _),
+            ) => {
+                fn args(t: &Ty) -> &[Ty] {
+                    match t {
+                        Ty::Generic(_, args) => args,
+                        _ => &[],
+                    }
+                }
+                name(*x)
+                    .cmp(name(*y))
+                    .then_with(|| all(self, args(a), args(b)))
+            }
+            (Ty::Interface(x), Ty::Interface(y)) => name(*x).cmp(name(*y)),
+            (Ty::List(x), Ty::List(y)) | (Ty::Optional(x), Ty::Optional(y)) => {
+                self.cmp_canonical(x, y)
+            }
+            (Ty::Map(ka, va), Ty::Map(kb, vb)) | (Ty::Future(ka, va), Ty::Future(kb, vb)) => self
+                .cmp_canonical(ka, kb)
+                .then_with(|| self.cmp_canonical(va, vb)),
+            (Ty::Tuple(x), Ty::Tuple(y)) => all(self, x, y),
+            (Ty::Union(x), Ty::Union(y)) => {
+                let sorted = |ms: &[Ty]| -> Vec<Ty> {
+                    self.canonical_order(ms)
+                        .into_iter()
+                        .map(|i| ms[i].clone())
+                        .collect()
+                };
+                all(self, &sorted(x), &sorted(y))
+            }
+            (Ty::Function(x), Ty::Function(y)) => all(self, &x.params, &y.params)
+                .then_with(|| self.cmp_canonical(&x.ret, &y.ret))
+                .then_with(|| self.cmp_canonical(&x.throws, &y.throws)),
+            (Ty::TypeParam(x), Ty::TypeParam(y)) => x.cmp(y),
+            (Ty::TypeParam(_), _) => Ordering::Greater,
+            (_, Ty::TypeParam(_)) => Ordering::Less,
+            _ => Ordering::Equal,
+        }
+    }
+
     pub fn type_def(&self, id: TypeId) -> &TypeDef {
         &self.types[id as usize]
     }
@@ -572,11 +955,11 @@ impl Program {
                 throws: s(&f.throws),
             })),
             Ty::Future(v, e) => Ty::Future(Box::new(s(v)), Box::new(s(e))),
-            Ty::Projection(base, impls) => {
+            Ty::Projection(base, p) => {
                 let base = s(base);
-                match impls.iter().find(|(implementor, _)| *implementor == base) {
-                    Some((_, binding)) => binding.clone(),
-                    None => Ty::Projection(Box::new(base), impls.clone()),
+                match p.resolve(&base) {
+                    Some(binding) => binding,
+                    None => Ty::Projection(Box::new(base), p.clone()),
                 }
             }
             other => other.clone(),
@@ -635,7 +1018,7 @@ impl Program {
                     Json::String(s) if j.get("bigint").and_then(Json::as_bool) == Some(true) => {
                         Lit::Bigint(s.clone())
                     }
-                    Json::String(s) => Lit::String(s.clone()),
+                    Json::String(s) => Lit::String(s.as_str().into()),
                     Json::Bool(b) => Lit::Bool(*b),
                     Json::Number(n) => match n.as_i64() {
                         Some(i) => Lit::Int(i),
@@ -745,7 +1128,7 @@ impl Program {
                     Lit::Int(i) => Literal::Int(*i),
                     Lit::Bigint(d) => Literal::Bigint(d.parse().ok()?),
                     Lit::Float(f) => Literal::Float(f.clone()),
-                    Lit::String(s) => Literal::String(s.clone()),
+                    Lit::String(s) => Literal::String(s.to_string()),
                     Lit::Bool(b) => Literal::Bool(*b),
                 },
                 baml_type::Freshness::Regular,
@@ -1082,7 +1465,9 @@ impl Builder {
             "unknown" => Ty::Unknown,
             "never" => Ty::Never,
             "type" => Ty::Type,
-            "tp" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
+            // `ip`: an implementation's own type parameter, in a
+            // projection's implementor pattern and binding (see `Projection`).
+            "tp" | "ip" => Ty::TypeParam(j.get("i").and_then(Json::as_u64).unwrap_or(0) as u32),
             "lit" => Ty::Literal(if let Some(i) = j.get("int").and_then(Json::as_i64) {
                 Lit::Int(i)
             } else if let Some(d) = j.get("bigint").and_then(Json::as_str) {
@@ -1090,7 +1475,7 @@ impl Builder {
             } else if let Some(f) = j.get("float").and_then(Json::as_str) {
                 Lit::Float(f.to_string())
             } else if let Some(s) = j.get("string").and_then(Json::as_str) {
-                Lit::String(s.to_string())
+                Lit::String(s.into())
             } else {
                 Lit::Bool(j.get("bool").and_then(Json::as_bool).unwrap_or(false))
             }),
@@ -1104,8 +1489,9 @@ impl Builder {
                 throws: sub(self, "throws"),
             })),
             "future" => Ty::Future(Box::new(sub(self, "of")), Box::new(sub(self, "throws"))),
-            // A projection a substitution may resolve (see `Ty::Projection`);
-            // with no implementor to resolve to it is erased, as before.
+            // A projection a substitution may resolve (see `Ty::Projection`).
+            // With no implementor listed it stays a projection too, so an
+            // instantiation that needs it is refused with its name.
             "proj" => {
                 let impls: Vec<(Ty, Ty)> = j
                     .get("impls")
@@ -1122,10 +1508,15 @@ impl Builder {
                             .collect()
                     })
                     .unwrap_or_default();
-                if impls.is_empty() {
-                    return Ty::Erased;
-                }
-                Ty::Projection(Box::new(sub(self, "base")), impls)
+                let member = j
+                    .get("member")
+                    .and_then(Json::as_str)
+                    .unwrap_or("an associated type")
+                    .to_string();
+                Ty::Projection(
+                    Box::new(sub(self, "base")),
+                    Box::new(Projection { impls, member }),
+                )
             }
             "alias" => {
                 let s = |key: &str| j.get(key).and_then(Json::as_str).unwrap_or("").to_string();
@@ -1251,10 +1642,10 @@ impl Builder {
                 let qualified_name =
                     self.qualified(c.package().as_ref(), c.namespace_path().as_deref(), &name);
                 let host_value = qualified_name == HOST_VALUE_CLASS;
-                let opaque = !host_value
-                    && qualified_name != HOST_CALLABLE_CLASS
-                    && (c.kind().contains(bex2_heap_types::ClassKind::RUST)
-                        || c.fields().iter().any(|f| f.name.starts_with('_')));
+                // Only a Rust-backed class crosses as a handle: a field's
+                // name means nothing to the bridge, a leading underscore
+                // included.
+                let opaque = !host_value && c.kind().contains(bex2_heap_types::ClassKind::RUST);
                 let id = self.types.len() as TypeId;
                 self.types.push(TypeDef {
                     name,
@@ -1382,7 +1773,7 @@ fn lit_of(lit: &Literal) -> Lit {
         Literal::Int(i) => Lit::Int(*i),
         Literal::Bigint(b) => Lit::Bigint(b.to_string()),
         Literal::Float(f) => Lit::Float(f.clone()),
-        Literal::String(s) => Lit::String(s.clone()),
+        Literal::String(s) => Lit::String(s.as_str().into()),
         Literal::Bool(b) => Lit::Bool(*b),
     }
 }

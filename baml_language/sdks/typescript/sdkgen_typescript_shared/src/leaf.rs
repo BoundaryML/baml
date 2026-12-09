@@ -44,7 +44,7 @@ pub(crate) struct LeafBody {
 
 impl LeafBody {
     /// Every name this leaf declares at module scope.
-    fn local_names(&self) -> BTreeSet<String> {
+    pub(crate) fn local_names(&self) -> BTreeSet<String> {
         self.symbols
             .iter()
             .map(|(sym, _)| match sym {
@@ -209,6 +209,8 @@ fn is_js_reserved(name: &str) -> bool {
 #[allow(clippy::struct_excessive_bools)]
 #[derive(Default)]
 struct RenderState {
+    /// A function body of the native back end (it needs `BamlOptions`).
+    uses_native_call: bool,
     /// Cross-leaf references, as routed `LeafPath`s (root-relative).
     imports: BTreeSet<LeafPath>,
     uses_define_function: bool,
@@ -440,12 +442,25 @@ fn fn_type_sig(
 // ── Public entry point ──
 
 /// Render the full `index.ts` for a directory.
+#[cfg(test)]
 pub(crate) fn render_index_ts(
     body: &LeafBody,
     kids: &BTreeSet<String>,
     is_root: bool,
     runtime_package: &str,
     pool: &SymbolPool,
+) -> String {
+    render_index_ts_with(body, kids, is_root, runtime_package, pool, None)
+}
+
+/// [`render_index_ts`], with the native back end's context when it is on.
+pub(crate) fn render_index_ts_with(
+    body: &LeafBody,
+    kids: &BTreeSet<String>,
+    is_root: bool,
+    runtime_package: &str,
+    pool: &SymbolPool,
+    native: Option<&crate::native::NativeCtx>,
 ) -> String {
     let ctx = TranslateCtx {
         current_leaf: body.leaf.clone(),
@@ -468,6 +483,7 @@ pub(crate) fn render_index_ts(
             &mut state,
             &callable_child_aliases,
             runtime_package,
+            native,
         );
         prev = Some(key);
     }
@@ -482,7 +498,11 @@ pub(crate) fn render_index_ts(
         &callable_child_aliases,
         is_root,
         runtime_package,
+        native.is_some(),
     );
+    if state.uses_native_call {
+        out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
+    }
     if body_str.contains("_currentTraceContext") {
         let _ = writeln!(
             out,
@@ -614,6 +634,7 @@ fn runtime_import_line(state: &RenderState, extra: &[&str], runtime_package: &st
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn write_preamble_ts(
     out: &mut String,
     state: &RenderState,
@@ -622,8 +643,9 @@ fn write_preamble_ts(
     callable_child_aliases: &BTreeMap<String, String>,
     is_root: bool,
     runtime_package: &str,
+    native: bool,
 ) {
-    if state.uses_define_function || state.uses_define_instance {
+    if state.uses_define_function || state.uses_define_instance || state.uses_native_call {
         let up = "../".repeat(body.leaf.segments.len());
         let prefix = if up.is_empty() { "./" } else { &up };
         let _ = writeln!(
@@ -643,7 +665,18 @@ fn write_preamble_ts(
             "import {{ BamlReference as _BamlReference }} from \"{runtime_package}\";"
         );
     }
-    if is_root {
+    if is_root && native {
+        // No engine to start: the library loads on the first call.
+        out.push_str(&runtime_import_line(state, &[], runtime_package));
+        out.push_str(&crate::native::root_preamble(&crate::native::bound_names(
+            body, kids,
+        )));
+        out.push_str(&cross_leaf_imports(state, &body.leaf));
+        if !kids.is_empty() {
+            out.push('\n');
+            write_child_reexports(out, kids, callable_child_aliases, &body.local_names());
+        }
+    } else if is_root {
         out.push_str(&runtime_import_line(
             state,
             &["initializeRuntimeFromBlob", "setTypeMap"],
@@ -675,10 +708,11 @@ fn render_symbol_ts(
     state: &mut RenderState,
     callable_child_aliases: &BTreeMap<String, String>,
     runtime_package: &str,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     match sym {
         EmittedSymbol::Class(c) => match c.crossing {
-            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state),
+            ClassCrossing::Opaque => render_reference_class_ts(out, c, ctx, state, native),
             ClassCrossing::HostValue => {
                 unreachable!("`build_emitted` emits no definition for a host value")
             }
@@ -690,7 +724,7 @@ fn render_symbol_ts(
                 if let Some(rust_name) = runtime_owned_reexport_name(c) {
                     render_media_reexport_ts(out, &c.name, rust_name, runtime_package);
                 } else {
-                    render_class_ts(out, c, ctx, state);
+                    render_class_ts(out, c, ctx, state, native);
                 }
             }
         },
@@ -702,6 +736,7 @@ fn render_symbol_ts(
             ctx,
             state,
             callable_child_aliases.get(&f.name).map(String::as_str),
+            native,
         ),
     }
 }
@@ -746,6 +781,7 @@ fn render_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_class_doc(out, c);
     let generics = generic_decl(&c.generic_params);
@@ -824,11 +860,12 @@ fn render_class_ts(
 
     // Static + instance method bindings, as class fields.
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
+    render_views_ts(out, c, ctx, state, native);
 
     out.push_str("}\n");
 }
@@ -848,6 +885,7 @@ fn render_reference_class_ts(
     c: &TypeScriptClass,
     ctx: &TranslateCtx,
     state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     state.uses_baml_reference = true;
     write_doc_with_raises(out, c.docstring.as_deref(), &[]);
@@ -867,10 +905,10 @@ fn render_reference_class_ts(
         let _ = writeln!(out, "  static readonly $generic = [{params}] as const;");
     }
     for m in &c.static_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     for m in &c.instance_methods {
-        render_method_binding_ts(out, m, &c.generic_params, ctx, state);
+        render_method_binding_ts(out, m, &c.generic_params, ctx, state, native);
     }
     out.push_str("}\n");
 }
@@ -935,21 +973,21 @@ fn binding_surface<'a>(
     (surface_names, tys, defaults, ret)
 }
 
-fn render_method_binding_ts(
-    out: &mut String,
+/// The surface type of a method binding (`(name: string, $opts?) =>
+/// Promise<string>`).
+fn method_sig(
     m: &TypeScriptMethodBinding,
     class_generics: &[String],
     ctx: &TranslateCtx,
     state: &mut RenderState,
-) {
-    write_doc_with_raises(out, m.docstring.as_deref(), &m.raises_names);
+) -> String {
     let (names, tys, defaults, ret) = binding_surface(m, ctx, state);
     let is_async = m.mode == SyncAsync::Async;
     let sig_generics = method_sig_generics(m, class_generics);
     if !m.generic_params.is_empty() {
         state.uses_baml_type = true;
     }
-    let sig = fn_type_sig(
+    fn_type_sig(
         &sig_generics,
         &m.generic_params,
         &names,
@@ -957,20 +995,126 @@ fn render_method_binding_ts(
         &defaults,
         &ret.expr,
         is_async,
+    )
+}
+
+/// The class's `upcast`: one overload per plain interface it implements
+/// (a generic interface's takes its arguments as BAML writes them:
+/// `num.upcast(Into, "string")`), returning an object with every method of
+/// that implementation, called on this instance.
+fn render_views_ts(
+    out: &mut String,
+    c: &TypeScriptClass,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    if c.views.is_empty() {
+        return;
+    }
+    let mut bodies = Vec::new();
+    for v in &c.views {
+        let token = translate_ty(
+            &baml_sdkgen_types::Ty::Class(v.interface.clone(), Vec::new().into()),
+            ctx,
+        );
+        state.merge(&token);
+        let mut fields = Vec::new();
+        let mut entries = String::new();
+        for m in &v.instance_methods {
+            fields.push(format!(
+                "readonly {}: {}",
+                m.name,
+                method_sig(m, &c.generic_params, ctx, state)
+            ));
+            // The binding as a class field (`  name = <expr>;`), as an
+            // object-literal entry: arrow functions keep `this`, the instance.
+            let mut field = String::new();
+            render_method_binding_ts(&mut field, m, &c.generic_params, ctx, state, native);
+            for line in field.lines() {
+                let line = line.strip_prefix("  ").unwrap_or(line);
+                match line.split_once(" = ") {
+                    Some((name, rhs)) if !name.contains(' ') || name.starts_with("static ") => {
+                        let rhs = rhs.strip_suffix(';').unwrap_or(rhs);
+                        let _ = writeln!(entries, "        {name}: {rhs},");
+                    }
+                    _ => {
+                        let _ = writeln!(entries, "        {line}");
+                    }
+                }
+            }
+        }
+        let ty = format!("{{ {} }}", fields.join("; "));
+        let mut args = String::new();
+        for (i, a) in v.args.iter().enumerate() {
+            let _ = write!(args, ", arg{i}: {}", crate::ts_string(a));
+        }
+        let _ = writeln!(
+            out,
+            "  /** This object through `{}` (BAML's `upcast<{}>()`). */\n  upcast(iface: typeof {}{args}): {ty};",
+            v.interface_text, v.interface_text, token.expr
+        );
+        bodies.push((v, entries));
+    }
+    out.push_str(
+        "  upcast(iface: { readonly __baml_interface_fqn__: string }, ...args: string[]): object {\n    switch ($rt.viewKey(iface, args)) {\n",
     );
+    let mut keys = Vec::new();
+    for (v, entries) in bodies {
+        let key = std::iter::once(v.interface_key.clone())
+            .chain(v.args.iter().cloned())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = writeln!(
+            out,
+            "      case {}:\n        return {{\n{entries}        }};",
+            crate::ts_string(&key)
+        );
+        keys.push(crate::ts_string(&key));
+    }
+    let _ = writeln!(
+        out,
+        "    }}\n    return $rt.notImplemented(this, iface, args, [{}]);\n  }}",
+        keys.join(", ")
+    );
+    state.uses_native_call = true;
+}
+
+fn render_method_binding_ts(
+    out: &mut String,
+    m: &TypeScriptMethodBinding,
+    class_generics: &[String],
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    write_doc_with_raises(out, m.docstring.as_deref(), &m.raises_names);
+    let sig = method_sig(m, class_generics, ctx, state);
     let required_params = m.runtime_required_names();
     let optional_params = m.optional_names();
     let required_params_lit = param_names_literal(&required_params);
     let optional_arg = optional_param_names_arg(&optional_params);
-    // A static method binds only its own `<...>` params (a generic static never
-    // re-binds the class params — the compiler forbids that ambiguity); an
-    // instance method also binds the enclosing class's params, recovered from
-    // the `self` receiver. Mirrors the Python SDK's `class_type_params` rule.
+    // An instance method of a generic class names the class's params, which
+    // it recovers from the `self` receiver. Natively a static one names them
+    // too: with no receiver it infers them from its arguments or takes them
+    // by name in `$types`, else `unknown`; the default back end binds a
+    // static's own params only. Mirrors the Python SDK's `class_type_params`.
     let class_type_params: &[String] = match m.kind {
-        MethodKind::Static => &[],
         MethodKind::Instance => class_generics,
+        MethodKind::Static if native.is_some() => class_generics,
+        MethodKind::Static => &[],
     };
     let tail = factory_tail(&optional_arg, &m.generic_params, class_type_params);
+    // A method the native library runs gets a body of its own.
+    if let Some(body) = native.and_then(|ctx| crate::native::render_method(m, &sig, ctx)) {
+        state.uses_native_call = true;
+        let prefix = match m.kind {
+            MethodKind::Static => "static ",
+            MethodKind::Instance => "",
+        };
+        let _ = writeln!(out, "  {prefix}{} = {body};", m.name);
+        return;
+    }
     match m.kind {
         MethodKind::Static => {
             state.uses_define_function = true;
@@ -995,26 +1139,134 @@ fn render_method_binding_ts(
     }
 }
 
+/// The parameter and return types of a signature that reads `T.Item`, each
+/// projection written as a conditional type over `T`:
+/// `(T extends TextSource ? string : T extends Wrap<infer U> ? U[] : unknown)`.
+fn translate_projected_signature(
+    projection: &crate::emit::function::TsProjection,
+    ctx: &TranslateCtx,
+    state: &mut RenderState,
+) -> (Vec<TranslatedType>, TranslatedType) {
+    use baml_sdkgen_types::Ty;
+
+    // Each projection becomes a placeholder type variable, translated like
+    // any other, then replaced by its conditional in the text.
+    let mut placeholders: Vec<(String, (String, String))> = Vec::new();
+    let arg_tys: Vec<Ty> = projection
+        .arg_tys
+        .iter()
+        .map(|t| mark_projections(t, &mut placeholders))
+        .collect();
+    let return_ty = mark_projections(&projection.return_ty, &mut placeholders);
+
+    let mut conditionals: Vec<(String, String)> = Vec::new();
+    for (token, key) in &placeholders {
+        let mut text = String::from("(");
+        for branch in projection.branches.get(key).into_iter().flatten() {
+            let pattern = translate_ty(&branch.pattern, ctx);
+            let binding = translate_ty(&branch.binding, ctx);
+            state.merge(&pattern);
+            state.merge(&binding);
+            let mut pattern_expr = pattern.expr;
+            for p in &branch.params {
+                pattern_expr = replace_first_word(&pattern_expr, p, &format!("infer {p}"));
+            }
+            let _ = write!(
+                text,
+                "{} extends {pattern_expr} ? {} : ",
+                key.0, binding.expr
+            );
+        }
+        text.push_str("unknown)");
+        conditionals.push((token.clone(), text));
+    }
+    let fill = |mut tt: TranslatedType| {
+        for (token, text) in &conditionals {
+            tt.expr = tt.expr.replace(token.as_str(), text);
+        }
+        tt
+    };
+    let tys = arg_tys
+        .iter()
+        .map(|t| {
+            let tt = fill(translate_ty(t, ctx));
+            state.merge(&tt);
+            tt
+        })
+        .collect();
+    let ret = fill(crate::translate_ty::translate_return_ty(&return_ty, ctx));
+    state.merge(&ret);
+    (tys, ret)
+}
+
+/// `ty` with each projection `T.Item` as a placeholder type variable
+/// (`__BAML_PROJECTION_<n>__`), recorded with its `(T, Item)` in
+/// `placeholders`.
+fn mark_projections(
+    ty: &baml_sdkgen_types::Ty,
+    placeholders: &mut Vec<(String, (String, String))>,
+) -> baml_sdkgen_types::Ty {
+    use baml_sdkgen_types::{ParamTy, Ty};
+    match ty {
+        Ty::AssociatedTypeProjection { base, member, .. } => match base.as_ref() {
+            Ty::TypeVar(param) => {
+                let key = (
+                    param.name().as_str().to_string(),
+                    member.as_str().to_string(),
+                );
+                let token = format!("__BAML_PROJECTION_{}__", placeholders.len());
+                placeholders.push((token.clone(), key));
+                Ty::TypeVar(ParamTy::new(0, token.as_str().into()))
+            }
+            _ => Ty::Unknown,
+        },
+        _ => ty.map_children(&mut |child| mark_projections(child, placeholders)),
+    }
+}
+
+/// `text` with the first whole-word occurrence of `word` replaced.
+fn replace_first_word(text: &str, word: &str, with: &str) -> String {
+    let is_ident = |c: char| c.is_ascii_alphanumeric() || c == '_' || c == '$';
+    let mut start = 0;
+    while let Some(found) = text[start..].find(word) {
+        let at = start + found;
+        let end = at + word.len();
+        let before = text[..at].chars().next_back();
+        let after = text[end..].chars().next();
+        if !before.is_some_and(is_ident) && !after.is_some_and(is_ident) {
+            return format!("{}{with}{}", &text[..at], &text[end..]);
+        }
+        start = end;
+    }
+    text.to_string()
+}
+
 fn render_function_ts(
     out: &mut String,
     f: &TypeScriptFunction,
     ctx: &TranslateCtx,
     state: &mut RenderState,
     child_namespace_alias: Option<&str>,
+    native: Option<&crate::native::NativeCtx>,
 ) {
     write_doc_with_raises(out, f.docstring.as_deref(), &f.raises_names);
-    state.uses_define_function = true;
-    let tys: Vec<TranslatedType> = f
-        .arg_tys
-        .iter()
-        .map(|t| {
-            let tt = translate_ty(t, ctx);
-            state.merge(&tt);
-            tt
-        })
-        .collect();
-    let ret = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
-    state.merge(&ret);
+    let (tys, ret) = match &f.projection {
+        Some(projection) => translate_projected_signature(projection, ctx, state),
+        None => {
+            let tys: Vec<TranslatedType> = f
+                .arg_tys
+                .iter()
+                .map(|t| {
+                    let tt = translate_ty(t, ctx);
+                    state.merge(&tt);
+                    tt
+                })
+                .collect();
+            let ret = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
+            state.merge(&ret);
+            (tys, ret)
+        }
+    };
     let names: Vec<&str> = f.param_names.iter().map(String::as_str).collect();
     let is_async = f.mode == SyncAsync::Async;
     if !f.generic_params.is_empty() {
@@ -1034,11 +1286,22 @@ fn render_function_ts(
     let optional_arg = optional_param_names_arg(&optional_params);
     // Free functions bind only their own `<...>` params (no generic receiver).
     let tail = factory_tail(&optional_arg, &f.generic_params, &[]);
-    let mut factory = format!(
-        "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
-        f.baml_fqn,
-        mode_str(f.mode),
-    );
+    // What this leaf imports follows from what was emitted, never from
+    // searching the text (a doc comment may mention any name).
+    let mut factory = match native.and_then(|ctx| crate::native::render_function(f, &sig, ctx)) {
+        Some(body) => {
+            state.uses_native_call = true;
+            body
+        }
+        None => {
+            state.uses_define_function = true;
+            format!(
+                "defineFunction(\"{}\", \"{}\", {required_params_lit}{tail}) as {sig}",
+                f.baml_fqn,
+                mode_str(f.mode),
+            )
+        }
+    };
     if f.baml_fqn == "trace.current_context" {
         let binding = if is_async {
             "_currentTraceContextAsync"
@@ -1186,6 +1449,7 @@ mod tests {
                 .collect(),
             static_methods: Vec::new(),
             instance_methods: Vec::new(),
+            views: Vec::new(),
         })
     }
 
@@ -1225,6 +1489,7 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             raises_names: Vec::new(),
+            projection: None,
         })
     }
 
@@ -1246,6 +1511,7 @@ mod tests {
             generic_params: Vec::new(),
             docstring: None,
             raises_names: Vec::new(),
+            projection: None,
         })
     }
 

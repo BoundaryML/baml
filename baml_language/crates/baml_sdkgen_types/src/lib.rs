@@ -7,32 +7,43 @@ pub use baml_type::json_tags;
 mod embedded_bytecode;
 mod errors;
 mod generator_fields;
+mod interface_methods;
 mod naming;
 mod native;
 mod output_writer;
+mod projections;
 mod routing;
 mod skip_warning;
 mod string_literal;
 mod symbols;
 mod ty;
 mod type_queries;
+mod union_names;
+mod union_order;
 pub use baml_type::ClassCrossing;
 pub use descriptor::*;
 pub use embedded_bytecode::embedded_bytecode_base64;
 pub use errors::*;
 pub use generator_fields::*;
+pub use interface_methods::*;
 pub use naming::{Candidate, Case, allocate_distinct, allocate_one};
 pub use native::{
     DTy, FnKind, NClass, NEnum, NFn, NFunction, NThrows, NTy, NUnion, NativeCaps, NativePlan,
     describe_name,
 };
 pub use output_writer::*;
+pub use projections::*;
 pub use routing::{dependency_root_segments, namespace_segments};
 pub use skip_warning::SkipWarning;
 pub use string_literal::quoted_string;
 pub use symbols::*;
 pub use ty::*;
 pub use type_queries::{is_nullable, public_interface_tokens};
+pub use union_names::{
+    MAX_NAMED_MEMBERS, NAMED_MEMBERS_OF_A_LONG_UNION, UnionMember, UnionNamer, UnionShape, Words,
+    name_unions,
+};
+pub use union_order::{Describe, LiteralKey};
 
 /// Macro to define an askama template function with less boilerplate.
 ///

@@ -20,9 +20,9 @@ use baml_sdkgen_types::{
 
 use crate::{
     emit::{
-        class::{PyClass, PyClassBody, PyClassProperty},
+        class::{PyClass, PyClassBody, PyClassProperty, PyView},
         enum_::{PyEnum, PyEnumVariant},
-        function::{PyFunction, SyncAsync},
+        function::{PyFunction, PyOverload, SyncAsync},
         method::{MethodKind, OptionalArg, PyMethodBinding, RequiredArg},
         type_alias::PyTypeAlias,
     },
@@ -144,6 +144,7 @@ pub(crate) fn build_emitted(
                         )
                     })
                     .collect();
+                let views = expand_views(key, &bare, names);
                 out.push((
                     leaf,
                     EmittedSymbol::Class(PyClass {
@@ -156,6 +157,7 @@ pub(crate) fn build_emitted(
                         body,
                         static_methods,
                         instance_methods,
+                        views,
                     }),
                     sort_key,
                 ));
@@ -199,6 +201,7 @@ pub(crate) fn build_emitted(
                 let sort_key = origin_key(&f.origin);
                 expand_function(&leaf, key, f, &sort_key, names, &mut out);
             }
+            Symbol::Interface(_) => {}
         }
     }
 
@@ -238,6 +241,44 @@ fn expand_function(
         .collect();
     let func_docstring = f.docstring.clone();
     let raises_names = collect_raises_names(f.throws.as_ref(), names);
+    // A function value in an overload would need its own callback
+    // protocol; such a signature keeps `typing.Any` for `T.Item`.
+    let instances = names.projection_instances(key);
+    let names_a_function = instances.iter().any(|instance| {
+        let mut found = false;
+        for ty in instance
+            .arg_tys
+            .iter()
+            .chain(std::iter::once(&instance.return_ty))
+        {
+            baml_sdkgen_types::visit_type(ty, &mut |node| {
+                found |= matches!(node, Ty::Function { .. });
+            });
+        }
+        found
+    });
+    let instances = if names_a_function { &[][..] } else { instances };
+    let overloads: Vec<PyOverload> = instances
+        .iter()
+        .map(|instance| {
+            let mut type_var_names = BTreeMap::new();
+            let generic_params = instance
+                .generic_params
+                .iter()
+                .map(|n| {
+                    let py = names.generic(&fqn_root, n.as_str()).into_owned();
+                    type_var_names.insert(n.as_str().to_string(), py.clone());
+                    py
+                })
+                .collect();
+            PyOverload {
+                arg_tys: instance.arg_tys.clone(),
+                return_ty: instance.return_ty.clone(),
+                generic_params,
+                type_var_names,
+            }
+        })
+        .collect();
     for role in [BindingRole::Direct, BindingRole::DirectSync] {
         let arguments: Vec<_> = f.arguments.iter().collect();
         let wire_params: Vec<String> = arguments
@@ -277,6 +318,7 @@ fn expand_function(
                 type_var_names: type_var_names.clone(),
                 docstring: func_docstring.clone(),
                 raises_names: raises_names.clone(),
+                overloads: overloads.clone(),
             }),
             sort_key.clone(),
         ));
@@ -311,6 +353,68 @@ fn collect_raises_names(
         walk(ty, names, &mut out);
     }
     out
+}
+
+/// The class `key` through each interface it implements (native back end
+/// only: `names` carries the implementations then), one view per
+/// implementation, in the order of their export keys.
+fn expand_views(key: &Name, class_py_name: &str, names: &PythonNames) -> Vec<PyView> {
+    let mut groups: Vec<(String, Vec<&baml_sdkgen_types::ExportedMethod>)> = Vec::new();
+    for method in names.interface_methods(key) {
+        let text = method.interface_text();
+        match groups.iter_mut().find(|(t, _)| *t == text) {
+            Some((_, list)) => list.push(method),
+            None => groups.push((text, vec![method])),
+        }
+    }
+    groups
+        .into_iter()
+        .map(|(text, methods)| {
+            let first = methods[0];
+            let root = format!("{key}.<as {text}>");
+            let (instance, statics): (Vec<_>, Vec<_>) = methods.iter().partition(|m| m.is_instance);
+            let functions = |list: &[&&baml_sdkgen_types::ExportedMethod]| -> Vec<_> {
+                list.iter()
+                    .map(|m| m.function.projections_unknown())
+                    .collect()
+            };
+            // `_CyborgAsAnimal`, `_NumAsIntoString`: the interface's own name
+            // and its arguments.
+            let short = std::iter::once(first.interface.name().as_str().to_string())
+                .chain(first.interface_arg_texts())
+                .collect::<Vec<_>>()
+                .join(" ");
+            let suffix: String = short
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .map(|part| {
+                    let mut chars = part.chars();
+                    chars.next().map_or_else(String::new, |c| {
+                        c.to_ascii_uppercase().to_string() + chars.as_str()
+                    })
+                })
+                .collect();
+            PyView {
+                py_name: format!("_{class_py_name}As{suffix}"),
+                interface: first.interface.clone(),
+                interface_key: first.interface.render_dotted(false),
+                args: first.interface_arg_texts(),
+                interface_text: text,
+                static_methods: expand_methods(
+                    &functions(&statics),
+                    &root,
+                    MethodKind::Static,
+                    names,
+                ),
+                instance_methods: expand_methods(
+                    &functions(&instance),
+                    &root,
+                    MethodKind::Instance,
+                    names,
+                ),
+            }
+        })
+        .collect()
 }
 
 /// Emit sync and async bindings for source-declared methods.

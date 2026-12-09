@@ -1,7 +1,6 @@
 //! Shared helpers of the `bex2_boundary` end-to-end tests: pack a fixture
 //! with `baml pack --native --shared`, load it, call through the C
-//! functions, build and read bytes. **Frozen for phase 1** (tracks add
-//! their own test files and fixtures; ask before changing this one).
+//! functions, build and read bytes.
 #![allow(
     dead_code,
     unreachable_pub,

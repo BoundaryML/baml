@@ -12,8 +12,8 @@ use baml_db::{
     baml_compiler_diagnostics::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity, render},
 };
 use baml_sdkgen_types::{
-    GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType, SkipWarning,
-    write_generated_output,
+    Backend, GeneratedOutputFile, Generator, NamingConvention, NamingSupport, OutputType,
+    SkipWarning, write_generated_output,
 };
 use clap::{
     Args, Subcommand,
@@ -122,6 +122,9 @@ struct GeneratorDef {
     /// another. Other generators leave this unset.
     sdk_import_path: Option<String>,
     max_typed_union_arity: usize,
+    /// `backend`: which runtime the SDK calls. Only Python and TypeScript
+    /// (Node) have the native back end.
+    backend: Backend,
 }
 
 impl AddGeneratorArgs {
@@ -476,6 +479,22 @@ impl GenerateArgs {
             // a binary file.
             let mut identifier_renames = Vec::new();
             let generated: Vec<(PathBuf, Vec<u8>)> = match generator.output_type {
+                OutputType::PythonPydantic | OutputType::PythonPydanticV1
+                    if generator.backend == Backend::Native =>
+                {
+                    let generated = sdkgen_python_pydantic2::generate_native(
+                        &pool,
+                        &user_baml_files,
+                        generator.naming_convention,
+                    );
+                    identifier_renames = generated.renames;
+                    report_skipped(&reporter, "Python (native)", &generated.skipped, self.show_all_skips);
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
+                }
                 OutputType::PythonPydantic | OutputType::PythonPydanticV1 => {
                     let generated = sdkgen_python_pydantic2::generate_with_bytecode_and_metadata_and_source_files(
                         &pool,
@@ -489,6 +508,23 @@ impl GenerateArgs {
                     .into_iter()
                     .map(|(path, content)| (path, content.into_bytes()))
                     .collect()
+                }
+                OutputType::TypescriptNode if generator.backend == Backend::Native => {
+                    let generated = sdkgen_typescript_shared::sdkgen_typescript::generate_native(
+                        &pool,
+                        generator.naming_convention,
+                    );
+                    report_skipped(
+                        &reporter,
+                        "TypeScript (native)",
+                        &generated.skipped,
+                        self.show_all_skips,
+                    );
+                    generated
+                        .files
+                        .into_iter()
+                        .map(|(path, content)| (path, content.into_bytes()))
+                        .collect()
                 }
                 OutputType::TypescriptNode => {
                     sdkgen_typescript_shared::sdkgen_typescript::to_source_code_with_bytecode_and_metadata(
@@ -832,6 +868,59 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             }
             sdkgen_go::DEFAULT_MAX_TYPED_UNION_ARITY
         };
+        let backend = match generator.backend.as_ref() {
+            None => Backend::Bridge,
+            Some(value) => match value.get_ref().parse::<Backend>() {
+                Ok(Backend::Native)
+                    if !matches!(
+                        output_type,
+                        Some(
+                            OutputType::PythonPydantic
+                                | OutputType::PythonPydanticV1
+                                | OutputType::TypescriptNode
+                        ) | None
+                    ) =>
+                {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}`: `backend = \"native\"` is supported for \"python/pydantic\" and \"typescript/node\" only"
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "use the default backend for this target",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+                Ok(backend) => backend,
+                Err(_) => {
+                    diags.push(
+                        Diagnostic::error(
+                            DiagnosticId::InvalidGeneratorPropertyValue,
+                            format!(
+                                "generator `{name}` has an invalid `backend`; expected \"bridge\" or \"native\""
+                            ),
+                        )
+                        .with_primary(
+                            Span {
+                                file_id: manifest_file_id(),
+                                range: to_text_range(value.span()),
+                            },
+                            "expected \"bridge\" or \"native\"",
+                        )
+                        .with_phase(DiagnosticPhase::Validation),
+                    );
+                    continue;
+                }
+            },
+        };
         let package_name = match (output_type, generator.package_name.as_ref()) {
             (Some(output_type), Some(value)) => {
                 parse_package_name(name, output_type, value, &mut diags)
@@ -925,6 +1014,7 @@ fn discover_generators(root: &Path) -> (Vec<GeneratorDef>, Vec<Diagnostic>) {
             naming_convention,
             sdk_import_path,
             max_typed_union_arity,
+            backend,
         });
     }
 

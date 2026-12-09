@@ -1,4 +1,4 @@
-//! Phase 1 track A: the type model, the exports and `describe`, end to end.
+//! The type model, the exports and `describe`, end to end.
 //!
 //! Each test packs a fixture with `baml pack --native --shared`, loads the
 //! library, and reads `baml_lib_describe` and the interface digest. Several
@@ -9,10 +9,11 @@
 //! Fixtures:
 //! - `types_kinds/`: every kind `describe` writes, methods (one class in a
 //!   namespace), generics, an LLM function (left out);
-//! - `types_native_sdk/`: the sources the old library was packed from on
-//!   5 December, with `old_describe.json`, that library's `describe` (and
-//!   its digest under `_digest`). The new `describe` must equal it except
-//!   for the differences listed in [`OLD_DIFFERENCES`].
+//! - `types_native_sdk/`: a program, with `old_describe.json`, the
+//!   `describe` the previous native library gave for it (the form today's
+//!   SDK runtimes were written against), and its digest under `_digest`.
+//!   This library's `describe` must equal it except for the differences
+//!   listed in [`OLD_DIFFERENCES`].
 #![cfg(unix)]
 #![allow(
     clippy::unwrap_used,
@@ -240,23 +241,23 @@ fn every_kind_is_described() {
             param(d, "Containers", 3),
             &json!({"kind": "list", "of": {"kind": "list", "of": {"kind": "int"}}})
         );
-        // Optionals and unions, flat, in declaration order.
+        // Optionals and unions, flat, members in the canonical order.
         assert_eq!(
             param(d, "Optionals", 0),
             &json!({"kind": "optional", "of": {"kind": "int"}})
         );
         let isb = json!({"kind": "optional", "of": {"kind": "union", "members": [
-            {"kind": "int"}, {"kind": "string"}, {"kind": "bool"}]}});
+            {"kind": "bool"}, {"kind": "int"}, {"kind": "string"}]}});
         assert_eq!(param(d, "Optionals", 1), &isb);
         assert_eq!(
             func(d, "Unions")["returns"],
-            json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "string"}, {"kind": "bool"}]})
+            json!({"kind": "union", "members": [{"kind": "bool"}, {"kind": "int"}, {"kind": "string"}]})
         );
         let mood = type_id(d, "Mood");
         assert_eq!(
             param(d, "Unions", 1),
             &json!({"kind": "union", "members": [
-                person, {"kind": "enum", "id": mood, "name": "Mood"}, {"kind": "int"}]})
+                {"kind": "int"}, {"kind": "enum", "id": mood, "name": "Mood"}, person]})
         );
         // Classes with fields in order, enums with variants in order, opaque.
         let p = &d["types"][type_id(d, "Person") as usize];
@@ -274,7 +275,8 @@ fn every_kind_is_described() {
             json!(["Happy", "Sad", "Meh"])
         );
         let secret = type_id(d, "Secret");
-        assert_eq!(d["types"][secret as usize]["kind"], "opaque");
+        // A leading underscore means nothing: Secret crosses by its fields.
+        assert_eq!(d["types"][secret as usize]["kind"], "class");
         // An opaque class is a class where a type names it.
         assert_eq!(param(d, "Classes", 1)["kind"], "class");
         // Throws.
@@ -304,7 +306,8 @@ fn every_kind_is_described() {
         assert_eq!(
             param(d, "NestedFn", 0),
             &json!({"kind": "list", "of": {"kind": "function", "signature": {
-                "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"}}}})
+                "params": [{"kind": "int"}], "returns": {"kind": "int"}, "throws": {"kind": "never"},
+                "exact": true}}})
         );
         // Futures, handles, host values, interfaces, unknown.
         assert_eq!(
@@ -313,7 +316,13 @@ fn every_kind_is_described() {
         );
         let duration = type_id(d, "baml.time.Duration");
         let token = type_id(d, "baml.spawn.CancelToken");
-        assert_eq!(d["types"][duration as usize]["kind"], "opaque");
+        // Duration is a plain class with a private field: it crosses by
+        // its fields. CancelToken is a `rust class`: a handle.
+        assert_eq!(d["types"][duration as usize]["kind"], "class");
+        assert_eq!(
+            d["types"][duration as usize]["fields"][0]["name"],
+            "_nanoseconds"
+        );
         assert_eq!(d["types"][token as usize]["kind"], "opaque");
         assert_eq!(
             func(d, "Handles")["returns"],
@@ -432,6 +441,8 @@ fn exported_and_left_out() {
             "Counter.bump",
             "geo.Point.origin",
             "geo.Point.norm1",
+            // A method of an `implements` block.
+            "<Sq as Shape>.area",
             // Every library exports these by default (DEFAULT_OTHER_PACKAGES).
             "baml.spawn.CancelToken.new",
             "baml.spawn.CancelToken.any",
@@ -497,7 +508,7 @@ fn other_packages_as_call_targets() {
         // The root package keeps its ids: it comes first.
         assert_eq!(func(d, "Scalars")["id"], 0);
         // A standard-library method runs: `Duration.from_seconds(2).to_seconds()`
-        // needs a handle (track C); `CancelToken.new()` returns one too, so
+        // needs a handle; `CancelToken.new()` returns one too, so
         // only check that the call is accepted and returns.
         let (rc, r, _) = call(new["id"].as_u64().unwrap(), &[]);
         assert_eq!(rc, OK);
@@ -625,13 +636,25 @@ fn interface_digest() {
 /// - `counts` iterates a list: the old library counted the `for` loop's
 ///   iterator calls as waiting, this one follows them to the standard
 ///   library's own iterator (sharpened);
-/// - `default_digest`: the linked program on this base keeps no default
+/// - `default_digest`: the linked program keeps no default
 ///   expression, so the digest of a default cannot be computed at pack
-///   time. Only the interface digest reads it.
+///   time. Only the interface digest reads it;
+/// - `DurKeeper`, `Holder` and `baml.time.Duration`: the old library sent a
+///   class with an underscore field as a handle; now only a `rust class`
+///   is a handle and every other class crosses by its fields.
 const OLD_DIFFERENCES: &[&str] = &[
     "fn collect.may_wait: false -> true",
     "fn counts.may_wait: true -> false",
     "fn with_default.params[1].default_digest: removed",
+    "type DurKeeper.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"class\",\"id\":\"baml.time.Duration\",\"name\":\"Duration\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
+    "type DurKeeper.kind: \"opaque\" -> \"class\"",
+    "type DurKeeper.type_params: added 0",
+    "type Holder.fields: added [{\"name\":\"_f\",\"type\":{\"kind\":\"function\",\"signature\":{\"params\":[{\"kind\":\"int\"}],\"returns\":{\"kind\":\"int\"},\"throws\":{\"kind\":\"never\"},\"exact\":true}}}]",
+    "type Holder.kind: \"opaque\" -> \"class\"",
+    "type Holder.type_params: added 0",
+    "type baml.time.Duration.fields: added [{\"name\":\"_nanoseconds\",\"type\":{\"kind\":\"bigint\"}}]",
+    "type baml.time.Duration.kind: \"opaque\" -> \"class\"",
+    "type baml.time.Duration.type_params: added 0",
 ];
 
 /// `describe` with type ids replaced by qualified names, functions keyed by
@@ -792,4 +815,73 @@ fn standard_library_coverage() {
         .collect();
     assert_eq!(names.len() as u64, unimplemented);
     assert!(names.contains(&"trace._passthrough"), "{names:?}");
+}
+
+/// A type as `union_order.json` writes it: named types by qualified name.
+fn norm(d: &Json, t: &Json) -> Json {
+    match t {
+        Json::Object(m) => {
+            let mut out = serde_json::Map::new();
+            for (k, v) in m {
+                match k.as_str() {
+                    "id" => {
+                        let q = &d["types"][v.as_u64().unwrap() as usize]["qualified_name"];
+                        out.insert("qualified_name".to_string(), q.clone());
+                    }
+                    "name" | "exact" | "type_param" | "generic" => {}
+                    _ => {
+                        out.insert(k.clone(), norm(d, v));
+                    }
+                }
+            }
+            Json::Object(out)
+        }
+        Json::Array(a) => Json::Array(a.iter().map(|x| norm(d, x)).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `tests/fixtures/union_order.json`: each union, written in reverse as the
+/// type argument of `Id<T>`, comes back from `baml_lib_instantiate` with its
+/// members in the canonical order the file lists (README, Union member
+/// numbers). A generator that computes the order itself runs the same file.
+#[test]
+fn union_members_follow_the_canonical_order() {
+    type InstFn =
+        unsafe extern "C" fn(u64, *const u8, usize, *mut u64, *mut u8, usize, *mut usize) -> i32;
+    let file: Json =
+        serde_json::from_slice(&std::fs::read(fixture("union_order.json")).unwrap()).unwrap();
+    let p = kinds();
+    // SAFETY: the signature of `baml_lib.h`.
+    let inst: InstFn = unsafe { *p.lib.get(b"baml_lib_instantiate").unwrap() };
+    with_library(p, |d, _, _| {
+        let id = func(d, "Id")["id"].as_u64().unwrap();
+        for case in file["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let members = case["members"].as_array().unwrap();
+            let reversed: Vec<Json> = members.iter().rev().cloned().collect();
+            let arg = json!([{"kind": "union", "members": reversed}]).to_string();
+            let mut derived = 0u64;
+            let mut out = vec![0u8; 1 << 16];
+            let mut n = 0usize;
+            // SAFETY: valid buffers of the given lengths.
+            let rc = unsafe {
+                inst(
+                    id,
+                    arg.as_ptr(),
+                    arg.len(),
+                    &raw mut derived,
+                    out.as_mut_ptr(),
+                    out.len(),
+                    &raw mut n,
+                )
+            };
+            let text = String::from_utf8_lossy(&out[..n.min(out.len())]).into_owned();
+            assert_eq!(rc, OK, "{name}: {text}");
+            let entry: Json = serde_json::from_str(&text).unwrap();
+            let got = norm(d, &entry["params"][0]["type"]);
+            let want = norm(d, &json!({"kind": "union", "members": members}));
+            assert_eq!(got, want, "{name}");
+        }
+    });
 }

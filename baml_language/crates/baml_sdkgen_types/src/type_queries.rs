@@ -57,7 +57,7 @@ pub fn public_interface_tokens(pool: &SymbolPool) -> BTreeSet<Name> {
                 }
             }
             Symbol::TypeAlias(value) => collect_interface_tys(&value.resolves_to, &mut out),
-            Symbol::Enum(_) => {}
+            Symbol::Enum(_) | Symbol::Interface(_) => {}
         }
     }
     out

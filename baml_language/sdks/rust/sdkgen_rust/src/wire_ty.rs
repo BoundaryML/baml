@@ -164,7 +164,9 @@ pub(crate) fn wire_ty(
         Ty::Type => leaf(quote! { MetaType(::baml_bridge::wire::BamlTyMetaType {}) }),
         Ty::Resource => leaf(quote! { Resource(::baml_bridge::wire::BamlTyResource {}) }),
         Ty::PromptAst => leaf(quote! { PromptAst(::baml_bridge::wire::BamlTyPromptAst {}) }),
-        Ty::Unknown => leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) }),
+        Ty::Unknown | Ty::AssociatedTypeProjection { .. } => {
+            leaf(quote! { Unknown(::baml_bridge::wire::BamlTyUnknown {}) })
+        }
         Ty::Never => leaf(quote! { Never(::baml_bridge::wire::BamlTyNever {}) }),
         // Only a recursive alias exists as a declaration at run time: the
         // stdlib's `json` is spelled by name, and a statement spells any other

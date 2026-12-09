@@ -47,7 +47,7 @@ impl TupleTable {
                 }
                 Symbol::Function(function) => visit_function(function, &mut visit),
                 Symbol::TypeAlias(alias) => visit(&alias.resolves_to),
-                Symbol::Enum(_) => {}
+                Symbol::Enum(_) | Symbol::Interface(_) => {}
             }
         }
 
@@ -186,6 +186,7 @@ fn erase_aliases(ty: &Ty, aliases: &AliasTable) -> Ty {
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never => ty.clone(),
     }
 }

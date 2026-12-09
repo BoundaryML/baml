@@ -1,10 +1,9 @@
-//! Track C: the codec end to end. Packs `tests/fixtures/codec.baml` with
+//! The codec end to end. Packs `tests/fixtures/codec.baml` with
 //! `baml pack --native --shared` and drives it through the C functions:
 //! round trips of every value kind in both forms, the union rules,
 //! refusals, depth, bigints, enums, tuples, maps, thrown values and panics,
-//! handles and host values. Most tests are the old library's
-//! (`baml_cli/tests/pack_shared_e2e.rs`, 2d7a79548e), ported onto
-//! `tests/common` with its generic host-side decoder.
+//! handles and host values, through `tests/common` and its generic
+//! host-side decoder.
 //!
 //! Every call that the library accepts also runs the debug-build cross check
 //! in `decode.rs`: the scanner walks the same bytes and must find exactly
@@ -944,7 +943,7 @@ fn random_and_truncated_bytes_never_crash() {
                 .u32(2)
                 .u8(1)
                 .u8(16)
-                .u32(0)
+                .u32(1)
                 .i64(7)
                 .u8(0)
                 .bytes(),
@@ -1058,7 +1057,7 @@ fn throw_panic_and_exit() {
 
 /// Runtime panics the native runtime raises as message strings marked as
 /// panics reach the host as instances of their `baml.panics` class, with
-/// their fields (phase 1 decision 4). Strings user code throws cross as
+/// their fields . Strings user code throws cross as
 /// thrown strings, whatever they say.
 #[test]
 fn runtime_panics_are_classes() {
@@ -1096,11 +1095,12 @@ fn runtime_panics_are_classes() {
 #[test]
 fn thrown_values_in_the_member_form() {
     let (_g, h) = host();
+    // `optional(union[int, string, bool])`: bool 0, int 1, string 2.
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(2).i64(7).bytes());
     assert_eq!(r.0, THREW, "{}", text(&r));
-    assert_eq!(r.1, member(0, W::new().i64(7)));
+    assert_eq!(r.1, member(1, W::new().i64(7)));
     let r = h.sync("throw_ou", &W::new().arg().u8(1).u8(1).u8(1).bytes());
-    assert_eq!(r.1, member(2, W::new().u8(1)));
+    assert_eq!(r.1, member(0, W::new().u8(1)));
     // The members of `string[] | int[]`: a list keeps its element type.
     let throws = &h.func("throw_lists")["throws"]["members"];
     let index_of = |of: &str| {
@@ -1139,7 +1139,8 @@ fn union_rule() {
             "u_list_str",
             W::new().arg().u8(7).u32(2).u8(2).i64(1).u8(2).i64(2)
         ),
-        json!({ "member": 0, "value": [1, 2] })
+        // `int[] | string` numbers `string` 0, `int[]` 1 (canonical order).
+        json!({ "member": 1, "value": [1, 2] })
     );
     assert_eq!(
         one("u_float_unknown", W::new().arg().u8(2).i64(3)),
@@ -1169,7 +1170,8 @@ fn union_rule() {
     );
     assert_eq!(
         one("u_color_int", W::new().arg().u8(4).str("Green")),
-        json!({ "member": 0, "value": "Green" })
+        // `Color | int` numbers `int` 0, `Color` 1.
+        json!({ "member": 1, "value": "Green" })
     );
     assert_eq!(one("u_opts", W::new().arg().u8(0))["value"], Json::Null);
     let r = h.sync("u_amb", &dyn_map(W::new().arg(), &[]).bytes());
@@ -1279,7 +1281,9 @@ fn union_rule_follows_the_sdk() {
         a.extend(w.bytes());
         a
     };
-    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 1, 0)] {
+    // Member numbers are canonical: the list member is 0 and the tuple 1 in
+    // both places, however they are written.
+    for (name, list, tuple) in [("u_lt", 0, 1), ("u_tl", 0, 1)] {
         assert_eq!(member_of(name, arg(seq(7, 2))), list, "{name}: [7, 8]");
         assert_eq!(member_of(name, arg(seq(9, 2))), tuple, "{name}: (7, 8)");
         assert_eq!(member_of(name, arg(seq(7, 3))), list, "{name}: [7, 8, 9]");
@@ -1313,33 +1317,35 @@ fn nested_unions_and_optionals_cross_flat() {
     let out = returned("opt_union", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7]));
     assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &i7]));
     assert_eq!(returned("opt_union", vec![1, 0]), vec![0]);
+    // `optional(union[int, string, bool])`, canonical numbers: bool 0, int
+    // 1, string 2.
     for f in ["union_opt_member", "alias_ou"] {
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &i7])),
-            cat(&[&[1], &0u32.to_le_bytes(), &i7])
+            returned(f, cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &i7])),
+            cat(&[&[1], &1u32.to_le_bytes(), &i7])
         );
         // Self-describing.
         assert_eq!(
             returned(f, cat(&[&[1, 1, 2], &i7])),
-            cat(&[&[1], &0u32.to_le_bytes(), &i7])
+            cat(&[&[1], &1u32.to_le_bytes(), &i7])
         );
-        let s = cat(&[&[1, 1, 16], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
+        let s = cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"]);
         assert_eq!(
             returned(f, s),
-            cat(&[&[1], &1u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
+            cat(&[&[1], &2u32.to_le_bytes(), &1u32.to_le_bytes(), b"a"])
         );
         assert_eq!(
-            returned(f, cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[1]])),
-            cat(&[&[1], &2u32.to_le_bytes(), &[1]])
+            returned(f, cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[1]])),
+            cat(&[&[1], &0u32.to_le_bytes(), &[1]])
         );
         assert_eq!(
             returned(f, cat(&[&[1, 1, 1, 1]])),
-            cat(&[&[1], &2u32.to_le_bytes(), &[1]])
+            cat(&[&[1], &0u32.to_le_bytes(), &[1]])
         );
         assert_eq!(returned(f, vec![1, 0]), vec![0]);
         let nested = cat(&[
             &[1, 1, 16],
-            &0u32.to_le_bytes(),
+            &1u32.to_le_bytes(),
             &[16],
             &0u32.to_le_bytes(),
             &i7,
@@ -1350,43 +1356,44 @@ fn nested_unions_and_optionals_cross_flat() {
         assert_eq!(r.0, REFUSED, "{f}: {}", text(&r));
         assert!(text(&r).contains("does not exist"), "{}", text(&r));
     }
-    let out = returned("holds_ou", cat(&[&[1, 1, 16], &2u32.to_le_bytes(), &[0]]));
-    assert_eq!(out, cat(&[&[1], &2u32.to_le_bytes(), &[0]]));
+    let out = returned("holds_ou", cat(&[&[1, 1, 16], &0u32.to_le_bytes(), &[0]]));
+    assert_eq!(out, cat(&[&[1], &0u32.to_le_bytes(), &[0]]));
     let args = cat(&[
         &[1],
         &3u32.to_le_bytes(),
         &[1, 16],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1, 16],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
     let expected = cat(&[
         &3u32.to_le_bytes(),
         &[1],
-        &0u32.to_le_bytes(),
+        &1u32.to_le_bytes(),
         &i7,
         &[1],
-        &2u32.to_le_bytes(),
+        &0u32.to_le_bytes(),
         &[1],
         &[0],
     ]);
     assert_eq!(returned("list_ou", args), expected);
-    // `(int | bool)? | bool` is `optional(union[int, bool])`: `bool` once.
+    // `(int | bool)? | bool` is `optional(union[int, bool])`: `bool` once
+    // (canonical numbers: bool 0, int 1).
     assert_eq!(
         returned("dup_member", vec![1, 1, 1, 1]),
-        cat(&[&[1], &1u32.to_le_bytes(), &[1]])
+        cat(&[&[1], &0u32.to_le_bytes(), &[1]])
     );
-    // `A1 | bool` (`union[int, bool]`, no null).
+    // `A1 | bool` (`union[int, bool]`, no null; bool 0, int 1).
     assert_eq!(
         returned("alias_dup", cat(&[&[1, 2], &i7])),
-        cat(&[&0u32.to_le_bytes(), &i7])
+        cat(&[&1u32.to_le_bytes(), &i7])
     );
     assert_eq!(
         returned("alias_dup", vec![1, 1, 1]),
-        cat(&[&1u32.to_le_bytes(), &[1]])
+        cat(&[&0u32.to_le_bytes(), &[1]])
     );
     // `((bool | null) | int) | bool` is `optional(union[bool, int])`.
     assert_eq!(
@@ -1413,19 +1420,21 @@ fn union_member_index_form() {
         "{}",
         text(&r)
     );
-    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(1).u32(0).bytes());
+    // `string[] | int[]` numbers its members canonically: `int[]` 0,
+    // `string[]` 1.
+    let r = h.sync("echo_lists", &W::new().arg().u8(16).u32(0).u32(0).bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
-    // An empty `int[]` stays an `int[]`: the result names member 1.
-    assert_eq!(r.1, [&1u32.to_le_bytes()[..], &0u32.to_le_bytes()].concat());
+    // An empty `int[]` stays an `int[]`: the result names member 0.
+    assert_eq!(r.1, [&0u32.to_le_bytes()[..], &0u32.to_le_bytes()].concat());
     let r = h.sync(
         "echo_lists",
-        &W::new().arg().u8(16).u32(1).u32(2).i64(4).i64(5).bytes(),
+        &W::new().arg().u8(16).u32(0).u32(2).i64(4).i64(5).bytes(),
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(
         r.1,
         [
-            &1u32.to_le_bytes()[..],
+            &0u32.to_le_bytes()[..],
             &2u32.to_le_bytes(),
             &4i64.to_le_bytes(),
             &5i64.to_le_bytes()
@@ -1561,40 +1570,47 @@ fn handle_of(v: &Json) -> u64 {
         .unwrap_or_else(|| panic!("no handle in {v}"))
 }
 
-/// Opaque and Rust-backed objects cross as handles: a handle names the same
-/// object every time it is passed back, a released or stale handle is
-/// refused, every return issues a new handle, ids are not reused.
+/// A Rust-backed object (`rust class`: a cancel token) crosses as a handle:
+/// a handle names the same object every time it is passed back, a released
+/// or stale handle is refused, a new object gets a new handle, ids are not
+/// reused.
 #[test]
 fn opaque_objects_cross_as_handles() {
     let (_g, h) = host();
     let before = h.stats()["handles"].as_u64().unwrap();
-    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes())));
+    let cancelled = |x: u64, how: &str| {
+        let args = W::new().arg().u64(x).bytes();
+        let r = if how == "async" {
+            h.run("tok_cancelled", &args)
+        } else {
+            h.sync("tok_cancelled", &args)
+        };
+        h.returned("tok_cancelled", r)
+    };
+    let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(d, 0);
     assert_eq!(h.stats()["handles"].as_u64().unwrap(), before + 1);
     for _ in 0..3 {
-        let v = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d).bytes()));
-        // 1.5 s = 1_500_000_000 ns.
-        assert_eq!(v, json!({ "neg": false, "mag": mag(1_500_000_000) }));
+        assert_eq!(cancelled(d, "sync"), json!(false));
     }
     // The same through the async path (bytes accepted, read on a worker).
-    let v = h.returned("dur_ns", h.run("dur_ns", &W::new().arg().u64(d).bytes()));
-    assert_eq!(v["neg"], false);
+    assert_eq!(cancelled(d, "async"), json!(false));
     // Two returns of objects: two handles.
-    let d2 = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(2).bytes())));
+    let d2 = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(d, d2);
-    // A handle in a list result.
-    let v = h.returned("durs", h.sync("durs", &W::new().arg().i64(3).bytes()));
+    // Handles in a list result, each naming its own object (the odd ones
+    // are cancelled).
+    let v = h.returned("toks", h.sync("toks", &W::new().arg().i64(3).bytes()));
     let hs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
     assert_eq!(hs.len(), 3);
     for (i, &x) in hs.iter().enumerate() {
-        let v = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(x).bytes()));
-        assert_eq!(v, json!({ "neg": false, "mag": mag(i as u64 * 1_000_000) }));
+        assert_eq!(cancelled(x, "sync"), json!(i % 2 == 1), "token {i}");
         assert_eq!(h.release(x), OK);
     }
     // Release: refused afterwards, and a second release is refused.
     assert_eq!(h.release(d2), OK);
     assert_eq!(h.release(d2), UNKNOWN_HANDLE);
-    let r = h.sync("dur_ns", &W::new().arg().u64(d2).bytes());
+    let r = h.sync("tok_cancelled", &W::new().arg().u64(d2).bytes());
     assert_eq!(r.0, REFUSED);
     assert!(
         text(&r).contains("unknown or released handle"),
@@ -1602,28 +1618,28 @@ fn opaque_objects_cross_as_handles() {
         text(&r)
     );
     // A new object reuses the slot under a new id; the old id stays dead.
-    let d3 = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(3).bytes())));
+    let d3 = handle_of(&h.returned("tok", h.sync("tok", &[])));
     assert_ne!(d3, d2);
-    assert_eq!(h.sync("dur_ns", &W::new().arg().u64(d2).bytes()).0, REFUSED);
+    assert_eq!(
+        h.sync("tok_cancelled", &W::new().arg().u64(d2).bytes()).0,
+        REFUSED
+    );
     // A handle that names another class is refused.
     let r = h.sync("echo_person", &W::new().arg().u64(d3).bytes());
     assert_eq!(r.0, REFUSED);
     // In `unknown`: tag 10 with the type id and the handle (a listed
     // opaque class), and a tag 12 handle is taken back.
-    let v = h.returned(
-        "dur_unknown",
-        h.sync("dur_unknown", &W::new().arg().i64(4).bytes()),
-    );
+    let v = h.returned("token_unknown", h.sync("token_unknown", &[]));
     let d4 = handle_of(&v);
-    assert_eq!(v["class"], "baml.time.Duration", "{v}");
+    assert_eq!(v["class"], "baml.spawn.CancelToken", "{v}");
     let v = h.returned(
         "echo_unknown",
         h.sync("echo_unknown", &W::new().arg().u8(12).u64(d4).u8(2).bytes()),
     );
     let d5 = handle_of(&v);
-    assert_ne!(d4, d5, "every return issues a new handle");
-    let v = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(d5).bytes()));
-    assert_eq!(v, json!({ "neg": false, "mag": mag(4_000_000) }));
+    assert_eq!(d4, d5, "the same object comes back under the same id");
+    assert_eq!(cancelled(d5, "sync"), json!(false));
+    // Two crossings of `d4`: two counts.
     for x in [d, d3, d4, d5] {
         assert_eq!(h.release(x), OK);
     }
@@ -1634,19 +1650,18 @@ fn opaque_objects_cross_as_handles() {
 #[test]
 fn many_handles_survive_collections() {
     let (_g, h) = host();
-    let v = h.returned("durs", h.sync("durs", &W::new().arg().i64(500).bytes()));
+    let v = h.returned("toks", h.sync("toks", &W::new().arg().i64(500).bytes()));
     let hs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
     // Churn: allocations in between (more collections under GC stress).
     for i in 0..50 {
         let _ = h.sync("chain", &W::new().arg().i64(50 + i).bytes());
     }
     for (i, &x) in hs.iter().enumerate().step_by(37) {
-        let v = h.returned("dur_ns", h.sync("dur_ns", &W::new().arg().u64(x).bytes()));
-        assert_eq!(
-            v,
-            json!({ "neg": false, "mag": mag(i as u64 * 1_000_000) }),
-            "handle {i}"
+        let v = h.returned(
+            "tok_cancelled",
+            h.sync("tok_cancelled", &W::new().arg().u64(x).bytes()),
         );
+        assert_eq!(v, json!(i % 2 == 1), "handle {i}");
     }
     for &x in &hs {
         assert_eq!(h.release(x), OK);
@@ -1763,7 +1778,7 @@ fn generic_instances_are_read() {
 #[test]
 fn scanner_agrees_with_the_decoder() {
     let (_g, h) = host();
-    let d = handle_of(&h.returned("dur", h.sync("dur", &W::new().arg().i64(1).bytes())));
+    let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
     let w = W::new()
         .arg()
         .u8(7)
@@ -1795,7 +1810,7 @@ fn scanner_agrees_with_the_decoder() {
     // Typed positions: a list of host values in a member form.
     let r = h.sync(
         "list_ou",
-        &W::new().arg().u32(1).u8(1).u8(16).u32(1).str("x").bytes(),
+        &W::new().arg().u32(1).u8(1).u8(16).u32(2).str("x").bytes(),
     );
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(h.release(d), OK);
@@ -1829,7 +1844,7 @@ fn generic_instances_are_built_with_their_type_arguments() {
 }
 
 // ============================================================================
-// Host replies (aarch64: host functions need task switching)
+// Host replies (host functions need task switching)
 // ============================================================================
 
 /// Starts `name(host fn 77, rest...)`, answers its one host call with
@@ -1933,7 +1948,7 @@ fn host_reply_threw_is_caught() {
 
 /// A contract violation is a `baml.panics.HostContractViolation` instance.
 /// The class is in the binary only when pack keeps the `baml.panics`
-/// classes for a program with function types (track A's export plan);
+/// classes for a program with function types (the export plan);
 /// until then the library raises the violation as a panic string.
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
@@ -2279,7 +2294,7 @@ fn json_values_are_checked_at_every_depth() {
 }
 
 /// The same checks for a json value a function value receives (target
-/// kind 1) and, on aarch64, for a host function's json result.
+/// kind 1) and, where tasks switch, for a host function's json result.
 #[test]
 fn json_values_are_checked_in_function_values_and_replies() {
     let (_g, h) = host();
@@ -3028,4 +3043,262 @@ fn pinned_projections_are_their_reduced_type() {
     let r = sync_id(&h, id, &W::new().arg().str("open").bytes());
     assert_eq!(r.0, RETURNED, "{}", text(&r));
     assert_eq!(r.1, W::new().str("open").bytes());
+}
+
+/// One union written in two orders has one numbering on the wire and in
+/// `describe` (the canonical order), and each place still matches a value
+/// that fits more than one member by its own written order.
+#[test]
+fn union_member_numbers_do_not_depend_on_the_order_written() {
+    let (_g, h) = host();
+    let bool_string = json!({"kind": "union", "members": [{"kind": "bool"}, {"kind": "string"}]});
+    let int_float = json!({"kind": "union", "members": [{"kind": "int"}, {"kind": "float"}]});
+    for f in ["order_sb", "order_bs"] {
+        assert_eq!(h.func(f)["params"][0]["type"], bool_string, "{f}");
+        assert_eq!(h.func(f)["returns"], bool_string, "{f}");
+        // Member 0 is `bool`, member 1 `string`, in both.
+        let r = h.sync(f, &W::new().arg().u8(16).u32(0).u8(1).bytes());
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        assert_eq!(r.1, W::new().u32(0).u8(1).bytes(), "{f}");
+        let r = h.sync(f, &W::new().arg().u8(16).u32(1).str("s").bytes());
+        assert_eq!(r.0, RETURNED, "{f}: {}", text(&r));
+        assert_eq!(r.1, W::new().u32(1).str("s").bytes(), "{f}");
+        // Self-describing: the same members.
+        let r = h.sync(f, &W::new().arg().u8(4).str("t").bytes());
+        assert_eq!(r.1, W::new().u32(1).str("t").bytes(), "{f}");
+    }
+    for f in ["order_if", "order_fi"] {
+        assert_eq!(h.func(f)["params"][0]["type"], int_float, "{f}");
+        assert_eq!(h.func(f)["returns"], int_float, "{f}");
+    }
+    // The string "a" fits both `string` and the literal `"a"`, and a scalar
+    // has no run-time member: the first member written that takes it is
+    // chosen, the literal under `"a" | string` and `string` under `string
+    // | "a"`, each with its canonical number (`string` 0, `"a"` 1; a
+    // literal's typed form is empty).
+    let string_a = json!({"kind": "union", "members": [
+        {"kind": "string"}, {"kind": "literal", "value": "a"}]});
+    assert_eq!(h.func("order_la")["returns"], string_a);
+    assert_eq!(h.func("order_al")["returns"], string_a);
+    let r = h.sync("order_la", &W::new().arg().str("a").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(r.1, W::new().u32(1).bytes(), "the literal, written first");
+    let r = h.sync("order_al", &W::new().arg().str("a").bytes());
+    assert_eq!(r.0, RETURNED, "{}", text(&r));
+    assert_eq!(
+        r.1,
+        W::new().u32(0).str("a").bytes(),
+        "string, written first"
+    );
+}
+
+/// The handle id and count of a live handle: `(handles, handle_counts)`.
+fn handle_stats(h: &H) -> (u64, u64) {
+    let st = h.stats();
+    (
+        st["handles"].as_u64().unwrap(),
+        st["handle_counts"].as_u64().unwrap(),
+    )
+}
+
+/// One BAML object is one handle id while the host holds it: every crossing
+/// carries the same id and counts one more; each release gives one back; at
+/// zero the id is forgotten and a later crossing gets a new one. Passing a
+/// handle back does not change its count.
+#[test]
+fn one_object_crosses_as_one_handle() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 1));
+    let arg = W::new().arg().u64(d).bytes();
+    // The same object across several calls.
+    for i in 0..3u64 {
+        let v = h.returned("tok_echo", h.sync("tok_echo", &arg));
+        assert_eq!(handle_of(&v), d);
+        assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2 + i));
+    }
+    // Passing it back without it crossing again changes nothing.
+    let _ = h.sync("tok_cancelled", &arg);
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 4));
+    // Twice in one result: one id, two counts. In a field, a map value and
+    // a union member.
+    let v = h.returned("tok_twice", h.sync("tok_twice", &arg));
+    assert_eq!(
+        v.as_array()
+            .unwrap()
+            .iter()
+            .map(handle_of)
+            .collect::<Vec<_>>(),
+        [d, d]
+    );
+    let v = h.returned("tok_pair", h.sync("tok_pair", &arg));
+    assert_eq!((handle_of(&v["a"]), handle_of(&v["b"])), (d, d));
+    let v = h.returned("tok_map", h.sync("tok_map", &arg));
+    assert_eq!((handle_of(&v[0][1]), handle_of(&v[1][1])), (d, d));
+    let v = h.returned("tok_or_int", h.sync("tok_or_int", &arg));
+    assert_eq!(handle_of(&v["value"]), d, "{v}");
+    let counts = base.1 + 4 + 2 + 2 + 2 + 1;
+    assert_eq!(handle_stats(&h), (base.0 + 1, counts));
+    // Release in any order: the id lives until the last count goes.
+    for left in (1..counts - base.1).rev() {
+        assert_eq!(h.release(d), OK);
+        assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + left));
+        assert_eq!(h.sync("tok_cancelled", &arg).0, RETURNED);
+    }
+    assert_eq!(h.release(d), OK);
+    assert_eq!(handle_stats(&h), base);
+    assert_eq!(h.release(d), UNKNOWN_HANDLE);
+    assert_eq!(h.sync("tok_cancelled", &arg).0, REFUSED);
+    // After the last release a new crossing of a new object gets a new id.
+    let e = handle_of(&h.returned("tok", h.sync("tok", &[])));
+    assert_ne!(e, d);
+    assert_eq!(h.release(e), OK);
+    // A function value returned twice in one result: one id, two counts.
+    let v = h.returned("fn_twice", h.sync("fn_twice", &[]));
+    let fs: Vec<u64> = v.as_array().unwrap().iter().map(handle_of).collect();
+    assert_eq!(fs[0], fs[1], "{v}");
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
+    assert_eq!(h.release(fs[0]), OK);
+    assert_eq!(h.release(fs[1]), OK);
+    assert_eq!(handle_stats(&h), base);
+}
+
+/// The same object survives collections between its crossings: the id is
+/// found again after the collector moved the object (more collections in
+/// gc mode).
+#[test]
+fn one_handle_survives_collections_between_crossings() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
+    let arg = W::new().arg().u64(d).bytes();
+    for i in 0..20 {
+        let _ = h.sync("chain", &W::new().arg().i64(50 + i).bytes());
+        let v = h.returned("tok_echo", h.sync("tok_echo", &arg));
+        assert_eq!(handle_of(&v), d, "after churn {i}");
+    }
+    for _ in 0..21 {
+        assert_eq!(h.release(d), OK);
+    }
+    assert_eq!(handle_stats(&h), base);
+}
+
+/// A crossing that races a release from another thread never frees an id
+/// the host is about to receive: whichever comes first, every id the host
+/// gets resolves, and the counts end at zero.
+#[test]
+fn a_crossing_racing_a_release_keeps_its_id() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    for round in 0..50 {
+        let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
+        let arg = W::new().arg().u64(d).bytes();
+        let (got, released) = std::thread::scope(|sc| {
+            let t = sc.spawn(|| h.release(d));
+            let r = h.sync("tok_echo", &arg);
+            (r, t.join().unwrap())
+        });
+        assert_eq!(released, OK);
+        if got.0 == RETURNED {
+            // The echo read the handle before the release: the object
+            // crossed back, under the same id while the host still held it,
+            // or under a new one after the release freed it.
+            let back = handle_of(&h.returned("tok_echo", got));
+            assert_eq!(
+                h.sync("tok_cancelled", &W::new().arg().u64(back).bytes()).0,
+                RETURNED
+            );
+            assert_eq!(h.release(back), OK);
+        } else {
+            assert_eq!(got.0, REFUSED, "{}", text(&got));
+        }
+        assert_eq!(handle_stats(&h), base, "round {round}");
+    }
+}
+
+/// A host call's argument and a callback's return: the argument counts one
+/// more, the handle the callback passes back changes nothing, and the result
+/// counts one more, all under one id.
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn one_handle_through_a_host_call() {
+    let (_g, h) = host();
+    let base = handle_stats(&h);
+    let d = handle_of(&h.returned("tok", h.sync("tok", &[])));
+    let mut args = W::new().arg().u8(1).u64(79).bytes();
+    args.extend(W::new().arg().u64(d).bytes());
+    let id = h.s.start_call("cb_tok", &args);
+    let next = || loop {
+        let (ev, bytes) =
+            h.s.next_event(std::time::Duration::from_secs(10))
+                .expect("an event");
+        if ev.kind != 3 && ev.kind != 5 {
+            return (ev, bytes);
+        }
+    };
+    let (ev, bytes) = next();
+    assert_eq!((ev.kind, ev.call, ev.host_fn), (EVENT_HOST_CALL, id, 79));
+    assert!(
+        bytes.windows(8).any(|w| w == d.to_le_bytes()),
+        "the host call's argument carries the same id"
+    );
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 2));
+    // A callback's result is self-describing: tag 12, the handle, its kind
+    // (2: an object).
+    let reply = W::new().u8(12).u64(d).u8(2).bytes();
+    let rc = unsafe { (h.s.api.host_reply)(ev.reply, 0, reply.as_ptr(), reply.len()) };
+    assert_eq!(rc, OK);
+    let (ev, bytes) = next();
+    assert_eq!(
+        (ev.kind, ev.call, ev.status),
+        (EVENT_FINISHED, id, RETURNED),
+        "{}",
+        h.dyn_dec(&mut Rd::new(&bytes))
+    );
+    assert_eq!(bytes, W::new().u64(d).bytes(), "the result is the same id");
+    assert_eq!(handle_stats(&h), (base.0 + 1, base.1 + 3));
+    for _ in 0..3 {
+        assert_eq!(h.release(d), OK);
+    }
+    assert_eq!(handle_stats(&h), base);
+}
+
+/// A field whose name starts with `_` means nothing to the bridge: such a
+/// class is listed with all its fields in declaration order and crosses by
+/// them, built by the host and returned like any class. Only a `rust class`
+/// crosses as a handle; `baml.time.Duration` (a `_nanoseconds` field)
+/// crosses by its fields.
+#[test]
+fn a_class_with_an_underscore_field_crosses_by_its_fields() {
+    let (_g, h) = host();
+    let def = h.type_def(u64::from(h.type_id("Secret")));
+    assert_eq!(def["kind"], "class", "{def}");
+    let names: Vec<&str> = def["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["name", "_token"]);
+    let v = h.returned(
+        "echo_secret",
+        h.sync("echo_secret", &W::new().arg().str("ada").str("t0k").bytes()),
+    );
+    assert_eq!(v, json!({"name": "ada", "_token": "t0k"}));
+    let d = h.returned("dur", h.sync("dur", &W::new().arg().i64(1500).bytes()));
+    assert_eq!(
+        d,
+        json!({"_nanoseconds": {"neg": false, "mag": mag(1_500_000_000)}})
+    );
+    let ns = h.returned(
+        "dur_ns",
+        h.sync(
+            "dur_ns",
+            &W::new().arg().u8(0).blob(&mag(1_500_000_000)).bytes(),
+        ),
+    );
+    assert_eq!(ns, json!({"neg": false, "mag": mag(1_500_000_000)}));
+    let token = h.type_def(u64::from(h.type_id("baml.spawn.CancelToken")));
+    assert_eq!(token["kind"], "opaque", "{token}");
 }

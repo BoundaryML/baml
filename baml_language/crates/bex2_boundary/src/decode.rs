@@ -1,9 +1,9 @@
 //! Bytes → BAML values (host to library).
 //!
-//! **Seam.** Track C owns this file. The library calls only
+//! The library calls only
 //! [`decode_arguments`], [`decode_callable_arguments`] and [`decode_reply`].
 //!
-//! Two steps, as the old library (2d7a79548e) did:
+//! Two steps:
 //!
 //! 1. **Read** the bytes into a [`Dyn`] tree against the declared [`Ty`]: no
 //!    heap allocation (strings and bytes borrow the input; handles are
@@ -25,11 +25,13 @@
 //! the write barrier (`alloc_instance`, `array_push`, `map_set`, the
 //! `native_rt` allocators).
 
-use std::borrow::Cow;
+use std::{borrow::Cow, sync::Arc};
 
 use baml_native_rt::__glue as glue;
 use baml_type::RealizedTy;
-use bex2_abi::{OSWorker, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout};
+use bex2_abi::{
+    OSWorker, TAG_OBJ_ARRAY, TAG_OBJ_TUPLE, TAG_OBJ_TYPE, value_as_raw_ptr, value_layout,
+};
 use bex2_heap::instance_to_value;
 use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeObject, Value};
 
@@ -92,7 +94,6 @@ pub fn decode_arguments(
         let mut slots: Vec<Option<usize>> = Vec::with_capacity(f.params.len());
         for p in &f.params {
             let name = &p.name;
-            d.param = Some(p.ty.clone());
             let marker =
                 d.r.u8()
                     .map_err(|_| format!("missing required argument `{name}`"))?;
@@ -240,8 +241,9 @@ pub fn decode_reply(
 // it reaches depth `DEEP_DEPTH`. Nothing parks while it runs, so the task
 // cannot move to another thread meanwhile; the collector walks compiled
 // frames through their anchors, never the Rust frames, so the stack the Rust
-// code runs on does not matter to it. Only aarch64 runs code on task stacks:
-// elsewhere every call runs inline on a 4 MiB guest stack.
+// code runs on does not matter to it. Only targets that switch tasks run
+// code on task stacks: elsewhere every call runs inline on a 4 MiB guest
+// stack.
 
 /// Inputs longer than this decode (and scan) on the deep stack.
 const DEEP_INPUT: usize = 64;
@@ -321,7 +323,7 @@ enum Dyn<'a> {
     Bool(bool),
     Int(i64),
     Float(f64),
-    Str(Cow<'a, str>),
+    Str(Text<'a>),
     Bytes(&'a [u8]),
     Bigint(bool, Vec<u64>),
     List(Vec<Dyn<'a>>),
@@ -339,6 +341,39 @@ enum Dyn<'a> {
     Member(u32, Box<Dyn<'a>>),
     /// A host value (tag 17): the index of its token in `Decoder::tokens`.
     HostValue(usize),
+}
+
+/// A string in the tree: borrowed from the input, or a literal type's own
+/// string (shared with the type, so reading it copies nothing).
+#[derive(Debug)]
+enum Text<'a> {
+    Borrowed(&'a str),
+    Shared(Arc<str>),
+}
+
+impl std::ops::Deref for Text<'_> {
+    type Target = str;
+    fn deref(&self) -> &str {
+        match self {
+            Text::Borrowed(s) => s,
+            Text::Shared(s) => s,
+        }
+    }
+}
+
+impl PartialEq<String> for Text<'_> {
+    fn eq(&self, other: &String) -> bool {
+        **self == **other
+    }
+}
+
+impl Text<'_> {
+    fn into_owned(self) -> String {
+        match self {
+            Text::Borrowed(s) => s.to_string(),
+            Text::Shared(s) => s.to_string(),
+        }
+    }
 }
 
 impl Dyn<'_> {
@@ -375,10 +410,6 @@ struct Decoder<'a, 'c> {
     r: Reader<'a>,
     /// Host functions are accepted (exported functions' arguments only).
     host_fns: bool,
-    /// The declared type of the top-level parameter being decoded: function
-    /// values and futures carry no type at run time, so one is accepted only
-    /// as a whole parameter whose type equals the one it was issued under.
-    param: Option<Ty>,
     /// Every host value token read, and whether its object was made. A token
     /// read but not kept is reported dropped at the end, so the host's count
     /// for it balances.
@@ -389,6 +420,35 @@ struct Decoder<'a, 'c> {
     handles_read: Vec<u64>,
     shape: Shape,
     reported: bool,
+    /// Reused for the values an instance or a list is allocated from (read
+    /// from the root stack just before the allocation), so building one
+    /// needs no vector of its own.
+    scratch: Vec<Value>,
+    /// Run-time type objects made in this call, by type: one per list or
+    /// map type rather than one per value. Each slot is an external root of
+    /// the worker from when it is filled until the decoder is dropped.
+    types: TypeCache,
+}
+
+/// Up to [`TypeCache::SLOTS`] type objects, each rooted through its slot.
+struct TypeCache {
+    keys: Vec<Ty>,
+    /// Heap memory, so a slot's address stays put when the decoder moves.
+    slots: Box<[Value; TypeCache::SLOTS]>,
+    /// The worker's external-root mark before the first slot was rooted.
+    mark: Option<usize>,
+}
+
+impl TypeCache {
+    const SLOTS: usize = 8;
+
+    fn new() -> Self {
+        Self {
+            keys: Vec::new(),
+            slots: Box::new([Value::NULL; Self::SLOTS]),
+            mark: None,
+        }
+    }
 }
 
 impl Drop for Decoder<'_, '_> {
@@ -396,6 +456,10 @@ impl Drop for Decoder<'_, '_> {
         // Normally reported already; after a Rust panic in the decoder, as
         // refused bytes.
         self.report_unkept(true);
+        // The cached type objects' roots.
+        if let Some(mark) = self.types.mark {
+            self.cx.worker().pop_external_roots_to(mark);
+        }
     }
 }
 
@@ -427,13 +491,24 @@ impl<'a, 'c> Decoder<'a, 'c> {
             bytes,
             r: Reader::new(bytes),
             host_fns,
-            param: None,
             tokens: Vec::new(),
             fns: Vec::new(),
             handles_read: Vec::new(),
             shape,
             reported: false,
+            scratch: Vec::new(),
+            types: TypeCache::new(),
         }
+    }
+
+    /// The values of root slots `start..start + n`, in the reused buffer.
+    /// The caller puts the buffer back with `self.scratch = buf`.
+    fn root_values(&mut self, start: usize, n: usize) -> Vec<Value> {
+        let mut buf = std::mem::take(&mut self.scratch);
+        buf.clear();
+        let w = self.w();
+        buf.extend((start..start + n).map(|i| w.get_root(i)));
+        buf
     }
 
     fn w(&mut self) -> &mut OSWorker {
@@ -696,17 +771,24 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
-    /// Reads tag 16 and its index into a union's flat `members` (two or more).
+    /// Reads tag 16 and a union member's number (its canonical position
+    /// among the flat `members`, two or more). Returns the member's index in
+    /// `members` (the order written, which the rest of the decoder uses).
     fn read_member<'m>(&mut self, members: &'m [Ty]) -> Result<(u32, &'m Ty), String> {
         let _ = self.r.u8()?;
         let idx = self.r.u32()?;
-        let m = members.get(idx as usize).ok_or_else(|| {
-            format!(
-                "union member {idx} does not exist (the union has {})",
-                members.len()
-            )
-        })?;
-        Ok((idx, m))
+        let written = self
+            .program
+            .canonical_order(members)
+            .get(idx as usize)
+            .copied()
+            .ok_or_else(|| {
+                format!(
+                    "union member {idx} does not exist (the union has {})",
+                    members.len()
+                )
+            })?;
+        Ok((written as u32, &members[written]))
     }
 
     /// What handle `id`'s value is (on the worker).
@@ -740,19 +822,18 @@ impl<'a, 'c> Decoder<'a, 'c> {
         Ok(d)
     }
 
-    /// Reads a function or future handle at `depth`: only a whole parameter
-    /// (depth 0) whose declared type is the one the handle was issued under.
-    fn read_typed_handle(&mut self, ty: &Ty, depth: usize, what: &str) -> Result<Dyn<'a>, String> {
+    /// Reads a function or future handle in a typed position (a whole
+    /// parameter, a field, an element, a member) whose declared type is
+    /// `ty`: accepted when the handle was issued under that type.
+    fn read_typed_handle(&mut self, ty: &Ty, want: HKind, what: &str) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
         self.handles_read.push(id);
-        let (_, origin) = self
+        let (v, origin) = self
             .handles
             .resolve(id, self.at)
             .ok_or_else(|| format!("unknown or released handle {id:#x}"))?;
-        if depth != 0 || self.param.as_ref() != Some(ty) {
-            return Err(format!(
-                "a {what} can only be passed as a whole parameter of its exact type"
-            ));
+        if handle_kind_of(v) != want {
+            return Err(format!("the handle does not name a {what}"));
         }
         let ok = match &origin {
             Origin::Typed(issued) => {
@@ -772,15 +853,16 @@ impl<'a, 'c> Decoder<'a, 'c> {
         };
         if !ok {
             return Err(format!(
-                "the {what} was not issued with this parameter's exact type"
+                "the {what} was not issued with the exact type declared here"
             ));
         }
         self.handle_dyn(id)
     }
 
-    /// Reads a host function id (`u64`) at `depth`, declared as `fn_ty`
-    /// (`None` where the value is self-describing: refused there).
-    fn read_host_fn(&mut self, fn_ty: Option<&FnTy>, depth: usize) -> Result<Dyn<'a>, String> {
+    /// Reads a host function id (`u64`) in a typed position declared as
+    /// `fn_ty`, at any depth (`None` where the value is self-describing:
+    /// refused there).
+    fn read_host_fn(&mut self, fn_ty: Option<&FnTy>) -> Result<Dyn<'a>, String> {
         let id = self.r.u64()?;
         // Recorded: an id read and not made a closure is reported dropped.
         self.fns.push((id, false));
@@ -793,13 +875,15 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
         let Some(fn_ty) = fn_ty else {
             return Err(
-                "a host function can only be passed as a whole parameter of a function type".into(),
+                "a host function can only be passed where a function type is declared (not \
+                 under `unknown`)"
+                    .into(),
             );
         };
-        if depth != 0 || !fn_ty_exact(fn_ty) {
+        if !fn_ty_exact(fn_ty) {
             return Err(
-                "a host function can only be passed as a whole parameter whose function type is \
-                 exact (no type parameters, function values or futures)"
+                "a host function can only be passed where the declared function type is exact \
+                 (no type parameters, function values or futures)"
                     .into(),
             );
         }
@@ -893,7 +977,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             dyn_tag::BOOL => Dyn::Bool(self.r.bool()?),
             dyn_tag::INT => Dyn::Int(self.r.i64()?),
             dyn_tag::FLOAT => Dyn::Float(self.r.f64()?),
-            dyn_tag::STRING => Dyn::Str(Cow::Borrowed(self.r.str()?)),
+            dyn_tag::STRING => Dyn::Str(Text::Borrowed(self.r.str()?)),
             dyn_tag::BYTES => Dyn::Bytes(self.r.blob()?),
             dyn_tag::BIGINT => {
                 let (neg, limbs) = self.r.bigint()?;
@@ -953,17 +1037,19 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 if kind > handle_kind::OBJECT {
                     return Err(format!("invalid handle kind {kind}"));
                 }
-                // Function values and futures carry no type to check here.
+                // Function values and futures carry no type to check here
+                // (a self-describing position, `unknown` included): they
+                // cross back only where a function or future type is declared.
                 if matches!(d, Dyn::Handle(_, HKind::Function | HKind::Future)) {
                     return Err(
-                        "a function value or future can only be passed as a whole parameter of \
-                         its exact type"
+                        "a function value or future can only be passed where its function or \
+                         future type is declared (under `unknown` it carries no type)"
                             .to_string(),
                     );
                 }
                 d
             }
-            dyn_tag::HOST_FUNCTION => self.read_host_fn(None, depth)?,
+            dyn_tag::HOST_FUNCTION => self.read_host_fn(None)?,
             dyn_tag::HOST_VALUE => Dyn::HostValue(self.read_token()?),
             dyn_tag::UNLISTED_INSTANCE | dyn_tag::UNLISTED_ENUM => {
                 return Err(
@@ -1038,7 +1124,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Literal(Lit::Int(i)) => Dyn::Int(*i),
             Ty::Literal(Lit::Bool(b)) => Dyn::Bool(*b),
             Ty::Literal(Lit::Float(f)) => Dyn::Float(f.parse().unwrap_or(f64::NAN)),
-            Ty::Literal(Lit::String(s)) => Dyn::Str(Cow::Owned(s.clone())),
+            Ty::Literal(Lit::String(s)) => Dyn::Str(Text::Shared(Arc::clone(s))),
             Ty::Literal(Lit::Bigint(lit)) => {
                 let (neg, limbs) = self.r.bigint()?;
                 if !bigint_is_literal(lit, neg, &limbs) {
@@ -1046,7 +1132,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 Dyn::Bigint(neg, limbs)
             }
-            Ty::String => Dyn::Str(Cow::Borrowed(self.r.str()?)),
+            Ty::String => Dyn::Str(Text::Borrowed(self.r.str()?)),
             Ty::Bytes => Dyn::Bytes(self.r.blob()?),
             Ty::Bigint => {
                 let (neg, limbs) = self.r.bigint()?;
@@ -1104,22 +1190,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
             }
             Ty::Function(fn_ty) => match self.r.u8()? {
                 FUNCTION_ARG_HANDLE => {
-                    let d = self.read_typed_handle(ty, depth, "function value")?;
-                    if !matches!(d, Dyn::Handle(_, HKind::Function)) {
-                        return Err("the handle does not name a function".to_string());
-                    }
-                    d
+                    self.read_typed_handle(ty, HKind::Function, "function value")?
                 }
-                FUNCTION_ARG_HOST => self.read_host_fn(Some(fn_ty), depth)?,
+                FUNCTION_ARG_HOST => self.read_host_fn(Some(fn_ty))?,
                 other => return Err(format!("invalid function argument kind {other}")),
             },
-            Ty::Future(..) => {
-                let d = self.read_typed_handle(ty, depth, "future")?;
-                if !matches!(d, Dyn::Handle(_, HKind::Future)) {
-                    return Err("the handle does not name a future".to_string());
-                }
-                d
-            }
+            Ty::Future(..) => self.read_typed_handle(ty, HKind::Future, "future")?,
             Ty::Type => return Err("a type cannot cross the boundary".to_string()),
             Ty::Never => return Err("no value has type `never`".to_string()),
             Ty::Unknown
@@ -1149,7 +1225,11 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 self.refuse_generic(id, args)?;
                 let mut values = Vec::with_capacity(fields.len().min(self.r.remaining()));
                 for f in fields {
-                    let fty = substitute(&f.ty, args);
+                    let fty: Cow<'_, Ty> = if args.is_empty() {
+                        Cow::Borrowed(&f.ty)
+                    } else {
+                        Cow::Owned(substitute(&f.ty, args))
+                    };
                     let v = self
                         .read_typed_dyn(&fty, depth + 1)
                         .map_err(|e| format!("field `{}`: {e}", f.name))?;
@@ -1230,10 +1310,7 @@ impl<'a, 'c> Decoder<'a, 'c> {
         if let Dyn::Member(idx, inner) = d {
             return match ty {
                 Ty::Optional(_) | Ty::Union(_) => match flat_view(ty).0.get(*idx as usize) {
-                    Some(member) => {
-                        let member = member.clone();
-                        self.build(inner, &member, depth + 1)
-                    }
+                    Some(member) => self.build(inner, member, depth + 1),
                     None => Err(format!("union member {idx} does not exist")),
                 },
                 _ => Err("a union member index where the type is not a union".to_string()),
@@ -1252,15 +1329,13 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 let member = match members {
                     [] => return Err(mismatch("null".to_string())),
-                    [only] => only.clone(),
+                    [only] => only,
                     _ => match pick_member(program, d, members, depth) {
-                        Ok((m, _)) => m.clone(),
-                        Err(e) => closest_member(program, d, members, depth, &e)
-                            .ok_or(e)?
-                            .clone(),
+                        Ok((m, _)) => m,
+                        Err(e) => closest_member(program, d, members, depth, &e).ok_or(e)?,
                     },
                 };
-                self.build(d, &member, depth + 1)
+                self.build(d, member, depth + 1)
             }
             Ty::Class(id) | Ty::Generic(id, _) if is_host_value_type(program, *id) => match d {
                 Dyn::HostValue(idx) => self.make_host_value(*idx),
@@ -1317,6 +1392,20 @@ impl<'a, 'c> Decoder<'a, 'c> {
             Ty::Map(kt, vt) => match d {
                 Dyn::Map(entries) => self.build_map(entries, Some((kt, vt)), depth),
                 _ => Err(mismatch("map".to_string())),
+            },
+            // The common scalars directly (what `own_type_matches` then
+            // `build_dynamic` would do, with the same message on a mismatch).
+            Ty::Int => match d {
+                Dyn::Int(i) => Ok(Value::int(*i)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::Bool => match d {
+                Dyn::Bool(b) => Ok(Value::boolean(*b)),
+                _ => Err(mismatch(kind_text(program, ty))),
+            },
+            Ty::String => match d {
+                Dyn::Str(s) => Ok(self.w().alloc_string_val(s)),
+                _ => Err(mismatch(kind_text(program, ty))),
             },
             Ty::Float => match d {
                 Dyn::Float(f) => Ok(Value::float(*f)),
@@ -1495,14 +1584,36 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
     }
 
+    /// The run-time type object for `ty`, made once per call and type (a
+    /// type object is immutable, so values of one type can share it). The
+    /// caller roots the value as before; the cache keeps its own root.
     fn type_object(&mut self, ty: &Ty) -> Option<Value> {
+        if let Some(i) = self.types.keys.iter().position(|k| k == ty) {
+            return Some(self.types.slots[i]);
+        }
         let realized = self.program.realized(ty)?;
         if matches!(realized, RealizedTy::Unknown) {
             return None;
         }
         let ptr = self.w().alloc_type(None, realized);
         // SAFETY: a fresh type object.
-        Some(unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) })
+        let v = unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) };
+        let i = self.types.keys.len();
+        if i < TypeCache::SLOTS {
+            self.types.slots[i] = v;
+            let slot: *mut Value = &raw mut self.types.slots[i];
+            let w = self.cx.worker();
+            self.types
+                .mark
+                .get_or_insert_with(|| w.external_root_mark());
+            // SAFETY: the slot is in the decoder's boxed array, which lives
+            // until `Drop` pops this root; nothing else on this worker
+            // leaves an external root pushed between two of these pushes
+            // (the heap's own pushes are popped before it returns).
+            unsafe { w.push_external_value_root(slot) };
+            self.types.keys.push(ty.clone());
+        }
+        Some(v)
     }
 
     fn build_instance(
@@ -1524,22 +1635,26 @@ impl<'a, 'c> Decoder<'a, 'c> {
         }
         let mark = self.w().root_mark();
         let r = (|| {
-            let mut ta = Vec::with_capacity(args.len());
+            // The type arguments, then the fields, on consecutive root
+            // slots from `mark` (a nested build pops back to its own mark).
             for a in args {
                 let v = self
                     .type_object(a)
                     .unwrap_or_else(|| self.unknown_type_value());
-                ta.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            let mut fs = Vec::with_capacity(fields.len());
             for (f, fv) in descs.iter().zip(fields) {
-                let fty = substitute(&f.ty, args);
+                let fty: Cow<'_, Ty> = if args.is_empty() {
+                    Cow::Borrowed(&f.ty)
+                } else {
+                    Cow::Owned(substitute(&f.ty, args))
+                };
                 let v = self
                     .build(fv, &fty, depth + 1)
                     .map_err(|e| format!("field `{}`: {e}", f.name))?;
-                fs.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            self.alloc_instance(class, &ta, &fs)
+            self.alloc_instance(class, mark, args.len(), descs.len())
         })();
         self.w().pop_roots_to(mark);
         r
@@ -1552,29 +1667,34 @@ impl<'a, 'c> Decoder<'a, 'c> {
         unsafe { Value::object(TAG_OBJ_TYPE, t.cast::<Object>()) }
     }
 
-    /// Allocates an instance of `class` from rooted type arguments and fields.
+    /// Allocates an instance of `class` from its type arguments and fields,
+    /// rooted on `n_ta + n_fields` consecutive root slots from `start` (the
+    /// type arguments first).
     fn alloc_instance(
         &mut self,
         class: ThinPtr<ClassObject>,
-        type_arg_roots: &[usize],
-        field_roots: &[usize],
+        start: usize,
+        n_ta: usize,
+        n_fields: usize,
     ) -> Result<Value, String> {
-        let w = self.w();
         // SAFETY: a valid class object of the program.
         let (want_ta, want_fields) = unsafe {
             let c = class.as_ref();
             (usize::from(*c.type_args()), usize::from(*c.field_count()))
         };
-        if want_ta != type_arg_roots.len() || want_fields != field_roots.len() {
+        if want_ta != n_ta || want_fields != n_fields {
             return Err(format!(
                 "class shape mismatch ({want_ta} type arguments and {want_fields} fields expected)"
             ));
         }
-        let ta: Vec<Value> = type_arg_roots.iter().map(|&i| w.get_root(i)).collect();
-        let fs: Vec<Value> = field_roots.iter().map(|&i| w.get_root(i)).collect();
+        let top = self.w().root_mark();
+        debug_assert_eq!(top, start + n_ta + n_fields);
+        let buf = self.root_values(start, n_ta + n_fields);
+        let (ta, fs) = buf.split_at(n_ta);
         // SAFETY: `alloc_instance` roots `ta` and `fs` across its allocation
         // and writes the slots of the fresh object (card-marking an old one).
-        let inst = unsafe { w.alloc_instance(class, &ta, &fs) };
+        let inst = unsafe { self.w().alloc_instance(class, ta, fs) };
+        self.scratch = buf;
         // SAFETY: a fresh instance.
         Ok(unsafe { instance_to_value(inst) })
     }
@@ -1602,14 +1722,12 @@ impl<'a, 'c> Decoder<'a, 'c> {
             .map_err(|k| format!("`{}` has no field `{k}`", def.qualified_name))?;
         let mark = self.w().root_mark();
         let r = (|| {
-            let mut ta = Vec::with_capacity(args.len());
             for a in args {
                 let v = self
                     .type_object(a)
                     .unwrap_or_else(|| self.unknown_type_value());
-                ta.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            let mut fs = Vec::with_capacity(fields.len());
             for f in fields {
                 let fty = substitute(&f.ty, args);
                 let found = entries
@@ -1622,9 +1740,9 @@ impl<'a, 'c> Decoder<'a, 'c> {
                     None if accepts_null(&fty) => Value::NULL,
                     None => return Err(format!("missing field `{}`", f.name)),
                 };
-                fs.push(self.w().push_root(v));
+                self.w().push_root(v);
             }
-            self.alloc_instance(class, &ta, &fs)
+            self.alloc_instance(class, mark, args.len(), fields.len())
         })();
         self.w().pop_roots_to(mark);
         r
@@ -1642,29 +1760,31 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 Some(t) => self.type_object(t).map(|v| self.w().push_root(v)),
                 None => None,
             };
-            let mut roots = Vec::with_capacity(items.len());
+            // The elements on consecutive root slots from `first`.
+            let first = self.w().root_mark();
             for (i, item) in items.iter().enumerate() {
                 let x = match elem {
                     Some(t) => self.build(item, t, depth + 1),
                     None => self.build_dynamic(item, depth + 1),
                 }
                 .map_err(|e| format!("[{i}]: {e}"))?;
-                roots.push(self.w().push_root(x));
+                self.w().push_root(x);
             }
+            let top = self.w().root_mark();
+            debug_assert_eq!(top, first + items.len());
+            let values = self.root_values(first, items.len());
             let w = self.w();
-            let ty_ptr = ty.map(|r| type_ptr(w.get_root(r)));
-            let arr = w.alloc_array_val(items.len(), ty_ptr);
-            let r_arr = w.push_root(arr);
-            for (i, &r) in roots.iter().enumerate() {
-                let (cur, x) = (w.get_root(r_arr), w.get_root(r));
-                // SAFETY: a live array; `array_push` roots both values while
-                // it allocates and writes through the barrier.
-                unsafe { bex2_runtime::ops::array_push(w, cur, x) };
-                if w.take_exception().is_some() {
-                    return Err(format!("[{i}]: could not append to the list"));
-                }
-            }
-            Ok(w.get_root(r_arr))
+            let ty_ptr = match ty {
+                Some(r) => type_ptr(w.get_root(r)),
+                None => w.sentinels().unknown_type,
+            };
+            // One allocation of the whole list: the heap roots the type and
+            // the elements across it and card-marks the storage if it is
+            // old, instead of one locked `array_push` per element.
+            let arr = w.alloc_array(ty_ptr, &values);
+            self.scratch = values;
+            // SAFETY: a fresh array object.
+            Ok(unsafe { Value::object(TAG_OBJ_ARRAY, arr.cast::<Object>()) })
         })();
         self.w().pop_roots_to(mark);
         r
@@ -1686,28 +1806,32 @@ impl<'a, 'c> Decoder<'a, 'c> {
                 }
                 None => (None, None),
             };
-            let mut roots = Vec::with_capacity(entries.len());
+            // Key and value of entry `i` on root slots `first + 2i` and
+            // `first + 2i + 1`.
+            let first = self.w().root_mark();
             for (i, (k, v)) in entries.iter().enumerate() {
                 let key = match kv {
                     Some((t, _)) => self.build(k, t, depth + 1),
                     None => self.build_dynamic(k, depth + 1),
                 }
                 .map_err(|e| format!("map key {i}: {e}"))?;
-                let rk = self.w().push_root(key);
+                self.w().push_root(key);
                 let val = match kv {
                     Some((_, t)) => self.build(v, t, depth + 1),
                     None => self.build_dynamic(v, depth + 1),
                 }
                 .map_err(|e| format!("map value {i}: {e}"))?;
-                let rv = self.w().push_root(val);
-                roots.push((rk, rv));
+                self.w().push_root(val);
             }
+            let top = self.w().root_mark();
+            debug_assert_eq!(top, first + 2 * entries.len());
             let w = self.w();
             let kp = kt.map(|r| type_ptr(w.get_root(r)));
             let vp = vt.map(|r| type_ptr(w.get_root(r)));
             let map = w.alloc_map_val(entries.len(), kp, vp);
             let r_map = w.push_root(map);
-            for (i, &(rk, rv)) in roots.iter().enumerate() {
+            for i in 0..entries.len() {
+                let (rk, rv) = (first + 2 * i, first + 2 * i + 1);
                 let (cur, k, v) = (w.get_root(r_map), w.get_root(rk), w.get_root(rv));
                 // SAFETY: a live map; `map_set` roots its arguments while it
                 // allocates and writes through the barrier.

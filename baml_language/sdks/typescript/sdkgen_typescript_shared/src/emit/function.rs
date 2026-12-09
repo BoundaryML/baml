@@ -4,6 +4,8 @@
 //! blocking sibling. The fields (`param_names`, `arg_tys`, …) carry the data the
 //! renderer needs to emit the typed cast.
 
+use std::{collections::BTreeMap, rc::Rc};
+
 use baml_sdkgen_types::{FunctionArgumentDefault, Ty};
 
 /// Async/sync marker carried by factory bindings. Each BAML `Function`
@@ -42,4 +44,32 @@ pub(crate) struct TypeScriptFunction {
     pub(crate) docstring: Option<String>,
     /// Unqualified leaf names of the function's inferred thrown types.
     pub(crate) raises_names: Vec<String>,
+    /// When the signature reads `T.Item`: the signature with each
+    /// projection kept, written as a conditional type over `T`.
+    pub(crate) projection: Option<Rc<TsProjection>>,
+}
+
+/// A signature that reads `T.Item` (`T` a type parameter bounded by an
+/// interface): its types with each projection kept, and what each
+/// projection is per implementation.
+#[derive(Debug)]
+pub(crate) struct TsProjection {
+    /// The parameter types, in `param_names` order, projections kept.
+    pub(crate) arg_tys: Vec<Ty>,
+    pub(crate) return_ty: Ty,
+    /// Per projected type parameter and member (`("T", "Item")`), one
+    /// branch per implementation, in the order the conditional tests them.
+    pub(crate) branches: BTreeMap<(String, String), Vec<TsProjectionBranch>>,
+}
+
+/// `T extends <pattern> ? <binding> : …` for one implementation.
+#[derive(Debug)]
+pub(crate) struct TsProjectionBranch {
+    /// The implementing type (`Wrap<U>`).
+    pub(crate) pattern: Ty,
+    /// The implementation's own type parameters, written `infer U` in the
+    /// pattern.
+    pub(crate) params: Vec<String>,
+    /// What the member is for this implementation (`U[]`).
+    pub(crate) binding: Ty,
 }

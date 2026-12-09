@@ -36,6 +36,9 @@ pub(crate) struct LeafBody {
     pub(crate) leaf: LeafPath,
     pub(crate) symbols: Vec<(EmittedSymbol, SortKey)>,
     pub(crate) names: Option<Rc<PythonNames>>,
+    /// Set for the native back end: functions the library can run get a
+    /// body instead of a `_define_function(...)` line.
+    pub(crate) native: Option<Rc<crate::native::NativeCtx>>,
 }
 
 impl LeafBody {
@@ -111,6 +114,13 @@ impl LeafBody {
         })
     }
 
+    /// True when a class here has interface views (`upcast`).
+    pub(crate) fn has_views(&self) -> bool {
+        self.symbols
+            .iter()
+            .any(|(s, _)| matches!(s, EmittedSymbol::Class(c) if !c.views.is_empty()))
+    }
+
     /// True when an opaque class here needs the
     /// `from baml_bridge import BamlOpaque as _BamlOpaque` line.
     pub(crate) fn needs_baml_opaque(&self) -> bool {
@@ -148,15 +158,13 @@ impl LeafBody {
                             || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || ty_uses_handle(&m.return_ty)
                     })
-                    || c.instance_methods.iter().any(|m| {
+                    || c.instance_methods.iter().chain(c.view_methods()).any(|m| {
                         m.required_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || m.optional_args.iter().any(|arg| ty_uses_handle(&arg.ty))
                             || ty_uses_handle(&m.return_ty)
                     })
             }
-            EmittedSymbol::Function(f) => {
-                f.arg_tys.iter().any(ty_uses_handle) || ty_uses_handle(&f.return_ty)
-            }
+            EmittedSymbol::Function(f) => f.signature_tys().any(ty_uses_handle),
             EmittedSymbol::TypeAlias(a) => ty_uses_handle(&a.resolves_to),
             EmittedSymbol::Enum(_) => false,
         })
@@ -186,9 +194,35 @@ impl LeafBody {
             .collect()
     }
 
+    /// The callback Protocols' names: the `_<owner>__<param>` base, followed
+    /// by a per-base 1-based counter only when one parameter's type nests
+    /// several optional-argument callables. In insertion order, so the
+    /// emitted Protocols are stable across runs.
+    pub(crate) fn callback_protocol_names(&self) -> IndexMap<Ty, String> {
+        let protocol_tys = self.callback_protocols();
+        let mut base_counts: IndexMap<&str, usize> = IndexMap::new();
+        for (_, base) in &protocol_tys {
+            *base_counts.entry(base.as_str()).or_insert(0) += 1;
+        }
+        let mut seen: IndexMap<&str, usize> = IndexMap::new();
+        let mut map: IndexMap<Ty, String> = IndexMap::new();
+        for (ty, base) in &protocol_tys {
+            let n = seen.entry(base.as_str()).or_insert(0);
+            *n += 1;
+            let name = if base_counts[base.as_str()] == 1 {
+                base.clone()
+            } else {
+                format!("{base}{n}")
+            };
+            map.insert(ty.clone(), name);
+        }
+        map
+    }
+
     /// The `Ty::Function`s of this leaf whose values BAML makes, each with the
-    /// name of its Protocol: a function a call returns, and an argument BAML
-    /// passes to a host callback.
+    /// name of its Protocol: a function a call returns (`_<owner>__ret`), and
+    /// an argument BAML passes to a host callback (`_<owner>__<param>`), named
+    /// at its first site.
     fn returned_protocols(&self) -> IndexMap<Ty, String> {
         let mut used: std::collections::HashSet<String> = self
             .symbols
@@ -200,16 +234,14 @@ impl LeafBody {
                 EmittedSymbol::Function(f) => f.py_name.clone(),
             })
             .chain(self.generic_typevars())
+            .chain(self.callback_protocol_names().into_values())
             .collect();
         self.protocol_callables()
             .baml_made
             .into_iter()
-            .enumerate()
-            .map(|(i, ty)| {
-                (
-                    ty,
-                    crate::names::allocate_one(&format!("_BamlReturned{}", i + 1), &mut used),
-                )
+            .map(|(ty, base)| {
+                let name = crate::names::allocate_one(&base, &mut used);
+                (ty, name)
             })
             .collect()
     }
@@ -228,7 +260,12 @@ impl LeafBody {
                         let base = format!("_{}__{}", c.py_name, prop.name);
                         found.collect(&prop.ty, Host, &base);
                     }
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
+                    for m in c
+                        .static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .chain(c.view_methods())
+                    {
                         // The projected method binding is already a valid,
                         // collision-free Python identifier.
                         let owner = &m.py_name;
@@ -291,6 +328,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
@@ -305,7 +345,7 @@ impl LeafBody {
                             self.names.as_deref(),
                         );
                     }
-                    for m in &c.instance_methods {
+                    for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
@@ -321,10 +361,9 @@ impl LeafBody {
                     }
                 }
                 EmittedSymbol::Function(f) => {
-                    for ty in &f.arg_tys {
+                    for ty in f.signature_tys() {
                         collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -358,6 +397,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -387,6 +429,9 @@ impl LeafBody {
                     for prop in c.properties() {
                         collect_root_imports(&prop.ty, current, &mut acc, self.names.as_deref());
                     }
+                    for ty in c.view_interface_tys() {
+                        collect_root_imports(&ty, current, &mut acc, self.names.as_deref());
+                    }
                     for m in &c.static_methods {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
@@ -401,7 +446,7 @@ impl LeafBody {
                             self.names.as_deref(),
                         );
                     }
-                    for m in &c.instance_methods {
+                    for m in c.instance_methods.iter().chain(c.view_methods()) {
                         for arg in &m.required_args {
                             collect_root_imports(&arg.ty, current, &mut acc, self.names.as_deref());
                         }
@@ -417,10 +462,9 @@ impl LeafBody {
                     }
                 }
                 EmittedSymbol::Function(f) => {
-                    for ty in &f.arg_tys {
+                    for ty in f.signature_tys() {
                         collect_root_imports(ty, current, &mut acc, self.names.as_deref());
                     }
-                    collect_root_imports(&f.return_ty, current, &mut acc, self.names.as_deref());
                 }
                 EmittedSymbol::TypeAlias(a) => {
                     collect_root_imports(&a.resolves_to, current, &mut acc, self.names.as_deref());
@@ -452,6 +496,7 @@ impl LeafBody {
                 .static_methods
                 .iter()
                 .chain(&c.instance_methods)
+                .chain(c.view_methods())
                 .any(|m| !m.optional_args.is_empty()),
             EmittedSymbol::Enum(_) | EmittedSymbol::TypeAlias(_) => false,
         })
@@ -467,7 +512,12 @@ impl LeafBody {
                     for n in &c.generic_params {
                         set.insert(n.clone());
                     }
-                    for m in c.static_methods.iter().chain(&c.instance_methods) {
+                    for m in c
+                        .static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .chain(c.view_methods())
+                    {
                         for n in &m.generic_params {
                             set.insert(n.clone());
                         }
@@ -476,6 +526,9 @@ impl LeafBody {
                 EmittedSymbol::Function(f) => {
                     for n in &f.generic_params {
                         set.insert(n.clone());
+                    }
+                    for overload in &f.overloads {
+                        set.extend(overload.generic_params.iter().cloned());
                     }
                 }
                 EmittedSymbol::Enum(_) | EmittedSymbol::TypeAlias(_) => {}
@@ -579,8 +632,9 @@ struct ProtocolCallables {
     /// Callables that BAML makes. One whose signature has a type variable is
     /// not here: its Protocol would be one class for every binding of the
     /// variable, so it stays a `typing.Callable` written where it is used,
-    /// in the scope that binds the variable.
-    baml_made: indexmap::IndexSet<Ty>,
+    /// in the scope that binds the variable. Each with the prefix of its
+    /// first site, which names its Protocol.
+    baml_made: IndexMap<Ty, String>,
 }
 
 impl ProtocolCallables {
@@ -625,7 +679,9 @@ impl ProtocolCallables {
                         let generic = params.iter().any(|p| mentions_type_var(&p.ty))
                             || mentions_type_var(ret);
                         if !generic {
-                            self.baml_made.insert(ty.clone());
+                            self.baml_made
+                                .entry(ty.clone())
+                                .or_insert_with(|| base.to_string());
                         }
                     }
                 }
@@ -685,6 +741,7 @@ fn mentions_type_var(ty: &Ty) -> bool {
         | Ty::Null
         | Ty::Never
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Uint8Array
         | Ty::Literal(..)
         | Ty::Media(_)
@@ -773,6 +830,7 @@ fn collect_root_imports(
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never
         | Ty::Interface(..)
         | Ty::Future(..) => {}
@@ -894,6 +952,7 @@ fn group_and_sort_inner(
                 leaf,
                 symbols,
                 names: names.cloned(),
+                native: None,
             },
         );
     }
@@ -1097,6 +1156,7 @@ fn collect_alias_dependencies(
         | Ty::Resource
         | Ty::PromptAst
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never
         | Ty::Interface(..)
         | Ty::Future(..) => {}
@@ -1310,6 +1370,7 @@ fn build_method_line_views(
     methods: &[PyMethodBinding],
     class_py_name: &str,
     class_wire_generic_params: &[String],
+    native: Option<&crate::native::NativeCtx>,
 ) -> Vec<MethodLineView> {
     let mut out = Vec::with_capacity(methods.len());
     let mut prev_root: Option<&str> = None;
@@ -1320,7 +1381,16 @@ fn build_method_line_views(
             Some(p) => p == root,
         };
         out.push(MethodLineView {
-            line: render_method_binding(m, class_py_name, class_wire_generic_params),
+            line: native
+                .and_then(|ctx| crate::native::render_method(m, ctx))
+                .unwrap_or_else(|| {
+                    render_method_binding(
+                        m,
+                        class_py_name,
+                        class_wire_generic_params,
+                        native.is_some(),
+                    )
+                }),
             tight_to_prev,
         });
         prev_root = Some(root);
@@ -1328,8 +1398,104 @@ fn build_method_line_views(
     out
 }
 
+/// The class's `upcast` (appended to the class body `out` ends with) and
+/// its view classes, each holding every method of one interface
+/// implementation bound to the instance (`cyborg.upcast(Animal).speak()`).
+fn render_views_py(
+    out: &mut String,
+    c: &crate::emit::class::PyClass,
+    native: Option<&crate::native::NativeCtx>,
+) {
+    if c.views.is_empty() {
+        return;
+    }
+    let _ = write!(
+        out,
+        "\n    def upcast(self, interface):\n        \"\"\"This object through `interface`, one of the interfaces its class\n        implements (BAML's `upcast<Interface>()`); a generic interface with its\n        arguments as BAML writes them: `Into[\"string\"]`.\"\"\"\n        return _baml_rt.upcast(self, interface, {{\n"
+    );
+    for v in &c.views {
+        let mut args = String::new();
+        for a in &v.args {
+            let _ = write!(args, "{}, ", py_string(a));
+        }
+        let _ = writeln!(
+            out,
+            "            ({}, ({args})): {},",
+            py_string(&v.interface_key),
+            v.py_name
+        );
+    }
+    out.push_str("        })\n");
+    for v in &c.views {
+        let _ = write!(
+            out,
+            "\n\nclass {}(_baml_rt.View):\n    \"\"\"`{}` through `{}`.\"\"\"\n    __slots__ = ()\n",
+            v.py_name, c.py_name, v.interface_text
+        );
+        for m in build_method_line_views(&v.static_methods, &v.py_name, &[], native) {
+            let _ = writeln!(out, "{}", m.line);
+        }
+        for m in build_method_line_views(&v.instance_methods, &v.py_name, &[], native) {
+            // The view is not the receiver: the instance it holds is.
+            let line = match m.line.split_once(" = ") {
+                Some((lhs, rhs)) => format!("{lhs} = _baml_rt.on_target({rhs})"),
+                None => m.line,
+            };
+            let _ = writeln!(out, "{line}");
+        }
+    }
+}
+
+/// The `.pyi` side of [`render_views_py`]: `upcast` overloads per
+/// interface (a generic interface's view is typed `typing.Any`) and the
+/// view classes with their methods' signatures.
+fn render_views_pyi(out: &mut String, c: &crate::emit::class::PyClass, ctx: &TranslateCtx) {
+    use askama::Template;
+    if c.views.is_empty() {
+        return;
+    }
+    let params = if c.generic_params.is_empty() {
+        String::new()
+    } else {
+        format!("[{}]", c.generic_params.join(", "))
+    };
+    for v in c.views.iter().filter(|v| v.args.is_empty()) {
+        let token = translate_ty(&Ty::Class(v.interface.clone(), Vec::new().into()), ctx);
+        let _ = write!(
+            out,
+            "\n    @typing.overload\n    def upcast(self, interface: type[{token}]) -> {}{params}: ...",
+            v.py_name
+        );
+    }
+    out.push_str(
+        "\n    @typing.overload\n    def upcast(self, interface: typing.Any) -> typing.Any: ...\n",
+    );
+    for v in &c.views {
+        let bases = if c.generic_params.is_empty() {
+            "_BamlView".to_string()
+        } else {
+            format!("_BamlView, typing.Generic{params}")
+        };
+        let body = ClassBodyPyi {
+            py_name: v.py_name.clone(),
+            bases,
+            properties: Vec::new(),
+            static_methods: build_method_block_views(&v.static_methods, ctx),
+            instance_methods: build_method_block_views(&v.instance_methods, ctx),
+        }
+        .render()
+        .expect("view class template should always render");
+        let _ = write!(out, "\n\n{body}\n");
+    }
+}
+
 /// Render one symbol into its `.py` source block, including trailing `\n`.
-fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonNames>>) -> String {
+fn render_symbol(
+    s: &EmittedSymbol,
+    leaf: &LeafPath,
+    names: Option<Rc<PythonNames>>,
+    native: Option<&crate::native::NativeCtx>,
+) -> String {
     use askama::Template;
     let ctx = TranslateCtx {
         current_leaf: leaf.clone(),
@@ -1394,16 +1560,19 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonName
                     &c.static_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
                 instance_methods: build_method_line_views(
                     &c.instance_methods,
                     &c.py_name,
                     &c.wire_generic_params,
+                    native,
                 ),
             }
             .render()
             .expect("class_body template should always render");
             out.push('\n');
+            render_views_py(&mut out, c, native);
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -1442,8 +1611,14 @@ fn render_symbol(s: &EmittedSymbol, leaf: &LeafPath, names: Option<Rc<PythonName
             out
         }
         EmittedSymbol::Function(f) => {
-            let mut out = render_factory_binding(f);
-            out.push('\n');
+            let mut out = match native.and_then(|ctx| crate::native::render_function(f, ctx)) {
+                Some(body) => body,
+                None => {
+                    let mut line = render_factory_binding(f);
+                    line.push('\n');
+                    line
+                }
+            };
             // 32d: free functions get a runtime `__doc__` trailer carrying the
             // `Raises:` block (the factory binding itself has no docstring
             // slot). Gated on `raises_names` so non-throwing functions keep no
@@ -1596,6 +1771,7 @@ fn render_method_binding(
     m: &PyMethodBinding,
     class_py_name: &str,
     class_wire_generic_params: &[String],
+    native: bool,
 ) -> String {
     let (lhs_pad, mode_str) = match m.mode {
         SyncAsync::Async => ("     ", "\"async\","),
@@ -1610,10 +1786,12 @@ fn render_method_binding(
     let binding_metadata =
         render_binding_metadata(&m.py_name, &format!("{class_py_name}.{}", m.py_name));
     // Instance methods recover the enclosing class's TypeVars from the `self`
-    // receiver; static methods have no receiver, so only their own `<...>`
-    // params (via `_types=`) bind.
+    // receiver. Natively, static methods name them too: with no receiver
+    // they are inferred from the arguments or named in `_types=` (else
+    // `unknown`); the default back end binds a static's own params only.
     let class_type_params: &[String] = match m.kind {
         MethodKind::Instance => class_wire_generic_params,
+        MethodKind::Static if native => class_wire_generic_params,
         MethodKind::Static => &[],
     };
     let generic_kwargs = render_generic_kwargs(&m.wire_generic_params, class_type_params);
@@ -1845,6 +2023,23 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         }
     }
 
+    if let Some(ctx) = body.native.as_deref()
+        && body.symbols.iter().any(|(s, _)| match s {
+            EmittedSymbol::Function(f) => ctx.function_index.contains_key(&f.baml_fqn),
+            EmittedSymbol::Class(c) => {
+                !c.views.is_empty()
+                    || c.static_methods
+                        .iter()
+                        .chain(&c.instance_methods)
+                        .any(|m| ctx.function_index.contains_key(&m.baml_fqn))
+            }
+            _ => false,
+        })
+    {
+        out.push('\n');
+        out.push_str(&crate::native::leaf_imports(body.leaf.segments.len()));
+    }
+
     // The `BamlError` / `BamlPanic` wrappers and optional-argument sentinel
     // are defined in `baml_bridge` and
     // re-exported on the top-level `baml` builtins package so user code can
@@ -1868,7 +2063,12 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
     if !runtime_reexports.is_empty() {
         out.push('\n');
         for (symbol, _) in runtime_reexports {
-            out.push_str(&render_symbol(symbol, &body.leaf, body.names.clone()));
+            out.push_str(&render_symbol(
+                symbol,
+                &body.leaf,
+                body.names.clone(),
+                body.native.as_deref(),
+            ));
         }
     }
 
@@ -1887,7 +2087,7 @@ pub(crate) fn render_leaf_body(body: &LeafBody, callable_child_names: &BTreeSet<
         if is_media_reexport(sym) {
             continue;
         }
-        let body_text = render_symbol(sym, &body.leaf, body.names.clone());
+        let body_text = render_symbol(sym, &body.leaf, body.names.clone(), body.native.as_deref());
         if body_text.is_empty() {
             continue;
         }
@@ -2095,6 +2295,7 @@ fn walk_generic_inference_positions(
         | Ty::PromptAst
         | Ty::TypeAlias(..)
         | Ty::Unknown
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Never => {}
     }
 }
@@ -2299,6 +2500,7 @@ fn render_symbol_pyi(
             .render()
             .expect("class_body.pyi template should always render");
             out.push('\n');
+            render_views_pyi(&mut out, c, &class_ctx);
             out
         }
         EmittedSymbol::Enum(e) => {
@@ -2396,10 +2598,16 @@ fn render_typed_method_arguments(m: &PyMethodBinding, ctx: &TranslateCtx) -> Str
 }
 
 fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    render_function_params_pyi_with(f, &f.arg_tys, ctx)
+}
+
+/// The parameters with `arg_tys` as their types (an overload's); whether
+/// `_types=` is optional still reads the function's own parameters.
+fn render_function_params_pyi_with(f: &PyFunction, arg_tys: &[Ty], ctx: &TranslateCtx) -> String {
     if f.baml_fqn == "trace.current_context" {
         return String::new();
     }
-    let mut typed_params = render_typed_params(&f.param_names, &f.arg_tys, &f.arg_defaults, ctx);
+    let mut typed_params = render_typed_params(&f.param_names, arg_tys, &f.arg_defaults, ctx);
     // `_types=` is optional only when every own TypeVar has an engine-inferable
     // value position. Defaulted parameters count when a value is passed. Methods use the
     // same predicate above.
@@ -2413,13 +2621,47 @@ fn render_function_params_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
 }
 
 fn render_function_signature_pyi(f: &PyFunction, ctx: &TranslateCtx) -> String {
+    if f.overloads.is_empty() {
+        return render_one_signature_pyi(f, &f.arg_tys, &f.return_ty, ctx);
+    }
+    // `T.Item`: one signature per implementation of the interface, so the
+    // result's type follows the argument's class.
+    let decorate = f.overloads.len() > 1;
+    let mut out = String::new();
+    for (i, overload) in f.overloads.iter().enumerate() {
+        let overload_ctx = TranslateCtx {
+            type_var_names: overload.type_var_names.clone(),
+            ..ctx.clone()
+        };
+        if i > 0 {
+            out.push('\n');
+        }
+        if decorate {
+            out.push_str("@typing.overload\n");
+        }
+        out.push_str(&render_one_signature_pyi(
+            f,
+            &overload.arg_tys,
+            &overload.return_ty,
+            &overload_ctx,
+        ));
+    }
+    out
+}
+
+fn render_one_signature_pyi(
+    f: &PyFunction,
+    arg_tys: &[Ty],
+    return_ty: &Ty,
+    ctx: &TranslateCtx,
+) -> String {
     let async_kw = if matches!(f.mode, SyncAsync::Async) {
         "async "
     } else {
         ""
     };
-    let typed_params = render_function_params_pyi(f, ctx);
-    let ret_py = crate::translate_ty::translate_return_ty(&f.return_ty, ctx);
+    let typed_params = render_function_params_pyi_with(f, arg_tys, ctx);
+    let ret_py = crate::translate_ty::translate_return_ty(return_ty, ctx);
     // 32d: append the `Raises:` block to the stub docstring (a no-op when the
     // function throws nothing; flips `: ...` into a docstring body when it
     // throws but has no `///` summary).
@@ -2735,6 +2977,10 @@ pub(crate) fn render_leaf_body_pyi(
         out.push('\n');
         out.push_str("from baml_bridge import BamlPyHandle as _BamlPyHandle\n");
     }
+    if body.has_views() {
+        out.push('\n');
+        out.push_str("from baml_bridge import View as _BamlView\n");
+    }
 
     // Mirror the `.py` re-export so `from baml_sdk.baml import BamlError,
     // BamlPanic, UNSET` type-checks.
@@ -2758,28 +3004,13 @@ pub(crate) fn render_leaf_body_pyi(
 
     // Callback Protocols: each optional-argument callable in the leaf gets a
     // `typing.Protocol` with a `__call__` carrying its precise signature, named
-    // `_BamlCallback{n}`. Signatures below reference these by name. Emitted
+    // after its site (`_<owner>__<param>`). Signatures below reference these by name. Emitted
     // before the symbols that use them; the shared map lets nested callbacks
     // resolve to each other's Protocol names.
-    let protocol_tys = body.callback_protocols();
     let returned_protocols = std::rc::Rc::new(body.returned_protocols());
-    let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> = if protocol_tys.is_empty() {
-        None
-    } else {
-        // Final name = `<base><n>`, where `n` is a per-base 1-based counter
-        // (usually 1; >1 only when one parameter's type nests multiple
-        // optional-arg callables under the same `_<owner>__<param>` prefix).
-        // `IndexMap` keeps deterministic (insertion-order) iteration so the
-        // emitted Protocols are stable across runs.
-        let mut base_counts: IndexMap<String, usize> = IndexMap::new();
-        let mut map: IndexMap<Ty, String> = IndexMap::new();
-        for (ty, base) in &protocol_tys {
-            let n = base_counts.entry(base.clone()).or_insert(0);
-            *n += 1;
-            map.insert(ty.clone(), format!("{base}{n}"));
-        }
-        Some(std::rc::Rc::new(map))
-    };
+    let protocol_names = body.callback_protocol_names();
+    let callback_protocols: Option<std::rc::Rc<IndexMap<Ty, String>>> =
+        (!protocol_names.is_empty()).then(|| std::rc::Rc::new(protocol_names));
     if let Some(map) = &callback_protocols {
         let proto_ctx = TranslateCtx {
             current_leaf: body.leaf.clone(),
@@ -2792,10 +3023,10 @@ pub(crate) fn render_leaf_body_pyi(
             names: body.names.clone(),
             type_var_names: BTreeMap::new(),
         };
-        for (ty, _base) in &protocol_tys {
+        for (ty, name) in map.iter() {
             if let Ty::Function { params, ret, .. } = ty {
                 out.push_str("\n\n");
-                out.push_str(&render_callback_protocol(&map[ty], params, ret, &proto_ctx));
+                out.push_str(&render_callback_protocol(name, params, ret, &proto_ctx));
             }
         }
     }
@@ -3014,7 +3245,7 @@ mod protocol_callables_tests {
         found.collect(ty, side, "_owner__arg");
         (
             found.host_optional.into_iter().collect(),
-            found.baml_made.into_iter().collect(),
+            found.baml_made.into_keys().collect(),
         )
     }
 

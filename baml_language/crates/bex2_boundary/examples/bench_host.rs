@@ -2,8 +2,7 @@
 //!
 //! The library must export `echo_int(x: int) -> int`, `birthday(p: Person) ->
 //! Person`, `nap(ms: int) -> int` and `apply(f: (int) -> int, x: int) -> int`
-//! (`tests/fixtures/bench.baml`). Copied unchanged from the old library
-//! (2d7a79548e), so its numbers compare with the old ones. Usage:
+//! (`tests/fixtures/bench.baml`). Usage:
 //!
 //! ```text
 //! bench_host LIB int|person|async|callback SECONDS

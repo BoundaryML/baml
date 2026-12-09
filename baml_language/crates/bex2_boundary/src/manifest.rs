@@ -4,9 +4,8 @@
 //! `baml_boundary_manifest` (UTF-8 JSON bytes) and
 //! `baml_boundary_manifest_len` (`usize`).
 //!
-//! **Seam.** Track A owns the content (what goes in, how `baml_cli`
-//! computes it); track B owns how `baml_cli` links it. The format is
-//! private to one build: the library and the manifest always come from the
+//! `baml_cli` computes the content (`boundary_manifest.rs`) and links it
+//! (`native_shared.rs`). The format is private to one build: the library and the manifest always come from the
 //! same `baml pack` run.
 //!
 //! ```json
@@ -15,7 +14,9 @@
 //!  "functions": [{"qualified_name": "...", "name": "...", "may_wait": true,
 //!                 "method_of": "ns.Class" | null,
 //!                 "type_params": ["T"],
-//!                 "generic": {"params": [tpl...], "returns": tpl, "throws": tpl}}],
+//!                 "generic": {"params": [tpl...], "returns": tpl, "throws": tpl,
+//!                             "bounds": [[{"iface": tpl, "args": [tpl...],
+//!                                          "assoc": [["Name", tpl]...]}...]...]}}],
 //!  "generic_classes": [{"p": "pkg", "ns": "a.b", "n": "Box", "fields": [tpl...]}],
 //!  "not_exported": [{"name": "...", "reason": "..."}],
 //!  "coverage": {...}}
@@ -45,6 +46,24 @@ pub struct FunctionFacts {
     /// Names of the function frame's type-parameter slots, in slot order.
     pub type_params: Vec<String>,
     pub generic: Option<GenericSig>,
+    /// A method of an `implements` block (`"impl"`).
+    pub implements: Option<ImplFacts>,
+}
+
+/// The `implements` block an exported method comes from.
+#[derive(Clone, Debug, Default)]
+pub struct ImplFacts {
+    /// The interface, as a template (`{"k": "iface", ..}`).
+    pub interface: Json,
+    /// The interface's type arguments, over the export's frame.
+    pub args: Vec<Json>,
+    pub method: String,
+    /// The body is the interface's default.
+    pub default: bool,
+    /// A default method's frame `[Self, interface arguments.., own type
+    /// parameters..]` over the export's own type parameters: substituted
+    /// into the signature, and passed as the type arguments.
+    pub frame: Option<Vec<Json>>,
 }
 
 /// A generic function's signature as templates (`Ty::TypeParam` positions).
@@ -53,6 +72,9 @@ pub struct GenericSig {
     pub params: Vec<Json>,
     pub returns: Json,
     pub throws: Json,
+    /// Per frame slot, its interface bounds:
+    /// `{"iface": tpl, "args": [tpl...], "assoc": [["Name", tpl]...]}`.
+    pub bounds: Vec<Vec<Json>>,
 }
 
 /// A generic class's field types, as templates over its parameters (the
@@ -123,6 +145,17 @@ impl Manifest {
                                     .collect()
                             })
                             .unwrap_or_default(),
+                        implements: f.get("impl").map(|i| ImplFacts {
+                            interface: i.get("interface").cloned().unwrap_or(Json::Null),
+                            args: i
+                                .get("args")
+                                .and_then(Json::as_array)
+                                .cloned()
+                                .unwrap_or_default(),
+                            method: str_of(i, "method").unwrap_or_default(),
+                            default: i.get("default").and_then(Json::as_bool).unwrap_or(false),
+                            frame: i.get("frame").and_then(Json::as_array).cloned(),
+                        }),
                         generic: f.get("generic").map(|g| GenericSig {
                             params: g
                                 .get("params")
@@ -131,6 +164,16 @@ impl Manifest {
                                 .unwrap_or_default(),
                             returns: g.get("returns").cloned().unwrap_or(Json::Null),
                             throws: g.get("throws").cloned().unwrap_or(Json::Null),
+                            bounds: g
+                                .get("bounds")
+                                .and_then(Json::as_array)
+                                .map(|slots| {
+                                    slots
+                                        .iter()
+                                        .map(|s| s.as_array().cloned().unwrap_or_default())
+                                        .collect()
+                                })
+                                .unwrap_or_default(),
                         }),
                     })
                     .collect()

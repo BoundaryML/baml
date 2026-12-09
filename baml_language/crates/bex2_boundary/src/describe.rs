@@ -1,16 +1,16 @@
 //! `baml_lib_describe` JSON and the interface digest.
 //!
-//! **Seam.** Track A owns this file. Input: [`Program`]. Output: the JSON of
-//! `baml_lib.h` (format 5) and its digest.
+//! Input: [`Program`]. Output: the JSON of `baml_lib.h` (format 5) and its
+//! digest.
 //!
-//! What a format-5 SDK runtime reads is written exactly as the old library
-//! wrote it (the same keys, kinds and nesting). What this base knows more
-//! is added only as keys those runtimes ignore:
+//! What the SDK runtimes read is written in the form they expect (the same
+//! keys, kinds and nesting). What the library knows beyond that is added
+//! only as keys those runtimes ignore:
 //!
 //! | Where | Format 5 | Added |
 //! |---|---|---|
 //! | function type, whole parameter or result | `params`, `returns`, `throws`, `exact` | |
-//! | function type, anywhere else | `{"kind": "function"}` | `signature: {params, returns, throws}` |
+//! | function type, anywhere else | `{"kind": "function"}` | `signature: {params, returns, throws, exact}` |
 //! | future | `{"kind": "future"}` | `of`, `throws` |
 //! | interface | `{"kind": "interface", "name"}` | `id` |
 //! | type parameter | `{"kind": "erased"}` | `type_param: i` |
@@ -115,6 +115,18 @@ pub fn function_json(program: &Program, id: usize, f: &Function) -> Json {
     if f.type_params > 0 {
         j["type_param_names"] = json!(f.type_param_names);
     }
+    // A method of an `implements` block: its parts, so no SDK parses the
+    // name (`<Class as Interface>.method`).
+    if let Some(i) = &f.implements {
+        let mut iface = ty_json(program, &i.interface);
+        iface["args"] = Json::Array(i.args.iter().map(|t| ty_json(program, t)).collect());
+        j["class"] = json!(f.method_of);
+        j["method"] = json!(i.method);
+        j["interface"] = iface;
+        if i.default {
+            j["default"] = Json::Bool(true);
+        }
+    }
     j
 }
 
@@ -174,7 +186,7 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             Lit::Int(i) => json!({"kind": "literal", "value": i}),
             Lit::Bigint(b) => json!({"kind": "literal", "value": b, "bigint": true}),
             Lit::Float(f) => json!({"kind": "literal", "value": f.parse::<f64>().unwrap_or(0.0)}),
-            Lit::String(s) => json!({"kind": "literal", "value": s}),
+            Lit::String(s) => json!({"kind": "literal", "value": &**s}),
             Lit::Bool(b) => json!({"kind": "literal", "value": b}),
         },
         // An opaque class is a class where a type names it; the type list
@@ -200,15 +212,25 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
             json!({"kind": "tuple", "items": items.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>()})
         }
         Ty::Optional(t) => json!({"kind": "optional", "of": ty_json(program, t)}),
+        // Members in their canonical order: a member's number on the wire
+        // is its position here.
         Ty::Union(ms) => {
-            json!({"kind": "union", "members": ms.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>()})
+            let members: Vec<Json> = program
+                .canonical_order(ms)
+                .into_iter()
+                .map(|i| ty_json(program, &ms[i]))
+                .collect();
+            json!({"kind": "union", "members": members})
         }
+        // A function value here is issued under this type, so `exact` says
+        // whether a host can call it (README, "Handles").
         Ty::Function(f) => json!({
             "kind": "function",
             "signature": {
                 "params": f.params.iter().map(|t| ty_json(program, t)).collect::<Vec<_>>(),
                 "returns": ty_json(program, &f.ret),
                 "throws": ty_json(program, &f.throws),
+                "exact": f.exact(),
             },
         }),
         Ty::Future(v, e) => {
@@ -229,8 +251,8 @@ pub fn ty_json(program: &Program, ty: &Ty) -> Json {
 
 /// Stable digest of everything a host relies on: the `describe` document
 /// without its doc comments (ids, names, types, field order, defaults,
-/// flags). The old library's definition: SHA-256 of the compact JSON with
-/// every `"doc"` key removed, at any depth.
+/// flags): SHA-256 of the compact JSON with every `"doc"` key removed, at
+/// any depth.
 pub fn interface_digest(describe: &Json) -> [u8; 32] {
     fn strip(v: &Json) -> Json {
         match v {
