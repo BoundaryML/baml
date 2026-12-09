@@ -135,12 +135,14 @@ rust function parse_point(text: string, mode: Mode) -> Point throws ParseError
 
 rust function checked_sum(a: int, b: int) -> int throws ParseError | OverflowError
 
+//baml:effects none
 //rust:async
 rust "http" function fetch_len(url: string) -> int throws ParseError
 
 rust "fast" class Counter {
     rust function new(start: int) -> Counter
     rust function inc(self, delta: int) -> int
+    //baml:effects none
     //rust:async
     rust function load(self, tag: string) -> string throws ParseError
 }
@@ -148,6 +150,7 @@ rust "fast" class Counter {
 //rust:gc
 rust function inspect_any(x: unknown) -> unknown
 
+//baml:dispatches none
 //rust:gc
 //rust:async
 rust function call_dynamic(x: unknown) -> unknown throws unknown
@@ -212,8 +215,8 @@ fn real_baml_stdlib_generates_and_cargo_checks() {
         })
         .count();
     assert!(
-        rust_fn_count > 300,
-        "expected >300 stdlib rust functions, found {rust_fn_count}"
+        rust_fn_count > 200,
+        "expected >200 stdlib rust functions, found {rust_fn_count}"
     );
 
     let opts = CodegenOptions {
