@@ -1195,13 +1195,17 @@ fn x64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
                 dst_old_low,
                 dst_old_high,
             } = &mut **args;
-            // All registers are collected in the `Late` position so that they don't overlap.
-            collector.reg_fixed_late_use(operand_low, regs::rbx());
-            collector.reg_fixed_late_use(operand_high, regs::rcx());
-            collector.reg_fixed_def(dst_old_low, regs::rax());
-            collector.reg_fixed_def(dst_old_high, regs::rdx());
-            mem_low.get_operands_late(collector);
-            mem_high.get_operands_late(collector);
+            // Collect all uses in `Early` so regalloc2 emits any fixed-register copies
+            // (e.g. when `operand_low` and `operand_high` share the same vreg) BEFORE the
+            // instruction rather than after it. Collect `dst_old_low`/`dst_old_high` as
+            // `Early` fixed defs so `rax`/`rdx` cannot overlap `mem_low`/`mem_high`, which
+            // are read after `movq (mem_low), %rax` and on every retry iteration.
+            collector.reg_fixed_use(operand_low, regs::rbx());
+            collector.reg_fixed_use(operand_high, regs::rcx());
+            collector.reg_fixed_early_def(dst_old_low, regs::rax());
+            collector.reg_fixed_early_def(dst_old_high, regs::rdx());
+            mem_low.get_operands(collector);
+            mem_high.get_operands(collector);
         }
 
         Inst::Args { args } => {
