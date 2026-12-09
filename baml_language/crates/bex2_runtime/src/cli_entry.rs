@@ -1027,7 +1027,7 @@ mod crash_signal_handler {
         if !ucontext.is_null() {
             let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
             let gregs = &uc.uc_mcontext.gregs;
-            #[allow(clippy::cast_sign_loss)]
+            #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
             let (rip, rsp, rbp) = (
                 gregs[libc::REG_RIP as usize] as usize,
                 gregs[libc::REG_RSP as usize] as usize,

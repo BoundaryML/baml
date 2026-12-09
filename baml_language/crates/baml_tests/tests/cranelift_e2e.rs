@@ -256,7 +256,7 @@ fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf
         ]);
     }
     #[cfg(target_os = "linux")]
-    cmd.args(["-lpthread", "-ldl", "-lm"]);
+    cmd.args(["-rdynamic", "-lpthread", "-ldl", "-lm"]);
 
     let output = cmd.output().expect("invoke cc linker");
     assert!(
@@ -3249,21 +3249,18 @@ rust function gc_detach_and_build(n: int) -> int throws never
 // Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
 //baml:effects none
 //rust:async
-//baml:effects none
 rust function async_double(x: int) -> int throws never
 
 // Mode 4 (`//rust:gc` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
 //baml:dispatches none
 //rust:gc
 //rust:async
-//baml:dispatches none
 rust function gc_async_echo(tag: string) -> string throws never
 
 // NB-75: panicking native sync & async Rust fns convert to catchable BAML UserPanic!
 rust function panic_sync(msg: string) -> int throws never
 //baml:effects none
 //rust:async
-//baml:effects none
 rust function panic_async(msg: string) -> int throws never
 // NB-75 + NB-92: panic after pushing roots must restore worker root mark via RootMarkGuard!
 //rust:gc
