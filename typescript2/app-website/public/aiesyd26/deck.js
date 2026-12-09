@@ -34,8 +34,8 @@
     { key: "qa", label: "Q&A", start: "", mins: 10 },
   ];
 
-  // The question board: a small QR in every slide's top-right corner, with a count polled from the
-  // board's API every 3 s. The count stays hidden when the API can't be reached (a local preview).
+  // The question board: a small QR in every slide's top-right corner, with the count of unanswered
+  // questions polled from the board's API every 3 s. The count stays hidden when the API can't be reached (a local preview).
   const ASK = { url: "ba.ml/ask", qr: "../aiesyd26-ask-qr.svg", api: "/api/aiesyd26/questions", every: 3000 };
 
   const slides = [];
@@ -293,16 +293,16 @@
     try {
       const r = await fetch(ASK.api, { cache: "no-store" });
       if (!r.ok) throw new Error(r.status);
-      const qs = (await r.json()).questions || [];
-      const open = qs.filter((q) => !q.answered).length;
-      askN.textContent = `${qs.length} question${qs.length === 1 ? "" : "s"}` + (open < qs.length ? ` · ${open} open` : "");
+      // only the questions not yet marked answered
+      const open = ((await r.json()).questions || []).filter((q) => !q.answered).length;
+      askN.textContent = `${open} question${open === 1 ? "" : "s"}`;
       askEl.classList.add("has-n");
-      if (asked !== null && qs.length > asked) {
+      if (asked !== null && open > asked) {
         askEl.classList.remove("bump");
         void askEl.offsetWidth; // restart the animation
         askEl.classList.add("bump");
       }
-      asked = qs.length;
+      asked = open;
     } catch {
       askEl.classList.remove("has-n");
     }
