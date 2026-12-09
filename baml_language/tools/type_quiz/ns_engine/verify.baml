@@ -208,12 +208,12 @@ function failure_of(table: TestTable, name: string) -> Failure? throws never {
     let passed: Failure? = null;
     // Panics are their own channel: `catch_all` covers thrown errors only, so
     // an `assert` failure (`baml.panics.AssertionFailed`) inside the case's
-    // test needs the explicit `baml.panics.Panic` arm.
+    // test needs the explicit `baml.errors.Panic` arm.
     {
         run();
         passed
     } catch (e) {
-        baml.panics.Panic => Failure {
+        baml.errors.Panic => Failure {
             name,
             reason: `${e}`,
         },
