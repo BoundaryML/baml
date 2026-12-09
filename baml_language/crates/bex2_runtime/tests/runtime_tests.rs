@@ -1598,6 +1598,7 @@ fn make_greet_tables() -> GreetTables {
             params_ptr: params.as_ptr(),
             param_count: 5,
             return_ty: m.ty_string,
+            throws_ty: ptr::null(),
         },
         ExportedFunc {
             name_ptr: b"fail".as_ptr(),
@@ -1608,6 +1609,7 @@ fn make_greet_tables() -> GreetTables {
             params_ptr: ptr::null(),
             param_count: 0,
             return_ty: m.ty_null,
+            throws_ty: ptr::null(),
         },
     ]);
     let table = ExportTable {

@@ -18,9 +18,10 @@ use bex2_abi::{
     EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, EXPORTED_FUNC_DOC_LEN_OFFSET, EXPORTED_FUNC_DOC_PTR_OFFSET,
     EXPORTED_FUNC_NAME_LEN_OFFSET, EXPORTED_FUNC_NAME_PTR_OFFSET, EXPORTED_FUNC_PARAM_COUNT_OFFSET,
     EXPORTED_FUNC_PARAMS_PTR_OFFSET, EXPORTED_FUNC_RETURN_TY_OFFSET, EXPORTED_FUNC_SIZE,
-    EXPORTED_FUNC_TRAMPOLINE_OFFSET, EXPORTED_GLOBAL_NAME_LEN_OFFSET,
-    EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE, EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
-    EXPORTED_GLOBAL_TY_OFFSET, EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
+    EXPORTED_FUNC_THROWS_TY_OFFSET, EXPORTED_FUNC_TRAMPOLINE_OFFSET,
+    EXPORTED_GLOBAL_NAME_LEN_OFFSET, EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE,
+    EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, EXPORTED_GLOBAL_TY_OFFSET,
+    EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
     EXPORTED_PARAM_NAME_PTR_OFFSET, EXPORTED_PARAM_SIZE, EXPORTED_PARAM_TY_OFFSET,
     EXPORTED_TYPE_NAME_LEN_OFFSET, EXPORTED_TYPE_NAME_PTR_OFFSET, EXPORTED_TYPE_SIZE,
     EXPORTED_TYPE_TY_OFFSET, PACK_DISPATCH_MODE_OFFSET, PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
@@ -1300,15 +1301,28 @@ fn emit_export_table<M: Module>(
                         .expect("offset fits i64"),
                     type_idx: ret_idx,
                 });
+                let throws_key = template_to_type_key(program, &sig.throws_type);
+                let throws_idx = u32::try_from(reach.type_index(&throws_key))
+                    .expect("throws type index fits u32");
+                patches.push(PendingExportPatch {
+                    target_data: funcs_did,
+                    target_offset: i64::try_from(base + EXPORTED_FUNC_THROWS_TY_OFFSET)
+                        .expect("offset fits i64"),
+                    type_idx: throws_idx,
+                });
             } else {
                 let unknown_idx = u32::try_from(reach.type_index(&TypeKey::Unknown))
                     .expect("type index fits u32");
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: unknown_idx,
-                });
+                for offset in [
+                    EXPORTED_FUNC_RETURN_TY_OFFSET,
+                    EXPORTED_FUNC_THROWS_TY_OFFSET,
+                ] {
+                    patches.push(PendingExportPatch {
+                        target_data: funcs_did,
+                        target_offset: i64::try_from(base + offset).expect("offset fits i64"),
+                        type_idx: unknown_idx,
+                    });
+                }
             }
         }
 
