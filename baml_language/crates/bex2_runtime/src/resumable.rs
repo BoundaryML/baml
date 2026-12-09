@@ -6,15 +6,15 @@
 //! - Every `baml_rt_*_start` runs the lean synchronous Rust fast path first
 //!   (`0` heap allocations, `0` `DriverState`, `0` `ArrayObject`).
 //! - Only when a BAML hook or custom interface method is actually encountered
-//!   does it allocate a [`DriverState`] wrapped in a GC-traced `RustInstanceObject`
-//!   (via [`box_payload_vtable`]) plus a `roots: ArrayObject`, and return
-//!   [`HOOK_STEP_CALL`] (or [`HOOK_STEP_TAIL_CALL`] for single-step tail calls
+//!   does it allocate a `DriverState` wrapped in a GC-traced `RustInstanceObject`
+//!   (via `box_payload_vtable`) plus a `roots: ArrayObject`, and return
+//!   `HOOK_STEP_CALL` (or `HOOK_STEP_TAIL_CALL` for single-step tail calls
 //!   with zero driver allocation).
 //! - Inside every resumable driver, leaves and non-hooked subtrees delegate
 //!   directly back to the single-source-of-truth `*_depth_fast` helpers in
 //!   [`crate::ops`] and [`crate::json`], entering iterative frames only on
 //!   `Err(NeedsResumable)`.
-//! - **GC Root Invariant:** [`DriverState`] stores **ZERO raw `Value`s or heap
+//! - **GC Root Invariant:** `DriverState` stores **ZERO raw `Value`s or heap
 //!   pointers** — ONLY `usize` indices into `roots: ArrayObject` (plus immutable
 //!   non-moving arena `ThinPtr`s).
 

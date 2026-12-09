@@ -17,11 +17,15 @@ mod test_backing {
     }
 }
 
-use std::{cell::Cell, ffi::c_void, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
+#[cfg(not(test))]
+use std::ffi::c_void;
+use std::{cell::Cell, io, net::Shutdown, sync::atomic::Ordering, time::Duration};
 
+use baml_native_rt::BigInt;
+#[cfg(not(test))]
 use baml_native_rt::{
     __glue::{self, __ToRawVal as _, RawVal},
-    BamlCtx, BigInt,
+    BamlCtx,
 };
 use bex2_async_io::{
     AsyncTcpListener, AsyncTcpStream, AsyncUdpSocket, PollMode, resolve_socket_addrs, timeout,
@@ -193,6 +197,7 @@ fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
 /// # Safety
 /// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
 /// `RawVal` arguments (`self: TcpStream`, `limit: int`) rooted for the duration of the call.
+#[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
@@ -266,6 +271,7 @@ pub unsafe extern "C" fn baml_std_net_tcp_read_fast(
 /// # Safety
 /// `ctx` must be a valid active BAML worker context and `argv` must point to two valid
 /// `RawVal` arguments (`self: TcpStream`, `data: uint8array`) rooted for the duration of the call.
+#[cfg(not(test))]
 #[allow(unsafe_code)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_std_net_tcp_write_some_fast(

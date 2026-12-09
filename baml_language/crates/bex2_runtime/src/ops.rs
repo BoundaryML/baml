@@ -4522,7 +4522,7 @@ unsafe fn bind_direct_type_objs_from_receiver(
     }
 }
 
-/// Resolves the [`TrampolineFn`] pointer AND unified leading `frame_type_args`
+/// Resolves the [`bex2_abi::TrampolineFn`] pointer AND unified leading `frame_type_args`
 /// for an interface virtual call without invoking it, keeping zero Rust frames
 /// on `BexTaskStack` when the target method suspends or migrates across `OSWorker`s.
 ///

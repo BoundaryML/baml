@@ -8,7 +8,7 @@
 //! 3. **Child process exit notification (`EVFILT_PROC` / `pidfd`)**:
 //!    proves instant event-driven exit notification for `std_process`.
 
-#![cfg(not(baml_loom))]
+#![cfg(all(unix, not(baml_loom)))]
 #![allow(
     unsafe_code,
     clippy::cast_possible_truncation,

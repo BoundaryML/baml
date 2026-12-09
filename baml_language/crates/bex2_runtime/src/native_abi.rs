@@ -837,7 +837,7 @@ pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
 static GLOBAL_BLOCKING_POOL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
 
-/// Atomically returns the process-wide singleton [`bex2_blocking::BlockingPool`]
+/// Atomically returns the process-wide singleton `bex2_blocking::BlockingPool`
 /// pointer or initializes it once via `init_fn`.
 ///
 /// Shared across all linked `libstd_*.a` staticlibs (`std_fs`, `std_net`,

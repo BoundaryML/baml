@@ -1155,7 +1155,7 @@ impl Write for AsyncTcpStream {
 // AsyncTcpListener
 // ============================================================================
 
-/// Zero-Tokio asynchronous TCP listener over [`BexNetPoller`].
+/// Zero-Tokio asynchronous TCP listener over [`bex2_netpoll::BexNetPoller`].
 pub struct AsyncTcpListener {
     inner: Arc<SocketInner>,
 }
