@@ -6878,8 +6878,15 @@ unsafe fn deep_copy_drain(
 
                 if *has_pending {
                     *has_pending = false;
-                    let h =
-                        unsafe { hash_value_fast(w, w.get_root(r_pk)) }.unwrap_or(*pending_hash);
+                    let k = w.get_root(r_pk);
+                    // Only rehash `RustInstance` keys, which carry a fresh `identity_id` after
+                    // deep-copy and have no BAML child graph; leave other keys using
+                    // `*pending_hash` so cyclic/nested graphs are not hashed while incomplete.
+                    let h = if unsafe { value_layout(k) } == Some(ObjectLayout::RustInstance) {
+                        unsafe { hash_value_fast(w, k) }.unwrap_or(*pending_hash)
+                    } else {
+                        *pending_hash
+                    };
                     unsafe { map_insert_unique_with_hash(w, r_dst, r_pk, r_pv, h) };
                     w.set_root(r_pk, Value::NULL);
                     w.set_root(r_pv, Value::NULL);
