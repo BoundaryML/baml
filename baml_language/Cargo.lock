@@ -7962,6 +7962,7 @@ dependencies = [
  "baml_native_rt",
  "bex2_io_core",
  "std_common_bindings",
+ "tempfile",
  "tokio",
 ]
 

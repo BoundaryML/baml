@@ -15,7 +15,7 @@ use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{file_impls, function_data, function_llm_meta, let_source_map},
     loc::{FunctionLoc, LetLoc},
-    package::{lang_roots, package_functions, visible_packages},
+    package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::package_interface::interface_digest;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -404,7 +404,9 @@ fn build_package_local_inner(
 
     let meta_digest = interface_digest(db, root);
     let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
-    let well_known_types = if lang_roots(db).package_of(root) == Some(LangPackage::Baml) {
+    let well_known_types = if lang_roots(db).package_of(root) == Some(LangPackage::Baml)
+        && !is_served_from_interface(db, root)
+    {
         collect_baml_well_known_types(&local_type_defs)
     } else {
         Vec::new()

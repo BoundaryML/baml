@@ -19,6 +19,7 @@ workspace = true
 baml_native_rt = { workspace = true }
 bex2_io_core = { workspace = true }
 std_common_bindings = { workspace = true }
+tempfile = { workspace = true }
 tokio = { workspace = true, features = [ "fs", "io-util", "sync" ] }
 
 [package.metadata.ci]

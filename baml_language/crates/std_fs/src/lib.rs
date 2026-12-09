@@ -18,7 +18,10 @@ use tokio::io::{AsyncReadExt as _, AsyncSeekExt as _, AsyncWriteExt as _};
 use crate::bindings::{
     OwnedThrow,
     errors::{InvalidArgument, Io, ParseError},
-    fs::{ChmodError, DirEntry, Metadata, MkdirOptions, Mode, OpenError, ReadError, Whence},
+    fs::{
+        ChmodError, DirEntry, MakeTempDirError, Metadata, MkdirOptions, Mode, OpenError, ReadError,
+        Whence,
+    },
 };
 
 const MAX_READ_LIMIT: usize = 16 * 1024 * 1024;
@@ -374,6 +377,37 @@ impl crate::bindings::fs::Rust for Natives {
                 )));
             }
             Ok(())
+        })
+        .await
+    }
+
+    async fn make_temp_dir(prefix: String) -> Result<String, MakeTempDirError> {
+        if prefix.contains(std::path::is_separator) {
+            return Err(MakeTempDirError::InvalidArgument(InvalidArgument::Owned {
+                message: format!("Temporary directory prefix '{prefix}' contains a path separator"),
+            }));
+        }
+        bex2_io_core::spawn_blocking(move || {
+            let mut builder = tempfile::Builder::new();
+            builder.prefix(&prefix);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt as _;
+                builder.permissions(std::fs::Permissions::from_mode(0o700));
+            }
+            let dir = builder
+                .tempdir()
+                .map_err(|e| {
+                    MakeTempDirError::Io(Io::Owned {
+                        message: format!("Failed to create temporary directory: {e}"),
+                    })
+                })?
+                .keep();
+            dir.into_os_string().into_string().map_err(|p| {
+                MakeTempDirError::Io(Io::Owned {
+                    message: format!("Non-UTF-8 path: {}", p.to_string_lossy()),
+                })
+            })
         })
         .await
     }

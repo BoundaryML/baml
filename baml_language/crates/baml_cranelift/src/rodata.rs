@@ -100,7 +100,12 @@ pub(crate) struct StaticMetadataPlan {
 /// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
 const fn convert_package_kind(kind: baml_mir_linker::PackageKind) -> StaticPackageKind {
     match kind {
-        baml_mir_linker::PackageKind::Ordinary => StaticPackageKind::Ordinary,
+        // `bex2_heap_types::LangPackage` does not yet carry a `Codex` variant;
+        // provider packages do not need special runtime `PackageKind` identity.
+        baml_mir_linker::PackageKind::Ordinary
+        | baml_mir_linker::PackageKind::Language(baml_base::LangPackage::Codex) => {
+            StaticPackageKind::Ordinary
+        }
         baml_mir_linker::PackageKind::Language(lp) => StaticPackageKind::Language(match lp {
             baml_base::LangPackage::Baml => StaticLangPackage::Baml,
             baml_base::LangPackage::Reflect => StaticLangPackage::Reflect,
@@ -116,6 +121,7 @@ const fn convert_package_kind(kind: baml_mir_linker::PackageKind) -> StaticPacka
             baml_base::LangPackage::Aws => StaticLangPackage::Aws,
             baml_base::LangPackage::Vercel => StaticLangPackage::Vercel,
             baml_base::LangPackage::ClaudeCode => StaticLangPackage::ClaudeCode,
+            baml_base::LangPackage::Codex => unreachable!(),
         }),
     }
 }

@@ -197,6 +197,7 @@ struct ProcessOptionsOwned {
     stdout: String,
     stderr: String,
     detached: bool,
+    forward_signals: bool,
 }
 
 fn extract_process_options(
@@ -212,6 +213,7 @@ fn extract_process_options(
     // 6: stdout: Stdio
     // 7: stderr: Stdio
     // 8: detached: bool
+    // 9: forward_signals: bool
     let cwd_v = opts.instance_field(0);
     let cwd = if cwd_v.is_null() {
         None
@@ -296,6 +298,7 @@ fn extract_process_options(
         .to_owned();
 
     let detached = opts.instance_field(8).as_bool().unwrap_or(false);
+    let forward_signals = opts.instance_field(9).as_bool().unwrap_or(false);
 
     Ok(ProcessOptionsOwned {
         cwd,
@@ -307,6 +310,7 @@ fn extract_process_options(
         stdout,
         stderr,
         detached,
+        forward_signals,
     })
 }
 
@@ -323,6 +327,9 @@ fn configure_command(
     cmd: &mut tokio::process::Command,
     opts: &ProcessOptionsOwned,
 ) -> Result<(), String> {
+    if opts.forward_signals {
+        return Err("forward_signals = true is not supported on the native backend yet".to_owned());
+    }
     if let Some(cwd) = &opts.cwd {
         cmd.current_dir(cwd);
     }
@@ -1053,6 +1060,7 @@ mod tests {
             stdout: "pipe".to_string(),
             stderr: "pipe".to_string(),
             detached: false,
+            forward_signals: false,
         }
     }
 

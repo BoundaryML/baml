@@ -20308,6 +20308,7 @@ pub mod sys {
             stdout: crate::sys::Stdin,
             stderr: crate::sys::Stdin,
             detached: bool,
+            forward_signals: bool,
         ) -> ::baml_native_rt::Root<'s, Instance> {
             unsafe extern "C" {
                 static __baml_class_4_baml_1_3_sys_16__uProcessOptions: *const u8;
@@ -20335,6 +20336,9 @@ pub mod sys {
                 let __s7 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(detached, __ctx) };
                 let __s8 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
+                let __v =
+                    unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(forward_signals, __ctx) };
+                let __s9 = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                 let __fields = [
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s0) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s1) },
@@ -20345,6 +20349,7 @@ pub mod sys {
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s6) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s7) },
                     unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s8) },
+                    unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __s9) },
                 ];
                 unsafe {
                     ::baml_native_rt::__glue::alloc_instance_by_class(

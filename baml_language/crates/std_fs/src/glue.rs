@@ -329,6 +329,23 @@ pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_13_write_uatomic(
     }
 }
 #[unsafe(no_mangle)]
+pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_15_make_utemp_udir(
+    ctx: *mut BamlCtx,
+    argv: *const RawVal,
+) -> *mut ::core::ffi::c_void {
+    __glue::verify_abi_link();
+    unsafe {
+        __glue::catch_async_start(ctx, || {
+            let val_0 = unsafe {
+                ::baml_native_rt::__glue::__FromRawVal::from_raw(ctx, __glue::arg(argv, 0usize))
+            };
+            __glue::spawn_owned_async_result(ctx, async move {
+                <crate::Natives as crate::bindings::fs::Rust>::make_temp_dir(val_0).await
+            })
+        })
+    }
+}
+#[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_4_baml_1_2_fs_4_lock(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
