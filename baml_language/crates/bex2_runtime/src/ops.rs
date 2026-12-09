@@ -4152,7 +4152,7 @@ pub(crate) unsafe fn is_type_realized(
 // ============================================================================
 
 /// Finds the first [`ImplRuleObject`] in `iface` matching `val` (0 interface type args)
-/// through the single canonical [`crate::reflect::type_context::RuntimeTypeContext`].
+/// through the single canonical `crate::reflect::type_context::RuntimeTypeContext`.
 pub unsafe fn resolve_interface_rule(
     w: &mut OSWorker,
     val: Value,
@@ -4548,13 +4548,13 @@ unsafe fn try_fill_direct_impl_frame_args(
     true
 }
 
-/// Resolves the [`TrampolineFn`] pointer AND unified leading `frame_type_args`
+/// Resolves the [`bex2_abi::TrampolineFn`] pointer AND unified leading `frame_type_args`
 /// for an interface virtual call without invoking it, keeping zero Rust frames
 /// on `BexTaskStack` when the target method suspends or migrates across `OSWorker`s.
 ///
 /// Resolves impl rules and complex `m.frame` substitutions (including generic
 /// bounds and `AssociatedTypeProjection`) through the single canonical
-/// [`crate::reflect::type_context::RuntimeTypeContext`], while preserving a
+/// `crate::reflect::type_context::RuntimeTypeContext`, while preserving a
 /// zero-allocation fast path for simple `TypeArgRef` frames and default methods.
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.

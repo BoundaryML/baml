@@ -1,6 +1,6 @@
 //! JSON parsing, decoding, and serialization for BAML runtime values.
 //!
-//! Uses a single intermediate [`JsonNode`] representation across `json.decode`,
+//! Uses a single intermediate `JsonNode` representation across `json.decode`,
 //! `json.to`, `json.from`, `json.stringify`, `to_json_default`, and
 //! `from_json_structural_default` (zero stringify→reparse round-trips, preserves
 //! `NaN`/`±Infinity` for in-memory `json` values per `NB-24`, insertion-ordered
