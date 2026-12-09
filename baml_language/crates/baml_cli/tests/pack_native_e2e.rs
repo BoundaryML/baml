@@ -1373,7 +1373,7 @@ test "unreachable test using reflect" {
     );
     let stderr = String::from_utf8_lossy(&panic_out.stderr);
     assert!(
-        stderr.contains("unimplemented native builtin"),
-        "expected unimplemented native builtin panic message, got stderr:\n{stderr}"
+        stderr.contains("UNIMPLEMENTED_NATIVE_STDLIB"),
+        "expected UNIMPLEMENTED_NATIVE_STDLIB panic message, got stderr:\n{stderr}"
     );
 }
