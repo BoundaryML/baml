@@ -382,7 +382,8 @@ impl BcuModule {
     /// - Normalizes each [`LocalFunc::file`] path (`\` -> `/`) by string value
     ///   rather than [`BcuFileId`] ordinal.
     /// - Strips all [`BcuSpan`] offsets (`LocalGlobal::span`, `MirFunction::span`,
-    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`, `Statement::span`).
+    ///   `InlineScope::call_span`, `LocalDecl::{span, scope_span}`,
+    ///   `BasicBlock::{span, terminator_span}`, `Statement::span`).
     pub fn semantic_digest(&self) -> Digest {
         struct Sha256Writer(sha2::Sha256);
         impl std::io::Write for Sha256Writer {
@@ -406,6 +407,8 @@ impl BcuModule {
                     local.scope_span = None;
                 }
                 for block in &mut body.blocks {
+                    block.span = None;
+                    block.terminator_span = None;
                     for stmt in &mut block.statements {
                         stmt.span = None;
                     }
