@@ -80,6 +80,19 @@ impl OutputType {
     }
 }
 
+/// Which runtime a generated SDK calls. Surfaces as `backend = "bridge"` or
+/// `backend = "native"` in a `[generator.<name>]` section.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, strum::EnumString, strum::Display)]
+#[strum(serialize_all = "kebab-case")]
+pub enum Backend {
+    /// Today's runtime: the embedded engine behind the protobuf bridge.
+    #[default]
+    Bridge,
+    /// The program compiled to a shared library (`baml pack --native
+    /// --shared`), called through its `baml_lib_*` C functions.
+    Native,
+}
+
 /// Identifier-casing policy a code generator must respect. Surfaces as
 /// `naming_convention = "preserve-case"` or `naming_convention = "language"`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, strum::EnumString, strum::Display)]
