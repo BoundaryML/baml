@@ -690,12 +690,18 @@ fn compile_linked_func(
                 lambda_info.iter().map(|(idx, _)| *idx).collect();
             let lambda_names: Vec<String> =
                 lambda_info.iter().map(|(_, name)| name.clone()).collect();
+            let type_param_names: &[String] = lf
+                .body
+                .signature
+                .as_ref()
+                .map_or(&[], |sig| sig.type_param_names.as_slice());
             let buffers = EmitBuffers {
                 objects: &mut fragment,
                 objects_base,
                 lambda_object_indices: &lambda_object_indices,
                 lambda_names: &lambda_names,
                 spawn_capture_indices: &empty_spawn,
+                type_param_names,
             };
             let mut function = compile_mir_function_with(
                 body,
@@ -769,12 +775,17 @@ fn compile_linked_lambdas(
                     nested_info.iter().map(|(idx, _)| *idx).collect();
                 let nested_names: Vec<String> =
                     nested_info.iter().map(|(_, name)| name.clone()).collect();
+                let lambda_type_params: &[String] = lambda
+                    .signature
+                    .as_ref()
+                    .map_or(&[], |sig| sig.type_param_names.as_slice());
                 let buffers = EmitBuffers {
                     objects,
                     objects_base,
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
+                    type_param_names: lambda_type_params,
                 };
                 let mut f = compile_mir_function_with(
                     body,

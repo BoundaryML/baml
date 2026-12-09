@@ -193,6 +193,7 @@ pub(crate) struct EmitBuffers<'ctx, 'obj> {
     pub lambda_object_indices: &'ctx [usize],
     pub lambda_names: &'ctx [String],
     pub spawn_capture_indices: &'ctx HashSet<usize>,
+    pub type_param_names: &'ctx [String],
 }
 
 /// Salsa-free symbol/layout/span resolution surface consumed by [`StackifyCodegen`].
@@ -424,6 +425,8 @@ struct StackifyCodegen<'ctx, 'obj, T: EmitTarget> {
 
     /// Capture slots whose cell may be read or written by a spawned thread.
     spawn_captured_captures: HashSet<usize>,
+    /// Type parameter names in declaration order for the current function.
+    type_param_names: &'ctx [String],
     /// Which objects only this thread can reach, whose container accesses
     /// skip the lock. `None` at O0 or when escape analysis is disabled.
     escape: Option<baml_compiler2_mir::escape::EscapeFacts>,
@@ -492,6 +495,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             captured_locals: HashSet::new(),
             spawn_captured_locals: HashSet::new(),
             spawn_captured_captures: buffers.spawn_capture_indices.clone(),
+            type_param_names: buffers.type_param_names,
             escape,
         }
     }
@@ -1588,7 +1592,8 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         }
                         LocalAssignBehavior::EvalNoStore => {
                             // PhiLike/ReturnPhi: evaluate value and keep it on stack.
-                            self.emit_rvalue_pull(value);
+                            let dest_ty = self.body.locals.get(local.0).map(|decl| decl.ty.clone());
+                            self.emit_rvalue_pull(value, dest_ty.as_ref());
                             return;
                         }
                         LocalAssignBehavior::EvalAndStore => {}
@@ -1606,7 +1611,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     destination,
                     value,
                     |sink, value| {
-                        sink.emit_rvalue_pull(value);
+                        sink.emit_rvalue_pull(value, None);
                         Ok(())
                     },
                 )) {
@@ -1614,9 +1619,14 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 }
 
                 match destination {
-                    Place::Local(_) | Place::Deref(_) => {
+                    Place::Local(local) => {
                         // Evaluate the rvalue, then store to the slot or through the cell.
-                        self.emit_rvalue_pull(value);
+                        let dest_ty = self.body.locals.get(local.0).map(|decl| decl.ty.clone());
+                        self.emit_rvalue_pull(value, dest_ty.as_ref());
+                        self.emit_store_place(destination);
+                    }
+                    Place::Deref(_) => {
+                        self.emit_rvalue_pull(value, None);
                         self.emit_store_place(destination);
                     }
                     Place::Capture(_) => {
@@ -2017,7 +2027,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     }
 
     /// Emit an rvalue using the pull model.
-    fn emit_rvalue_pull(&mut self, rvalue: &Rvalue) {
+    fn emit_rvalue_pull(
+        &mut self,
+        rvalue: &Rvalue,
+        dest_ty: Option<&baml_compiler2_mir::RuntimeTy>,
+    ) {
         // MakeClosure is handled specially: capture operands must load the cell
         // pointer itself (LoadVar), not dereference through the cell (LoadDeref).
         // Set the flag so pull_local emits LoadVar for captured locals.
@@ -2197,12 +2211,14 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             let call_span = self.current_debug_span;
             let (kind, native_key) =
                 baml_bcu::mir::legacy_vm_bridge::inline_op_legacy_vm_builtin(*op);
+            let inferred_type_args = self.inferred_heap_op_type_args(op.name(), args, dest_ty);
             self.emit_heap_op_call(
                 op.name(),
                 kind,
                 native_key,
                 op.value_arity(),
                 &[],
+                &inferred_type_args,
                 args,
                 None,
                 call_span,
@@ -2213,6 +2229,153 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         // captures) — `walk_rvalue_pull` emits it uniformly for both the direct
         // and inlined paths.
         unwrap_infallible(pull_semantics::walk_rvalue_pull(self, rvalue));
+    }
+
+    fn runtime_ty_to_template(&self, ty: &baml_compiler2_mir::RuntimeTy) -> TyTemplate {
+        use baml_compiler2_mir::RuntimeTy;
+        match ty {
+            RuntimeTy::Null => TyTemplate::Null,
+            RuntimeTy::Bool => TyTemplate::Bool,
+            RuntimeTy::Int => TyTemplate::Int,
+            RuntimeTy::Float => TyTemplate::Float,
+            RuntimeTy::String => TyTemplate::String,
+            RuntimeTy::Uint8Array => TyTemplate::Uint8Array,
+            RuntimeTy::Bigint => TyTemplate::Bigint,
+            RuntimeTy::Literal(lit, freshness) => TyTemplate::Literal(lit.clone(), *freshness),
+            RuntimeTy::Class(id, args) => TyTemplate::Class(
+                *id,
+                args.iter()
+                    .map(|a| self.runtime_ty_to_template(a))
+                    .collect(),
+            ),
+            RuntimeTy::Enum(id) => TyTemplate::Enum(*id),
+            RuntimeTy::EnumVariant(id, v) => TyTemplate::EnumVariant(*id, v.clone()),
+            RuntimeTy::Interface(id, args, assoc) => TyTemplate::Interface(
+                *id,
+                args.iter()
+                    .map(|a| self.runtime_ty_to_template(a))
+                    .collect(),
+                assoc
+                    .iter()
+                    .map(|(n, t)| (n.clone(), self.runtime_ty_to_template(t)))
+                    .collect(),
+            ),
+            RuntimeTy::List(inner) => {
+                TyTemplate::List(Box::new(self.runtime_ty_to_template(inner)))
+            }
+            RuntimeTy::Map { key, value } => TyTemplate::Map {
+                key: Box::new(self.runtime_ty_to_template(key)),
+                value: Box::new(self.runtime_ty_to_template(value)),
+            },
+            RuntimeTy::Tuple(elems) => TyTemplate::Tuple(
+                elems
+                    .iter()
+                    .map(|e| self.runtime_ty_to_template(e))
+                    .collect(),
+            ),
+            RuntimeTy::Union(members) => TyTemplate::Union(
+                members
+                    .iter()
+                    .map(|m| self.runtime_ty_to_template(m))
+                    .collect(),
+            ),
+            RuntimeTy::Function {
+                params,
+                ret,
+                throws,
+            } => TyTemplate::Function {
+                params: params
+                    .iter()
+                    .map(|p| baml_type::TyTemplateFunctionParamTy {
+                        name: p.name.clone(),
+                        ty: self.runtime_ty_to_template(&p.ty),
+                        mode: p.mode,
+                    })
+                    .collect(),
+                ret: Box::new(self.runtime_ty_to_template(ret)),
+                throws: Box::new(self.runtime_ty_to_template(throws)),
+            },
+            RuntimeTy::Future(ok, err) => TyTemplate::Future(
+                Box::new(self.runtime_ty_to_template(ok)),
+                Box::new(self.runtime_ty_to_template(err)),
+            ),
+            RuntimeTy::TypeAlias(id) => TyTemplate::TypeAlias(*id),
+            RuntimeTy::Type => TyTemplate::Type,
+            RuntimeTy::Resource => TyTemplate::Resource,
+            RuntimeTy::PromptAst => TyTemplate::PromptAst,
+            RuntimeTy::Never => TyTemplate::Never,
+            RuntimeTy::TypeVar(p) if !p.is_scoped() => self
+                .type_param_names
+                .iter()
+                .position(|n| n.as_str() == p.name().as_str())
+                .and_then(|idx| u32::try_from(idx).ok())
+                .map_or(TyTemplate::Unknown, TyTemplate::TypeArgRef),
+            RuntimeTy::TypeVar(_)
+            | RuntimeTy::AssociatedTypeProjection { .. }
+            | RuntimeTy::Unknown => TyTemplate::Unknown,
+        }
+    }
+
+    fn operand_runtime_ty(&self, operand: &Operand) -> Option<&baml_compiler2_mir::RuntimeTy> {
+        match operand {
+            Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
+                self.body.locals.get(local.0).map(|decl| &decl.ty)
+            }
+            _ => None,
+        }
+    }
+
+    /// Synthesize legacy VM type arguments for generic container heap ops
+    /// whose codegen wrappers tag newly-allocated arrays/maps from
+    /// `vm.current_call_type_args()`.
+    fn inferred_heap_op_type_args(
+        &self,
+        op_name: &str,
+        args: &[Operand],
+        dest_ty: Option<&baml_compiler2_mir::RuntimeTy>,
+    ) -> Vec<TyTemplate> {
+        use baml_compiler2_mir::RuntimeTy;
+        match op_name {
+            "array_concat" | "array_reverse" | "array_slice" | "array_splice" => {
+                let elem = dest_ty
+                    .and_then(|ty| match ty {
+                        RuntimeTy::List(inner) => Some(inner.as_ref()),
+                        _ => None,
+                    })
+                    .or_else(|| {
+                        args.first()
+                            .and_then(|arg| self.operand_runtime_ty(arg))
+                            .and_then(|ty| match ty {
+                                RuntimeTy::List(inner) => Some(inner.as_ref()),
+                                _ => None,
+                            })
+                    });
+                elem.map(|ty| vec![self.runtime_ty_to_template(ty)])
+                    .unwrap_or_default()
+            }
+            "array_filled" => {
+                let elem = dest_ty
+                    .and_then(|ty| match ty {
+                        RuntimeTy::List(inner) => Some(inner.as_ref()),
+                        _ => None,
+                    })
+                    .or_else(|| args.get(1).and_then(|arg| self.operand_runtime_ty(arg)));
+                elem.map(|ty| vec![self.runtime_ty_to_template(ty)])
+                    .unwrap_or_default()
+            }
+            "map_entries" | "map_entry_at" => args
+                .first()
+                .and_then(|arg| self.operand_runtime_ty(arg))
+                .and_then(|ty| match ty {
+                    RuntimeTy::Map { key, value } => Some(vec![
+                        self.runtime_ty_to_template(key),
+                        self.runtime_ty_to_template(value),
+                    ]),
+                    _ => None,
+                })
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
     }
 
     /// Emit a legacy VM call (`CallIndirect`) for an [`baml_bcu::mir::InlineHeapOp`]
@@ -2231,6 +2394,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         native_key: &'static str,
         arity: usize,
         type_args: &[Operand],
+        inferred_type_args: &[TyTemplate],
         args: &[Operand],
         destination: Option<&Place>,
         call_span: Option<baml_base::Span>,
@@ -2248,9 +2412,17 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         // If generic type args are present, push them beneath the callable so
         // `MakeGenericFunctionFromValue` pops callable then type args and leaves
         // the specialized closure on top of the value args.
-        for ty_arg in type_args {
-            self.emit_operand_pull(ty_arg);
-        }
+        let type_arg_count = if !type_args.is_empty() {
+            for ty_arg in type_args {
+                self.emit_operand_pull(ty_arg);
+            }
+            type_args.len()
+        } else {
+            for template in inferred_type_args {
+                unwrap_infallible(self.load_type(template));
+            }
+            inferred_type_args.len()
+        };
         let expected_sys_op = (kind == baml_bcu::mir::BuiltinKind::Io).then(|| {
             bex_vm_types::sys_op_for_path(native_key)
                 .unwrap_or_else(|| panic!("unknown sys_op path: {native_key}"))
@@ -2314,9 +2486,9 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let const_idx = self.add_constant(ConstValue::Object(ObjectIndex::from_raw(pool_idx)));
         let load_inst = self.emit(Instruction::LoadConst(const_idx));
         self.set_operand(load_inst, OperandMeta::Callable(native_key.to_string()));
-        if !type_args.is_empty() {
+        if type_arg_count > 0 {
             let ntypeargs =
-                u16::try_from(type_args.len()).expect("heap op type_args count fits in u16");
+                u16::try_from(type_arg_count).expect("heap op type_args count fits in u16");
             self.emit(Instruction::MakeGenericFunctionFromValue { ntypeargs });
         }
         self.set_debug_span(call_span, false);
@@ -3023,12 +3195,24 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 let call_span = self.current_debug_span;
                 let (kind, native_key) =
                     baml_bcu::mir::legacy_vm_bridge::call_op_legacy_vm_builtin(*op);
+                let dest_ty = match destination {
+                    Place::Local(local) => {
+                        self.body.locals.get(local.0).map(|decl| decl.ty.clone())
+                    }
+                    _ => None,
+                };
+                let inferred_type_args = if type_args.is_empty() {
+                    self.inferred_heap_op_type_args(op.name(), args, dest_ty.as_ref())
+                } else {
+                    Vec::new()
+                };
                 let inst = self.emit_heap_op_call(
                     op.name(),
                     kind,
                     native_key,
                     op.value_arity(),
                     type_args,
+                    &inferred_type_args,
                     args,
                     Some(destination),
                     call_span,
@@ -3637,7 +3821,8 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
                             ..
                         }
                 ) {
-                    self.emit_rvalue_pull(&rvalue);
+                    let dest_ty = self.body.locals.get(local.0).map(|decl| decl.ty.clone());
+                    self.emit_rvalue_pull(&rvalue, dest_ty.as_ref());
                 } else {
                     pull_semantics::walk_rvalue_pull(self, &rvalue)?;
                 }
@@ -4612,6 +4797,7 @@ pub(crate) fn compile_mir_function<'db: 'mir, 'mir>(
         lambda_object_indices: ctx.lambda_object_indices,
         lambda_names: ctx.lambda_names,
         spawn_capture_indices: ctx.spawn_capture_indices,
+        type_param_names: ctx.type_param_names,
     };
     compile_mir_function_with(
         body,
@@ -4712,6 +4898,7 @@ mod tests {
                 lambda_object_indices: &lambda_object_indices,
                 lambda_names: &lambda_names,
                 spawn_capture_indices: &spawn_capture_indices,
+                type_param_names: &[],
             },
             OptLevel::One,
         );

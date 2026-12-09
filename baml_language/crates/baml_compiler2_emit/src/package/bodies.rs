@@ -99,6 +99,10 @@ fn compile_body<'db>(
     );
     let lambda_object_indices: Vec<usize> = lambda_info.iter().map(|(idx, _)| *idx).collect();
     let lambda_names: Vec<String> = lambda_info.iter().map(|(_, name)| name.clone()).collect();
+    let type_param_names: &[String] = mir
+        .signature
+        .as_ref()
+        .map_or(&[], |sig| sig.type_param_names.as_slice());
     let ctx = MirCodegenContext {
         lookup,
         refs,
@@ -108,6 +112,7 @@ fn compile_body<'db>(
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
         spawn_capture_indices: &empty_spawn_capture_indices,
+        type_param_names,
     };
     let mut function = compile_mir_function(
         body,

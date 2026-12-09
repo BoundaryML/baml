@@ -67,6 +67,8 @@ pub(crate) struct MirCodegenContext<'db, 'ctx, 'obj, 'w> {
     pub lambda_names: &'ctx [String],
     /// Capture slots whose cells may be touched by spawned code.
     pub spawn_capture_indices: &'ctx HashSet<usize>,
+    /// Type parameter names in declaration order for the current function.
+    pub type_param_names: &'ctx [String],
 }
 
 /// Database trait for compiler2 emit queries.
@@ -514,6 +516,10 @@ fn compile_lambdas<'db>(
                     nested_info.iter().map(|(idx, _)| *idx).collect();
                 let nested_names: Vec<String> =
                     nested_info.iter().map(|(_, name)| name.clone()).collect();
+                let lambda_type_params: &[String] = lambda
+                    .signature
+                    .as_ref()
+                    .map_or(&[], |sig| sig.type_param_names.as_slice());
                 let ctx = MirCodegenContext {
                     lookup,
                     refs: &mut *refs,
@@ -523,6 +529,7 @@ fn compile_lambdas<'db>(
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
+                    type_param_names: lambda_type_params,
                 };
                 let mut f = compile_mir_function(
                     body,
