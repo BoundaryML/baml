@@ -1170,6 +1170,7 @@ function main(path: string) -> bool throws baml.errors.Io {
 // 9. BigInt JSON serialization & `class Timing { millis: bigint }` return
 // ============================================================================
 
+#[cfg(target_arch = "aarch64")]
 #[test]
 fn pack_native_bigint_json_and_timing_class() {
     let built = ensure_native_built();

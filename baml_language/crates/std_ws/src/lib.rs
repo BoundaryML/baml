@@ -336,6 +336,8 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
 
 #[cfg(test)]
 mod tests {
+    extern crate bex2_runtime;
+
     use super::*;
     use crate::bindings::ws::WebSocket::Rust as _;
 

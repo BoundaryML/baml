@@ -610,6 +610,8 @@ impl crate::bindings::fs::Lock::Rust for crate::fs::Lock {
 #[cfg(test)]
 #[allow(clippy::used_underscore_items)]
 mod tests {
+    extern crate bex2_runtime;
+
     use super::*;
     use crate::bindings::fs::{File::Rust as _, Lock::Rust as _, Rust as _};
 

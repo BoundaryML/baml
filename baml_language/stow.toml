@@ -395,11 +395,28 @@ pattern = "tokio"
 allowed_crates = ["std_fs", "std_net", "std_process", "std_http", "std_ws"]
 reason = "Only async I/O std_* crates may depend on tokio."
 
+# Keep `[dependencies]` strictly free of `bex2_runtime`, `bex2_heap`,
+# `bex2_scheduler`, and `bex2_abi` (zero runtime coupling in production).
+# The 5 async I/O `std_*` crates list `bex2_runtime` in `[dev-dependencies]`
+# only so Windows MSVC can link `baml_native_rt`'s `extern "C"` hooks when
+# running `cargo test --lib`.
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_*"
 pattern.exclude = ["bex2_io_core", "bex2_heap_types"]
 allowed_crates = []
+regular_deps_only = true
 reason = "std_* crates must not depend on bex2_runtime, bex2_heap, bex2_scheduler, or bex2_abi (use baml_native_rt)."
+
+[[namespaces.dependency_rules]]
+pattern.select = "bex2_*"
+pattern.exclude = ["bex2_io_core", "bex2_heap_types", "bex2_runtime"]
+allowed_crates = []
+reason = "std_* crates must not depend on bex2_heap, bex2_scheduler, or bex2_abi (use baml_native_rt)."
+
+[[namespaces.dependency_rules]]
+pattern = "bex2_runtime"
+allowed_crates = ["std_fs", "std_net", "std_process", "std_http", "std_ws"]
+reason = "Only async I/O std_* crates may list bex2_runtime in [dev-dependencies] (for Windows MSVC unit-test linking)."
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_*"

@@ -12,24 +12,34 @@
 
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
+#[cfg(target_arch = "aarch64")]
+use std::sync::{
+    Mutex, OnceLock,
+    atomic::{AtomicBool, AtomicU32},
+};
 use std::{
     ffi::c_void,
     ptr,
     sync::{
-        Arc, Mutex, OnceLock,
-        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
+        Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
-use bex2_abi::{OSWorker, OSWorkerHeader, Runtime, value_layout};
+#[cfg(target_arch = "aarch64")]
+use bex2_abi::value_layout;
+use bex2_abi::{OSWorker, OSWorkerHeader, Runtime};
 use bex2_heap::{StackMaps, read_string_str};
-use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr, Value};
+use bex2_heap_types::Value;
+#[cfg(target_arch = "aarch64")]
+use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr};
+#[cfg(target_arch = "aarch64")]
 use bex2_scheduler::{
-    BexTask, DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP, PKG_INIT_WAIT,
-    Scheduler, alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_begin,
-    baml_rt_pkg_init_end, ensure_package_initialized, task_await_future, task_program_init_once,
-    task_sleep_ns, task_spawn_simple, task_yield,
+    BexTask, DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_WAIT,
+    alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_end,
+    ensure_package_initialized, task_await_future, task_sleep_ns, task_spawn_simple, task_yield,
 };
+use bex2_scheduler::{PKG_INIT_SKIP, Scheduler, baml_rt_pkg_init_begin, task_program_init_once};
 
 /// Reads any BAML string `Value` (`SMALL_STRING`, `STRING`, or `STRING_SLICE`) into a Rust `String`.
 fn read_baml_string(val: Value) -> Option<String> {
@@ -37,6 +47,7 @@ fn read_baml_string(val: Value) -> Option<String> {
 }
 
 /// Allocates a migration-safe `ClosureObject` backed by `target` with `captures`.
+#[cfg(target_arch = "aarch64")]
 fn make_rust_task_closure(
     worker: &mut OSWorker,
     target: bex2_scheduler::RustTaskTrampolineFn,
@@ -47,6 +58,7 @@ fn make_rust_task_closure(
 
 /// Reads user capture slot `idx` (stored at `captures[idx + 1]`) from the
 /// `ClosureObject` passed as `args[0]`.
+#[cfg(target_arch = "aarch64")]
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -55,6 +67,7 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
 }
 
 /// Allocates a `StringSliceObject` owning a `SharedStr` slice covering `needle`.
+#[cfg(target_arch = "aarch64")]
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();

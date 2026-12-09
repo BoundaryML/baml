@@ -351,6 +351,8 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
 #[cfg(test)]
 #[allow(clippy::used_underscore_items)]
 mod tests {
+    extern crate bex2_runtime;
+
     use super::*;
     use crate::bindings::net::{
         TcpListener::Rust as _, TcpStream::Rust as _, UdpSocket::Rust as _,

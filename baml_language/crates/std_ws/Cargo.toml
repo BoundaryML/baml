@@ -25,6 +25,7 @@ tokio = { workspace = true, features = [ "sync", "time" ] }
 tokio-tungstenite = { workspace = true, features = [ "connect", "rustls-tls-native-roots" ] }
 
 [dev-dependencies]
+bex2_runtime = { workspace = true }
 tokio = { workspace = true, features = [ "net" ] }
 
 [package.metadata.ci]

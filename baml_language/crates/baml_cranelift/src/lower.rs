@@ -4811,8 +4811,8 @@ impl<'a> FuncLowerer<'a, '_> {
                             ),
                         ));
                     }
-                    let _ = self.emit_unimplemented_native_stdlib(sym, unwind);
-                    Ok(None)
+                    let val = self.emit_unimplemented_native_stdlib(sym, unwind);
+                    Ok(Some(val))
                 }
             }
         }

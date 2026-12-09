@@ -7961,6 +7961,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_io_core",
+ "bex2_runtime",
  "std_common_bindings",
  "tempfile",
  "tokio",
@@ -7982,6 +7983,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_io_core",
+ "bex2_runtime",
  "reqwest",
  "rustls",
  "std_common_bindings",
@@ -8012,6 +8014,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_io_core",
+ "bex2_runtime",
  "std_common_bindings",
  "tokio",
 ]
@@ -8022,6 +8025,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_io_core",
+ "bex2_runtime",
  "std_common_bindings",
  "tokio",
 ]
@@ -8096,6 +8100,7 @@ version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
  "bex2_io_core",
+ "bex2_runtime",
  "futures",
  "rustls",
  "std_common_bindings",

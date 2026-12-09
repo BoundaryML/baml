@@ -545,6 +545,8 @@ impl crate::bindings::http::_SseState::Rust for crate::http::_SseState {
 
 #[cfg(test)]
 mod tests {
+    extern crate bex2_runtime;
+
     use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
     use super::*;

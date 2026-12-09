@@ -22,5 +22,8 @@ std_common_bindings = { workspace = true }
 tempfile = { workspace = true }
 tokio = { workspace = true, features = [ "fs", "io-util", "sync" ] }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = false

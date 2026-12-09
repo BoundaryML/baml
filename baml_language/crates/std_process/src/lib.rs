@@ -1058,6 +1058,8 @@ impl crate::bindings::sys::_SubprocessState::Rust for crate::sys::_SubprocessSta
 #[cfg(test)]
 #[allow(clippy::used_underscore_items)]
 mod tests {
+    extern crate bex2_runtime;
+
     use super::*;
     use crate::bindings::sys::{
         _SubprocessState::Rust as _, ReadPipe::Rust as _, WritePipe::Rust as _,

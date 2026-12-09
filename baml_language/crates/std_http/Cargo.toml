@@ -24,6 +24,7 @@ rustls = { workspace = true, features = [ "aws_lc_rs", "std" ] }
 tokio = { workspace = true, features = [ "sync", "time" ] }
 
 [dev-dependencies]
+bex2_runtime = { workspace = true }
 tokio = { workspace = true, features = [ "io-util", "net" ] }
 
 [package.metadata.ci]

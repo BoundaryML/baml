@@ -21,5 +21,8 @@ bex2_io_core = { workspace = true }
 std_common_bindings = { workspace = true }
 tokio = { workspace = true, features = [ "io-util", "net", "sync", "time" ] }
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = false
