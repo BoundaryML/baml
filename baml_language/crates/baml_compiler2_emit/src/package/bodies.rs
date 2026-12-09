@@ -151,6 +151,7 @@ pub(super) fn emit_bodies<'db>(
 ) -> BodyPass<'db> {
     if types.slotted.len() > 1
         && rayon::current_num_threads() > 1
+        && rayon::current_thread_index().is_none()
         && db.parallel_db_handle().is_some()
     {
         emit_bodies_parallel(db, resolver, module, class_fields, types, refs, opt)
@@ -312,6 +313,17 @@ fn emit_bodies_parallel<'db>(
     let base = types.tables.code_base() as usize;
     let root = types.root;
     let tables = &types.tables;
+    if opt >= OptLevel::One {
+        // Pre-warm escape-summary SCC tables (and any stdlib MIR they read) on
+        // the calling thread before entering `rayon::scope`, so parallel emit
+        // workers do not contend on cold package lowering.
+        let _ = baml_compiler2_mir::escape::recursive_functions(db, root, opt);
+        for &pkg in baml_compiler2_hir::package::visible_packages(db, root) {
+            if pkg.kind(db) == baml_base::SourceRootKind::Stdlib {
+                let _ = baml_compiler2_mir::escape::recursive_functions(db, pkg, opt);
+            }
+        }
+    }
     let num_workers = rayon::current_num_threads().min(seeds.len()).max(1);
 
     // Clone one database handle per worker on the calling thread (`db` is !Sync).

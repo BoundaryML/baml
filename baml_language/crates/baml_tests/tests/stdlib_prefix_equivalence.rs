@@ -111,7 +111,7 @@ fn honest_bytes(opt: OptLevel) -> Vec<u8> {
     testing::assert_no_diagnostic_errors(&db);
     let program = CheckedWorld::collect(&db, package)
         .expect("the world checks")
-        .compile(opt)
+        .compile_with(opt, &baml_db::NoCache)
         .expect("honest compile");
     borsh::to_vec(&program).expect("serialize honest program")
 }

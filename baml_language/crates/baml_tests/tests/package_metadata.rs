@@ -206,7 +206,7 @@ fn the_linked_program_carries_every_package_and_a_content_identity() {
     let (db, lib, app) = world(LIB, claim("lib", "1.0.0"));
     let program = CheckedWorld::collect(&db, app)
         .expect("the world checks")
-        .compile(OptLevel::One)
+        .compile_with(OptLevel::One, &baml_db::NoCache)
         .expect("the world links");
     let units: Vec<_> = program
         .packages

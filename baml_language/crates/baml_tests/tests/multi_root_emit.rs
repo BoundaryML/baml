@@ -13,7 +13,6 @@ use std::sync::Arc;
 
 use baml_base::SourceRoot;
 use baml_compiler_diagnostics::Severity;
-use baml_compiler2_emit::emit_package;
 use baml_compiler2_hir::package::world_roots;
 use baml_compiler2_hir_ty::render::Viewpoint;
 use baml_db::{
@@ -192,22 +191,15 @@ fn every_world_shares_the_stdlib_prefix() {
     // The linker lays the stdlib group out first, so the stdlib packages'
     // objects are a prefix of every program: as many objects as their
     // outputs hold, whichever root the program is for.
-    let stdlib_objects: usize = db
-        .source_roots()
-        .into_iter()
-        .filter(|root| root.kind(&db) == SourceRootKind::Stdlib)
-        .map(|root| {
-            let emitted = emit_package(&db, root, OptLevel::Two).expect("the stdlib emits");
-            let unit = &emitted.unit;
-            unit.classes.len()
-                + unit.enums.len()
-                + unit.interfaces.len()
-                + unit.type_alias_objects.len()
-                + unit.code.len()
-                + emitted.tail.as_ref().map_or(0, |tail| tail.objects.len())
-        })
-        .sum();
-    assert!(stdlib_objects > 0);
+    let stdlib_prefix_len = |program: &Program| -> usize {
+        program
+            .packages
+            .iter()
+            .filter(|p| matches!(p.kind, bex_vm_types::types::PackageKind::Language(_)))
+            .map(|p| p.objects.end as usize)
+            .max()
+            .unwrap_or(0)
+    };
     let program_a = CheckedWorld::collect(&db, a)
         .expect("the world checks")
         .compile(OptLevel::Two)
@@ -216,6 +208,9 @@ fn every_world_shares_the_stdlib_prefix() {
         .expect("the world checks")
         .compile(OptLevel::Two)
         .expect("root b emits");
+    let stdlib_objects = stdlib_prefix_len(&program_a);
+    assert!(stdlib_objects > 0);
+    assert_eq!(stdlib_objects, stdlib_prefix_len(&program_b));
     assert_eq!(
         object_bytes(&program_a)[..stdlib_objects],
         object_bytes(&program_b)[..stdlib_objects],

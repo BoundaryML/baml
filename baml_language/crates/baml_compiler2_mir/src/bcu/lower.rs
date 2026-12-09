@@ -257,6 +257,7 @@ fn build_package_local_inner(
         None => {
             local_func_count >= PARALLEL_LOWER_THRESHOLD
                 && rayon::current_num_threads() > 1
+                && rayon::current_thread_index().is_none()
                 && db.parallel_mir_db_handle().is_some()
         }
     };
@@ -559,6 +560,7 @@ fn inline_package_inner(
         None => {
             declared_count >= PARALLEL_LOWER_THRESHOLD
                 && rayon::current_num_threads() > 1
+                && rayon::current_thread_index().is_none()
                 && db.parallel_mir_db_handle().is_some()
         }
     };

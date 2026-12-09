@@ -1899,11 +1899,15 @@ fn local_types_in_caller<'db>(
         let actual_ty = caller_lookup.resolve_runtime_ty(&body.locals[passed.0].ty);
         bind_type_params(&declared[1], &actual_ty, params, &mut args);
     }
+    let runtime = crate::RuntimeLowering::of(db, caller_lookup.root());
     let mut unbound = false;
     let types = declared
         .iter()
         .map(|ty| {
-            crate::ir::canonical_decl_ty(db, type_in_caller(db, ty, params, &args, &mut unbound))
+            crate::ir::canonical_decl_ty(
+                db,
+                type_in_caller(db, runtime, ty, params, &args, &mut unbound),
+            )
         })
         .collect();
     (!unbound).then_some(types)
@@ -1968,6 +1972,7 @@ fn bind_type_params(
 /// it: `(T as Iterable).Item` at `T = string` is `string`.
 fn type_in_caller(
     db: &dyn crate::Db,
+    runtime: crate::RuntimeLowering<'_>,
     ty: &DeclRuntimeTy,
     params: &[baml_type::ParamTy],
     args: &[Option<DeclRuntimeTy>],
@@ -1986,19 +1991,22 @@ fn type_in_caller(
             db,
             members
                 .iter()
-                .map(|member| type_in_caller(db, member, params, args, unbound)),
+                .map(|member| type_in_caller(db, runtime, member, params, args, unbound)),
         ),
         DeclRuntimeTy::AssociatedTypeProjection { .. } => {
-            let substituted =
-                ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound));
+            let substituted = ty.map_children(&mut |child| {
+                type_in_caller(db, runtime, child, params, args, unbound)
+            });
             let reduced = baml_compiler2_hir_ty::package_interface::reduce_ground_projections(
                 db,
                 &baml_type::Ty::from(&substituted),
                 8,
             );
-            DeclRuntimeTy::try_from(&reduced).unwrap_or(substituted)
+            baml_type::lower_to_runtime(&reduced, runtime.aliases).unwrap_or(substituted)
         }
-        _ => ty.map_children(&mut |child| type_in_caller(db, child, params, args, unbound)),
+        _ => {
+            ty.map_children(&mut |child| type_in_caller(db, runtime, child, params, args, unbound))
+        }
     }
 }
 
