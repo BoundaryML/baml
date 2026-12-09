@@ -233,7 +233,7 @@
   ]);
 
   // =====================================================================================
-  // Chapter 12: Ask before sending
+  // Chapter 12: Human approvals
   // =====================================================================================
   const P12 = "Email team@example.com the current top story on Hacker News.";
   Deck.chapter(12, [

@@ -9,6 +9,9 @@
 //   steps    optional; otherwise counted from the reveal attributes below
 //   onStep   optional (el, step) => void, for custom animation
 //
+// Deck.aside(slide), if set, returns HTML for a panel down the right side of the window ("" for none).
+// The slide shrinks to fit beside it. The workshop kit (arch.js) uses it for the guide's outline.
+//
 // Reveal attributes, all keyed by step number (0 = how the slide opens):
 //   data-at="2"          hidden until step 2
 //   data-until="2"       hidden after step 2
@@ -31,9 +34,13 @@
     { key: "qa", label: "Q&A", start: "", mins: 10 },
   ];
 
+  // The question board: a small QR in every slide's top-right corner, with the count of unanswered
+  // questions polled from the board's API every 3 s. The count stays hidden when the API can't be reached (a local preview).
+  const ASK = { url: "ba.ml/ask", qr: "../aiesyd26-ask-qr.svg", api: "/api/aiesyd26/questions", every: 3000 };
+
   const slides = [];
   const Deck = (window.Deck = {
-    W, H, TIMELINE, slides,
+    W, H, TIMELINE, slides, ASK,
     guide: "/aiesyd26",
     add(s) { slides.push(s); },
 
@@ -125,6 +132,7 @@
     progEl.querySelector(".cnt").textContent = `${cur + 1}/${slides.length}`;
     progEl.querySelectorAll(".seg").forEach((g) => g.classList.toggle("cur", cur >= +g.dataset.a && cur < +g.dataset.b));
     renderNotes();
+    renderAside();
   }
 
   function go(i, k = 0) {
@@ -183,6 +191,24 @@
       go(seg ? +seg.dataset.a : at(e.clientX), 0);
     });
   }
+
+  // ---- the side panel (Deck.aside). O hides it; a click on a [data-go] row jumps to that slide. ----
+  const asideEl = document.createElement("aside");
+  asideEl.className = "outline";
+  let asideOn = true;
+  function renderAside() {
+    const html = asideOn && Deck.aside ? Deck.aside(slides[cur]) : "";
+    if (html) asideEl.innerHTML = html;
+    if (document.body.classList.contains("has-outline") !== !!html) {
+      document.body.classList.toggle("has-outline", !!html);
+      fit();
+    }
+  }
+  asideEl.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-go]");
+    const i = row ? slides.findIndex((s) => s.id === row.dataset.go) : -1;
+    if (i >= 0) go(i, 0);
+  });
 
   // ---- presenter notes ----
   const notesEl = document.createElement("aside");
@@ -254,10 +280,39 @@
     renderNotes();
   }
 
+  // ---- the question board corner ----
+  const askEl = document.createElement("a");
+  askEl.className = "deck-ask";
+  askEl.href = "https://" + ASK.url;
+  askEl.target = "_blank";
+  askEl.innerHTML = `<img src="${ASK.qr}" alt="QR code for ${ASK.url}"><span class="deck-ask-url">${ASK.url}</span><span class="deck-ask-n"></span>`;
+  const askN = askEl.querySelector(".deck-ask-n");
+  let asked = null;
+  async function pollAsk() {
+    if (document.hidden) return;
+    try {
+      const r = await fetch(ASK.api, { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      // only the questions not yet marked answered
+      const open = ((await r.json()).questions || []).filter((q) => !q.answered).length;
+      askN.textContent = `${open} question${open === 1 ? "" : "s"}`;
+      askEl.classList.add("has-n");
+      if (asked !== null && open > asked) {
+        askEl.classList.remove("bump");
+        void askEl.offsetWidth; // restart the animation
+        askEl.classList.add("bump");
+      }
+      asked = open;
+    } catch {
+      askEl.classList.remove("has-n");
+    }
+  }
+
   function fit() {
     const st = document.getElementById("stage");
-    const sc = Math.min(innerWidth / W, innerHeight / H);
-    st.style.transform = `translate(${(innerWidth - W * sc) / 2}px, ${(innerHeight - H * sc) / 2}px) scale(${sc})`;
+    const w = innerWidth - (document.body.classList.contains("has-outline") ? asideEl.offsetWidth : 0);
+    const sc = Math.min(w / W, innerHeight / H);
+    st.style.transform = `translate(${(w - W * sc) / 2}px, ${(innerHeight - H * sc) / 2}px) scale(${sc})`;
   }
 
   Deck.start = () => {
@@ -271,7 +326,10 @@
       return el;
     });
     stepsOf = slides.map((s, i) => countSteps(s, els[i]));
-    document.body.append(notesEl, notesBtn, progEl);
+    document.body.append(asideEl, notesEl, notesBtn, progEl);
+    stage.append(askEl);
+    pollAsk();
+    setInterval(pollAsk, ASK.every);
     buildNav();
 
     const fromHash = () => {
@@ -285,6 +343,8 @@
     // images change the zoom maths once they load
     stage.querySelectorAll(".shot img").forEach((img) => img.addEventListener("load", () => render()));
     fromHash();
+    // animate the slide's resize when the outline comes and goes, but not the first fit
+    requestAnimationFrame(() => document.body.classList.add("ready"));
 
     addEventListener("keydown", (e) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
@@ -294,6 +354,7 @@
       else if (key === "Home") go(0);
       else if (key === "End") go(slides.length - 1);
       else if (key === "n" || key === "N") toggleNotes();
+      else if (key === "o" || key === "O") { asideOn = !asideOn; renderAside(); }
       else if (key === "Escape" && document.body.classList.contains("notes-open")) toggleNotes();
       else if (key === "f" || key === "F") document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen();
     });

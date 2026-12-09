@@ -1,4 +1,4 @@
-// Part B: the BAML primer (OUTLINE P1 to P14), about 8 minutes before chapter 1.
+// Part B: the BAML primer (OUTLINE P1 to P14), a couple of minutes before chapter 1.
 // From the AIE Sydney talk "Why we made a language" (~/projects/aie-sydney2/deck), redrawn in the guide's look.
 // Numbers: compile and req/s from aie-sydney2/assets/benchmark-report.md; command output from its captures.js.
 (() => {
@@ -11,8 +11,8 @@
       .pr .note{position:absolute;font:400 22px/1.3 var(--mono);color:var(--faint)}
     </style>`;
 
-  Deck.title("primer", "primer", "Part B", "BAML in eight minutes", [
-    "Before we build, eight minutes on the language we'll build in. This is the short version of my AI Engineer Sydney talk, \"Why we made a language\".",
+  Deck.title("primer", "primer", "Part B", "BAML in a couple of minutes", [
+    "Before we build, a couple of minutes on the language we'll build in. This is the short version of my AI Engineer Sydney talk, \"Why we made a language\".",
   ]);
 
   // ---- P1, P2: the name ----
@@ -517,7 +517,7 @@
     kind: "pr p-today",
     notes: [
       "Here's where you'll meet each of these today. Chapter 3, <a href=\"#build-chat\">A first agent</a>: baml run. Chapter 4, <a href=\"#build-agent\">Our own loop</a>: a union is the model's menu of actions, like the snippet. Chapter 5, <a href=\"#code-mode\">code mode</a>: spawn and with_timeout run the model's code with a deadline.",
-      "Then chapter 6, <a href=\"#observe\">What is it doing?</a>: baml query over the traces. Chapters 7 and 8, <a href=\"#save-tools\">saved tools</a> and <a href=\"#search\">search</a>: reflection reads a tool's signature and docs. Chapter 10, <a href=\"#persist\">Remember conversations</a>: defer saves the chat on every way out. Chapter 11, <a href=\"#repair\">Repair a broken tool</a>: a tool throws, we catch it, and the model reads the error. Now let's see what we're building.",
+      "Then chapter 6, <a href=\"#observe\">Emitting events</a>: baml query over the traces. Chapters 7 and 8, <a href=\"#save-tools\">saved tools</a> and <a href=\"#search\">search</a>: reflection reads a tool's signature and docs. Chapter 10, <a href=\"#persist\">Remember conversations</a>: defer saves the chat on every way out. Chapter 11, <a href=\"#repair\">Repair a broken tool</a>: a tool throws, we catch it, and the model reads the error. Now let's see what we're building.",
     ],
     html: `${css}
       <style>

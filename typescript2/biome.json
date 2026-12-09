@@ -27,6 +27,7 @@
       "!app-beps/**",
       "!**/.turbo/**",
       "!**/*.min.*",
+      "!app-website/public/aiesyd26/**",
       "!pkg-editor/src/themes/**",
       "!bun.lock",
       "!**/.vscode-test/**",
