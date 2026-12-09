@@ -1,0 +1,28 @@
+[package]
+name = "bex2_blocking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+description = "Zero-Tokio lazy non-GC blocking OS thread pool for std_fs, DNS, and std_io::input"
+
+[lib]
+crate-type = [ "rlib" ]
+
+[features]
+default = [  ]
+# Fallback local `OnceLock` singleton when linking without `bex2_runtime`.
+standalone = [  ]
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

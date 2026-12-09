@@ -1059,7 +1059,7 @@ function outer_caller(rounds: int) -> string throws never {
     let i = 0;
     while (i < rounds) {
         let h = HeavyShow { id: i, tag: "cb" + `${i}` };
-        // Triggers BAML -> baml_rt_value_to_string (Rust) -> ToStringFn stub -> HeavyShow.to_string (BAML)!
+        // Triggers resumable BAML -> baml_rt_value_to_string_start -> TrampolineFn -> HeavyShow.to_string (zero Rust frames)!
         let rendered = `${h}`;
         if (i == 0 || i == rounds - 1) {
             collected.push(rendered);
@@ -1859,7 +1859,7 @@ function main_test() -> string throws never {
 // 19. Concurrency: `spawn` + `await` (values, errors, catch, Future methods)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_spawn_await_values_errors_and_catch() {
     let src = r#"
@@ -1922,7 +1922,7 @@ function main_test() -> string throws never {
 // 20. Concurrency: Future combinators (`all`, `all_settled`, `race`, `any`, `with_timeout`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_future_combinators() {
     let src = r#"
@@ -2040,7 +2040,7 @@ function main_test() -> string throws never {
 // 21. Concurrency: CancelToken hierarchy, `Root`, cancel-before-start, shielded `defer`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_cancel_token_hierarchy_root_and_shielded_defer() {
     let src = r#"
@@ -2133,7 +2133,7 @@ function main_test() -> string throws never {
 // 22. Concurrency: `baml.sys.sleep` timers & cancellation during sleep
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_sleep_timers_and_cancel_during_sleep() {
     let src = r#"
@@ -2219,7 +2219,7 @@ function main_test() -> string throws never {
 // 23. Concurrency: `Semaphore` capacity limiting & multi-semaphore atomic admission
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_semaphore_and_multi_semaphore_admission() {
     let src = r#"
@@ -2318,7 +2318,7 @@ function main_test() -> string throws never {
 // 24. Concurrency: `baml.sync.atomic` mutual exclusion, reentrancy, and opposite-order locking
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_sync_atomic_mutex_and_reentrancy() {
     let src = r#"
@@ -2377,7 +2377,7 @@ function main_test() -> string throws never {
 // 25. Concurrency: Multi-worker work-stealing `par_sum` (8 OSWorkers)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_multi_worker_work_stealing_par_sum() {
     let src = r#"
@@ -2418,7 +2418,7 @@ function main_test() -> int throws never {
 // 26. Concurrency: 10,000+ spawn/await GC stress & migration stress
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_10k_spawn_await_gc_and_migrate_stress() {
     let src = r#"
@@ -2546,7 +2546,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 // 27. Concurrency: STW Safepoint responsiveness (`hog` tight call-free loop + GC)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_concurrency_stw_safepoint_hog_tight_loop() {
     let src = r#"
@@ -2598,11 +2598,110 @@ function main_test() -> string throws never {
     assert_eq!(out, "true|true|true");
 }
 
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_concurrency_single_worker_cooperative_preemption() {
+    let src = r#"
+class StopFlag {
+    done bool
+}
+
+function busy_spin(flag: StopFlag) -> int throws never {
+    let iters = 0;
+    // Pure compiled CPU loop with NO sleep, I/O, or heap allocation:
+    // on `BAML_WORKERS=1`, ONLY cooperative backedge preemption
+    // (`baml_rt_safepoint_poll` -> `take_preempt_request_from_anchor` -> `baml_rt_yield`)
+    // can yield the single OS worker so `sleeper` runs and flips `flag.done`.
+    while (!flag.done) {
+        iters += 1;
+    }
+    iters
+}
+
+function main_test() -> string throws never {
+    let flag = StopFlag { done: false };
+    let hog = spawn { busy_spin(flag) };
+    let sleeper = spawn {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+        flag.done = true;
+        42
+    };
+    let s = await sleeper;
+    let iters = await hog;
+    `${s}|${flag.done}|${iters > 0}`
+}
+"#;
+
+    let program = link_single_package(src, OptLevel::default());
+    let roots = CompileRoots::root_package(&program);
+    let target_fid = find_root_func(&program, "main_test");
+    let func_index = roots
+        .funcs
+        .iter()
+        .position(|&f| f == target_fid)
+        .expect("main_test in roots");
+    let pack = PackMode::Single {
+        func_index: u32::try_from(func_index).expect("func_index fits u32"),
+        display_name: "single_worker_preempt".to_string(),
+    };
+    let obj = baml_cranelift::compile(
+        &program,
+        &roots,
+        Some(&pack),
+        &TargetTriple::host(),
+        &CompileOptions::default(),
+    )
+    .expect("compile single_worker_preempt");
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let bin = link_executable(tmp.path(), "single_worker_preempt", &obj);
+
+    let t0 = std::time::Instant::now();
+    let mut child = std::process::Command::new(&bin)
+        .env("BAML_WORKERS", "1")
+        .env("BAML_TELEMETRY", "off")
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn single_worker_preempt binary");
+
+    let hard_timeout = std::time::Duration::from_secs(10);
+    loop {
+        if child.try_wait().expect("poll child").is_some() {
+            break;
+        }
+        if t0.elapsed() >= hard_timeout {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!(
+                "single_worker_preempt timed out after {hard_timeout:?} — cooperative preemption failed to yield busy compiled loop on BAML_WORKERS=1"
+            );
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+
+    let out = child
+        .wait_with_output()
+        .expect("collect single_worker_preempt output");
+    let elapsed = t0.elapsed();
+    assert!(
+        out.status.success(),
+        "single_worker_preempt failed with status {:?}\nstdout: {}\nstderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "42|true|true");
+    assert!(
+        elapsed < std::time::Duration::from_secs(2),
+        "single-worker cooperative preemption took too long: {elapsed:?}"
+    );
+}
+
 // ============================================================================
 // 28. Async I/O (`std_fs` / `std_process`): `needs_io_runtime` gating, `baml.fs`, `baml.sys.shell`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_async_io_gating_fs_and_shell() {
     // 1. Pure compute + spawn + sleep MUST NOT require async I/O runtime crates.
@@ -2814,7 +2913,7 @@ function main_test() -> string throws baml.errors.InvalidArgument {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_user_panic_interface_parity() {
     // Mirrors `panic_interface.rs::PARITY_MATRIX_SOURCE` on the Cranelift/bex2 native backend.
@@ -3097,7 +3196,7 @@ function main() -> string throws never {
 //     `baml_native_rt` + `bex2_runtime` + `baml_cranelift`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_bep092_rust_workspace_real_abi() {
     use baml_rust_workspace::{
@@ -3984,7 +4083,7 @@ function main_test() -> string throws never {
 // 27. Native stdlib parity: toml, yaml, csv, glob, archive (zero Tokio, GC stress)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &b in data {
@@ -4001,7 +4100,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 }
 
 /// Builds a minimal valid uncompressed (STORE) ZIP archive in memory.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -4066,7 +4165,7 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Builds a minimal valid `.tar.gz` (USTAR tar wrapped in a gzip stream with
 /// uncompressed stored DEFLATE blocks).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for &(name, data) in files {
@@ -4113,7 +4212,7 @@ fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     gz
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_stdlib_toml_yaml_csv_glob_archive() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -4349,7 +4448,7 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 // ============================================================================
 
 /// Minimal RFC 6455 SHA-1 + Base64 for the local WebSocket echo test server.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
@@ -4411,7 +4510,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -4444,7 +4543,7 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ws test listener");
@@ -4523,7 +4622,7 @@ fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     (url, handle)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_stdlib_ws_echo_and_close() {
     let (url, server) = spawn_local_ws_echo_server();
@@ -5814,4 +5913,92 @@ function main_test() -> string {
         out,
         "Box<int>(7),Box<string>(8)|{\"ty\":\"int\",\"id\":7},{\"ty\":\"string\",\"id\":8}|555,true,true,true|true,true,true|1:decoded,2:decoded"
     );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn e2e_design_gate_c_zero_rust_frame_hooks_nb02_nb34_nb52_nb56() {
+    let src = r#"
+class Counter {
+    hashes: int,
+    eqs: int,
+}
+
+class SuspendingKey {
+    id: int,
+    ctr: Counter,
+
+    implements baml.Hash {
+        function hash(self, state: baml.hash.Hasher) -> void {
+            self.ctr.hashes += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id.hash(state);
+        }
+    }
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool {
+            self.ctr.eqs += 1;
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.id == other.id
+        }
+    }
+
+    implements baml.ToString {
+        function to_string(self) -> string {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            `SK(${self.id})`
+        }
+    }
+}
+
+class CycNode {
+    label: string,
+    next: CycNode?,
+}
+
+class CliResult {
+    summary: string,
+
+    implements baml.ToJson {
+        function to_json(self) -> baml.json.json {
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(1));
+            self.summary
+        }
+    }
+}
+
+function main_test() -> CliResult {
+    // 1. NB-02 + NB-34: suspending Hash & Equals hooks inside Map.set under migration stress;
+    //    overwriting an existing key hashes once and compares once (not twice!).
+    let ctr = Counter { hashes: 0, eqs: 0 };
+    let m: map<SuspendingKey, int> = {};
+    let k1 = SuspendingKey { id: 7, ctr: ctr };
+    let k2 = SuspendingKey { id: 7, ctr: ctr };
+    m[k1] = 10;
+    ctr.hashes = 0;
+    ctr.eqs = 0;
+    m[k2] = 20;
+    let nb34_counts = `${ctr.hashes},${ctr.eqs},${m[k1]}`;
+
+    // 2. NB-02: suspending ToString hook across worker migration.
+    let s_hook = `${k1}`;
+
+    // 3. NB-56: self-referencing container formats cleanly with `<...>`.
+    let cyc = CycNode { label: "loop", next: null };
+    cyc.next = cyc;
+    let cyc_str = `${cyc}`;
+
+    // 4. NB-52: return a CliResult whose ToJson hook sleeps (runs on a BexTask in cli_entry!).
+    CliResult { summary: `${nb34_counts}|${s_hook}|${cyc_str.includes("<...>")}` }
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_WORKERS", "4"), ("BAML_MIGRATE_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "\"1,1,20|SK(7)|true\"");
 }

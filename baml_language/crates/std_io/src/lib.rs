@@ -3,13 +3,11 @@
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
 use std::{
+    collections::VecDeque,
     future::Future,
     io::Write as _,
     pin::Pin,
-    sync::{
-        Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
     task::{Context, Poll, Waker},
 };
 
@@ -19,95 +17,161 @@ mod glue;
 
 pub struct Natives;
 
-struct BlockingShared<T> {
-    done: AtomicBool,
-    result: Mutex<Option<T>>,
-    waker: Mutex<Option<Waker>>,
+// ============================================================================
+// Lazy Dedicated Stdin Reader Thread + Queue (`NB-62`)
+// ============================================================================
+// Never consumes `BlockingPool` threads for `std::io::stdin().read_line()`, so
+// cancelled `baml.io.input()` calls can never exhaust the shared blocking pool!
+
+struct StdinWaiterState {
+    result: Option<Result<String, String>>,
+    waker: Option<Waker>,
+    cancelled: bool,
 }
 
-struct BlockingThreadFuture<T, F> {
-    work: Option<F>,
-    shared: Arc<BlockingShared<T>>,
-    started: bool,
+struct StdinWaiter {
+    inner: Mutex<StdinWaiterState>,
 }
 
-impl<T, F> Unpin for BlockingThreadFuture<T, F> {}
+impl StdinWaiter {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            inner: Mutex::new(StdinWaiterState {
+                result: None,
+                waker: None,
+                cancelled: false,
+            }),
+        })
+    }
 
-impl<T, F> Future for BlockingThreadFuture<T, F>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    type Output = T;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.shared.done.load(Ordering::Acquire) {
-            let res = this
-                .shared
-                .result
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .expect("blocking thread result missing after completion");
-            return Poll::Ready(res);
-        }
-
-        // Register waker before starting the thread or re-checking `done` to prevent lost wakeups.
-        *this
-            .shared
-            .waker
+    fn is_cancelled(&self) -> bool {
+        self.inner
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(cx.waker().clone());
+            .unwrap_or_else(PoisonError::into_inner)
+            .cancelled
+    }
 
-        if !this.started {
-            this.started = true;
-            if let Some(work) = this.work.take() {
-                let shared = Arc::clone(&this.shared);
-                std::thread::spawn(move || {
-                    let res = work();
-                    *shared.result.lock().unwrap_or_else(PoisonError::into_inner) = Some(res);
-                    shared.done.store(true, Ordering::Release);
-                    if let Some(waker) = shared
-                        .waker
-                        .lock()
-                        .unwrap_or_else(PoisonError::into_inner)
-                        .take()
-                    {
-                        waker.wake();
-                    }
+    fn complete(&self, res: Result<String, String>) -> bool {
+        let waker = {
+            let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+            if g.cancelled {
+                return false;
+            }
+            g.result = Some(res);
+            g.waker.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+        true
+    }
+}
+
+struct StdinHub {
+    queue: Mutex<VecDeque<Arc<StdinWaiter>>>,
+    cv: Condvar,
+}
+
+impl StdinHub {
+    fn global() -> &'static Self {
+        static HUB: OnceLock<StdinHub> = OnceLock::new();
+        HUB.get_or_init(|| {
+            let hub = StdinHub {
+                queue: Mutex::new(VecDeque::new()),
+                cv: Condvar::new(),
+            };
+            let _ = std::thread::Builder::new()
+                .name("bex2-stdin-reader".to_string())
+                .spawn(|| {
+                    StdinHub::global().reader_loop();
                 });
+            hub
+        })
+    }
+
+    fn enqueue(&self) -> StdinReadFuture {
+        let waiter = StdinWaiter::new();
+        {
+            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+            q.push_back(Arc::clone(&waiter));
+            self.cv.notify_one();
+        }
+        StdinReadFuture { waiter }
+    }
+
+    fn reader_loop(&self) {
+        loop {
+            let waiter = {
+                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                loop {
+                    if let Some(front) = q.pop_front() {
+                        if !front.is_cancelled() {
+                            break front;
+                        }
+                        continue;
+                    }
+                    q = self.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
+                }
+            };
+
+            let mut line = String::new();
+            let res = std::io::stdin()
+                .read_line(&mut line)
+                .map(|_| {
+                    if line.ends_with('\n') {
+                        line.pop();
+                        if line.ends_with('\r') {
+                            line.pop();
+                        }
+                    }
+                    line
+                })
+                .map_err(|e| format!("Failed to read line from stdin: {e}"));
+
+            if !waiter.complete(res.clone()) {
+                // The waiter was cancelled while `read_line` blocked; if another non-cancelled
+                // waiter queued behind it, deliver the line to the next live waiter!
+                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                while let Some(next) = q.pop_front() {
+                    if next.complete(res.clone()) {
+                        break;
+                    }
+                }
             }
         }
+    }
+}
 
-        if this.shared.done.load(Ordering::Acquire) {
-            let res = this
-                .shared
-                .result
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take()
-                .expect("blocking thread result missing after completion");
+struct StdinReadFuture {
+    waiter: Arc<StdinWaiter>,
+}
+
+impl Future for StdinReadFuture {
+    type Output = Result<String, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let mut g = self
+            .waiter
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(res) = g.result.take() {
             return Poll::Ready(res);
         }
-
+        g.waker = Some(cx.waker().clone());
         Poll::Pending
     }
 }
 
-fn spawn_blocking_thread<T, F>(work: F) -> BlockingThreadFuture<T, F>
-where
-    T: Send + 'static,
-    F: FnOnce() -> T + Send + 'static,
-{
-    BlockingThreadFuture {
-        work: Some(work),
-        shared: Arc::new(BlockingShared {
-            done: AtomicBool::new(false),
-            result: Mutex::new(None),
-            waker: Mutex::new(None),
-        }),
-        started: false,
+impl Drop for StdinReadFuture {
+    fn drop(&mut self) {
+        let mut g = self
+            .waiter
+            .inner
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        g.cancelled = true;
+        g.waker = None;
     }
 }
 
@@ -115,30 +179,17 @@ impl crate::bindings::io::Rust for Natives {
     async fn input(
         prompt: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        spawn_blocking_thread(move || {
-            if let Some(p) = prompt {
-                let mut out = std::io::stdout().lock();
-                out.write_all(p.as_bytes())
-                    .and_then(|()| out.flush())
-                    .map_err(|e| crate::bindings::errors::Io::Owned {
-                        message: format!("Failed to write prompt to stdout: {e}"),
-                    })?;
-            }
-            let mut line = String::new();
-            std::io::stdin().read_line(&mut line).map_err(|e| {
-                crate::bindings::errors::Io::Owned {
-                    message: format!("Failed to read line from stdin: {e}"),
-                }
-            })?;
-            if line.ends_with('\n') {
-                line.pop();
-                if line.ends_with('\r') {
-                    line.pop();
-                }
-            }
-            Ok(line)
+        if let Some(p) = prompt {
+            let mut out = std::io::stdout().lock();
+            out.write_all(p.as_bytes())
+                .and_then(|()| out.flush())
+                .map_err(|e| crate::bindings::errors::Io::Owned {
+                    message: format!("Failed to write prompt to stdout: {e}"),
+                })?;
+        }
+        StdinHub::global().enqueue().await.map_err(|message| {
+            crate::bindings::OwnedThrow::Error(crate::bindings::errors::Io::Owned { message })
         })
-        .await
     }
 
     async fn print(s: String) {
@@ -156,6 +207,8 @@ impl crate::bindings::io::Rust for Natives {
 
 #[cfg(test)]
 mod tests {
+    extern crate bex2_runtime;
+
     use std::{
         future::Future,
         pin::pin,
@@ -163,8 +216,6 @@ mod tests {
         task::{Context, Poll, Wake, Waker},
         thread::Thread,
     };
-
-    use crate::spawn_blocking_thread;
 
     struct ThreadWaker(Thread);
 
@@ -175,8 +226,8 @@ mod tests {
     }
 
     #[test]
-    fn blocking_thread_future_completes() {
-        let mut fut = pin!(spawn_blocking_thread(|| 40 + 2));
+    fn blocking_pool_future_completes() {
+        let mut fut = pin!(bex2_blocking::spawn_blocking(|| 40 + 2));
         let waker = Waker::from(Arc::new(ThreadWaker(std::thread::current())));
         let mut cx = Context::from_waker(&waker);
         loop {

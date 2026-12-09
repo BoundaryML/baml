@@ -20,13 +20,14 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    CLASS_HOOK_CLEANUP, CLASS_HOOK_FROM_JSON, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
-    EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam, OSWorker, PACK_MODE_SINGLE,
+    CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
+    CLASS_HOOK_TO_STRING, EXPORT_TABLE_VERSION, ExportTable, ExportedFunc, ExportedParam,
+    HOOK_STEP_DONE, HOOK_STEP_TAIL_CALL, HookStepOut, OSWorker, PACK_MODE_SINGLE,
     PACK_MODE_SUBCOMMANDS, PackDispatch, PackTarget, RtPanic, Runtime, StaticClassDesc,
     StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFuncDesc, StaticImplRuleDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind,
     StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
-    TAG_OBJ_STRING, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
+    TAG_OBJ_STRING, TrampolineFn, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
     enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, value_as_raw_ptr,
     value_from_parts, value_layout, value_raw_payload, value_to_parts,
 };
@@ -42,7 +43,7 @@ use bex2_runtime::{
         alloc_string_slice, baml_rt_collect, baml_rt_safepoint_or_overflow, baml_rt_safepoint_poll,
     },
     cli_entry::run_packed_cli,
-    json::{baml_rt_json_parse, baml_rt_json_stringify, parse_json_value, stringify_json_value},
+    json::{parse_json_value, stringify_json_value},
     native_abi::{
         NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v5_9f3c7a1d,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
@@ -59,10 +60,71 @@ use bex2_runtime::{
         baml_rt_bigint_neg, baml_rt_bytes_to_string_lossy, baml_rt_bytes_zeroes,
         baml_rt_string_from_utf8, bigint_to_num, format_value_to_string, hash_value, is_type,
         map_get, map_get_or_null, map_has, map_keys, map_len, map_remove, map_set, map_values,
-        read_str, string_concat, string_eq, string_len, string_slice, value_eq, virtual_call,
-        virtual_field_get, virtual_field_set,
+        read_str, resolve_virtual_trampoline, string_concat, string_eq, string_len, string_slice,
+        value_eq, virtual_field_get, virtual_field_set,
+    },
+    resumable::{
+        baml_rt_driver_resume, baml_rt_error_context_to_string_start, baml_rt_json_parse_start,
+        baml_rt_json_stringify_start, baml_rt_map_set_start, baml_rt_value_to_string_start,
     },
 };
+
+/// Test helper that drives any `baml_rt_*_start` resumable state machine to
+/// completion, rooting `state`, `roots`, and `args` across GC just like
+/// `emit_resumable_op_loop` and `cli_entry::run_driver_in_cli`.
+unsafe fn drive_resumable_test(
+    w: &mut OSWorker,
+    start_fn: impl FnOnce(&mut OSWorker, &mut HookStepOut) -> u8,
+) -> Value {
+    let mut step = HookStepOut::ZERO;
+    let mut status = start_fn(w, &mut step);
+    while status != HOOK_STEP_DONE {
+        let mark = w.root_mark();
+        let r_state = w.push_root(step.state_or_result);
+        let r_roots = w.push_root(step.roots);
+        let r_ta = w.push_root(step.type_args_arr);
+
+        #[allow(clippy::cast_possible_truncation)]
+        let argc = (step.argc as usize).min(step.args.len());
+        let mut args_buf = step.args;
+        let ext_mark = w.external_root_mark();
+        let args_base = args_buf.as_mut_ptr();
+        for i in 0..argc {
+            unsafe { w.push_external_value_root(args_base.add(i)) };
+        }
+
+        let trampoline: TrampolineFn = unsafe { std::mem::transmute(step.fn_ptr) };
+        let mut hook_ret = Value::NULL;
+        let w_ptr = ptr::from_mut(w).cast::<c_void>();
+        unsafe {
+            trampoline(
+                w_ptr,
+                args_base.cast_const(),
+                argc,
+                &raw mut hook_ret,
+                ptr::null(),
+                0,
+            );
+        }
+        w.pop_external_roots_to(ext_mark);
+
+        if status == HOOK_STEP_TAIL_CALL {
+            w.pop_roots_to(mark);
+            return hook_ret;
+        }
+        let cur_state = w.get_root(r_state);
+        let cur_roots = w.get_root(r_roots);
+        let _ = w.get_root(r_ta);
+        w.pop_roots_to(mark);
+
+        let (sh, sp) = value_to_parts(cur_state);
+        let (rh, rp) = value_to_parts(cur_roots);
+        let (reth, retp) = value_to_parts(hook_ret);
+        step = HookStepOut::ZERO;
+        status = unsafe { baml_rt_driver_resume(w, sh, sp, rh, rp, reth, retp, &raw mut step) };
+    }
+    step.state_or_result
+}
 
 // ============================================================================
 // Materialized Test Metadata Fixture (exercises `baml_rt_init_static_metadata`)
@@ -1176,21 +1238,35 @@ unsafe extern "C" fn test_instance_cleanup(worker_raw: *mut c_void, _obj: *mut u
 }
 
 #[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn p0_10_cleanup_fn_receives_valid_worker_on_gc_and_drop() {
     let m = meta();
     let before = CLEANUP_CALLS.load(Ordering::SeqCst);
     let before_non_null = CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst);
     {
         let mut w = OSWorker::with_initial_heap_size(1, StackMaps::empty(), ptr::null(), 4096);
+        let sched = bex2_runtime::BexScheduler::with_worker_count(Arc::clone(w.runtime()), 1);
         let live = unsafe { w.alloc_instance_val(m.cleanup_class) };
         w.set_global(0, live);
         let _dead = unsafe { w.alloc_instance_val(m.cleanup_class) };
+
+        // `Mutator::collect` enqueues onto `FinalizerQueue` and NEVER runs BAML code synchronously.
         w.collect(0);
+        assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 0);
+        let target = w.heap().finalizer_queue().enqueued_epoch();
+        assert_eq!(target, 1);
+
+        // `run_finalizer_queue` drains the revived dead instance with a valid live `OSWorker`.
+        assert!(sched.drain_finalizers_until(&mut w, target, std::time::Duration::from_secs(5)));
         assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 1);
         assert_eq!(
             CLEANUP_NON_NULL_WORKER.load(Ordering::SeqCst) - before_non_null,
             1
         );
+
+        // Exit drain finalizes the remaining live instance in global 0 on `run_finalizer_queue`.
+        sched.drain_all_finalizers_for_exit(&mut w);
+        sched.detach();
     }
     assert_eq!(CLEANUP_CALLS.load(Ordering::SeqCst) - before, 2);
     assert_eq!(
@@ -1274,13 +1350,16 @@ fn map_insertion_order_rehash_delete_and_gc() {
 
 unsafe extern "C" fn custom_from_json_with_gc(
     worker_raw: *mut c_void,
-    json_hdr: usize,
-    json_pay: usize,
+    args: *const Value,
+    argc: usize,
     out: *mut Value,
+    _type_args: *const Value,
+    _ntypeargs: usize,
 ) {
     let m = meta();
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-    let json_val = value_from_parts(json_hdr, json_pay);
+    assert_eq!(argc, 1);
+    let json_val = unsafe { *args };
     let mark = w.root_mark();
     let r_json = w.push_root(json_val);
 
@@ -1313,13 +1392,16 @@ unsafe extern "C" fn custom_from_json_with_gc(
 
 unsafe extern "C" fn custom_to_json(
     worker_raw: *mut c_void,
-    inst_hdr: usize,
-    inst_pay: usize,
+    args: *const Value,
+    argc: usize,
     out: *mut Value,
+    _type_args: *const Value,
+    _ntypeargs: usize,
 ) {
     let m = meta();
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
-    let instance = value_from_parts(inst_hdr, inst_pay);
+    assert_eq!(argc, 1);
+    let instance = unsafe { *args };
     let mark = w.root_mark();
     let r_inst = w.push_root(instance);
 
@@ -1340,9 +1422,11 @@ unsafe extern "C" fn custom_to_json(
 
 unsafe extern "C" fn throwing_to_string(
     worker_raw: *mut c_void,
-    _inst_hdr: usize,
-    _inst_pay: usize,
+    _args: *const Value,
+    _argc: usize,
     out: *mut Value,
+    _type_args: *const Value,
+    _ntypeargs: usize,
 ) {
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
     w.collect(0);
@@ -1352,9 +1436,11 @@ unsafe extern "C" fn throwing_to_string(
 
 unsafe extern "C" fn throwing_from_json(
     worker_raw: *mut c_void,
-    _json_hdr: usize,
-    _json_pay: usize,
+    _args: *const Value,
+    _argc: usize,
     out: *mut Value,
+    _type_args: *const Value,
+    _ntypeargs: usize,
 ) {
     let m = meta();
     let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
@@ -1368,24 +1454,34 @@ fn json_parse_and_stringify_with_gc_in_custom_from_json() {
     let m = meta();
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 8192);
 
+    let json_in = w.alloc_string_val(r#"[{"raw":"alpha"},{"raw":"beta"},{"raw":"gamma"}]"#);
+    let (jh, jp) = value_to_parts(json_in);
     let val = unsafe {
-        parse_json_value(
-            w.as_mut(),
-            r#"[{"raw":"alpha"},{"raw":"beta"},{"raw":"gamma"}]"#,
-            m.ty_custom_array,
-        )
-    }
-    .expect("custom from_json parse should succeed");
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, jh, jp, m.ty_custom_array, step)
+        })
+    };
+    assert!(!w.has_exception(), "custom from_json parse should succeed");
 
     assert!(w.runtime().heap.collections() >= 6);
     let r_val = w.push_root(val);
     let rooted = w.get_root(r_val);
+    let (rh, rp) = value_to_parts(rooted);
 
-    let json_out = unsafe { stringify_json_value(w.as_mut(), rooted, m.ty_custom_array) }
-        .expect("custom to_json stringify should succeed");
+    let json_out_val = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, rh, rp, m.ty_custom_array, step)
+        })
+    };
+    assert!(
+        !w.has_exception(),
+        "custom to_json stringify should succeed"
+    );
     assert_eq!(
-        json_out,
-        r#"[{"custom_tag":"parsed:alpha"},{"custom_tag":"parsed:beta"},{"custom_tag":"parsed:gamma"}]"#
+        unsafe { read_str(json_out_val) },
+        Some(
+            r#"[{"custom_tag":"parsed:alpha"},{"custom_tag":"parsed:beta"},{"custom_tag":"parsed:gamma"}]"#
+        )
     );
 
     let node = unsafe {
@@ -1427,10 +1523,18 @@ fn p1_3_and_p1_4_json_enum_map_keys_and_clean_union_fallback() {
     let bad = unsafe { parse_json_value(w.as_mut(), r#"{"blue": 7}"#, m.ty_enum_int_map) };
     assert!(bad.is_err());
 
-    let union_val = unsafe { parse_json_value(w.as_mut(), "123", m.ty_union_fallback) }
-        .expect("union fallback should succeed after member 0 threw");
+    let union_in = w.alloc_string_val("123");
+    let (uh, up) = value_to_parts(union_in);
+    let union_val = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, uh, up, m.ty_union_fallback, step)
+        })
+    };
+    assert!(
+        !w.has_exception(),
+        "union fallback should succeed after member 0 threw"
+    );
     assert_eq!(union_val.as_int(), Some(123));
-    assert!(!w.has_exception());
 }
 
 #[test]
@@ -1545,8 +1649,11 @@ fn bigint_json_stringify_and_parse_roundtrip() {
             w.heap().store_slot(no_gc, &*slots.add(1), bi_val);
         }
         let (fh, fp) = value_to_parts(w.get_root(r_fresh));
-        let mut c_out = Value::NULL;
-        unsafe { baml_rt_json_stringify(w.as_mut(), fh, fp, m.ty_timing, &raw mut c_out) };
+        let c_out = unsafe {
+            drive_resumable_test(w.as_mut(), |w, step| {
+                baml_rt_json_stringify_start(w, fh, fp, m.ty_timing, step)
+            })
+        };
         assert!(!w.has_exception());
         assert_eq!(unsafe { read_str(c_out) }, Some(input.as_str()));
 
@@ -1942,9 +2049,39 @@ fn ops_strings_arrays_eq_type_tests_and_virtual_dispatch() {
     assert!(unsafe { is_type(&mut w, cur1, m.ty_iface) });
     assert!(unsafe { value_eq(&mut w, cur1, cur2) });
 
-    let extra_arg = [Value::int(12)];
     let cur1 = w.get_root(rn1);
-    let direct_out = unsafe { virtual_call(&mut w, cur1, Some(m.scorable_iface), 0, &extra_arg) };
+    let mut nta = 0usize;
+    let fn_ptr = unsafe {
+        resolve_virtual_trampoline(
+            &mut w,
+            cur1,
+            Some(m.scorable_iface),
+            ptr::null(),
+            0,
+            0,
+            ptr::null_mut(),
+            0,
+            &raw mut nta,
+        )
+    };
+    assert!(!fn_ptr.is_null(), "Scorable.score must resolve");
+    let mut call_args = [w.get_root(rn1), Value::int(12)];
+    let ext_mark = w.external_root_mark();
+    unsafe { w.push_external_value_root(call_args.as_mut_ptr()) };
+    let mut direct_out = Value::NULL;
+    let trampoline: TrampolineFn = unsafe { std::mem::transmute(fn_ptr) };
+    let w_ptr = ptr::from_mut(w.as_mut()).cast::<c_void>();
+    unsafe {
+        trampoline(
+            w_ptr,
+            call_args.as_ptr(),
+            call_args.len(),
+            &raw mut direct_out,
+            ptr::null(),
+            0,
+        );
+    }
+    w.pop_external_roots_to(ext_mark);
     assert!(!w.has_exception());
     assert_eq!(direct_out.as_int(), Some(42));
 
@@ -2607,8 +2744,11 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     // 1. Syntax error -> ParseError { message }
     let bad_json = w.alloc_string_val("{bad");
     let (h, p) = value_to_parts(bad_json);
-    let mut out = Value::NULL;
-    unsafe { baml_rt_json_parse(w.as_mut(), h, p, m.ty_int, &raw mut out) };
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, h, p, m.ty_int, step)
+        })
+    };
     let (exc, _) = w.take_exception().expect("syntax error must throw");
     assert_eq!(unsafe { value_layout(exc) }, Some(ObjectLayout::Instance));
     let inst_raw = value_as_raw_ptr(exc);
@@ -2621,7 +2761,11 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     // 2. Shape mismatch in array element -> DecodeError { message, path: "[1]" }
     let bad_shape = w.alloc_string_val("[1, \"oops\"]");
     let (h2, p2) = value_to_parts(bad_shape);
-    unsafe { baml_rt_json_parse(w.as_mut(), h2, p2, m.ty_int_array, &raw mut out) };
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_parse_start(w, h2, p2, m.ty_int_array, step)
+        })
+    };
     let (exc2, _) = w.take_exception().expect("shape mismatch must throw");
     assert_eq!(unsafe { value_layout(exc2) }, Some(ObjectLayout::Instance));
     let inst2_raw = value_as_raw_ptr(exc2);
@@ -2634,7 +2778,11 @@ fn json_typed_errors_throw_registered_parse_decode_and_serialization_classes() {
     // 3. Serialization error on non-finite float -> SerializationError { message, path: "", reason: "non_finite" }
     let nan_val = Value::float(f64::NAN);
     let (nh, np) = value_to_parts(nan_val);
-    unsafe { baml_rt_json_stringify(w.as_mut(), nh, np, ptr::null(), &raw mut out) };
+    unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_json_stringify_start(w, nh, np, ptr::null(), step)
+        })
+    };
     let (exc3, _) = w.take_exception().expect("NaN stringify must throw");
     assert_eq!(unsafe { value_layout(exc3) }, Some(ObjectLayout::Instance));
     let inst3_raw = value_as_raw_ptr(exc3);
@@ -3082,8 +3230,8 @@ fn layer1_hardening_bytes_cow_vtable_deep_copy_and_cleanup_begin() {
 fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     use bex2_abi::RtTrap;
     use bex2_runtime::ops::{
-        baml_rt_error_context_to_string, baml_rt_preserve_error_context, baml_rt_rethrow,
-        baml_rt_stack_trace_to_string, baml_rt_throw, baml_rt_trap,
+        baml_rt_preserve_error_context, baml_rt_rethrow, baml_rt_stack_trace_to_string,
+        baml_rt_throw, baml_rt_trap,
     };
 
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 32 * 1024);
@@ -3200,8 +3348,11 @@ fn typed_traps_error_context_cause_chaining_and_to_string_under_gc() {
     assert_eq!(unsafe { read_str(trace_str) }, Some(""));
 
     let (c2h, c2p) = value_to_parts(w.get_root(r_ctx2));
-    let mut ctx_str = Value::NULL;
-    unsafe { baml_rt_error_context_to_string(w.as_mut(), c2h, c2p, &raw mut ctx_str) };
+    let ctx_str = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_error_context_to_string_start(w, c2h, c2p, step)
+        })
+    };
     assert!(!w.has_exception());
     let rendered = unsafe { read_str(ctx_str) }.expect("Context.to_string() returns string");
     assert!(
@@ -3715,4 +3866,599 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
     assert!(ROOT_BOOT_RAN.load(Ordering::SeqCst));
     assert_eq!(boot_out.as_int(), Some(777));
     assert!(w.header.anchor_head.is_null());
+}
+
+// ============================================================================
+// Design Gate C Regression Tests: NB-56, NB-57, NB-34, NB-52
+// ============================================================================
+
+#[test]
+fn nb56_self_referencing_and_dag_format_bounds() {
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+
+    // 1. Self-referencing array terminates with `<...>`.
+    let arr = w.alloc_array_val(2, None);
+    let r_arr = w.push_root(arr);
+    let arr_val = w.get_root(r_arr);
+    unsafe {
+        array_push(&mut w, arr_val, Value::int(7));
+        let arr_val = w.get_root(r_arr);
+        array_push(&mut w, arr_val, arr_val);
+    }
+    let (ah, ap) = value_to_parts(w.get_root(r_arr));
+    let rendered_val = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_value_to_string_start(w, ah, ap, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(unsafe { read_str(rendered_val) }, Some("[7, <...>]"));
+
+    // 2. Shared non-cyclic DAG sibling renders normally (NOT treated as a cycle),
+    //    while exponential binary DAG terminates cleanly at the 256-node cap with `<...>`.
+    let leaf = w.alloc_array_val(1, None);
+    let r_leaf = w.push_root(leaf);
+    let leaf_val = w.get_root(r_leaf);
+    unsafe { array_push(&mut w, leaf_val, Value::int(1)) };
+
+    let small_dag = w.alloc_array_val(2, None);
+    let r_small = w.push_root(small_dag);
+    let small_val = w.get_root(r_small);
+    let leaf_val = w.get_root(r_leaf);
+    unsafe {
+        array_push(&mut w, small_val, leaf_val);
+        let small_val = w.get_root(r_small);
+        let leaf_val = w.get_root(r_leaf);
+        array_push(&mut w, small_val, leaf_val);
+    }
+    let (sh, sp) = value_to_parts(w.get_root(r_small));
+    let small_rendered = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_value_to_string_start(w, sh, sp, step)
+        })
+    };
+    assert_eq!(unsafe { read_str(small_rendered) }, Some("[[1], [1]]"));
+
+    // Build depth-12 binary DAG (2^12 = 4096 leaves >> 256 node cap).
+    let mut cur_r = r_leaf;
+    for _ in 0..12 {
+        let next = w.alloc_array_val(2, None);
+        let r_next = w.push_root(next);
+        let next_val = w.get_root(r_next);
+        let cur_val = w.get_root(cur_r);
+        unsafe {
+            array_push(&mut w, next_val, cur_val);
+            let next_val = w.get_root(r_next);
+            let cur_val = w.get_root(cur_r);
+            array_push(&mut w, next_val, cur_val);
+        }
+        cur_r = r_next;
+    }
+    let (dh, dp) = value_to_parts(w.get_root(cur_r));
+    let dag_rendered = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_value_to_string_start(w, dh, dp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    let dag_str = unsafe { read_str(dag_rendered) }.expect("DAG renders to string");
+    assert!(
+        dag_str.contains("<...>"),
+        "exponential DAG must hit 256-node cap: {dag_str}"
+    );
+    w.pop_roots_to(0);
+}
+
+fn materialize_mini_program(
+    program: &StaticProgramMetadata,
+    fn_ptrs: &[*const u8],
+) -> (Vec<Option<ThinPtr<ClassObject>>>, Vec<*const TypeObject>) {
+    let bytes = borsh::to_vec(program).expect("borsh serialize StaticProgramMetadata");
+    let mut class_slots: Vec<Option<ThinPtr<ClassObject>>> = vec![None; program.classes.len()];
+    let mut type_slots: Vec<*const TypeObject> = vec![ptr::null(); program.types.len()];
+    let mut func_slots: Vec<*const RawFunctionObject> = vec![ptr::null(); program.functions.len()];
+    let mut class_sym_values: Vec<*const u8> = vec![ptr::null(); program.classes.len()];
+    let class_sym_ptrs: Vec<*mut *const u8> =
+        class_sym_values.iter_mut().map(ptr::from_mut).collect();
+
+    let tables = StaticRuntimeTables {
+        classes_ptr: class_slots.as_mut_ptr(),
+        class_count: class_slots.len(),
+        enums_ptr: ptr::null_mut(),
+        enum_count: 0,
+        variants_ptr: ptr::null_mut(),
+        variant_count: 0,
+        interfaces_ptr: ptr::null_mut(),
+        interface_count: 0,
+        types_ptr: type_slots.as_mut_ptr(),
+        type_count: type_slots.len(),
+        funcs_ptr: func_slots.as_mut_ptr(),
+        func_count: func_slots.len(),
+        strings_ptr: ptr::null_mut(),
+        string_count: 0,
+        export_type_patches_ptr: ptr::null(),
+        export_type_patch_count: 0,
+        class_symbol_slots_ptr: class_sym_ptrs.as_ptr(),
+        enum_symbol_slots_ptr: ptr::null(),
+    };
+    unsafe {
+        baml_rt_init_static_metadata(
+            ptr::null_mut(),
+            bytes.as_ptr(),
+            bytes.len(),
+            fn_ptrs.as_ptr(),
+            fn_ptrs.len(),
+            &raw const tables,
+        );
+    }
+    (class_slots, type_slots)
+}
+
+#[test]
+fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
+    static HASH_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static EQ_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static MUTATE_TARGET_ROOT: AtomicUsize = AtomicUsize::new(usize::MAX);
+    static MUTATE_COUNTER: AtomicUsize = AtomicUsize::new(0);
+
+    unsafe extern "C" fn counting_hash(
+        _worker: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        HASH_CALLS.fetch_add(1, Ordering::SeqCst);
+        unsafe { *out = Value::int(777) };
+    }
+
+    unsafe extern "C" fn counting_eq(
+        worker_raw: *mut c_void,
+        args: *const Value,
+        argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        assert_eq!(argc, 2);
+        EQ_CALLS.fetch_add(1, Ordering::SeqCst);
+        let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        let map_root_idx = MUTATE_TARGET_ROOT.load(Ordering::SeqCst);
+        if map_root_idx != usize::MAX {
+            // Mutate the map inside the `Equals` hook to bump its epoch on every probe!
+            let n = MUTATE_COUNTER.fetch_add(1, Ordering::SeqCst);
+            let k = w.alloc_string_val(&format!("bump_{n}"));
+            let cur_map = w.get_root(map_root_idx);
+            unsafe { map_set(w, cur_map, k, Value::int(i64::try_from(n).unwrap_or(0))) };
+        }
+        let slice = unsafe { std::slice::from_raw_parts(args, 2) };
+        let a = unsafe { (*instance_slots_ptr(value_as_raw_ptr(slice[0]))).get_relaxed() };
+        let b = unsafe { (*instance_slots_ptr(value_as_raw_ptr(slice[1]))).get_relaxed() };
+        unsafe { *out = Value::boolean(a.as_int() == b.as_int()) };
+    }
+
+    unsafe extern "C" fn dummy_hasher_new(
+        _worker: *mut OSWorker,
+        _argv: *const Value,
+        out: *mut Value,
+    ) {
+        unsafe { *out = Value::int(1) };
+    }
+
+    unsafe extern "C" fn dummy_hasher_finish(
+        _worker: *mut OSWorker,
+        _argv: *const Value,
+        out: *mut Value,
+    ) {
+        unsafe { *out = Value::int(777) };
+    }
+
+    let fn_ptrs = [
+        (counting_hash as *const ()).cast::<u8>(),
+        (counting_eq as *const ()).cast::<u8>(),
+        (dummy_hasher_new as *const ()).cast::<u8>(),
+        (dummy_hasher_finish as *const ()).cast::<u8>(),
+    ];
+    let desc = StaticProgramMetadata {
+        packages: vec![StaticPackageDesc {
+            kind: StaticPackageKind::Ordinary,
+            name: "map_hook_test".to_owned(),
+            version: "0.0.0".to_owned(),
+        }],
+        types: vec![StaticTypeDesc::Int],
+        functions: vec![
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "Key.$hook.hash".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 0,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "Key.$hook.eq".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 1,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "DefaultHasher.new".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 2,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "DefaultHasher._finish".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 3,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+        ],
+        classes: vec![
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: "HookKey".to_owned(),
+                namespace_path: None,
+                type_tag: 500,
+                type_args: 0,
+                is_rust: false,
+                is_panic: false,
+                fields: vec![StaticFieldDesc {
+                    name: "id".to_owned(),
+                    alias: None,
+                    json_rename: None,
+                    skip: false,
+                    json_omit_null: false,
+                    ty_idx: 0,
+                }],
+                methods: vec![
+                    (CLASS_HOOK_HASH.to_owned(), 0),
+                    (CLASS_HOOK_EQ.to_owned(), 1),
+                ],
+                cleanup: None,
+            },
+            StaticClassDesc {
+                pkg_idx: 0,
+                name: "DefaultHasher".to_owned(),
+                namespace_path: None,
+                type_tag: 502,
+                type_args: 0,
+                is_rust: true,
+                is_panic: false,
+                fields: vec![],
+                methods: vec![("new".to_owned(), 2), ("_finish".to_owned(), 3)],
+                cleanup: None,
+            },
+        ],
+        enums: vec![],
+        interfaces: vec![],
+        strings: vec![],
+        well_known: StaticWellKnown::default(),
+    };
+    let (classes, _) = materialize_mini_program(&desc, &fn_ptrs);
+    let key_cls = classes[0].expect("HookKey class");
+    let hasher_cls = classes[1].expect("DefaultHasher class");
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
+    w.runtime()
+        .set_well_known_class(WellKnownClass::DefaultHasher, Some(hasher_cls));
+    let m = w.alloc_map_val(4, None, None);
+    let r_map = w.push_root(m);
+
+    let make_key = |w: &mut OSWorker, id: i64| -> Value {
+        let inst = unsafe { w.alloc_instance_val(key_cls) };
+        unsafe {
+            w.heap().store_slot(
+                w.no_gc(),
+                &*instance_slots_ptr(value_as_raw_ptr(inst)),
+                Value::int(id),
+            );
+        }
+        inst
+    };
+
+    // NB-34: insert key(1) -> 10, then overwrite key(1) -> 20 via `baml_rt_map_set_start`.
+    // Must return previous value (10) in ONE lookup (1 hash call, 1 eq call!).
+    MUTATE_TARGET_ROOT.store(usize::MAX, Ordering::SeqCst);
+    let k1 = make_key(&mut w, 1);
+    let r_k1 = w.push_root(k1);
+    let (mh, mp) = value_to_parts(w.get_root(r_map));
+    let (kh, kp) = value_to_parts(w.get_root(r_k1));
+    let (vh, vp) = value_to_parts(Value::int(10));
+    let prev0 = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert!(prev0.is_null(), "first insert has no previous value");
+
+    HASH_CALLS.store(0, Ordering::SeqCst);
+    EQ_CALLS.store(0, Ordering::SeqCst);
+    let k2 = make_key(&mut w, 1);
+    let r_k2 = w.push_root(k2);
+    let (mh, mp) = value_to_parts(w.get_root(r_map));
+    let (kh, kp) = value_to_parts(w.get_root(r_k2));
+    let (vh, vp) = value_to_parts(Value::int(20));
+    let prev1 = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    assert_eq!(
+        prev1.as_int(),
+        Some(10),
+        "NB-34: map_set must return previous value"
+    );
+    assert_eq!(
+        HASH_CALLS.load(Ordering::SeqCst),
+        1,
+        "NB-34: must hash key exactly once"
+    );
+    assert_eq!(
+        EQ_CALLS.load(Ordering::SeqCst),
+        1,
+        "NB-34: must compare key exactly once"
+    );
+
+    // NB-57: enable map mutation inside `Equals` hook -> must abort cleanly after 64 retries.
+    EQ_CALLS.store(0, Ordering::SeqCst);
+    MUTATE_TARGET_ROOT.store(r_map, Ordering::SeqCst);
+    let (mh, mp) = value_to_parts(w.get_root(r_map));
+    let (kh, kp) = value_to_parts(w.get_root(r_k2));
+    let (vh, vp) = value_to_parts(Value::int(30));
+    let _ = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    MUTATE_TARGET_ROOT.store(usize::MAX, Ordering::SeqCst);
+    let (exc, _) = w
+        .take_exception()
+        .expect("NB-57: mutating Equals hook must throw bounded panic");
+    assert!(exc.is_panic());
+    let rendered = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
+    assert!(
+        rendered.contains("Map mutated concurrently or recursively"),
+        "unexpected NB-57 panic message: {rendered:?}"
+    );
+    assert_eq!(
+        EQ_CALLS.load(Ordering::SeqCst),
+        65,
+        "NB-57: initial attempt + 64 retries = 65 eq calls"
+    );
+    w.pop_roots_to(0);
+}
+
+#[test]
+fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
+    static SAW_CLEAN_TASK_IN_TO_JSON: AtomicBool = AtomicBool::new(false);
+    static SAW_CLEAN_TASK_IN_TO_STRING: AtomicBool = AtomicBool::new(false);
+    static NB52_CLS: OnceLock<ThinPtr<ClassObject>> = OnceLock::new();
+
+    unsafe extern "C" fn check_task_to_json(
+        worker_raw: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        if !w.ext.current_task.is_null() && w.ext.rust_depth == 0 {
+            SAW_CLEAN_TASK_IN_TO_JSON.store(true, Ordering::SeqCst);
+        }
+        let s = w.alloc_string_val("on-bex-task-ok");
+        unsafe { *out = s };
+    }
+
+    unsafe extern "C" fn check_task_to_string(
+        worker_raw: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        if !w.ext.current_task.is_null() && w.ext.rust_depth == 0 {
+            SAW_CLEAN_TASK_IN_TO_STRING.store(true, Ordering::SeqCst);
+        }
+        let s = w.alloc_string_val("on-bex-task-exc");
+        unsafe { *out = s };
+    }
+
+    unsafe extern "C" fn return_hooked_obj(
+        worker_raw: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        let cls = *NB52_CLS.get().unwrap();
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        unsafe { *out = inst };
+    }
+
+    unsafe extern "C" fn throw_hooked_obj(
+        worker_raw: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+        let cls = *NB52_CLS.get().unwrap();
+        let inst = unsafe { w.alloc_instance_val(cls) };
+        w.raise_exception(inst);
+        unsafe { *out = Value::NULL };
+    }
+
+    let fn_ptrs = [
+        (check_task_to_json as *const ()).cast::<u8>(),
+        (check_task_to_string as *const ()).cast::<u8>(),
+    ];
+    let desc = StaticProgramMetadata {
+        packages: vec![StaticPackageDesc {
+            kind: StaticPackageKind::Ordinary,
+            name: "nb52_test".to_owned(),
+            version: "0.0.0".to_owned(),
+        }],
+        types: vec![StaticTypeDesc::Class(0, vec![])],
+        functions: vec![
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "Susp.$hook.to_json".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 0,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+            StaticFuncDesc {
+                pkg_idx: 0,
+                name: "Susp.$hook.to_string".to_owned(),
+                namespace: None,
+                entry_fn_ptr_idx: 1,
+                type_arg_count: 0,
+                capture_count: 0,
+            },
+        ],
+        classes: vec![StaticClassDesc {
+            pkg_idx: 0,
+            name: "Susp".to_owned(),
+            namespace_path: None,
+            type_tag: 501,
+            type_args: 0,
+            is_rust: false,
+            is_panic: false,
+            fields: vec![],
+            methods: vec![
+                (CLASS_HOOK_TO_JSON.to_owned(), 0),
+                (CLASS_HOOK_TO_STRING.to_owned(), 1),
+            ],
+            cleanup: None,
+        }],
+        enums: vec![],
+        interfaces: vec![],
+        strings: vec![],
+        well_known: StaticWellKnown::default(),
+    };
+    let (classes, types) = materialize_mini_program(&desc, &fn_ptrs);
+    let _ = NB52_CLS.set(classes[0].expect("Susp class"));
+    let ty_slot = types[0];
+
+    // 1. CLI return value formatting via `ToJson` hook executes on a clean `BexTask` (`rust_depth == 0`).
+    let fn_name = "main";
+    let exported = [ExportedFunc {
+        name_ptr: fn_name.as_ptr(),
+        name_len: fn_name.len(),
+        doc_ptr: ptr::null(),
+        doc_len: 0,
+        params_ptr: ptr::null(),
+        param_count: 0,
+        return_ty: ty_slot,
+        trampoline: return_hooked_obj,
+    }];
+    let export_table = ExportTable {
+        version: EXPORT_TABLE_VERSION,
+        _pad: 0,
+        funcs_ptr: exported.as_ptr(),
+        func_count: exported.len(),
+        types_ptr: ptr::null(),
+        type_count: 0,
+        globals_ptr: ptr::null(),
+        global_count: 0,
+    };
+    let targets = [PackTarget {
+        subcommand_ptr: ptr::null(),
+        subcommand_len: 0,
+        func_index: 0,
+    }];
+    let prog = "nb52-app";
+    let dispatch = PackDispatch {
+        mode: PACK_MODE_SINGLE,
+        _pad: 0,
+        program_name_ptr: prog.as_ptr(),
+        program_name_len: prog.len(),
+        targets_ptr: targets.as_ptr(),
+        target_count: targets.len(),
+    };
+    let mut out_buf = Vec::new();
+    let mut err_buf = Vec::new();
+    let code = unsafe {
+        run_packed_cli(
+            &["nb52-app".to_owned()],
+            &raw const export_table,
+            &raw const dispatch,
+            ptr::null(),
+            ptr::null(),
+            None,
+            0,
+            &mut out_buf,
+            &mut err_buf,
+        )
+    };
+    assert_eq!(code, 0, "stderr: {}", String::from_utf8_lossy(&err_buf));
+    assert_eq!(
+        String::from_utf8_lossy(&out_buf).trim(),
+        "\"on-bex-task-ok\""
+    );
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    assert!(SAW_CLEAN_TASK_IN_TO_JSON.load(Ordering::SeqCst));
+
+    // 2. CLI uncaught exception formatting via `ToString` hook executes on a clean `BexTask` (`rust_depth == 0`).
+    let exported_err = [ExportedFunc {
+        name_ptr: fn_name.as_ptr(),
+        name_len: fn_name.len(),
+        doc_ptr: ptr::null(),
+        doc_len: 0,
+        params_ptr: ptr::null(),
+        param_count: 0,
+        return_ty: ty_slot,
+        trampoline: throw_hooked_obj,
+    }];
+    let export_table_err = ExportTable {
+        version: EXPORT_TABLE_VERSION,
+        _pad: 0,
+        funcs_ptr: exported_err.as_ptr(),
+        func_count: exported_err.len(),
+        types_ptr: ptr::null(),
+        type_count: 0,
+        globals_ptr: ptr::null(),
+        global_count: 0,
+    };
+    let mut out_buf2 = Vec::new();
+    let mut err_buf2 = Vec::new();
+    let code2 = unsafe {
+        run_packed_cli(
+            &["nb52-app".to_owned()],
+            &raw const export_table_err,
+            &raw const dispatch,
+            ptr::null(),
+            ptr::null(),
+            None,
+            0,
+            &mut out_buf2,
+            &mut err_buf2,
+        )
+    };
+    assert_eq!(code2, 1);
+    assert!(
+        String::from_utf8_lossy(&err_buf2).contains("on-bex-task-exc"),
+        "stderr: {}",
+        String::from_utf8_lossy(&err_buf2)
+    );
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+    assert!(SAW_CLEAN_TASK_IN_TO_STRING.load(Ordering::SeqCst));
 }

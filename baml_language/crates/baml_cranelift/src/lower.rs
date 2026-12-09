@@ -24,13 +24,17 @@ use baml_bcu::{
 use baml_mir_linker::LinkedMirProgram;
 use baml_type::typetag;
 use bex2_abi::{
-    ARRAY_LEN_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
+    ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, CARD_SHIFT, CELL_VALUE_OFFSET,
     CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET, INSTANCE_SLOTS_OFFSET,
-    INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET, LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET,
-    OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
-    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+    HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
+    INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
+    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
+    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
+    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
     OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
     OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
     PANIC_BIT, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
@@ -805,6 +809,163 @@ impl<'a> FuncLowerer<'a, '_> {
         self.load_value_from_slot(out_slot)
     }
 
+    /// Invokes a resumable runtime operation (`baml_rt_*_start`) and, when a
+    /// BAML hook or interface method must run, drives the zero-Rust-frame
+    /// `call_indirect(TrampolineFn)` + `baml_rt_driver_resume` loop directly on
+    /// the compiled BAML stack frame.
+    fn emit_resumable_op_loop(
+        &mut self,
+        start_sym: CraneliftFuncId,
+        args_without_step: &[ir::Value],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> ir::Value {
+        let mem = MemFlagsData::trusted();
+        let step_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            u32::try_from(HOOK_STEP_OUT_SIZE).unwrap(),
+            4,
+        ));
+        let hook_out_slot = self.alloc_value_slot();
+        let step_addr = self.builder.ins().stack_addr(types::I64, step_slot, 0);
+        let hook_out_addr = self.builder.ins().stack_addr(types::I64, hook_out_slot, 0);
+
+        let mut start_args = Vec::with_capacity(args_without_step.len() + 1);
+        start_args.extend_from_slice(args_without_step);
+        start_args.push(step_addr);
+        let start_fref = self.func_ref(start_sym);
+        let start_call = self.builder.ins().call(start_fref, &start_args);
+        let status0 = self.builder.inst_results(start_call)[0];
+
+        let check_bb = self.builder.create_block();
+        let done_load_bb = self.builder.create_block();
+        let call_bb = self.builder.create_block();
+        let ta_load_bb = self.builder.create_block();
+        let ta_merge_bb = self.builder.create_block();
+        let resume_bb = self.builder.create_block();
+        let done_bb = self.builder.create_block();
+        self.builder.set_cold_block(call_bb);
+        self.builder.set_cold_block(ta_load_bb);
+        self.builder.set_cold_block(ta_merge_bb);
+        self.builder.set_cold_block(resume_bb);
+
+        let status = self.builder.append_block_param(check_bb, types::I8);
+        let ta_ptr_param = self.builder.append_block_param(ta_merge_bb, types::I64);
+        let result_val = self.builder.append_block_param(done_bb, types::I128);
+        self.builder.declare_value_needs_stack_map(result_val);
+
+        self.builder.ins().jump(check_bb, &[status0.into()]);
+
+        self.builder.switch_to_block(check_bb);
+        let is_done =
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_DONE));
+        self.builder
+            .ins()
+            .brif(is_done, done_load_bb, &[], call_bb, &[]);
+
+        self.builder.switch_to_block(done_load_bb);
+        let done_val = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
+        );
+        self.builder.ins().jump(done_bb, &[done_val.into()]);
+
+        self.builder.switch_to_block(call_bb);
+        let state_val = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
+        );
+        let roots_val =
+            self.load_value_at(step_addr, i32::try_from(HOOK_STEP_ROOTS_OFFSET).unwrap());
+        let fn_ptr = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_FN_PTR_OFFSET).unwrap(),
+        );
+        let argc = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_ARGC_OFFSET).unwrap(),
+        );
+        let args_ptr = self
+            .builder
+            .ins()
+            .iadd_imm_s(step_addr, i64::try_from(HOOK_STEP_ARGS_OFFSET).unwrap());
+        let ntypeargs = self.builder.ins().load(
+            types::I64,
+            mem,
+            step_addr,
+            i32::try_from(HOOK_STEP_TYPE_ARG_COUNT_OFFSET).unwrap(),
+        );
+        let type_args_arr = self.load_value_at(
+            step_addr,
+            i32::try_from(HOOK_STEP_TYPE_ARGS_ARR_OFFSET).unwrap(),
+        );
+        let has_ta = self.builder.ins().icmp_imm_s(IntCC::NotEqual, ntypeargs, 0);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.builder
+            .ins()
+            .brif(has_ta, ta_load_bb, &[], ta_merge_bb, &[zero.into()]);
+
+        self.builder.switch_to_block(ta_load_bb);
+        let (_, ta_arr_ptr) = self.unpack_val(type_args_arr);
+        let ta_storage = self.builder.ins().load(
+            types::I64,
+            mem,
+            ta_arr_ptr,
+            i32::try_from(ARRAY_PTR_OFFSET).unwrap(),
+        );
+        let ta_data = self.builder.ins().iadd_imm_s(
+            ta_storage,
+            i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
+        );
+        self.builder.ins().jump(ta_merge_bb, &[ta_data.into()]);
+
+        self.builder.switch_to_block(ta_merge_bb);
+        let sig_ref = self.trampoline_sig_ref();
+        let m_call = self.mutator();
+        let _ = self.builder.ins().call_indirect(
+            sig_ref,
+            fn_ptr,
+            &[
+                m_call,
+                args_ptr,
+                argc,
+                hook_out_addr,
+                ta_ptr_param,
+                ntypeargs,
+            ],
+        );
+        let hook_ret = self.load_value_from_slot(hook_out_slot);
+        let is_tail =
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_TAIL_CALL));
+        self.builder
+            .ins()
+            .brif(is_tail, done_bb, &[hook_ret.into()], resume_bb, &[]);
+
+        self.builder.switch_to_block(resume_bb);
+        let (sh, sp) = self.unpack_val(state_val);
+        let (rh, rp) = self.unpack_val(roots_val);
+        let (reth, retp) = self.unpack_val(hook_ret);
+        let m_res = self.mutator();
+        let resume_fref = self.func_ref(self.symbols.runtime.driver_resume.call_target());
+        let resume_call = self
+            .builder
+            .ins()
+            .call(resume_fref, &[m_res, sh, sp, rh, rp, reth, retp, step_addr]);
+        let next_status = self.builder.inst_results(resume_call)[0];
+        self.builder.ins().jump(check_bb, &[next_status.into()]);
+
+        self.builder.switch_to_block(done_bb);
+        self.emit_exception_check(unwind);
+        result_val
+    }
+
     fn box_lowered_val(&mut self, val: LoweredVal) -> ir::Value {
         match val {
             LoweredVal::Boxed(v) => v,
@@ -1151,12 +1312,27 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_sync_handling_ctx(mir_bb.handling);
             let unwind = self.validate_unwind(mir_bb.unwind)?;
 
-            for stmt in &mir_bb.statements {
+            // Detect modifier-free plain `spawn { body }` where `Plan.new` was
+            // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
+            // skip the dead Plan & empty-array allocations and emit direct C-ABI
+            // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
+            let plain_spawn = self.try_match_plain_spawn_in_block(bb_idx);
+
+            for (stmt_idx, stmt) in mir_bb.statements.iter().enumerate() {
+                if let Some(ps) = &plain_spawn
+                    && ps.skip_stmts.contains(&stmt_idx)
+                {
+                    continue;
+                }
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
             if let Some(term) = &mir_bb.terminator {
-                self.lower_terminator(bb_idx, term, unwind)?;
+                if let (Some(ps), Terminator::Spawn { future, resume, .. }) = (&plain_spawn, term) {
+                    self.lower_plain_spawn_closure(&ps.body_operand, future, *resume, unwind)?;
+                } else {
+                    self.lower_terminator(bb_idx, term, unwind)?;
+                }
             } else {
                 self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
             }
@@ -1193,8 +1369,22 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(slow_bb);
         let w_slow = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.safepoint_or_overflow.call_target());
-        let _ = self.builder.ins().call(fref, &[w_slow]);
+        let call = self.builder.ins().call(fref, &[w_slow]);
+        let should_yield = self.builder.inst_results(call)[0];
         self.emit_exception_check(None);
+        let do_yield = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
+        let yield_bb = self.builder.create_block();
+        self.builder.set_cold_block(yield_bb);
+        self.builder
+            .ins()
+            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
+
+        self.builder.switch_to_block(yield_bb);
+        let yfref = self.func_ref(self.symbols.runtime.yield_task.call_target());
+        let _ = self.builder.ins().call(yfref, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -1204,7 +1394,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// tests the sign bit of `worker.stack_limit` (`limit < 0` signed -> cold call
     /// `baml_rt_safepoint_poll`). Poisoning `stack_limit = usize::MAX` sets bit 63
     /// without disturbing positive user-space stack limits, and `baml_rt_safepoint_poll`
-    /// never throws `StackOverflow`.
+    /// never throws `StackOverflow`. If cooperative preemption was requested, the cold
+    /// block calls naked `baml_rt_yield()` directly from compiled code (zero Rust frames
+    /// on `BexTaskStack`).
     fn emit_backedge_safepoint_poll(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
@@ -1229,7 +1421,21 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(poll_bb);
         let w_slow = self.mutator();
         let fref = self.func_ref(self.symbols.runtime.safepoint_poll.call_target());
-        let _ = self.builder.ins().call(fref, &[w_slow]);
+        let call = self.builder.ins().call(fref, &[w_slow]);
+        let should_yield = self.builder.inst_results(call)[0];
+        let do_yield = self
+            .builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
+        let yield_bb = self.builder.create_block();
+        self.builder.set_cold_block(yield_bb);
+        self.builder
+            .ins()
+            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
+
+        self.builder.switch_to_block(yield_bb);
+        let yfref = self.func_ref(self.symbols.runtime.yield_task.call_target());
+        let _ = self.builder.ins().call(yfref, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -1506,9 +1712,11 @@ impl<'a> FuncLowerer<'a, '_> {
                             let val = self.lower_operand(first, unwind)?;
                             let (vh, vp) = self.unpack_val(val);
                             let m = self.mutator();
-                            let fref = self.func_ref(self.symbols.runtime.eprintln.call_target());
-                            let _ = self.builder.ins().call(fref, &[m, vh, vp]);
-                            self.emit_exception_check(unwind);
+                            let _ = self.emit_resumable_op_loop(
+                                self.symbols.runtime.eprintln.call_target(),
+                                &[m, vh, vp],
+                                unwind,
+                            );
                         }
                     }
                     baml_bcu::mir::IntrinsicOp::BindType(slot) => {
@@ -1917,12 +2125,11 @@ impl<'a> FuncLowerer<'a, '_> {
                         let idx_val = self.read_local_boxed(*index);
                         let (kh, kp) = self.unpack_val(idx_val);
                         let m = self.mutator();
-                        let res = self.call_rt_out(
+                        Ok(self.emit_resumable_op_loop(
                             self.symbols.runtime.map_get.call_target(),
                             &[m, mh, mp, kh, kp],
-                        );
-                        self.emit_exception_check(unwind);
-                        Ok(res)
+                            unwind,
+                        ))
                     }
                     IndexKind::Tuple => {
                         let (_, base_ptr) = self.unpack_val(base_val);
@@ -2098,9 +2305,11 @@ impl<'a> FuncLowerer<'a, '_> {
                         let (kh, kp) = self.unpack_val(idx_val);
                         let (vh, vp) = self.unpack_val(val);
                         let m = self.mutator();
-                        let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                        let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
-                        self.emit_exception_check(unwind);
+                        let _ = self.emit_resumable_op_loop(
+                            self.symbols.runtime.map_set.call_target(),
+                            &[m, mh, mp, kh, kp, vh, vp],
+                            unwind,
+                        );
                         Ok(())
                     }
                     IndexKind::Tuple => {
@@ -2360,9 +2569,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     let (kh, kp) = self.unpack_val(kv);
                     let (vh, vp) = self.unpack_val(vv);
                     let m = self.mutator();
-                    let fref = self.func_ref(self.symbols.runtime.map_set.call_target());
-                    let _ = self.builder.ins().call(fref, &[m, mh, mp, kh, kp, vh, vp]);
-                    self.emit_exception_check(unwind);
+                    let _ = self.emit_resumable_op_loop(
+                        self.symbols.runtime.map_set.call_target(),
+                        &[m, mh, mp, kh, kp, vh, vp],
+                        unwind,
+                    );
                 }
                 Ok(map)
             }
@@ -2663,7 +2874,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, unwind)?);
                 }
-                self.lower_inline_heap_op(*op, &eval_args, unwind)
+                self.lower_inline_heap_op(*op, &eval_args)
             }
         }
     }
@@ -4268,10 +4479,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, packed_slots.cast_signed());
-                let fref = self.func_ref(self.symbols.runtime.spawn_plan.call_target());
-                let call = self.builder.ins().call(fref, &[ph, pp, packed_val]);
-                let results = self.builder.inst_results(call);
-                let fut_val = self.pack_val(results[0], results[1]);
+                let m = self.mutator();
+                let fut_val = self.call_rt_out(
+                    self.symbols.runtime.spawn_plan_direct.call_target(),
+                    &[m, ph, pp, packed_val],
+                );
                 self.emit_exception_check(eff_unwind);
                 self.write_place(future, fut_val, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[resume.0], &[]);
@@ -4373,7 +4585,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Dynamically resolves `baml.spawn.Plan<T, E>` slot indices (`body`,
     /// `semaphores`, `cancel_tokens`, `root`) from its `LocalClassDecl`, packing
-    /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan`.
+    /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan_direct`.
     fn resolve_plan_packed_slots(&self) -> Result<u64, UnsupportedMir> {
         let Some(plan_tid) = self.reach.concurrency_types.plan_class else {
             return Err(self.unsupported(
@@ -4409,6 +4621,348 @@ impl<'a> FuncLowerer<'a, '_> {
             | ((sem_slot & 0xFFFF) << 16)
             | ((tok_slot & 0xFFFF) << 32)
             | ((root_slot & 0xFFFF) << 48))
+    }
+
+    /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
+    /// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
+    /// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
+    /// references to the `Plan` local (or its empty `[]` array locals) in the function.
+    fn try_match_plain_spawn_in_block(&self, bb_idx: usize) -> Option<PlainSpawnMatch> {
+        let mir_bb = &self.body.blocks[bb_idx];
+        let Some(Terminator::Spawn { plan, .. }) = &mir_bb.terminator else {
+            return None;
+        };
+        let plan_local = match plan {
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => *l,
+            _ => return None,
+        };
+
+        let plan_tid = self.reach.concurrency_types.plan_class?;
+        let (_, td) = self.program.type_def(plan_tid);
+        let LocalTypeDecl::Class(cls) = &td.decl else {
+            return None;
+        };
+        let body_idx = cls.fields.iter().position(|f| f.name.as_str() == "body")?;
+        let sem_idx = cls
+            .fields
+            .iter()
+            .position(|f| f.name.as_str() == "semaphores")?;
+        let tok_idx = cls
+            .fields
+            .iter()
+            .position(|f| f.name.as_str() == "cancel_tokens")?;
+        let root_idx = cls.fields.iter().position(|f| f.name.as_str() == "root")?;
+
+        // Find the `Plan` construction statement in `bb_idx`, ensuring only `Nop`/`Drop`
+        // statements follow it so evaluating `body_operand` at terminator time is exact.
+        let mut plan_stmt_idx = None;
+        for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
+            match &stmt.kind {
+                StatementKind::Nop | StatementKind::Drop(_) => {}
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value:
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Class { class, .. },
+                            fields,
+                        },
+                } if *l == plan_local
+                    && *class == plan_tid
+                    && fields.len() > body_idx.max(sem_idx).max(tok_idx).max(root_idx) =>
+                {
+                    plan_stmt_idx = Some(i);
+                    break;
+                }
+                _ => return None,
+            }
+        }
+        let plan_stmt_idx = plan_stmt_idx?;
+        let StatementKind::Assign {
+            value: Rvalue::Aggregate { fields, .. },
+            ..
+        } = &mir_bb.statements[plan_stmt_idx].kind
+        else {
+            return None;
+        };
+
+        // `plan_local` must be mentioned ONLY by its definition (`plan_stmt_idx`) and
+        // by `bb_idx`'s `Terminator::Spawn` (and optionally `Drop(plan_local)`).
+        if self.count_local_non_drop_mentions(plan_local) != 2 {
+            return None;
+        }
+
+        // Verify `root == false`.
+        let mut skip_stmts = vec![plan_stmt_idx];
+        let is_root_false = match &fields[root_idx] {
+            Operand::Constant(Constant::Bool(false)) => true,
+            Operand::Copy(Place::Local(rl)) | Operand::Move(Place::Local(rl)) => {
+                if let Some(s_idx) =
+                    self.find_single_use_bool_false_stmt(bb_idx, plan_stmt_idx, *rl)
+                {
+                    skip_stmts.push(s_idx);
+                    true
+                } else {
+                    false
+                }
+            }
+            _ => false,
+        };
+        if !is_root_false {
+            return None;
+        }
+
+        // Verify `semaphores == []` and `cancel_tokens == []`.
+        for arr_op in [&fields[sem_idx], &fields[tok_idx]] {
+            let (Operand::Copy(Place::Local(al)) | Operand::Move(Place::Local(al))) = arr_op else {
+                return None;
+            };
+            let arr_stmt_idx = self.find_single_use_empty_array_stmt(bb_idx, plan_stmt_idx, *al)?;
+            skip_stmts.push(arr_stmt_idx);
+        }
+
+        Some(PlainSpawnMatch {
+            body_operand: fields[body_idx].clone(),
+            skip_stmts,
+        })
+    }
+
+    fn find_single_use_empty_array_stmt(
+        &self,
+        bb_idx: usize,
+        before_stmt: usize,
+        target: Local,
+    ) -> Option<usize> {
+        if self.count_local_non_drop_mentions(target) != 2 {
+            return None;
+        }
+        let mir_bb = &self.body.blocks[bb_idx];
+        for i in (0..before_stmt).rev() {
+            match &mir_bb.statements[i].kind {
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value:
+                        Rvalue::Aggregate {
+                            kind: AggregateKind::Array,
+                            fields,
+                        },
+                } if *l == target && fields.is_empty() => return Some(i),
+                StatementKind::Assign {
+                    destination: Place::Local(l),
+                    value: Rvalue::Array(_, elems),
+                } if *l == target && elems.is_empty() => return Some(i),
+                _ => {}
+            }
+        }
+        None
+    }
+
+    fn find_single_use_bool_false_stmt(
+        &self,
+        bb_idx: usize,
+        before_stmt: usize,
+        target: Local,
+    ) -> Option<usize> {
+        if self.count_local_non_drop_mentions(target) != 2 {
+            return None;
+        }
+        let mir_bb = &self.body.blocks[bb_idx];
+        for i in (0..before_stmt).rev() {
+            if let StatementKind::Assign {
+                destination: Place::Local(l),
+                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
+            } = &mir_bb.statements[i].kind
+                && *l == target
+            {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    fn count_local_non_drop_mentions(&self, target: Local) -> usize {
+        fn count_place(p: &Place, target: Local) -> usize {
+            match p {
+                Place::Local(l) => usize::from(*l == target),
+                Place::Capture(_) => 0,
+                Place::Deref(cell) => usize::from(cell.local() == Some(target)),
+                Place::Field { base, .. } => count_place(base, target),
+                Place::Index { base, index, .. } => {
+                    count_place(base, target) + usize::from(*index == target)
+                }
+            }
+        }
+        fn count_op(op: &Operand, target: Local) -> usize {
+            match op {
+                Operand::Copy(p) | Operand::Move(p) => count_place(p, target),
+                Operand::Constant(_) => 0,
+            }
+        }
+        let mut count = 0usize;
+        for bb in &self.body.blocks {
+            for stmt in &bb.statements {
+                match &stmt.kind {
+                    StatementKind::Nop | StatementKind::Drop(_) => {}
+                    StatementKind::FreshCell { local, .. } => {
+                        count += usize::from(*local == target);
+                    }
+                    StatementKind::StoreGlobal { value, .. } => {
+                        count += count_op(value, target);
+                    }
+                    StatementKind::VirtualFieldStore {
+                        receiver, value, ..
+                    } => {
+                        count += count_op(receiver, target) + count_op(value, target);
+                    }
+                    StatementKind::Intrinsic { args, .. } => {
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    StatementKind::Assign { destination, value } => {
+                        count += count_place(destination, target);
+                        match value {
+                            Rvalue::Use(op)
+                            | Rvalue::Narrow(op)
+                            | Rvalue::Widen(op)
+                            | Rvalue::UnaryOp { operand: op, .. }
+                            | Rvalue::Convert { operand: op, .. }
+                            | Rvalue::IsType { operand: op, .. }
+                            | Rvalue::IsTypeTag { operand: op, .. }
+                            | Rvalue::SatisfiesBound { ty: op, .. }
+                            | Rvalue::MakeBoundMethod { receiver: op, .. }
+                            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
+                            | Rvalue::VirtualFieldAccess { receiver: op, .. }
+                            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
+                                count += count_op(op, target);
+                            }
+                            Rvalue::IsOmitted(p)
+                            | Rvalue::Take(p)
+                            | Rvalue::Discriminant(p)
+                            | Rvalue::TypeTag(p)
+                            | Rvalue::Len(p) => {
+                                count += count_place(p, target);
+                            }
+                            Rvalue::BinaryOp { left, right, .. } => {
+                                count += count_op(left, target) + count_op(right, target);
+                            }
+                            Rvalue::ConcatStrings(ops)
+                            | Rvalue::Array(_, ops)
+                            | Rvalue::Aggregate { fields: ops, .. }
+                            | Rvalue::MakeClosure { captures: ops, .. }
+                            | Rvalue::MakeVirtualFunction { type_args: ops, .. }
+                            | Rvalue::Heap { args: ops, .. } => {
+                                for o in ops {
+                                    count += count_op(o, target);
+                                }
+                            }
+                            Rvalue::Map(_, _, entries) => {
+                                for (k, v) in entries {
+                                    count += count_op(k, target) + count_op(v, target);
+                                }
+                            }
+                            Rvalue::TraceHookSettings { .. }
+                            | Rvalue::Uint8Array(_)
+                            | Rvalue::MakeGenericFunction { .. }
+                            | Rvalue::LoadType { .. }
+                            | Rvalue::CurrentPackage => {}
+                        }
+                    }
+                }
+            }
+            if let Some(term) = &bb.terminator {
+                match term {
+                    Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
+                    Terminator::Branch { condition, .. } => count += count_op(condition, target),
+                    Terminator::NarrowBind {
+                        source,
+                        destination,
+                        ..
+                    } => {
+                        count += count_op(source, target) + usize::from(*destination == target);
+                    }
+                    Terminator::Switch { discriminant, .. } => {
+                        count += count_op(discriminant, target);
+                    }
+                    Terminator::Throw { value } => count += count_op(value, target),
+                    Terminator::Rethrow { value, context } => {
+                        count += count_op(value, target) + count_op(context, target);
+                    }
+                    Terminator::Call {
+                        callee,
+                        args,
+                        destination,
+                        ..
+                    }
+                    | Terminator::CallValue {
+                        callee,
+                        args,
+                        destination,
+                        ..
+                    } => {
+                        count += count_op(callee, target) + count_place(destination, target);
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    Terminator::VirtualCall {
+                        args, destination, ..
+                    } => {
+                        count += count_place(destination, target);
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                    Terminator::Spawn { plan, future, .. } => {
+                        count += count_op(plan, target) + count_place(future, target);
+                    }
+                    Terminator::Await {
+                        future,
+                        destination,
+                        ..
+                    } => {
+                        count += count_place(future, target) + count_place(destination, target);
+                    }
+                    Terminator::HeapCall {
+                        type_args,
+                        args,
+                        destination,
+                        ..
+                    } => {
+                        count += count_place(destination, target);
+                        for ta in type_args {
+                            count += count_op(ta, target);
+                        }
+                        for a in args {
+                            count += count_op(a, target);
+                        }
+                    }
+                }
+            }
+        }
+        count
+    }
+
+    /// Lowers a modifier-free `spawn { body }` directly to C-ABI
+    /// `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)` (zero `Plan`
+    /// allocation, zero `SwitchFrame` context switch!).
+    fn lower_plain_spawn_closure(
+        &mut self,
+        body_operand: &Operand,
+        future: &Place,
+        resume: BlockId,
+        eff_unwind: Option<ValidUnwindTarget>,
+    ) -> Result<(), UnsupportedMir> {
+        let body_val = self.lower_operand(body_operand, eff_unwind)?;
+        let (bh, bp) = self.unpack_val(body_val);
+        let m = self.mutator();
+        let fut_val = self.call_rt_out(
+            self.symbols.runtime.spawn_closure.call_target(),
+            &[m, bh, bp],
+        );
+        self.emit_exception_check(eff_unwind);
+        self.write_place(future, fut_val, eff_unwind)?;
+        self.builder.ins().jump(self.blocks[resume.0], &[]);
+        Ok(())
     }
 
     fn optional_class_ptr(&mut self, tid: Option<TypeDefId>) -> ir::Value {
@@ -5206,33 +5760,21 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Lowers a non-throwing, non-suspending [`InlineHeapOp`] from `Rvalue::Heap`.
     ///
-    /// Exception checks are strictly tier-enforced:
-    /// - `Pure` and `InPlaceMut` never allocate and never emit an exception check.
-    /// - `Alloc` and `InPlaceMutAlloc` only check for exceptions when the program
-    ///   defines at least one reachable `baml.Cleanup` hook.
+    /// Lowers a non-suspending, infallible [`InlineHeapOp`].
+    ///
+    /// None of `Pure`, `InPlaceMut`, `Alloc`, or `InPlaceMutAlloc` can throw:
+    /// GC finalizers run exclusively on the scheduler's `run_finalizer_queue` task and
+    /// never throw onto mutator allocation sites.
     fn lower_inline_heap_op(
         &mut self,
         op: InlineHeapOp,
         args: &[ir::Value],
-        block_unwind: Option<ValidUnwindTarget>,
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             InlineHeapOp::Pure(sub) => self.lower_pure_heap_op(sub, args),
             InlineHeapOp::InPlaceMut(sub) => self.lower_in_place_mut_heap_op(sub, args),
-            InlineHeapOp::Alloc(sub) => {
-                let v = self.lower_alloc_heap_op(sub, args)?;
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(block_unwind);
-                }
-                Ok(v)
-            }
-            InlineHeapOp::InPlaceMutAlloc(sub) => {
-                let v = self.lower_in_place_mut_alloc_heap_op(sub, args)?;
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(block_unwind);
-                }
-                Ok(v)
-            }
+            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args),
+            InlineHeapOp::InPlaceMutAlloc(sub) => self.lower_in_place_mut_alloc_heap_op(sub, args),
         }
     }
 
@@ -5320,10 +5862,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a read-only, GC-allocating [`AllocHeapOp`].
-    ///
-    /// Conditional cleanup-hook exception checking is emitted once by
-    /// [`Self::lower_inline_heap_op`].
+    /// Lowers a read-only, infallible GC-allocating [`AllocHeapOp`].
     fn lower_alloc_heap_op(
         &mut self,
         sub: AllocHeapOp,
@@ -5519,10 +6058,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
-    ///
-    /// Conditional cleanup-hook exception checking is emitted once by
-    /// [`Self::lower_inline_heap_op`].
+    /// Lowers an infallible GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
     fn lower_in_place_mut_alloc_heap_op(
         &mut self,
         sub: InPlaceMutAllocHeapOp,
@@ -5599,55 +6135,63 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (ah, ap) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.array_join.call_target(), &[m, ah, ap, sh, sp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.array_join.call_target(),
+                    &[m, ah, ap, sh, sp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapHas => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.map_has.call_target());
-                let call = self.builder.ins().call(fref, &[m, mh, mp, kh, kp]);
-                let has = self.builder.inst_results(call)[0];
-                Ok(self.bool_val(has))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_has.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapGet => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_get_or_null.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_get_or_null.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapIndex => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_get.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_get.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapSet => {
-                let map = self.heap_arg(name, args, 0)?;
-                let key = self.heap_arg(name, args, 1)?;
-                let val = self.heap_arg(name, args, 2)?;
-                let (mh, mp) = self.unpack_val(map);
-                let (kh, kp) = self.unpack_val(key);
-                let m1 = self.mutator();
-                let prev =
-                    self.call_rt_out(rt.map_get_or_null.call_target(), &[m1, mh, mp, kh, kp]);
-                self.emit_exception_check(unwind);
-                let (mh2, mp2) = self.unpack_val(map);
-                let (kh2, kp2) = self.unpack_val(key);
-                let (vh, vp) = self.unpack_val(val);
-                let m2 = self.mutator();
-                let fref = self.func_ref(rt.map_set.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[m2, mh2, mp2, kh2, kp2, vh, vp]);
-                Ok(prev)
+                // Single-lookup `map_set_start` returns previous value (`NB-34`).
+                let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
+                let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
+                let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 2)?);
+                let m = self.mutator();
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_set.call_target(),
+                    &[m, mh, mp, kh, kp, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::MapDelete => {
                 let (mh, mp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.map_remove.call_target(), &[m, mh, mp, kh, kp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.map_remove.call_target(),
+                    &[m, mh, mp, kh, kp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::BytesZeroes => {
                 let (_, size) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -5658,62 +6202,92 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (sh, sp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m, sh, sp, ty_ptr]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m, sh, sp, ty_ptr],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonStringify => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.json_stringify.call_target(), &[m, vh, vp, null_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m, vh, vp, null_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonFrom => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, vh, vp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, vh, vp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, unknown_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ToJsonDefault => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(
+                let s = self.emit_resumable_op_loop(
                     rt.json_stringify_structural.call_target(),
                     &[m1, vh, vp, null_ty],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 let (sh, sp) = self.unpack_val(s);
                 let unknown_ty = self.load_type_ptr(&TypeKey::Unknown);
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, unknown_ty]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, unknown_ty],
+                    unwind,
+                ))
             }
             FallibleHeapOp::JsonTo => {
                 let (jh, jp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, jh, jp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(rt.json_parse.call_target(), &[m2, sh, sp, ty_ptr]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.json_parse.call_target(),
+                    &[m2, sh, sp, ty_ptr],
+                    unwind,
+                ))
             }
             FallibleHeapOp::FromJsonStructuralDefault => {
                 let (jh, jp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let null_ty = self.builder.ins().iconst(types::I64, 0);
                 let m1 = self.mutator();
-                let s = self.call_rt_out(rt.json_stringify.call_target(), &[m1, jh, jp, null_ty]);
-                self.emit_exception_check(unwind);
+                let s = self.emit_resumable_op_loop(
+                    rt.json_stringify.call_target(),
+                    &[m1, jh, jp, null_ty],
+                    unwind,
+                );
                 let (sh, sp) = self.unpack_val(s);
                 let ty_ptr = self.unpack_val(self.heap_arg(name, type_args, 0)?).1;
                 let m2 = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.json_parse_structural.call_target(),
                     &[m2, sh, sp, ty_ptr],
+                    unwind,
                 ))
             }
             FallibleHeapOp::SemaphoreNew => {
@@ -5725,7 +6299,11 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ToStringDefault => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.value_to_string_default.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_to_string_default.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::StackTraceToString => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -5735,21 +6313,30 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ErrorContextToString => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.error_context_to_string.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.error_context_to_string.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ToStringPrimitive => {
                 let (vh, vp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(rt.value_to_string.call_target(), &[m, vh, vp]))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_to_string.call_target(),
+                    &[m, vh, vp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::EqualsStructuralDefault | FallibleHeapOp::EqualsEquals => {
                 let (lh, lp) = self.unpack_val(self.heap_arg(name, args, 0)?);
                 let (rh, rp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.value_eq.call_target());
-                let call = self.builder.ins().call(fref, &[m, lh, lp, rh, rp]);
-                let eq = self.builder.inst_results(call)[0];
-                Ok(self.bool_val(eq))
+                Ok(self.emit_resumable_op_loop(
+                    rt.value_eq.call_target(),
+                    &[m, lh, lp, rh, rp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::ArrayInsert => {
                 let (ah, ap) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -5779,9 +6366,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let (kh, kp) = self.unpack_val(self.heap_arg(name, args, 1)?);
                 let (dh, dp) = self.unpack_val(self.heap_arg(name, args, 2)?);
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.map_get_or_insert.call_target(),
                     &[m, mh, mp, kh, kp, dh, dp],
+                    unwind,
                 ))
             }
             FallibleHeapOp::ArrayPrimitiveSort => {
@@ -5796,9 +6384,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let compare_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.compare_iface);
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.compare_structural_default.call_target(),
                     &[m, ordering_enum, compare_iface, lh, lp, rh, rp],
+                    unwind,
                 ))
             }
             FallibleHeapOp::HashStructuralDefault => {
@@ -5808,12 +6397,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.load_optional_interface_ptr(self.reach.ops_types.hasher_iface);
                 let hash_iface = self.load_optional_interface_ptr(self.reach.ops_types.hash_iface);
                 let m = self.mutator();
-                let fref = self.func_ref(rt.hash_structural_default.call_target());
-                let _ = self
-                    .builder
-                    .ins()
-                    .call(fref, &[m, hasher_iface, hash_iface, vh, vp, sh, sp]);
-                Ok(self.null_val())
+                Ok(self.emit_resumable_op_loop(
+                    rt.hash_structural_default.call_target(),
+                    &[m, hasher_iface, hash_iface, vh, vp, sh, sp],
+                    unwind,
+                ))
             }
             FallibleHeapOp::DispatchBinaryOp => {
                 let (_, op_tag) = self.unpack_val(self.heap_arg(name, args, 0)?);
@@ -5839,9 +6427,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
                 }
                 let m = self.mutator();
-                Ok(self.call_rt_out(
+                Ok(self.emit_resumable_op_loop(
                     rt.dispatch_binary_op.call_target(),
                     &[m, op_ifaces_ptr, op_tag, lh, lp, rh, rp],
+                    unwind,
                 ))
             }
         }
@@ -5861,9 +6450,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 let empty = self.builder.ins().iconst(types::I64, 0);
                 let m = self.mutator();
                 let res = self.call_rt_out(rt.alloc_string.call_target(), &[m, empty, empty]);
-                if self.reach.any_cleanup_hooks {
-                    self.emit_exception_check(unwind);
-                }
                 Ok(res)
             }
             SuspendHeapOp::TaskStack => Ok(self.null_val()),
@@ -5920,9 +6506,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(res)
             }
             SuspendHeapOp::SysCollectGarbage => {
-                let m = self.mutator();
-                let fref = self.func_ref(rt.collect.call_target());
-                let _ = self.builder.ins().call(fref, &[m]);
+                let shielded_imm = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, i64::from(self.current_block_shielded));
+                let fref = self.func_ref(rt.collect_garbage.call_target());
+                let _ = self.builder.ins().call(fref, &[shielded_imm]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }
@@ -6021,77 +6610,53 @@ impl<'a> FuncLowerer<'a, '_> {
                 let op_ptr = self.builder.inst_results(start_call)[0];
                 self.emit_exception_check(unwind);
 
+                // Optimistic immediate-completion fast path: if the start shim completed
+                // synchronously (e.g., ready non-blocking `TcpStream._write_some` or
+                // keep-alive `TcpStream._read`), it writes the result to
+                // `worker.ext.async_fast_result` and returns null `op_ptr`, bypassing
+                // `baml_rt_async_await` and `SwitchFrame` entirely!
+                let fast_blk = self.builder.create_block();
+                let slow_blk = self.builder.create_block();
+                let done_blk = self.builder.create_block();
+                self.builder.append_block_param(done_blk, types::I128);
+
+                self.builder
+                    .ins()
+                    .brif(op_ptr, slow_blk, &[], fast_blk, &[]);
+
+                self.builder.switch_to_block(fast_blk);
+                self.builder.seal_block(fast_blk);
+                let fast_off = i32::try_from(OS_WORKER_ASYNC_FAST_RESULT_OFFSET).unwrap();
+                let fast_val = self.load_value_at(w, fast_off);
+                let null_val = self.null_val();
+                self.store_value_at(w, fast_off, null_val);
+                self.builder.ins().jump(done_blk, &[fast_val.into()]);
+
+                self.builder.switch_to_block(slow_blk);
+                self.builder.seal_block(slow_blk);
+                // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
+                // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
+                // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
                 let native_rt = self
                     .symbols
                     .runtime
                     .native_abi
                     .as_ref()
                     .expect("native_abi runtime symbols declared");
-                let poll_target = native_rt.async_poll.call_target();
-                let wait_target = native_rt.io_wait.call_target();
-                let drop_target = native_rt.async_drop.call_target();
-
-                let out_slot = self.alloc_value_slot();
-                let poll_bb = self.builder.create_block();
-                let not_done_bb = self.builder.create_block();
-                let threw_bb = self.builder.create_block();
-                let wait_bb = self.builder.create_block();
-                let cancel_bb = self.builder.create_block();
-                let done_bb = self.builder.create_block();
-                self.builder.set_cold_block(threw_bb);
-                self.builder.set_cold_block(cancel_bb);
-
-                self.builder.ins().jump(poll_bb, &[]);
-
-                self.builder.switch_to_block(poll_bb);
-                let w_poll = self.mutator();
-                let out_addr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
-                let poll_fref = self.func_ref(poll_target);
-                let poll_call = self
-                    .builder
-                    .ins()
-                    .call(poll_fref, &[w_poll, op_ptr, out_addr]);
-                let status = self.builder.inst_results(poll_call)[0];
-                let is_done = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 0);
-                self.builder
-                    .ins()
-                    .brif(is_done, done_bb, &[], not_done_bb, &[]);
-
-                self.builder.switch_to_block(not_done_bb);
-                let is_threw = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
-                self.builder
-                    .ins()
-                    .brif(is_threw, threw_bb, &[], wait_bb, &[]);
-
-                self.builder.switch_to_block(threw_bb);
-                self.emit_unwind_transfer(unwind);
-
-                self.builder.switch_to_block(wait_bb);
                 let shielded_imm = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
-                let wait_fref = self.func_ref(wait_target);
-                let _ = self.builder.ins().call(wait_fref, &[op_ptr, shielded_imm]);
-                let w_after = self.mutator();
-                let has_exc = self.builder.ins().load(
-                    types::I64,
-                    MemFlagsData::trusted(),
-                    w_after,
-                    i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap(),
-                );
-                let did_cancel = self.builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
-                self.builder
-                    .ins()
-                    .brif(did_cancel, cancel_bb, &[], poll_bb, &[]);
+                let await_fref = self.func_ref(native_rt.async_await.call_target());
+                let call = self.builder.ins().call(await_fref, &[op_ptr, shielded_imm]);
+                let results = self.builder.inst_results(call);
+                let res_val = self.pack_val(results[0], results[1]);
+                self.emit_exception_check(unwind);
+                self.builder.ins().jump(done_blk, &[res_val.into()]);
 
-                self.builder.switch_to_block(cancel_bb);
-                let drop_fref = self.func_ref(drop_target);
-                let _ = self.builder.ins().call(drop_fref, &[op_ptr]);
-                self.emit_unwind_transfer(unwind);
-
-                self.builder.switch_to_block(done_bb);
-                Ok(self.load_value_from_slot(out_slot))
+                self.builder.switch_to_block(done_blk);
+                self.builder.seal_block(done_blk);
+                Ok(self.builder.block_params(done_blk)[0])
             }
         }
     }
@@ -6135,4 +6700,9 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         Ok(base)
     }
+}
+
+struct PlainSpawnMatch {
+    body_operand: Operand,
+    skip_stmts: Vec<usize>,
 }

@@ -7,7 +7,7 @@
 
 use std::{
     cell::UnsafeCell,
-    collections::BTreeMap,
+    collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
     ptr::NonNull,
     sync::{
@@ -234,6 +234,106 @@ impl Drop for TypeInterner {
     }
 }
 
+/// A queued `InstanceObject` awaiting execution of its `baml.Cleanup` hook on the
+/// scheduler's single persistent `run_finalizer_queue` task. Traced directly as a GC root.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingFinalizer {
+    pub instance: ThinPtr<InstanceObject>,
+    pub cleanup_method_index: u32,
+    pub epoch: u64,
+}
+
+/// GC-traced FIFO finalizer queue owned by [`Heap`].
+///
+/// Step 4 of `walk_all_roots` traces every queued [`PendingFinalizer::instance`]
+/// across Minor copying, Major marking/promotion, and Immix `DefragFixup`, eliminating
+/// any unrooted window between GC revival and `run_finalizer_queue` execution.
+pub struct FinalizerQueue {
+    pub(crate) inner: Mutex<VecDeque<PendingFinalizer>>,
+    enqueued_epoch: AtomicU64,
+    completed_epoch: AtomicU64,
+}
+
+impl FinalizerQueue {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: Mutex::new(VecDeque::new()),
+            enqueued_epoch: AtomicU64::new(0),
+            completed_epoch: AtomicU64::new(0),
+        }
+    }
+
+    #[inline]
+    fn push_locked(
+        &self,
+        guard: &mut VecDeque<PendingFinalizer>,
+        instance: ThinPtr<InstanceObject>,
+        cleanup_method_index: u32,
+    ) -> u64 {
+        let epoch = self.enqueued_epoch.load(Ordering::Relaxed) + 1;
+        guard.push_back(PendingFinalizer {
+            instance,
+            cleanup_method_index,
+            epoch,
+        });
+        self.enqueued_epoch.store(epoch, Ordering::SeqCst);
+        epoch
+    }
+
+    /// Enqueues a newly revived cleanup instance during a Stop-The-World GC pause.
+    #[inline]
+    pub(crate) fn push_stw(
+        &self,
+        _stw: &StwGuard<'_>,
+        instance: ThinPtr<InstanceObject>,
+        cleanup_method_index: u32,
+    ) -> u64 {
+        let mut guard = self
+            .inner
+            .try_lock()
+            .expect("STW GC: finalizer_queue.inner held across safepoint / IN_NATIVE");
+        self.push_locked(&mut guard, instance, cleanup_method_index)
+    }
+
+    /// Pops the oldest pending finalizer item in FIFO order.
+    #[inline]
+    pub fn pop(&self) -> Option<PendingFinalizer> {
+        self.inner.lock().unwrap().pop_front()
+    }
+
+    /// Returns `true` if no queued finalizer items are currently waiting to be popped.
+    #[inline]
+    pub fn is_empty(&self) -> bool {
+        self.inner.lock().unwrap().is_empty()
+    }
+
+    /// Returns the number of queued finalizer items currently waiting to be popped.
+    #[inline]
+    pub fn len(&self) -> usize {
+        self.inner.lock().unwrap().len()
+    }
+
+    /// Returns the highest epoch assigned to any enqueued finalizer item (`0` if none).
+    #[inline]
+    pub fn enqueued_epoch(&self) -> u64 {
+        self.enqueued_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Returns the highest epoch whose `cleanup()` execution has completed (`0` if none).
+    #[inline]
+    pub fn completed_epoch(&self) -> u64 {
+        self.completed_epoch.load(Ordering::SeqCst)
+    }
+
+    /// Advances `completed_epoch` to at least `epoch` and returns the resulting completed epoch.
+    #[inline]
+    pub fn mark_completed(&self, epoch: u64) -> u64 {
+        self.completed_epoch
+            .fetch_max(epoch, Ordering::SeqCst)
+            .max(epoch)
+    }
+}
+
 /// Shared Generational Immix (`GenImmix`) + Large Object Space (LOS) +
 /// 512-byte Conditional Card Table garbage-collected heap.
 pub struct Heap {
@@ -274,6 +374,11 @@ pub struct Heap {
     pub(crate) young_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
     /// Cleanup-registered instances residing in Old-Gen / LOS (checked on Major GC).
     pub(crate) old_cleanup_instances: Mutex<Vec<ThinPtr<InstanceObject>>>,
+    /// GC-traced FIFO queue of revived cleanup instances awaiting `run_finalizer_queue`.
+    pub(crate) finalizer_queue: FinalizerQueue,
+    /// Latch set on the first `register_cleanup_instance` call so programs without
+    /// `baml.Cleanup` classes pay zero exit-drain overhead.
+    ever_registered_cleanup: AtomicBool,
     /// Off-heap bytes allocated via `BytesObject` / `StringObject` since the last GC (Minor or Major).
     pub(crate) external_bytes_since_gc: AtomicUsize,
     /// Off-heap bytes promoted to Old-Gen or allocated in LOS since the last Major GC.
@@ -368,6 +473,8 @@ impl Heap {
             owned_live_after_gc: AtomicUsize::new(0),
             young_cleanup_instances: Mutex::new(Vec::new()),
             old_cleanup_instances: Mutex::new(Vec::new()),
+            finalizer_queue: FinalizerQueue::new(),
+            ever_registered_cleanup: AtomicBool::new(false),
             external_bytes_since_gc: AtomicUsize::new(0),
             old_external_bytes_since_major: AtomicUsize::new(0),
             external_bytes_live: AtomicUsize::new(0),
@@ -997,6 +1104,7 @@ impl Heap {
 
     #[inline]
     pub fn register_cleanup_instance(&self, obj: ThinPtr<InstanceObject>) {
+        self.ever_registered_cleanup.store(true, Ordering::Release);
         let addr = obj.addr().as_ptr() as usize;
         if self.in_nursery(addr) {
             self.young_cleanup_instances.lock().unwrap().push(obj);
@@ -1005,9 +1113,25 @@ impl Heap {
         }
     }
 
-    /// Drains all remaining registered cleanup instances (used during final teardown).
-    pub fn drain_cleanup_instances(&self) -> Vec<crate::collector::CleanupInstance> {
-        let mut out = Vec::new();
+    /// Returns the GC-traced FIFO [`FinalizerQueue`] for this heap.
+    #[inline]
+    pub fn finalizer_queue(&self) -> &FinalizerQueue {
+        &self.finalizer_queue
+    }
+
+    /// Returns `true` if any `baml.Cleanup` instance has ever been registered or
+    /// queued on this heap.
+    #[inline]
+    pub fn has_cleanup_activity(&self) -> bool {
+        self.ever_registered_cleanup.load(Ordering::Acquire)
+            || self.finalizer_queue.enqueued_epoch() > 0
+    }
+
+    /// Enqueues all remaining registered non-`CLEANED_UP` instances onto
+    /// [`Heap::finalizer_queue`] for final process teardown and returns the
+    /// resulting `enqueued_epoch` (`0` if none were ever enqueued).
+    pub fn enqueue_all_remaining_cleanups_for_shutdown(&self) -> u64 {
+        let mut fq = self.finalizer_queue.inner.lock().unwrap();
         for list in [&self.young_cleanup_instances, &self.old_cleanup_instances] {
             let mut guard = list.lock().unwrap();
             for inst in guard.drain(..) {
@@ -1018,14 +1142,11 @@ impl Heap {
                     continue;
                 }
                 if let Some(cleanup_idx) = unsafe { *inst.as_ref().class().as_ref().cleanup() } {
-                    out.push(crate::collector::CleanupInstance {
-                        instance: inst,
-                        cleanup_method_index: cleanup_idx,
-                    });
+                    self.finalizer_queue.push_locked(&mut fq, inst, cleanup_idx);
                 }
             }
         }
-        out
+        self.finalizer_queue.enqueued_epoch()
     }
 
     /// Updates cached Nursery space bounds and bump cursor during Stop-The-World GC.

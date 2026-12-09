@@ -296,18 +296,10 @@ impl PendingEntombs {
     }
 }
 
-/// An unreachable `InstanceObject` whose `ClassObject::cleanup` was `Some(idx)`,
-/// revived so its cleanup method can run safely post-STW.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct CleanupInstance {
-    pub instance: ThinPtr<InstanceObject>,
-    pub cleanup_method_index: u32,
-}
-
 /// Result of [`collect_stop_the_world`], consumed **after** resuming mutators.
 pub struct CollectOutcome {
     pub pending_entombs: Vec<PendingEntombs>,
-    pub cleanup_instances: Vec<CleanupInstance>,
+    pub revived_cleanup_count: usize,
     pub live_bytes: usize,
     pub is_major: bool,
     pub promoted_bytes: usize,
@@ -413,7 +405,7 @@ pub fn collect_stop_the_world_with_mode(
         GcMode::Major => {
             let empty = CollectOutcome {
                 pending_entombs: Vec::new(),
-                cleanup_instances: Vec::new(),
+                revived_cleanup_count: 0,
                 live_bytes: 0,
                 is_major: true,
                 promoted_bytes: 0,
@@ -529,12 +521,7 @@ fn set_gc_root_origin(origin: &'static str) {
 #[inline]
 fn set_gc_root_origin(_origin: &'static str) {}
 
-fn walk_all_roots(
-    heap: &Heap,
-    roots: &StopTheWorldRoots<'_>,
-    cleanup_instances: &mut [CleanupInstance],
-    visitor: &mut dyn RootVisitor,
-) {
+fn walk_all_roots(heap: &Heap, roots: &StopTheWorldRoots<'_>, visitor: &mut dyn RootVisitor) {
     // 1. Registered `PackageArena` roots (`PackageObject::global_consts`).
     set_gc_root_origin("package_arena_global_consts");
     {
@@ -591,10 +578,18 @@ fn walk_all_roots(
         unsafe { visitor_fn(ctx, visitor) };
     }
 
-    // 4. Previously revived cleanup instances.
-    set_gc_root_origin("cleanup_instances");
-    for ci in cleanup_instances {
-        unsafe { visitor.visit_word((&raw mut ci.instance).cast::<usize>()) };
+    // 4. Queued pending finalizers awaiting execution on `run_finalizer_queue`
+    //    (covers Minor copying, Major marking/promotion, AND Immix DefragFixup).
+    set_gc_root_origin("finalizer_queue");
+    {
+        let mut fq = heap
+            .finalizer_queue
+            .inner
+            .try_lock()
+            .expect("STW GC: finalizer_queue.inner held across safepoint / IN_NATIVE");
+        for item in fq.iter_mut() {
+            unsafe { visitor.visit_word((&raw mut item.instance).cast::<usize>()) };
+        }
     }
     set_gc_root_origin("none");
 }
@@ -1137,7 +1132,7 @@ fn collect_minor_stw(
 
     let mut outcome = CollectOutcome {
         pending_entombs: Vec::new(),
-        cleanup_instances: Vec::new(),
+        revived_cleanup_count: 0,
         live_bytes: 0,
         is_major: false,
         promoted_bytes: 0,
@@ -1182,8 +1177,8 @@ fn collect_minor_stw(
         promoted_scan_queue: Vec::new(),
     };
 
-    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks).
-    walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut copier);
+    // 1. Scan all GC roots (PackageArena, Mutators, Runtime globals, dirty Scheduler tasks, FinalizerQueue).
+    walk_all_roots(heap, roots, &mut copier);
 
     // 2. Scan dirty 512B cards in Old-Gen `scan_blocks` and non-`noscan` LOS objects!
     let mut dirty_cards_scanned = 0usize;
@@ -1368,10 +1363,9 @@ fn collect_minor_stw(
             let inst_ptr = unsafe {
                 ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(new_addr as *mut ()))
             };
-            outcome.cleanup_instances.push(CleanupInstance {
-                instance: inst_ptr,
-                cleanup_method_index,
-            });
+            heap.finalizer_queue
+                .push_stw(copier.stw, inst_ptr, cleanup_method_index);
+            outcome.revived_cleanup_count += 1;
         }
         unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
     }
@@ -1747,7 +1741,7 @@ fn collect_major_stw(
         promoted_bytes: 0,
         mark_stack: Vec::new(),
     };
-    walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut marker);
+    walk_all_roots(heap, roots, &mut marker);
     unsafe { marker.drain_mark_stack() };
 
     // 3. Revive unreachable `young_cleanup_instances` + `old_cleanup_instances`.
@@ -1804,10 +1798,9 @@ fn collect_major_stw(
             let inst_ptr = unsafe {
                 ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(live_addr as *mut ()))
             };
-            outcome.cleanup_instances.push(CleanupInstance {
-                instance: inst_ptr,
-                cleanup_method_index,
-            });
+            heap.finalizer_queue
+                .push_stw(marker.stw, inst_ptr, cleanup_method_index);
+            outcome.revived_cleanup_count += 1;
         }
         unsafe { marker.drain_mark_stack() };
     }
@@ -1966,7 +1959,7 @@ fn collect_major_stw(
 
         // Fixup pass: rewrite every pointer referencing an `Evacuating` block!
         let mut fixup = DefragFixup { heap };
-        walk_all_roots(heap, roots, &mut outcome.cleanup_instances, &mut fixup);
+        walk_all_roots(heap, roots, &mut fixup);
 
         // Fixup `old_droppables` and `old_cleanup_instances`.
         for p in heap.old_droppables.lock().unwrap().iter_mut() {

@@ -642,7 +642,7 @@ fn pack_native_flag_validation_errors() {
 // 5. Packed native binary running multi-worker `spawn` / `await`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_multi_worker_spawn_await() {
     let built = ensure_native_built();
@@ -717,7 +717,7 @@ function main(n: int = 1000) -> int throws never {
 // 6. Zero-Tokio gate: pure compute + spawn/await/sleep links ZERO Tokio symbols
 // ============================================================================
 
-#[cfg(all(unix, target_arch = "aarch64"))]
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn pack_native_pure_compute_and_sleep_have_zero_tokio_symbols() {
     let built = ensure_native_built();
@@ -811,7 +811,7 @@ function main() -> int throws never {
 // 7. Async I/O E2E: concurrent fs + loopback HTTP + TCP + cancellation + GC stress
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_async_io_fs_http_tcp_cancellation_and_gc_stress() {
     use std::{
@@ -1077,7 +1077,7 @@ function main(dir: string, http_port: int, tcp_port: int) -> string throws baml.
 // 8. Per-capability symbol isolation: `baml.fs`-only binary excludes HTTP/WS/TLS
 // ============================================================================
 
-#[cfg(all(unix, target_arch = "aarch64"))]
+#[cfg(all(unix, any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[test]
 fn pack_native_fs_only_links_std_fs_without_http_or_ws() {
     let built = ensure_native_built();
@@ -1170,7 +1170,7 @@ function main(path: string) -> bool throws baml.errors.Io {
 // 9. BigInt JSON serialization & `class Timing { millis: bigint }` return
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn pack_native_bigint_json_and_timing_class() {
     let built = ensure_native_built();

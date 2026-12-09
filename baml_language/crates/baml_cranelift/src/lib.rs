@@ -1821,6 +1821,31 @@ mod tests {
             call_count, 1,
             "anchor stub must only call the runtime function on the anchored path:\nfunction {anchor_fn}"
         );
+
+        // `NB-93`/`NB-94`: anchor stub increments `worker.ext.rust_depth` (`+OS_WORKER_RUST_DEPTH_OFFSET`)
+        // before calling the runtime function and restores the previous depth immediately after.
+        let rd_off = format!("+{}", bex2_abi::OS_WORKER_RUST_DEPTH_OFFSET);
+        let lines: Vec<&str> = anchor_fn.lines().collect();
+        let call_idx = lines
+            .iter()
+            .position(|l| l.trim().contains("call fn"))
+            .expect("call instruction in anchor stub");
+        let load_before = lines[..call_idx]
+            .iter()
+            .any(|l| l.contains("load.i32") && l.contains(&rd_off));
+        let inc_before = lines[..call_idx]
+            .iter()
+            .any(|l| l.contains("iadd") && l.contains("= 1"));
+        let store_before = lines[..call_idx]
+            .iter()
+            .any(|l| l.contains("store") && l.contains(&rd_off));
+        let restore_after = lines[call_idx + 1..]
+            .iter()
+            .any(|l| l.contains("store") && l.contains(&rd_off));
+        assert!(
+            load_before && inc_before && store_before && restore_after,
+            "anchor stub must bump rust_depth ({rd_off}) before call and restore after:\nfunction {anchor_fn}"
+        );
     }
 
     #[test]

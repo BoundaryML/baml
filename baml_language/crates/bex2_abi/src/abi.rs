@@ -88,34 +88,142 @@ pub type TrampolineFn = unsafe extern "C" fn(
 /// Program global initialization routine called once before invoking user entrypoints.
 pub type ProgramInitFn = unsafe extern "C" fn(worker: *mut c_void);
 
-/// Compiled unary C-ABI class hook adapter (`FromJson`, `ToJson`, `ToString`).
-pub type UnaryHookFn =
-    unsafe extern "C" fn(worker: *mut c_void, arg_hdr: usize, arg_pay: usize, out: *mut Value);
-
-pub type FromJsonFn = UnaryHookFn;
-pub type ToJsonFn = UnaryHookFn;
-pub type ToStringFn = UnaryHookFn;
-
-/// Compiled binary C-ABI class hook adapter (`Equals`).
-pub type EqFn = unsafe extern "C" fn(
-    worker: *mut c_void,
-    a_hdr: usize,
-    a_pay: usize,
-    b_hdr: usize,
-    b_pay: usize,
-    out: *mut Value,
-);
-
-/// Compiled C-ABI hash hook adapter (`baml.Hash.hash(self, state)`).
-///
-/// Shares the exact two-argument calling convention of [`EqFn`]:
-/// `(worker, self_hdr, self_pay, hasher_hdr, hasher_pay, out)`.
-pub type HashFn = EqFn;
-
 /// Compiled C-ABI cleanup hook adapter (`ClassObject::cleanup`).
 pub type CleanupFn = unsafe extern "C" fn(worker: *mut c_void, instance_ptr: *mut u8);
 
+/// Status returned by resumable runtime helpers (`baml_rt_*_start` and
+/// `baml_rt_driver_resume`) indicating whether execution finished or needs a
+/// zero-Rust-frame `call_indirect` to a BAML [`TrampolineFn`].
+pub const HOOK_STEP_DONE: u8 = 0;
+pub const HOOK_STEP_CALL: u8 = 1;
+pub const HOOK_STEP_TAIL_CALL: u8 = 2;
+
+/// Step output written by resumable runtime helpers (`baml_rt_*_start` /
+/// `baml_rt_driver_resume`) into a caller-allocated 112-byte stack slot.
+///
+/// Every non-immediate field (`state_or_result`, `roots`, `type_args_arr`) is
+/// loaded into Cranelift GC-tracked `I128` SSA locals across `call_indirect`
+/// so Cheney copying GC updates pointers in place with zero Rust frames on the
+/// task stack.
+#[repr(C, align(16))]
+#[derive(Clone, Copy)]
+pub struct HookStepOut {
+    /// Final result `Value` when `HOOK_STEP_DONE`, or GC-rooted `RustInstanceObject`
+    /// owning the resumable driver state when `HOOK_STEP_CALL` (`Value::NULL` for `TAIL_CALL`).
+    pub state_or_result: Value,
+    /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
+    pub roots: Value,
+    /// Compiled [`TrampolineFn`] entry point to invoke via `call_indirect`.
+    pub fn_ptr: *const c_void,
+    /// Number of value arguments populated in `args` (`0..=2`).
+    pub argc: u64,
+    /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
+    pub args: [Value; 2],
+    /// Number of type arguments in `type_args_arr` (`0` means pass null).
+    pub type_arg_count: u64,
+    /// Alignment padding before `type_args_arr`.
+    pub pad: u64,
+    /// GC-rooted `ArrayObject` of `TypeObject` `Value`s when `type_arg_count > 0`.
+    pub type_args_arr: Value,
+}
+
+impl HookStepOut {
+    /// Zeroed step buffer (`HOOK_STEP_DONE` with `Value::NULL` result).
+    pub const ZERO: Self = Self {
+        state_or_result: Value::NULL,
+        roots: Value::NULL,
+        fn_ptr: ptr::null(),
+        argc: 0,
+        args: [Value::NULL; 2],
+        type_arg_count: 0,
+        pad: 0,
+        type_args_arr: Value::NULL,
+    };
+
+    /// Populates `self` as a completed step returning `result` and returns [`HOOK_STEP_DONE`].
+    #[inline]
+    pub fn write_done(&mut self, result: Value) -> u8 {
+        self.state_or_result = result;
+        self.roots = Value::NULL;
+        self.fn_ptr = ptr::null();
+        self.argc = 0;
+        self.args = [Value::NULL; 2];
+        self.type_arg_count = 0;
+        self.pad = 0;
+        self.type_args_arr = Value::NULL;
+        HOOK_STEP_DONE
+    }
+
+    /// Populates `self` as a single-step tail call (zero driver state) and returns [`HOOK_STEP_TAIL_CALL`].
+    #[inline]
+    pub fn write_tail_call(
+        &mut self,
+        fn_ptr: *const c_void,
+        args: [Value; 2],
+        argc: usize,
+        type_args_arr: Value,
+        type_arg_count: usize,
+    ) -> u8 {
+        self.state_or_result = Value::NULL;
+        self.roots = Value::NULL;
+        self.fn_ptr = fn_ptr;
+        self.argc = argc as u64;
+        self.args = args;
+        self.type_arg_count = type_arg_count as u64;
+        self.pad = 0;
+        self.type_args_arr = type_args_arr;
+        HOOK_STEP_TAIL_CALL
+    }
+
+    /// Populates `self` as a resumable hook call and returns [`HOOK_STEP_CALL`].
+    #[inline]
+    #[allow(clippy::too_many_arguments)]
+    pub fn write_call(
+        &mut self,
+        state: Value,
+        roots: Value,
+        fn_ptr: *const c_void,
+        args: [Value; 2],
+        argc: usize,
+        type_args_arr: Value,
+        type_arg_count: usize,
+    ) -> u8 {
+        self.state_or_result = state;
+        self.roots = roots;
+        self.fn_ptr = fn_ptr;
+        self.argc = argc as u64;
+        self.args = args;
+        self.type_arg_count = type_arg_count as u64;
+        self.pad = 0;
+        self.type_args_arr = type_args_arr;
+        HOOK_STEP_CALL
+    }
+}
+
+pub const HOOK_STEP_OUT_SIZE: usize = size_of::<HookStepOut>();
+pub const HOOK_STEP_STATE_OR_RESULT_OFFSET: usize = offset_of!(HookStepOut, state_or_result);
+pub const HOOK_STEP_ROOTS_OFFSET: usize = offset_of!(HookStepOut, roots);
+pub const HOOK_STEP_FN_PTR_OFFSET: usize = offset_of!(HookStepOut, fn_ptr);
+pub const HOOK_STEP_ARGC_OFFSET: usize = offset_of!(HookStepOut, argc);
+pub const HOOK_STEP_ARGS_OFFSET: usize = offset_of!(HookStepOut, args);
+pub const HOOK_STEP_TYPE_ARG_COUNT_OFFSET: usize = offset_of!(HookStepOut, type_arg_count);
+pub const HOOK_STEP_TYPE_ARGS_ARR_OFFSET: usize = offset_of!(HookStepOut, type_args_arr);
+
+const _: () = {
+    assert!(HOOK_STEP_OUT_SIZE == 112);
+    assert!(core::mem::align_of::<HookStepOut>() == 16);
+    assert!(HOOK_STEP_STATE_OR_RESULT_OFFSET == 0);
+    assert!(HOOK_STEP_ROOTS_OFFSET == 16);
+    assert!(HOOK_STEP_FN_PTR_OFFSET == 32);
+    assert!(HOOK_STEP_ARGC_OFFSET == 40);
+    assert!(HOOK_STEP_ARGS_OFFSET == 48);
+    assert!(HOOK_STEP_TYPE_ARG_COUNT_OFFSET == 80);
+    assert!(HOOK_STEP_TYPE_ARGS_ARR_OFFSET == 96);
+};
+
 /// Reserved method names in [`ClassObject::methods`] for compiled C-ABI hook adapters.
+///
+/// All non-cleanup hooks share the uniform [`TrampolineFn`] calling convention.
 pub const CLASS_HOOK_FROM_JSON: &str = "$hook.from_json";
 pub const CLASS_HOOK_TO_JSON: &str = "$hook.to_json";
 pub const CLASS_HOOK_EQ: &str = "$hook.eq";
@@ -137,41 +245,6 @@ pub unsafe fn lookup_class_hook_ptr(cls: Ref<'_, ClassObject>, name: &str) -> Op
         }
     }
     None
-}
-
-/// Looks up the compiled [`FromJsonFn`] hook on `cls`, if present.
-#[inline]
-pub unsafe fn lookup_class_from_json(cls: Ref<'_, ClassObject>) -> Option<FromJsonFn> {
-    let p = unsafe { lookup_class_hook_ptr(cls, CLASS_HOOK_FROM_JSON)? };
-    Some(unsafe { core::mem::transmute::<*const u8, FromJsonFn>(p) })
-}
-
-/// Looks up the compiled [`ToJsonFn`] hook on `cls`, if present.
-#[inline]
-pub unsafe fn lookup_class_to_json(cls: Ref<'_, ClassObject>) -> Option<ToJsonFn> {
-    let p = unsafe { lookup_class_hook_ptr(cls, CLASS_HOOK_TO_JSON)? };
-    Some(unsafe { core::mem::transmute::<*const u8, ToJsonFn>(p) })
-}
-
-/// Looks up the compiled [`EqFn`] hook on `cls`, if present.
-#[inline]
-pub unsafe fn lookup_class_eq(cls: Ref<'_, ClassObject>) -> Option<EqFn> {
-    let p = unsafe { lookup_class_hook_ptr(cls, CLASS_HOOK_EQ)? };
-    Some(unsafe { core::mem::transmute::<*const u8, EqFn>(p) })
-}
-
-/// Looks up the compiled [`HashFn`] hook on `cls`, if present.
-#[inline]
-pub unsafe fn lookup_class_hash(cls: Ref<'_, ClassObject>) -> Option<HashFn> {
-    let p = unsafe { lookup_class_hook_ptr(cls, CLASS_HOOK_HASH)? };
-    Some(unsafe { core::mem::transmute::<*const u8, HashFn>(p) })
-}
-
-/// Looks up the compiled [`ToStringFn`] hook on `cls`, if present.
-#[inline]
-pub unsafe fn lookup_class_to_string(cls: Ref<'_, ClassObject>) -> Option<ToStringFn> {
-    let p = unsafe { lookup_class_hook_ptr(cls, CLASS_HOOK_TO_STRING)? };
-    Some(unsafe { core::mem::transmute::<*const u8, ToStringFn>(p) })
 }
 
 /// Looks up the compiled [`CleanupFn`] hook at `method_idx` in `cls.methods()`.

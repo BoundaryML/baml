@@ -12,34 +12,24 @@
 
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
-#[cfg(target_arch = "aarch64")]
-use std::sync::{
-    Mutex, OnceLock,
-    atomic::{AtomicBool, AtomicU32},
-};
 use std::{
     ffi::c_void,
     ptr,
     sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
 };
 
-#[cfg(target_arch = "aarch64")]
-use bex2_abi::value_layout;
-use bex2_abi::{OSWorker, OSWorkerHeader, Runtime};
+use bex2_abi::{OSWorker, OSWorkerHeader, Runtime, value_layout};
 use bex2_heap::{StackMaps, read_string_str};
-use bex2_heap_types::Value;
-#[cfg(target_arch = "aarch64")]
-use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr};
-#[cfg(target_arch = "aarch64")]
+use bex2_heap_types::{ClosureObject, ObjectLayout, SharedStr, Value};
 use bex2_scheduler::{
-    BexTask, DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_WAIT,
-    alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_end,
-    ensure_package_initialized, task_await_future, task_sleep_ns, task_spawn_simple, task_yield,
+    BexTask, DynamicPackageDesc, PKG_INIT_ERROR, PKG_INIT_RUN, PKG_INIT_SKIP, PKG_INIT_WAIT,
+    Scheduler, alloc_rust_task_closure, allocate_dynamic_package_id, baml_rt_pkg_init_begin,
+    baml_rt_pkg_init_end, ensure_package_initialized, task_await_future, task_program_init_once,
+    task_sleep_ns, task_spawn_simple, task_yield,
 };
-use bex2_scheduler::{PKG_INIT_SKIP, Scheduler, baml_rt_pkg_init_begin, task_program_init_once};
 
 /// Reads any BAML string `Value` (`SMALL_STRING`, `STRING`, or `STRING_SLICE`) into a Rust `String`.
 fn read_baml_string(val: Value) -> Option<String> {
@@ -47,7 +37,6 @@ fn read_baml_string(val: Value) -> Option<String> {
 }
 
 /// Allocates a migration-safe `ClosureObject` backed by `target` with `captures`.
-#[cfg(target_arch = "aarch64")]
 fn make_rust_task_closure(
     worker: &mut OSWorker,
     target: bex2_scheduler::RustTaskTrampolineFn,
@@ -58,7 +47,6 @@ fn make_rust_task_closure(
 
 /// Reads user capture slot `idx` (stored at `captures[idx + 1]`) from the
 /// `ClosureObject` passed as `args[0]`.
-#[cfg(target_arch = "aarch64")]
 unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
     let clo_val = unsafe { *args };
     let clo = unsafe { clo_val.as_object().cast::<ClosureObject>().as_ref() };
@@ -67,7 +55,6 @@ unsafe fn closure_capture(args: *const Value, idx: usize) -> Value {
 }
 
 /// Allocates a `StringSliceObject` owning a `SharedStr` slice covering `needle`.
-#[cfg(target_arch = "aarch64")]
 fn alloc_flattenable_slice(worker: &mut OSWorker, prefix_len: usize, needle: &str) -> Value {
     let mut full = "X".repeat(prefix_len);
     let offset = full.len();
@@ -147,7 +134,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
     }
 
     // Running root task with init re-verifies fast path inside BexTask.
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     {
         let res = unsafe {
             scheduler_a.run_root_task_with_init(
@@ -162,7 +149,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
         assert_eq!(res.as_int(), Some(100));
         assert_eq!(INIT_CALLS.load(Ordering::SeqCst), 1);
     }
-    #[cfg(not(target_arch = "aarch64"))]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
     {
         let _ = read_global_and_reinit;
     }
@@ -195,7 +182,7 @@ fn static_program_init_once_guard_and_per_runtime_isolation() {
 // 2. Async Suspension (spawn, await, sleep, yield) & Cross-OSWorker Migration Inside `$init`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
     static CHILD_RAN: AtomicUsize = AtomicUsize::new(0);
@@ -300,7 +287,7 @@ fn static_program_init_supports_spawn_await_sleep_and_worker_migration() {
 // 3. Concurrent Static `baml_program_init` Waiters & Failure Propagation
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
     static SLOW_STATIC_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -465,7 +452,7 @@ fn static_program_init_concurrent_waiters_and_failure_gc_rooting() {
 // 4. Dynamic Diamond Dependency (`app -> {left, right} -> shared`) + Static Short-Circuit
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() {
     static ORDER: OnceLock<Mutex<Vec<&'static str>>> = OnceLock::new();
@@ -618,7 +605,7 @@ fn dynamic_diamond_dependency_runs_shared_once_and_short_circuits_static_deps() 
 // 5. Concurrent `BexTask`s Racing on Suspended Dynamic Package Init (`PKG_INIT_WAIT`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker() {
     static DYN_INIT_CALLS: AtomicUsize = AtomicUsize::new(0);
@@ -741,7 +728,7 @@ fn concurrent_tasks_race_on_suspended_dynamic_pkg_init_without_blocking_worker()
 // 6. Cross-OSWorker Migration Cycle Detection (`owner_task: *mut BexTask`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
     static CYCLE_PKG_X: AtomicU32 = AtomicU32::new(0);
@@ -888,7 +875,7 @@ fn cross_worker_migration_cycle_detection_tracks_bex_task_not_worker_id() {
 // 7. Prelude Passthrough Cycle (`pkg_0 <-> pkg_1`, `has_own_init = false`)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
     static LEAF_INIT_RUNS: AtomicUsize = AtomicUsize::new(0);
@@ -996,7 +983,7 @@ fn prelude_passthrough_cycle_terminates_cleanly_with_skip() {
 // 8. Dynamic Failure Propagation, Waiter Awakening, and GC Rooting (+ Slice Flattening)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn dynamic_failure_propagates_to_waiters_and_survives_gc_and_slice_flattening() {
     static FAIL_DEP_CALLS: AtomicUsize = AtomicUsize::new(0);

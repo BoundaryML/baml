@@ -14,9 +14,23 @@ description = "BEP-092 Rust native runtime API types and glue shims"
 [lib]
 doctest = false
 
+[features]
+default = [  ]
+# Opt-in TokioBridge capability for user BAML `rust function`s calling Tokio-coupled crates.
+# Never enabled by default and never enabled by first-party `std_*` crates.
+tokio = [ "dep:bex2_tokio_compat" ]
+
 [dependencies]
 baml_type = { workspace = true }
 bex2_heap_types = { workspace = true }
+bex2_tokio_compat = { workspace = true, optional = true }
+
+[dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
+tokio = { workspace = true, features = [ "time" ] }
 
 [lints]
 workspace = true

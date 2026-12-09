@@ -17,12 +17,20 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-bex2_io_core = { workspace = true }
+bex2_async_io = { workspace = true }
+bex2_blocking = { workspace = true }
+bex2_netpoll = { workspace = true }
 std_common_bindings = { workspace = true }
-tokio = { workspace = true, features = [ "io-util", "process", "sync", "time" ] }
+
+[target.'cfg(unix)'.dependencies]
+libc = { workspace = true }
 
 [dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
 bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false

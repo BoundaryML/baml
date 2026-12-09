@@ -1,6 +1,6 @@
 //! Minimal runtime-internal BEP-092 shims (`reflect.Type._to_string_impl`).
 
-use bex2_abi::{OSWorker, value_to_parts};
+use bex2_abi::OSWorker;
 use bex2_heap_types::Value;
 
 /// `reflect.Type._to_string_impl(self) -> string throws never`
@@ -10,11 +10,15 @@ pub unsafe extern "C" fn reflect_type_to_string_impl(
     argv: *const Value,
     out: *mut Value,
 ) {
+    let w = unsafe { &mut *worker };
     let val = if argv.is_null() {
         Value::NULL
     } else {
         unsafe { *argv }
     };
-    let (vh, vp) = value_to_parts(val);
-    unsafe { crate::ops::baml_rt_value_to_string(worker, vh, vp, out) };
+    let s = unsafe { crate::ops::format_value_to_string(w, val) }.unwrap_or_default();
+    let res = w.alloc_string_val(&s);
+    if !out.is_null() {
+        unsafe { *out = res };
+    }
 }

@@ -18,14 +18,12 @@ use std::{
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
     thread,
+    time::Duration,
 };
-#[cfg(target_arch = "aarch64")]
-use std::{
-    sync::atomic::AtomicI64,
-    time::{Duration, Instant},
-};
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+use std::{sync::atomic::AtomicI64, time::Instant};
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
 use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
@@ -41,7 +39,7 @@ use bex2_scheduler::{
     future_read_settled, future_settle, future_status, future_try_push_waiter,
     instance_identity_id,
 };
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
     TelemetryHooks, alloc_rust_task_closure, baml_rt_semaphore_admit, baml_rt_semaphore_new,
     baml_rt_semaphore_wait_permit, semaphore_permit, task_await_future, task_io_wait,
@@ -87,7 +85,7 @@ impl TestClassBox {
         unsafe { ThinPtr::from_addr(self.ptr.cast()) }
     }
 
-    #[cfg(target_arch = "aarch64")]
+    #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
     fn as_raw(&self) -> *const u8 {
         self.ptr.as_ptr().cast_const()
     }
@@ -106,10 +104,11 @@ impl Drop for TestClassBox {
 
 #[test]
 fn task_stack_guard_page_and_bounded_pool() {
-    let pool = StackPool::new(128 * 1024);
+    // 1. Guard-page hardening mode (`BAML_STACK_GUARD_PAGES=1`): per-stack guard page + bounded pool.
+    let guard_pool = StackPool::with_guard_pages(128 * 1024, 1, true);
     let mut stacks = Vec::new();
     for _ in 0..(MAX_POOLED_STACKS + 32) {
-        let s = pool.acquire_task_stack();
+        let s = guard_pool.acquire_task_stack();
         assert_eq!(s.usable_size(), 128 * 1024);
         assert_eq!((s.stack_hi() as usize) % 16, 0);
         assert_eq!(
@@ -121,20 +120,43 @@ fn task_stack_guard_page_and_bounded_pool() {
             s.stack_lo() as usize,
             (s.guard_base() as usize) + s.guard_size()
         );
+        assert!(!s.is_arena_owned());
         stacks.push(s);
     }
 
     // Releasing more than MAX_POOLED_STACKS caps the pool at MAX_POOLED_STACKS.
     for s in stacks {
-        pool.release(s);
+        guard_pool.release(s);
     }
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
 
     // Main stack (8 MiB) is never pooled on release.
-    let main_s = pool.allocate_main_stack();
+    let main_s = guard_pool.allocate_main_stack();
     assert_eq!(main_s.usable_size(), 8 * 1024 * 1024);
-    pool.release(main_s);
-    assert_eq!(pool.pooled_count(), MAX_POOLED_STACKS);
+    guard_pool.release(main_s);
+    assert_eq!(guard_pool.pooled_count(), MAX_POOLED_STACKS);
+
+    // 2. Default slab-mapped virtual arena mode: 256 stacks per 1 OS VMA + madvise scavenging!
+    let arena_pool = StackPool::with_guard_pages(128 * 1024, 1, false);
+    let mut arena_stacks = Vec::new();
+    for _ in 0..(MAX_POOLED_STACKS + 32) {
+        let s = arena_pool.acquire_task_stack();
+        assert_eq!(s.usable_size(), 128 * 1024);
+        assert!(s.is_arena_owned());
+        assert_eq!(s.guard_size(), 0);
+        assert_eq!(
+            s.stack_limit() as usize,
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+        );
+        arena_stacks.push(s);
+    }
+    // 288 concurrent stacks require only 2 contiguous arenas (2 OS VMAs instead of 576!).
+    assert_eq!(arena_pool.arena_count(), 2);
+    for s in arena_stacks {
+        arena_pool.release(s);
+    }
+    assert_eq!(arena_pool.warm_count(), MAX_POOLED_STACKS);
+    assert_eq!(arena_pool.scavenged_count(), 32);
 
     // Explicitly verify direct BexTaskStack allocation & drop.
     let direct = BexTaskStack::allocate(64 * 1024);
@@ -404,7 +426,7 @@ fn atomic_lock_identity_survives_moving_cheney_gc() {
     sched.detach();
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn root_task_yield_sleep_io_wait_and_telemetry_hooks() {
     static TELEM_SPAWN: AtomicUsize = AtomicUsize::new(0);
@@ -647,11 +669,11 @@ fn atomic_lock_table_release_all_cleans_queued_tickets_and_static_instance_does_
         .expect("task_c must wait");
 
     // Abnormal termination of task_b must cancel & remove ticket_b from waiters.
-    let _ = sched.atomic_locks.release_all_for_task(task_b);
+    let _ = sched.atomic_locks.release_all_for_task(task_b, 2);
     assert!(ticket_b.cancelled.load(Ordering::Acquire));
 
     // Releasing task_a must skip cancelled task_b and immediately grant & wake task_c!
-    let wakes = sched.atomic_locks.exit(task_a, &[id1]);
+    let wakes = sched.atomic_locks.exit(task_a, 1, &[id1]);
     assert_eq!(wakes, vec![(task_c, 3)]);
     assert!(sched.atomic_locks.is_granted(&ticket_c));
 
@@ -687,13 +709,14 @@ fn extract_delay_nanos_handles_twos_complement_bigint() {
     assert_eq!(extract_delay_nanos(huge), u64::MAX);
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     static WAITER_PARKED: AtomicBool = AtomicBool::new(false);
     static WAITER_WOKE: AtomicBool = AtomicBool::new(false);
     static WRAPPER_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
 
+    #[cfg(target_arch = "aarch64")]
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
@@ -724,6 +747,45 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
             "ldp x19, x21, [sp, #16]",
             "ldp x29, x30, [sp, #0]",
             "add sp, sp, #80",
+            "ret",
+            ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+            wait_fn = sym baml_rt_semaphore_wait_permit,
+        );
+    }
+
+    #[cfg(all(target_arch = "x86_64", not(windows)))]
+    #[unsafe(naked)]
+    unsafe extern "C" fn bridge_wait_permit(
+        _worker: *mut OSWorker,
+        _held_hdr: usize,
+        _held_pay: usize,
+        _shielded: usize,
+    ) -> *mut OSWorker {
+        core::arch::naked_asm!(
+            "push rbp",
+            "mov rbp, rsp",
+            "push rbx",
+            "push r15",
+            "sub rsp, 48",
+            "mov r15, rdi",
+            "mov r10, [r15 + {ANCHOR_HEAD_OFF}]",
+            "mov [rsp + 0], r10",
+            "mov [rsp + 8], rbp",
+            "mov qword ptr [rsp + 16], 0",
+            "mov qword ptr [rsp + 24], 0",
+            "mov qword ptr [rsp + 32], 0",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], rsp",
+            "mov rdi, rsi",
+            "mov rsi, rdx",
+            "mov rdx, rcx",
+            "call {wait_fn}",
+            "mov r10, [rsp + 0]",
+            "mov [r15 + {ANCHOR_HEAD_OFF}], r10",
+            "mov rax, r15",
+            "add rsp, 48",
+            "pop r15",
+            "pop rbx",
+            "pop rbp",
             "ret",
             ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
             wait_fn = sym baml_rt_semaphore_wait_permit,
@@ -825,7 +887,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
 }
 
 #[test]
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn io_wait_dekker_stress_never_loses_wakeup() {
     use std::sync::atomic::AtomicUsize;
 
@@ -892,4 +954,342 @@ fn io_wait_dekker_stress_never_loses_wakeup() {
     assert_eq!(res.as_int(), Some(i64::try_from(ITERS).unwrap()));
     assert_eq!(COMPLETED.load(Ordering::Acquire), ITERS);
     sched.detach();
+}
+
+/// `NB-48`: Verifies multi-key `AtomicLockTable` waiters never block unrelated free keys,
+/// and canonical nested order (`A -> B` while another waiter wants `[A, B]`) never deadlocks!
+#[test]
+fn nb48_atomic_lock_multi_key_nonblocking_and_canonical_nested_order() {
+    let table = bex2_scheduler::AtomicLockTable::new();
+    let task_a = 0x4000usize as *mut BexTask;
+    let task_b = 0x4100usize as *mut BexTask;
+    let task_c = 0x4200usize as *mut BexTask;
+
+    // Task A acquires key 1.
+    assert!(table.enter(task_a, 1, &[1]).is_none());
+
+    // Task B waits on [1, 2] (blocked because key 1 is held by A).
+    let ticket_b = table
+        .enter(task_b, 2, &[1, 2])
+        .expect("task_b must wait on [1, 2]");
+
+    // Task C asks for FREE key 2 — MUST acquire immediately (NOT blocked by B's ungrantable [1, 2])!
+    assert!(
+        table.enter(task_c, 3, &[2]).is_none(),
+        "free key 2 must not be blocked by multi-key waiter B"
+    );
+    let wakes_c = table.exit(task_c, 3, &[2]);
+    assert!(wakes_c.is_empty());
+
+    // Canonical nested order: Task A (already holding 1) now acquires 2 while B waits on [1, 2].
+    // With cross-key blocking removed, A acquires 2 immediately with ZERO deadlock!
+    assert!(
+        table.enter(task_a, 1, &[2]).is_none(),
+        "canonical nested lock 1 -> 2 must not deadlock behind waiter B on [1, 2]"
+    );
+
+    // Task A releases 2, then 1 -> Task B is granted BOTH [1, 2] and woken!
+    assert!(table.exit(task_a, 1, &[2]).is_empty());
+    let wakes_a = table.exit(task_a, 1, &[1]);
+    assert_eq!(wakes_a, vec![(task_b, 2)]);
+    assert!(table.is_granted(&ticket_b));
+
+    // Generation safety (`NB-113`): stale gen for task_b cannot release task_b's lock!
+    assert!(table.exit(task_b, 999, &[1, 2]).is_empty());
+    let ticket_c2 = table
+        .enter(task_c, 4, &[1])
+        .expect("key 1 still held by task_b");
+    let wakes_b = table.exit(task_b, 2, &[1, 2]);
+    assert_eq!(wakes_b, vec![(task_c, 4)]);
+    assert!(table.is_granted(&ticket_c2));
+}
+
+/// `NB-58`: Verifies the wait-free-consumer Treiber batch stack preserves exact FIFO order
+/// and conserves all items under multi-producer contention.
+#[test]
+fn nb58_batch_stack_preserves_fifo_and_conserves_items() {
+    use bex2_scheduler::{BexTaskSlab, RunItem, VyukovMpscQueue};
+
+    let slab = Arc::new(BexTaskSlab::new());
+    let q = VyukovMpscQueue::new();
+
+    // Single-producer exact FIFO check via `pop_one`:
+    let mut pushed = Vec::with_capacity(200);
+    for _ in 0..200 {
+        let t = slab.allocate();
+        pushed.push(t);
+        q.push(RunItem::from_bex_task(t));
+    }
+    let mut popped = Vec::with_capacity(200);
+    while let Some(item) = q.pop_one() {
+        popped.push(item.as_bex_task().unwrap());
+    }
+    assert_eq!(
+        popped, pushed,
+        "Treiber batch stack must deliver exact FIFO"
+    );
+
+    // Batch pop FIFO check:
+    let mut batch_out = Vec::with_capacity(200);
+    for &t in &pushed {
+        q.push(RunItem::from_bex_task(t));
+    }
+    loop {
+        let mut extras = Vec::new();
+        let Some(first) = q.pop_batch(15, |extra| {
+            extras.push(extra.as_bex_task().unwrap());
+            true
+        }) else {
+            break;
+        };
+        batch_out.push(first.as_bex_task().unwrap());
+        batch_out.extend(extras);
+    }
+    assert_eq!(
+        batch_out, pushed,
+        "pop_batch must preserve exact FIFO order across batches"
+    );
+
+    // Multi-producer conservation check (4 producers × 128 tasks = 512 distinct tasks):
+    let mut mp_tasks: Vec<Vec<usize>> = Vec::new();
+    let mut expected_set = Vec::new();
+    for _ in 0..4 {
+        let mut chunk = Vec::with_capacity(128);
+        for _ in 0..128 {
+            let t = slab.allocate() as usize;
+            chunk.push(t);
+            expected_set.push(t);
+        }
+        mp_tasks.push(chunk);
+    }
+    expected_set.sort_unstable();
+
+    let q = Arc::new(VyukovMpscQueue::new());
+    let mut handles = Vec::new();
+    for chunk in mp_tasks {
+        let q_bg = Arc::clone(&q);
+        handles.push(thread::spawn(move || {
+            for addr in chunk {
+                q_bg.push(RunItem::from_bex_task(addr as *mut BexTask));
+            }
+        }));
+    }
+    for h in handles {
+        h.join().unwrap();
+    }
+    let mut seen = Vec::new();
+    while let Some(item) = q.pop_one() {
+        seen.push(item.as_bex_task().unwrap() as usize);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, expected_set);
+
+    // Cleanly free all allocated slab tasks.
+    for t in pushed {
+        unsafe { slab.free(t) };
+    }
+    for addr in expected_set {
+        unsafe { slab.free(addr as *mut BexTask) };
+    }
+}
+
+/// `NB-60`: Verifies indexed 4-ary `TimerHeap::cancel` and `BexScheduler::cancel_timer`
+/// remove cancelled timers in `O(log_4 N)` before firing.
+#[test]
+fn nb60_indexed_timer_heap_and_scheduler_cancel_timer() {
+    use std::{ffi::c_void, sync::atomic::AtomicUsize};
+
+    use bex2_scheduler::{TimerEntry, TimerHeap, TimerTarget, monotonic_now_ns};
+
+    static FIRED: AtomicUsize = AtomicUsize::new(0);
+    unsafe extern "C" fn cb(_ctx: *mut c_void) {
+        FIRED.fetch_add(1, Ordering::SeqCst);
+    }
+
+    let mut heap = TimerHeap::new();
+    let mut handles = Vec::new();
+    for i in 0..64u64 {
+        let deadline = 1_000 + ((i * 37) % 64) * 10;
+        let (slab_idx, gen_val) = heap.push(TimerEntry {
+            deadline_ns: deadline,
+            seq: i,
+            target: TimerTarget::BexTask {
+                task: ((usize::try_from(i).unwrap() + 1) * 16) as *mut BexTask,
+                task_gen: u32::try_from(i).unwrap(),
+            },
+        });
+        handles.push((i, slab_idx, gen_val));
+    }
+    assert_eq!(heap.len(), 64);
+
+    // Cancel all even timers; double-cancel must return None!
+    for &(i, slab_idx, gen_val) in &handles {
+        if i % 2 == 0 {
+            assert!(heap.cancel(slab_idx, gen_val).is_some());
+            assert!(heap.cancel(slab_idx, gen_val).is_none());
+        }
+    }
+    assert_eq!(heap.len(), 32);
+
+    let mut expired = Vec::new();
+    let next = heap.drain_expired(u64::MAX, &mut expired);
+    assert_eq!(next, u64::MAX);
+    assert_eq!(expired.len(), 32);
+    for target in expired {
+        match target {
+            TimerTarget::BexTask { task_gen, .. } => assert_eq!(task_gen % 2, 1),
+            TimerTarget::NativeCallback { .. } => panic!("unexpected callback"),
+        }
+    }
+
+    // Scheduler-level `arm_native_timer_cancellable` + `cancel_timer`:
+    FIRED.store(0, Ordering::SeqCst);
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let h = sched.arm_native_timer_cancellable(
+        monotonic_now_ns().saturating_add(5_000_000),
+        cb,
+        ptr::null_mut(),
+    );
+    assert!(h.is_valid());
+    assert!(
+        sched.cancel_timer(h),
+        "first cancel must remove armed timer"
+    );
+    assert!(!sched.cancel_timer(h), "second cancel must return false");
+    thread::sleep(Duration::from_millis(15));
+    sched.poll_expired_timers();
+    assert_eq!(FIRED.load(Ordering::SeqCst), 0);
+    sched.detach();
+}
+
+/// `NB-50`: Verifies `try_poll_io_from_preempt_monitor` releases `poller_claimed` with `SeqCst`
+/// and immediately wakes an idle `OSWorker` when `!is_poller_parked()` and waiters exist.
+#[test]
+fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
+    use std::{ffi::c_void, sync::atomic::AtomicUsize};
+
+    use bex2_scheduler::{IoPollerOps, IoWakeCallbackFn};
+
+    struct PreemptMonitorMock {
+        has_waiters: AtomicBool,
+        blocking_polls: AtomicUsize,
+        nonblocking_polls: AtomicUsize,
+        woken: AtomicBool,
+    }
+
+    unsafe extern "C" fn poll_nb(
+        state: *mut c_void,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.nonblocking_polls.fetch_add(1, Ordering::SeqCst);
+        0
+    }
+
+    unsafe extern "C" fn poll_blk(
+        state: *mut c_void,
+        _timeout_ns: u64,
+        _cb: IoWakeCallbackFn,
+        _ctx: *mut c_void,
+    ) -> usize {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.blocking_polls.fetch_add(1, Ordering::SeqCst);
+        thread::sleep(Duration::from_millis(5));
+        0
+    }
+
+    unsafe extern "C" fn wake_fn(state: *mut c_void) {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        m.woken.store(true, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn has_waiters_fn(state: *mut c_void) -> u8 {
+        let m = unsafe { &*state.cast::<PreemptMonitorMock>() };
+        u8::from(m.has_waiters.load(Ordering::Acquire))
+    }
+
+    static OPS: IoPollerOps = IoPollerOps {
+        poll_nonblocking: poll_nb,
+        poll_blocking: poll_blk,
+        wake: wake_fn,
+        has_waiters: has_waiters_fn,
+    };
+
+    let mock = Box::new(PreemptMonitorMock {
+        has_waiters: AtomicBool::new(true),
+        blocking_polls: AtomicUsize::new(0),
+        nonblocking_polls: AtomicUsize::new(0),
+        woken: AtomicBool::new(false),
+    });
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
+    unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
+
+    // Warm the process monotonic clock epoch before sleeping so at least
+    // `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed (`last_netpoll_ns == 0`) even
+    // when running isolated in a fresh `nextest` process.
+    let _ = bex2_scheduler::monotonic_now_ns();
+    thread::sleep(Duration::from_millis(4));
+
+    // Calling `try_poll_io_from_preempt_monitor` invokes `poll_nonblocking`, releases `poller_claimed`
+    // with `SeqCst`, and checks `!is_poller_parked()` cleanly without wedging `poller_claimed`!
+    sched.try_poll_io_from_preempt_monitor();
+    assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 1);
+
+    // Calling again after interval must still succeed (proving `poller_claimed` was released).
+    thread::sleep(Duration::from_millis(4));
+    sched.try_poll_io_from_preempt_monitor();
+    assert_eq!(mock.nonblocking_polls.load(Ordering::SeqCst), 2);
+
+    sched.detach();
+}
+
+/// `NB-93`/`NB-94`: Attempting to park (`return_to_scheduler`) while
+/// `worker.ext.rust_depth != 0` immediately aborts via `baml_rt_park_invalid_state`.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn nb93_park_with_nonzero_rust_depth_hard_traps() {
+    if std::env::var_os("BAML_NB93_TRAP_CHILD").is_some() {
+        unsafe extern "C" fn park_with_rust_depth(
+            worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            unsafe { (&mut *worker).ext.rust_depth = 1 };
+            unsafe { task_yield(worker) }
+        }
+
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+        let _ =
+            unsafe { sched.run_rust_root_task(&mut worker, park_with_rust_depth, ptr::null(), 0) };
+        unreachable!("parking with rust_depth=1 must abort");
+    }
+
+    let exe = std::env::current_exe().expect("current test binary");
+    let out = std::process::Command::new(exe)
+        .env("BAML_NB93_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "nb93_park_with_nonzero_rust_depth_hard_traps",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn child test");
+    assert!(
+        !out.status.success(),
+        "child must abort when parking with rust_depth=1"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
+    );
 }

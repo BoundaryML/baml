@@ -12,17 +12,25 @@ mod test_backing {
 }
 
 use std::{
-    sync::{Arc, OnceLock},
+    collections::VecDeque,
+    future::poll_fn,
+    io,
+    pin::Pin,
+    ptr,
+    sync::{Arc, Mutex, OnceLock, PoisonError},
+    task::{Context, Poll, Waker},
     time::Duration,
 };
 
 use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, ValueKind};
-use futures::{SinkExt as _, StreamExt as _};
-use tokio::sync::Mutex as TokioMutex;
-use tokio_tungstenite::tungstenite::{
-    Error as WsError, Message as WsMessage,
+use bex2_async_io::{AsyncTcpStream, NativeTaskHandle, TlsStream, spawn_native, timeout};
+use http::{HeaderName, HeaderValue};
+use hyper::rt::{Read as HyperRead, ReadBuf, ReadBufCursor, Write as HyperWrite};
+use rustls::{ClientConfig, RootCertStore};
+use rustls_pki_types::ServerName;
+use tungstenite::{
+    Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
-    http::{HeaderName, HeaderValue},
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
@@ -33,57 +41,575 @@ use crate::bindings::{
     ws::{CloseEvent, ConnectError},
 };
 
+const MAX_INCOMING_QUEUE: usize = 64;
+
 pub struct Natives;
 
-type WsSink = Box<dyn futures::Sink<WsMessage, Error = WsError> + Send + Unpin>;
-type WsSource = Box<dyn futures::Stream<Item = Result<WsMessage, WsError>> + Send + Unpin>;
+// ============================================================================
+// TLS Client Config (aws_lc_rs + Native OS Roots + WebPKI Fallback)
+// ============================================================================
 
-pub(crate) struct WebSocketState {
-    sink: TokioMutex<Option<WsSink>>,
-    source: TokioMutex<Option<WsSource>>,
+static WS_TLS_CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
+
+fn tls_client_config() -> Arc<ClientConfig> {
+    Arc::clone(WS_TLS_CONFIG.get_or_init(|| {
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+        let mut root_store = RootCertStore::empty();
+        let native = rustls_native_certs::load_native_certs();
+        for cert in native.certs {
+            let _ = root_store.add(cert);
+        }
+        if root_store.is_empty() {
+            root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        }
+        let config = ClientConfig::builder()
+            .with_root_certificates(root_store)
+            .with_no_client_auth();
+        Arc::new(config)
+    }))
+}
+
+// ============================================================================
+// Sans-IO Bridge: `hyper::rt::{Read, Write}` <-> `std::io::{Read, Write}`
+// ============================================================================
+
+enum WsTransport {
+    Plain(AsyncTcpStream),
+    Tls(Box<TlsStream<AsyncTcpStream>>),
+}
+
+impl HyperRead for WsTransport {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(&mut **s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl HyperWrite for WsTransport {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<io::Result<usize>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(&mut **s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx),
+        }
+    }
+}
+
+/// Bridges a non-blocking `hyper::rt::{Read, Write}` transport to `tungstenite`'s
+/// `std::io::{Read, Write}` interface, mapping `Poll::Pending` to `WouldBlock`.
+#[allow(unsafe_code)]
+struct AsyncIoBridge<S> {
+    stream: S,
+    cx: *mut Context<'static>,
+}
+
+// SAFETY: `cx` is ALWAYS null whenever `AsyncIoBridge` is not actively being polled on the
+// current thread; `S` is `Send`.
+#[allow(unsafe_code)]
+unsafe impl<S: Send> Send for AsyncIoBridge<S> {}
+
+#[allow(unsafe_code)]
+impl<S> AsyncIoBridge<S> {
+    fn new(stream: S) -> Self {
+        Self {
+            stream,
+            cx: ptr::null_mut(),
+        }
+    }
+
+    fn set_cx(&mut self, cx: &mut Context<'_>) {
+        // SAFETY: Erased lifetime is strictly scoped to the current poll call and cleared
+        // via `clear_cx()` before returning.
+        self.cx = ptr::from_mut(cx).cast::<Context<'static>>();
+    }
+
+    fn clear_cx(&mut self) {
+        self.cx = ptr::null_mut();
+    }
+}
+
+#[allow(unsafe_code)]
+impl<S: HyperRead + Unpin> io::Read for AsyncIoBridge<S> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.cx.is_null() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        // SAFETY: Valid active poll `Context` installed by the driver around this call.
+        let cx = unsafe { &mut *self.cx };
+        let mut rbuf = ReadBuf::new(buf);
+        match Pin::new(&mut self.stream).poll_read(cx, rbuf.unfilled()) {
+            Poll::Ready(Ok(())) => Ok(rbuf.filled().len()),
+            Poll::Ready(Err(e)) => Err(e),
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+}
+
+#[allow(unsafe_code)]
+impl<S: HyperWrite + Unpin> io::Write for AsyncIoBridge<S> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        if self.cx.is_null() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        // SAFETY: Valid active poll `Context` installed by the driver around this call.
+        let cx = unsafe { &mut *self.cx };
+        match Pin::new(&mut self.stream).poll_write(cx, buf) {
+            Poll::Ready(res) => res,
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.cx.is_null() {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        // SAFETY: Valid active poll `Context` installed by the driver around this call.
+        let cx = unsafe { &mut *self.cx };
+        match Pin::new(&mut self.stream).poll_flush(cx) {
+            Poll::Ready(res) => res,
+            Poll::Pending => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+}
+
+// ============================================================================
+// Full-Duplex NativeFutureTask WebSocket Driver (Zero Tokio, Zero Deadlock!)
+// ============================================================================
+
+type SendResultState = (Option<Result<(), String>>, Option<Waker>);
+
+struct SendResultSlot {
+    done: Mutex<SendResultState>,
+}
+
+impl SendResultSlot {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            done: Mutex::new((None, None)),
+        })
+    }
+
+    fn complete(&self, res: Result<(), String>) {
+        let waker = {
+            let mut g = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+            g.0 = Some(res);
+            g.1.take()
+        };
+        if let Some(w) = waker {
+            w.wake();
+        }
+    }
+
+    async fn wait(&self) -> Result<(), String> {
+        poll_fn(|cx| {
+            let mut g = self.done.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(res) = g.0.take() {
+                return Poll::Ready(res);
+            }
+            g.1 = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+struct OutgoingItem {
+    msg: WsMessage,
+    ack: Arc<SendResultSlot>,
+}
+
+enum WsNextItem {
+    Text(String),
+    Binary(Vec<u8>),
+    Close(CloseEvent::Owned),
+}
+
+struct WsChannelInner {
+    outgoing: VecDeque<OutgoingItem>,
+    incoming: VecDeque<Result<WsNextItem, String>>,
+    driver_waker: Option<Waker>,
+    reader_wakers: VecDeque<(u64, Waker)>,
+    next_reader_id: u64,
+    send_closed: bool,
+    recv_closed: bool,
+    handle_dropped: bool,
+}
+
+/// Shared channel state referenced by BOTH [`WebSocketHandle`] and the background
+/// `run_ws_driver` task. Does NOT hold `NativeTaskHandle` (`NB-64`: zero `Arc` cycle!).
+pub(crate) struct WebSocketShared {
+    chan: Mutex<WsChannelInner>,
     close: OnceLock<CloseEvent::Owned>,
 }
 
-impl WebSocketState {
-    async fn finish(
-        &self,
-        source: &mut Option<WsSource>,
-        close: CloseEvent::Owned,
-    ) -> &CloseEvent::Owned {
-        if let Some(mut sink) = self.sink.lock().await.take() {
-            let _ = sink.close().await;
+/// Exclusive user-facing handle owning the driver's [`NativeTaskHandle`] (`NB-64`).
+/// Dropping `WebSocketHandle` marks the connection closed, wakes the driver & all
+/// waiting readers, and cancels the driver task so the socket and state are reclaimed!
+pub(crate) struct WebSocketHandle {
+    pub(crate) shared: Arc<WebSocketShared>,
+    driver: Mutex<Option<NativeTaskHandle>>,
+}
+
+impl Drop for WebSocketHandle {
+    fn drop(&mut self) {
+        let (pending_sends, reader_wakers, driver_waker) = {
+            let mut g = self
+                .shared
+                .chan
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            g.handle_dropped = true;
+            g.send_closed = true;
+            g.recv_closed = true;
+            let sends: Vec<OutgoingItem> = g.outgoing.drain(..).collect();
+            let readers: Vec<Waker> = g.reader_wakers.drain(..).map(|(_, w)| w).collect();
+            let dw = g.driver_waker.take();
+            (sends, readers, dw)
+        };
+        for item in pending_sends {
+            item.ack.complete(Err(
+                "WebSocket send failed: the connection is closed".to_string()
+            ));
         }
-        *source = None;
-        self.close.get_or_init(|| close)
+        for w in reader_wakers {
+            w.wake();
+        }
+        if let Some(w) = driver_waker {
+            w.wake();
+        }
+        if let Some(handle) = self
+            .driver
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            handle.cancel();
+        }
     }
+}
+
+impl WebSocketHandle {
+    fn new_with_ws(ws: TungsteniteWs<AsyncIoBridge<WsTransport>>) -> Self {
+        let shared = Arc::new(WebSocketShared {
+            chan: Mutex::new(WsChannelInner {
+                outgoing: VecDeque::new(),
+                incoming: VecDeque::new(),
+                driver_waker: None,
+                reader_wakers: VecDeque::new(),
+                next_reader_id: 1,
+                send_closed: false,
+                recv_closed: false,
+                handle_dropped: false,
+            }),
+            close: OnceLock::new(),
+        });
+        let driver_shared = Arc::clone(&shared);
+        let handle = spawn_native(async move {
+            run_ws_driver(ws, driver_shared).await;
+        });
+        Self {
+            shared,
+            driver: Mutex::new(Some(handle)),
+        }
+    }
+}
+
+impl WebSocketShared {
+    fn record_close(&self, ev: CloseEvent::Owned) -> &CloseEvent::Owned {
+        self.close.get_or_init(|| ev)
+    }
+
+    fn finish_driver(&self, close_ev: CloseEvent::Owned, final_err: Option<String>) {
+        let ev = self.record_close(close_ev).clone();
+        let (pending_sends, reader_wakers) = {
+            let mut g = self.chan.lock().unwrap_or_else(PoisonError::into_inner);
+            g.send_closed = true;
+            g.recv_closed = true;
+            if let Some(err) = final_err {
+                g.incoming.push_back(Err(err));
+            } else {
+                g.incoming.push_back(Ok(WsNextItem::Close(ev)));
+            }
+            let sends: Vec<OutgoingItem> = g.outgoing.drain(..).collect();
+            let readers: Vec<Waker> = g.reader_wakers.drain(..).map(|(_, w)| w).collect();
+            (sends, readers)
+        };
+        for item in pending_sends {
+            item.ack.complete(Err(
+                "WebSocket send failed: the connection is closed".to_string()
+            ));
+        }
+        for w in reader_wakers {
+            w.wake();
+        }
+    }
+}
+
+fn is_would_block(err: &WsError) -> bool {
+    matches!(err, WsError::Io(e) if e.kind() == io::ErrorKind::WouldBlock)
+}
+
+async fn run_ws_driver(
+    mut ws: TungsteniteWs<AsyncIoBridge<WsTransport>>,
+    state: Arc<WebSocketShared>,
+) {
+    let mut pending_flush = false;
+    let mut in_flight_ack: Option<Arc<SendResultSlot>> = None;
+
+    poll_fn(|cx| {
+        if state
+            .chan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .handle_dropped
+        {
+            if let Some(ack) = in_flight_ack.take() {
+                ack.complete(Err(
+                    "WebSocket send failed: the connection is closed".to_string()
+                ));
+            }
+            state.finish_driver(close_event(1006, String::new()), None);
+            return Poll::Ready(());
+        }
+
+        ws.get_mut().set_cx(cx);
+        let mut made_progress = true;
+        let mut read_skipped = false;
+        while made_progress {
+            made_progress = false;
+            read_skipped = false;
+
+            // 1. Flush any previously buffered outgoing frame.
+            if pending_flush {
+                match ws.flush() {
+                    Ok(()) => {
+                        pending_flush = false;
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Ok(()));
+                        }
+                        made_progress = true;
+                    }
+                    Err(e) if is_would_block(&e) => {}
+                    Err(e) => {
+                        ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Err(format!("WebSocket send failed: {e}")));
+                        }
+                        state.finish_driver(close_event(1006, String::new()), None);
+                        return Poll::Ready(());
+                    }
+                }
+            }
+
+            // 2. Drain queued outgoing messages when write buffer is clear.
+            if !pending_flush {
+                let next_out = {
+                    let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                    g.outgoing.pop_front()
+                };
+                if let Some(item) = next_out {
+                    let OutgoingItem { msg, ack } = item;
+                    let is_close = matches!(msg, WsMessage::Close(_));
+                    match ws.write(msg) {
+                        Ok(()) => {
+                            if is_close {
+                                state
+                                    .chan
+                                    .lock()
+                                    .unwrap_or_else(PoisonError::into_inner)
+                                    .send_closed = true;
+                            }
+                            match ws.flush() {
+                                Ok(()) => {
+                                    ack.complete(Ok(()));
+                                    made_progress = true;
+                                }
+                                Err(e) if is_would_block(&e) => {
+                                    pending_flush = true;
+                                    in_flight_ack = Some(ack);
+                                }
+                                Err(e) => {
+                                    ws.get_mut().clear_cx();
+                                    ack.complete(Err(format!("WebSocket send failed: {e}")));
+                                    state.finish_driver(close_event(1006, String::new()), None);
+                                    return Poll::Ready(());
+                                }
+                            }
+                        }
+                        Err(WsError::WriteBufferFull(returned_msg)) => {
+                            let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                            g.outgoing.push_front(OutgoingItem {
+                                msg: *returned_msg,
+                                ack,
+                            });
+                            pending_flush = true;
+                        }
+                        Err(e) if is_would_block(&e) => {
+                            pending_flush = true;
+                            in_flight_ack = Some(ack);
+                        }
+                        Err(e) => {
+                            ack.complete(Err(format!("WebSocket send failed: {e}")));
+                            if matches!(e, WsError::ConnectionClosed | WsError::AlreadyClosed) {
+                                ws.get_mut().clear_cx();
+                                state.finish_driver(close_event(1006, String::new()), None);
+                                return Poll::Ready(());
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 3. Pump incoming frames while bounded queue has room (independent of send!).
+            let can_read = {
+                let g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                g.incoming.len() < MAX_INCOMING_QUEUE
+            };
+            if !can_read {
+                read_skipped = true;
+            } else {
+                match ws.read() {
+                    Ok(WsMessage::Text(text)) => {
+                        let waker = {
+                            let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                            g.incoming
+                                .push_back(Ok(WsNextItem::Text(text.as_str().to_string())));
+                            g.reader_wakers.pop_front().map(|(_, w)| w)
+                        };
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                        made_progress = true;
+                    }
+                    Ok(WsMessage::Binary(bytes)) => {
+                        let waker = {
+                            let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+                            g.incoming.push_back(Ok(WsNextItem::Binary(bytes.to_vec())));
+                            g.reader_wakers.pop_front().map(|(_, w)| w)
+                        };
+                        if let Some(w) = waker {
+                            w.wake();
+                        }
+                        made_progress = true;
+                    }
+                    Ok(WsMessage::Close(frame)) => {
+                        let close = frame.map_or_else(
+                            || close_event(1005, String::new()),
+                            |f| close_event(u16::from(f.code), f.reason.as_str().to_string()),
+                        );
+                        // Best-effort flush any queued close-echo frame.
+                        let flush_res = ws.flush();
+                        ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            match flush_res {
+                                Ok(()) => ack.complete(Ok(())),
+                                Err(_) => ack.complete(Err(
+                                    "WebSocket send failed: the connection is closed".to_string(),
+                                )),
+                            }
+                        }
+                        state.finish_driver(close, None);
+                        return Poll::Ready(());
+                    }
+                    Ok(WsMessage::Ping(_)) => {
+                        // Tungstenite automatically queues a Pong; flush best-effort.
+                        if let Err(e) = ws.flush()
+                            && is_would_block(&e)
+                        {
+                            pending_flush = true;
+                        }
+                        made_progress = true;
+                    }
+                    Ok(WsMessage::Pong(_) | WsMessage::Frame(_)) => {
+                        made_progress = true;
+                    }
+                    Err(e) if is_would_block(&e) => {}
+                    Err(WsError::ConnectionClosed | WsError::AlreadyClosed) => {
+                        ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Err(
+                                "WebSocket send failed: the connection is closed".to_string()
+                            ));
+                        }
+                        state.finish_driver(close_event(1006, String::new()), None);
+                        return Poll::Ready(());
+                    }
+                    Err(e) => {
+                        ws.get_mut().clear_cx();
+                        if let Some(ack) = in_flight_ack.take() {
+                            ack.complete(Err(format!("WebSocket send failed: {e}")));
+                        }
+                        state.finish_driver(
+                            close_event(1006, String::new()),
+                            Some(format!("WebSocket receive failed: {e}")),
+                        );
+                        return Poll::Ready(());
+                    }
+                }
+            }
+        }
+
+        ws.get_mut().clear_cx();
+        // Register driver waker and re-check outgoing queue / handle_dropped so a racing
+        // `send()` or `WebSocketHandle::drop` never misses us!
+        let mut g = state.chan.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.handle_dropped {
+            drop(g);
+            if let Some(ack) = in_flight_ack.take() {
+                ack.complete(Err(
+                    "WebSocket send failed: the connection is closed".to_string()
+                ));
+            }
+            state.finish_driver(close_event(1006, String::new()), None);
+            return Poll::Ready(());
+        }
+        if (!pending_flush && !g.outgoing.is_empty())
+            || (read_skipped && g.incoming.len() < MAX_INCOMING_QUEUE)
+        {
+            cx.waker().wake_by_ref();
+        } else {
+            g.driver_waker = Some(cx.waker().clone());
+        }
+        Poll::Pending
+    })
+    .await;
 }
 
 pub mod ws {
-    use std::sync::{Arc, OnceLock};
-
-    use tokio::sync::Mutex as TokioMutex;
-
-    use crate::{WebSocketState, WsSink, WsSource};
+    use crate::WebSocketHandle;
 
     pub struct WebSocket {
-        pub(crate) inner: Arc<WebSocketState>,
+        pub(crate) inner: WebSocketHandle,
     }
 
     impl WebSocket {
-        pub(crate) fn new(sink: WsSink, source: WsSource) -> Self {
-            Self {
-                inner: Arc::new(WebSocketState {
-                    sink: TokioMutex::new(Some(sink)),
-                    source: TokioMutex::new(Some(source)),
-                    close: OnceLock::new(),
-                }),
-            }
+        pub(crate) fn new(inner: WebSocketHandle) -> Self {
+            Self { inner }
         }
     }
-}
-
-fn ensure_rustls_crypto_provider() {
-    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 }
 
 fn optional_timeout_from_le_bytes(bytes: &[u8]) -> Option<Duration> {
@@ -123,32 +649,114 @@ enum WsConnectError {
     Timeout { message: String, duration: Duration },
 }
 
-async fn connect_ws_async(
-    url: String,
-    headers: Vec<(String, String)>,
-    timeout: Option<Duration>,
-) -> Result<crate::ws::WebSocket, WsConnectError> {
-    ensure_rustls_crypto_provider();
+async fn perform_client_handshake(
+    request: tungstenite::handshake::client::Request,
+    transport: WsTransport,
+) -> Result<TungsteniteWs<AsyncIoBridge<WsTransport>>, WsError> {
+    let mut pending_start = Some((request, AsyncIoBridge::new(transport)));
+    let mut mid_opt: Option<
+        tungstenite::handshake::MidHandshake<
+            tungstenite::ClientHandshake<AsyncIoBridge<WsTransport>>,
+        >,
+    > = None;
 
-    let mut request = url
+    poll_fn(|cx| {
+        let res = if let Some((req, mut io)) = pending_start.take() {
+            io.set_cx(cx);
+            tungstenite::client(req, io)
+        } else if let Some(mut mid) = mid_opt.take() {
+            mid.get_mut().get_mut().set_cx(cx);
+            mid.handshake()
+        } else {
+            unreachable!("WebSocket client handshake polled after completion");
+        };
+
+        match res {
+            Ok((mut ws, _resp)) => {
+                ws.get_mut().clear_cx();
+                Poll::Ready(Ok(ws))
+            }
+            Err(HandshakeError::Interrupted(mut mid)) => {
+                mid.get_mut().get_mut().clear_cx();
+                mid_opt = Some(mid);
+                Poll::Pending
+            }
+            Err(HandshakeError::Failure(err)) => Poll::Ready(Err(err)),
+        }
+    })
+    .await
+}
+
+async fn connect_ws_inner(
+    url_str: String,
+    headers: Vec<(String, String)>,
+) -> Result<crate::ws::WebSocket, String> {
+    let parsed =
+        url::Url::parse(&url_str).map_err(|e| format!("invalid WebSocket URL '{url_str}': {e}"))?;
+    let scheme = parsed.scheme();
+    let use_tls = match scheme {
+        "ws" => false,
+        "wss" => true,
+        other => {
+            return Err(format!(
+                "invalid WebSocket URL '{url_str}': unsupported scheme '{other}'"
+            ));
+        }
+    };
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| format!("invalid WebSocket URL '{url_str}': missing host"))?
+        .to_string();
+    let port = parsed
+        .port_or_known_default()
+        .unwrap_or(if use_tls { 443 } else { 80 });
+
+    let mut request = url_str
         .as_str()
         .into_client_request()
-        .map_err(|error| WsConnectError::Io(format!("invalid WebSocket URL '{url}': {error}")))?;
+        .map_err(|error| format!("invalid WebSocket URL '{url_str}': {error}"))?;
     for (name, value) in &headers {
-        let name = HeaderName::from_bytes(name.as_bytes()).map_err(|error| {
-            WsConnectError::Io(format!("invalid WebSocket header name '{name}': {error}"))
-        })?;
-        let value = HeaderValue::from_str(value).map_err(|error| {
-            WsConnectError::Io(format!(
-                "invalid WebSocket header value for '{name}': {error}"
-            ))
-        })?;
+        let name = HeaderName::from_bytes(name.as_bytes())
+            .map_err(|error| format!("invalid WebSocket header name '{name}': {error}"))?;
+        let value = HeaderValue::from_str(value)
+            .map_err(|error| format!("invalid WebSocket header value for '{name}': {error}"))?;
         request.headers_mut().insert(name, value);
     }
 
-    let connect = tokio_tungstenite::connect_async(request);
-    let connected = match timeout {
-        Some(duration) => match tokio::time::timeout(duration, connect).await {
+    let addr = if host.contains(':') && !host.starts_with('[') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    };
+    let tcp = AsyncTcpStream::connect(&addr)
+        .await
+        .map_err(|e| format!("WebSocket connect failed: {e}"))?;
+
+    let transport = if use_tls {
+        let server_name = ServerName::try_from(host.clone())
+            .map_err(|e| format!("WebSocket invalid TLS server name '{host}': {e}"))?;
+        let tls = TlsStream::connect(tcp, server_name, tls_client_config())
+            .await
+            .map_err(|e| format!("WebSocket TLS handshake failed: {e}"))?;
+        WsTransport::Tls(Box::new(tls))
+    } else {
+        WsTransport::Plain(tcp)
+    };
+
+    let ws = perform_client_handshake(request, transport)
+        .await
+        .map_err(|e| format!("WebSocket connect failed: {e}"))?;
+    Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
+}
+
+async fn connect_ws_async(
+    url: String,
+    headers: Vec<(String, String)>,
+    limit_opt: Option<Duration>,
+) -> Result<crate::ws::WebSocket, WsConnectError> {
+    let fut = connect_ws_inner(url.clone(), headers);
+    let res = match limit_opt {
+        Some(duration) => match timeout(duration, fut).await {
             Ok(result) => result,
             Err(_) => {
                 return Err(WsConnectError::Timeout {
@@ -157,71 +765,126 @@ async fn connect_ws_async(
                 });
             }
         },
-        None => connect.await,
+        None => fut.await,
     };
-    let (transport, _) = connected
-        .map_err(|error| WsConnectError::Io(format!("WebSocket connect failed: {error}")))?;
-    let (sink, source) = transport.split();
-    Ok(crate::ws::WebSocket::new(Box::new(sink), Box::new(source)))
+    res.map_err(WsConnectError::Io)
 }
 
-enum WsNextItem {
-    Text(String),
-    Binary(Vec<u8>),
-    Close(CloseEvent::Owned),
+struct NextWsFrameFuture {
+    inner: Arc<WebSocketShared>,
+    reader_id: Option<u64>,
 }
 
-async fn next_ws_frame(inner: Arc<WebSocketState>) -> Result<WsNextItem, String> {
-    if let Some(close) = inner.close.get() {
-        return Ok(WsNextItem::Close(close.clone()));
+impl std::future::Future for NextWsFrameFuture {
+    type Output = Result<WsNextItem, String>;
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.get_mut();
+        let mut g = this
+            .inner
+            .chan
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if let Some(item) = g.incoming.pop_front() {
+            if let Some(id) = this.reader_id.take()
+                && let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id)
+            {
+                g.reader_wakers.remove(pos);
+            }
+            if let Some(dw) = g.driver_waker.take() {
+                drop(g);
+                dw.wake();
+            }
+            return Poll::Ready(item);
+        }
+        if g.recv_closed {
+            if let Some(id) = this.reader_id.take()
+                && let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id)
+            {
+                g.reader_wakers.remove(pos);
+            }
+            let close = this
+                .inner
+                .close
+                .get()
+                .cloned()
+                .unwrap_or_else(|| close_event(1006, String::new()));
+            return Poll::Ready(Ok(WsNextItem::Close(close)));
+        }
+        // Register or update this reader's waker in `reader_wakers` (`NB-51`: multi-reader safe).
+        if let Some(id) = this.reader_id {
+            if let Some((_, existing)) = g.reader_wakers.iter_mut().find(|(wid, _)| *wid == id) {
+                existing.clone_from(cx.waker());
+            } else {
+                g.reader_wakers.push_back((id, cx.waker().clone()));
+            }
+        } else {
+            let id = g.next_reader_id;
+            g.next_reader_id = g.next_reader_id.wrapping_add(1).max(1);
+            this.reader_id = Some(id);
+            g.reader_wakers.push_back((id, cx.waker().clone()));
+        }
+        let dw = g.driver_waker.take();
+        drop(g);
+        if let Some(w) = dw {
+            w.wake();
+        }
+        Poll::Pending
     }
-    let mut source = inner.source.lock().await;
-    loop {
-        let Some(stream) = source.as_mut() else {
-            let close = inner.close.get().unwrap_or_else(|| {
-                unreachable!("WebSocket transport released without a close event")
-            });
-            return Ok(WsNextItem::Close(close.clone()));
-        };
-        let frame = match stream.next().await {
-            Some(Ok(frame)) => frame,
-            None => {
-                let close = inner
-                    .finish(&mut source, close_event(1006, String::new()))
-                    .await;
-                return Ok(WsNextItem::Close(close.clone()));
+}
+
+impl Drop for NextWsFrameFuture {
+    fn drop(&mut self) {
+        if let Some(id) = self.reader_id.take() {
+            let next_waker = {
+                let mut g = self
+                    .inner
+                    .chan
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner);
+                if let Some(pos) = g.reader_wakers.iter().position(|(wid, _)| *wid == id) {
+                    g.reader_wakers.remove(pos);
+                    None
+                } else if !g.incoming.is_empty() || g.recv_closed {
+                    // Our waiter was already popped to consume a frame/close; relay wakeup to
+                    // the next waiting reader so it does not stall.
+                    g.reader_wakers.pop_front().map(|(_, w)| w)
+                } else {
+                    None
+                }
+            };
+            if let Some(w) = next_waker {
+                w.wake();
             }
-            Some(Err(error)) => {
-                inner
-                    .finish(&mut source, close_event(1006, String::new()))
-                    .await;
-                return Err(format!("WebSocket receive failed: {error}"));
-            }
-        };
-        match frame {
-            WsMessage::Text(text) => return Ok(WsNextItem::Text(text.as_str().to_string())),
-            WsMessage::Binary(bytes) => return Ok(WsNextItem::Binary(bytes.to_vec())),
-            WsMessage::Close(frame) => {
-                let close = frame.map_or_else(
-                    || close_event(1005, String::new()),
-                    |frame| close_event(u16::from(frame.code), frame.reason.as_str().to_string()),
-                );
-                let close = inner.finish(&mut source, close).await;
-                return Ok(WsNextItem::Close(close.clone()));
-            }
-            WsMessage::Ping(_) | WsMessage::Pong(_) | WsMessage::Frame(_) => {}
         }
     }
 }
 
-async fn send_ws_frame(inner: Arc<WebSocketState>, frame: WsMessage) -> Result<(), String> {
-    let mut sink = inner.sink.lock().await;
-    let sink = sink
-        .as_mut()
-        .ok_or_else(|| "WebSocket send failed: the connection is closed".to_string())?;
-    sink.send(frame)
-        .await
-        .map_err(|error| format!("WebSocket send failed: {error}"))
+async fn next_ws_frame(inner: Arc<WebSocketShared>) -> Result<WsNextItem, String> {
+    NextWsFrameFuture {
+        inner,
+        reader_id: None,
+    }
+    .await
+}
+
+async fn send_ws_frame(inner: Arc<WebSocketShared>, frame: WsMessage) -> Result<(), String> {
+    let ack = SendResultSlot::new();
+    let driver_waker = {
+        let mut g = inner.chan.lock().unwrap_or_else(PoisonError::into_inner);
+        if g.send_closed {
+            return Err("WebSocket send failed: the connection is closed".to_string());
+        }
+        g.outgoing.push_back(OutgoingItem {
+            msg: frame,
+            ack: Arc::clone(&ack),
+        });
+        g.driver_waker.take()
+    };
+    if let Some(w) = driver_waker {
+        w.wake();
+    }
+    ack.wait().await
 }
 
 impl crate::bindings::ws::Rust for Natives {
@@ -230,10 +893,9 @@ impl crate::bindings::ws::Rust for Natives {
         headers: Vec<(String, String)>,
         timeout_nanos: BigInt,
     ) -> Result<crate::ws::WebSocket, ConnectError> {
-        let timeout = optional_timeout_from_le_bytes(&timeout_nanos.0);
+        let limit = optional_timeout_from_le_bytes(&timeout_nanos.0);
 
-        let res = bex2_io_core::spawn(connect_ws_async(url, headers, timeout)).await;
-        match res {
+        match connect_ws_async(url, headers, limit).await {
             Ok(ws) => Ok(ws),
             Err(WsConnectError::Io(message)) => Err(ConnectError::Io(Io::Owned { message })),
             Err(WsConnectError::Timeout { message, duration }) => {
@@ -268,8 +930,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
             }
         };
 
-        let inner = Arc::clone(&self.inner);
-        match bex2_io_core::spawn(send_ws_frame(inner, frame)).await {
+        match send_ws_frame(Arc::clone(&self.inner.shared), frame).await {
             Ok(()) => Ok(()),
             Err(message) => Err(AsyncGcThrow::Error(
                 cx.with_gc(|gc| gc.alloc_async(Io::Owned { message })),
@@ -281,8 +942,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
         &self,
         cx: &mut AsyncCx<'s>,
     ) -> Result<AsyncRoot<'s, Any>, AsyncGcThrow<'s, AsyncRoot<'s, Io::Instance>>> {
-        let inner = Arc::clone(&self.inner);
-        match bex2_io_core::spawn(next_ws_frame(inner)).await {
+        match next_ws_frame(Arc::clone(&self.inner.shared)).await {
             Ok(WsNextItem::Text(text)) => Ok(cx.with_gc(|gc| gc.alloc_async(text).into_any())),
             Ok(WsNextItem::Binary(bytes)) => Ok(cx.with_gc(|gc| gc.alloc_async(bytes).into_any())),
             Ok(WsNextItem::Close(close)) => Ok(cx.with_gc(|gc| gc.alloc_async(close).into_any())),
@@ -317,49 +977,179 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
             }));
         }
 
-        let inner = Arc::clone(&self.inner);
-        bex2_io_core::spawn(async move {
-            if let Some(sink) = inner.sink.lock().await.as_mut() {
-                let _ = sink
-                    .send(WsMessage::Close(Some(CloseFrame {
-                        code: close_code,
-                        reason: reason.into(),
-                    })))
-                    .await;
-            }
-        })
+        let _ = send_ws_frame(
+            Arc::clone(&self.inner.shared),
+            WsMessage::Close(Some(CloseFrame {
+                code: close_code,
+                reason: reason.into(),
+            })),
+        )
         .await;
 
         Ok(())
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
+#[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;
+
+    use std::{
+        future::Future,
+        sync::{
+            Condvar,
+            atomic::{AtomicBool, AtomicUsize, Ordering},
+        },
+    };
+
+    use bex2_abi::{OSWorker, Runtime};
+    use bex2_async_io::AsyncTcpListener;
+    use bex2_heap::StackMaps;
+    use bex2_heap_types::Value;
+    use bex2_scheduler::{BexScheduler, task_sleep_ns};
 
     use super::*;
     use crate::bindings::ws::WebSocket::Rust as _;
 
+    static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
+    static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
+
+    fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        let _guard = TEST_SCHED_LOCK.lock().unwrap();
+        let _ = bex2_netpoll::BexNetPoller::global();
+
+        let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
+        let done_bg = Arc::clone(&done);
+        let stop_root = Arc::new(AtomicBool::new(false));
+        let stop_root_bg = Arc::clone(&stop_root);
+
+        let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+        let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
+        let mut main_worker = OSWorker::new(Arc::clone(&rt));
+
+        let _handle = sched.spawn_native_future(async move {
+            let val = fut.await;
+            {
+                let (lock, cv) = &*done_bg;
+                *lock.lock().unwrap() = Some(val);
+                cv.notify_all();
+            }
+            stop_root_bg.store(true, Ordering::Release);
+        });
+
+        STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
+
+        unsafe extern "C" fn wait_root(
+            mut worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            out: *mut Value,
+        ) -> *mut OSWorker {
+            let flag = unsafe { &*(STOP_FLAG_PTR.load(Ordering::Acquire) as *const AtomicBool) };
+            while !flag.load(Ordering::Acquire) {
+                worker = unsafe { task_sleep_ns(worker, 2_000_000, false) };
+            }
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
+            worker
+        }
+
+        let _ = unsafe { sched.run_rust_root_task(&mut main_worker, wait_root, ptr::null(), 0) };
+
+        let (lock, _) = &*done;
+        lock.lock()
+            .unwrap()
+            .take()
+            .expect("future completed before root exited")
+    }
+
+    async fn accept_ws_server(
+        stream: AsyncTcpStream,
+    ) -> Result<TungsteniteWs<AsyncIoBridge<WsTransport>>, WsError> {
+        let mut pending_start = Some(AsyncIoBridge::new(WsTransport::Plain(stream)));
+        let mut mid_opt: Option<
+            tungstenite::handshake::MidHandshake<
+                tungstenite::ServerHandshake<
+                    AsyncIoBridge<WsTransport>,
+                    tungstenite::handshake::server::NoCallback,
+                >,
+            >,
+        > = None;
+        poll_fn(|cx| {
+            let res = if let Some(mut io) = pending_start.take() {
+                io.set_cx(cx);
+                tungstenite::accept(io)
+            } else if let Some(mut mid) = mid_opt.take() {
+                mid.get_mut().get_mut().set_cx(cx);
+                mid.handshake()
+            } else {
+                unreachable!("server handshake polled after completion");
+            };
+            match res {
+                Ok(mut ws) => {
+                    ws.get_mut().clear_cx();
+                    Poll::Ready(Ok(ws))
+                }
+                Err(HandshakeError::Interrupted(mut mid)) => {
+                    mid.get_mut().get_mut().clear_cx();
+                    mid_opt = Some(mid);
+                    Poll::Pending
+                }
+                Err(HandshakeError::Failure(e)) => Poll::Ready(Err(e)),
+            }
+        })
+        .await
+    }
+
     #[test]
     fn ws_loopback_text_binary_and_close_handshake() {
-        bex2_io_core::runtime_handle().block_on(async {
-            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        run_on_bex_scheduler(2, async {
+            let listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
 
-            let server = tokio::spawn(async move {
+            let server_done = Arc::new(AtomicBool::new(false));
+            let server_done_bg = Arc::clone(&server_done);
+            let _server = spawn_native(async move {
                 let (stream, _) = listener.accept().await.unwrap();
-                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
-                while let Some(Ok(msg)) = ws.next().await {
-                    match msg {
-                        WsMessage::Text(t) => ws.send(WsMessage::text(t)).await.unwrap(),
-                        WsMessage::Binary(b) => ws.send(WsMessage::binary(b)).await.unwrap(),
-                        WsMessage::Close(_) => {
-                            // Let `ws.next()` flush tungstenite's queued close echo frame.
+                let mut ws = accept_ws_server(stream).await.unwrap();
+                poll_fn(|cx| {
+                    ws.get_mut().set_cx(cx);
+                    loop {
+                        match ws.read() {
+                            Ok(WsMessage::Text(t)) => {
+                                let _ = ws.write(WsMessage::text(t));
+                                let _ = ws.flush();
+                            }
+                            Ok(WsMessage::Binary(b)) => {
+                                let _ = ws.write(WsMessage::binary(b));
+                                let _ = ws.flush();
+                            }
+                            Ok(WsMessage::Close(_)) => {
+                                let _ = ws.flush();
+                                ws.get_mut().clear_cx();
+                                return Poll::Ready(());
+                            }
+                            Ok(_) => {}
+                            Err(e) if is_would_block(&e) => {
+                                let _ = ws.flush();
+                                ws.get_mut().clear_cx();
+                                return Poll::Pending;
+                            }
+                            Err(_) => {
+                                ws.get_mut().clear_cx();
+                                return Poll::Ready(());
+                            }
                         }
-                        _ => {}
                     }
-                }
+                })
+                .await;
+                server_done_bg.store(true, Ordering::Release);
             });
 
             let url = format!("ws://{addr}/ws");
@@ -371,27 +1161,39 @@ mod tests {
             assert!(client.close(1006, String::new()).await.is_err());
             assert!(client.close(1000, "x".repeat(124)).await.is_err());
 
-            send_ws_frame(Arc::clone(&client.inner), WsMessage::text("hello ws"))
+            send_ws_frame(
+                Arc::clone(&client.inner.shared),
+                WsMessage::text("hello ws"),
+            )
+            .await
+            .unwrap();
+            match next_ws_frame(Arc::clone(&client.inner.shared))
                 .await
-                .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+                .unwrap()
+            {
                 WsNextItem::Text(t) => assert_eq!(t, "hello ws"),
                 _ => panic!("expected text frame"),
             }
 
             send_ws_frame(
-                Arc::clone(&client.inner),
+                Arc::clone(&client.inner.shared),
                 WsMessage::binary(vec![1_u8, 2, 3]),
             )
             .await
             .unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Binary(b) => assert_eq!(b, vec![1_u8, 2, 3]),
                 _ => panic!("expected binary frame"),
             }
 
             client.close(1000, "bye".to_string()).await.unwrap();
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Close(ev) => {
                     assert_eq!(ev.code, 1000);
                     assert_eq!(ev.reason, "bye");
@@ -399,12 +1201,17 @@ mod tests {
                 _ => panic!("expected close event"),
             }
             // Repeated next after close returns the same CloseEvent.
-            match next_ws_frame(Arc::clone(&client.inner)).await.unwrap() {
+            match next_ws_frame(Arc::clone(&client.inner.shared))
+                .await
+                .unwrap()
+            {
                 WsNextItem::Close(ev) => assert_eq!(ev.code, 1000),
                 _ => panic!("expected repeated close event"),
             }
 
-            server.await.unwrap();
+            while !server_done.load(Ordering::Acquire) {
+                bex2_async_io::sleep(Duration::from_millis(1)).await;
+            }
         });
     }
 }

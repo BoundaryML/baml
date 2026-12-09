@@ -1,11 +1,16 @@
 //! Concurrency synchronization primitives for `bex2_scheduler`:
-//! - [`CancelTokenInner`]: one-shot hierarchical DAG cancellation tokens (`new`, `any`, `cancel`, `is_cancelled`).
+//! - [`CancelNode`] & [`PaddedChildShard`]: zero-alloc inline intrusive cancellation
+//!   tree embedded in [`BexTask`], auto-promoting to 8 cache-line-padded shards
+//!   at `> 8` live children for $O(1)$ contention-free high-fanout spawn/unlink/cancel.
+//! - [`CancelTokenInner`]: explicit user-facing `baml.spawn.CancelToken` DAG
+//!   (`new`, `any`, `cancel`, `is_cancelled`), allocated lazily only when explicitly created.
 //! - [`SemaphoreInner`] & [`SemaphoreCoordinator`]: FIFO capacity-limited semaphores with
 //!   single-permit (`acquire`/`with`) and multi-semaphore atomic admission (`Plan.semaphores`).
 //! - [`AtomicLockTable`] & [`AtomicWaitTicket`]: reentrant per-`BexTask` canonical-order
 //!   identity locks over `InstanceObject`s using GC-relocation-invariant 27-bit header IDs.
 
 use std::{
+    cell::UnsafeCell,
     collections::{HashMap, VecDeque},
     ptr::{self, NonNull},
     sync::{
@@ -21,7 +26,13 @@ use bex2_heap_types::{
     atomic_load_u128_relaxed,
 };
 
-use crate::{scheduler::SchedulerWakeGate, task::BexTask};
+use crate::{
+    scheduler::SchedulerWakeGate,
+    sync_primitives::{
+        AtomicPtr as LoomAtomicPtr, AtomicU32 as LoomAtomicU32, Ordering as LoomOrdering, SpinLock,
+    },
+    task::{BexTask, BexTaskRef},
+};
 
 /// Atomically snapshots `(len, storage_ptr)` from an [`ArrayObject`] and emits
 /// an `Acquire` fence so subsequent element reads synchronize with concurrent
@@ -30,18 +41,867 @@ use crate::{scheduler::SchedulerWakeGate, task::BexTask};
 pub unsafe fn snapshot_array_len_and_storage(
     arr: *const ArrayObject,
 ) -> (usize, ThinPtr<ArrayStorageObject>) {
+    // SAFETY: Caller guarantees `arr` is a valid aligned `ArrayObject` pointer.
     let raw = unsafe { atomic_load_u128_relaxed((&raw const (*arr).len).cast::<u128>()) };
     fence(Ordering::Acquire);
     #[allow(clippy::cast_possible_truncation)]
     let len = raw as usize;
     #[allow(clippy::cast_possible_truncation)]
     let storage_addr = (raw >> 64) as usize;
+    // SAFETY: Non-null `ArrayStorageObject` address loaded atomically with `len`.
     let storage = unsafe { ThinPtr::from_addr(NonNull::new_unchecked(storage_addr as *mut ())) };
     (len, storage)
 }
 
 // ============================================================================
-// CancelToken
+// Lazy Sharded Intrusive CancelNode (Embedded Directly in BexTask)
+// ============================================================================
+
+/// Number of cache-line-isolated child shards allocated when a parent exceeds
+/// [`CANCEL_INLINE_MAX`] concurrently live children.
+pub const CANCEL_SHARD_COUNT: usize = 8;
+
+/// Maximum concurrently live children kept in the zero-alloc inline doubly-linked
+/// list before auto-promoting to 8 [`PaddedChildShard`]s.
+pub const CANCEL_INLINE_MAX: u16 = 8;
+
+const CANCEL_SHARD_NONE: u8 = 0xFE;
+const CANCEL_SHARD_INLINE: u8 = 0xFF;
+
+const CANCEL_FLAG_CANCELLED: u32 = 1 << 0;
+const CANCEL_FLAG_SHARDED: u32 = 1 << 1;
+const CANCEL_FLAG_DEAD: u32 = 1 << 2;
+
+/// One 128-byte cache-line-aligned intrusive doubly-linked child list shard.
+///
+/// Indexed by `worker_slot & 7` so high-fanout parents (e.g., 20k+ tasks or an
+/// HTTP accept loop) incur zero cross-core spinlock contention on spawn/exit.
+#[repr(C, align(128))]
+pub struct PaddedChildShard {
+    lock: SpinLock,
+    head: UnsafeCell<*mut CancelNode>,
+    count: UnsafeCell<usize>,
+}
+
+// SAFETY: `head` and `count` are exclusively accessed while holding `self.lock`.
+unsafe impl Send for PaddedChildShard {}
+// SAFETY: Concurrent access is synchronized by `self.lock`.
+unsafe impl Sync for PaddedChildShard {}
+
+impl PaddedChildShard {
+    fn new() -> Self {
+        Self {
+            lock: SpinLock::new(),
+            head: UnsafeCell::new(ptr::null_mut()),
+            count: UnsafeCell::new(0),
+        }
+    }
+}
+
+struct CancelParentLink {
+    parent: *mut CancelNode,
+    parent_gen: u32,
+    parent_shard: u8,
+    ext_tokens: Vec<Arc<CancelTokenInner>>,
+}
+
+struct CancelListLinks {
+    prev: *mut CancelNode,
+    next: *mut CancelNode,
+}
+
+struct CancelInlineChildren {
+    head: *mut CancelNode,
+    count: u16,
+}
+
+/// Result of detaching a finishing [`CancelNode`] from the cancellation tree.
+pub struct FinishCancelOutcome {
+    /// Still-live children that outlived this cleanly-exiting parent (`(child_node, child_gen)`).
+    pub escaped_children: Vec<(*mut CancelNode, u32)>,
+    /// Live grandparent `(node, gen)` at the time of exit (null if root/detached).
+    pub grandparent: (*mut CancelNode, u32),
+    /// Explicit `baml.spawn.CancelToken`s that were attached to this task.
+    pub ext_tokens: Vec<Arc<CancelTokenInner>>,
+    /// `true` iff this node was already cancelled before finishing.
+    pub was_cancelled: bool,
+}
+
+/// Inline intrusive cancellation node embedded directly in [`BexTask`].
+///
+/// Strict lock hierarchy (guarantees deadlock freedom):
+/// - Level 1: `CancelTokenInner::state` (only when explicit user tokens exist)
+/// - Level 2: `parent.lock`
+/// - Level 3: `parent.shards[s].lock` (locked in ascending `0..8` order when scanning all)
+/// - Level 4: `child.lock`
+///
+/// Separate `UnsafeCell`s ensure zero mutable aliasing:
+/// - `parent_link` & `inline_children` are guarded strictly by `self.lock`.
+/// - `list_links` (`prev`/`next`) are guarded strictly by the owning parent's list lock
+///   (`parent.lock` if inline, or `parent.shards[s].lock` if sharded).
+pub struct CancelNode {
+    /// Atomic `CANCELLED | SHARDED | DEAD` flags (`SeqCst` on cancel/check for ARM64 Dekker).
+    flags: LoomAtomicU32,
+    /// Active generation of the owning `BexTask` (updated under `self.lock`).
+    generation: LoomAtomicU32,
+    /// Non-moving `*mut BexTask` owning this node (immutable after slab chunk init).
+    owner_task: UnsafeCell<*mut BexTask>,
+    /// Lazily allocated 8-shard table; once allocated on a slab slot, kept for
+    /// the slab's lifetime so concurrent child unlinks never UAF `shards[s].lock`.
+    shards: LoomAtomicPtr<[PaddedChildShard; CANCEL_SHARD_COUNT]>,
+    /// Per-node spinlock (Level 2 as parent, Level 4 as child).
+    lock: SpinLock,
+    parent_link: UnsafeCell<CancelParentLink>,
+    list_links: UnsafeCell<CancelListLinks>,
+    inline_children: UnsafeCell<CancelInlineChildren>,
+}
+
+// SAFETY: All interior mutable state is strictly synchronized by the documented
+// Level 2 -> Level 3 -> Level 4 lock hierarchy and `flags`/`generation` atomics.
+unsafe impl Send for CancelNode {}
+// SAFETY: Concurrent access follows the strict lock hierarchy and atomic orderings.
+unsafe impl Sync for CancelNode {}
+
+impl Drop for CancelNode {
+    fn drop(&mut self) {
+        let shards_ptr = self.shards.load(LoomOrdering::Acquire);
+        if !shards_ptr.is_null() {
+            // SAFETY: `CancelNode::drop` runs only when `BexTaskSlab` drops (after
+            // all `OSWorker`s have stopped) or in unit tests after all threads joined.
+            unsafe { drop(Box::from_raw(shards_ptr)) };
+            self.shards.store(ptr::null_mut(), LoomOrdering::Relaxed);
+        }
+    }
+}
+
+impl CancelNode {
+    /// Creates an inactive (`DEAD`) cancellation node ready to be bound to a slab slot.
+    pub fn new(owner_task: *mut BexTask) -> Self {
+        Self {
+            flags: LoomAtomicU32::new(CANCEL_FLAG_DEAD),
+            generation: LoomAtomicU32::new(1),
+            owner_task: UnsafeCell::new(owner_task),
+            shards: LoomAtomicPtr::new(ptr::null_mut()),
+            lock: SpinLock::new(),
+            parent_link: UnsafeCell::new(CancelParentLink {
+                parent: ptr::null_mut(),
+                parent_gen: 0,
+                parent_shard: CANCEL_SHARD_NONE,
+                ext_tokens: Vec::new(),
+            }),
+            list_links: UnsafeCell::new(CancelListLinks {
+                prev: ptr::null_mut(),
+                next: ptr::null_mut(),
+            }),
+            inline_children: UnsafeCell::new(CancelInlineChildren {
+                head: ptr::null_mut(),
+                count: 0,
+            }),
+        }
+    }
+
+    /// Binds `owner_task` once immediately after allocating a non-moving slab chunk.
+    ///
+    /// # Safety
+    /// Must only be called once during slab chunk initialization before `self` is shared.
+    #[inline]
+    pub unsafe fn set_owner_task(&self, owner_task: *mut BexTask) {
+        // SAFETY: Called exclusively during slab chunk initialization.
+        unsafe { *self.owner_task.get() = owner_task };
+    }
+
+    /// Returns the owning `*mut BexTask` pointer.
+    #[inline]
+    pub fn owner_task(&self) -> *mut BexTask {
+        // SAFETY: `owner_task` is immutable after slab chunk initialization.
+        unsafe { *self.owner_task.get() }
+    }
+
+    /// Activates this node for a freshly allocated `BexTask` generation (`new_gen`).
+    ///
+    /// Preserves any previously allocated 8-shard table (already empty) for zero-alloc reuse.
+    #[inline]
+    pub fn activate(&self, new_gen: u32) {
+        let _g = self.lock.lock();
+        // SAFETY: Exclusive access under `self.lock` on a freshly allocated task slot.
+        unsafe {
+            let pl = &mut *self.parent_link.get();
+            pl.parent = ptr::null_mut();
+            pl.parent_gen = 0;
+            pl.parent_shard = CANCEL_SHARD_NONE;
+            pl.ext_tokens.clear();
+
+            let ll = &mut *self.list_links.get();
+            ll.prev = ptr::null_mut();
+            ll.next = ptr::null_mut();
+
+            let ic = &mut *self.inline_children.get();
+            ic.head = ptr::null_mut();
+            ic.count = 0;
+        }
+        // Release publishes `new_gen` and cleared flags before task handle escapes.
+        self.generation.store(new_gen, LoomOrdering::Release);
+        self.flags.store(0, LoomOrdering::Release);
+    }
+
+    /// Returns `true` if cancellation has been requested on this node.
+    ///
+    /// Uses `SeqCst` so post-`TASK_PARKING` Dekker checks on ARM64 emit `LDAR`
+    /// rather than `LDAPR` (preventing reordering before `TASK_PARKING` `STLR`).
+    #[inline]
+    pub fn is_cancelled(&self) -> bool {
+        (self.flags.load(LoomOrdering::SeqCst) & CANCEL_FLAG_CANCELLED) != 0
+    }
+
+    /// Returns `true` if this node has promoted to the 8-shard child table.
+    #[inline]
+    pub fn is_sharded(&self) -> bool {
+        (self.flags.load(LoomOrdering::Acquire) & CANCEL_FLAG_SHARDED) != 0
+    }
+
+    /// Returns the current generation stored in this node.
+    #[inline]
+    pub fn generation(&self) -> u32 {
+        self.generation.load(LoomOrdering::Acquire)
+    }
+
+    /// Attaches an explicit `baml.spawn.CancelToken` to this node.
+    ///
+    /// If `tok` is already cancelled, immediately cascades cancellation through
+    /// `self` and its subtree, pushing woken `(task, gen)` pairs into `to_wake`.
+    /// Returns `true` if the node is now cancelled.
+    pub unsafe fn attach_ext_token(
+        node: *mut Self,
+        node_gen: u32,
+        tok: &Arc<CancelTokenInner>,
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) -> bool {
+        // SAFETY: `node` is a valid non-moving `CancelNode`.
+        let n = unsafe { &*node };
+        if tok.register_task(n.owner_task(), node_gen) {
+            // SAFETY: `node` is valid.
+            unsafe { Self::cancel_subtree(node, node_gen, to_wake) };
+            return true;
+        }
+        let mut should_unregister = false;
+        {
+            let _g = n.lock.lock();
+            let flags = n.flags.load(LoomOrdering::Acquire);
+            if n.generation.load(LoomOrdering::Acquire) != node_gen
+                || (flags & CANCEL_FLAG_DEAD) != 0
+            {
+                should_unregister = true;
+            } else {
+                // SAFETY: Protected by `n.lock`.
+                unsafe { (*n.parent_link.get()).ext_tokens.push(Arc::clone(tok)) };
+            }
+        }
+        if should_unregister {
+            tok.unregister_task(n.owner_task(), node_gen);
+            return false;
+        }
+        // Re-check in case `tok.fire` raced with storing into `ext_tokens`.
+        if tok.is_cancelled() {
+            // SAFETY: `node` is valid.
+            unsafe { Self::cancel_subtree(node, node_gen, to_wake) };
+            return true;
+        }
+        n.is_cancelled()
+    }
+
+    /// Pushes `child` onto the front of an intrusive doubly-linked list `head`.
+    ///
+    /// # Safety
+    /// Caller MUST hold the owning parent's list lock (`parent.lock` for inline
+    /// or `parent.shards[s].lock` for sharded).
+    #[inline]
+    unsafe fn list_push(head: &mut *mut Self, child: *mut Self) {
+        let old_head = *head;
+        // SAFETY: Caller holds the parent's list lock protecting `list_links`.
+        unsafe {
+            let cl = &mut *(*child).list_links.get();
+            cl.prev = ptr::null_mut();
+            cl.next = old_head;
+            if !old_head.is_null() {
+                (*(*old_head).list_links.get()).prev = child;
+            }
+        }
+        *head = child;
+    }
+
+    /// Unlinks `child` in $O(1)$ from the intrusive doubly-linked list `head`.
+    ///
+    /// # Safety
+    /// Caller MUST hold the owning parent's list lock and `child` must be in `head`.
+    #[inline]
+    unsafe fn list_unlink(head: &mut *mut Self, child: *mut Self) {
+        // SAFETY: Caller holds the parent's list lock protecting `list_links`.
+        unsafe {
+            let cl = &mut *(*child).list_links.get();
+            let prev = cl.prev;
+            let next = cl.next;
+            if !prev.is_null() {
+                (*(*prev).list_links.get()).next = next;
+            } else {
+                debug_assert_eq!(*head, child);
+                *head = next;
+            }
+            if !next.is_null() {
+                (*(*next).list_links.get()).prev = prev;
+            }
+            cl.prev = ptr::null_mut();
+            cl.next = ptr::null_mut();
+        }
+    }
+
+    /// Links `child` (`child_gen`) as a child of `parent` (`parent_gen`) using
+    /// `worker_slot & 7` when sharded.
+    ///
+    /// - Zero heap allocation while `parent` has `<= 8` live children.
+    /// - Auto-promotes `parent` to 8 cache-line-padded shards when exceeding 8.
+    /// - If `parent` is already cancelled, immediately cascades cancellation onto
+    ///   `child` (pushing woken tasks into `to_wake`) and returns `true`.
+    ///
+    /// # Safety
+    /// `parent` and `child` must be valid, distinct, non-moving `CancelNode` pointers.
+    pub unsafe fn link_child(
+        parent: *mut Self,
+        parent_gen: u32,
+        child: *mut Self,
+        child_gen: u32,
+        worker_slot: usize,
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) -> bool {
+        if parent.is_null() || child.is_null() || parent == child {
+            return false;
+        }
+        // SAFETY: Caller guarantees `parent` and `child` are valid non-moving nodes.
+        let p = unsafe { &*parent };
+        let c = unsafe { &*child };
+
+        // Fast path: parent already cancelled (for the expected generation).
+        let fast_flags = p.flags.load(LoomOrdering::SeqCst);
+        if (fast_flags & CANCEL_FLAG_CANCELLED) != 0
+            && p.generation.load(LoomOrdering::Acquire) == parent_gen
+        {
+            // SAFETY: `child` is valid.
+            unsafe { Self::cancel_subtree(child, child_gen, to_wake) };
+            return true;
+        }
+
+        // Sharded fast path: bypass `parent.lock` completely! (Level 3 -> Level 4)
+        if (fast_flags & CANCEL_FLAG_SHARDED) != 0 {
+            let s = worker_slot & (CANCEL_SHARD_COUNT - 1);
+            // Acquire pairs with promotion's Release store of `shards` and `CANCEL_FLAG_SHARDED`.
+            let shards_ptr = p.shards.load(LoomOrdering::Acquire);
+            if !shards_ptr.is_null() {
+                // SAFETY: `shards_ptr` is valid for the slab's entire lifetime.
+                let shard = unsafe { &(*shards_ptr)[s] };
+                let sg = shard.lock.lock();
+                // SeqCst check pairs with `cancel_subtree` / `finish_node` setting
+                // `CANCELLED`/`DEAD` before locking shards `0..8`.
+                let flags_now = p.flags.load(LoomOrdering::SeqCst);
+                let gen_now = p.generation.load(LoomOrdering::Acquire);
+                if gen_now == parent_gen && (flags_now & CANCEL_FLAG_CANCELLED) != 0 {
+                    drop(sg);
+                    // SAFETY: `child` is valid.
+                    unsafe { Self::cancel_subtree(child, child_gen, to_wake) };
+                    return true;
+                }
+                if gen_now == parent_gen
+                    && (flags_now & CANCEL_FLAG_DEAD) == 0
+                    && (flags_now & CANCEL_FLAG_SHARDED) != 0
+                {
+                    let _cg = c.lock.lock();
+                    let c_flags = c.flags.load(LoomOrdering::Acquire);
+                    if c.generation.load(LoomOrdering::Acquire) == child_gen
+                        && (c_flags & CANCEL_FLAG_DEAD) == 0
+                        && (c_flags & CANCEL_FLAG_CANCELLED) == 0
+                    {
+                        // SAFETY: Holding Level 3 (`shard.lock`) and Level 4 (`c.lock`).
+                        unsafe {
+                            let cpl = &mut *c.parent_link.get();
+                            if cpl.parent.is_null() {
+                                Self::list_push(&mut *shard.head.get(), child);
+                                *shard.count.get() += 1;
+                                cpl.parent = parent;
+                                cpl.parent_gen = parent_gen;
+                                #[allow(clippy::cast_possible_truncation)]
+                                {
+                                    cpl.parent_shard = s as u8;
+                                }
+                            }
+                        }
+                    }
+                    return (c_flags & CANCEL_FLAG_CANCELLED) != 0;
+                }
+                if gen_now != parent_gen || (flags_now & CANCEL_FLAG_DEAD) != 0 {
+                    return c.is_cancelled();
+                }
+                // Otherwise `SHARDED` was cleared (impossible while same gen is alive); fall through.
+            }
+        }
+
+        // Inline / promotion path: Level 2 (`p.lock`) -> [Level 3 (`shards[0..8]`)] -> Level 4 (`c.lock`).
+        let pg = p.lock.lock();
+        let flags_now = p.flags.load(LoomOrdering::SeqCst);
+        let gen_now = p.generation.load(LoomOrdering::Acquire);
+        if gen_now != parent_gen || (flags_now & CANCEL_FLAG_DEAD) != 0 {
+            if gen_now == parent_gen && (flags_now & CANCEL_FLAG_CANCELLED) != 0 {
+                drop(pg);
+                // SAFETY: `child` is valid.
+                unsafe { Self::cancel_subtree(child, child_gen, to_wake) };
+                return true;
+            }
+            return c.is_cancelled();
+        }
+        if (flags_now & CANCEL_FLAG_CANCELLED) != 0 {
+            drop(pg);
+            // SAFETY: `child` is valid.
+            unsafe { Self::cancel_subtree(child, child_gen, to_wake) };
+            return true;
+        }
+        if (flags_now & CANCEL_FLAG_SHARDED) != 0 {
+            // Another worker promoted `parent` while we waited for `p.lock`.
+            drop(pg);
+            // SAFETY: `parent` and `child` are valid; `SHARDED` is now visible.
+            return unsafe {
+                Self::link_child(parent, parent_gen, child, child_gen, worker_slot, to_wake)
+            };
+        }
+
+        // SAFETY: Holding `p.lock`, which exclusively protects `p.inline_children`.
+        let ic = unsafe { &mut *p.inline_children.get() };
+        if ic.count < CANCEL_INLINE_MAX {
+            let _cg = c.lock.lock();
+            let c_flags = c.flags.load(LoomOrdering::Acquire);
+            if c.generation.load(LoomOrdering::Acquire) == child_gen
+                && (c_flags & CANCEL_FLAG_DEAD) == 0
+                && (c_flags & CANCEL_FLAG_CANCELLED) == 0
+            {
+                // SAFETY: Holding Level 2 (`p.lock`) and Level 4 (`c.lock`).
+                unsafe {
+                    let cpl = &mut *c.parent_link.get();
+                    if cpl.parent.is_null() {
+                        Self::list_push(&mut ic.head, child);
+                        ic.count += 1;
+                        cpl.parent = parent;
+                        cpl.parent_gen = parent_gen;
+                        cpl.parent_shard = CANCEL_SHARD_INLINE;
+                    }
+                }
+            }
+            return (c_flags & CANCEL_FLAG_CANCELLED) != 0;
+        }
+
+        // Auto-promote inline list (8 children) -> 8 cache-line-padded shards!
+        let mut shards_ptr = p.shards.load(LoomOrdering::Acquire);
+        if shards_ptr.is_null() {
+            let boxed: Box<[PaddedChildShard; CANCEL_SHARD_COUNT]> =
+                Box::new(std::array::from_fn(|_| PaddedChildShard::new()));
+            shards_ptr = Box::into_raw(boxed);
+            // Release publishes the initialized shard array before `CANCEL_FLAG_SHARDED`.
+            p.shards.store(shards_ptr, LoomOrdering::Release);
+        }
+
+        // Lock all 8 shards in strict ascending order (Level 2 -> Level 3).
+        // SAFETY: `shards_ptr` is non-null and valid for the slab's lifetime.
+        let shards_ref = unsafe { &*shards_ptr };
+        let _shard_guards = [
+            shards_ref[0].lock.lock(),
+            shards_ref[1].lock.lock(),
+            shards_ref[2].lock.lock(),
+            shards_ref[3].lock.lock(),
+            shards_ref[4].lock.lock(),
+            shards_ref[5].lock.lock(),
+            shards_ref[6].lock.lock(),
+            shards_ref[7].lock.lock(),
+        ];
+
+        // Redistribute the existing 8 inline children round-robin across shards `0..8`.
+        let mut cur = ic.head;
+        let mut rr = 0usize;
+        while !cur.is_null() {
+            // SAFETY: Holding `p.lock`, which protects inline `list_links`.
+            let next = unsafe { (*(*cur).list_links.get()).next };
+            let target_s = rr & (CANCEL_SHARD_COUNT - 1);
+            rr += 1;
+            // SAFETY: `cur` is a valid linked child; Level 3 -> Level 4 (`cur.lock`).
+            let cur_node = unsafe { &*cur };
+            let _cur_g = cur_node.lock.lock();
+            // SAFETY: Holding `shards_ref[target_s].lock` and `cur_node.lock`.
+            unsafe {
+                Self::list_push(&mut *shards_ref[target_s].head.get(), cur);
+                *shards_ref[target_s].count.get() += 1;
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    (*cur_node.parent_link.get()).parent_shard = target_s as u8;
+                }
+            }
+            cur = next;
+        }
+        ic.head = ptr::null_mut();
+        ic.count = 0;
+
+        // Insert the new `child` into `shards_ref[worker_slot & 7]`.
+        let dst_s = worker_slot & (CANCEL_SHARD_COUNT - 1);
+        let child_cancelled = {
+            let _cg = c.lock.lock();
+            let c_flags = c.flags.load(LoomOrdering::Acquire);
+            if c.generation.load(LoomOrdering::Acquire) == child_gen
+                && (c_flags & CANCEL_FLAG_DEAD) == 0
+                && (c_flags & CANCEL_FLAG_CANCELLED) == 0
+            {
+                // SAFETY: Holding `shards_ref[dst_s].lock` and `c.lock`.
+                unsafe {
+                    let cpl = &mut *c.parent_link.get();
+                    if cpl.parent.is_null() {
+                        Self::list_push(&mut *shards_ref[dst_s].head.get(), child);
+                        *shards_ref[dst_s].count.get() += 1;
+                        cpl.parent = parent;
+                        cpl.parent_gen = parent_gen;
+                        #[allow(clippy::cast_possible_truncation)]
+                        {
+                            cpl.parent_shard = dst_s as u8;
+                        }
+                    }
+                }
+            }
+            (c_flags & CANCEL_FLAG_CANCELLED) != 0
+        };
+
+        // Release publishes all promoted shard entries + `shards_ptr` to sharded fast paths.
+        p.flags.fetch_or(CANCEL_FLAG_SHARDED, LoomOrdering::Release);
+        child_cancelled
+    }
+
+    /// Unlinks `child` in $O(1)$ from its current parent (if still linked),
+    /// returning the `(parent, parent_gen)` it was detached from (or `(null, 0)`).
+    ///
+    /// Strictly obeys Level 2/3 -> Level 4 lock ordering so concurrent parent
+    /// cancellation/exit/promotion can never deadlock.
+    ///
+    /// # Safety
+    /// `child` must be a valid non-moving `CancelNode` pointer.
+    pub unsafe fn unlink_from_parent(child: *mut Self) -> (*mut Self, u32) {
+        if child.is_null() {
+            return (ptr::null_mut(), 0);
+        }
+        // SAFETY: Caller guarantees `child` is valid.
+        let c = unsafe { &*child };
+        loop {
+            // Step 1: Read `(parent, parent_gen, shard)` under `c.lock` alone, then drop `c.lock`.
+            let (parent, parent_gen, shard) = {
+                let _cg = c.lock.lock();
+                // SAFETY: Protected by `c.lock`.
+                let pl = unsafe { &*c.parent_link.get() };
+                (pl.parent, pl.parent_gen, pl.parent_shard)
+            };
+            if parent.is_null() {
+                return (ptr::null_mut(), 0);
+            }
+            // SAFETY: Non-moving `CancelNode` in `BexTaskSlab` remains valid to lock.
+            let p = unsafe { &*parent };
+
+            if shard == CANCEL_SHARD_INLINE {
+                // Step 2a: Inline parent — lock Level 2 (`p.lock`) -> Level 4 (`c.lock`).
+                let _pg = p.lock.lock();
+                let _cg = c.lock.lock();
+                // SAFETY: Holding `p.lock` and `c.lock`.
+                let pl = unsafe { &mut *c.parent_link.get() };
+                if pl.parent == parent
+                    && pl.parent_gen == parent_gen
+                    && pl.parent_shard == CANCEL_SHARD_INLINE
+                {
+                    // SAFETY: Holding `p.lock`, which protects `p.inline_children` and `list_links`.
+                    unsafe {
+                        let ic = &mut *p.inline_children.get();
+                        Self::list_unlink(&mut ic.head, child);
+                        ic.count = ic.count.saturating_sub(1);
+                    }
+                    pl.parent = ptr::null_mut();
+                    pl.parent_gen = 0;
+                    pl.parent_shard = CANCEL_SHARD_NONE;
+                    return (parent, parent_gen);
+                }
+                // Parent promoted us to a shard or detached us: retry with updated link.
+            } else if usize::from(shard) < CANCEL_SHARD_COUNT {
+                // Step 2b: Sharded parent — lock Level 3 (`p.shards[s]`) -> Level 4 (`c.lock`).
+                let shards_ptr = p.shards.load(LoomOrdering::Acquire);
+                debug_assert!(!shards_ptr.is_null());
+                // SAFETY: `shards_ptr` is non-null and valid for the slab's lifetime.
+                let shard_ref = unsafe { &(*shards_ptr)[usize::from(shard)] };
+                let _sg = shard_ref.lock.lock();
+                let _cg = c.lock.lock();
+                // SAFETY: Holding `shard_ref.lock` and `c.lock`.
+                let pl = unsafe { &mut *c.parent_link.get() };
+                if pl.parent == parent && pl.parent_gen == parent_gen && pl.parent_shard == shard {
+                    // SAFETY: Holding `shard_ref.lock`, protecting `shard_ref.head` and `list_links`.
+                    unsafe {
+                        Self::list_unlink(&mut *shard_ref.head.get(), child);
+                        *shard_ref.count.get() = (*shard_ref.count.get()).saturating_sub(1);
+                    }
+                    pl.parent = ptr::null_mut();
+                    pl.parent_gen = 0;
+                    pl.parent_shard = CANCEL_SHARD_NONE;
+                    return (parent, parent_gen);
+                }
+                // Parent detached us concurrently: loop will observe `pl.parent.is_null()`.
+            } else {
+                return (ptr::null_mut(), 0);
+            }
+        }
+    }
+
+    /// Transitions `(root, expected_gen)` to `CANCELLED` (`SeqCst`) and iteratively
+    /// cascades cancellation across all inline/sharded descendants, appending every
+    /// newly cancelled `(owner_task, gen)` pair to `to_wake`.
+    ///
+    /// Returns `true` iff `root` transitioned un-cancelled -> cancelled for `expected_gen`.
+    ///
+    /// # Safety
+    /// `root` must be a valid non-moving `CancelNode` pointer.
+    pub unsafe fn cancel_subtree(
+        root: *mut Self,
+        expected_gen: u32,
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) -> bool {
+        if root.is_null() {
+            return false;
+        }
+        let mut worklist: Vec<(*mut Self, u32)> = Vec::new();
+        // SAFETY: Caller guarantees `root` is valid.
+        let transitioned =
+            unsafe { Self::cancel_single_and_drain(root, expected_gen, to_wake, &mut worklist) };
+        if !transitioned {
+            return false;
+        }
+        while let Some((desc, desc_gen)) = worklist.pop() {
+            // SAFETY: Every `desc` pushed to `worklist` is a valid non-moving `CancelNode`.
+            let _ =
+                unsafe { Self::cancel_single_and_drain(desc, desc_gen, to_wake, &mut worklist) };
+        }
+        true
+    }
+
+    unsafe fn cancel_single_and_drain(
+        node: *mut Self,
+        expected_gen: u32,
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+        worklist: &mut Vec<(*mut Self, u32)>,
+    ) -> bool {
+        // SAFETY: Caller guarantees `node` is a valid non-moving `CancelNode`.
+        let n = unsafe { &*node };
+        let _ng = n.lock.lock();
+        if n.generation.load(LoomOrdering::Acquire) != expected_gen {
+            return false;
+        }
+        // SeqCst fetch_or publishes `CANCELLED` BEFORE scanning shards `0..8`,
+        // pairing with sharded `link_child`'s `SeqCst` flag check inside `shard.lock`.
+        let prev = n
+            .flags
+            .fetch_or(CANCEL_FLAG_CANCELLED, LoomOrdering::SeqCst);
+        if (prev & CANCEL_FLAG_DEAD) != 0 || (prev & CANCEL_FLAG_CANCELLED) != 0 {
+            return false;
+        }
+        to_wake.push((n.owner_task(), expected_gen));
+
+        // Drain inline children or all 8 shards in strict Level 2 -> Level 3 -> Level 4 order.
+        if (prev & CANCEL_FLAG_SHARDED) == 0 {
+            // SAFETY: Holding `n.lock`.
+            let ic = unsafe { &mut *n.inline_children.get() };
+            let mut cur = ic.head;
+            ic.head = ptr::null_mut();
+            ic.count = 0;
+            while !cur.is_null() {
+                // SAFETY: Holding `n.lock`, protecting inline `list_links`.
+                let next = unsafe {
+                    let ll = &mut *(*cur).list_links.get();
+                    let next = ll.next;
+                    ll.prev = ptr::null_mut();
+                    ll.next = ptr::null_mut();
+                    next
+                };
+                // SAFETY: `cur` is valid; acquire Level 4 (`cur.lock`).
+                let cn = unsafe { &*cur };
+                let c_gen = {
+                    let _cg = cn.lock.lock();
+                    // SAFETY: Protected by `cn.lock`.
+                    unsafe {
+                        let cpl = &mut *cn.parent_link.get();
+                        cpl.parent = ptr::null_mut();
+                        cpl.parent_gen = 0;
+                        cpl.parent_shard = CANCEL_SHARD_NONE;
+                    }
+                    cn.generation.load(LoomOrdering::Acquire)
+                };
+                worklist.push((cur, c_gen));
+                cur = next;
+            }
+        } else {
+            let shards_ptr = n.shards.load(LoomOrdering::Acquire);
+            if !shards_ptr.is_null() {
+                // SAFETY: `shards_ptr` is valid for the slab's lifetime.
+                let shards_ref = unsafe { &*shards_ptr };
+                for shard in shards_ref {
+                    let _sg = shard.lock.lock();
+                    // SAFETY: Holding `shard.lock`.
+                    let mut cur = unsafe {
+                        let head = *shard.head.get();
+                        *shard.head.get() = ptr::null_mut();
+                        *shard.count.get() = 0;
+                        head
+                    };
+                    while !cur.is_null() {
+                        // SAFETY: Holding `shard.lock`, protecting shard `list_links`.
+                        let next = unsafe {
+                            let ll = &mut *(*cur).list_links.get();
+                            let next = ll.next;
+                            ll.prev = ptr::null_mut();
+                            ll.next = ptr::null_mut();
+                            next
+                        };
+                        // SAFETY: `cur` is valid; acquire Level 4 (`cur.lock`).
+                        let cn = unsafe { &*cur };
+                        let c_gen = {
+                            let _cg = cn.lock.lock();
+                            // SAFETY: Protected by `cn.lock`.
+                            unsafe {
+                                let cpl = &mut *cn.parent_link.get();
+                                cpl.parent = ptr::null_mut();
+                                cpl.parent_gen = 0;
+                                cpl.parent_shard = CANCEL_SHARD_NONE;
+                            }
+                            cn.generation.load(LoomOrdering::Acquire)
+                        };
+                        worklist.push((cur, c_gen));
+                        cur = next;
+                    }
+                }
+            }
+        }
+
+        true
+    }
+
+    /// Marks `node` `DEAD`, unlinks it from its parent, detaches any still-live
+    /// escaped children, and extracts any attached explicit [`CancelTokenInner`]s.
+    ///
+    /// Executes `on_mark_dead()` while holding `node.lock` so the caller can
+    /// atomically set `BexTask::state = TASK_DEAD` in the same critical section
+    /// (eliminating any separate `meta_lock`).
+    ///
+    /// # Safety
+    /// `node` must be a valid non-moving `CancelNode` pointer owned by the finishing task.
+    pub unsafe fn finish_node(node: *mut Self, on_mark_dead: impl FnOnce()) -> FinishCancelOutcome {
+        // Step 1: Unlink from parent BEFORE locking `node.lock` (preserves Level 2/3 -> Level 4).
+        // SAFETY: Caller guarantees `node` is valid.
+        let grandparent = unsafe { Self::unlink_from_parent(node) };
+
+        // SAFETY: `node` is valid.
+        let n = unsafe { &*node };
+        let mut escaped_children = Vec::new();
+        let ext_tokens;
+        let was_cancelled;
+        {
+            let _ng = n.lock.lock();
+            on_mark_dead();
+            // SeqCst publishes `DEAD` BEFORE scanning shards `0..8`, pairing with sharded `link_child`.
+            let prev = n.flags.fetch_or(CANCEL_FLAG_DEAD, LoomOrdering::SeqCst);
+            was_cancelled = (prev & CANCEL_FLAG_CANCELLED) != 0;
+            // SAFETY: Protected by `n.lock`.
+            ext_tokens = unsafe { std::mem::take(&mut (*n.parent_link.get()).ext_tokens) };
+
+            if (prev & CANCEL_FLAG_SHARDED) == 0 {
+                // SAFETY: Holding `n.lock`.
+                let ic = unsafe { &mut *n.inline_children.get() };
+                let mut cur = ic.head;
+                ic.head = ptr::null_mut();
+                ic.count = 0;
+                while !cur.is_null() {
+                    // SAFETY: Holding `n.lock`, protecting inline `list_links`.
+                    let next = unsafe {
+                        let ll = &mut *(*cur).list_links.get();
+                        let next = ll.next;
+                        ll.prev = ptr::null_mut();
+                        ll.next = ptr::null_mut();
+                        next
+                    };
+                    // SAFETY: `cur` is valid; Level 2 -> Level 4 (`cur.lock`).
+                    let cn = unsafe { &*cur };
+                    let c_gen = {
+                        let _cg = cn.lock.lock();
+                        // SAFETY: Protected by `cn.lock`.
+                        unsafe {
+                            let cpl = &mut *cn.parent_link.get();
+                            cpl.parent = ptr::null_mut();
+                            cpl.parent_gen = 0;
+                            cpl.parent_shard = CANCEL_SHARD_NONE;
+                        }
+                        cn.generation.load(LoomOrdering::Acquire)
+                    };
+                    if !was_cancelled {
+                        escaped_children.push((cur, c_gen));
+                    }
+                    cur = next;
+                }
+            } else {
+                let shards_ptr = n.shards.load(LoomOrdering::Acquire);
+                if !shards_ptr.is_null() {
+                    // SAFETY: `shards_ptr` is valid for the slab's lifetime.
+                    let shards_ref = unsafe { &*shards_ptr };
+                    for shard in shards_ref {
+                        let _sg = shard.lock.lock();
+                        // SAFETY: Holding `shard.lock`.
+                        let mut cur = unsafe {
+                            let head = *shard.head.get();
+                            *shard.head.get() = ptr::null_mut();
+                            *shard.count.get() = 0;
+                            head
+                        };
+                        while !cur.is_null() {
+                            // SAFETY: Holding `shard.lock`, protecting shard `list_links`.
+                            let next = unsafe {
+                                let ll = &mut *(*cur).list_links.get();
+                                let next = ll.next;
+                                ll.prev = ptr::null_mut();
+                                ll.next = ptr::null_mut();
+                                next
+                            };
+                            // SAFETY: `cur` is valid; Level 3 -> Level 4 (`cur.lock`).
+                            let cn = unsafe { &*cur };
+                            let c_gen = {
+                                let _cg = cn.lock.lock();
+                                // SAFETY: Protected by `cn.lock`.
+                                unsafe {
+                                    let cpl = &mut *cn.parent_link.get();
+                                    cpl.parent = ptr::null_mut();
+                                    cpl.parent_gen = 0;
+                                    cpl.parent_shard = CANCEL_SHARD_NONE;
+                                }
+                                cn.generation.load(LoomOrdering::Acquire)
+                            };
+                            if !was_cancelled {
+                                escaped_children.push((cur, c_gen));
+                            }
+                            cur = next;
+                        }
+                    }
+                }
+            }
+        }
+
+        FinishCancelOutcome {
+            escaped_children,
+            grandparent,
+            ext_tokens,
+            was_cancelled,
+        }
+    }
+}
+
+// ============================================================================
+// Explicit CancelToken (baml.spawn.CancelToken — Lazily Allocated Only When Used)
 // ============================================================================
 
 struct CancelTokenState {
@@ -49,16 +909,20 @@ struct CancelTokenState {
     tasks: Vec<(*mut BexTask, u32)>,
 }
 
+// SAFETY: `CancelTokenState` is exclusively accessed while holding `CancelTokenInner::state`.
 unsafe impl Send for CancelTokenState {}
 
-/// Shared backing state for `baml.spawn.CancelToken` and every [`BexTask`]'s
-/// implicit cancellation token.
+/// Shared backing state for explicit `baml.spawn.CancelToken` (`CancelToken.new`
+/// and `CancelToken.any`). Plain `spawn { ... }` tasks do NOT allocate this;
+/// they use the zero-alloc inline [`CancelNode`] embedded in [`BexTask`].
 pub struct CancelTokenInner {
     cancelled: AtomicBool,
     state: Mutex<CancelTokenState>,
 }
 
+// SAFETY: Interior state is synchronized by `cancelled` atomic and `state` mutex.
 unsafe impl Send for CancelTokenInner {}
+// SAFETY: Concurrent access is synchronized by `cancelled` atomic and `state` mutex.
 unsafe impl Sync for CancelTokenInner {}
 
 impl CancelTokenInner {
@@ -286,7 +1150,7 @@ impl PermitHandle {
     }
 }
 
-/// Entry in the FIFO semaphore admission queue (either a single-semaphore
+/// Entry in the per-semaphore FIFO admission queues (either a single-semaphore
 /// `PermitHold` or a multi-semaphore `Plan.semaphores` spawn waiter).
 enum SemWaitEntry {
     Single(Arc<PermitHold>),
@@ -300,17 +1164,20 @@ enum SemWaitEntry {
 }
 
 unsafe impl Send for SemWaitEntry {}
+unsafe impl Sync for SemWaitEntry {}
 
 struct SemRegistry {
     next_id: AtomicU64,
-    /// Global FIFO queue across all semaphores for deadlock-free atomic multi-semaphore
-    /// admission combined with single-semaphore `acquire` / `with`.
-    waiters: Mutex<VecDeque<SemWaitEntry>>,
+    /// Per-semaphore FIFO waiter queues keyed by `SemaphoreInner::id`.
+    /// Multi-semaphore waiters are indexed under each required semaphore ID (shared `Arc`)
+    /// so release only inspects waiters for the released semaphores (`O(W_s)` instead of `O(W * K)`)
+    /// and ungrantable multi-semaphore waiters NEVER block free semaphores!
+    waiters_by_sem: Mutex<HashMap<u64, VecDeque<Arc<SemWaitEntry>>>>,
 }
 
 /// Coordinates FIFO single- and multi-semaphore admission for a [`crate::Scheduler`].
 ///
-/// The internal lock is held ONLY for O(waiters) in-memory counter checks — NEVER
+/// The internal lock is held ONLY for per-semaphore counter checks — NEVER
 /// across GC, allocations, or BAML execution.
 /// Normalized list of `(semaphore, required_slot_count)` pairs sorted by ID.
 pub type SemaphoreNeedList = Vec<(Arc<SemaphoreInner>, usize)>;
@@ -327,7 +1194,7 @@ impl SemaphoreCoordinator {
         Arc::new(Self {
             reg: SemRegistry {
                 next_id: AtomicU64::new(1),
-                waiters: Mutex::new(VecDeque::new()),
+                waiters_by_sem: Mutex::new(HashMap::new()),
             },
         })
     }
@@ -339,27 +1206,12 @@ impl SemaphoreCoordinator {
     }
 
     /// Implements `Semaphore._admit`: immediately takes a free slot if available
-    /// and no earlier waiter is blocked on `sem`, otherwise enqueues a [`PermitHold`].
+    /// (free capacity is never head-of-line blocked by ungrantable multi-semaphore waiters),
+    /// otherwise enqueues a [`PermitHold`] on `waiters_by_sem[sem.id]`.
     pub fn admit_single(&self, sem: &Arc<SemaphoreInner>) -> Arc<PermitHold> {
-        let mut queue = self.reg.waiters.lock().unwrap();
-        let has_earlier = queue.iter().any(|entry| match entry {
-            SemWaitEntry::Single(h) => {
-                !h.released.load(Ordering::Relaxed) && h.semaphore.id == sem.id
-            }
-            SemWaitEntry::MultiSpawn {
-                semaphores,
-                admitted,
-                withdrawn,
-                ..
-            } => {
-                !admitted.load(Ordering::Relaxed)
-                    && !withdrawn.load(Ordering::Relaxed)
-                    && semaphores.iter().any(|(s, _)| s.id == sem.id)
-            }
-        });
-
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let active = sem.active.load(Ordering::Relaxed);
-        if !has_earlier && active < sem.capacity {
+        if active < sem.capacity {
             sem.active.store(active + 1, Ordering::Release);
             return Arc::new(PermitHold {
                 semaphore: Arc::clone(sem),
@@ -376,7 +1228,9 @@ impl SemaphoreCoordinator {
             waiter: Mutex::new(None),
         });
         sem.queued.fetch_add(1, Ordering::Release);
-        queue.push_back(SemWaitEntry::Single(Arc::clone(&hold)));
+        map.entry(sem.id)
+            .or_default()
+            .push_back(Arc::new(SemWaitEntry::Single(Arc::clone(&hold))));
         hold
     }
 
@@ -388,7 +1242,7 @@ impl SemaphoreCoordinator {
         task: *mut BexTask,
         task_gen: u32,
     ) -> bool {
-        let _queue = self.reg.waiters.lock().unwrap();
+        let _map = self.reg.waiters_by_sem.lock().unwrap();
         if hold.admitted.load(Ordering::Acquire) {
             return true;
         }
@@ -400,29 +1254,33 @@ impl SemaphoreCoordinator {
     /// returning any `(task, gen)` pairs newly admitted by the freed slot.
     pub fn release_single(&self, hold: &Arc<PermitHold>) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         if hold.released.swap(true, Ordering::AcqRel) {
             return to_wake;
         }
         *hold.waiter.lock().unwrap() = None;
 
+        let sem_id = hold.semaphore.id;
         if hold.admitted.load(Ordering::Acquire) {
             let prev = hold.semaphore.active.fetch_sub(1, Ordering::AcqRel);
             debug_assert!(prev >= 1);
-            Self::drain_eligible(&mut queue, &mut to_wake);
+            Self::drain_eligible_for_sems(&mut map, &[sem_id], &mut to_wake);
         } else {
-            // Withdraw from queue without touching active_count.
             let mut removed = false;
-            queue.retain(|entry| match entry {
-                SemWaitEntry::Single(h) if Arc::ptr_eq(h, hold) => {
-                    removed = true;
-                    false
+            if let Some(q) = map.get_mut(&sem_id) {
+                q.retain(|entry| match entry.as_ref() {
+                    SemWaitEntry::Single(h) if Arc::ptr_eq(h, hold) => {
+                        removed = true;
+                        false
+                    }
+                    _ => true,
+                });
+                if q.is_empty() {
+                    map.remove(&sem_id);
                 }
-                _ => true,
-            });
+            }
             if removed {
                 hold.semaphore.queued.fetch_sub(1, Ordering::AcqRel);
-                Self::drain_eligible(&mut queue, &mut to_wake);
             }
         }
         to_wake
@@ -440,7 +1298,6 @@ impl SemaphoreCoordinator {
         task: *mut BexTask,
         task_gen: u32,
     ) -> Result<SemaphoreNeedList, (SemaphoreNeedList, Arc<AtomicBool>)> {
-        // Aggregate counts per unique semaphore ID in deterministic ascending ID order.
         let mut grouped: Vec<(Arc<SemaphoreInner>, usize)> = Vec::with_capacity(raw_sems.len());
         for s in raw_sems {
             if let Some((_, count)) = grouped.iter_mut().find(|(existing, _)| existing.id == s.id) {
@@ -451,30 +1308,10 @@ impl SemaphoreCoordinator {
         }
         grouped.sort_by_key(|(s, _)| s.id);
 
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
         let can_admit_now = grouped.iter().all(|(sem, needed)| {
             let active = sem.active.load(Ordering::Relaxed);
             active.saturating_add(*needed) <= sem.capacity
-        }) && !queue.iter().any(|entry| {
-            // Respect FIFO: do not bypass an earlier live waiter on any of these semaphores.
-            match entry {
-                SemWaitEntry::Single(h) => {
-                    !h.released.load(Ordering::Relaxed)
-                        && grouped.iter().any(|(s, _)| s.id == h.semaphore.id)
-                }
-                SemWaitEntry::MultiSpawn {
-                    semaphores,
-                    admitted,
-                    withdrawn,
-                    ..
-                } => {
-                    !admitted.load(Ordering::Relaxed)
-                        && !withdrawn.load(Ordering::Relaxed)
-                        && semaphores
-                            .iter()
-                            .any(|(s, _)| grouped.iter().any(|(g, _)| g.id == s.id))
-                }
-            }
         });
 
         if can_admit_now {
@@ -484,18 +1321,20 @@ impl SemaphoreCoordinator {
             return Ok(grouped);
         }
 
-        // Queue without holding any slots; increment `queued` on each required semaphore.
         for (sem, _) in &grouped {
             sem.queued.fetch_add(1, Ordering::Release);
         }
         let admitted = Arc::new(AtomicBool::new(false));
-        queue.push_back(SemWaitEntry::MultiSpawn {
+        let entry = Arc::new(SemWaitEntry::MultiSpawn {
             semaphores: grouped.clone(),
             task,
             task_gen,
             admitted: Arc::clone(&admitted),
             withdrawn: Arc::new(AtomicBool::new(false)),
         });
+        for (sem, _) in &grouped {
+            map.entry(sem.id).or_default().push_back(Arc::clone(&entry));
+        }
         Err((grouped, admitted))
     }
 
@@ -509,36 +1348,47 @@ impl SemaphoreCoordinator {
         admitted_flag: &Arc<AtomicBool>,
     ) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
+        let mut decremented_queued = false;
         let mut found_in_queue = false;
-        queue.retain(|entry| match entry {
-            SemWaitEntry::MultiSpawn {
-                semaphores,
-                task: t,
-                task_gen: g,
-                admitted,
-                withdrawn,
-            } if *t == task && *g == task_gen => {
-                found_in_queue = true;
-                withdrawn.store(true, Ordering::Release);
-                if !admitted.load(Ordering::Acquire) {
-                    for (sem, _) in semaphores {
-                        sem.queued.fetch_sub(1, Ordering::AcqRel);
+
+        for (sem, _) in sems {
+            if let Some(q) = map.get_mut(&sem.id) {
+                q.retain(|entry| match entry.as_ref() {
+                    SemWaitEntry::MultiSpawn {
+                        semaphores,
+                        task: t,
+                        task_gen: g,
+                        admitted,
+                        withdrawn,
+                    } if *t == task && *g == task_gen => {
+                        found_in_queue = true;
+                        withdrawn.store(true, Ordering::Release);
+                        if !decremented_queued && !admitted.load(Ordering::Acquire) {
+                            decremented_queued = true;
+                            for (s, _) in semaphores {
+                                s.queued.fetch_sub(1, Ordering::AcqRel);
+                            }
+                        }
+                        false
                     }
+                    _ => true,
+                });
+                if q.is_empty() {
+                    map.remove(&sem.id);
                 }
-                false
             }
-            _ => true,
-        });
+        }
 
         if !found_in_queue && admitted_flag.swap(false, Ordering::AcqRel) {
-            // Already admitted before cancellation ran: release the granted slots!
+            let mut sem_ids = Vec::with_capacity(sems.len());
             for (sem, count) in sems {
                 let prev = sem.active.fetch_sub(*count, Ordering::AcqRel);
                 debug_assert!(prev >= *count);
+                sem_ids.push(sem.id);
             }
+            Self::drain_eligible_for_sems(&mut map, &sem_ids, &mut to_wake);
         }
-        Self::drain_eligible(&mut queue, &mut to_wake);
         to_wake
     }
 
@@ -552,29 +1402,41 @@ impl SemaphoreCoordinator {
             return Vec::new();
         }
         let mut to_wake = Vec::new();
-        let mut queue = self.reg.waiters.lock().unwrap();
+        let mut map = self.reg.waiters_by_sem.lock().unwrap();
+        let mut sem_ids = Vec::with_capacity(sems.len());
         for (sem, count) in sems {
             let prev = sem.active.fetch_sub(*count, Ordering::AcqRel);
             debug_assert!(prev >= *count);
+            sem_ids.push(sem.id);
         }
-        Self::drain_eligible(&mut queue, &mut to_wake);
+        Self::drain_eligible_for_sems(&mut map, &sem_ids, &mut to_wake);
         to_wake
     }
 
-    /// Scans `queue` in FIFO order, granting any entry whose required semaphores
-    /// currently have enough free slots (without letting later entries starve
-    /// an earlier waiter for the same semaphore).
-    fn drain_eligible(queue: &mut VecDeque<SemWaitEntry>, to_wake: &mut Vec<(*mut BexTask, u32)>) {
-        let mut blocked_sem_ids: Vec<u64> = Vec::new();
-        let mut idx = 0;
-        while idx < queue.len() {
-            let action = match &queue[idx] {
-                SemWaitEntry::Single(hold) => {
-                    if hold.released.load(Ordering::Acquire) {
-                        Some(true) // drop stale
-                    } else if blocked_sem_ids.contains(&hold.semaphore.id) {
-                        None
-                    } else {
+    /// Grants eligible waiters indexed under `sem_ids` without allowing ungrantable
+    /// multi-semaphore waiters to head-of-line block free capacity on other semaphores.
+    fn drain_eligible_for_sems(
+        map: &mut HashMap<u64, VecDeque<Arc<SemWaitEntry>>>,
+        sem_ids: &[u64],
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) {
+        let mut granted_multis: Vec<Arc<SemWaitEntry>> = Vec::new();
+
+        for &sem_id in sem_ids {
+            let Some(queue) = map.get_mut(&sem_id) else {
+                continue;
+            };
+            let mut idx = 0;
+            while idx < queue.len() {
+                let entry = Arc::clone(&queue[idx]);
+                match entry.as_ref() {
+                    SemWaitEntry::Single(hold) => {
+                        if hold.released.load(Ordering::Acquire)
+                            || hold.admitted.load(Ordering::Acquire)
+                        {
+                            queue.remove(idx);
+                            continue;
+                        }
                         let active = hold.semaphore.active.load(Ordering::Relaxed);
                         if active < hold.semaphore.capacity {
                             hold.semaphore.active.store(active + 1, Ordering::Release);
@@ -583,33 +1445,23 @@ impl SemaphoreCoordinator {
                             if let Some(target) = hold.waiter.lock().unwrap().take() {
                                 to_wake.push(target);
                             }
-                            Some(true) // admitted & remove
+                            queue.remove(idx);
                         } else {
-                            blocked_sem_ids.push(hold.semaphore.id);
-                            None
+                            // Semaphore is now full: no further waiters on `sem_id` can fit.
+                            break;
                         }
                     }
-                }
-                SemWaitEntry::MultiSpawn {
-                    semaphores,
-                    task,
-                    task_gen,
-                    admitted,
-                    withdrawn,
-                } => {
-                    if withdrawn.load(Ordering::Acquire) {
-                        Some(true)
-                    } else if semaphores
-                        .iter()
-                        .any(|(s, _)| blocked_sem_ids.contains(&s.id))
-                    {
-                        for (s, _) in semaphores {
-                            if !blocked_sem_ids.contains(&s.id) {
-                                blocked_sem_ids.push(s.id);
-                            }
+                    SemWaitEntry::MultiSpawn {
+                        semaphores,
+                        task,
+                        task_gen,
+                        admitted,
+                        withdrawn,
+                    } => {
+                        if withdrawn.load(Ordering::Acquire) || admitted.load(Ordering::Acquire) {
+                            queue.remove(idx);
+                            continue;
                         }
-                        None
-                    } else {
                         let all_fit = semaphores.iter().all(|(s, needed)| {
                             s.active.load(Ordering::Relaxed).saturating_add(*needed) <= s.capacity
                         });
@@ -620,23 +1472,33 @@ impl SemaphoreCoordinator {
                             }
                             admitted.store(true, Ordering::SeqCst);
                             to_wake.push((*task, *task_gen));
-                            Some(true)
-                        } else {
-                            for (s, _) in semaphores {
-                                if !blocked_sem_ids.contains(&s.id) {
-                                    blocked_sem_ids.push(s.id);
-                                }
+                            queue.remove(idx);
+                            if semaphores.len() > 1 {
+                                granted_multis.push(entry);
                             }
-                            None
+                        } else {
+                            // Ungrantable multi-semaphore waiter: skip without blocking free slots!
+                            idx += 1;
                         }
                     }
                 }
-            };
+            }
+            if queue.is_empty() {
+                map.remove(&sem_id);
+            }
+        }
 
-            if action == Some(true) {
-                queue.remove(idx);
-            } else {
-                idx += 1;
+        // Eagerly prune newly admitted multi-semaphore entries from their other semaphore queues.
+        for granted in granted_multis {
+            if let SemWaitEntry::MultiSpawn { semaphores, .. } = granted.as_ref() {
+                for (s, _) in semaphores {
+                    if let Some(q) = map.get_mut(&s.id) {
+                        q.retain(|e| !Arc::ptr_eq(e, &granted));
+                        if q.is_empty() {
+                            map.remove(&s.id);
+                        }
+                    }
+                }
             }
         }
     }
@@ -739,7 +1601,7 @@ unsafe impl Send for AtomicWaitTicket {}
 unsafe impl Sync for AtomicWaitTicket {}
 
 struct LockSlot {
-    owner: *mut BexTask,
+    owner: BexTaskRef,
     depth: u32,
 }
 
@@ -747,10 +1609,14 @@ unsafe impl Send for LockSlot {}
 
 struct AtomicTableInner {
     locks: HashMap<u32, LockSlot>,
-    waiters: VecDeque<Arc<AtomicWaitTicket>>,
+    /// Per-key FIFO waiter queues (`HashMap<key_id, VecDeque<Arc<AtomicWaitTicket>>>`).
+    /// Multi-key tickets are indexed under each of their `needed_ids` so lock release
+    /// inspects ONLY waiters on the released keys (`O(W_k)`) and ungrantable multi-key
+    /// waiters NEVER block free keys or deadlock canonical-order nested `atomic`!
+    waiters_by_key: HashMap<u32, VecDeque<Arc<AtomicWaitTicket>>>,
 }
 
-/// Reentrant per-[`BexTask`] canonical-order lock table powering `baml.sync.atomic`.
+/// Reentrant per-[`BexTaskRef`] canonical-order lock table powering `baml.sync.atomic`.
 pub struct AtomicLockTable {
     next_identity_id: AtomicU32,
     inner: Mutex<AtomicTableInner>,
@@ -765,7 +1631,7 @@ impl AtomicLockTable {
             next_identity_id: AtomicU32::new(1),
             inner: Mutex::new(AtomicTableInner {
                 locks: HashMap::new(),
-                waiters: VecDeque::new(),
+                waiters_by_key: HashMap::new(),
             }),
         }
     }
@@ -777,11 +1643,12 @@ impl AtomicLockTable {
     }
 
     /// Implements `baml.sync._enter`:
-    /// - Immediately increments `depth` for any key ID already held by `task`.
-    /// - If ALL remaining key IDs are free and have no earlier queued waiter,
-    ///   acquires all of them immediately and returns `None`.
+    /// - Immediately increments `depth` for any key ID already held by `(task, task_gen)`.
+    /// - If ALL remaining key IDs are free, acquires all of them immediately and returns `None`
+    ///   (free keys are NEVER blocked by ungrantable multi-key waiters, preventing nested
+    ///   canonical-order `atomic` deadlocks!).
     /// - Otherwise enqueues an [`AtomicWaitTicket`] (holding NONE of the remaining
-    ///   keys while waiting) and returns `Some(ticket)`.
+    ///   keys while waiting) indexed under each needed key and returns `Some(ticket)`.
     pub fn enter(
         &self,
         task: *mut BexTask,
@@ -791,11 +1658,12 @@ impl AtomicLockTable {
         if ids.is_empty() {
             return None;
         }
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
         let mut needed = Vec::new();
         for &id in ids {
             if let Some(slot) = guard.locks.get_mut(&id)
-                && slot.owner == task
+                && slot.owner == owner
             {
                 slot.depth += 1;
             } else {
@@ -806,24 +1674,10 @@ impl AtomicLockTable {
             return None;
         }
 
-        let all_free = needed
-            .iter()
-            .all(|id| guard.locks.get(id).is_none_or(|s| s.owner.is_null()));
-        let blocked_by_earlier = guard.waiters.iter().any(|w| {
-            !w.granted.load(Ordering::Relaxed)
-                && !w.cancelled.load(Ordering::Relaxed)
-                && w.needed_ids.iter().any(|id| needed.contains(id))
-        });
-
-        if all_free && !blocked_by_earlier {
+        let all_free = needed.iter().all(|id| !guard.locks.contains_key(id));
+        if all_free {
             for id in needed {
-                guard.locks.insert(
-                    id,
-                    LockSlot {
-                        owner: task,
-                        depth: 1,
-                    },
-                );
+                guard.locks.insert(id, LockSlot { owner, depth: 1 });
             }
             return None;
         }
@@ -835,7 +1689,13 @@ impl AtomicLockTable {
             granted: AtomicBool::new(false),
             cancelled: AtomicBool::new(false),
         });
-        guard.waiters.push_back(Arc::clone(&ticket));
+        for &id in &ticket.needed_ids {
+            guard
+                .waiters_by_key
+                .entry(id)
+                .or_default()
+                .push_back(Arc::clone(&ticket));
+        }
         Some(ticket)
     }
 
@@ -845,102 +1705,143 @@ impl AtomicLockTable {
         ticket.granted.load(Ordering::SeqCst)
     }
 
-    /// Withdraws a cancelled wait ticket from the queue (if not yet granted),
-    /// returning any subsequent waiters that became eligible.
+    /// Withdraws a cancelled wait ticket from its indexed key queues.
     pub fn cancel_ticket(&self, ticket: &Arc<AtomicWaitTicket>) -> Vec<(*mut BexTask, u32)> {
-        let mut to_wake = Vec::new();
         let mut guard = self.inner.lock().unwrap();
         ticket.cancelled.store(true, Ordering::Release);
-        guard.waiters.retain(|w| !Arc::ptr_eq(w, ticket));
-        Self::grant_eligible(&mut guard, &mut to_wake);
-        to_wake
+        for &id in &ticket.needed_ids {
+            if let Some(q) = guard.waiters_by_key.get_mut(&id) {
+                q.retain(|w| !Arc::ptr_eq(w, ticket));
+                if q.is_empty() {
+                    guard.waiters_by_key.remove(&id);
+                }
+            }
+        }
+        Vec::new()
     }
 
     /// Implements `baml.sync._exit`: decrements one level of hold for every key in `ids`
-    /// currently held by `task` (skipping keys not held, e.g., when `_wait` was cancelled),
-    /// and grants eligible queued tickets in FIFO order.
-    pub fn exit(&self, task: *mut BexTask, ids: &[u32]) -> Vec<(*mut BexTask, u32)> {
+    /// currently held by `(task, task_gen)` and grants eligible queued tickets indexed
+    /// on the released keys.
+    pub fn exit(&self, task: *mut BexTask, task_gen: u32, ids: &[u32]) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         if ids.is_empty() {
             return to_wake;
         }
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
-        let mut released_any = false;
+        let mut released_keys = Vec::new();
         for &id in ids {
             if let Some(slot) = guard.locks.get_mut(&id)
-                && slot.owner == task
+                && slot.owner == owner
             {
                 slot.depth -= 1;
                 if slot.depth == 0 {
                     guard.locks.remove(&id);
-                    released_any = true;
+                    released_keys.push(id);
                 }
             }
         }
-        if released_any {
-            Self::grant_eligible(&mut guard, &mut to_wake);
+        if !released_keys.is_empty() {
+            Self::grant_eligible_for_keys(&mut guard, &released_keys, &mut to_wake);
         }
         to_wake
     }
 
     /// Releases any leftover locks AND cancels/removes any queued wait tickets
-    /// owned by `task` on abnormal task termination, waking newly eligible waiters.
-    pub fn release_all_for_task(&self, task: *mut BexTask) -> Vec<(*mut BexTask, u32)> {
+    /// owned by `(task, task_gen)` on abnormal task termination, waking newly eligible waiters.
+    pub fn release_all_for_task(
+        &self,
+        task: *mut BexTask,
+        task_gen: u32,
+    ) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
+        let owner = BexTaskRef::new(task, task_gen);
         let mut guard = self.inner.lock().unwrap();
-        let before_locks = guard.locks.len();
-        guard.locks.retain(|_, slot| slot.owner != task);
-        let mut removed_waiters = false;
-        guard.waiters.retain(|w| {
-            if w.task == task {
-                w.cancelled.store(true, Ordering::Release);
-                removed_waiters = true;
+        let mut released_keys = Vec::new();
+        guard.locks.retain(|&id, slot| {
+            if slot.owner == owner {
+                released_keys.push(id);
                 false
             } else {
                 true
             }
         });
-        if guard.locks.len() != before_locks || removed_waiters {
-            Self::grant_eligible(&mut guard, &mut to_wake);
+        guard.waiters_by_key.retain(|_, q| {
+            q.retain(|w| {
+                if w.task == task && w.task_gen == task_gen {
+                    w.cancelled.store(true, Ordering::Release);
+                    false
+                } else {
+                    true
+                }
+            });
+            !q.is_empty()
+        });
+        if !released_keys.is_empty() {
+            Self::grant_eligible_for_keys(&mut guard, &released_keys, &mut to_wake);
         }
         to_wake
     }
 
-    fn grant_eligible(guard: &mut AtomicTableInner, to_wake: &mut Vec<(*mut BexTask, u32)>) {
-        let mut blocked_ids: Vec<u32> = Vec::new();
-        let mut idx = 0;
-        while idx < guard.waiters.len() {
-            let ticket = Arc::clone(&guard.waiters[idx]);
-            if ticket.cancelled.load(Ordering::Acquire) || ticket.granted.load(Ordering::Acquire) {
-                guard.waiters.remove(idx);
+    fn grant_eligible_for_keys(
+        guard: &mut AtomicTableInner,
+        released_keys: &[u32],
+        to_wake: &mut Vec<(*mut BexTask, u32)>,
+    ) {
+        let mut granted_multis: Vec<Arc<AtomicWaitTicket>> = Vec::new();
+
+        for &key in released_keys {
+            if guard.locks.contains_key(&key) {
                 continue;
             }
-            let hits_blocked = ticket.needed_ids.iter().any(|id| blocked_ids.contains(id));
-            let all_free = !hits_blocked
-                && ticket
+            let Some(q) = guard.waiters_by_key.get_mut(&key) else {
+                continue;
+            };
+            let mut idx = 0;
+            while idx < q.len() {
+                let ticket = Arc::clone(&q[idx]);
+                if ticket.cancelled.load(Ordering::Acquire)
+                    || ticket.granted.load(Ordering::Acquire)
+                {
+                    q.remove(idx);
+                    continue;
+                }
+                let all_free = ticket
                     .needed_ids
                     .iter()
-                    .all(|id| guard.locks.get(id).is_none_or(|s| s.owner.is_null()));
-            if all_free {
-                for &id in &ticket.needed_ids {
-                    guard.locks.insert(
-                        id,
-                        LockSlot {
-                            owner: ticket.task,
-                            depth: 1,
-                        },
-                    );
+                    .all(|id| !guard.locks.contains_key(id));
+                if all_free {
+                    let owner = BexTaskRef::new(ticket.task, ticket.task_gen);
+                    for &id in &ticket.needed_ids {
+                        guard.locks.insert(id, LockSlot { owner, depth: 1 });
+                    }
+                    ticket.granted.store(true, Ordering::SeqCst);
+                    to_wake.push((ticket.task, ticket.task_gen));
+                    q.remove(idx);
+                    if ticket.needed_ids.len() > 1 {
+                        granted_multis.push(ticket);
+                    }
+                    // `key` is now held by `ticket`; stop scanning `key`.
+                    break;
                 }
-                ticket.granted.store(true, Ordering::SeqCst);
-                to_wake.push((ticket.task, ticket.task_gen));
-                guard.waiters.remove(idx);
-            } else {
-                for &id in &ticket.needed_ids {
-                    if !blocked_ids.contains(&id) {
-                        blocked_ids.push(id);
+                // Ungrantable multi-key waiter: skip without blocking `key`!
+                idx += 1;
+            }
+            if q.is_empty() {
+                guard.waiters_by_key.remove(&key);
+            }
+        }
+
+        // Eagerly prune granted multi-key tickets from their other key queues.
+        for ticket in granted_multis {
+            for &id in &ticket.needed_ids {
+                if let Some(q) = guard.waiters_by_key.get_mut(&id) {
+                    q.retain(|w| !Arc::ptr_eq(w, &ticket));
+                    if q.is_empty() {
+                        guard.waiters_by_key.remove(&id);
                     }
                 }
-                idx += 1;
             }
         }
     }

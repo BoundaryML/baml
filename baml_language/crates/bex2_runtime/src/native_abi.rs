@@ -4,7 +4,10 @@
 use std::{
     ffi::c_void,
     ptr::{self, NonNull},
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicPtr, Ordering},
+    },
 };
 
 use bex2_abi::{
@@ -15,7 +18,11 @@ use bex2_heap::RootVisitor;
 use bex2_heap_types::{
     ArrayObject, ClassObject, RustInstanceData, RustPayloadVTable, ThinPtr, Value,
 };
-use bex2_scheduler::{BexTask, Scheduler, SchedulerWakeGate};
+use bex2_scheduler::{
+    BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
+    get_or_init_io_poller, io_poller_state, register_io_poller_raw, register_native_async_ops,
+    register_net_wait_ops,
+};
 
 use crate::static_materialize::{
     MaterializedProgram, MaterializedWellKnown, materialize_static_metadata,
@@ -606,8 +613,11 @@ unsafe fn visit_async_op_roots(head: *mut c_void, visitor: &mut dyn RootVisitor)
     }
 }
 
-impl Drop for NativeAsyncOp {
-    fn drop(&mut self) {
+impl NativeAsyncOp {
+    /// Unlinks `self` from its owner's intrusive `active_async_op` chain and clears
+    /// its `roots` vector. Must be called while the owning worker is in `RUNNING`
+    /// (never concurrently with Stop-The-World GC root tracing).
+    fn unlink_from_owner(&mut self) {
         let self_ptr = ptr::from_mut(self).cast::<c_void>();
         if !self.owner_head.is_null() {
             unsafe {
@@ -624,12 +634,44 @@ impl Drop for NativeAsyncOp {
             self.owner_head = ptr::null_mut();
             self.prev_op = ptr::null_mut();
         }
+        self.roots.clear();
+    }
+}
+
+impl Drop for NativeAsyncOp {
+    fn drop(&mut self) {
+        self.unlink_from_owner();
         if !self.fut_ptr.is_null() {
             let p = std::mem::replace(&mut self.fut_ptr, ptr::null_mut());
             unsafe { (self.drop_fn)(p) };
         }
     }
 }
+
+unsafe extern "C" fn baml_native_rt_async_drop_on_worker(
+    worker_header: *mut OSWorkerHeader,
+    op_ptr: *mut c_void,
+) {
+    if op_ptr.is_null() {
+        return;
+    }
+    // Unlink from `task.active_async_op` while in `RUNNING` so STW GC can never
+    // race with unlinking or freeing `AsyncRootTable`, then drop the Rust future
+    // inside `SAFEPOINT_IN_NATIVE` so a slow `Future::drop` cannot stall GC.
+    let mut op = unsafe { Box::from_raw(op_ptr.cast::<NativeAsyncOp>()) };
+    op.unlink_from_owner();
+    if !worker_header.is_null() {
+        let worker = unsafe { &mut *worker_header };
+        worker.in_native(move || drop(op));
+    } else {
+        drop(op);
+    }
+}
+
+static NATIVE_ASYNC_OPS: NativeAsyncOps = NativeAsyncOps {
+    poll: baml_native_rt_async_poll,
+    drop_op: baml_native_rt_async_drop_on_worker,
+};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_start(
@@ -639,6 +681,10 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     drop_fn: NativeAsyncDropFn,
 ) -> *mut c_void {
     register_async_op_root_visitor(visit_async_op_roots);
+    // Ensure `bex2_scheduler`'s naked `baml_rt_async_await` has poll/drop callbacks registered.
+    // SAFETY: `NATIVE_ASYNC_OPS` is `'static`.
+    unsafe { register_native_async_ops(&raw const NATIVE_ASYNC_OPS) };
+
     let w = unsafe { &mut *worker };
     let wake_gate = Scheduler::from_worker(w).map(Scheduler::wake_gate);
     let task = w.ext.current_task.cast::<BexTask>();
@@ -711,6 +757,111 @@ pub unsafe extern "C" fn baml_native_rt_async_root_get(
     }
 }
 
+/// Stores an immediate synchronous completion result for `Bep092CallAbi::Async`
+/// into `worker.ext.async_fast_result` and returns null (`op_ptr == null`) so
+/// compiled code bypasses `baml_rt_async_await` and `SwitchFrame` entirely.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_set_async_fast_result(
+    worker: *mut OSWorker,
+    val: *const Value,
+) -> *mut c_void {
+    if !worker.is_null() && !val.is_null() {
+        // SAFETY: Valid `OSWorker` and `Value` pointer from synchronous fast-path shim.
+        let w = unsafe { &mut *worker };
+        w.ext.async_fast_result = unsafe { *val };
+    }
+    ptr::null_mut()
+}
+
+/// Returns `1` if the active `BexTask` on `worker` currently has its cancellation
+/// flag set, `0` otherwise. Used by optimistic non-blocking fast paths so cancelled
+/// tasks defer cleanly to `baml_rt_async_await` (which honors `shield { ... }`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_task_is_cancelled(worker: *mut OSWorker) -> u8 {
+    if worker.is_null() {
+        return 0;
+    }
+    // SAFETY: Valid `OSWorker`; `current_task` is either null or the active `BexTask`.
+    let w = unsafe { &*worker };
+    let task = w.ext.current_task.cast::<BexTask>();
+    if task.is_null() {
+        0
+    } else {
+        // SAFETY: `task` is currently executing on this `OSWorker`.
+        u8::from(unsafe { (*task).is_cancelled() })
+    }
+}
+
+// ============================================================================
+// Process-Wide Singleton IoPollerOps & NetWaitOps Hooks (Shared Across Staticlibs)
+// ============================================================================
+
+/// Registers the process-wide [`IoPollerOps`] vtable and singleton `state` pointer.
+/// Returns `1` if newly registered, `0` if already registered.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_io_poller(
+    ops: *const IoPollerOps,
+    state: *mut c_void,
+) -> u8 {
+    // SAFETY: Caller guarantees `ops` is `'static` and `state` is valid for process lifetime.
+    u8::from(unsafe { register_io_poller_raw(ops, state) })
+}
+
+/// Returns the process-wide singleton `IoPollerOps` state pointer (null if unregistered).
+///
+/// Shared across all linked `libstd_*.a` staticlibs so `std_net`, `std_http`,
+/// `std_ws`, and `std_process` all share ONE `BexNetPoller` instance.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_io_poller_state() -> *mut c_void {
+    io_poller_state()
+}
+
+/// Atomically returns the existing singleton `IoPollerOps` state or initializes it
+/// once via `init_fn` while registering `ops`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_io_poller_get_or_init(
+    init_fn: unsafe extern "C" fn() -> *mut c_void,
+    ops: *const IoPollerOps,
+) -> *mut c_void {
+    // SAFETY: Caller guarantees `init_fn` returns a valid singleton state and `ops` is `'static`.
+    unsafe { get_or_init_io_poller(init_fn, ops) }
+}
+
+/// Registers the process-wide [`NetWaitOps`] hooks used by naked `baml_rt_net_wait`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_register_net_wait_ops(ops: *const NetWaitOps) {
+    // SAFETY: Caller guarantees `ops` is `'static`.
+    unsafe { register_net_wait_ops(ops) };
+}
+
+static GLOBAL_BLOCKING_POOL: AtomicPtr<c_void> = AtomicPtr::new(ptr::null_mut());
+static GLOBAL_BLOCKING_POOL_INIT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Atomically returns the process-wide singleton `bex2_blocking::BlockingPool`
+/// pointer or initializes it once via `init_fn`.
+///
+/// Shared across all linked `libstd_*.a` staticlibs (`std_fs`, `std_net`,
+/// `std_io`, `std_http`, etc.) so a compiled BAML binary creates **at most one**
+/// `BlockingPool`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_blocking_pool_get_or_init(
+    init_fn: unsafe extern "C" fn() -> *mut c_void,
+) -> *mut c_void {
+    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    let _g = GLOBAL_BLOCKING_POOL_INIT_LOCK.lock().unwrap();
+    let existing = GLOBAL_BLOCKING_POOL.load(Ordering::Acquire);
+    if !existing.is_null() {
+        return existing;
+    }
+    // SAFETY: Caller guarantees `init_fn` returns a valid `'static` singleton pointer.
+    let state = unsafe { init_fn() };
+    GLOBAL_BLOCKING_POOL.store(state, Ordering::Release);
+    state
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_async_poll(
     worker_header: *mut OSWorkerHeader,
@@ -742,8 +893,18 @@ pub unsafe extern "C" fn baml_native_rt_async_poll(
 
     let status = unsafe { poll_fn(fut_ptr, waker_data, worker, out_value) };
     if status != NATIVE_ASYNC_WAIT {
-        // Completed (`DONE` or `THREW`): drop `NativeAsyncOp` (unlinks roots + calls `drop_fn`).
-        unsafe { drop(Box::from_raw(op_ptr.cast::<NativeAsyncOp>())) };
+        let mark = worker.root_mark();
+        let out_root = if status == NATIVE_ASYNC_DONE && !out_value.is_null() {
+            Some(worker.push_root(unsafe { *out_value }))
+        } else {
+            None
+        };
+        // Completed (`DONE` or `THREW`): unlink roots in `RUNNING`, then drop `fut_ptr` in `IN_NATIVE`.
+        unsafe { baml_native_rt_async_drop_on_worker(worker_header, op_ptr) };
+        if let Some(slot) = out_root {
+            unsafe { *out_value = worker.get_root(slot) };
+        }
+        worker.pop_roots_to(mark);
     }
     status
 }

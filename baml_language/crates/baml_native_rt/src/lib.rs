@@ -24,6 +24,8 @@ use std::{
 };
 
 pub use baml_type;
+#[cfg(feature = "tokio")]
+pub use bex2_tokio_compat::{TokioBridge, TokioTask, tokio_spawn, tokio_spawn_blocking};
 
 thread_local! {
     /// Active worker context while polling a native async future on this OS thread.
@@ -1011,6 +1013,33 @@ impl<'s> AsyncCx<'s> {
         };
         f(&mut agc)
     }
+
+    /// Spawns a Tokio-coupled async future onto the opt-in [`TokioBridge`] runtime,
+    /// returning a drop-cancellable [`TokioTask`].
+    ///
+    /// Available only when a user crate explicitly enables the `baml_native_rt/tokio`
+    /// feature. First-party `std_*` crates never enable this feature.
+    #[cfg(feature = "tokio")]
+    #[inline]
+    pub fn tokio_spawn<F>(&self, fut: F) -> TokioTask<F::Output>
+    where
+        F: Future + Send + 'static,
+        F::Output: Send + 'static,
+    {
+        TokioBridge::tokio_spawn(fut)
+    }
+
+    /// Spawns a blocking closure onto the opt-in [`TokioBridge`] blocking pool,
+    /// returning a drop-cancellable [`TokioTask`].
+    #[cfg(feature = "tokio")]
+    #[inline]
+    pub fn tokio_spawn_blocking<F, T>(&self, f: F) -> TokioTask<T>
+    where
+        F: FnOnce() -> T + Send + 'static,
+        T: Send + 'static,
+    {
+        TokioBridge::tokio_spawn_blocking(f)
+    }
 }
 
 impl<'s, 'gc> AsyncGc<'s, 'gc> {
@@ -1287,6 +1316,11 @@ mod ffi {
         pub(crate) fn baml_native_rt_waker_wake(data: *const c_void);
         pub(crate) fn baml_native_rt_waker_wake_by_ref(data: *const c_void);
         pub(crate) fn baml_native_rt_waker_drop(data: *const c_void);
+        pub(crate) fn baml_native_rt_set_async_fast_result(
+            ctx: *mut BamlCtx,
+            val: *const RawVal,
+        ) -> *mut c_void;
+        pub(crate) fn baml_native_rt_task_is_cancelled(ctx: *mut BamlCtx) -> u8;
     }
 }
 
@@ -3067,6 +3101,38 @@ pub mod __glue {
     }
 
     // ── Direct-Poll Async Wrappers ───────────────────────────────────────────
+
+    /// Stores an immediate synchronous completion result into `worker.ext.async_fast_result`
+    /// and returns null (`op_ptr == null`) so compiled code skips `baml_rt_async_await`.
+    #[inline]
+    pub unsafe fn set_async_fast_result(ctx: *mut BamlCtx, val: RawVal) -> *mut c_void {
+        unsafe { ffi::baml_native_rt_set_async_fast_result(ctx, &raw const val) }
+    }
+
+    /// Returns `true` if the active `BexTask` on `ctx` currently has its cancel flag set.
+    #[inline]
+    pub unsafe fn task_is_cancelled(ctx: *mut BamlCtx) -> bool {
+        unsafe { ffi::baml_native_rt_task_is_cancelled(ctx) != 0 }
+    }
+
+    /// Allocates a BAML `uint8array` (`BytesObject`) directly from `bytes`.
+    #[inline]
+    pub unsafe fn alloc_bytes_raw(ctx: *mut BamlCtx, bytes: &[u8]) -> RawVal {
+        let mut out = RawVal::NULL;
+        unsafe { ffi::baml_native_rt_alloc_bytes(ctx, bytes.as_ptr(), bytes.len(), &raw mut out) };
+        out
+    }
+
+    /// Sets an exception (or panic) on `ctx` and returns null (`op_ptr == null`).
+    #[inline]
+    pub unsafe fn set_exception_raw(
+        ctx: *mut BamlCtx,
+        err_raw: RawVal,
+        is_panic: bool,
+    ) -> *mut c_void {
+        unsafe { ffi::baml_native_rt_set_exception(ctx, &raw const err_raw, is_panic) };
+        ptr::null_mut()
+    }
 
     struct BoxedAsyncState<F, Extra> {
         fut: Pin<Box<F>>,
