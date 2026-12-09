@@ -1668,8 +1668,8 @@ pub unsafe fn call_trampoline_in_task(
                 out,
                 ptr::null(),
                 0,
-            )
-        };
+            );
+        }
         worker
     };
     unsafe { reload_live_worker(task, post) }

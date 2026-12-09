@@ -30,8 +30,8 @@ use crate::{
     UnsupportedMir,
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
-        CompiledSymbols, RuntimeCallSpec, cleanup_hook_sig, eq_hook_sig, program_init_sig,
-        trampoline_sig, unary_hook_sig,
+        CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, eq_hook_sig,
+        program_init_sig, trampoline_sig, unary_hook_sig,
     },
 };
 
@@ -1334,6 +1334,84 @@ pub(crate) fn build_program_init(
         pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
         restore_pinned_if_external(&mut builder, saved_pinned, mutator);
         builder.ins().return_(&[]);
+        builder.finalize(frontend_config);
+    }
+
+    func
+}
+
+/// Builds the exported C `main(argc: c_int, argv: *const *const c_char) -> c_int`
+/// entrypoint for packed BAML executables, forwarding directly to `baml_rt_main`.
+pub(crate) fn build_c_main(
+    symbols: &CompiledSymbols,
+    fb_ctx: &mut FunctionBuilderContext,
+    frontend_config: TargetFrontendConfig,
+) -> ir::Function {
+    let (c_main_fn, rt_main_fn) = symbols
+        .c_main_fn
+        .expect("build_c_main called only when c_main_fn is declared");
+    let mut func = ir::Function::with_name_signature(
+        ir::UserFuncName::user(0, c_main_fn.as_u32()),
+        c_main_sig(symbols.c_conv),
+    );
+
+    let rt_main_ref = symbols.decls.import_func_in_func(rt_main_fn, &mut func);
+    let program_init_ref = symbols
+        .decls
+        .import_func_in_func(symbols.program_init_fn, &mut func);
+    let export_table_gv = symbols
+        .decls
+        .import_data_in_func(symbols.export_table_data, &mut func);
+    let pack_dispatch_gv = symbols
+        .decls
+        .import_data_in_func(symbols.pack_dispatch_data, &mut func);
+    let stack_maps_gv = symbols
+        .decls
+        .import_data_in_func(symbols.stack_maps_data, &mut func);
+    let unwind_table_gv = symbols
+        .decls
+        .import_data_in_func(symbols.unwind_table_data, &mut func);
+    let global_count_gv = symbols
+        .decls
+        .import_data_in_func(symbols.global_count_data, &mut func);
+
+    {
+        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+
+        let params = builder.block_params(entry);
+        let argc = params[0];
+        let argv = params[1];
+
+        let export_table = builder.ins().symbol_value(types::I64, export_table_gv);
+        let pack_dispatch = builder.ins().symbol_value(types::I64, pack_dispatch_gv);
+        let stack_maps = builder.ins().symbol_value(types::I64, stack_maps_gv);
+        let unwind_table = builder.ins().symbol_value(types::I64, unwind_table_gv);
+        let init_fn = builder.ins().func_addr(types::I64, program_init_ref);
+        let global_count_ptr = builder.ins().symbol_value(types::I64, global_count_gv);
+        let global_count =
+            builder
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), global_count_ptr, 0);
+
+        let call = builder.ins().call(
+            rt_main_ref,
+            &[
+                argc,
+                argv,
+                export_table,
+                pack_dispatch,
+                stack_maps,
+                unwind_table,
+                init_fn,
+                global_count,
+            ],
+        );
+        let exit_code = builder.inst_results(call)[0];
+        builder.ins().return_(&[exit_code]);
         builder.finalize(frontend_config);
     }
 

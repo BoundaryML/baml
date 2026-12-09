@@ -154,7 +154,7 @@ const _: () = {
     assert!(offset_of!(SwitchFrame, d15) == 168);
 };
 
-/// Documented x86_64 SysV `SwitchFrame` layout (80 bytes, `r15` NOT saved).
+/// Documented `x86_64` `SysV` `SwitchFrame` layout (80 bytes, `r15` NOT saved).
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
@@ -166,7 +166,7 @@ pub struct SwitchFrame {
     pub res_hdr: usize,  // +32  rax on resume
     pub res_pay: usize,  // +40  rdx on resume
     pub fp_ctrl: u64,    // +48  mxcsr | x87_fcw
-    pub _pad: usize,     // +56
+    pub pad: usize,      // +56
     pub saved_fp: usize, // +64  saved rbp
     pub ret_pc: usize,   // +72  return address
 }
@@ -174,7 +174,7 @@ pub struct SwitchFrame {
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 pub const SWITCH_FRAME_SIZE: usize = 80;
 
-/// Documented x86_64 Windows MSVC `SwitchFrame` layout (256 bytes, `r15` NOT saved).
+/// Documented `x86_64` Windows MSVC `SwitchFrame` layout (256 bytes, `r15` NOT saved).
 #[cfg(all(target_arch = "x86_64", windows))]
 #[repr(C, align(16))]
 #[derive(Debug, Clone, Copy, Default)]
@@ -189,7 +189,7 @@ pub struct SwitchFrame {
     pub res_hdr: usize,      // +208
     pub res_pay: usize,      // +216
     pub fp_ctrl: u64,        // +224
-    pub _pad: usize,         // +232
+    pub pad: usize,          // +232
     pub saved_fp: usize,     // +240
     pub ret_pc: usize,       // +248
 }

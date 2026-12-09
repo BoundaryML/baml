@@ -44,6 +44,7 @@ enum CompileJob {
     EqHook(CraneliftFuncId, CompiledFuncId, HookSelfKind),
     CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
+    CMain,
 }
 
 struct ScheduledJob {
@@ -226,7 +227,8 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     // 1. Reachability closure + deterministic symbol pre-declaration.
     let reach = reach::analyze(program, roots);
-    let symbols = CompiledSymbols::declare(&mut module, program, &reach, c_conv, true)?;
+    let symbols =
+        CompiledSymbols::declare(&mut module, program, &reach, c_conv, true, pack.is_some())?;
 
     // 2. Build the complete list of compilation jobs.
     let anchor_specs = symbols.all_anchor_specs(&reach);
@@ -338,6 +340,13 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
+    if let Some((main_fn, _)) = symbols.c_main_fn {
+        jobs.push(ScheduledJob {
+            cl_func_id: main_fn,
+            weight: 2,
+            job: CompileJob::CMain,
+        });
+    }
 
     // 3. Longest-first scheduling for balanced parallel utilization.
     jobs.sort_by(|a, b| {
@@ -425,6 +434,9 @@ pub(crate) fn compile_program_with_isa_overrides(
                     .map_err(CompileError::UnsupportedMir)?,
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
+                    }
+                    CompileJob::CMain => {
+                        trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
                     }
                 };
 

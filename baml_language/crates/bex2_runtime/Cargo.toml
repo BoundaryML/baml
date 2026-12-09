@@ -18,7 +18,8 @@ default = [  ]
 checks = [ "bex2_heap/checks", "bex2_scheduler/checks" ]
 # Enables full-heap generational GC invariant verification and dead-memory poisoning.
 gc_verifier = [ "bex2_heap/gc_verifier", "bex2_scheduler/gc_verifier" ]
-# Exports the C `main` entrypoint forwarding to `baml_rt_main` for linked executables.
+# Retained for build-script compatibility; C `main` forwarding to `baml_rt_main`
+# is emitted directly by `baml_cranelift` for packed executables.
 entry = [  ]
 
 [lints]

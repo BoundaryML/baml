@@ -354,7 +354,7 @@ mod stub_impl {
 
     /// Context switch stub for non-`aarch64` targets.
     ///
-    /// See `mn-threading-architecture.md` §5.2 for the exact 80-byte x86_64 SysV
+    /// See `mn-threading-architecture.md` §5.2 for the exact 80-byte `x86_64` `SysV`
     /// and 256-byte Windows x64 MSVC (+ TEB swap) `SwitchFrame` assembly layouts.
     pub unsafe extern "C" fn enter_task(_worker: *mut OSWorker, _task: *mut BexTask) {
         unimplemented!(

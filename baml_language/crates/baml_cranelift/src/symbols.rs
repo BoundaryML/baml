@@ -794,6 +794,9 @@ pub(crate) struct CompiledSymbols {
 
     /// Exported `baml_program_init` function.
     pub program_init_fn: CraneliftFuncId,
+    /// Exported C `main` entrypoint and imported `baml_rt_main` target, emitted
+    /// only for standalone packed executables (`pack.is_some()`).
+    pub c_main_fn: Option<(CraneliftFuncId, CraneliftFuncId)>,
     /// Exported `.rodata` root symbols.
     pub export_table_data: DataId,
     pub pack_dispatch_data: DataId,
@@ -900,6 +903,28 @@ pub(crate) fn program_init_sig(c_conv: CallConv) -> Signature {
     sig
 }
 
+/// C-ABI signature for the exported `main` entrypoint:
+/// `(argc: c_int, argv: *const *const c_char) -> c_int`.
+pub(crate) fn c_main_sig(c_conv: CallConv) -> Signature {
+    let mut sig = Signature::new(c_conv);
+    sig.params.push(AbiParam::new(types::I32));
+    sig.params.push(AbiParam::new(types::I64));
+    sig.returns.push(AbiParam::new(types::I32));
+    sig
+}
+
+/// C-ABI signature for `baml_rt_main`:
+/// `(argc: c_int, argv: *const *const c_char, export_table, pack_dispatch, stack_maps, unwind_table, init_fn, global_count) -> c_int`.
+fn rt_main_sig(c_conv: CallConv) -> Signature {
+    let mut sig = Signature::new(c_conv);
+    sig.params.push(AbiParam::new(types::I32));
+    for _ in 0..7 {
+        sig.params.push(AbiParam::new(types::I64));
+    }
+    sig.returns.push(AbiParam::new(types::I32));
+    sig
+}
+
 impl CompiledSymbols {
     /// Pre-declares all functions and static data symbols in deterministic order.
     pub(crate) fn declare<M: Module>(
@@ -908,6 +933,7 @@ impl CompiledSymbols {
         reach: &ReachableSet,
         c_conv: CallConv,
         colocated: bool,
+        emit_c_main: bool,
     ) -> EmitResult<Self> {
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
 
@@ -1106,6 +1132,15 @@ impl CompiledSymbols {
         let init_sig = program_init_sig(c_conv);
         let program_init_fn =
             module.declare_function(PROGRAM_INIT_SYMBOL, Linkage::Export, &init_sig)?;
+        let c_main_fn = if emit_c_main {
+            let rt_sig = rt_main_sig(c_conv);
+            let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
+            let main_sig = c_main_sig(c_conv);
+            let main_id = module.declare_function("main", Linkage::Export, &main_sig)?;
+            Some((main_id, rt_main_id))
+        } else {
+            None
+        };
         let export_table_data =
             module.declare_data(EXPORT_TABLE_SYMBOL, Linkage::Export, false, false)?;
         let pack_dispatch_data =
@@ -1155,6 +1190,7 @@ impl CompiledSymbols {
             class_hook_funcs,
             bep092_rust_funcs,
             program_init_fn,
+            c_main_fn,
             export_table_data,
             pack_dispatch_data,
             stack_maps_data,
