@@ -1229,8 +1229,10 @@ fn nb50_preempt_monitor_poller_claim_wakes_idle_worker_zero_latency() {
     let mock_ptr = ptr::from_ref(&*mock).cast_mut().cast::<c_void>();
     unsafe { sched.set_local_io_poller(&raw const OPS, mock_ptr) };
 
-    // Ensure at least `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed since process epoch
-    // (`last_netpoll_ns == 0`).
+    // Warm the process monotonic clock epoch before sleeping so at least
+    // `NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has elapsed (`last_netpoll_ns == 0`) even
+    // when running isolated in a fresh `nextest` process.
+    let _ = bex2_scheduler::monotonic_now_ns();
     thread::sleep(Duration::from_millis(4));
 
     // Calling `try_poll_io_from_preempt_monitor` invokes `poll_nonblocking`, releases `poller_claimed`
