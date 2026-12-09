@@ -1,6 +1,6 @@
 import type { Redis } from '@upstash/redis';
 import { NextResponse } from 'next/server';
-import { getRedis, listQuestions } from '@/lib/aiesyd26-questions';
+import { getRedis, readBoard } from '@/lib/aiesyd26-questions';
 
 export function error(message: string, status: number) {
   return NextResponse.json({ error: message }, { status });
@@ -16,8 +16,8 @@ export function redisOr503(): Redis | NextResponse {
  * waiting out the shared cache on GET.
  */
 export async function board(redis: Redis, status = 200) {
-  return NextResponse.json(
-    { questions: await listQuestions(redis) },
-    { headers: { 'Cache-Control': 'no-store' }, status },
-  );
+  return NextResponse.json(await readBoard(redis), {
+    headers: { 'Cache-Control': 'no-store' },
+    status,
+  });
 }
