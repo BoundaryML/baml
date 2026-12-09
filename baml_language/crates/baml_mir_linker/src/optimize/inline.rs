@@ -35,7 +35,7 @@ use super::{
     rewrite_locals_in_statement, rewrite_locals_in_terminator, walk_statement_type_slots,
     walk_terminator_type_slots,
 };
-use crate::types::PackageIdx;
+use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 
 /// The largest callee copied into a caller, in statements plus terminators.
 pub const MAX_CALLEE_SIZE: usize = 24;
@@ -76,8 +76,10 @@ struct InlineContext<'a> {
 /// `funcs`, reusing a prebuilt [`ImplIndex`]. Returns a per-function mask of
 /// whether inlining modified that function (or any of its lambdas).
 pub(crate) fn inline_funcs(
+    packages: &[LinkedPackage],
     impl_index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
+    hotswap: bool,
 ) -> Vec<bool> {
     // 1. Parallel pre-pass: extract compact metadata for every function.
     let meta: Vec<FuncInlineMeta> = funcs
@@ -106,9 +108,15 @@ pub(crate) fn inline_funcs(
     let eligible: Vec<(FuncId, CalleeSnapshot)> = funcs
         .par_iter()
         .enumerate()
-        .filter_map(|(idx, (_, lf))| {
+        .filter_map(|(idx, (pkg_idx, lf))| {
             let func_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
             if meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
+                return None;
+            }
+            // With hot swapping on, a save can replace any ordinary (user)
+            // function, so only language/stdlib package bodies may be copied
+            // into callers.
+            if hotswap && !matches!(packages[pkg_idx.as_usize()].kind, PackageKind::Language(_)) {
                 return None;
             }
             let mir = &lf.body;

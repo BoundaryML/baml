@@ -27,6 +27,7 @@ baml_compiler2_hir = { workspace = true }
 baml_compiler2_hir_ty = { workspace = true }
 baml_compiler2_mir = { workspace = true }
 baml_compiler_diagnostics = { workspace = true }
+baml_env = { workspace = true }
 baml_linker = { workspace = true }
 baml_linker_types = { workspace = true }
 baml_mir_linker = { workspace = true }

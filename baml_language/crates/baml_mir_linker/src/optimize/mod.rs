@@ -63,6 +63,15 @@ const MAX_FIXPOINT_ITERS: usize = 32;
 ///   loop rotation) + type-change settling + operand-prefix materialization
 ///   + RPO reordering.
 pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
+    optimize_with_options(program, opt, false);
+}
+
+/// Optimize `program` in place according to `opt`.
+///
+/// When `hotswap` is `true`, non-stdlib (`PackageKind::Ordinary`) callees are
+/// never inlined into callers so hot-swap redirects installed on user functions
+/// remain observable on every call.
+pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hotswap: bool) {
     if opt == OptLevel::Zero {
         return;
     }
@@ -86,6 +95,7 @@ pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
     };
 
     let LinkedMirProgram {
+        packages,
         type_defs,
         globals,
         funcs,
@@ -103,7 +113,7 @@ pub fn optimize(program: &mut LinkedMirProgram, opt: OptLevel) {
             }
         });
     } else {
-        let inlined = inline::inline_funcs(&impl_index, funcs);
+        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {

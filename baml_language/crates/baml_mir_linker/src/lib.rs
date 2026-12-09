@@ -34,7 +34,7 @@ mod tests;
 
 pub use optimize::{
     inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
-    optimize,
+    optimize, optimize_with_options,
 };
 pub use types::{
     LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageEdge,

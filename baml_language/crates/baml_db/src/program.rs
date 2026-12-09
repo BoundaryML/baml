@@ -429,7 +429,7 @@ fn compile_program_bcu(
         .collect();
 
     let mut linked = baml_mir_linker::link(&inputs, root_idx)?;
-    baml_mir_linker::optimize(&mut linked, opt);
+    baml_mir_linker::optimize_with_options(&mut linked, opt, baml_env::hotswap_enabled());
     let mut program = emit_linked_program(&linked, opt)?;
     program.source_content_hash = Some(project_source_content_hash(db, root));
     Ok(program)

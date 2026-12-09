@@ -305,8 +305,10 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     let _14: string[]
     let _15: unknown[]
     let _16: bool
-    let _17: string[]
-    let _18: unknown[]
+    let _17: ai.errors.PromptRenderError
+    let _18: baml.panics.AllocFailure | baml.panics.AssertionFailed | baml.panics.Cancelled | baml.panics.DivisionByZero | baml.panics.Exit | baml.panics.HostContractViolation | baml.panics.HostUnavailable | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.StackOverflow | baml.panics.Unreachable | baml.panics.UserPanic
+    let _19: string[]
+    let _20: unknown[]
 
     bb0 [unwind bb3]: {
         _4 = []: string[];
@@ -323,10 +325,10 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     bb1 [unwind bb3]: {
         _12 = copy _4;
         _13 = copy _5;
-        _17 = copy _12;
-        _18 = copy _13;
-        _14 = copy _17;
-        _15 = copy _18;
+        _19 = copy _12;
+        _20 = copy _13;
+        _14 = copy _19;
+        _15 = copy _20;
         _0 = call const fn ai.internal.assemble_llm_prompt(copy _14, copy _15) -> [bb2, unwind: bb3];
     }
 
@@ -340,7 +342,9 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     }
 
     bb4 [handling bb3]: {
-        unreachable;
+        _18 = copy _2;
+        _17 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _18 };
+        throw copy _17;
     }
 
     bb5 [handling bb3]: {
@@ -985,8 +989,10 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     let _33: string[]
     let _34: unknown[]
     let _35: bool
-    let _36: string[]
-    let _37: unknown[]
+    let _36: ai.errors.PromptRenderError
+    let _37: baml.panics.AllocFailure | baml.panics.AssertionFailed | baml.panics.Cancelled | baml.panics.DivisionByZero | baml.panics.Exit | baml.panics.HostContractViolation | baml.panics.HostUnavailable | baml.panics.IndexOutOfBounds | baml.panics.InvalidFieldAccess | baml.panics.MapKeyNotFound | baml.panics.NegativeBitShift | baml.panics.SdkPanic | baml.panics.StackOverflow | baml.panics.Unreachable | baml.panics.UserPanic
+    let _38: string[]
+    let _39: unknown[]
 
     bb0 [unwind bb8]: {
         _4 = ai.internal.SpecCtx { copy _1 };
@@ -1039,10 +1045,10 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     bb6 [unwind bb8]: {
         _31 = copy _5;
         _32 = copy _6;
-        _36 = copy _31;
-        _37 = copy _32;
-        _33 = copy _36;
-        _34 = copy _37;
+        _38 = copy _31;
+        _39 = copy _32;
+        _33 = copy _38;
+        _34 = copy _39;
         _0 = call const fn ai.internal.assemble_llm_prompt(copy _33, copy _34) -> [bb7, unwind: bb8];
     }
 
@@ -1056,7 +1062,9 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     }
 
     bb9 [handling bb8]: {
-        unreachable;
+        _37 = copy _2;
+        _36 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _37 };
+        throw copy _36;
     }
 
     bb10 [handling bb8]: {

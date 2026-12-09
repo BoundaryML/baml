@@ -665,6 +665,7 @@ dependencies = [
  "baml_compiler2_hir_ty",
  "baml_compiler2_mir",
  "baml_compiler_diagnostics",
+ "baml_env",
  "baml_linker",
  "baml_linker_types",
  "baml_mir_linker",
