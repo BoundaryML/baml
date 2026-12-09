@@ -794,7 +794,8 @@ mod contract_rules {
             ));
             func.mir.kind = MirFunctionKind::Builtin {
                 kind: baml_compiler2_ast::BuiltinKind::Vm,
-                native_key: None,
+                native_key__vm_only: None,
+                rust: None,
             };
             assert!(rejects(
                 &resolver,

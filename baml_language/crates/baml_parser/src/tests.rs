@@ -782,3 +782,83 @@ fn upcast_is_an_ordinary_word_outside_the_view() {
         "`upcast` does not read as a plain word in:\n{differences}"
     );
 }
+
+#[test]
+fn rust_crate_syntax_parses_cleanly() {
+    use baml_syntax::nodes::{ClassDef, FunctionDef};
+
+    let source = r#"
+rust function bare() -> int
+
+//rust:async
+rust "http" function get(url: string) -> string
+
+rust class Bare {}
+
+rust "http" class Response {
+    rust function status(self) -> int
+    rust "other" function helper() -> int
+    rust "http" function headers(self) -> string
+}
+
+class Plain {
+    rust: string,
+    rust "http" function fetch(self) -> string
+}
+"#;
+    let parsed = parse(source);
+    assert_eq!(parsed.errors, [], "expected zero parse errors");
+
+    let tree = &parsed.tree;
+    let classes: Vec<_> = tree
+        .arenas()
+        .ids::<ClassDef>()
+        .map(|id| {
+            let c = tree.get(id);
+            let name = tree.token_text(tree.get(c.name.unwrap()).token.idx);
+            let rust_crate = c
+                .rust_crate
+                .map(|lit| tree.token_text(tree.get(lit).token.idx));
+            (name, c.rust.is_some(), rust_crate)
+        })
+        .collect();
+    assert_eq!(
+        classes,
+        vec![
+            ("Bare", true, None),
+            ("Response", true, Some("\"http\"")),
+            ("Plain", false, None),
+        ]
+    );
+
+    let funcs: Vec<_> = tree
+        .arenas()
+        .ids::<FunctionDef>()
+        .map(|id| {
+            let f = tree.get(id);
+            let name = tree.token_text(tree.get(f.name.unwrap()).token.idx);
+            let rust_crate = f
+                .rust_crate
+                .map(|lit| tree.token_text(tree.get(lit).token.idx));
+            (name, f.modifier.is_some(), rust_crate)
+        })
+        .collect();
+    assert_eq!(
+        funcs,
+        vec![
+            ("bare", true, None),
+            ("get", true, Some("\"http\"")),
+            ("status", true, None),
+            ("helper", true, Some("\"other\"")),
+            ("headers", true, Some("\"http\"")),
+            ("fetch", true, Some("\"http\"")),
+        ]
+    );
+
+    // `builtin` never takes a crate name.
+    let bad_builtin = parse("builtin \"http\" function nope() -> int\n");
+    assert!(
+        !bad_builtin.errors.is_empty(),
+        "expected parse error for `builtin \"http\" function`"
+    );
+}

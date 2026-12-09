@@ -10,7 +10,7 @@ pub mod legacy_vm_bridge;
 
 use std::fmt;
 
-use baml_base::Name;
+use baml_base::{Name, RustDirectives};
 pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, StructuralInterface};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
@@ -279,8 +279,18 @@ impl MirFunctionBody {
     }
 }
 
+/// Disjoint native metadata for a `rust function` declaration.
+#[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct RustFnMeta {
+    /// `None` for bare `rust function` (default crate); `Some(name)` for `rust "<name>" function`.
+    pub crate_name: Option<Name>,
+    /// `//rust:async`, `//rust:gc`
+    pub directives: RustDirectives,
+}
+
 /// Whether a MIR function has a bytecode body or is a Rust-bound builtin.
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
+#[allow(non_snake_case)]
 pub enum MirFunctionKind {
     /// Has a body that will be compiled to bytecode.
     Bytecode(MirFunctionBody),
@@ -289,7 +299,11 @@ pub enum MirFunctionKind {
         kind: BuiltinKind,
         /// Native-dispatch key for `rust function` / IO `rust function`
         /// bodies, carried here so backends do not need Salsa `native_key_for`.
-        native_key: Option<String>,
+        native_key__vm_only: Option<String>,
+        /// Native metadata for `rust function` declarations (`Some(...)` for
+        /// every `rust function`, `None` for `builtin function` compiler
+        /// intrinsics).
+        rust: Option<RustFnMeta>,
     },
 }
 

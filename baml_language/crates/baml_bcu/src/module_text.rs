@@ -389,36 +389,42 @@ fn fmt_local_class(
         }
         write!(f, ">")?;
     }
-    let mut flags = Vec::new();
+    let mut flags: Vec<Cow<'static, str>> = Vec::new();
     if class.stream_done {
-        flags.push("stream_done");
+        flags.push(Cow::Borrowed("stream_done"));
     }
     if class.redact {
-        flags.push("redact");
+        flags.push(Cow::Borrowed("redact"));
     }
     if class.is_panic {
-        flags.push("panic");
+        flags.push(Cow::Borrowed("panic"));
     }
     if let Some(media_kind) = class.media {
-        flags.push(match media_kind {
+        flags.push(Cow::Borrowed(match media_kind {
             baml_type::MediaKind::Image => "media(image)",
             baml_type::MediaKind::Audio => "media(audio)",
             baml_type::MediaKind::Video => "media(video)",
             baml_type::MediaKind::Pdf => "media(pdf)",
             baml_type::MediaKind::Generic => "media(generic)",
-        });
+        }));
     }
     match class.declared_crossing {
         ClassCrossing::Fields => {}
-        ClassCrossing::Opaque => flags.push("crossing(opaque)"),
-        ClassCrossing::Stream => flags.push("crossing(stream)"),
-        ClassCrossing::FunctionSpec => flags.push("crossing(function_spec)"),
-        ClassCrossing::Media(_) => flags.push("crossing(media)"),
-        ClassCrossing::Prompt => flags.push("crossing(prompt)"),
-        ClassCrossing::HostValue => flags.push("crossing(host_value)"),
+        ClassCrossing::Opaque => flags.push(Cow::Borrowed("crossing(opaque)")),
+        ClassCrossing::Stream => flags.push(Cow::Borrowed("crossing(stream)")),
+        ClassCrossing::FunctionSpec => flags.push(Cow::Borrowed("crossing(function_spec)")),
+        ClassCrossing::Media(_) => flags.push(Cow::Borrowed("crossing(media)")),
+        ClassCrossing::Prompt => flags.push(Cow::Borrowed("crossing(prompt)")),
+        ClassCrossing::HostValue => flags.push(Cow::Borrowed("crossing(host_value)")),
     }
-    if let Some(kind) = class.rust_type {
-        flags.push(kind.spelling().unwrap_or("rust_type"));
+    if let Some(kind) = class.rust_type__vm_only {
+        flags.push(Cow::Borrowed(kind.spelling().unwrap_or("rust_type")));
+    }
+    if let Some(rust_meta) = &class.rust {
+        match &rust_meta.crate_name {
+            Some(crate_name) => flags.push(Cow::Owned(format!("rust({:?})", crate_name.as_str()))),
+            None => flags.push(Cow::Borrowed("rust")),
+        }
     }
     if !flags.is_empty() {
         write!(f, " [{}]", flags.join(", "))?;
@@ -679,7 +685,11 @@ fn fmt_mir_function(
     indent: usize,
 ) -> fmt::Result {
     match &func.kind {
-        MirFunctionKind::Builtin { kind, native_key } => {
+        MirFunctionKind::Builtin {
+            kind,
+            native_key__vm_only: native_key,
+            rust,
+        } => {
             let kind_str = match kind {
                 BuiltinKind::Io => "io",
                 BuiltinKind::Vm => "vm",
@@ -690,6 +700,19 @@ fn fmt_mir_function(
             write!(f, "fn {display_name} = builtin({kind_str})")?;
             if let Some(key) = native_key {
                 write!(f, " native({key:?})")?;
+            }
+            if let Some(rust_meta) = rust {
+                let mut parts: Vec<Cow<'static, str>> = Vec::new();
+                if let Some(crate_name) = &rust_meta.crate_name {
+                    parts.push(Cow::Owned(format!("crate={:?}", crate_name.as_str())));
+                }
+                if rust_meta.directives.has(baml_base::RustDirective::Async) {
+                    parts.push(Cow::Borrowed("async"));
+                }
+                if rust_meta.directives.has(baml_base::RustDirective::Gc) {
+                    parts.push(Cow::Borrowed("gc"));
+                }
+                write!(f, " rust({})", parts.join(", "))?;
             }
             writeln!(f)
         }
@@ -1615,7 +1638,8 @@ mod tests {
                     is_panic: false,
                     declared_crossing: ClassCrossing::Fields,
                     media: None,
-                    rust_type: None,
+                    rust_type__vm_only: None,
+                    rust: None,
                     generic_param_count: 1,
                     methods: vec![
                         (Name::new("greet"), user_greet_fn),
@@ -2125,7 +2149,8 @@ mod tests {
                     span: None,
                     kind: MirFunctionKind::Builtin {
                         kind: BuiltinKind::Vm,
-                        native_key: Some("baml._equals_structural_default".to_owned()),
+                        native_key__vm_only: Some("baml._equals_structural_default".to_owned()),
+                        rust: None,
                     },
                     lambdas: Vec::new(),
                     synthetic: None,
@@ -2653,5 +2678,166 @@ mod tests {
         // RuntimeInterface sanity check with TypeDefId head.
         let _ri = RuntimeInterface::new(TypeDefId::new(2), Box::new([]), Box::new([]));
         let _sw = SwitchKey::Class(TypeDefId::new(0));
+    }
+
+    #[test]
+    fn rust_native_metadata_borsh_and_text_roundtrip() {
+        use baml_base::{RustDirective, RustDirectives};
+
+        use crate::{COMPILER_VERSION, RustClassMeta, RustFnMeta};
+
+        let mut module = BcuModule {
+            meta_digest: [0xAB; 32],
+            compiler_version: COMPILER_VERSION.to_owned(),
+            dependencies: Vec::new(),
+            files: Vec::new(),
+            file_line_starts: Vec::new(),
+            type_defs: SymbolTable::new(),
+            globals: SymbolTable::new(),
+            funcs: SymbolTable::new(),
+            impl_rules: Vec::new(),
+            global_init_order: Vec::new(),
+            init_func: None,
+            test_init: None,
+        };
+
+        module.type_defs.push_local(LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("HttpResponse"),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: Vec::new(),
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Opaque,
+                media: None,
+                rust_type__vm_only: Some(baml_base::RustPayloadKind::Foreign),
+                rust: Some(RustClassMeta {
+                    crate_name: Some(Name::new("http")),
+                }),
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        });
+        module.type_defs.push_local(LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("BareRustClass"),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: Vec::new(),
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Opaque,
+                media: None,
+                rust_type__vm_only: Some(baml_base::RustPayloadKind::Foreign),
+                rust: Some(RustClassMeta { crate_name: None }),
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        });
+
+        let make_builtin = |name: &str,
+                            kind: BuiltinKind,
+                            native_key: Option<&str>,
+                            rust: Option<RustFnMeta>| LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new(name))),
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Builtin {
+                    kind,
+                    native_key__vm_only: native_key.map(str::to_owned),
+                    rust,
+                },
+                lambdas: Vec::new(),
+                synthetic: None,
+                layout: CallLayout::positional(0),
+                signature: None,
+                origin: FunctionOrigin::Builtin,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        module.funcs.push_local(make_builtin(
+            "http_get",
+            BuiltinKind::Io,
+            Some("root.http_get"),
+            Some(RustFnMeta {
+                crate_name: Some(Name::new("http")),
+                directives: RustDirectives::NONE.with(RustDirective::Async),
+            }),
+        ));
+        module.funcs.push_local(make_builtin(
+            "gc_async_fn",
+            BuiltinKind::Vm,
+            Some("root.gc_async_fn"),
+            Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE
+                    .with(RustDirective::Async)
+                    .with(RustDirective::Gc),
+            }),
+        ));
+        module.funcs.push_local(make_builtin(
+            "bare_rust_fn",
+            BuiltinKind::Vm,
+            Some("root.bare_rust_fn"),
+            Some(RustFnMeta {
+                crate_name: None,
+                directives: RustDirectives::NONE,
+            }),
+        ));
+        module
+            .funcs
+            .push_local(make_builtin("type_of", BuiltinKind::Intrinsic, None, None));
+
+        let bytes = module.encode_artifact().expect("encode BcuModule");
+        let decoded = BcuModule::decode_artifact(&bytes).expect("decode BcuModule");
+        assert_eq!(module, decoded);
+
+        let rendered = decoded.format_text();
+        assert!(
+            rendered
+                .contains("class root.HttpResponse [crossing(opaque), rust_type, rust(\"http\")]"),
+            "missing HttpResponse rust metadata:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("class root.BareRustClass [crossing(opaque), rust_type, rust]"),
+            "missing BareRustClass rust metadata:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "fn root.http_get = builtin(io) native(\"root.http_get\") rust(crate=\"http\", async)"
+            ),
+            "missing http_get rust metadata:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "fn root.gc_async_fn = builtin(vm) native(\"root.gc_async_fn\") rust(async, gc)"
+            ),
+            "missing gc_async_fn rust metadata:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(
+                "fn root.bare_rust_fn = builtin(vm) native(\"root.bare_rust_fn\") rust()"
+            ),
+            "missing bare_rust_fn rust metadata:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("fn root.type_of = builtin(intrinsic)\n"),
+            "intrinsic should not print rust(...) metadata:\n{rendered}"
+        );
     }
 }

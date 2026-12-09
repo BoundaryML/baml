@@ -483,6 +483,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         directives: crate::ast::RustDirectives::NONE,
         effects: None,
         dispatches: None,
+        rust_crate: None,
+        rust_crate_span: None,
         trace_hook: None,
         span,
         name_span: span,
