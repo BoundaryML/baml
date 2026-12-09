@@ -223,12 +223,12 @@ svg.edges text{font:400 22px var(--sans);fill:var(--muted)}
 .o-list>li.cur .o-ch:hover{background:var(--accent-soft)}
 
 /* ---- the question board corner: on every slide, inside the canvas (deck.js, ASK) ---- */
-/* one row, the QR on the right, so it ends above y=110, where kickers and code panels start */
-.deck-ask{position:absolute;right:20px;top:16px;z-index:4;display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;
-  column-gap:12px;row-gap:7px;justify-items:end;text-decoration:none;color:var(--muted)}
-.deck-ask img{grid-column:2;grid-row:1 / 5;display:block;width:84px;height:84px;padding:5px;background:#fff;border:1.6px solid var(--rule);border-radius:10px}
-.deck-ask .deck-ask-url{grid-column:1;grid-row:2;font:500 16px/1 var(--mono);color:var(--muted)}
-.deck-ask .deck-ask-n{grid-column:1;grid-row:3;display:none;font:500 15px/1 var(--sans);padding:6px 11px;border-radius:999px;background:var(--accent-soft);
+/* one row, the QR on the right, kept short: kickers and code panels start at y=110 */
+.deck-ask{position:absolute;right:16px;top:12px;z-index:4;display:grid;grid-template-columns:auto auto;grid-template-rows:1fr auto auto 1fr;
+  column-gap:14px;row-gap:8px;justify-items:end;text-decoration:none;color:var(--muted)}
+.deck-ask img{grid-column:2;grid-row:1 / 5;display:block;width:101px;height:101px;padding:6px;background:#fff;border:1.6px solid var(--rule);border-radius:12px}
+.deck-ask .deck-ask-url{grid-column:1;grid-row:2;font:500 19px/1 var(--mono);color:var(--muted)}
+.deck-ask .deck-ask-n{grid-column:1;grid-row:3;display:none;font:500 18px/1 var(--sans);padding:7px 13px;border-radius:999px;background:var(--accent-soft);
   color:var(--accent);white-space:nowrap}
 .deck-ask.has-n .deck-ask-n{display:block}
 .deck-ask.bump .deck-ask-n{animation:ask-bump 1.2s var(--ease)}

@@ -36,7 +36,7 @@
     notes: [
       `Install BAML. On macOS that's Homebrew. On Windows or Linux, follow ba.ml/quickstart (the link at the bottom), or ask your coding agent. Check you have <code>baml-cli 0.28.0</code>. Guide: ${g("verify-setup")}.`,
       "Log in to Boundary Cloud. It opens a browser. The free tier is plenty, no credit card.",
-      "Clone the repo and check out the first tag. Every step is a git tag: fall behind, check out the next one.",
+      "Clone the repo, <code>github.com/BoundaryML/agent-workshop</code> (the link at the bottom), and check out the first tag. Every step is a git tag: fall behind, check out the next one.",
       "Install the BAML skill, so your coding agent writes BAML that matches the toolchain you have.",
       "Check the Boundary Cloud project exists and matches <code>[boundary] project</code> in <code>baml.toml</code>. A new one may get a suffix, like <code>agent-workshop-1</code>.",
       "Start the server. When you see <code>Listening</code>, open <code>http://127.0.0.1:4321</code>. Stuck on a name? <code>baml describe &lt;name&gt;</code> works for anything.",
@@ -50,7 +50,7 @@
         "baml-cli 0.28.0",
         [1, "$ baml cloud auth login"],
         [1, "# opens your browser to log in or sign up"],
-        [2, "$ git clone <workshop repo> agent-workshop && cd agent-workshop"],
+        [2, "$ git clone https://github.com/BoundaryML/agent-workshop && cd agent-workshop"],
         [2, "$ git checkout step-1"],
         [3, "$ baml agent install"],
         [3, "# writes .claude/skills/baml-core/ and .agents/skills/baml-core/"],
@@ -58,7 +58,8 @@
         [5, "$ baml run main"],
         [5, "[INFO] Listening on http://127.0.0.1:4321"],
       ], { size: 27, style: "left:140px;top:290px;width:1640px" })}
-      <a class="src" style="left:140px;top:1000px" href="https://ba.ml/quickstart" target="_blank">ba.ml/quickstart ↗</a>`,
+      <a class="src" style="left:140px;top:1000px" href="https://ba.ml/quickstart" target="_blank">ba.ml/quickstart ↗</a>
+      <a class="src" style="left:520px;top:1000px" href="https://github.com/BoundaryML/agent-workshop" target="_blank">github.com/BoundaryML/agent-workshop ↗</a>`,
   });
 
   Deck.prompt(1, {
