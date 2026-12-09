@@ -329,6 +329,9 @@ pub unsafe extern "C" fn reflect_signature(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let f_val = unsafe { arg_at(argv, 0) };
     let Ok(info) = extract_callable(w, f_val) else {
@@ -454,6 +457,12 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
     out_args_arr: *mut Value,
     out_ta_arr: *mut Value,
 ) -> *const u8 {
+    if !out_args_arr.is_null() {
+        unsafe { *out_args_arr = Value::NULL };
+    }
+    if !out_ta_arr.is_null() {
+        unsafe { *out_ta_arr = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let f_val = value_from_parts(f_hdr, f_pay);
     let args_val = value_from_parts(args_hdr, args_pay);
@@ -684,6 +693,9 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     nta: usize,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
         if !out.is_null() {
@@ -773,6 +785,9 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
     n_method_ta: usize,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_ty_val = value_from_parts(self_ty_hdr, self_ty_pay);
     let Some(self_ty) = read_type_ty(self_ty_val) else {
@@ -912,6 +927,9 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     use_receiver_tas: u8,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let Some(raw_nn) = NonNull::new(raw_fn_ptr.cast_mut().cast::<()>()) else {
         if !out.is_null() {
@@ -981,6 +999,9 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     n_method_ta: usize,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let recv = value_from_parts(recv_hdr, recv_pay);
     let Some(self_ty) = value_concrete_ty(w, recv) else {
@@ -1073,6 +1094,9 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
     nta: usize,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = value_from_parts(val_hdr, val_pay);
     if nta == 0 || ta_ptr.is_null() {

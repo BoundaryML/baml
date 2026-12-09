@@ -499,6 +499,21 @@ mod gc_guard {
     }
 
     #[inline]
+    fn zero_value_slot(builder: &mut FunctionBuilder<'_>, addr: ir::Value) {
+        let zero = builder.ins().iconst(types::I64, 0);
+        let mem = MemFlagsData::trusted();
+        builder
+            .ins()
+            .store(mem, zero, addr, i32::try_from(VALUE_HEADER_OFFSET).unwrap());
+        builder.ins().store(
+            mem,
+            zero,
+            addr,
+            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+        );
+    }
+
+    #[inline]
     fn store_value_at(
         builder: &mut FunctionBuilder<'_>,
         base: ir::Value,
@@ -606,6 +621,7 @@ mod gc_guard {
     ) -> GcVal {
         let out_slot = alloc_value_slot(builder);
         let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        zero_value_slot(builder, out_addr);
         let mut raw = expand_rt_args(builder, args_without_out);
         raw.push(out_addr);
         let _ = builder.ins().call(fref, &raw);
@@ -619,8 +635,10 @@ mod gc_guard {
     ) -> (ir::Value, ir::StackSlot, ir::StackSlot) {
         let slot1 = alloc_value_slot(builder);
         let addr1 = builder.ins().stack_addr(types::I64, slot1, 0);
+        zero_value_slot(builder, addr1);
         let slot2 = alloc_value_slot(builder);
         let addr2 = builder.ins().stack_addr(types::I64, slot2, 0);
+        zero_value_slot(builder, addr2);
         let mut raw = expand_rt_args(builder, args_without_outs);
         raw.push(addr1);
         raw.push(addr2);
@@ -639,6 +657,7 @@ mod gc_guard {
     ) -> GcVal {
         let out_slot = alloc_value_slot(builder);
         let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        zero_value_slot(builder, out_addr);
         let raw = expand_rt_args(
             builder,
             &[
@@ -664,6 +683,7 @@ mod gc_guard {
     ) -> GcVal {
         let out_slot = alloc_value_slot(builder);
         let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        zero_value_slot(builder, out_addr);
         let raw = expand_rt_args(
             builder,
             &[
@@ -689,6 +709,7 @@ mod gc_guard {
     ) -> GcVal {
         let out_slot = alloc_value_slot(builder);
         let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        zero_value_slot(builder, out_addr);
         let (ta_ptr, nta) = if fallback_targs.is_empty() {
             bound_ta.unwrap_or_else(|| {
                 let z = builder.ins().iconst(types::I64, 0);
@@ -747,6 +768,7 @@ mod gc_guard {
         let hook_out_slot = alloc_value_slot(builder);
         let step_addr = builder.ins().stack_addr(types::I64, step_slot, 0);
         let hook_out_addr = builder.ins().stack_addr(types::I64, hook_out_slot, 0);
+        zero_value_slot(builder, hook_out_addr);
 
         let mut start_args = expand_rt_args(builder, args_without_step);
         start_args.push(step_addr);
@@ -844,6 +866,7 @@ mod gc_guard {
         builder.ins().jump(ta_merge_bb, &[ta_data.into()]);
 
         builder.switch_to_block(ta_merge_bb);
+        zero_value_slot(builder, hook_out_addr);
         let m_call = builder.ins().get_pinned_reg(types::I64);
         let _ = builder.ins().call_indirect(
             trampoline_sig_ref,

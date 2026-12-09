@@ -114,6 +114,9 @@ macro_rules! export_as_type {
             argv: *const Value,
             out: *mut Value,
         ) {
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
             let w = unsafe { &mut *worker };
             let self_val = unsafe { arg_at(argv, 0) };
             let Some((ty_val, _)) = view_type_val(w, self_val, TypeKind::$kind) else {
@@ -132,8 +135,11 @@ macro_rules! export_dynamic_panic_stub {
         pub unsafe extern "C" fn $fn_name(
             worker: *mut OSWorker,
             _argv: *const Value,
-            _out: *mut Value,
+            out: *mut Value,
         ) {
+            if !out.is_null() {
+                unsafe { *out = Value::NULL };
+            }
             let w = unsafe { &mut *worker };
             crate::reflect::throw_user_panic(
                 w,
@@ -248,6 +254,9 @@ pub unsafe extern "C" fn reflect_class_fields(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
@@ -330,6 +339,9 @@ pub unsafe extern "C" fn reflect_class_metadata(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Class) else {
@@ -360,6 +372,9 @@ pub unsafe extern "C" fn reflect_class_get_field(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -436,6 +451,9 @@ pub unsafe extern "C" fn reflect_class_instantiate(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let fields_map = unsafe { arg_at(argv, 0) };
     let class_ty_val = unsafe { arg_at(argv, 1) };
@@ -601,6 +619,9 @@ pub unsafe extern "C" fn reflect_enum_get_value(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     if unsafe { value_layout(val) } != Some(ObjectLayout::EnumVariant) {
@@ -626,6 +647,9 @@ pub unsafe extern "C" fn reflect_enum_value_of(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let name_val = unsafe { arg_at(argv, 0) };
     let enum_ty_val = unsafe { arg_at(argv, 1) };
@@ -684,6 +708,9 @@ pub unsafe extern "C" fn reflect_enum_values(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
@@ -755,6 +782,9 @@ pub unsafe extern "C" fn reflect_enum_metadata(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Enum) else {
@@ -789,6 +819,9 @@ pub unsafe extern "C" fn reflect_union_new(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let arr_val = unsafe { arg_at(argv, 0) };
     let Some(elems) = read_array_elements(arr_val) else {
@@ -820,6 +853,9 @@ pub unsafe extern "C" fn reflect_union_member_types(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Union) else {
@@ -857,6 +893,9 @@ pub unsafe extern "C" fn reflect_literal_new(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     let lit = if let Some(n) = val.as_int() {
@@ -887,6 +926,9 @@ pub unsafe extern "C" fn reflect_literal_value(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Literal) else {
@@ -935,6 +977,9 @@ pub unsafe extern "C" fn reflect_array_element_type(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Array) else {
@@ -960,6 +1005,9 @@ pub unsafe extern "C" fn reflect_map_new(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let key_val = unsafe { arg_at(argv, 0) };
     let val_val = unsafe { arg_at(argv, 1) };
@@ -988,6 +1036,9 @@ pub unsafe extern "C" fn reflect_map_key_type(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Map) else {
@@ -1009,6 +1060,9 @@ pub unsafe extern "C" fn reflect_map_value_type(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Map) else {
@@ -1044,6 +1098,9 @@ pub unsafe extern "C" fn reflect_function_params(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Function) else {
@@ -1100,6 +1157,9 @@ pub unsafe extern "C" fn reflect_function_return_type(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Function) else {
@@ -1125,6 +1185,9 @@ pub unsafe extern "C" fn reflect_tuple_new(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let arr_val = unsafe { arg_at(argv, 0) };
     let elems: Box<[RealizedTy<TypeHead>]> = read_array_elements(arr_val)
@@ -1149,6 +1212,9 @@ pub unsafe extern "C" fn reflect_tuple_instantiate(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let values_arr = unsafe { arg_at(argv, 0) };
     let tuple_ty_val = unsafe { arg_at(argv, 1) };
@@ -1231,6 +1297,9 @@ pub unsafe extern "C" fn reflect_tuple_get_element(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     let idx_val = unsafe { arg_at(argv, 1) };
@@ -1277,6 +1346,9 @@ pub unsafe extern "C" fn reflect_tuple_element_types(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some((_, ty)) = view_type_val(w, self_val, TypeKind::Tuple) else {

@@ -140,6 +140,9 @@ pub unsafe extern "C" fn baml_rt_current_package(
     pkg_idx: usize,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) = program_of(w).and_then(|p| p.packages().get(pkg_idx).copied()) else {
         throw_user_panic(
@@ -165,6 +168,9 @@ pub unsafe extern "C" fn reflect_package_root(
     _argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let Some(pkg_ptr) =
         program_of(w).and_then(super::super::static_materialize::MaterializedProgram::root_package)
@@ -185,6 +191,9 @@ pub unsafe extern "C" fn reflect_package_find_class(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -229,6 +238,9 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -273,6 +285,9 @@ pub unsafe extern "C" fn reflect_package_find_interface(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -317,6 +332,9 @@ pub unsafe extern "C" fn reflect_package_find_function(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -412,6 +430,9 @@ pub unsafe extern "C" fn reflect_package_classes(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -458,6 +479,9 @@ pub unsafe extern "C" fn reflect_package_enums(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -504,6 +528,9 @@ pub unsafe extern "C" fn reflect_package_interfaces(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -550,6 +577,9 @@ pub unsafe extern "C" fn reflect_package_functions(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -597,6 +627,9 @@ pub unsafe extern "C" fn reflect_package_globals(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(pkg_ptr) = read_package_ptr(w, self_val) else {
@@ -680,6 +713,9 @@ pub unsafe extern "C" fn reflect_package_get_global(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -698,6 +734,9 @@ pub unsafe extern "C" fn reflect_package_find_global(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let name_val = unsafe { arg_at(argv, 1) };
@@ -716,6 +755,9 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     if read_package_ptr(w, self_val).is_none() {
@@ -734,8 +776,11 @@ pub unsafe extern "C" fn reflect_package_diagnostics(
 pub unsafe extern "C" fn reflect_package_with_types(
     worker: *mut OSWorker,
     _argv: *const Value,
-    _out: *mut Value,
+    out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     throw_user_panic(
         w,

@@ -36,6 +36,9 @@ pub unsafe extern "C" fn reflect_type_of_value(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
     let ty = value_concrete_ty(w, val).unwrap_or(RealizedTy::Unknown);
@@ -52,6 +55,9 @@ pub unsafe extern "C" fn reflect_type_array(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let inner = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
@@ -72,6 +78,9 @@ pub unsafe extern "C" fn reflect_type_optional(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).unwrap_or(RealizedTy::Unknown);
@@ -99,6 +108,9 @@ pub unsafe extern "C" fn reflect_type_kind(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let ty = read_type_ty(self_val).expect("reflect.Type.kind receiver must be TypeObject");
@@ -119,6 +131,9 @@ pub unsafe extern "C" fn reflect_type_to_string_impl(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let text = read_type_ty(self_val).map_or_else(|| "<type: ?>".to_owned(), |ty| ty.to_string());
@@ -135,6 +150,9 @@ pub unsafe extern "C" fn reflect_type_implements(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let other_val = unsafe { arg_at(argv, 1) };
@@ -157,6 +175,9 @@ pub unsafe extern "C" fn reflect_type_to_baml(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(ty) = read_type_ty(self_val) else {
@@ -184,6 +205,9 @@ pub unsafe extern "C" fn reflect_type_validate_renderable(
     argv: *const Value,
     out: *mut Value,
 ) {
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
     let w = unsafe { &mut *worker };
     let self_val = unsafe { arg_at(argv, 0) };
     let Some(ty) = read_type_ty(self_val) else {

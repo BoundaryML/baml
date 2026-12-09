@@ -15,8 +15,8 @@ use baml_type::{
     normalize::TypeContext, type_kind::TypeKind,
 };
 use bex2_abi::{
-    OSWorker, TAG_OBJ_GENERIC, TAG_OBJ_TYPE, array_storage_data_ptr, instance_slots_ptr,
-    tuple_data_ptr, value_as_raw_ptr, value_layout,
+    OSWorker, TAG_OBJ_TYPE, array_storage_data_ptr, instance_slots_ptr, tuple_data_ptr,
+    value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
     ArrayObject, BoundMethodObject, ClassObject, ClosureObject, EnumVariantObject,
@@ -86,7 +86,7 @@ pub(crate) fn alloc_instance_with_fields(
     fields: &[Value],
 ) -> Value {
     let inst = unsafe { w.alloc_instance(cls, type_args, fields) };
-    unsafe { Value::object(TAG_OBJ_GENERIC, inst.cast::<Object>()) }
+    unsafe { bex2_heap::instance_to_value(inst) }
 }
 
 /// Maps a [`TypeKind`] to the class name inside the root of the `reflect` package.

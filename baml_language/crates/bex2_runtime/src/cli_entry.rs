@@ -947,6 +947,12 @@ mod crash_signal_handler {
     struct AltStackBuf([u8; ALT_STACK_SIZE]);
     static mut ALT_STACK_MEM: AltStackBuf = AltStackBuf([0; ALT_STACK_SIZE]);
 
+    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+    unsafe extern "C" {
+        fn backtrace(buffer: *mut *mut c_void, size: libc::c_int) -> libc::c_int;
+        fn backtrace_symbols_fd(buffer: *const *mut c_void, size: libc::c_int, fd: libc::c_int);
+    }
+
     #[inline]
     unsafe fn siginfo_fault_addr(info: *mut libc::siginfo_t) -> usize {
         if info.is_null() {
@@ -962,22 +968,31 @@ mod crash_signal_handler {
         }
     }
 
+    #[inline]
+    fn push_bytes(buf: &mut [u8], pos: &mut usize, bytes: &[u8]) {
+        let n = bytes.len().min(buf.len() - *pos);
+        buf[*pos..*pos + n].copy_from_slice(&bytes[..n]);
+        *pos += n;
+    }
+
+    #[inline]
+    fn push_hex(buf: &mut [u8], pos: &mut usize, val: usize) {
+        const HEX: &[u8; 16] = b"0123456789abcdef";
+        for shift in (0..mem::size_of::<usize>() * 2).rev() {
+            push_bytes(buf, pos, &[HEX[(val >> (shift * 4)) & 0xF]]);
+        }
+    }
+
     unsafe extern "C" fn handle_crash_signal(
         sig: libc::c_int,
         info: *mut libc::siginfo_t,
-        _ucontext: *mut c_void,
+        ucontext: *mut c_void,
     ) {
-        const HEX: &[u8; 16] = b"0123456789abcdef";
         let fault_addr = unsafe { siginfo_fault_addr(info) };
-        let mut buf = [0u8; 96];
+        let mut buf = [0u8; 192];
         let mut pos = 0usize;
-        let mut push = |bytes: &[u8]| {
-            let n = bytes.len().min(buf.len() - pos);
-            buf[pos..pos + n].copy_from_slice(&bytes[..n]);
-            pos += n;
-        };
 
-        push(b"baml fatal signal ");
+        push_bytes(&mut buf, &mut pos, b"baml fatal signal ");
         #[allow(clippy::cast_sign_loss)]
         let mut s = sig.max(0) as u32;
         let mut dec = [0u8; 10];
@@ -995,20 +1010,51 @@ mod crash_signal_handler {
         }
         while d > 0 {
             d -= 1;
-            push(&[dec[d]]);
+            push_bytes(&mut buf, &mut pos, &[dec[d]]);
         }
-        push(match sig {
-            libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
-            libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
-            _ => b" fault_addr=0x",
-        });
-        for shift in (0..mem::size_of::<usize>() * 2).rev() {
-            push(&[HEX[(fault_addr >> (shift * 4)) & 0xF]]);
+        push_bytes(
+            &mut buf,
+            &mut pos,
+            match sig {
+                libc::SIGSEGV => b" (SIGSEGV) fault_addr=0x",
+                libc::SIGBUS => b" (SIGBUS) fault_addr=0x",
+                _ => b" fault_addr=0x",
+            },
+        );
+        push_hex(&mut buf, &mut pos, fault_addr);
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+        if !ucontext.is_null() {
+            let uc = unsafe { &*ucontext.cast::<libc::ucontext_t>() };
+            let gregs = &uc.uc_mcontext.gregs;
+            #[allow(clippy::cast_sign_loss)]
+            let (rip, rsp, rbp) = (
+                gregs[libc::REG_RIP as usize] as usize,
+                gregs[libc::REG_RSP as usize] as usize,
+                gregs[libc::REG_RBP as usize] as usize,
+            );
+            push_bytes(&mut buf, &mut pos, b" rip=0x");
+            push_hex(&mut buf, &mut pos, rip);
+            push_bytes(&mut buf, &mut pos, b" rsp=0x");
+            push_hex(&mut buf, &mut pos, rsp);
+            push_bytes(&mut buf, &mut pos, b" rbp=0x");
+            push_hex(&mut buf, &mut pos, rbp);
         }
-        push(b"\n");
+        #[cfg(not(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu")))]
+        let _ = ucontext;
+
+        push_bytes(&mut buf, &mut pos, b"\n");
 
         unsafe {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
+            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
+            {
+                let mut frames: [*mut c_void; 32] = [ptr::null_mut(); 32];
+                let n = backtrace(frames.as_mut_ptr(), 32);
+                if n > 0 {
+                    backtrace_symbols_fd(frames.as_ptr(), n, 2);
+                }
+            }
             libc::_exit(128 + sig);
         }
     }
