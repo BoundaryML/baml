@@ -3594,6 +3594,18 @@ impl baml_bindings::Counter::Rust for Counter {
     );
     std::fs::write(&ws_toml_path, ws_toml).expect("update workspace Cargo.toml");
 
+    // Seed the generated workspace with the repo's Cargo.lock so `--offline`
+    // resolves exact cached crate versions instead of failing when crates.io
+    // publishes newer semver-compatible patches not present in the offline cache.
+    let workspace_lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    std::fs::copy(&workspace_lock, native_dir.join("Cargo.lock")).unwrap_or_else(|e| {
+        panic!(
+            "failed to copy {} into {}: {e}",
+            workspace_lock.display(),
+            native_dir.display()
+        )
+    });
+
     let target_dir = native_dir.join("target");
     let cargo_out = Command::new("cargo")
         .args(["build", "--offline", "-p", "bep092_glue_bundle"])
