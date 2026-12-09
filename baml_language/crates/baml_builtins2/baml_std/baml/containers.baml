@@ -169,49 +169,19 @@ class Array<T> {
     /// JavaScript's
     /// [`Array.prototype.filter`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter).
     /// For a lazy version, use `iter().filter(predicate)`.
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        $rust_function
-    }
-
-    /// `filter` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `filter` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        // The copy is both the elements `filter` was called with and, from
-        // the front, the elements kept so far.
-        let out = self._copy();
-        let n = out.length();
-        let kept = 0;
+        let items = self.slice(0, self.length());
+        let out: T[] = [];
+        let n = items.length();
         let i = 0;
         while (i < n) {
-            let x = out[i];
+            let x = items[i];
             if (predicate(x)) {
-                out[kept] = x;
-                kept += 1;
+                out.push(x);
             }
             i += 1;
         }
-        out._truncate(kept);
         out
-    }
-
-    /// A new array holding this array's elements, with this array's run-time
-    /// element type.
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
-    function _copy(self) -> T[] throws never {
-        $rust_function
-    }
-
-    /// Drops every element from index `length` on. `length` is between zero
-    /// and the array's length.
-    //baml:mut_self
-    function _truncate(self, length: int) -> null throws never {
-        $rust_function
     }
 
     /// Returns the non-null results of `fn` — mapping and filtering in one
@@ -281,12 +251,63 @@ class Array<T> {
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     //baml:mut_self
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        $rust_function
+        let n = self.length();
+        if (n <= 1) {
+            return self;
+        }
+        let source = self.slice(0, n);
+        let merged: T[] = [];
+        let width = 1;
+        while (width < n) {
+            let run_start = 0;
+            while (run_start < n) {
+                let middle = run_start + width;
+                if (middle > n) {
+                    middle = n;
+                }
+                let run_end = middle + width;
+                if (run_end > n) {
+                    run_end = n;
+                }
+                let left = run_start;
+                let right = middle;
+                while (left < middle && right < run_end) {
+                    match (compare(source[left], source[right])) {
+                        root.ops.Ordering.Greater => {
+                            merged.push(source[right]);
+                            right += 1;
+                        },
+                        _ => {
+                            merged.push(source[left]);
+                            left += 1;
+                        },
+                    }
+                }
+                while (left < middle) {
+                    merged.push(source[left]);
+                    left += 1;
+                }
+                while (right < run_end) {
+                    merged.push(source[right]);
+                    right += 1;
+                }
+                run_start = run_end;
+            }
+            let tmp = source;
+            source = merged;
+            merged = tmp;
+            merged.clear();
+            width *= 2;
+        }
+        self.clear();
+        let i = 0;
+        while (i < n) {
+            self.push(source[i]);
+            i += 1;
+        }
+        self
     }
 
     /// Sorts the array in place by a key, then returns `self` — the same array
@@ -384,36 +405,16 @@ class Array<T> {
     /// [1, 2, 3].map((x: int) -> int { x * 2 })                   // [2, 4, 6]
     /// ["a", "bb", "ccc"].map((x: string) -> int { x.length() })  // [1, 2, 3]
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        $rust_function
-    }
-
-    /// `map` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `map` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        let items = self._copy();
-        let out = items._results<U>();
+        let items = self.slice(0, self.length());
+        let out: U[] = [];
         let n = items.length();
         let i = 0;
         while (i < n) {
-            out[i] = f(items[i]);
+            out.push(f(items[i]));
             i += 1;
         }
         out
-    }
-
-    /// The array a `map` to `U` returns, before any slot is written: as long
-    /// as this array, with element type `U`. The caller writes every slot
-    /// before anything else can read the array.
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
-    function _results<U>(self) -> U[] throws never {
-        $rust_function
     }
 
     // ─── Predicate scans (callback-driven) ────────────────────────────────────
@@ -431,18 +432,8 @@ class Array<T> {
     /// [1, 2, 3].some((x: int) -> bool { x > 2 })   // true
     /// [].some((x: int) -> bool { true })           // false
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
-    }
-
-    /// `some` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `some` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self._copy();
+        let items = self.slice(0, self.length());
         let n = items.length();
         let i = 0;
         while (i < n) {
@@ -466,18 +457,8 @@ class Array<T> {
     /// [2, 4, 6].every((x: int) -> bool { x % 2 == 0 })   // true
     /// [].every((x: int) -> bool { false })               // true
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
-    }
-
-    /// `every` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `every` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        let items = self._copy();
+        let items = self.slice(0, self.length());
         let n = items.length();
         let i = 0;
         while (i < n) {
@@ -500,18 +481,8 @@ class Array<T> {
     /// [1, 2, 3, 4].find((x: int) -> bool { x > 2 })   // 3
     /// [1, 2, 3].find((x: int) -> bool { x > 9 })      // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
-    }
-
-    /// `find` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `find` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        let items = self._copy();
+        let items = self.slice(0, self.length());
         let n = items.length();
         let i = 0;
         while (i < n) {
@@ -535,18 +506,8 @@ class Array<T> {
     /// [1, 2, 3, 4].find_index((x: int) -> bool { x > 2 })   // 2
     /// [1, 2].find_index((x: int) -> bool { x > 9 })         // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
-    }
-
-    /// `find_index` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `find_index` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        let items = self._copy();
+        let items = self.slice(0, self.length());
         let n = items.length();
         let i = 0;
         while (i < n) {
@@ -568,11 +529,17 @@ class Array<T> {
     /// [1, 2, 3, 4].find_last((x: int) -> bool { x > 1 })   // 4
     /// [1, 2, 3].find_last((x: int) -> bool { x > 9 })      // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let i = items.length() - 1;
+        while (i >= 0) {
+            let x = items[i];
+            if (predicate(x)) {
+                return x;
+            }
+            i -= 1;
+        }
+        null
     }
 
     /// Returns the index of the *last* element matching `predicate`, or `null`
@@ -585,11 +552,16 @@ class Array<T> {
     /// ```baml
     /// [1, 2, 1, 2].find_last_index((x: int) -> bool { x == 1 })   // 2
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let i = items.length() - 1;
+        while (i >= 0) {
+            if (predicate(items[i])) {
+                return i;
+            }
+            i -= 1;
+        }
+        null
     }
 
     /// Returns `true` if the array contains an element equal to `item`. Scans
@@ -662,18 +634,8 @@ class Array<T> {
     /// [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0)   // 10
     /// [].reduce((acc: int, x: int) -> int { acc + x }, 42)            // 42
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        $rust_function
-    }
-
-    /// `reduce` as a loop, for the optimizer to copy into a caller that passes
-    /// a closure it can see. It behaves exactly as `reduce` does: the same
-    /// elements, the same calls in the same order, the same result.
-    function _inlined_reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        let items = self._copy();
+        let items = self.slice(0, self.length());
         let n = items.length();
         let acc = initial;
         let i = 0;
@@ -697,11 +659,22 @@ class Array<T> {
     ///   // [1, 10, 2, 20, 3, 30]
     /// [1, 2].flat_map((x: int) -> int[] { [] })   // []
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:dispatches none
     function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let out: U[] = [];
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            let sub = f(items[i]);
+            let m = sub.length();
+            let j = 0;
+            while (j < m) {
+                out.push(sub[j]);
+                j += 1;
+            }
+            i += 1;
+        }
+        out
     }
 
     /// Removes every element, leaving `length() == 0`.
@@ -1072,7 +1045,11 @@ implement Summable for int[] {
     /// [].sum()          // 0
     /// ```
     function sum(self) -> int throws never {
-        root._sum_int(self)
+        let total = 0;
+        for (let x in self) {
+            total += x;
+        }
+        total
     }
 }
 
@@ -1094,7 +1071,11 @@ implement Summable for float[] {
     /// [].sum()                // 0.0
     /// ```
     function sum(self) -> float throws never {
-        root._sum_float(self)
+        let total = 0.0;
+        for (let x in self) {
+            total += x;
+        }
+        total
     }
 }
 
@@ -1167,39 +1148,29 @@ implement FloatStats for float[] {
     /// [].median()                     // throws InvalidArgument
     /// ```
     function median(self) -> float throws root.errors.InvalidArgument {
-        root._median_float(self)
+        let n = self.length();
+        if (n == 0) {
+            throw root.errors.InvalidArgument {
+                message: "float[].median: cannot take the median of an empty array",
+            };
+        }
+        let sorted = self.slice(0, n);
+        sorted.sort_by((a: float, b: float) -> root.ops.Ordering throws never {
+            a.cmp(b)
+        });
+        let mid = n / 2;
+        if (n % 2 == 1) {
+            return sorted[mid];
+        }
+        let a = sorted[mid - 1];
+        let b = sorted[mid];
+        if (a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan()) {
+            return (a + b) / 2.0;
+        }
+        if (a.abs() < 1e300 && b.abs() < 1e300) {
+            (a + b) / 2.0
+        } else {
+            a / 2.0 + b / 2.0
+        }
     }
-}
-
-// ─── Native backings for the numeric-array reductions ─────────────────────────
-// Private helpers (leading `_`) that were formerly the public `baml.math.*`
-// aggregation builtins. The method forms above and `Summable.sum` are now the
-// only public surface; these are the thin native shims they delegate to.
-
-/// (internal) Native backing for `int[].sum()`; call that instead. Adds every
-/// element left to right starting from `0`, wrapping like `+`. The empty array
-/// sums to `0`.
-function _sum_int(values: int[]) -> int throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].sum()`; call that instead. Adds every
-/// element left to right starting from `0.0` with plain sequential IEEE 754
-/// addition; the empty array sums to `0.0`. Never fails — a total too large to
-/// represent becomes an infinity.
-//baml:vm
-function _sum_float(values: float[]) -> float throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].median()`; call that instead. Sorts a
-/// *copy* of `values` by BAML's total float order and returns the middle element,
-/// or the mean of the two middle elements for an even count, leaving `values`
-/// untouched.
-///
-/// # Throws
-/// - `baml.errors.InvalidArgument` when `values` is empty.
-//baml:vm
-function _median_float(values: float[]) -> float throws root.errors.InvalidArgument {
-    $rust_function
 }

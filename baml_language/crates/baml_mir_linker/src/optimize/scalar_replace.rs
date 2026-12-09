@@ -1313,8 +1313,7 @@ fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. } => Some(destination),
+        | Terminator::Await { destination, .. } => Some(destination),
         Terminator::Spawn { future, .. } => Some(future),
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
@@ -1474,14 +1473,6 @@ fn visit_terminator(terminator: &mut Terminator, f: &mut impl FnMut(&mut Place, 
             ..
         } => {
             f(future, Access::Read);
-            f(destination, Access::Write);
-        }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            visit_operand(futures, f);
             f(destination, Access::Write);
         }
         Terminator::Rethrow { value, context } => {

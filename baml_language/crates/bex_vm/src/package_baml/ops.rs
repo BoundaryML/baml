@@ -28,68 +28,17 @@ use std::{
 
 use baml_type::normalize::TypeContext;
 use bex_heap::TlabHolder;
-use bex_str::BexStr;
 use bex_vm_types::{
     Field, HeapPtr, RealizedTy, RootHaver, RootVisitor, ValueKind,
     errors::VmInternalError,
     types::{LockedContainer, LockedReadGuard, Object, Type, Value},
 };
-use num_bigint::BigInt;
 
 use super::{
-    BamlClassOpsEquals_for_bigint, BamlClassOpsEquals_for_bool, BamlClassOpsEquals_for_float,
-    BamlClassOpsEquals_for_int, BamlClassOpsEquals_for_string, BamlClassOpsEquals_for_uint8array,
-    BamlNamespaceOps, Continuation, NativeCallResult, PackageBamlImpl, PassThroughContinuation,
-    resolve,
+    BamlClassOpsEquals_for_uint8array, BamlNamespaceOps, Continuation, NativeCallResult,
+    PackageBamlImpl, PassThroughContinuation, resolve,
 };
 use crate::BexVm;
-
-// ── int ───────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_int for PackageBamlImpl {
-    fn eq(int: i64, other: i64) -> bool {
-        int == other
-    }
-}
-
-// ── bigint ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_bigint for PackageBamlImpl {
-    fn eq(bigint: Arc<BigInt>, other: Arc<BigInt>) -> bool {
-        // `Arc<T>: PartialEq` compares the pointed-to values, so two distinct
-        // allocations holding the same integer compare equal.
-        bigint == other
-    }
-}
-
-// ── float ────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_float for PackageBamlImpl {
-    // Reflexive, unlike IEEE: every NaN equals every other NaN, and `-0.0`
-    // equals `0.0`. See `float_order` for why, and for the matching order.
-    fn eq(float: f64, other: f64) -> bool {
-        bex_vm_types::float_order::eq(float, other)
-    }
-}
-
-// ── bool ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_bool for PackageBamlImpl {
-    // The receiver arrives as a raw `&Value` (the codegen has no dedicated
-    // `bool` receiver shape); `self: bool` guarantees it is a Bool, so a
-    // non-bool falls through to `false`.
-    fn eq(bool: &Value, other: bool) -> bool {
-        bool.as_bool() == Some(other)
-    }
-}
-
-// ── string ─────────────────────────────────────────────────────────────────
-
-impl BamlClassOpsEquals_for_string for PackageBamlImpl {
-    fn eq(string: &BexStr, other: &BexStr) -> bool {
-        string == other
-    }
-}
 
 // ── uint8array ─────────────────────────────────────────────────────────────
 
@@ -1092,7 +1041,7 @@ impl EnumEqualsMemo {
 /// value that is not an `Ordering` variant — a `throws never` comparator
 /// returning something else is a compiler/VM invariant break, which callers
 /// surface as an internal error rather than guessing an order.
-pub(super) fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
+fn ordering_from_value(vm: &BexVm, value: Value) -> Option<std::cmp::Ordering> {
     let ptr = value.as_object_ptr()?;
     let Object::Variant(variant) = vm.get_object(ptr) else {
         return None;

@@ -352,9 +352,6 @@ pub struct MirFunction {
     /// Whether this function carries a `@trace(...)` declaration hook
     /// (direct calls emit `Instruction::CallHooked`).
     pub has_trace_hook: bool,
-    /// Optional BAML loop-form counterpart of a Rust-bound stdlib method
-    /// (used by the post-link inliner when a closure argument is passed).
-    pub loop_form: Option<FuncId>,
     /// Flat table of inline call scopes referenced by [`BasicBlock::inline`].
     /// Empty at O0; populated post-link by the inliner.
     pub inline_scopes: Vec<InlineScope>,
@@ -448,9 +445,6 @@ pub struct InlineScope {
     /// The scope of the block that held the call, when that block was itself
     /// inlined (index into [`MirFunction::inline_scopes`]).
     pub parent: Option<InlineScopeId>,
-    /// Whether `callee` is written in Rust and the block is from the BAML
-    /// loop form of it.
-    pub native: bool,
 }
 
 // ============================================================================
@@ -782,14 +776,6 @@ pub enum Terminator {
         unwind: Option<BlockId>,
     },
 
-    /// Suspend until the first of an array of futures settles.
-    AwaitAny {
-        futures: Operand,
-        destination: Place,
-        target: BlockId,
-        unwind: Option<BlockId>,
-    },
-
     /// Throw an error value, unwinding to the nearest catch handler.
     Throw { value: Operand },
 
@@ -827,8 +813,7 @@ impl Terminator {
             Terminator::Call { target, unwind, .. }
             | Terminator::CallValue { target, unwind, .. }
             | Terminator::VirtualCall { target, unwind, .. }
-            | Terminator::Await { target, unwind, .. }
-            | Terminator::AwaitAny { target, unwind, .. } => {
+            | Terminator::Await { target, unwind, .. } => {
                 let mut succs = vec![*target];
                 if let Some(u) = unwind {
                     succs.push(*u);

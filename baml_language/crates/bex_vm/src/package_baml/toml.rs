@@ -205,10 +205,7 @@ enum Node {
     reason = "TOML datetime encoding uses the generated private field accessors and existing time codecs"
 )]
 fn snapshot(vm: &BexVm, value: Value, active: &mut Vec<Value>) -> Result<Node, VmRustFnError> {
-    use super::{
-        BamlClassTimePlainDate, BamlClassTimePlainDateTime, BamlClassTimePlainTime,
-        BamlNamespaceTime, view,
-    };
+    use super::view;
     match value.kind() {
         ValueKind::Bool(b) => return Ok(Node::Scalar(b.into())),
         ValueKind::Int(i) => return Ok(Node::Scalar(i.into())),
@@ -261,16 +258,14 @@ fn snapshot(vm: &BexVm, value: Value, active: &mut Vec<Value>) -> Result<Node, V
                 Ok(Node::Table { items, renamed })
             } else {
                 let text = if class == vm.lang_object(crate::lang_items::BAML_TIME_PLAIN_DATE) {
-                    <PackageBamlImpl as BamlClassTimePlainDate>::_to_string_impl(
-                        &view::time::PlainDate { instance },
-                    )?
+                    super::time::format_plain_date(view::time::PlainDate { instance }._days())?
                 } else if class == vm.lang_object(crate::lang_items::BAML_TIME_PLAIN_DATE_TIME) {
-                    <PackageBamlImpl as BamlClassTimePlainDateTime>::_to_string_impl(
-                        &view::time::PlainDateTime { instance },
+                    super::time::format_plain_datetime(
+                        &view::time::PlainDateTime { instance }._nanoseconds(),
                     )?
                 } else if class == vm.lang_object(crate::lang_items::BAML_TIME_PLAIN_TIME) {
-                    <PackageBamlImpl as BamlClassTimePlainTime>::_to_string_impl(
-                        &view::time::PlainTime { instance },
+                    super::time::format_plain_time(
+                        view::time::PlainTime { instance }._nanoseconds(),
                     )
                 } else if class == vm.lang_object(crate::lang_items::BAML_TIME_ZONED_DATE_TIME) {
                     let zoned = view::time::ZonedDateTime { instance };
@@ -280,7 +275,7 @@ fn snapshot(vm: &BexVm, value: Value, active: &mut Vec<Value>) -> Result<Node, V
                     if offset % super::time::NANOS_PER_MINUTE != 0 {
                         return Err(invalid_argument("TOML offsets must be whole minutes"));
                     }
-                    PackageBamlImpl::_format_zoned(zoned._nanoseconds(), offset, None)?
+                    super::time::format_zoned_offset(&zoned._nanoseconds(), offset)?
                 } else {
                     return Err(invalid_argument("Value is not a TOML item"));
                 };

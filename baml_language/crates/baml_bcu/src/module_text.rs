@@ -684,16 +684,12 @@ fn fmt_mir_function(
                 BuiltinKind::Io => "io",
                 BuiltinKind::Vm => "vm",
                 BuiltinKind::Intrinsic => "intrinsic",
-                BuiltinKind::AwaitAny => "await_any",
                 BuiltinKind::Spawn => "spawn",
             };
             write_indent(f, indent)?;
             write!(f, "fn {display_name} = builtin({kind_str})")?;
             if let Some(key) = native_key {
                 write!(f, " native({key:?})")?;
-            }
-            if let Some(loop_form) = func.loop_form {
-                write!(f, " loop_form({})", renderer.func_name(loop_form))?;
             }
             writeln!(f)
         }
@@ -1107,20 +1103,6 @@ fn fmt_terminator(
             }
             write!(f, "];")
         }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = await_any ")?;
-            fmt_operand(f, futures, renderer)?;
-            write!(f, " -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
         Terminator::Throw { value } => {
             write!(f, "throw ")?;
             fmt_operand(f, value, renderer)?;
@@ -1521,7 +1503,7 @@ mod tests {
         //   1: root.User.greet (local method)
         //   2: root.User.cleanup (local finalizer)
         //   3: root.Show.default.describe (local interface default)
-        //   4: root._equals_default (local builtin with native_key + loop_form)
+        //   4: root._equals_default (local builtin with native_key)
         //   5: impl(root, int as root.Show).show (local impl method)
         //   6: init_global.root.ANSWER (local global initializer)
         //   7: root.init (local PackageInit)
@@ -1774,7 +1756,6 @@ mod tests {
             body_meta: None,
             trace_passthrough: false,
             has_trace_hook: false,
-            loop_form: None,
             inline_scopes: Vec::new(),
         };
 
@@ -2006,12 +1987,10 @@ mod tests {
             body_meta: Some(FunctionMeta::Llm),
             trace_passthrough: false,
             has_trace_hook: false,
-            loop_form: None,
             inline_scopes: vec![InlineScope {
                 callee: InlineCallee::Func(user_greet_fn),
                 call_span: Some(BcuSpan::new(BcuFileId::new(0), 2, 10)),
                 parent: None,
-                native: false,
             }],
         };
 
@@ -2043,7 +2022,6 @@ mod tests {
             body_meta: None,
             trace_passthrough: false,
             has_trace_hook: false,
-            loop_form: None,
             inline_scopes: Vec::new(),
         };
 
@@ -2115,7 +2093,6 @@ mod tests {
                     body_meta: None,
                     trace_passthrough: true,
                     has_trace_hook: false,
-                    loop_form: Some(user_greet_fn),
                     inline_scopes: Vec::new(),
                 },
             }),
@@ -2171,7 +2148,6 @@ mod tests {
                     body_meta: None,
                     trace_passthrough: false,
                     has_trace_hook: false,
-                    loop_form: None,
                     inline_scopes: Vec::new(),
                 },
             }),
@@ -2242,7 +2218,6 @@ mod tests {
                     body_meta: None,
                     trace_passthrough: false,
                     has_trace_hook: false,
-                    loop_form: None,
                     inline_scopes: Vec::new(),
                 },
             }),
@@ -2442,7 +2417,6 @@ mod tests {
                 callee: InlineCallee::Func(FuncId::new(1)),
                 call_span: None,
                 parent: Some(InlineScopeId::new(0)),
-                native: false,
             });
         cyclic.funcs.locals_mut()[0].body.inline_scopes[0].parent = Some(InlineScopeId::new(1));
         assert!(matches!(
@@ -2575,7 +2549,9 @@ mod tests {
         assert!(rendered.contains("copy _1.label[0] as root.Show"));
         assert!(rendered.contains("builtin_trace_hook(span);"));
         assert!(rendered.contains("narrow_bind copy _0 as root.User<T0> -> [bb3, bb3];"));
-        assert!(rendered.contains("fn root._equals_default = builtin(vm) native(\"baml._equals_structural_default\") loop_form(root.User.greet)"));
+        assert!(rendered.contains(
+            "fn root._equals_default = builtin(vm) native(\"baml._equals_structural_default\")"
+        ));
         assert!(rendered.contains("fn lambda(root.main, 0)(delta: int) -> int {\n"));
         assert!(rendered.contains("store_global root.ANSWER = move _1;"));
     }

@@ -270,17 +270,6 @@ impl sys_ops::io::IoNamespaceIo for PlaygroundIo {
         self.0.write_output(call_id, OutputStream::Stdout, s);
         SysOpOutput::ok(())
     }
-    fn println(
-        &self,
-        _heap: &Arc<BexHeap>,
-        call_id: CallId,
-        mut s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        s.push('\n');
-        self.0.write_output(call_id, OutputStream::Stdout, s);
-        SysOpOutput::ok(())
-    }
     fn eprint(
         &self,
         _heap: &Arc<BexHeap>,
@@ -288,17 +277,6 @@ impl sys_ops::io::IoNamespaceIo for PlaygroundIo {
         s: String,
         _ctx: &SysOpContext,
     ) -> SysOpOutput<()> {
-        self.0.write_output(call_id, OutputStream::Stderr, s);
-        SysOpOutput::ok(())
-    }
-    fn eprintln(
-        &self,
-        _heap: &Arc<BexHeap>,
-        call_id: CallId,
-        mut s: String,
-        _ctx: &SysOpContext,
-    ) -> SysOpOutput<()> {
-        s.push('\n');
         self.0.write_output(call_id, OutputStream::Stderr, s);
         SysOpOutput::ok(())
     }

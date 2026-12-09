@@ -206,14 +206,6 @@ fn walk_terminator(
             graph.write_shared(future);
         }
         Terminator::Await { destination, .. } => graph.write_shared(destination),
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            graph.leak(futures);
-            graph.write_shared(destination);
-        }
         Terminator::Throw { value } => graph.leak(value),
         Terminator::Rethrow { value, context } => {
             graph.leak(value);
@@ -711,7 +703,7 @@ fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
 
 const EFFECTS: &[(&str, Effect)] = &[
     (
-        "baml.String.char_count",
+        "baml.String.length",
         Effect {
             arity: 1,
             keeps: &[],
@@ -996,16 +988,6 @@ const EFFECTS: &[(&str, Effect)] = &[
             arity: 2,
             keeps: &[],
             returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: true,
-        },
-    ),
-    (
-        "baml.Array.map",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
             compares_keys: false,
             leaks_contents: true,
         },

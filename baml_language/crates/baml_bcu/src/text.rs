@@ -410,7 +410,6 @@ fn fmt_exported_function(
             BuiltinKind::Vm => "vm",
             BuiltinKind::Io => "io",
             BuiltinKind::Intrinsic => "intrinsic",
-            BuiltinKind::AwaitAny => "await_any",
             BuiltinKind::Spawn => "spawn",
         };
         write!(f, " builtin({label})")?;

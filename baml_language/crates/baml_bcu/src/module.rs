@@ -1016,9 +1016,6 @@ impl Validator<'_> {
         if let Some(sig) = &func.signature {
             self.validate_signature(sig, context)?;
         }
-        if let Some(loop_form) = func.loop_form {
-            self.check_func_id(loop_form, context)?;
-        }
         self.validate_inline_scopes(func, context)?;
 
         if let MirFunctionKind::Bytecode(body) = &func.kind {
@@ -1349,14 +1346,6 @@ impl Validator<'_> {
                 ..
             } => {
                 Self::validate_place(future, local_count, capture_count, context)?;
-                Self::validate_place(destination, local_count, capture_count, context)?;
-            }
-            Terminator::AwaitAny {
-                futures,
-                destination,
-                ..
-            } => {
-                self.validate_operand(futures, local_count, capture_count, context)?;
                 Self::validate_place(destination, local_count, capture_count, context)?;
             }
             Terminator::Throw { value } => {

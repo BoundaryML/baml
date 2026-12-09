@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    Field, HeapPtr, InstanceRef, ObjectType, RootHaver, RootVisitor, ValueKind,
+    Field, HeapPtr, InstanceRef, RootHaver, RootVisitor, ValueKind,
     types::{Array, Map, Object, Value},
 };
 
@@ -16,7 +16,7 @@ use super::{
 };
 use crate::{
     BexVm,
-    errors::{VmBamlError, VmInternalError, VmRustFnError},
+    errors::{VmInternalError, VmRustFnError},
 };
 
 impl BamlPackageBaml for PackageBamlImpl {
@@ -163,61 +163,6 @@ impl BamlPackageBaml for PackageBamlImpl {
             "the `cleanup` guard runs on an instance receiver"
         );
         subject.is_none_or(bex_vm_types::CleanupSubject::begin)
-    }
-
-    // ── Numeric-array reductions (formerly `baml.math.*`) ──────────────────────
-    //
-    // Private native backings for the `Summable` / `FloatStats` methods declared
-    // in `containers.baml`. `expect_int` / `expect_float` are infallible reads:
-    // the type system proves each element's tag before execution reaches here.
-
-    /// `baml._sum_int(values)` — native backing for `int[].sum()`.
-    ///
-    /// Accumulates left-to-right from `0`, wrapping exactly like repeated `+`.
-    /// The empty array sums to `0`.
-    fn _sum_int(values: &[Value]) -> i64 {
-        let mut acc: i64 = 0;
-        for (index, value) in values.iter().enumerate() {
-            acc = acc.wrapping_add(expect_int(*value, "_sum_int", index));
-        }
-        acc
-    }
-
-    /// `baml._sum_float(values)` — native backing for `float[].sum()`.
-    ///
-    /// Sums left-to-right from `0.0`; the empty array sums to `0.0`. Never throws.
-    fn _sum_float(vm: &BexVm, values: &[Value]) -> f64 {
-        values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| expect_float(vm, *value, "_sum_float", index))
-            .sum()
-    }
-
-    /// `baml._median_float(values)` — native backing for `float[].median()`.
-    ///
-    /// Sorts a copy in BAML's total float order (matching `float[].sort()`) so
-    /// the caller's array is left untouched. Throws `InvalidArgument` when
-    /// `values` is empty.
-    fn _median_float(vm: &BexVm, values: &[Value]) -> Result<f64, VmRustFnError> {
-        if values.is_empty() {
-            return Err(VmBamlError::InvalidArgument {
-                message: "float[].median: cannot take the median of an empty array".to_string(),
-            }
-            .into());
-        }
-        let mut sorted: Vec<f64> = values
-            .iter()
-            .enumerate()
-            .map(|(index, value)| expect_float(vm, *value, "_median_float", index))
-            .collect();
-        sorted.sort_by(|a, b| bex_vm_types::float_order::cmp(*a, *b));
-        let mid = sorted.len() / 2;
-        if sorted.len() % 2 == 1 {
-            Ok(sorted[mid])
-        } else {
-            Ok(f64::midpoint(sorted[mid - 1], sorted[mid]))
-        }
     }
 
     /// `baml._trunc_to_int(value)` — saturating truncation toward zero (formerly
@@ -1198,54 +1143,6 @@ fn deep_copy_value_recursive(
             Value::object(new_ptr)
         }
     })
-}
-
-// ── Helpers for the numeric-array reductions ──────────────────────────────────
-
-/// Returns a human-readable runtime type name for the `unreachable!` diagnostics
-/// in `expect_float` / `expect_int`.
-fn value_type_name(vm: &BexVm, value: Value) -> String {
-    if value.is_null() {
-        return "null".to_string();
-    }
-    if value.as_int().is_some() {
-        return "int".to_string();
-    }
-    if value.as_bool().is_some() {
-        return "bool".to_string();
-    }
-    if value.is_omitted() {
-        return "omitted".to_string();
-    }
-    if value.is_inline_float() {
-        return ObjectType::Float.to_string();
-    }
-    if let Some(ptr) = value.as_object_ptr() {
-        return ObjectType::of(vm.get_object(ptr)).to_string();
-    }
-    "unknown".to_string()
-}
-
-/// Extracts a float from a validated `float[]` element. The `FloatStats` /
-/// `Summable` methods are declared on `float[]`, so by the time execution reaches
-/// the native path each element is a float; any other tag is an upstream
-/// invariant violation.
-fn expect_float(vm: &BexVm, value: Value, fn_name: &str, index: usize) -> f64 {
-    value.as_float().unwrap_or_else(|| {
-        unreachable!(
-            "{fn_name}: expected float at index {index}, got {}",
-            value_type_name(vm, value)
-        )
-    })
-}
-
-/// Extracts an `i64` from a validated `int[]` element. Ints are unboxed tagged
-/// values, so no heap read is needed; a missing int tag is an upstream invariant
-/// violation.
-fn expect_int(value: Value, fn_name: &str, index: usize) -> i64 {
-    value
-        .as_int()
-        .unwrap_or_else(|| unreachable!("{fn_name}: expected int at index {index}"))
 }
 
 #[cfg(test)]

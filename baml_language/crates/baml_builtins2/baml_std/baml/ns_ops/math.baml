@@ -156,46 +156,42 @@ interface Negate requires root.Concrete {
 implement Add<int> for int {
     type Output = int;
     function add(self, rhs: int) -> int throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for int {
     type Output = int;
     function sub(self, rhs: int) -> int throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for int {
     type Output = int;
     function mul(self, rhs: int) -> int throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for int {
     type Output = int;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: int) -> int throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for int {
     type Output = int;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: int) -> int throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for int {
     type Output = int;
     function neg(self) -> int throws never {
-        $rust_function
+        -self
     }
 }
 
@@ -203,118 +199,112 @@ implement Negate for int {
 implement Add<float> for float {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<float> for float {
     type Output = float;
     function sub(self, rhs: float) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<float> for float {
     type Output = float;
     function mul(self, rhs: float) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<float> for float {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: float) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<float> for float {
     type Output = float;
     function rem(self, rhs: float) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for float {
     type Output = float;
     function neg(self) -> float throws never {
-        $rust_function
+        -self
     }
 }
 
 implement Add<int> for float {
     type Output = float;
     function add(self, rhs: int) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for float {
     type Output = float;
     function sub(self, rhs: int) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for float {
     type Output = float;
     function mul(self, rhs: int) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for float {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: int) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for float {
     type Output = float;
     function rem(self, rhs: int) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Add<float> for int {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<float> for int {
     type Output = float;
     function sub(self, rhs: float) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<float> for int {
     type Output = float;
     function mul(self, rhs: float) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<float> for int {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: float) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<float> for int {
     type Output = float;
     function rem(self, rhs: float) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
@@ -322,127 +312,112 @@ implement Remainder<float> for int {
 implement Add<bigint> for bigint {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<bigint> for bigint {
     type Output = bigint;
     function sub(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<bigint> for bigint {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<bigint> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<bigint> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for bigint {
     type Output = bigint;
     function neg(self) -> bigint throws never {
-        $rust_function
+        -self
     }
 }
 
 implement Add<int> for bigint {
     type Output = bigint;
     function add(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for bigint {
     type Output = bigint;
     function sub(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for bigint {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Add<bigint> for int {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<bigint> for int {
     type Output = bigint;
     function sub(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<bigint> for int {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<bigint> for int {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<bigint> for int {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 

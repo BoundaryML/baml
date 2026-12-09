@@ -7,7 +7,7 @@
 //!    traces interface receivers to fully concrete class literals and rewrites
 //!    matching `VirtualCall`s and `VirtualFieldAccess`es using `program.impl_rules`.
 //! 2. **Cross-package parallel inlining** ([`inline`], O2):
-//!    inlines small direct calls, stdlib `loop_form`s (with `native: true`),
+//!    inlines small direct calls, higher-order calls passed closures,
 //!    and direct closure calls in parallel against an immutable pre-inlining
 //!    snapshot of `program.funcs`.
 //! 3. **Intra-function O1/O2 passes** (parallel via `rayon::par_iter_mut()`):
@@ -313,8 +313,7 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
         Terminator::Call { unwind, .. }
         | Terminator::CallValue { unwind, .. }
         | Terminator::VirtualCall { unwind, .. }
-        | Terminator::Await { unwind, .. }
-        | Terminator::AwaitAny { unwind, .. } => *unwind,
+        | Terminator::Await { unwind, .. } => *unwind,
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
         | Terminator::NarrowBind { .. }
@@ -335,7 +334,6 @@ pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool 
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
-        | Terminator::AwaitAny { destination, .. }
         | Terminator::Spawn {
             future: destination,
             ..
@@ -381,8 +379,7 @@ pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                 Terminator::Call { destination, .. }
                 | Terminator::CallValue { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. }
-                | Terminator::AwaitAny { destination, .. },
+                | Terminator::Await { destination, .. },
             ) => destination.base_local(),
             Some(Terminator::Spawn { future, .. }) => future.base_local(),
             _ => None,
@@ -546,14 +543,6 @@ pub(crate) fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl 
             ..
         } => {
             for_each_place_read_local(future, f);
-            for_each_destination_read_local(destination, f);
-        }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            for_each_operand_read_local(futures, f);
             for_each_destination_read_local(destination, f);
         }
         Terminator::Throw { value } => for_each_operand_read_local(value, f),
@@ -761,7 +750,6 @@ pub(crate) fn apply_subst_to_terminator(
             changed
         }
         Terminator::Await { future, .. } => apply_subst_to_place_locals(future, subst),
-        Terminator::AwaitAny { futures, .. } => apply_subst_to_operand(futures, subst),
         Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => false,
     }
 }
@@ -994,14 +982,6 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
             f(future);
             f(destination);
         }
-        Terminator::AwaitAny {
-            futures,
-            destination,
-            ..
-        } => {
-            for_each_place_in_operand(futures, f);
-            f(destination);
-        }
         Terminator::Throw { value } => for_each_place_in_operand(value, f),
         Terminator::Rethrow { value, context } => {
             for_each_place_in_operand(value, f);
@@ -1081,8 +1061,7 @@ pub(crate) fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Opti
         Terminator::Call { target, unwind, .. }
         | Terminator::CallValue { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::AwaitAny { target, unwind, .. } => {
+        | Terminator::Await { target, unwind, .. } => {
             remap(target);
             if let Some(u) = unwind {
                 remap(u);
@@ -1132,8 +1111,7 @@ pub(crate) fn rewrite_block_ids_in_terminator_with_map(
         Terminator::Call { target, unwind, .. }
         | Terminator::CallValue { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::AwaitAny { target, unwind, .. } => {
+        | Terminator::Await { target, unwind, .. } => {
             remap(target);
             if let Some(u) = unwind {
                 remap(u);
@@ -1246,7 +1224,6 @@ pub(crate) fn walk_terminator_type_slots(term: &Terminator, f: &mut impl FnMut(u
         | Terminator::Unreachable
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. }
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => {}
     }
@@ -1359,7 +1336,6 @@ pub(crate) fn for_each_terminator_template(term: &Terminator, f: &mut impl FnMut
         | Terminator::Unreachable
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. }
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => {}
     }
@@ -1598,7 +1574,6 @@ pub(crate) fn for_each_terminator_template_mut(
         | Terminator::Unreachable
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
-        | Terminator::AwaitAny { .. }
         | Terminator::Throw { .. }
         | Terminator::Rethrow { .. } => {}
     }

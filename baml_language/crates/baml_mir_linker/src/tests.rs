@@ -2,7 +2,7 @@
 //! 1. Multi-package link (Direct, Transitive, Prelude, prelude cycle, `$init` ordering,
 //!    cross-package types/methods/interfaces/impls/globals).
 //! 2. Negative error cases.
-//! 3. Post-link O2 passes (cross-package inlining, stdlib `loop_form` + closure inlining,
+//! 3. Post-link O2 passes (cross-package inlining, higher-order closure inlining,
 //!    cross-package concrete-class devirtualization + open-world safety).
 //! 4. Parallel determinism verification.
 
@@ -13,12 +13,11 @@ use baml_bcu::{
     LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
     PackageInterface, SymbolTable, TypeDefRef,
     mir::{
-        AggregateKind, BasicBlock, BinOp, BlockId, BuiltinKind, BuiltinTraceHook, CallLayout,
-        CellId, Constant, FunctionOrigin, ImplKey, ImplRule, InlineCallee, IntrinsicOp, Landing,
-        Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind,
-        OptLevel, Place, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy,
-        Rvalue, Statement, StatementKind, SyntheticKind, Terminator, TyTemplate,
-        TyTemplateInterface,
+        AggregateKind, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant,
+        FunctionOrigin, ImplKey, ImplRule, InlineCallee, IntrinsicOp, Landing, Local, LocalDecl,
+        MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, OptLevel, Place,
+        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue, Statement,
+        StatementKind, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface,
     },
 };
 use baml_type::{
@@ -102,7 +101,6 @@ fn mir_func(arity: usize, body: MirFunctionBody) -> MirFunction {
         body_meta: None,
         trace_passthrough: false,
         has_trace_hook: false,
-        loop_form: None,
         inline_scopes: Vec::new(),
     }
 }
@@ -935,7 +933,7 @@ fn negative_invalid_root_package() {
 }
 
 // ============================================================================
-// 3. Post-link O2 tests: cross-package inlining, loop_form, devirtualization
+// 3. Post-link O2 tests: cross-package inlining, higher-order closure inlining, devirtualization
 // ============================================================================
 
 #[test]
@@ -1059,7 +1057,6 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
         caller.inline_scopes[0].callee,
         InlineCallee::Func(add_one_id)
     );
-    assert!(!caller.inline_scopes[0].native);
     assert_eq!(
         caller.inline_scopes[0].call_span,
         Some(BcuSpan::new(a_file_id, 50, 65))
@@ -1092,36 +1089,15 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
 }
 
 #[test]
-fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
+fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     // Stdlib `baml` package:
-    //   func 0: `apply_map(x: int, f: fn) -> int` — Rust Builtin with `loop_form = Some(FuncId(1))`
-    //   func 1: `_inlined_apply_map(x: int, f: fn) -> int` — calls `f(x)` via `CallValue`
+    //   func 0: `apply_map(x: int, f: fn) -> int` — BAML higher-order function calling `f(x)` via `CallValue`
     let stdlib_meta = make_meta("baml");
     let mut stdlib_mod = empty_module(&stdlib_meta);
     stdlib_mod.files.push("baml/array.baml".to_owned());
     stdlib_mod.file_line_starts.push(vec![0]);
 
-    let mut builtin_map = MirFunction {
-        arity: 2,
-        span: None,
-        kind: MirFunctionKind::Builtin {
-            kind: BuiltinKind::Vm,
-            native_key: Some("baml.Array.map".to_owned()),
-        },
-        lambdas: Vec::new(),
-        synthetic: None,
-        layout: CallLayout::positional(2),
-        signature: None,
-        origin: FunctionOrigin::Builtin,
-        body_meta: None,
-        trace_passthrough: false,
-        has_trace_hook: false,
-        loop_form: Some(FuncId::new(1)),
-        inline_scopes: Vec::new(),
-    };
-    builtin_map.span = Some(BcuSpan::new(BcuFileId(0), 0, 5));
-
-    let loop_form_body = MirFunctionBody {
+    let apply_map_body = MirFunctionBody {
         blocks: vec![
             simple_block(
                 0,
@@ -1146,20 +1122,17 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
         ],
         captures: Vec::new(),
     };
+    let mut apply_map = mir_func(2, apply_map_body);
+    apply_map.span = Some(BcuSpan::new(BcuFileId(0), 0, 5));
 
     stdlib_mod.funcs.push_local(LocalFunc {
         key: FuncKey::Free(WireName::own(vec![], Name::new("apply_map"))),
         file: Some(BcuFileId(0)),
-        body: builtin_map,
-    });
-    stdlib_mod.funcs.push_local(LocalFunc {
-        key: FuncKey::Free(WireName::own(vec![], Name::new("_inlined_apply_map"))),
-        file: Some(BcuFileId(0)),
-        body: mir_func(2, loop_form_body),
+        body: apply_map,
     });
 
     // App package:
-    //   calls `baml.apply_map(x, |v| v + captured_k)` -> loop_form inlined with `native: true`,
+    //   calls `baml.apply_map(x, |v| v + captured_k)` -> `apply_map` inlined,
     //   then the closure is inlined too, and `captured_k` cell is released!
     let app_meta = make_meta("app");
     let mut app_mod = empty_module(&app_meta);
@@ -1278,23 +1251,22 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
     optimize(&mut program, OptLevel::Two);
     program
         .validate()
-        .expect("validated after loop_form + closure O2");
+        .expect("validated after higher-order + closure O2");
 
-    let builtin_id = FuncId::new(program.package(PackageIdx(0)).func_range.start);
+    let apply_map_id = FuncId::new(program.package(PackageIdx(0)).func_range.start);
     let run_id = FuncId::new(program.package(PackageIdx(1)).func_range.start);
     let run_fn = &program.func(run_id).1.body;
 
-    // Scope 0 must be the `native: true` scope pointing at `baml.apply_map`.
+    // Scope 0 must point at `baml.apply_map`.
     assert!(
         run_fn.inline_scopes.len() >= 2,
-        "expected loop_form scope + nested closure scope, got {:?}",
+        "expected apply_map scope + nested closure scope, got {:?}",
         run_fn.inline_scopes
     );
     assert_eq!(
         run_fn.inline_scopes[0].callee,
-        InlineCallee::Func(builtin_id)
+        InlineCallee::Func(apply_map_id)
     );
-    assert!(run_fn.inline_scopes[0].native);
     // Scope 1 must be the inlined lambda whose parent is scope 0.
     assert!(matches!(
         run_fn.inline_scopes[1].callee,
@@ -1304,7 +1276,6 @@ fn post_link_o2_stdlib_loop_form_and_closure_inlining() {
             ..
         }
     ));
-    assert!(!run_fn.inline_scopes[1].native);
     assert_eq!(
         run_fn.inline_scopes[1].parent,
         Some(baml_bcu::mir::InlineScopeId(0))

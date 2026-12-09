@@ -4711,7 +4711,7 @@ impl BexVm {
 
     /// Helper method to get `HeapPtr` from a Value, with type checking.
     #[inline]
-    fn as_object_ptr(
+    pub(crate) fn as_object_ptr(
         &self,
         value: Value,
         object_type: ObjectType,
@@ -9643,6 +9643,22 @@ impl BexVm {
 
                 result
             }
+            NativeCallResult::Park {
+                state,
+                continuation,
+            } => {
+                self.reserve_call_frame()?;
+                self.frames.push_reserved(Frame::Native(NativeFrame {
+                    function: callee_ptr,
+                    continuation,
+                    bytecode_caller: self.bytecode_caller(*frame_idx),
+                }));
+                self.push_stack(Value::NULL)?;
+                if matches!(state, VmExecState::AwaitAny(_)) {
+                    self.begin_telemetry_wait(*frame_idx);
+                }
+                Ok(Some(state))
+            }
         }
     }
 
@@ -10484,6 +10500,10 @@ impl BexVm {
         self.checkpoint_passed = true;
     }
 
+    pub(crate) fn take_checkpoint_passed(&mut self) -> bool {
+        std::mem::take(&mut self.checkpoint_passed)
+    }
+
     /// Transfer the wait across a non-fallible engine parking scope. Its end
     /// clock is read before reacquisition, then the saved owner is charged.
     pub fn take_telemetry_wait(&mut self) -> Option<(usize, ClockInstant)> {
@@ -10902,6 +10922,9 @@ impl BexVm {
             }
             seed_idx -= 1;
         }
+        if matches!(self.frames.last(), Some(Frame::Native(_))) {
+            self.restore_native_call_site_pc();
+        }
         let mut frame_idx = self.frames.len() - 1;
         // SAFETY: see `load_function` doc — the frame at `seed_idx` is a
         // Bytecode frame whose `function` pointer is valid for `&'static
@@ -11286,6 +11309,22 @@ impl BexVm {
                         if let Some(state) = ecflo_result {
                             return Ok(state);
                         }
+                    }
+                    NativeCallResult::Park {
+                        state,
+                        continuation,
+                    } => {
+                        // Reuse the slot popped above; no allocation is needed.
+                        self.frames.push_reserved(Frame::Native(NativeFrame {
+                            function: native_fn_ptr,
+                            continuation,
+                            bytecode_caller: nf.bytecode_caller,
+                        }));
+                        self.push_stack(Value::NULL)?;
+                        if matches!(state, VmExecState::AwaitAny(_)) {
+                            self.begin_telemetry_wait(nf.bytecode_caller);
+                        }
+                        return Ok(state);
                     }
                 }
             }
@@ -13652,76 +13691,6 @@ impl BexVm {
                         self.stack.replace_top_n::<1>(ready_value);
                         if self.should_early_yield() {
                             return Ok(Some(VmExecState::EarlyYield));
-                        }
-                    }
-
-                    // ── AwaitAny (BEP-034 baml.future.__await_any) ─────────────────
-                    OpCode::AwaitAny => {
-                        // Like Await, this opcode re-executes on resume, so the
-                        // array operand is peeked (not popped) until a winner is
-                        // found. Rewinding by `AWAIT_ANY_OPCODE_LEN` puts `pc`
-                        // back at the opcode byte for re-execution.
-                        const AWAIT_ANY_OPCODE_LEN: usize = 1;
-                        let checkpoint_passed = std::mem::take(&mut self.checkpoint_passed);
-                        let top = self.stack.ensure_stack_top();
-                        let array_val = self.stack[top];
-                        // Scan the input futures in order. The first non-pending
-                        // future (settled with a value, error, or cancellation)
-                        // is the winner; otherwise gather the pending ids to park
-                        // on. `race`/`any` are built on "first to settle", so we
-                        // do not distinguish success from failure here.
-                        let mut pending_ids: Vec<FutureId> = Vec::new();
-                        let mut winner: Option<usize> = None;
-                        {
-                            let arr = self.as_array(&array_val)?;
-                            for (i, elem) in arr.iter().enumerate() {
-                                let fut_ptr = self.as_object_ptr(
-                                    *elem,
-                                    bex_vm_types::types::FutureType::Any.into(),
-                                )?;
-                                let Object::Future(fut) = self.get_object(fut_ptr) else {
-                                    return Err(VmInternalError::TypeError {
-                                        expected: bex_vm_types::types::FutureType::Any.into(),
-                                        got: ObjectType::of(self.get_object(fut_ptr)).into(),
-                                    }
-                                    .into());
-                                };
-                                match fut.read() {
-                                    FutureRead::Pending(id) => pending_ids.push(id),
-                                    // Ready / Error / Cancelled / InternalError all
-                                    // count as "settled" — this index has won.
-                                    _ => {
-                                        winner = Some(i);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                        match winner {
-                            // A settled input ends the wait, not the suspension
-                            // point: the engine delivers the thread's own
-                            // cancellation first. Without this, a task that
-                            // reached the opcode after both its cancellation and
-                            // an input's settlement would take the input.
-                            Some(_) if !checkpoint_passed => {
-                                *pc -= AWAIT_ANY_OPCODE_LEN;
-                                return Ok(Some(VmExecState::Checkpoint));
-                            }
-                            Some(i) => {
-                                // SAFETY: the input array remains on top until ready.
-                                self.stack.replace_top_n::<1>(Value::int(i as i64));
-                                if self.should_early_yield() {
-                                    return Ok(Some(VmExecState::EarlyYield));
-                                }
-                            }
-                            None => {
-                                // No input has settled yet — park until the first
-                                // does. Rewind pc so the opcode re-executes (with
-                                // the array still on the stack) once resumed.
-                                *pc -= AWAIT_ANY_OPCODE_LEN;
-                                self.begin_telemetry_wait(*frame_idx);
-                                return Ok(Some(VmExecState::AwaitAny(pending_ids)));
-                            }
                         }
                     }
 

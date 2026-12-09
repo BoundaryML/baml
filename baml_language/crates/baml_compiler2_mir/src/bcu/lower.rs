@@ -14,7 +14,7 @@ use baml_bcu::{
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{file_impls, function_data, function_llm_meta, let_source_map},
-    loc::{DeclRef, FunctionLoc, LetLoc},
+    loc::{FunctionLoc, LetLoc},
     package::{lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::package_interface::interface_digest;
@@ -343,8 +343,6 @@ fn lower_one_local_func<'db>(
             if let bcu_mir::MirFunctionKind::Builtin { native_key, .. } = &mut mir.kind {
                 *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
             }
-            mir.loop_form = crate::optimize::inline::loop_form(db, func_loc)
-                .map(|lf| interner.intern_func(DeclRef::Source(lf)));
             Ok(LocalFunc {
                 key,
                 file: Some(bcu_file),

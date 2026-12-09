@@ -9072,6 +9072,15 @@ impl LoweringContext<'_, '_> {
     }
 }
 
+/// The 6 call-site-lowered builtins that have no function slot and synthesize
+/// a MIR thunk when captured as a first-class value.
+#[derive(Clone, Copy)]
+enum CallSiteBuiltinThunk {
+    Log(LogLevel),
+    CurrentPackage,
+    Spawn,
+}
+
 /// Callee resolved inside `lower_call_with_callee` before interning into
 /// `ModuleInterner`: keeps call-site-lowered intrinsics and intercepted stdlib
 /// methods (`length`, primitive `string.from`, `reflect.Package.current`) from
@@ -9518,9 +9527,9 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        // Call-site-lowered builtins (`reflect.Type.of`, `log.*`, `__await_any`,
-        // `__spawn`) have no function slot and must be intercepted before
-        // lowering/interning `callee`.
+        // Call-site-lowered builtins (`log.*`, `__spawn`, `reflect.Package.current`)
+        // plus direct-call folding for `reflect.Type.of<T>()` must be intercepted
+        // before lowering/interning `callee`.
         if let Some(template) = self.check_type_of_intrinsic(callee, expr_id) {
             let target = self.builder.create_block();
             let bcu_template = self.intern_template(&template);
@@ -9551,33 +9560,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 .push_statement(StatementKind::Intrinsic { op, args }, None);
             self.assign_constant(dest, Constant::Null);
             self.builder.goto(target);
-            self.builder.set_current_block(target);
-            return Ok(());
-        }
-        if self.check_await_any(callee) {
-            let arg_operands = self.lower_call_arg_operands(expr_id, args)?;
-            let target = self.builder.create_block();
-            let futures_operand = arg_operands.into_iter().next().ok_or_else(|| {
-                self.internal_error("`__await_any` was called with no argument", expr_id)
-            })?;
-            match &dest {
-                Place::Local(l) => {
-                    self.builder
-                        .await_any(futures_operand, Place::Local(*l), target);
-                }
-                _ => {
-                    let call_ty = self.expr_ty(expr_id)?;
-                    let tmp = self.checked_temp(call_ty);
-                    self.builder
-                        .await_any(futures_operand, Place::local(tmp), target);
-                    self.builder.set_current_block(target);
-                    let after = self.builder.create_block();
-                    self.assign_operand(dest, Operand::Copy(Place::local(tmp)));
-                    self.builder.goto(after);
-                    self.builder.set_current_block(after);
-                    return Ok(());
-                }
-            }
             self.builder.set_current_block(target);
             return Ok(());
         }
@@ -10120,13 +10102,6 @@ impl<'db> LoweringContext<'_, 'db> {
         None
     }
 
-    fn check_await_any(&self, callee: AstExprId) -> bool {
-        matches!(
-            self.callee_builtin_kind(callee),
-            Some(baml_compiler2_ast::BuiltinKind::AwaitAny)
-        )
-    }
-
     fn check_spawn(&self, callee: AstExprId) -> bool {
         matches!(
             self.callee_builtin_kind(callee),
@@ -10354,7 +10329,7 @@ impl<'db> LoweringContext<'_, 'db> {
         // ── 1. Check the callee resolves to `reflect.Type.of` ──────────
         let external_type_of = self.trusted_external_callee(callee).is_some_and(
             |(external, row)| {
-                row.builtin_kind == Some(BuiltinKind::Intrinsic)
+                row.builtin_kind == Some(BuiltinKind::Vm)
                     && matches!(
                         external.slot(self.db),
                         baml_compiler2_hir_ty::callable::ExternalCallTarget::Method { class, name }
@@ -10413,7 +10388,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let body = baml_compiler2_hir::body::function_body(self.db, func_loc);
             if !matches!(
                 body.as_ref(),
-                baml_compiler2_hir::body::FunctionBody::Builtin(BuiltinKind::Intrinsic)
+                baml_compiler2_hir::body::FunctionBody::Builtin(BuiltinKind::Vm)
             ) {
                 return None;
             }
@@ -10844,6 +10819,10 @@ impl<'db> LoweringContext<'_, 'db> {
             );
             return Ok(());
         };
+        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item) {
+            self.builder.assign(dest, thunk);
+            return Ok(());
+        }
         let templates = self
             .planned_generic_apply_type_arg_templates(expr_id)
             .iter()
@@ -10903,12 +10882,17 @@ impl<'db> LoweringContext<'_, 'db> {
 
     /// The value of a function item referenced at `expr_id`: the pooled
     /// function constant, specialized at the reference's inferred own type
-    /// arguments when it has any.
+    /// arguments when it has any, or a synthesized MIR thunk for the 6
+    /// call-site-lowered builtins (`log.*`, `reflect.Package.current`,
+    /// `baml.spawn.__spawn`).
     fn function_item_value(
         &mut self,
         expr_id: AstExprId,
         item: FunctionRef<'db>,
     ) -> Lowered<Rvalue> {
+        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item) {
+            return Ok(thunk);
+        }
         let templates = self
             .inferred_value_type_arg_templates(expr_id, item)?
             .unwrap_or_default()
@@ -10916,6 +10900,332 @@ impl<'db> LoweringContext<'_, 'db> {
             .map(|t| self.intern_template(t))
             .collect();
         Ok(resolved_function_value(self.interner, item, templates))
+    }
+
+    /// Identify whether `item` is one of the 6 call-site-lowered builtins
+    /// (`log.{info,debug,warn,error}`, `reflect.Package.current`,
+    /// `baml.spawn.__spawn`) that has no function slot and needs a synthesized
+    /// MIR thunk when captured as a first-class value.
+    fn call_site_builtin_thunk_kind(&self, item: FunctionRef<'db>) -> Option<CallSiteBuiltinThunk> {
+        use baml_base::LangPackage;
+        use baml_compiler2_ast::BuiltinKind;
+        use baml_compiler2_hir::body::FunctionBody;
+
+        let roots = baml_compiler2_hir::package::lang_roots(self.db);
+        match item {
+            DeclRef::Source(func_loc) => {
+                let body = baml_compiler2_hir::body::function_body(self.db, func_loc);
+                match body.as_ref() {
+                    FunctionBody::Builtin(BuiltinKind::Spawn) => Some(CallSiteBuiltinThunk::Spawn),
+                    FunctionBody::Builtin(BuiltinKind::Intrinsic) => {
+                        if self.is_lang_method(item, LangPackage::Reflect, "Package", "current") {
+                            return Some(CallSiteBuiltinThunk::CurrentPackage);
+                        }
+                        if roots.package_of(func_loc.file(self.db).source_root(self.db))
+                            == Some(LangPackage::Log)
+                        {
+                            let level = match baml_compiler2_hir::item_data::function_data(
+                                self.db, func_loc,
+                            )
+                            .name
+                            .as_str()
+                            {
+                                "info" => LogLevel::Info,
+                                "debug" => LogLevel::Debug,
+                                "warn" => LogLevel::Warn,
+                                "error" => LogLevel::Error,
+                                _ => return None,
+                            };
+                            return Some(CallSiteBuiltinThunk::Log(level));
+                        }
+                        None
+                    }
+                    _ => None,
+                }
+            }
+            DeclRef::External(ext_fn) => {
+                let pkg = ext_fn.package(self.db);
+                if !baml_compiler2_hir::package::is_precompiled_stdlib(self.db, pkg) {
+                    return None;
+                }
+                let row = baml_compiler2_hir_ty::extern_loc::extern_function_row(self.db, ext_fn);
+                match row.builtin_kind {
+                    Some(BuiltinKind::Spawn) => Some(CallSiteBuiltinThunk::Spawn),
+                    Some(BuiltinKind::Intrinsic) => match ext_fn.slot(self.db) {
+                        baml_compiler2_hir_ty::callable::ExternalCallTarget::Method {
+                            class,
+                            name,
+                        } if class.is_lang_root_type(roots, LangPackage::Reflect, "Package")
+                            && name.as_str() == "current" =>
+                        {
+                            Some(CallSiteBuiltinThunk::CurrentPackage)
+                        }
+                        baml_compiler2_hir_ty::callable::ExternalCallTarget::Free { .. }
+                            if roots.package_of(pkg) == Some(LangPackage::Log) =>
+                        {
+                            let level = match row.name.as_str() {
+                                "info" => LogLevel::Info,
+                                "debug" => LogLevel::Debug,
+                                "warn" => LogLevel::Warn,
+                                "error" => LogLevel::Error,
+                                _ => return None,
+                            };
+                            Some(CallSiteBuiltinThunk::Log(level))
+                        }
+                        _ => None,
+                    },
+                    _ => None,
+                }
+            }
+        }
+    }
+
+    /// Synthesize a child lambda thunk for a first-class reference to a
+    /// call-site-lowered builtin (`log.*`, `reflect.Package.current`,
+    /// `baml.spawn.__spawn`). Returns `None` for ordinary functions.
+    fn synthesize_call_site_builtin_thunk(
+        &mut self,
+        expr_id: AstExprId,
+        item: FunctionRef<'db>,
+    ) -> Option<Rvalue> {
+        let kind = self.call_site_builtin_thunk_kind(item)?;
+
+        let ordinal = self.synthetic_ordinals.next(SyntheticKind::Lambda);
+        let lambda_callee = InlineCallee::Synthetic {
+            parent: Box::new(self.builder.callee().clone()),
+            kind: SyntheticKind::Lambda,
+            ordinal,
+        };
+        let span = self
+            .span_for_expr(expr_id)
+            .and_then(|s| self.interner.intern_span(s));
+        let generic_params = self.enclosing_generic_params();
+        let sig_frame_params = generic_params.clone();
+
+        let (
+            arity,
+            layout,
+            mut lambda_mir,
+            sig_param_names,
+            sig_param_has_default,
+            sig_param_types,
+            sig_return_type,
+            sig_display_param_types,
+            sig_display_return_type,
+        ) = match kind {
+            CallSiteBuiltinThunk::Log(level) => {
+                let arity = 2;
+                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                if let Some(s) = span {
+                    b.set_span(s);
+                }
+                let opt_string =
+                    baml_bcu::mir::RuntimeTy::optional(baml_bcu::mir::RuntimeTy::String);
+                let ret = b.declare_local(None, baml_bcu::mir::RuntimeTy::Null, None);
+                let p_data = b.declare_local(
+                    Some(Name::new("data")),
+                    baml_bcu::mir::RuntimeTy::Unknown,
+                    None,
+                );
+                let p_event = b.declare_maybe_omitted(opt_string.clone());
+                let is_omitted = b.temp(baml_bcu::mir::RuntimeTy::Bool);
+                let event_val = b.temp(opt_string);
+
+                let bb_entry = b.create_block();
+                let bb_default = b.create_block();
+                let bb_passed = b.create_block();
+                let bb_log = b.create_block();
+
+                b.set_current_block(bb_entry);
+                b.assign(
+                    Place::local(is_omitted),
+                    Rvalue::IsOmitted(Place::local(p_event)),
+                );
+                b.branch(
+                    Operand::Copy(Place::local(is_omitted)),
+                    bb_default,
+                    bb_passed,
+                );
+
+                b.set_current_block(bb_default);
+                b.assign(
+                    Place::local(event_val),
+                    Rvalue::Use(Operand::Constant(Constant::Null)),
+                );
+                b.goto(bb_log);
+
+                b.set_current_block(bb_passed);
+                b.assign(Place::local(event_val), Rvalue::Take(Place::local(p_event)));
+                b.goto(bb_log);
+
+                b.set_current_block(bb_log);
+                b.push_statement(
+                    StatementKind::Intrinsic {
+                        op: IntrinsicOp::Log(level),
+                        args: vec![
+                            Operand::Copy(Place::local(p_data)),
+                            Operand::Copy(Place::local(event_val)),
+                        ],
+                    },
+                    span,
+                );
+                b.assign(
+                    Place::local(ret),
+                    Rvalue::Use(Operand::Constant(Constant::Null)),
+                );
+                b.return_();
+
+                let layout = baml_type::CallLayout(vec![None, Some(Name::new("event_name"))]);
+                let mir = b.build(self.interner, layout.clone());
+                (
+                    arity,
+                    layout,
+                    mir,
+                    vec!["data".to_string(), "event_name".to_string()],
+                    vec![false, true],
+                    vec![
+                        baml_bcu::mir::TyTemplate::Unknown,
+                        baml_bcu::mir::TyTemplate::Union(Box::new([
+                            baml_bcu::mir::TyTemplate::String,
+                            baml_bcu::mir::TyTemplate::Null,
+                        ])),
+                    ],
+                    baml_bcu::mir::TyTemplate::Null,
+                    vec!["unknown".to_string(), "string?".to_string()],
+                    "void".to_string(),
+                )
+            }
+            CallSiteBuiltinThunk::CurrentPackage => {
+                let arity = 0;
+                let (ret_tir, ret_rt) = match self.tir_expr_type(expr_id) {
+                    Some(Tir2Ty::Function { ret, .. }) => {
+                        let rt = self.convert_tir_ty_for_runtime(ret);
+                        (ret.as_ref().clone(), rt)
+                    }
+                    _ => (Tir2Ty::Unknown, RuntimeTy::Unknown),
+                };
+                let ret_bcu = self.interner.intern_runtime_ty(&ret_rt);
+                let ret_tmpl_decl = self.ty_to_template(&ret_tir, &generic_params);
+                let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
+                let ret_display = ret_tir.render_with(&self.display_viewpoint());
+
+                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                if let Some(s) = span {
+                    b.set_span(s);
+                }
+                let ret = b.declare_local(None, ret_bcu, None);
+                let bb_entry = b.create_block();
+                b.set_current_block(bb_entry);
+                b.assign(Place::local(ret), Rvalue::CurrentPackage);
+                b.return_();
+
+                let layout = baml_type::CallLayout::positional(0);
+                let mir = b.build(self.interner, layout.clone());
+                (
+                    arity,
+                    layout,
+                    mir,
+                    Vec::new(),
+                    Vec::new(),
+                    Vec::new(),
+                    ret_tmpl,
+                    Vec::new(),
+                    ret_display,
+                )
+            }
+            CallSiteBuiltinThunk::Spawn => {
+                let arity = 1;
+                let (plan_tir, plan_rt, ret_tir, ret_rt) = match self.tir_expr_type(expr_id) {
+                    Some(Tir2Ty::Function { params, ret, .. }) => {
+                        let p_tir = params.first().map_or(Tir2Ty::Unknown, |p| p.ty.clone());
+                        let p_rt = self.convert_tir_ty_for_runtime(&p_tir);
+                        let r_rt = self.convert_tir_ty_for_runtime(ret);
+                        (p_tir, p_rt, ret.as_ref().clone(), r_rt)
+                    }
+                    _ => (
+                        Tir2Ty::Unknown,
+                        RuntimeTy::Unknown,
+                        Tir2Ty::Unknown,
+                        RuntimeTy::Unknown,
+                    ),
+                };
+                let plan_bcu = self.interner.intern_runtime_ty(&plan_rt);
+                let ret_bcu = self.interner.intern_runtime_ty(&ret_rt);
+                let plan_tmpl_decl = self.ty_to_template(&plan_tir, &generic_params);
+                let plan_tmpl = self.interner.intern_template(&plan_tmpl_decl);
+                let ret_tmpl_decl = self.ty_to_template(&ret_tir, &generic_params);
+                let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
+                let plan_display = plan_tir.render_with(&self.display_viewpoint());
+                let ret_display = ret_tir.render_with(&self.display_viewpoint());
+
+                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                if let Some(s) = span {
+                    b.set_span(s);
+                }
+                let ret = b.declare_local(None, ret_bcu, None);
+                let p_plan = b.declare_local(Some(Name::new("plan")), plan_bcu, None);
+
+                let bb_entry = b.create_block();
+                let bb_done = b.create_block();
+                b.set_current_block(bb_entry);
+                b.spawn(
+                    Operand::Copy(Place::local(p_plan)),
+                    Place::local(ret),
+                    bb_done,
+                );
+                b.set_current_block(bb_done);
+                b.return_();
+
+                let layout = baml_type::CallLayout::positional(1);
+                let mir = b.build(self.interner, layout.clone());
+                (
+                    arity,
+                    layout,
+                    mir,
+                    vec!["plan".to_string()],
+                    vec![false],
+                    vec![plan_tmpl],
+                    ret_tmpl,
+                    vec![plan_display],
+                    ret_display,
+                )
+            }
+        };
+
+        let _ = (arity, layout);
+        optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
+        lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: RuntimeGenericLayout::new(&sig_frame_params)
+                .params()
+                .iter()
+                .map(|param| param.name().to_string())
+                .collect(),
+            generic_param_bounds: Vec::new(),
+            display_param_types: sig_display_param_types,
+            display_return_type: sig_display_return_type,
+            param_names: sig_param_names,
+            param_has_default: sig_param_has_default,
+            param_types: sig_param_types,
+            return_type: sig_return_type,
+            throws_type: baml_bcu::mir::TyTemplate::Never,
+        });
+
+        let lambda_idx = self.pending_lambdas.len();
+        self.pending_lambdas.push(lambda_mir);
+
+        let type_arg_templates = self
+            .enclosing_runtime_type_arg_templates()
+            .iter()
+            .map(|t| self.intern_template(t))
+            .collect();
+
+        Some(Rvalue::MakeClosure {
+            lambda_idx,
+            captures: Vec::new(),
+            type_arg_templates,
+        })
     }
 
     /// `dest = receiver.m` as a bound method value, for a class-inherent
@@ -16899,7 +17209,6 @@ pub(crate) fn lower_global_initializer_direct<'db>(
         body_meta: None,
         trace_passthrough: false,
         has_trace_hook: false,
-        loop_form: None,
         inline_scopes: Vec::new(),
     };
     if cfg!(debug_assertions) {
@@ -17017,7 +17326,6 @@ pub(crate) fn lower_package_init_direct<'db>(
         body_meta: None,
         trace_passthrough: false,
         has_trace_hook: false,
-        loop_form: None,
         inline_scopes: Vec::new(),
     };
     if cfg!(debug_assertions) {
@@ -17208,7 +17516,6 @@ pub(crate) fn lower_function_direct<'db>(
                 body_meta: None,
                 trace_passthrough: false,
                 has_trace_hook: false,
-                loop_form: None,
                 inline_scopes: Vec::new(),
             };
             // A declaration written in Rust is never optimized, which is where
@@ -17270,7 +17577,6 @@ pub(crate) fn lower_function_direct<'db>(
                 body_meta: None,
                 trace_passthrough: false,
                 has_trace_hook: false,
-                loop_form: None,
                 inline_scopes: Vec::new(),
             })
         }

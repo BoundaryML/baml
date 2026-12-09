@@ -31,9 +31,8 @@ function print(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stdout cannot be written
-//baml:effects Console
 function println(s: string) -> null throws never {
-    $rust_io_function
+    print(s + "\n")
 }
 
 /// Like `print` but writes to stderr.
@@ -51,7 +50,6 @@ function eprint(s: string) -> null throws never {
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if stderr cannot be written
-//baml:effects Console
 function eprintln(s: string) -> null throws never {
-    $rust_io_function
+    eprint(s + "\n")
 }

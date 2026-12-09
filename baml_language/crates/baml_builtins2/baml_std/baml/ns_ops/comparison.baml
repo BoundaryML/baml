@@ -203,7 +203,7 @@ function equals_equals(a: unknown, b: unknown) -> bool throws never {
 
 implement Equals for int {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self == other
     }
 }
 
@@ -221,7 +221,7 @@ implement Compare for int {
 
 implement Equals for bigint {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self == other
     }
 }
 
@@ -241,7 +241,7 @@ implement Compare for bigint {
 /// itself), and `-0.0` equals `0.0`. Consistent with `Compare for float` below.
 implement Equals for float {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self == other
     }
 }
 
@@ -275,7 +275,7 @@ implement Compare for float {
 
 implement Equals for bool {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self == other
     }
 }
 
@@ -301,7 +301,7 @@ implement Equals for null {
 
 implement Equals for string {
     function eq(self, other: Self) -> bool throws never {
-        $rust_function
+        self == other
     }
 }
 
