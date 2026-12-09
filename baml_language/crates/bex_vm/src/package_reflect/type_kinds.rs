@@ -391,6 +391,7 @@ fn mint_class(
         owner: bex_vm_types::types::Owner::anonymous(),
         telemetry_definition: bex_vm_types::DefinitionCell::default(),
         redact: false,
+        is_panic: false,
     })));
     // The head is built off the declaration that was just allocated, so the
     // type reaches it directly — there is no table to consult and no name
@@ -411,9 +412,16 @@ fn mint_class(
     ))
 }
 
-/// Why a structural witness cannot implement `interface`, if it cannot: a
-/// witness supplies fields only, so every method needs a default body.
+/// Why a structural witness cannot implement `interface`, if it cannot:
+/// `//baml:in_class_only` interfaces are static-declaration-only, and a witness
+/// supplies fields only, so every method needs a default body.
 fn structural_witness_blocker(interface: &InterfaceDef) -> Option<String> {
+    if interface.in_class_only {
+        return Some(format!(
+            "interface `{}` is marked `//baml:in_class_only` and cannot be implemented via runtime reflection; declare a class with an in-body `implements` block",
+            interface.name().display_name(),
+        ));
+    }
     let required = interface
         .methods
         .iter()

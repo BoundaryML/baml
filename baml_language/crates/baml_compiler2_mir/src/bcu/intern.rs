@@ -1142,6 +1142,7 @@ impl<'db> ModuleInterner<'db> {
             docstring: class.docstring.clone(),
             stream_done: class.attrs.stream_done,
             redact: class.attrs.redact,
+            is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
             declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
             media: layout::class_media(db, class_loc),
             rust_type: class.attrs.rust_type,
@@ -1347,6 +1348,7 @@ impl<'db> ModuleInterner<'db> {
             fields,
             methods,
             structural_default,
+            in_class_only: interface.in_class_only,
         }
     }
 

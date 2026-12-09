@@ -6819,7 +6819,7 @@ impl LoweringContext<'_, '_> {
                 crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
                     .unwrap_or(RuntimeTy::Unknown);
             // A `catch_all` binding over a non-throwing body is typed `never`
-            // by TIR while its MIR landing local holds `baml.panics.Panic`.
+            // by TIR while its MIR landing local holds `baml.errors.Panic`.
             // Copy at `declared` only when `dest` is compatible (equal,
             // supertype, or subtype) so `contract::type_change` never emits an
             // illegal `Narrow` between unrelated types in an unreachable
@@ -11127,7 +11127,7 @@ impl<'db> LoweringContext<'_, 'db> {
     fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
         let mut ty = self.expr_ty(expr_id)?;
         // A `catch_all` binding over a non-throwing body is typed `never` by
-        // TIR, while its MIR landing local holds `baml.panics.Panic` (the
+        // TIR, while its MIR landing local holds `baml.errors.Panic` (the
         // runtime panics the clause traps). Keep the local's MIR type instead
         // of materializing a `never`-typed temporary that `Rule::NeverRead`
         // forbids reading.
@@ -15019,6 +15019,14 @@ impl LoweringContext<'_, '_> {
         // name-based re-tag is needed — matching a `RuntimeTy::Class` against
         // `interface_implementors` would both miss declaration-only interfaces and
         // drop the instantiation.
+        if let RuntimeTy::Interface(tn, args, assoc) = &ty
+            && args.is_empty()
+            && assoc.is_empty()
+            && tn.is_panic_interface(self.lang())
+        {
+            self.emit_is_type_tag_branch(scrutinee, baml_type::typetag::PANIC, success, failure);
+            return Ok(());
+        }
         if let RuntimeTy::Union(members) = ty {
             // For union A | B | C: check A → success, else check B → success,
             // else check C → success, else failure.
@@ -16676,9 +16684,8 @@ impl LoweringContext<'_, '_> {
             );
         };
         let mut members = vec![self.convert_tir_ty_for_runtime(errors)];
-        if let Some(baml) = self.lang().get(baml_base::LangPackage::Baml) {
-            let panic = DeclName::in_root(baml, vec![Name::new("panics")], Name::new("Panic"));
-            members.push(RuntimeLowering::of(self.db, baml).convert(&Tir2Ty::TypeAlias(panic)));
+        if let Some(panic) = DeclName::of_lang_item(self.lang(), baml_base::PANIC_INTERFACE) {
+            members.push(RuntimeTy::Interface(panic, Box::new([]), Box::new([])));
         }
         Ok(crate::ir::decl_union_of(self.db, members))
     }

@@ -96,6 +96,7 @@ fn class(name: &str) -> Object {
         docstring: None,
         other: indexmap::IndexMap::new(),
         stream_done: false,
+        is_panic: false,
         declared_crossing: baml_type::ClassCrossing::Fields,
         media: None,
         type_tag: TypeHead::unresolved_operand(ObjectIndex::from_raw(0)).tag(),
@@ -1128,6 +1129,7 @@ fn a_rule_body_aimed_at_a_named_function_is_an_invalid_unit() {
             assoc: Vec::new(),
             fields: Vec::new(),
             methods: Vec::new(),
+            in_class_only: false,
             owner: bex_vm_types::HeapPtr::null(),
         })));
     unit.exports

@@ -685,6 +685,7 @@ mod tests {
     ) -> Value {
         let class = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
             media: None,
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Opaque,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Opaque")),
             body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Foreign),
@@ -735,6 +736,7 @@ mod tests {
             redact: false,
         };
         let class = bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Media(media.kind),
             media: Some(media.kind.into()),
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Media")),
@@ -1073,6 +1075,7 @@ mod tests {
     fn maps_instances_and_variants_keep_identity_and_fields_after_gc() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(
@@ -1280,6 +1283,7 @@ mod tests {
             })
             .collect();
         vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),

@@ -853,6 +853,7 @@ pub(crate) mod tests {
             })
             .collect();
         Object::Class(Box::new(Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), Name::new("Resource")),
@@ -1979,6 +1980,7 @@ pub(crate) mod tests {
 
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("LiveArg")),
@@ -2036,6 +2038,7 @@ pub(crate) mod tests {
 
         let tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
             declared_crossing: baml_type::ClassCrossing::Fields,
             media: None,
             path: bex_vm_types::types::LocalName::new(
@@ -2350,8 +2353,11 @@ pub struct BexVm {
     /// once from `packages` rather than per construction.
     error_class_ptrs: Arc<[HeapPtr]>,
 
-    /// Pre-resolved heap pointers for `baml.panics.*` classes, indexed by
-    /// `PanicClass` discriminant. Shared (`Arc`) across spawned VMs.
+    /// Pre-resolved heap pointers for runtime-constructed stdlib `baml.panics.*`
+    /// classes, indexed by `PanicClass` discriminant. Used only to construct or
+    /// recognize specific stdlib panics (`DivisionByZero`, `Cancelled`, `Exit`,
+    /// etc.) — general panic-ness is stored on `Class.is_panic`. Shared (`Arc`)
+    /// across spawned VMs.
     panic_class_ptrs: Arc<[HeapPtr]>,
 
     /// The stdlib declarations the runtime recognizes structurally, resolved
@@ -4291,12 +4297,11 @@ impl BexVm {
         &self.stdlib_heads
     }
 
-    /// Whether `value` is a panic: an instance of one of the `baml.panics`
-    /// classes, decided by the class it points at — the stdlib's own
-    /// declaration, never one that merely renders under the same name.
+    /// Whether `value` is a panic: an instance of a class whose declaration
+    /// carries an in-body `implements baml.errors.Panic {}` (`Class.is_panic`).
     pub fn is_panic(&self, value: Value) -> bool {
         self.instance_class(value)
-            .is_some_and(|class| self.panic_class_ptrs.contains(&class))
+            .is_some_and(|class| matches!(self.get_object(class), Object::Class(c) if c.is_panic))
     }
 
     /// The class of the instance `value` names, if it names one.
@@ -10332,7 +10337,7 @@ impl BexVm {
         // stopped, not failed.
         if is(PanicClass::Cancelled) || is(PanicClass::Exit) {
             InvocationOutcome::Cancelled
-        } else if self.panic_class_ptrs.contains(&class) {
+        } else if matches!(self.get_object(class), Object::Class(c) if c.is_panic) {
             InvocationOutcome::Panicked
         } else {
             InvocationOutcome::Errored

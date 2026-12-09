@@ -500,14 +500,14 @@ test "integer_overflow_wraps_without_panicking" {
     assert.equal(s5_neg_overflow(baml.Int.min_value()), baml.Int.min_value())
 }
 
-// A division-by-zero panic is a member of the `baml.panics.Panic` union.
+// A division-by-zero panic implements the `baml.errors.Panic` interface.
 function s5_divide(x: int, y: int) -> int {
     x / y
 }
 
 function catch_division_by_zero_via_panic_union_fn() -> int {
     s5_divide(baml.Int.max_value(), 0) catch (e) {
-        baml.panics.Panic => -2
+        baml.errors.Panic => -2
     }
 }
 
@@ -1238,7 +1238,7 @@ function s12_divides_panic() -> int {
 
 function panic_alias_catches_any_panic_fn() -> int {
     s12_divides_panic() catch (e) {
-        baml.panics.Panic => -1
+        baml.errors.Panic => -1
     }
 }
 
@@ -1255,7 +1255,7 @@ function s12_risky_22(x: int) -> int {
 
 function panic_alias_plus_wildcard_dispatch_fn() -> int {
     s12_risky_22(0) catch (e) {
-        baml.panics.Panic => 1,
+        baml.errors.Panic => 1,
         _ => 2
     }
 }

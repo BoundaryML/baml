@@ -11878,12 +11878,12 @@ impl<'db> InferenceContext<'db> {
         let mut arm_tys = vec![base_ty];
         let mut all_arms_diverge = Diverges::Always;
         let clause_facts = facts.clone();
-        // The panics this clause's arms trap, for a clause that must
-        // cover them all.
-        // A nested catch's own handlers may raise fresh panics even when
-        // they trap every panic from their base. Without inferred panic
-        // effects, each boundary must cover the full panic family itself.
-        let mut trapped_panics: Vec<Ty> = Vec::new();
+        // Whether an earlier arm in this clause traps every panic (via a
+        // wildcard in `catch_all_panics` or a total arm matching
+        // `baml.errors.Panic`). A nested catch's own handlers may raise fresh
+        // panics even when they trap every panic from their base. Without
+        // inferred panic effects, each boundary must cover `baml.errors.Panic`
+        // itself.
         let mut traps_every_panic = false;
         let clause_binding_ty = if facts.is_empty() {
             Ty::never()
@@ -11960,31 +11960,38 @@ impl<'db> InferenceContext<'db> {
                     may.push(fact.clone());
                 }
             }
-            // The panic side-rule: a claim naming `baml.panics.*`
-            // types is ALWAYS live - panics are catchable at runtime
-            // but never part of a `throws` contract, so they fold in
-            // beside the facts without consulting them.
-            // A wildcard or bare bind in a clause whose wildcards trap
-            // panics traps every one, so it is live however many errors
-            // earlier arms drained.
+            // The panic side-rule: a claim naming panic types (classes
+            // implementing `baml.errors.Panic`, `baml.errors.Panic` itself,
+            // sub-interfaces requiring it, or type parameters bounded by it)
+            // is ALWAYS live - panics are catchable at runtime but never part
+            // of a `throws` contract, so they fold in beside the facts without
+            // consulting them.
+            // A wildcard or bare bind in a clause whose wildcards trap panics
+            // traps every panic (`baml.errors.Panic`), so it is live however
+            // many errors earlier arms drained (until an earlier arm already
+            // trapped every panic).
             let wildcard_traps_panics = takes_everything && clause.kind.wildcard_traps_panics();
             if wildcard_traps_panics {
-                // The panics no earlier arm trapped reach it beside
-                // whatever errors remain.
-                if !traps_every_panic {
-                    let untrapped = self.panics_not_trapped(&trapped_panics);
-                    if untrapped.is_empty() && may.is_empty() && had_facts {
+                if traps_every_panic {
+                    if may.is_empty() && had_facts {
                         self.report(PendingDiag::UnreachableArm {
                             expr: arm.body,
                             warning: true,
                         });
                     }
-                    may.extend(untrapped);
+                } else {
+                    if let Some(panic_iface) = self.panic_interface_ty() {
+                        may.push(panic_iface);
+                    }
+                    traps_every_panic = true;
                 }
-                traps_every_panic = true;
             } else if let Some(panic) = self.panic_subset(&claim) {
-                if claim_is_total {
-                    trapped_panics.push(panic.clone());
+                if claim_is_total
+                    && self
+                        .panic_interface_ty()
+                        .is_some_and(|all_panics| self.provable_subtype(&all_panics, &panic))
+                {
+                    traps_every_panic = true;
                 }
                 may.push(panic);
             } else if had_facts && may.is_empty() && !claim.has_error() {
@@ -12041,7 +12048,6 @@ impl<'db> InferenceContext<'db> {
                 clause.kind,
                 &clause_facts,
                 &facts,
-                &trapped_panics,
                 traps_every_panic,
             );
             // The clause promised to handle everything that reached it:
@@ -12063,20 +12069,18 @@ impl<'db> InferenceContext<'db> {
         self.join(&arm_tys)
     }
 
-    /// The `baml.panics.*` component of a catch claim (alias-aware,
-    /// union members collected) - the types an arm may always trap.
     /// E0062 for a clause that must cover what reaches it: `unhandled` are
     /// the error facts its arms left, out of `received`; a clause that must
-    /// also cover panics reports the `baml.panics.*` classes its arms do not
-    /// trap. Errors are spelled widened (a thrown `"oops"` is a missing
-    /// `string`), as the `throws` contract reports them.
+    /// also cover panics (`catch_all_panics`) requires an arm trapping
+    /// `baml.errors.Panic` (explicitly or via `_`) because `baml.errors.Panic`
+    /// is an open interface. Errors are spelled widened (a thrown `"oops"` is
+    /// a missing `string`), as the `throws` contract reports them.
     fn judge_catch_coverage(
         &mut self,
         at: ExprId,
         kind: baml_compiler2_ast::CatchClauseKind,
         received: &[Ty],
         unhandled: &[Ty],
-        trapped_panics: &[Ty],
         traps_every_panic: bool,
     ) {
         if unhandled.iter().any(Ty::has_error) {
@@ -12095,10 +12099,11 @@ impl<'db> InferenceContext<'db> {
             .iter()
             .map(|leaf| leaf.spell(&self.viewpoint()))
             .collect();
-        if kind.requires_panic_coverage() && !traps_every_panic {
-            for panic in self.panics_not_trapped(trapped_panics) {
-                missing.push(self.plain_finalized(&panic).spell(&self.viewpoint()));
-            }
+        if kind.requires_panic_coverage()
+            && !traps_every_panic
+            && let Some(panic_iface) = self.panic_interface_ty()
+        {
+            missing.push(self.plain_finalized(&panic_iface).spell(&self.viewpoint()));
         }
         if missing.is_empty() {
             return;
@@ -12113,40 +12118,41 @@ impl<'db> InferenceContext<'db> {
         });
     }
 
-    /// `baml.panics.Panic`, the alias naming every panic class.
-    fn every_panic(&self) -> Option<Ty> {
-        let alias = self.lang_decl(baml_base::LangPackage::Baml, &["panics"], "Panic")?;
-        Some(Ty::intern(InferTy::TypeAlias(alias)))
+    /// The `baml.errors.Panic` open marker interface type, if `baml` is installed.
+    fn panic_interface_ty(&self) -> Option<Ty> {
+        let head = crate::layout::panic_interface_head(self.db)?;
+        Some(Ty::intern(InferTy::Interface(
+            head,
+            Box::new([]),
+            Box::new([]),
+        )))
     }
 
-    /// The `baml.panics.*` classes no type in `trapped` covers. When none
-    /// is covered, the single `baml.panics.Panic` alias stands for them all.
-    fn panics_not_trapped(&mut self, trapped: &[Ty]) -> Vec<Ty> {
-        let Some(alias) = self.every_panic() else {
-            return Vec::new();
-        };
-        let every_panic = self.expand_alias_ty(&alias);
-        let members: Vec<Ty> = match every_panic.kind() {
-            InferTy::Union(members) => members.to_vec(),
-            InferTy::Class(..) => vec![every_panic.clone()],
-            _ => return Vec::new(),
-        };
-        let trapped = if trapped.is_empty() {
-            return vec![alias];
-        } else {
-            self.union_of(trapped)
-        };
-        let missing: Vec<Ty> = members
-            .into_iter()
-            .filter(|panic| !self.provable_subtype(panic, &trapped))
-            .collect();
-        missing
+    /// Whether an already-expanded non-union type is a panic type:
+    /// - a class declaring in-body `implements baml.errors.Panic {}`;
+    /// - `baml.errors.Panic` or an interface transitively requiring it;
+    /// - a type parameter bounded by a panic interface.
+    fn is_panic_leaf(&self, ty: &Ty) -> bool {
+        match ty.kind() {
+            InferTy::Class(qtn, _) => crate::layout::class_head_is_panic(self.db, qtn),
+            InferTy::Interface(qtn, _, _) => crate::layout::interface_head_is_panic(self.db, qtn),
+            InferTy::TypeVar(param) => self.facts.bounds().get(param).is_some_and(|bounds| {
+                bounds
+                    .iter()
+                    .any(|bound| crate::layout::interface_head_is_panic(self.db, &bound.name))
+            }),
+            _ => false,
+        }
     }
 
+    /// The panic component of a catch claim (alias-aware, union members
+    /// collected) - the types an arm may always trap.
     fn panic_subset(&mut self, claim: &Ty) -> Option<Ty> {
         let expanded = self.expand_alias_ty(claim);
+        if self.is_panic_leaf(&expanded) {
+            return Some(expanded);
+        }
         match expanded.kind() {
-            InferTy::Class(qtn, _) if qtn.is_panic_type(self.lang()) => Some(expanded.clone()),
             InferTy::Union(members) => {
                 let members = members.to_vec();
                 let panics: Vec<Ty> = members
@@ -12163,16 +12169,18 @@ impl<'db> InferenceContext<'db> {
         }
     }
 
-    /// The non-`baml.panics.*` component of a thrown type - what a `throw`
-    /// actually contributes to the channel.
+    /// The non-panic component of a thrown type - what a `throw` actually
+    /// contributes to the channel.
     ///
     /// The complement of [`Self::panic_subset`]: that one keeps the half a
     /// catch arm may always trap, this one keeps the half a `throws` clause
     /// must account for. `None` means the type was panics all the way down.
     fn non_panic_subset(&mut self, ty: &Ty) -> Option<Ty> {
         let expanded = self.expand_alias_ty(ty);
+        if self.is_panic_leaf(&expanded) {
+            return None;
+        }
         match expanded.kind() {
-            InferTy::Class(qtn, _) if qtn.is_panic_type(self.lang()) => None,
             InferTy::Union(members) => {
                 let members = members.to_vec();
                 let rest: Vec<Ty> = members
@@ -12185,7 +12193,7 @@ impl<'db> InferenceContext<'db> {
                     Some(self.union_of(&rest))
                 }
             }
-            _ => Some(expanded.clone()),
+            _ => Some(expanded),
         }
     }
 
@@ -12749,13 +12757,14 @@ impl<'db> InferenceContext<'db> {
             return;
         }
         // Panics are RAISED, not thrown: catchable at runtime, but never part
-        // of a `throws` contract. `throw baml.panics.X` therefore contributes
-        // nothing to the channel - it re-raises, exactly as `baml.sys.panic`
-        // does, and a catch's wildcard arm tests for panics and lets them
-        // pass unless its clause traps them. A throw whose type
-        // mixes panics with ordinary errors contributes only the ordinary
-        // half. Untouched when no panic is present, so every other throw
-        // records exactly the type it always did.
+        // of a `throws` contract. Throwing any panic type (a class implementing
+        // `baml.errors.Panic`, `baml.errors.Panic` or a sub-interface requiring
+        // it, or a type parameter bounded by it) therefore contributes nothing
+        // to the channel - it re-raises, exactly as `baml.sys.panic` does, and
+        // a catch's wildcard arm tests for panics and lets them pass unless its
+        // clause traps them. A throw whose type mixes panics with ordinary
+        // errors contributes only the ordinary half. Untouched when no panic is
+        // present, so every other throw records exactly the type it always did.
         let ty = if self.panic_subset(ty).is_some() {
             match self.non_panic_subset(ty) {
                 Some(rest) => rest,

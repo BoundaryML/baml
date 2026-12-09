@@ -148,6 +148,7 @@ pub(crate) fn build_class_object<'db>(
         other: indexmap::IndexMap::new(),
         stream_done: class.attrs.stream_done,
         redact: class.attrs.redact,
+        is_panic: layout::class_is_panic(db, DeclRef::Source(class_loc)),
         declared_crossing: layout::class_crossing(db, DeclRef::Source(class_loc)),
         media: layout::class_media(db, class_loc),
         type_tag,
@@ -410,6 +411,7 @@ pub(crate) fn build_interface_def(
         type_tag,
         path: crate::refs::item_path(iface_tn),
         structural_default: None,
+        in_class_only: interface.in_class_only,
         args: args
             .into_iter()
             .map(|(name, bounds)| {

@@ -276,12 +276,9 @@ impl DeclName {
         lang.is(package, self.pkg) && self.is_root_item(name)
     }
 
-    /// Whether this lives in the `baml.panics` namespace (a panic class or the
-    /// `Panic` alias).
-    pub fn is_panic_type(&self, lang: LangRoots) -> bool {
-        lang.is(LangPackage::Baml, self.pkg)
-            && self.namespace.len() == 1
-            && self.namespace[0].as_str() == baml_base::PANICS_NAMESPACE
+    /// Whether this is the `baml.errors.Panic` marker interface.
+    pub fn is_panic_interface(&self, lang: LangRoots) -> bool {
+        Self::of_lang_item(lang, baml_base::PANIC_INTERFACE).as_ref() == Some(self)
     }
 
     /// The primitive a builtin companion class stands for

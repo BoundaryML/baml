@@ -150,6 +150,7 @@ fn class_decl(
         docstring: None,
         stream_done: false,
         redact: false,
+        is_panic: false,
         declared_crossing: ClassCrossing::Fields,
         media: None,
         rust_type: None,
@@ -170,6 +171,7 @@ fn interface_decl(
         args: Vec::new(),
         requires: Vec::new(),
         assoc: Vec::new(),
+        in_class_only: false,
         fields: fields
             .into_iter()
             .map(|(n, ty)| LocalInterfaceField {

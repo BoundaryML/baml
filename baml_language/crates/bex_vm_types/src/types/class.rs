@@ -112,6 +112,9 @@ pub struct Class {
     /// instance of the class.
     pub redact: bool,
 
+    /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+    pub is_panic: bool,
+
     /// How the compiler decided an instance crosses the host boundary; a
     /// class built through `reflect` is `Fields`. Read through
     /// [`Self::crossing`], which every crossing in either direction asks.

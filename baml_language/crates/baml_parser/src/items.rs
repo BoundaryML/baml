@@ -387,8 +387,10 @@ pub(crate) enum DocOwner<'a> {
     /// its attributes, with one trace hook at most, and a `//#` line above it
     /// is its title, one at most.
     Function { name: Option<&'a str> },
-    /// Any other declaration or member: directives belong to function
-    /// definitions only, so each one here is an error.
+    /// An interface definition: accepts `//baml:in_class_only`; function
+    /// directives and `//#` headers are rejected.
+    Interface,
+    /// Any other declaration or member: no directives are accepted.
     Other,
 }
 
@@ -494,6 +496,9 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         "Function `{}` declares more than one trace hook.\nhelp: Keep one `/// baml:$trace=...` directive.",
                         name.unwrap_or_default()
                     ),
+                    DocPart::Directive(_, DirectiveKind::InClassOnly) => {
+                        format!("`{text}` can only be attached to interface definitions.")
+                    }
                     DocPart::Directive(token, kind) => {
                         hook_seen |= kind == DirectiveKind::Trace;
                         return AnyDoc::Directive(p.alloc_to(
@@ -512,12 +517,53 @@ fn alloc_docs(p: &mut Parser<'_, '_>, docs: Vec<DocPart>, owner: DocOwner<'_>) -
                         None => format!("Invalid trace hook directive. {TRACE_HOOK_MALFORMED}"),
                     },
                 },
+                DocOwner::Interface => match part {
+                    DocPart::Header(_) => {
+                        return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
+                    }
+                    DocPart::Doc(token) => {
+                        return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
+                    }
+                    DocPart::Directive(token, kind @ DirectiveKind::InClassOnly) => {
+                        return AnyDoc::Directive(p.alloc_to(
+                            Mark::of(token),
+                            end,
+                            Directive { token, kind },
+                        ));
+                    }
+                    DocPart::Directive(_, DirectiveKind::Trace)
+                    | DocPart::Invalid(_, DocProblem::MalformedTraceHook) => {
+                        TRACE_HOOK_MISPLACED.to_string()
+                    }
+                    DocPart::Directive(_, DirectiveKind::TracePassthrough) => {
+                        TRACE_PASSTHROUGH_MISPLACED.to_string()
+                    }
+                    DocPart::Directive(
+                        _,
+                        DirectiveKind::MutSelf
+                        | DirectiveKind::Vm
+                        | DirectiveKind::MutVm
+                        | DirectiveKind::MayYield
+                        | DirectiveKind::Fallible
+                        | DirectiveKind::TaggedString
+                        | DirectiveKind::LocalTwin
+                        | DirectiveKind::RuntimeOnly
+                        | DirectiveKind::Effects(_)
+                        | DirectiveKind::Dispatches(_),
+                    ) => format!("`{text}` can only be attached to function definitions."),
+                    DocPart::Invalid(_, DocProblem::UnknownDirective) => {
+                        format!("unknown directive `{text}`")
+                    }
+                },
                 DocOwner::Other => match part {
                     DocPart::Header(_) => {
                         return rejected_header(p, token, HEADER_COMMENT_MISPLACED);
                     }
                     DocPart::Doc(token) => {
                         return AnyDoc::Doc(p.alloc_to(Mark::of(token), end, DocLine { token }));
+                    }
+                    DocPart::Directive(_, DirectiveKind::InClassOnly) => {
+                        format!("`{text}` can only be attached to interface definitions.")
                     }
                     DocPart::Directive(_, DirectiveKind::Trace)
                     | DocPart::Invalid(_, DocProblem::MalformedTraceHook) => {
@@ -2239,7 +2285,7 @@ fn item(p: &mut Parser<'_, '_>) -> AnyItem {
             let docs = alloc_docs(p, docs, DocOwner::Other);
             Ok(AnyItem::Class(class_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Interface>() {
-            let docs = alloc_docs(p, docs, DocOwner::Other);
+            let docs = alloc_docs(p, docs, DocOwner::Interface);
             Ok(AnyItem::Interface(interface_def(p, mark, docs, kw)))
         } else if let Some(kw) = p.cur.eat::<kw::Function>() {
             Ok(AnyItem::Function(function_def(p, mark, docs, kw)))
