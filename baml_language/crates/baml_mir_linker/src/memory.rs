@@ -157,6 +157,11 @@ pub(crate) fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a 
         Rvalue::MakeGenericFunctionFromValue { value, .. } => {
             walk_operand_places(value, f);
         }
+        Rvalue::Heap { args, .. } => {
+            for arg in args {
+                walk_operand_places(arg, f);
+            }
+        }
     }
 }
 
@@ -220,7 +225,9 @@ pub(crate) fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> R
             if model.registers_observed && !out.locals.is_empty() {
                 out.order = true;
             }
-            if matches!(value, Rvalue::TraceHookSettings { .. }) {
+            if matches!(value, Rvalue::TraceHookSettings { .. })
+                || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects())
+            {
                 out.heap = true;
                 out.order = true;
             } else if rvalue_can_trap(value) {
@@ -269,7 +276,8 @@ pub(crate) fn terminator_clobbers(model: ClobberModel, terminator: &Terminator) 
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. } => {
+        | Terminator::Await { destination, .. }
+        | Terminator::HeapCall { destination, .. } => {
             place_writes(destination, &mut out);
             out.heap = true;
             out.order = true;
@@ -306,6 +314,7 @@ pub(crate) fn rvalue_can_trap(rvalue: &Rvalue) -> bool {
     }
     match rvalue {
         Rvalue::TraceHookSettings { .. } => true,
+        Rvalue::Heap { .. } => false,
         Rvalue::BinaryOp { op, kind, .. } => match op {
             BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr => {
                 matches!(kind, OperandKind::Int | OperandKind::Bigint)

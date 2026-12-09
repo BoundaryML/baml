@@ -175,9 +175,17 @@ enum Ordering {
 ///   higher up the walk is taken as equal, so a self-referential value does not
 ///   spin; every other reachable element is still compared.
 //baml:dispatches eq neq
-//rust:gc
-//rust:async
-rust function equals_equals(a: unknown, b: unknown) -> bool throws never
+//baml:trust_me_bro
+function equals_equals(a: unknown, b: unknown) -> bool throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call equals_equals(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 // Implement for primitives, containers, and `null`.
 //

@@ -2,12 +2,12 @@
 //!
 //! Each sub-module implements one or more generated traits:
 //!
-//! - `array` — `BamlClassArray` (length, push, at, concat, ...)
+//! - `array` — `BamlClassArray` (push, concat, slice, ...)
 //! - `crypto` — `BamlClassCrypto{Aes128,Aes256}GcmSiv` (AEAD seal/open)
 //! - `float` — `BamlClassFloat` (predicates, rounding, math, trig, ...)
 //! - `int` — `BamlClassInt` (abs, min, max, clamp, bit ops, ...)
 //! - `string` — `BamlClassString` (length, trim, split, ...)
-//! - `map` — `BamlClassMap` (length, has, keys, values, ...)
+//! - `map` — `BamlClassMap` (has, get, set, delete, ...)
 //! - `media` — `BamlClassMedia{Pdf,Audio,Video,Image}` + `BamlNamespaceMedia`
 //! - `ops` — `BamlClassOps*` (`Equals` for `uint8array` + operator dispatch drivers)
 //! - `regex` — `BamlClassRegexRegex` + `BamlNamespaceRegex` (pattern

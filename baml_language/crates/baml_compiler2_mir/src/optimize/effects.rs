@@ -284,6 +284,12 @@ impl Facts {
 
     fn statement(&mut self, statement: &StatementKind, body: &MirFunctionBody) {
         match statement {
+            StatementKind::Assign { value, .. }
+                if matches!(value, Rvalue::TraceHookSettings { .. })
+                    || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects()) =>
+            {
+                *self = Self::default();
+            }
             StatementKind::Assign {
                 destination: Place::Local(local),
                 value,

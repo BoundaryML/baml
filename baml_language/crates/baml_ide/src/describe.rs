@@ -1699,11 +1699,13 @@ fn describe_type_method_at(
         crate::info::method_sig_style(),
     );
 
-    // Drill-in shows the body; a builtin native body is elided to the signature.
-    let full_body = if matches!(
-        baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-        baml_compiler2_hir::body::FunctionBody::Builtin(_)
-    ) {
+    // Drill-in shows the body; a builtin native body (or `//baml:trust_me_bro`
+    // inline-MIR body) is elided to the resolved signature.
+    let full_body = if m.trust_me_bro.is_some()
+        || matches!(
+            baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
+            baml_compiler2_hir::body::FunctionBody::Builtin(_)
+        ) {
         let mut body = docstring_lines(m.docstring.as_deref());
         body.push_str(&signature);
         body

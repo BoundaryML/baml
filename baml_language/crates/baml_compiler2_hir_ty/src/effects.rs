@@ -350,7 +350,28 @@ pub fn builtin_effect_tags<'db>(
             Some(EffectTags::NONE.with(EffectTag::Suspend))
         }
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Intrinsic) => Some(EffectTags::NONE),
-        FunctionBody::Expr(_) | FunctionBody::Missing => None,
+        FunctionBody::Expr(_) => {
+            let data = baml_compiler2_hir::item_data::function_data(db, func);
+            match data.trust_me_bro {
+                Some(baml_compiler2_ast::TrustMeBroKind::Suspend) => {
+                    if is_await_any(db, func) {
+                        Some(EffectTags::NONE.with(EffectTag::Suspend))
+                    } else {
+                        let declared = data.effects.unwrap_or(EffectTags::IO);
+                        Some(if is_sync_wait(db, func) {
+                            declared
+                        } else {
+                            declared.with(EffectTag::RustIo)
+                        })
+                    }
+                }
+                Some(baml_compiler2_ast::TrustMeBroKind::Sync) => {
+                    Some(data.effects.unwrap_or(EffectTags::NONE))
+                }
+                None => None,
+            }
+        }
+        FunctionBody::Missing => None,
     }
 }
 
@@ -851,8 +872,10 @@ fn builtin_analysis<'db>(
         && data
             .directives
             .has(baml_compiler2_ast::RustDirective::Async);
-    // Only a method that accesses the heap (`//rust:gc`) can store into its receiver.
-    let mut_self = data.directives.has(baml_compiler2_ast::RustDirective::Gc);
+    // Only a method that accesses the heap (`//rust:gc` or `//baml:trust_me_bro`)
+    // can store into its receiver.
+    let mut_self =
+        data.directives.has(baml_compiler2_ast::RustDirective::Gc) || data.trust_me_bro.is_some();
     let mut stored = Effects::default();
     for (index, param) in params.iter().enumerate() {
         if may_yield && may_call(&param.ty, lang) {
@@ -882,7 +905,9 @@ fn builtin_analysis<'db>(
     {
         analysis.mutates.insert(receiver.name.clone(), stored);
     }
-    if may_yield && let Some(dispatches) = data.dispatches {
+    if (may_yield || data.trust_me_bro.is_some())
+        && let Some(dispatches) = data.dispatches
+    {
         for method in dispatches.iter() {
             analysis
                 .effects

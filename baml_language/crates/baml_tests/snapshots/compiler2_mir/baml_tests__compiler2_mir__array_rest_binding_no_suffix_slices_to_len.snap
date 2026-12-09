@@ -13,10 +13,9 @@ fn user.f(xs: int[]) -> int {
     let _7: int // a
     let _8: int[]
     let _9: int
-    let _10: reflect.Type
-    let _11: int[] // r
+    let _10: int[] // r
+    let _11: int
     let _12: int
-    let _13: int
 
     bb0: {
         _2 = is_type_tag(copy _1, LIST);
@@ -39,19 +38,23 @@ fn user.f(xs: int[]) -> int {
         _6 = copy _1[_5];
         _7 = copy _6;
         _9 = len(_1);
-        _10 = load_type(int);
-        _8 = call const fn baml.Array.slice<copy _10>(copy _1, const 1_i64, copy _9) -> [bb4];
+        goto -> bb4;
     }
 
-    bb4: {
-        _11 = copy _8;
-        _12 = len(_11);
+    bb4 [inlined baml.Array.slice]: {
+        _8 = heap.array_slice(copy _1, const 1_i64, copy _9);
         goto -> bb5;
     }
 
     bb5: {
-        _13 = copy _7;
-        _0 = int_add copy _12, copy _13;
+        _10 = copy _8;
+        _11 = len(_10);
+        goto -> bb6;
+    }
+
+    bb6: {
+        _12 = copy _7;
+        _0 = int_add copy _11, copy _12;
         return;
     }
 }

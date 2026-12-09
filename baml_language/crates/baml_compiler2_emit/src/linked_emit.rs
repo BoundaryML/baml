@@ -690,12 +690,18 @@ fn compile_linked_func(
                 lambda_info.iter().map(|(idx, _)| *idx).collect();
             let lambda_names: Vec<String> =
                 lambda_info.iter().map(|(_, name)| name.clone()).collect();
+            let type_param_names: &[String] = lf
+                .body
+                .signature
+                .as_ref()
+                .map_or(&[], |sig| sig.type_param_names.as_slice());
             let buffers = EmitBuffers {
                 objects: &mut fragment,
                 objects_base,
                 lambda_object_indices: &lambda_object_indices,
                 lambda_names: &lambda_names,
                 spawn_capture_indices: &empty_spawn,
+                type_param_names,
             };
             let mut function = compile_mir_function_with(
                 body,
@@ -716,7 +722,11 @@ fn compile_linked_func(
         }
     };
 
-    attach_linked_function_metadata(&lf.body, &mut compiled);
+    let is_stdlib = matches!(
+        linked.packages[pkg_idx.as_usize()].kind,
+        PackageKind::Language(_)
+    );
+    attach_linked_function_metadata(&lf.body, is_stdlib, &mut compiled);
     Some(CompiledLinkedFunc {
         function: compiled,
         fragment,
@@ -765,12 +775,17 @@ fn compile_linked_lambdas(
                     nested_info.iter().map(|(idx, _)| *idx).collect();
                 let nested_names: Vec<String> =
                     nested_info.iter().map(|(_, name)| name.clone()).collect();
+                let lambda_type_params: &[String] = lambda
+                    .signature
+                    .as_ref()
+                    .map_or(&[], |sig| sig.type_param_names.as_slice());
                 let buffers = EmitBuffers {
                     objects,
                     objects_base,
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
+                    type_param_names: lambda_type_params,
                 };
                 let mut f = compile_mir_function_with(
                     body,
@@ -1289,11 +1304,12 @@ fn apply_linked_signature_metadata(f: &mut Function, sig: &RuntimeSignature) {
     f.display_return_type.clone_from(&sig.display_return_type);
 }
 
-fn attach_linked_function_metadata(mir: &MirFunction, compiled_fn: &mut Function) {
+fn attach_linked_function_metadata(mir: &MirFunction, is_stdlib: bool, compiled_fn: &mut Function) {
     if let Some(sig) = &mir.signature {
         apply_linked_signature_metadata(compiled_fn, sig);
     }
-    compiled_fn.trace_passthrough = mir.trace_passthrough;
+    compiled_fn.trace_passthrough =
+        mir.trace_passthrough || (is_stdlib && crate::is_heap_op_wrapper(mir));
     compiled_fn.origin = match mir.origin {
         baml_bcu::mir::FunctionOrigin::UserDefined => FunctionOrigin::UserDefined,
         baml_bcu::mir::FunctionOrigin::Companion => FunctionOrigin::Companion,

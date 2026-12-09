@@ -144,9 +144,19 @@ function decode<T>(s: string, naming: Naming = Naming.Declared) -> T
 /// (internal) `decode<T>`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
 //baml:dispatches from_json
-//rust:gc
-//rust:async
-rust function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError
+//baml:trust_me_bro
+function _decode<T>(s: string, aliased: bool) -> T throws ParseError | DecodeError {
+    `
+        let _3: type;
+        bb0: {
+            _3 = load_type(T);
+            _0 = do_not_use_heap_call json_decode<copy _3>(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// Writes any BAML value as JSON text.
 ///
@@ -192,14 +202,19 @@ function stringify(
 /// (internal) `stringify`, with `naming` as a flag: aliased names when
 /// `aliased` holds.
 //baml:dispatches to_json
-//rust:gc
-//rust:async
-rust function _stringify(
-    value: unknown,
-    aliased: bool,
-    indent: int | string,
-    omit_nulls: bool,
-) -> string throws SerializationError
+//baml:trust_me_bro
+function _stringify(value: unknown, aliased: bool, indent: int | string, omit_nulls: bool) -> string
+    throws SerializationError
+{
+    `
+        bb0: {
+            _0 = do_not_use_heap_call json_stringify(copy _1, copy _2, copy _3, copy _4) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// Converts any BAML value to a `json` value.
 ///
@@ -245,10 +260,17 @@ function from(value: unknown, naming: Naming = Naming.Declared, omit_nulls: bool
 /// (internal) `from`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
 //baml:dispatches to_json
-//rust:gc
-//rust:async
-rust function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json
-    throws SerializationError
+//baml:trust_me_bro
+function _from(value: unknown, aliased: bool, omit_nulls: bool) -> json throws SerializationError {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call json_from(copy _1, copy _2, copy _3) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// Decodes a `json` value into `T`.
 ///
@@ -326,9 +348,19 @@ function to<T>(j: json, naming: Naming = Naming.Declared) -> T throws DecodeErro
 /// (internal) `to<T>`, with `naming` as a flag: aliased names when `aliased`
 /// holds.
 //baml:dispatches from_json
-//rust:gc
-//rust:async
-rust function _to<T>(j: json, aliased: bool) -> T throws DecodeError
+//baml:trust_me_bro
+function _to<T>(j: json, aliased: bool) -> T throws DecodeError {
+    `
+        let _3: type;
+        bb0: {
+            _3 = load_type(T);
+            _0 = do_not_use_heap_call json_to<copy _3>(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
 
 /// Looks up `key` in a `json` value, or `null` if `j` is not a map or the key
 /// is absent.

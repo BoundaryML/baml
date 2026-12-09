@@ -108,13 +108,13 @@ async fn allocation_and_idle_collections_are_visible() {
             baml_test_support::compile_source(
                 r#"
             function main() -> int {
-                let texts: string[] = [];
+                let chunks: uint8array[] = [];
                 let i = 0;
                 while (i < 2048) {
-                    texts.push("x".repeat(32768));
+                    chunks.push("x".repeat(32768).to_utf8());
                     i = i + 1;
                 }
-                texts.length()
+                chunks.length()
             }
         "#,
             ),

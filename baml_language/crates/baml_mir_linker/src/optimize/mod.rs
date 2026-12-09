@@ -313,7 +313,8 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
         Terminator::Call { unwind, .. }
         | Terminator::CallValue { unwind, .. }
         | Terminator::VirtualCall { unwind, .. }
-        | Terminator::Await { unwind, .. } => *unwind,
+        | Terminator::Await { unwind, .. }
+        | Terminator::HeapCall { unwind, .. } => *unwind,
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
         | Terminator::NarrowBind { .. }
@@ -334,6 +335,7 @@ pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool 
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
+        | Terminator::HeapCall { destination, .. }
         | Terminator::Spawn {
             future: destination,
             ..
@@ -379,7 +381,8 @@ pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                 Terminator::Call { destination, .. }
                 | Terminator::CallValue { destination, .. }
                 | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. },
+                | Terminator::Await { destination, .. }
+                | Terminator::HeapCall { destination, .. },
             ) => destination.base_local(),
             Some(Terminator::Spawn { future, .. }) => future.base_local(),
             _ => None,
@@ -462,6 +465,11 @@ fn for_each_rvalue_read_local(rv: &Rvalue, f: &mut impl FnMut(Local)) {
                 for_each_operand_read_local(v, f);
             }
         }
+        Rvalue::Heap { args, .. } => {
+            for op in args {
+                for_each_operand_read_local(op, f);
+            }
+        }
         Rvalue::IsOmitted(p)
         | Rvalue::Take(p)
         | Rvalue::Discriminant(p)
@@ -528,6 +536,20 @@ pub(crate) fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl 
         Terminator::VirtualCall {
             args, destination, ..
         } => {
+            for a in args {
+                for_each_operand_read_local(a, f);
+            }
+            for_each_destination_read_local(destination, f);
+        }
+        Terminator::HeapCall {
+            type_args,
+            args,
+            destination,
+            ..
+        } => {
+            for a in type_args {
+                for_each_operand_read_local(a, f);
+            }
             for a in args {
                 for_each_operand_read_local(a, f);
             }
@@ -682,6 +704,13 @@ fn apply_subst_to_rvalue(rv: &mut Rvalue, subst: &FxHashMap<Local, Operand>) -> 
             }
             changed
         }
+        Rvalue::Heap { args, .. } => {
+            let mut changed = false;
+            for a in args {
+                changed |= apply_subst_to_operand(a, subst);
+            }
+            changed
+        }
         Rvalue::Discriminant(p)
         | Rvalue::TypeTag(p)
         | Rvalue::Len(p)
@@ -737,6 +766,18 @@ pub(crate) fn apply_subst_to_terminator(
         }
         Terminator::VirtualCall { args, .. } => {
             let mut changed = false;
+            for arg in args {
+                changed |= apply_subst_to_operand(arg, subst);
+            }
+            changed
+        }
+        Terminator::HeapCall {
+            type_args, args, ..
+        } => {
+            let mut changed = false;
+            for arg in type_args {
+                changed |= apply_subst_to_operand(arg, subst);
+            }
             for arg in args {
                 changed |= apply_subst_to_operand(arg, subst);
             }
@@ -900,6 +941,11 @@ fn for_each_place_in_rvalue(rv: &mut Rvalue, f: &mut impl FnMut(&mut Place)) {
                 for_each_place_in_operand(v, f);
             }
         }
+        Rvalue::Heap { args, .. } => {
+            for op in args {
+                for_each_place_in_operand(op, f);
+            }
+        }
         Rvalue::IsOmitted(p)
         | Rvalue::Take(p)
         | Rvalue::Discriminant(p)
@@ -965,6 +1011,20 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
         Terminator::VirtualCall {
             args, destination, ..
         } => {
+            for a in args {
+                for_each_place_in_operand(a, f);
+            }
+            f(destination);
+        }
+        Terminator::HeapCall {
+            type_args,
+            args,
+            destination,
+            ..
+        } => {
+            for a in type_args {
+                for_each_place_in_operand(a, f);
+            }
             for a in args {
                 for_each_place_in_operand(a, f);
             }
@@ -1061,7 +1121,8 @@ pub(crate) fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Opti
         Terminator::Call { target, unwind, .. }
         | Terminator::CallValue { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. } => {
+        | Terminator::Await { target, unwind, .. }
+        | Terminator::HeapCall { target, unwind, .. } => {
             remap(target);
             if let Some(u) = unwind {
                 remap(u);
@@ -1111,7 +1172,8 @@ pub(crate) fn rewrite_block_ids_in_terminator_with_map(
         Terminator::Call { target, unwind, .. }
         | Terminator::CallValue { target, unwind, .. }
         | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. } => {
+        | Terminator::Await { target, unwind, .. }
+        | Terminator::HeapCall { target, unwind, .. } => {
             remap(target);
             if let Some(u) = unwind {
                 remap(u);
@@ -1206,7 +1268,8 @@ fn walk_rvalue_type_slots(rvalue: &Rvalue, f: &mut impl FnMut(u32)) {
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => {}
     }
 }
 
@@ -1225,7 +1288,8 @@ pub(crate) fn walk_terminator_type_slots(term: &Terminator, f: &mut impl FnMut(u
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {}
     }
 }
 
@@ -1318,7 +1382,8 @@ fn for_each_rvalue_template(rvalue: &Rvalue, f: &mut impl FnMut(&TyTemplate)) {
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => {}
     }
 }
 
@@ -1337,7 +1402,8 @@ pub(crate) fn for_each_terminator_template(term: &Terminator, f: &mut impl FnMut
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {}
     }
 }
 
@@ -1553,7 +1619,8 @@ fn for_each_rvalue_template_mut(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut TyT
         | Rvalue::IsOmitted(_)
         | Rvalue::Take(_)
         | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage => {}
+        | Rvalue::CurrentPackage
+        | Rvalue::Heap { .. } => {}
     }
 }
 
@@ -1575,6 +1642,7 @@ pub(crate) fn for_each_terminator_template_mut(
         | Terminator::Spawn { .. }
         | Terminator::Await { .. }
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
+        | Terminator::Rethrow { .. }
+        | Terminator::HeapCall { .. } => {}
     }
 }

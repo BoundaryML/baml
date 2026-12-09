@@ -13,7 +13,15 @@
 /// Python's [`bytearray`](https://docs.python.org/3/library/stdtypes.html#bytearray).
 class Uint8Array {
     /// Returns the number of bytes.
-    rust function length(self) -> int throws never
+    //baml:trust_me_bro
+    function length(self) -> int throws never {
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
+    }
 
     /// Returns the byte at `index`, or `null` if `index` is out of range.
     ///
@@ -28,7 +36,15 @@ class Uint8Array {
     /// b"abc".at(-1)  // 99
     /// b"abc".at(99)  // null
     /// ```
-    rust function at(self, index: int) -> int? throws never
+    function at(self, index: int) -> int? throws never {
+        let len = self.length();
+        let i = if (index < 0) { len + index } else { index };
+        if (i < 0 || i >= len) {
+            null
+        } else {
+            self[i]
+        }
+    }
 
     /// Returns a new array holding `self` followed by `other`.
     ///
@@ -37,7 +53,15 @@ class Uint8Array {
     /// ```baml
     /// b"abc".concat(b"def")  // [97, 98, 99, 100, 101, 102]
     /// ```
-    rust function concat(self, other: uint8array) -> uint8array throws never
+    //baml:trust_me_bro
+    function concat(self, other: uint8array) -> uint8array throws never {
+        `
+            bb0: {
+                _0 = heap.bytes_concat(copy _1, copy _2);
+                return;
+            }
+        `
+    }
 
     /// Returns true if the array contains `item`.
     ///
@@ -48,7 +72,9 @@ class Uint8Array {
     /// ```baml
     /// b"abc".includes(98)  // true
     /// ```
-    rust function includes(self, item: int) -> bool throws never
+    function includes(self, item: int) -> bool throws never {
+        self.index_of(item) != null
+    }
 
     /// Returns the index of the first occurrence of `item`, or `null` if it is
     /// absent. An `item` outside 0–255 is never present.
@@ -59,7 +85,20 @@ class Uint8Array {
     /// b"abc".index_of(98)   // 1
     /// b"abc".index_of(122)  // null
     /// ```
-    rust function index_of(self, item: int) -> int? throws never
+    function index_of(self, item: int) -> int? throws never {
+        if (item < 0 || item > 255) {
+            return null;
+        }
+        let len = self.length();
+        let i = 0;
+        while (i < len) {
+            if (self[i] == item) {
+                return i;
+            }
+            i += 1;
+        }
+        null
+    }
 
     /// Returns a new array with the bytes in reverse order.
     ///
@@ -71,7 +110,18 @@ class Uint8Array {
     /// ```baml
     /// b"abc".reverse()  // b"cba"
     /// ```
-    rust function reverse(self) -> uint8array throws never
+    function reverse(self) -> uint8array throws never {
+        let len = self.length();
+        let out = uint8array.zeroes(len) catch (e) {
+            _ => b"",
+        };
+        let i = 0;
+        while (i < len) {
+            out[i] = self[len - 1 - i];
+            i += 1;
+        }
+        out
+    }
 
     /// Returns the bytes in `[start, end)`.
     ///
@@ -84,7 +134,15 @@ class Uint8Array {
     /// b"hello".slice(0, 3)    // b"hel"
     /// b"hello".slice(-3, -1)  // b"ll"
     /// ```
-    rust function slice(self, start: int, end: int) -> uint8array throws never
+    //baml:trust_me_bro
+    function slice(self, start: int, end: int) -> uint8array throws never {
+        `
+            bb0: {
+                _0 = heap.bytes_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
+    }
 
     /// Creates an array of `size` zero bytes.
     ///
@@ -102,7 +160,17 @@ class Uint8Array {
     /// uint8array.zeroes(3)  // [0, 0, 0]
     /// uint8array.zeroes(0)  // []
     /// ```
-    rust function zeroes(size: int) -> uint8array throws root.errors.InvalidArgument
+    //baml:trust_me_bro
+    function zeroes(size: int) -> uint8array throws root.errors.InvalidArgument {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call bytes_zeroes(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
+    }
 
     /// Creates a `uint8array` from an array of integers, one byte per element.
     ///
@@ -118,7 +186,22 @@ class Uint8Array {
     /// uint8array.from_array([104, 101, 108, 108, 111])  // b"hello"
     /// uint8array.from_array([256])                      // throws — out of range
     /// ```
-    rust function from_array(array: int[]) -> uint8array throws root.errors.InvalidArgument
+    function from_array(array: int[]) -> uint8array throws root.errors.InvalidArgument {
+        let len = array.length();
+        let out = uint8array.zeroes(len);
+        let i = 0;
+        while (i < len) {
+            let n = array[i];
+            if (n < 0 || n > 255) {
+                throw root.errors.InvalidArgument {
+                    message: `Value ${n} at index ${i} is out of range 0..=255`,
+                };
+            }
+            out[i] = n;
+            i += 1;
+        }
+        out
+    }
 
     /// Returns the bytes as `int`s, each in the range 0–255.
     ///
@@ -127,7 +210,16 @@ class Uint8Array {
     /// ```baml
     /// b"hi".to_array()  // [104, 105]
     /// ```
-    rust function to_array(self) -> int[] throws never
+    function to_array(self) -> int[] throws never {
+        let len = self.length();
+        let out: int[] = [];
+        let i = 0;
+        while (i < len) {
+            out.push(self[i]);
+            i += 1;
+        }
+        out
+    }
 
     /// Decodes a hexadecimal string such as `"deadbeef"` into bytes.
     ///
@@ -202,15 +294,43 @@ class Uint8Array {
     }
 
     /// (internal) Native backing for the `to_string` implementation above.
-    rust function _to_string_impl(self) -> string throws never
+    //baml:trust_me_bro
+    function _to_string_impl(self) -> string throws never {
+        `
+            bb0: {
+                _0 = heap.bytes_to_string(copy _1);
+                return;
+            }
+        `
+    }
 
     /// (internal) The Rust implementation of `baml.ops.Equals.eq`: whether
     /// both arrays hold the same bytes.
-    rust function _eq(self, other: uint8array) -> bool throws never
+    function _eq(self, other: uint8array) -> bool throws never {
+        let len = self.length();
+        if (len != other.length()) {
+            return false;
+        }
+        let i = 0;
+        while (i < len) {
+            if (self[i] != other[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
 
     // rust function map<E>(self, f: (int) -> int throws E) -> uint8array throws E
 
     /// Sorts the bytes in place, ascending.
-    //rust:gc
-    rust function sort(self) -> null throws never
+    //baml:trust_me_bro
+    function sort(self) -> null throws never {
+        `
+            bb0: {
+                _0 = heap.bytes_sort(copy _1);
+                return;
+            }
+        `
+    }
 }

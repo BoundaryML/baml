@@ -652,6 +652,7 @@ pub(crate) fn compile_let_helper<'db>(
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
         spawn_capture_indices: &empty_spawn_capture_indices,
+        type_param_names: &[],
     };
     let mut helper = compile_mir_function(
         mir_body,
@@ -698,6 +699,7 @@ pub(crate) fn compile_package_init<'db>(
         lambda_object_indices: &[],
         lambda_names: &[],
         spawn_capture_indices: &empty_spawn_capture_indices,
+        type_param_names: &[],
     };
     let callee = InlineCallee::Func(init_func_id);
     let identity = crate::refs::function_identity(lookup, &callee);

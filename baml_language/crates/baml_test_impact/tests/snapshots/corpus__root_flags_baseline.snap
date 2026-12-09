@@ -4719,6 +4719,7 @@ rwe g0 ns_object_safety/object_safety.baml::test:"a served interface method disp
 --- g0 ns_operators/operators.baml::test:"operator_output_differs_from_self"
 --- g0 ns_operators/operators.baml::test:"operator_sub_mul_div_rem_user_class"
 --- g0 ns_operators/operators.baml::test:"operator_union_dispatch"
+--- g0 ns_operators/operators.baml::test:"operator_union_rhs_and_union_negate_dispatch"
 --- g0 ns_operators/operators.baml::test:"ordering_in_condition_position"
 --- g0 ns_operators/operators.baml::test:"ordering_into_projection_destinations"
 --- g0 ns_operators/operators.baml::test:"ordering_on_bool_dispatches_compare"

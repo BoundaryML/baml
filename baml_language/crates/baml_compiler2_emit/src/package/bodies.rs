@@ -99,6 +99,10 @@ fn compile_body<'db>(
     );
     let lambda_object_indices: Vec<usize> = lambda_info.iter().map(|(idx, _)| *idx).collect();
     let lambda_names: Vec<String> = lambda_info.iter().map(|(_, name)| name.clone()).collect();
+    let type_param_names: &[String] = mir
+        .signature
+        .as_ref()
+        .map_or(&[], |sig| sig.type_param_names.as_slice());
     let ctx = MirCodegenContext {
         lookup,
         refs,
@@ -108,6 +112,7 @@ fn compile_body<'db>(
         lambda_object_indices: &lambda_object_indices,
         lambda_names: &lambda_names,
         spawn_capture_indices: &empty_spawn_capture_indices,
+        type_param_names,
     };
     let mut function = compile_mir_function(
         body,
@@ -181,6 +186,7 @@ fn emit_bodies_serial<'db>(
         "BcuModule local functions must cover every slotted function"
     );
 
+    let is_stdlib = types.root.kind(db) == baml_base::SourceRootKind::Stdlib;
     for (idx, &(function, _)) in types.slotted.iter().enumerate() {
         let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
         debug_assert_eq!(
@@ -222,7 +228,7 @@ fn emit_bodies_serial<'db>(
                 }
             }
         };
-        attach_function_metadata(resolver, mir, &mut refs, &mut compiled);
+        attach_function_metadata(resolver, mir, is_stdlib, &mut refs, &mut compiled);
         place_function(&types.tables, &mut code, &mut offsets, function, compiled);
     }
     BodyPass {
@@ -402,6 +408,7 @@ fn emit_bodies_parallel<'db>(
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
     let mut intern = GenericFunctionInterner::default();
+    let is_stdlib = root.kind(db) == baml_base::SourceRootKind::Stdlib;
     for ((idx, &(function, _)), item) in types.slotted.iter().enumerate().zip(compiled) {
         let func_id = seeds[idx].func_id;
         debug_assert_eq!(
@@ -431,7 +438,7 @@ fn emit_bodies_parallel<'db>(
                 }
             }
         };
-        attach_function_metadata(main_resolver, mir, &mut refs, &mut compiled);
+        attach_function_metadata(main_resolver, mir, is_stdlib, &mut refs, &mut compiled);
         place_function(tables, &mut code, &mut offsets, function, compiled);
     }
     BodyPass {

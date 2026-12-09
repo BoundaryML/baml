@@ -67,6 +67,8 @@ pub(crate) struct MirCodegenContext<'db, 'ctx, 'obj, 'w> {
     pub lambda_names: &'ctx [String],
     /// Capture slots whose cells may be touched by spawned code.
     pub spawn_capture_indices: &'ctx HashSet<usize>,
+    /// Type parameter names in declaration order for the current function.
+    pub type_param_names: &'ctx [String],
 }
 
 /// Database trait for compiler2 emit queries.
@@ -337,7 +339,7 @@ impl GenericFunctionInterner {
 /// kinds that never become callable objects: intrinsics (call sites lower to
 /// `StatementKind::Intrinsic`) and BEP-034 `__await_any` (call sites lower to
 /// a `Terminator::AwaitAny` suspend point).
-fn builtin_emit_function(
+pub(crate) fn builtin_emit_function(
     kind: BuiltinKind,
     identity: bex_vm_types::types::FunctionIdentity,
     native_path: &str,
@@ -389,19 +391,63 @@ fn builtin_emit_function(
     })
 }
 
+/// Returns `true` when `mir` is a stdlib inline-MIR (`//baml:trust_me_bro`)
+/// wrapper around an inline heap op (`Rvalue::Heap`) that makes no
+/// `HeapCall`/BAML/virtual/indirect calls of its own.
+///
+/// Such wrappers replaced synchronous `rust function` builtins (which never
+/// produced telemetry frames because `FunctionKind != Bytecode`). Setting
+/// `Function::trace_passthrough` at emit time preserves that observability
+/// contract at O0/O1 without setting `mir.trace_passthrough` (which would
+/// prevent O2 inlining). Suspending/fallible `Terminator::HeapCall` wrappers
+/// (such as `baml.sys._sleep`) must NOT be marked passthrough so their
+/// frames remain visible to telemetry wait attribution.
+pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool {
+    let baml_compiler2_mir::MirFunctionKind::Bytecode(body) = &mir.kind else {
+        return false;
+    };
+    let mut has_heap_op = false;
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            if matches!(
+                stmt.kind,
+                baml_compiler2_mir::StatementKind::Assign {
+                    value: baml_compiler2_mir::Rvalue::Heap { .. },
+                    ..
+                }
+            ) {
+                has_heap_op = true;
+            }
+        }
+        if matches!(
+            &block.terminator,
+            Some(
+                baml_compiler2_mir::Terminator::HeapCall { .. }
+                    | baml_compiler2_mir::Terminator::Call { .. }
+                    | baml_compiler2_mir::Terminator::CallValue { .. }
+                    | baml_compiler2_mir::Terminator::VirtualCall { .. }
+            )
+        ) {
+            return false;
+        }
+    }
+    has_heap_op
+}
+
 /// Fill a compiled function's signature, throws, origin, and LLM metadata
 /// from its lowered [`MirFunction`](baml_compiler2_mir::MirFunction) — the
 /// Pass-4 tail shared by the serial and parallel passes.
 fn attach_function_metadata<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     mir: &baml_compiler2_mir::MirFunction,
+    is_stdlib: bool,
     anchor: &mut refs::PackageRefs<'_, 'db>,
     compiled_fn: &mut Function,
 ) {
     if let Some(sig) = &mir.signature {
         apply_signature_metadata(lookup, compiled_fn, sig, anchor);
     }
-    compiled_fn.trace_passthrough = mir.trace_passthrough;
+    compiled_fn.trace_passthrough = mir.trace_passthrough || (is_stdlib && is_heap_op_wrapper(mir));
     compiled_fn.origin = match mir.origin {
         baml_compiler2_mir::FunctionOrigin::UserDefined => FunctionOrigin::UserDefined,
         baml_compiler2_mir::FunctionOrigin::Companion => FunctionOrigin::Companion,
@@ -470,6 +516,10 @@ fn compile_lambdas<'db>(
                     nested_info.iter().map(|(idx, _)| *idx).collect();
                 let nested_names: Vec<String> =
                     nested_info.iter().map(|(_, name)| name.clone()).collect();
+                let lambda_type_params: &[String] = lambda
+                    .signature
+                    .as_ref()
+                    .map_or(&[], |sig| sig.type_param_names.as_slice());
                 let ctx = MirCodegenContext {
                     lookup,
                     refs: &mut *refs,
@@ -479,6 +529,7 @@ fn compile_lambdas<'db>(
                     lambda_object_indices: &nested_obj_indices,
                     lambda_names: &nested_names,
                     spawn_capture_indices: &capture_info.spawn_capture_indices,
+                    type_param_names: lambda_type_params,
                 };
                 let mut f = compile_mir_function(
                     body,

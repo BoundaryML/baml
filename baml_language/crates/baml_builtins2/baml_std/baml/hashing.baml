@@ -18,6 +18,14 @@ interface Hash {
 
 /// The native structural implementation selected by a `Hash` witness.
 //baml:dispatches hash
-//rust:gc
-//rust:async
-rust function _hash_structural_default(value: unknown, state: unknown) -> void throws never
+//baml:trust_me_bro
+function _hash_structural_default(value: unknown, state: unknown) -> void throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call hash_structural_default(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}

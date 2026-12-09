@@ -594,6 +594,38 @@ fn write_terminator<'db>(
             write_operand(f, lookup, context)?;
             write!(f, ";")
         }
+        Terminator::HeapCall {
+            op,
+            type_args,
+            args,
+            destination,
+            target,
+            unwind,
+        } => {
+            write!(f, "{destination} = do_not_use_heap_call {}", op.name())?;
+            if !type_args.is_empty() {
+                write!(f, "<")?;
+                for (i, ta) in type_args.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write_operand(f, lookup, ta)?;
+                }
+                write!(f, ">")?;
+            }
+            write!(f, "(")?;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_operand(f, lookup, arg)?;
+            }
+            write!(f, ") -> [{target}")?;
+            if let Some(u) = unwind {
+                write!(f, ", unwind: {u}")?;
+            }
+            write!(f, "];")
+        }
     }
 }
 
@@ -869,6 +901,16 @@ fn write_rvalue<'db>(
             write!(f, "make_generic_function_from_value(")?;
             write_operand(f, lookup, value)?;
             write!(f, ")<{}>", Names::of(lookup).templates(type_arg_templates))
+        }
+        Rvalue::Heap { op, args } => {
+            write!(f, "heap.{}(", op.name())?;
+            for (i, arg) in args.iter().enumerate() {
+                if i > 0 {
+                    write!(f, ", ")?;
+                }
+                write_operand(f, lookup, arg)?;
+            }
+            write!(f, ")")
         }
     }
 }

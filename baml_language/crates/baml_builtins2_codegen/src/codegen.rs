@@ -2614,16 +2614,16 @@ mod tests {
             generate_native_trait_for("reflect", &reflect_builtins, &reflect_class_defs);
 
         assert!(
-            output.contains("fn length(array: ArrayView<'_>) -> i64;"),
-            "BamlClassArray should have bare `length` method:\n{output}"
+            output.contains("fn reverse(array: ArrayView<'_>) -> Vec<Value>;"),
+            "BamlClassArray should have bare `reverse` method:\n{output}"
         );
         assert!(
             output.contains("fn to_lower_case(string: &bex_str::BexStr) -> bex_str::BexStr;"),
             "BamlClassString should have bare `to_lower_case` method:\n{output}"
         );
         assert!(
-            output.contains("fn trunc(float: f64) -> f64;"),
-            "BamlClassFloat should have bare `trunc` method:\n{output}"
+            output.contains("fn round(float: f64) -> f64;"),
+            "BamlClassFloat should have bare `round` method:\n{output}"
         );
         assert!(
             reflect_output.contains("fn type_(vm: &mut BexVm"),
@@ -2649,8 +2649,8 @@ mod tests {
             "missing __glue_to_lower_case:\n{output}"
         );
         assert!(
-            output.contains("fn __glue_trunc(vm: &mut BexVm, args: &[Value])"),
-            "missing __glue_trunc:\n{output}"
+            output.contains("fn __glue_round(vm: &mut BexVm, args: &[Value])"),
+            "missing __glue_round:\n{output}"
         );
     }
 
@@ -2743,7 +2743,7 @@ mod tests {
         );
         let length = builtins
             .iter()
-            .find(|b| b.path == "baml.Array.length")
+            .find(|b| b.path == "baml.String.length")
             .unwrap();
         assert!(
             !NativeEntry::of(length, "baml").reads_type_args,

@@ -1361,6 +1361,21 @@ impl Relocator<'_> {
                 target: *target,
                 unwind: *unwind,
             },
+            Terminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                target,
+                unwind,
+            } => Terminator::HeapCall {
+                op: *op,
+                type_args: type_args.iter().map(|a| self.relocate_operand(a)).collect(),
+                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
+                destination: destination.clone(),
+                target: *target,
+                unwind: *unwind,
+            },
             Terminator::Throw { value } => Terminator::Throw {
                 value: self.relocate_operand(value),
             },
@@ -1422,6 +1437,10 @@ impl Relocator<'_> {
             Rvalue::ConcatStrings(parts) => {
                 Rvalue::ConcatStrings(parts.iter().map(|p| self.relocate_operand(p)).collect())
             }
+            Rvalue::Heap { op, args } => Rvalue::Heap {
+                op: *op,
+                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
+            },
             Rvalue::Array(elem_ty, elems) => Rvalue::Array(
                 self.template(elem_ty),
                 elems.iter().map(|e| self.relocate_operand(e)).collect(),

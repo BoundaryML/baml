@@ -1292,7 +1292,7 @@ function walk(xs: int[]) -> int {
     };
     let build = body("build");
     for local in [
-        "call_local baml.Array.push",
+        "load_const baml.Array.push",
         "load_array_element_local",
         "container_len_local",
     ] {
@@ -1335,12 +1335,12 @@ function share(m: map<string, int>) -> int {
     };
     let build = body("build");
     for local in [
-        "call_local baml.Map.set\n",
-        "call_local baml.Map.get_or_insert\n",
-        "call_local baml.Map.index\n",
-        "call_local baml.Map.has\n",
-        "call_local baml.Map.delete\n",
-        "call_local baml.Map.get\n",
+        "load_const baml.Map.set\n",
+        "load_const baml.Map.get_or_insert\n",
+        "load_const baml.Map.index\n",
+        "load_const baml.Map.has\n",
+        "load_const baml.Map.delete\n",
+        "load_const baml.Map.get\n",
         "container_len_local\n",
     ] {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
@@ -1397,14 +1397,30 @@ function bump(c: Counter) -> int {
 
 #[test]
 fn builtin_effects_match_native_signatures() {
+    use baml_compiler2_hir::{
+        package::{lang_roots, package_functions},
+        signature::function_signature,
+    };
     use escape::{EFFECTS, Returns};
-    let (builtins, _, _) = baml_builtins2_codegen::extract_native_builtins_for("baml").unwrap();
+
+    let db = make_db();
+    let baml_root = lang_roots(&db)
+        .get(baml_base::LangPackage::Baml)
+        .expect("baml stdlib root installed");
+    let mut stdlib_arities: std::collections::HashMap<String, usize> =
+        std::collections::HashMap::new();
+    for &loc in package_functions(&db, baml_root) {
+        let key = baml_compiler2_mir::native_key_for(&db, loc);
+        let sig = function_signature(&db, loc);
+        stdlib_arities.insert(key, sig.params.len());
+    }
+
     for (path, effect) in EFFECTS {
-        let builtin = builtins
-            .iter()
-            .find(|b| b.path == *path)
+        let arity = stdlib_arities
+            .get(*path)
+            .copied()
             .unwrap_or_else(|| panic!("missing {path}"));
-        assert_eq!(1 + builtin.params.len(), effect.arity, "{path}");
+        assert_eq!(arity, effect.arity, "{path}");
         for &index in effect.keeps {
             assert!(index < effect.arity, "{path}: keeps {index}");
         }
