@@ -3247,11 +3247,13 @@ rust function gc_str_info(s: string) -> int throws never
 rust function gc_detach_and_build(n: int) -> int throws never
 
 // Mode 2 (`//rust:async` suspending across a real background OS thread + Waker wakeup!)
+//baml:effects none
 //rust:async
 //baml:effects none
 rust function async_double(x: int) -> int throws never
 
 // Mode 4 (`//rust:gc` + `//rust:async`: AsyncRoot surviving `.await` under BAML_GC_STRESS!)
+//baml:dispatches none
 //rust:gc
 //rust:async
 //baml:dispatches none
@@ -3259,6 +3261,7 @@ rust function gc_async_echo(tag: string) -> string throws never
 
 // NB-75: panicking native sync & async Rust fns convert to catchable BAML UserPanic!
 rust function panic_sync(msg: string) -> int throws never
+//baml:effects none
 //rust:async
 //baml:effects none
 rust function panic_async(msg: string) -> int throws never
@@ -6994,7 +6997,7 @@ fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&st
         r#"
 function __cranelift_run_tests() -> string {{
     let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000);
+    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
     let summary = "passed=" + report.passed.to_string()
         + " failed=" + report.failed.to_string()
         + " total=" + report.total.to_string();
