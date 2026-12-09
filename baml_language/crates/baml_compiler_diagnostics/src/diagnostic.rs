@@ -266,6 +266,11 @@ pub enum DiagnosticId {
     /// A class declares a `from_json` method directly; it must be provided by
     /// implementing the `baml.FromJson` interface instead.
     FromJsonMustImplementInterface,
+    /// Retired (E0144): a class declared a `cleanup` method whose signature
+    /// was not the magic-finalizer shape `cleanup(self) -> void`. Nothing
+    /// produces it since `baml.Cleanup` replaced the magic method; the variant
+    /// stays so later variants keep their cached discriminants.
+    CleanupMagicMethodSignature,
 
     // Aliasing lints (E0148)
     /// `baml.Array.filled(n, value)` was called with a mutable literal (`[]`,
@@ -605,6 +610,7 @@ impl DiagnosticId {
             DiagnosticId::DeferControlFlowEscape => "E0141",
             DiagnosticId::ToJsonMustImplementInterface => "E0142",
             DiagnosticId::FromJsonMustImplementInterface => "E0143",
+            DiagnosticId::CleanupMagicMethodSignature => "E0144",
             DiagnosticId::RuntimeEmptyUnion => "E0160",
             DiagnosticId::OpenInterfaceAtRender => "E0161",
             DiagnosticId::ConflictingTypeDefinitionAtRender => "E0162",
