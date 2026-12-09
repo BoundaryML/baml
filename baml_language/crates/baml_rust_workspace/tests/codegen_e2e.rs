@@ -56,6 +56,18 @@ fn default_test_opts() -> CodegenOptions {
 }
 
 fn run_cargo_check_offline(native_dir: &Path) {
+    // Seed the generated workspace with the repo's Cargo.lock so `--offline`
+    // resolves exact cached crate versions instead of failing when crates.io
+    // publishes newer semver-compatible patches not present in the offline cache.
+    let workspace_lock = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../Cargo.lock");
+    fs::copy(&workspace_lock, native_dir.join("Cargo.lock")).unwrap_or_else(|e| {
+        panic!(
+            "failed to copy {} into {}: {e}",
+            workspace_lock.display(),
+            native_dir.display()
+        )
+    });
+
     let target_dir = native_dir.join("target");
     let output = Command::new("cargo")
         .arg("check")
