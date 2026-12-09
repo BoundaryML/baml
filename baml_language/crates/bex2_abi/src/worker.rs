@@ -235,7 +235,7 @@ pub struct Runtime {
     pub scheduler: AtomicPtr<c_void>,
     /// Opaque pointer to the `'static` immutable `MaterializedProgram` anchored
     /// by `bex2_runtime` (`null` before `baml_rt_init_static_metadata`).
-    pub static_program: AtomicPtr<c_void>,
+    static_program: AtomicPtr<c_void>,
     pub well_known: WellKnownClasses,
     globals: UnsafeCell<Box<[Value]>>,
     /// Pre-allocated `(StackOverflow, Context)` pair for zero-allocation stack
@@ -325,6 +325,22 @@ impl Runtime {
                 .add_extra_root_visitor(visit_runtime_globals, rt_ptr);
         }
         rt
+    }
+
+    /// Installs the immutable `'static` `MaterializedProgram` pointer.
+    ///
+    /// # Safety
+    /// `ptr` must be null or point to a validly initialized `'static`
+    /// `MaterializedProgram` that outlives this [`Runtime`].
+    #[inline]
+    pub unsafe fn set_static_program(&self, ptr: *mut c_void) {
+        self.static_program.store(ptr, Ordering::Release);
+    }
+
+    /// Returns the installed `MaterializedProgram` pointer (or null before initialization).
+    #[inline]
+    pub fn static_program(&self) -> *mut c_void {
+        self.static_program.load(Ordering::Acquire)
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].

@@ -41,10 +41,7 @@ impl<'a> RuntimeTypeContext<'a> {
             return Self { program: None };
         }
         let rt = unsafe { (*worker).runtime() };
-        let ptr = rt
-            .static_program
-            .load(std::sync::atomic::Ordering::Acquire)
-            .cast::<MaterializedProgram>();
+        let ptr = rt.static_program().cast::<MaterializedProgram>();
         let program = unsafe { ptr.as_ref() };
         Self { program }
     }

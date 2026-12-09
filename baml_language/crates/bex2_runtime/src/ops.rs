@@ -4137,6 +4137,10 @@ pub(crate) unsafe fn is_type_realized(
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
             (unsafe { &*(*ev).name }) == variant_name.as_str()
         }
+        RealizedTy::Literal(baml_type::Literal::Float(expected_str), _) => val
+            .as_float()
+            .zip(expected_str.parse::<f64>().ok())
+            .is_some_and(|(actual, expected)| actual == expected),
         RealizedTy::Interface(..)
         | RealizedTy::Tuple(_)
         | RealizedTy::Function { .. }
@@ -6864,7 +6868,8 @@ unsafe fn deep_copy_drain(
 
                 if *has_pending {
                     *has_pending = false;
-                    let h = *pending_hash;
+                    let h =
+                        unsafe { hash_value_fast(w, w.get_root(r_pk)) }.unwrap_or(*pending_hash);
                     unsafe { map_insert_unique_with_hash(w, r_dst, r_pk, r_pv, h) };
                     w.set_root(r_pk, Value::NULL);
                     w.set_root(r_pv, Value::NULL);

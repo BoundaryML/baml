@@ -947,12 +947,6 @@ mod crash_signal_handler {
     struct AltStackBuf([u8; ALT_STACK_SIZE]);
     static mut ALT_STACK_MEM: AltStackBuf = AltStackBuf([0; ALT_STACK_SIZE]);
 
-    #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-    unsafe extern "C" {
-        fn backtrace(buffer: *mut *mut c_void, size: libc::c_int) -> libc::c_int;
-        fn backtrace_symbols_fd(buffer: *const *mut c_void, size: libc::c_int, fd: libc::c_int);
-    }
-
     #[inline]
     unsafe fn siginfo_fault_addr(info: *mut libc::siginfo_t) -> usize {
         if info.is_null() {
@@ -1047,14 +1041,6 @@ mod crash_signal_handler {
 
         unsafe {
             let _ = libc::write(2, buf.as_ptr().cast(), pos);
-            #[cfg(all(target_os = "linux", target_arch = "x86_64", target_env = "gnu"))]
-            {
-                let mut frames: [*mut c_void; 32] = [ptr::null_mut(); 32];
-                let n = backtrace(frames.as_mut_ptr(), 32);
-                if n > 0 {
-                    backtrace_symbols_fd(frames.as_ptr(), n, 2);
-                }
-            }
             libc::_exit(128 + sig);
         }
     }

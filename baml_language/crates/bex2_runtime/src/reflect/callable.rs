@@ -710,8 +710,11 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
         unsafe { std::slice::from_raw_parts(ta_ptr, nta) }
     };
     let unknown_ty = w.sentinels().unknown_type;
-    let type_args: Vec<ThinPtr<TypeObject>> = ta_slice
+    #[allow(clippy::cast_possible_truncation)]
+    let expected_ta_len = unsafe { raw_fn.as_ref().type_args.len() as usize };
+    let mut type_args: Vec<ThinPtr<TypeObject>> = ta_slice
         .iter()
+        .take(expected_ta_len)
         .map(|&tv| {
             if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
                 let p = value_as_raw_ptr(tv);
@@ -721,6 +724,9 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
             }
         })
         .collect();
+    if type_args.len() < expected_ta_len {
+        type_args.resize(expected_ta_len, unknown_ty);
+    }
     let rf = unsafe { w.alloc_realized_function(raw_fn, &type_args) };
     let val = unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) };
     if !out.is_null() {

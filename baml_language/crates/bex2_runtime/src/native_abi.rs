@@ -60,8 +60,8 @@ fn install_well_known(worker: *mut OSWorker, wk: MaterializedWellKnown, program_
     {
         let rt = w.runtime();
         if program_addr != 0 {
-            rt.static_program
-                .store(program_addr as *mut c_void, Ordering::Release);
+            // SAFETY: `program_addr` points to an anchored `'static` `MaterializedProgram`.
+            unsafe { rt.set_static_program(program_addr as *mut c_void) };
         }
         for kind in WellKnownClass::ALL {
             if let Some(cls) = wk.classes[kind.index()] {

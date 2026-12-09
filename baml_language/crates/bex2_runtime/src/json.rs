@@ -492,11 +492,7 @@ pub(crate) unsafe fn validate_indent(indent: Value) -> Result<String, SerializeE
 
 #[inline]
 fn program_of(w: &OSWorker) -> Option<&MaterializedProgram> {
-    let ptr = w
-        .runtime()
-        .static_program
-        .load(std::sync::atomic::Ordering::Acquire)
-        .cast::<MaterializedProgram>();
+    let ptr = w.runtime().static_program().cast::<MaterializedProgram>();
     unsafe { ptr.as_ref() }
 }
 

@@ -897,6 +897,11 @@ unsafe fn validate_value_slot(
             val.header(),
             unsafe { format_slot_context(slot, origin, parent_obj) },
         );
+        assert!(
+            addr >= 0x1000 && addr.is_multiple_of(8),
+            "GC invariant violation: invalid object pointer {addr:#x} for header {:?} (in_frame={in_frame}) at slot {slot:p}",
+            val.header(),
+        );
         let target_ptr =
             unsafe { ThinPtr::<Object>::from_addr(NonNull::new_unchecked(addr as *mut ())) };
         let target_ref = unsafe { target_ptr.as_ref() };

@@ -49,11 +49,7 @@ pub(crate) fn read_string_arg(val: Value) -> Option<String> {
 
 #[inline]
 pub(crate) fn program_of(w: &OSWorker) -> Option<&'static MaterializedProgram> {
-    let ptr = w
-        .runtime()
-        .static_program
-        .load(std::sync::atomic::Ordering::Acquire)
-        .cast::<MaterializedProgram>();
+    let ptr = w.runtime().static_program().cast::<MaterializedProgram>();
     unsafe { ptr.as_ref() }
 }
 
@@ -524,6 +520,15 @@ pub(crate) fn value_singleton_ty(w: &OSWorker, val: Value) -> Option<RealizedTy<
     }
     if let Some(n) = val.as_int() {
         return Some(RealizedTy::Literal(Literal::Int(n), Freshness::Regular));
+    }
+    if let Some(f) = val.as_float()
+        && !f.is_nan()
+    {
+        let canonical = if f == 0.0 { 0.0 } else { f };
+        return Some(RealizedTy::Literal(
+            Literal::Float(canonical.to_string()),
+            Freshness::Regular,
+        ));
     }
     if let Some(layout) = unsafe { value_layout(val) } {
         match layout {
