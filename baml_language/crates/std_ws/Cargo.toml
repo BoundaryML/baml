@@ -1,0 +1,32 @@
+[package]
+name = "std_ws"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_native_rt = { workspace = true }
+bex2_io_core = { workspace = true }
+std_common_bindings = { workspace = true }
+futures = { workspace = true }
+rustls = { workspace = true, features = [ "aws_lc_rs", "std" ] }
+tokio = { workspace = true, features = [ "sync", "time" ] }
+tokio-tungstenite = { workspace = true, features = [ "connect", "rustls-tls-native-roots" ] }
+
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+tokio = { workspace = true, features = [ "net" ] }
+
+[package.metadata.ci]
+wasm_support = false

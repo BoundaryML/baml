@@ -512,7 +512,7 @@ fn c_style_for(
     };
     let condition = match header.cond {
         Some(cond) => expression(ctx, v, cond),
-        None => ctx.alloc_expr(Expr::Missing, span),
+        None => ctx.alloc_expr(Expr::Literal(Literal::Bool(true)), span),
     };
     let after_stmt = header.step.map(|step| step_stmt(ctx, v, step));
     let body = block_or_missing(ctx, v, body, span);

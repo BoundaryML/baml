@@ -1,17 +1,17 @@
 /// Joins path components using the host's path rules. An absolute component resets the preceding path.
 //baml:effects none
 //rust:async
-rust function join(parts: string[]) -> string throws never
+rust "std_core" function join(parts: string[]) -> string throws never
 
 /// Returns the parent directory, or null at a root.
 //baml:effects none
 //rust:async
-rust function parent(path: string) -> string? throws never
+rust "std_core" function parent(path: string) -> string? throws never
 
 /// Whether the path is absolute on this host.
 //baml:effects none
 //rust:async
-rust function is_absolute(path: string) -> bool throws never
+rust "std_core" function is_absolute(path: string) -> bool throws never
 
 /// Expands a leading ~/ and resolves relative paths against base (or the program's working directory).
 /// The path does not have to exist. A relative base is resolved against the working directory.
@@ -24,4 +24,4 @@ function absolute(path: string, base: string? = null) -> string throws root.erro
 /// (internal) Native path resolution.
 //baml:effects Env
 //rust:async
-rust function _absolute(path: string, base: string?) -> string throws root.errors.Io
+rust "std_core" function _absolute(path: string, base: string?) -> string throws root.errors.Io

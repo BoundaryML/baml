@@ -60,6 +60,9 @@ baml pack
   --embed-telemetry [default: false]
   --file <PATH>
   --host-binary <PATH>
+  --native [default: false]
+  --runtime-lib <PATH>
+  --std-lib-dir <DIR>
   --target <TRIPLE>
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)

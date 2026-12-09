@@ -127,7 +127,7 @@ function _wait(ticket: Ticket) -> null throws never {
 }
 
 /// (internal) A task's place in line for the keys `_enter` queued it for.
-rust class Ticket {}
+rust "baml_runtime" class Ticket {}
 
 /// (internal) Undoes one `_enter` of `key` by this task.
 //baml:trust_me_bro
@@ -164,7 +164,7 @@ function _exit(key: reflect.AnyClass | reflect.AnyClass[]) -> void throws never 
 ///     }))
 /// }
 /// ```
-rust class Semaphore {
+rust "baml_runtime" class Semaphore {
     /// Creates a semaphore with `capacity` free slots.
     ///
     /// # Throws
@@ -278,7 +278,7 @@ rust class Semaphore {
 /// Any task may release it. A permit nobody can release any more (dropped
 /// without `release`) gives its slot back when it is garbage collected, which
 /// can be much later.
-rust class Permit {
+rust "baml_runtime" class Permit {
     /// Releases this slot, or withdraws it from the queue if it has not been
     /// granted yet. Releasing it again does nothing.
     //baml:trust_me_bro

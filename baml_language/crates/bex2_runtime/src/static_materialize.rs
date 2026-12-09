@@ -1,0 +1,1115 @@
+//! Startup materialization of Borsh-encoded [`StaticProgramMetadata`] into a
+//! contiguous [`PackageArena`] of live `bex2_heap_types` heap objects.
+
+use std::{
+    mem::{align_of, needs_drop, size_of},
+    ptr::{self, NonNull},
+    sync::RwLock,
+};
+
+use baml_type::{Freshness, Literal, Name, Package, QualifiedTypeName, RealizedTy, TyTemplate};
+use bex2_abi::{
+    STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
+    WellKnownClass, fnv1a_32,
+};
+use bex2_heap::{
+    PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
+};
+use bex2_heap_types::{
+    ArenaList, ArenaMap, CalleeLayout, ClassAttributes, ClassField, ClassFieldAttributes,
+    ClassKind, ClassObject, Edge, EdgeKind, EntryPoint, EnumAttributes, EnumObject,
+    EnumVariantAttributes, EnumVariantObject, FunctionIdentity, ImplRuleObject, InterfaceMethod,
+    InterfaceObject, LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject,
+    RawFunctionObject, RawFunctionTypeParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
+    StringObject, ThinPtr, TombstoneObject, TypeHead, TypeObject, TypeTag, write_header,
+};
+
+/// Well-known builtin descriptors materialized directly from `StaticProgramMetadata::well_known`.
+#[derive(Clone, Copy)]
+pub struct MaterializedWellKnown {
+    pub classes: [Option<ThinPtr<ClassObject>>; WellKnownClass::COUNT],
+    pub ordering_enum: Option<ThinPtr<EnumObject>>,
+}
+
+impl Default for MaterializedWellKnown {
+    fn default() -> Self {
+        Self {
+            classes: [None; WellKnownClass::COUNT],
+            ordering_enum: None,
+        }
+    }
+}
+
+/// Live materialized static program objects anchored in a single [`PackageArena`].
+pub struct MaterializedProgram {
+    arena: ThinPtr<PackageArena>,
+    packages: Vec<ThinPtr<PackageObject>>,
+    classes: Vec<ThinPtr<ClassObject>>,
+    enums: Vec<ThinPtr<EnumObject>>,
+    variants: Vec<ThinPtr<EnumVariantObject>>,
+    interfaces: Vec<ThinPtr<InterfaceObject>>,
+    types: Vec<ThinPtr<TypeObject>>,
+    functions: Vec<ThinPtr<RawFunctionObject>>,
+    strings: Vec<ThinPtr<StringObject>>,
+    well_known: MaterializedWellKnown,
+}
+
+impl MaterializedProgram {
+    /// Returns the backing [`ThinPtr<PackageArena>`].
+    pub const fn arena(&self) -> ThinPtr<PackageArena> {
+        self.arena
+    }
+
+    /// Returns well-known builtin class/enum descriptors found in the `baml` package.
+    pub const fn well_known(&self) -> MaterializedWellKnown {
+        self.well_known
+    }
+
+    pub fn packages(&self) -> &[ThinPtr<PackageObject>] {
+        &self.packages
+    }
+
+    pub fn classes(&self) -> &[ThinPtr<ClassObject>] {
+        &self.classes
+    }
+
+    pub fn enums(&self) -> &[ThinPtr<EnumObject>] {
+        &self.enums
+    }
+
+    pub fn variants(&self) -> &[ThinPtr<EnumVariantObject>] {
+        &self.variants
+    }
+
+    pub fn interfaces(&self) -> &[ThinPtr<InterfaceObject>] {
+        &self.interfaces
+    }
+
+    pub fn types(&self) -> &[ThinPtr<TypeObject>] {
+        &self.types
+    }
+
+    pub fn functions(&self) -> &[ThinPtr<RawFunctionObject>] {
+        &self.functions
+    }
+
+    pub fn strings(&self) -> &[ThinPtr<StringObject>] {
+        &self.strings
+    }
+
+    /// Releases every object and list inside the backing [`PackageArena`] and
+    /// frees the arena memory.
+    pub unsafe fn release(self) {
+        unsafe { PackageArena::release(self.arena) };
+    }
+}
+
+fn split_namespace(namespace_path: Option<&str>) -> Vec<Name> {
+    match namespace_path {
+        Some(ns) if !ns.is_empty() => ns.split('.').map(Name::new).collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn qualified_name(
+    meta: &StaticProgramMetadata,
+    pkg_idx: u32,
+    namespace_path: Option<&str>,
+    name: &str,
+) -> QualifiedTypeName {
+    let pkg = &meta.packages[pkg_idx as usize];
+    QualifiedTypeName::qualified(
+        Package::from_name(Name::new(&pkg.name)),
+        split_namespace(namespace_path),
+        Name::new(name),
+    )
+}
+
+fn resolve_entry_point(fn_ptrs: &[*const u8], idx: u32) -> EntryPoint {
+    let raw = fn_ptrs[idx as usize];
+    let nn = NonNull::new(raw.cast_mut())
+        .unwrap_or_else(|| panic!("static fn_ptrs[{idx}] must be non-null"));
+    unsafe { EntryPoint::from_ptr(nn) }
+}
+
+fn build_ty_template_named(meta: &StaticProgramMetadata, ty_idx: u32) -> TyTemplate {
+    match &meta.types[ty_idx as usize] {
+        StaticTypeDesc::Null => TyTemplate::Null,
+        StaticTypeDesc::Bool => TyTemplate::Bool,
+        StaticTypeDesc::Int => TyTemplate::Int,
+        StaticTypeDesc::Float => TyTemplate::Float,
+        StaticTypeDesc::String => TyTemplate::String,
+        StaticTypeDesc::Bytes => TyTemplate::Uint8Array,
+        StaticTypeDesc::BigInt => TyTemplate::Bigint,
+        StaticTypeDesc::Class(ci, args) => {
+            let cls = &meta.classes[*ci as usize];
+            let head = qualified_name(meta, cls.pkg_idx, cls.namespace_path.as_deref(), &cls.name);
+            let args: Box<[TyTemplate]> = args
+                .iter()
+                .map(|&a| build_ty_template_named(meta, a))
+                .collect();
+            TyTemplate::Class(head, args)
+        }
+        StaticTypeDesc::Enum(ei) => {
+            let en = &meta.enums[*ei as usize];
+            let head = qualified_name(meta, en.pkg_idx, en.namespace_path.as_deref(), &en.name);
+            TyTemplate::Enum(head)
+        }
+        StaticTypeDesc::EnumVariant(ei, vname) => {
+            let en = &meta.enums[*ei as usize];
+            let head = qualified_name(meta, en.pkg_idx, en.namespace_path.as_deref(), &en.name);
+            TyTemplate::EnumVariant(head, Name::new(vname))
+        }
+        StaticTypeDesc::Interface(ii, args) => {
+            let iface = &meta.interfaces[*ii as usize];
+            let head = qualified_name(
+                meta,
+                iface.pkg_idx,
+                iface.namespace_path.as_deref(),
+                &iface.name,
+            );
+            let args: Box<[TyTemplate]> = args
+                .iter()
+                .map(|&a| build_ty_template_named(meta, a))
+                .collect();
+            TyTemplate::Interface(head, args, Box::new([]))
+        }
+        StaticTypeDesc::Array(elem) => {
+            TyTemplate::List(Box::new(build_ty_template_named(meta, *elem)))
+        }
+        StaticTypeDesc::Map(k, v) => TyTemplate::Map {
+            key: Box::new(build_ty_template_named(meta, *k)),
+            value: Box::new(build_ty_template_named(meta, *v)),
+        },
+        StaticTypeDesc::Tuple(elems) => TyTemplate::Tuple(
+            elems
+                .iter()
+                .map(|&e| build_ty_template_named(meta, e))
+                .collect(),
+        ),
+        StaticTypeDesc::Optional(inner) => TyTemplate::Union(Box::new([
+            build_ty_template_named(meta, *inner),
+            TyTemplate::Null,
+        ])),
+        StaticTypeDesc::Union(members) => TyTemplate::Union(
+            members
+                .iter()
+                .map(|&m| build_ty_template_named(meta, m))
+                .collect(),
+        ),
+        StaticTypeDesc::LiteralInt(n) => TyTemplate::Literal(Literal::Int(*n), Freshness::Regular),
+        StaticTypeDesc::LiteralBool(b) => {
+            TyTemplate::Literal(Literal::Bool(*b), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralString(s) => {
+            TyTemplate::Literal(Literal::String(s.clone()), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralFloat(bits) => TyTemplate::Literal(
+            Literal::Float(f64::from_bits(*bits).to_string()),
+            Freshness::Regular,
+        ),
+        StaticTypeDesc::Function => TyTemplate::Function {
+            params: Box::new([]),
+            ret: Box::new(TyTemplate::Unknown),
+            throws: Box::new(TyTemplate::Never),
+        },
+        StaticTypeDesc::Future => {
+            TyTemplate::Future(Box::new(TyTemplate::Unknown), Box::new(TyTemplate::Never))
+        }
+        StaticTypeDesc::Unknown => TyTemplate::Unknown,
+        StaticTypeDesc::Never => TyTemplate::Never,
+        StaticTypeDesc::Type => TyTemplate::Type,
+        StaticTypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
+    }
+}
+
+fn class_type_head(
+    meta: &StaticProgramMetadata,
+    class_ptrs: &[ThinPtr<ClassObject>],
+    ci: u32,
+) -> TypeHead {
+    let cls = &meta.classes[ci as usize];
+    TypeHead {
+        type_tag: TypeTag::from_raw(cls.type_tag),
+        declaration: unsafe { class_ptrs[ci as usize].cast::<Object>() },
+    }
+}
+
+fn enum_type_head(
+    meta: &StaticProgramMetadata,
+    enum_ptrs: &[ThinPtr<EnumObject>],
+    ei: u32,
+) -> TypeHead {
+    let en = &meta.enums[ei as usize];
+    TypeHead {
+        type_tag: TypeTag::from_raw(en.type_tag),
+        declaration: unsafe { enum_ptrs[ei as usize].cast::<Object>() },
+    }
+}
+
+fn interface_type_head(
+    meta: &StaticProgramMetadata,
+    iface_ptrs: &[ThinPtr<InterfaceObject>],
+    ii: u32,
+) -> TypeHead {
+    let iface = &meta.interfaces[ii as usize];
+    TypeHead {
+        type_tag: TypeTag::from_raw(iface.type_tag),
+        declaration: unsafe { iface_ptrs[ii as usize].cast::<Object>() },
+    }
+}
+
+fn build_realized_ty(
+    meta: &StaticProgramMetadata,
+    class_ptrs: &[ThinPtr<ClassObject>],
+    enum_ptrs: &[ThinPtr<EnumObject>],
+    iface_ptrs: &[ThinPtr<InterfaceObject>],
+    ty_idx: u32,
+) -> RealizedTy<TypeHead> {
+    match &meta.types[ty_idx as usize] {
+        StaticTypeDesc::Null => RealizedTy::Null,
+        StaticTypeDesc::Bool => RealizedTy::Bool,
+        StaticTypeDesc::Int => RealizedTy::Int,
+        StaticTypeDesc::Float => RealizedTy::Float,
+        StaticTypeDesc::String => RealizedTy::String,
+        StaticTypeDesc::Bytes => RealizedTy::Uint8Array,
+        StaticTypeDesc::BigInt => RealizedTy::Bigint,
+        StaticTypeDesc::Class(ci, args) => {
+            let head = class_type_head(meta, class_ptrs, *ci);
+            let args: Box<[RealizedTy<TypeHead>]> = args
+                .iter()
+                .map(|&a| build_realized_ty(meta, class_ptrs, enum_ptrs, iface_ptrs, a))
+                .collect();
+            RealizedTy::Class(head, args)
+        }
+        StaticTypeDesc::Enum(ei) => RealizedTy::Enum(enum_type_head(meta, enum_ptrs, *ei)),
+        StaticTypeDesc::EnumVariant(ei, vname) => {
+            RealizedTy::EnumVariant(enum_type_head(meta, enum_ptrs, *ei), Name::new(vname))
+        }
+        StaticTypeDesc::Interface(ii, args) => {
+            let head = interface_type_head(meta, iface_ptrs, *ii);
+            let args: Box<[RealizedTy<TypeHead>]> = args
+                .iter()
+                .map(|&a| build_realized_ty(meta, class_ptrs, enum_ptrs, iface_ptrs, a))
+                .collect();
+            RealizedTy::Interface(head, args, Box::new([]))
+        }
+        StaticTypeDesc::Array(elem) => RealizedTy::List(Box::new(build_realized_ty(
+            meta, class_ptrs, enum_ptrs, iface_ptrs, *elem,
+        ))),
+        StaticTypeDesc::Map(k, v) => RealizedTy::Map {
+            key: Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *k,
+            )),
+            value: Box::new(build_realized_ty(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *v,
+            )),
+        },
+        StaticTypeDesc::Tuple(elems) => RealizedTy::Tuple(
+            elems
+                .iter()
+                .map(|&e| build_realized_ty(meta, class_ptrs, enum_ptrs, iface_ptrs, e))
+                .collect(),
+        ),
+        StaticTypeDesc::Optional(inner) => RealizedTy::optional(build_realized_ty(
+            meta, class_ptrs, enum_ptrs, iface_ptrs, *inner,
+        )),
+        StaticTypeDesc::Union(members) => RealizedTy::Union(
+            members
+                .iter()
+                .map(|&m| build_realized_ty(meta, class_ptrs, enum_ptrs, iface_ptrs, m))
+                .collect(),
+        ),
+        StaticTypeDesc::LiteralInt(n) => RealizedTy::Literal(Literal::Int(*n), Freshness::Regular),
+        StaticTypeDesc::LiteralBool(b) => {
+            RealizedTy::Literal(Literal::Bool(*b), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralString(s) => {
+            RealizedTy::Literal(Literal::String(s.clone()), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralFloat(bits) => RealizedTy::Literal(
+            Literal::Float(f64::from_bits(*bits).to_string()),
+            Freshness::Regular,
+        ),
+        StaticTypeDesc::Function => RealizedTy::Function {
+            params: Box::new([]),
+            ret: Box::new(RealizedTy::Unknown),
+            throws: Box::new(RealizedTy::Never),
+        },
+        StaticTypeDesc::Future => {
+            RealizedTy::Future(Box::new(RealizedTy::Unknown), Box::new(RealizedTy::Never))
+        }
+        StaticTypeDesc::Unknown | StaticTypeDesc::TypeArgRef(_) => RealizedTy::Unknown,
+        StaticTypeDesc::Never => RealizedTy::Never,
+        StaticTypeDesc::Type => RealizedTy::Type,
+    }
+}
+
+fn build_ty_template_head(
+    meta: &StaticProgramMetadata,
+    class_ptrs: &[ThinPtr<ClassObject>],
+    enum_ptrs: &[ThinPtr<EnumObject>],
+    iface_ptrs: &[ThinPtr<InterfaceObject>],
+    ty_idx: u32,
+) -> TyTemplate<TypeHead> {
+    match &meta.types[ty_idx as usize] {
+        StaticTypeDesc::Null => TyTemplate::Null,
+        StaticTypeDesc::Bool => TyTemplate::Bool,
+        StaticTypeDesc::Int => TyTemplate::Int,
+        StaticTypeDesc::Float => TyTemplate::Float,
+        StaticTypeDesc::String => TyTemplate::String,
+        StaticTypeDesc::Bytes => TyTemplate::Uint8Array,
+        StaticTypeDesc::BigInt => TyTemplate::Bigint,
+        StaticTypeDesc::Class(ci, args) => {
+            let head = class_type_head(meta, class_ptrs, *ci);
+            let args: Box<[TyTemplate<TypeHead>]> = args
+                .iter()
+                .map(|&a| build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, a))
+                .collect();
+            TyTemplate::Class(head, args)
+        }
+        StaticTypeDesc::Enum(ei) => TyTemplate::Enum(enum_type_head(meta, enum_ptrs, *ei)),
+        StaticTypeDesc::EnumVariant(ei, vname) => {
+            TyTemplate::EnumVariant(enum_type_head(meta, enum_ptrs, *ei), Name::new(vname))
+        }
+        StaticTypeDesc::Interface(ii, args) => {
+            let head = interface_type_head(meta, iface_ptrs, *ii);
+            let args: Box<[TyTemplate<TypeHead>]> = args
+                .iter()
+                .map(|&a| build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, a))
+                .collect();
+            TyTemplate::Interface(head, args, Box::new([]))
+        }
+        StaticTypeDesc::Array(elem) => TyTemplate::List(Box::new(build_ty_template_head(
+            meta, class_ptrs, enum_ptrs, iface_ptrs, *elem,
+        ))),
+        StaticTypeDesc::Map(k, v) => TyTemplate::Map {
+            key: Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *k,
+            )),
+            value: Box::new(build_ty_template_head(
+                meta, class_ptrs, enum_ptrs, iface_ptrs, *v,
+            )),
+        },
+        StaticTypeDesc::Tuple(elems) => TyTemplate::Tuple(
+            elems
+                .iter()
+                .map(|&e| build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, e))
+                .collect(),
+        ),
+        StaticTypeDesc::Optional(inner) => TyTemplate::Union(Box::new([
+            build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, *inner),
+            TyTemplate::Null,
+        ])),
+        StaticTypeDesc::Union(members) => TyTemplate::Union(
+            members
+                .iter()
+                .map(|&m| build_ty_template_head(meta, class_ptrs, enum_ptrs, iface_ptrs, m))
+                .collect(),
+        ),
+        StaticTypeDesc::LiteralInt(n) => TyTemplate::Literal(Literal::Int(*n), Freshness::Regular),
+        StaticTypeDesc::LiteralBool(b) => {
+            TyTemplate::Literal(Literal::Bool(*b), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralString(s) => {
+            TyTemplate::Literal(Literal::String(s.clone()), Freshness::Regular)
+        }
+        StaticTypeDesc::LiteralFloat(bits) => TyTemplate::Literal(
+            Literal::Float(f64::from_bits(*bits).to_string()),
+            Freshness::Regular,
+        ),
+        StaticTypeDesc::Function => TyTemplate::Function {
+            params: Box::new([]),
+            ret: Box::new(TyTemplate::Unknown),
+            throws: Box::new(TyTemplate::Never),
+        },
+        StaticTypeDesc::Future => {
+            TyTemplate::Future(Box::new(TyTemplate::Unknown), Box::new(TyTemplate::Never))
+        }
+        StaticTypeDesc::Unknown => TyTemplate::Unknown,
+        StaticTypeDesc::Never => TyTemplate::Never,
+        StaticTypeDesc::Type => TyTemplate::Type,
+        StaticTypeDesc::TypeArgRef(slot) => TyTemplate::TypeArgRef(*slot),
+    }
+}
+
+fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
+    let mut sizer = PackageArenaSizer::new();
+
+    // Pass 1: Object slots (no drops yet).
+    for _ in &meta.packages {
+        sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
+    }
+    for cls in &meta.classes {
+        sizer.reserve_raw(class_alloc_size(cls.fields.len()), 16);
+    }
+    for en in &meta.enums {
+        sizer.reserve_raw(enum_alloc_size(en.variants.len()), 16);
+        for _ in &en.variants {
+            sizer.reserve_raw(
+                size_of::<EnumVariantObject>(),
+                align_of::<EnumVariantObject>(),
+            );
+        }
+    }
+    for iface in &meta.interfaces {
+        sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
+    }
+    for _ in &meta.functions {
+        sizer.reserve_raw(
+            size_of::<RawFunctionObject>(),
+            align_of::<RawFunctionObject>(),
+        );
+    }
+    for _ in &meta.types {
+        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+    }
+    for _ in &meta.strings {
+        sizer.reserve_raw(size_of::<StringObject>(), align_of::<StringObject>());
+    }
+
+    // Pass 2a: Class methods maps + drop nodes.
+    for cls in &meta.classes {
+        sizer.reserve_map::<SharedStr, ThinPtr<RawFunctionObject>>(cls.methods.len());
+        if const { needs_drop::<ClassObject>() } {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2b: EnumVariant + Enum drop nodes.
+    for en in &meta.enums {
+        if const { needs_drop::<EnumVariantObject>() } {
+            for _ in &en.variants {
+                sizer.reserve_drop();
+            }
+        }
+        if const { needs_drop::<EnumObject>() } {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2c: Function type_args slices + drop nodes.
+    for func in &meta.functions {
+        sizer.reserve_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
+        if const { needs_drop::<RawFunctionObject>() } {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2d: Interface nested lists, static_rules, and drop node.
+    for iface in &meta.interfaces {
+        for rule in &iface.impl_rules {
+            sizer.reserve_slice::<TyTemplate<TypeHead>>(rule.interface_args_ty_indices.len());
+            sizer.reserve_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
+            sizer.reserve_slice::<SlotIndex>(rule.field_links.len());
+        }
+        sizer.reserve_slice::<ImplRuleObject>(iface.impl_rules.len());
+        if const { needs_drop::<InterfaceObject>() } {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2e: Type drop nodes.
+    if const { needs_drop::<TypeObject>() } {
+        for _ in &meta.types {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2f: String drop nodes.
+    if const { needs_drop::<StringObject>() } {
+        for _ in &meta.strings {
+            sizer.reserve_drop();
+        }
+    }
+
+    // Pass 2g: Package declaration ArenaMaps + Package drop node.
+    let pkg_count = meta.packages.len();
+    let mut pkg_class_counts = vec![0usize; pkg_count];
+    let mut pkg_enum_counts = vec![0usize; pkg_count];
+    let mut pkg_func_counts = vec![0usize; pkg_count];
+    let mut pkg_iface_counts = vec![0usize; pkg_count];
+
+    for cls in &meta.classes {
+        pkg_class_counts[cls.pkg_idx as usize] += 1;
+    }
+    for en in &meta.enums {
+        pkg_enum_counts[en.pkg_idx as usize] += 1;
+    }
+    for func in &meta.functions {
+        pkg_func_counts[func.pkg_idx as usize] += 1;
+    }
+    for iface in &meta.interfaces {
+        pkg_iface_counts[iface.pkg_idx as usize] += 1;
+    }
+
+    for pkg_idx in 0..pkg_count {
+        sizer.reserve_slice::<Edge>(pkg_count.saturating_sub(1));
+        sizer.reserve_map::<LocalName, ThinPtr<ClassObject>>(pkg_class_counts[pkg_idx]);
+        sizer.reserve_map::<LocalName, ThinPtr<EnumObject>>(pkg_enum_counts[pkg_idx]);
+        sizer.reserve_map::<LocalName, ThinPtr<RawFunctionObject>>(pkg_func_counts[pkg_idx]);
+        sizer.reserve_map::<LocalName, ThinPtr<InterfaceObject>>(pkg_iface_counts[pkg_idx]);
+        if const { needs_drop::<PackageObject>() } {
+            sizer.reserve_drop();
+        }
+    }
+
+    sizer.finish()
+}
+
+/// Decodes Borsh-serialized [`StaticProgramMetadata`], materializes all static
+/// `bex2_heap_types` objects inside a single [`PackageArena`], populates every
+/// pointer array in `tables`, and applies all `export_type_patches`.
+pub unsafe fn materialize_static_metadata(
+    meta_bytes: &[u8],
+    fn_ptrs: &[*const u8],
+    tables: &StaticRuntimeTables,
+) -> MaterializedProgram {
+    let meta: StaticProgramMetadata =
+        borsh::from_slice(meta_bytes).expect("failed to Borsh-decode StaticProgramMetadata");
+
+    let data_bytes = compute_arena_bytes(&meta);
+    let mut builder = PackageArenaBuilder::with_capacity(data_bytes);
+    let arena_ptr = builder.arena_ptr();
+
+    // Pass 1: Reserve addresses for all objects so cyclic/cross references can
+    // point directly to their final `ThinPtr`s.
+    let mut pkg_slots = Vec::with_capacity(meta.packages.len());
+    let mut pkg_ptrs = Vec::with_capacity(meta.packages.len());
+    for _ in &meta.packages {
+        let slot = builder.reserve_slot::<PackageObject>();
+        pkg_ptrs.push(unsafe { ThinPtr::<PackageObject>::from_addr(slot.cast()) });
+        pkg_slots.push(slot);
+    }
+
+    let mut class_slots = Vec::with_capacity(meta.classes.len());
+    let mut class_ptrs = Vec::with_capacity(meta.classes.len());
+    for cls in &meta.classes {
+        let slot = builder.reserve_unsized_slot(class_alloc_size(cls.fields.len()));
+        class_ptrs.push(unsafe { ThinPtr::<ClassObject>::from_addr(slot.cast()) });
+        class_slots.push(slot);
+    }
+
+    let mut enum_slots = Vec::with_capacity(meta.enums.len());
+    let mut enum_ptrs = Vec::with_capacity(meta.enums.len());
+    let total_variants: usize = meta.enums.iter().map(|e| e.variants.len()).sum();
+    let mut variant_slots = Vec::with_capacity(total_variants);
+    let mut variant_ptrs = Vec::with_capacity(total_variants);
+    let mut enum_variant_ranges = Vec::with_capacity(meta.enums.len());
+    for en in &meta.enums {
+        let slot = builder.reserve_unsized_slot(enum_alloc_size(en.variants.len()));
+        enum_ptrs.push(unsafe { ThinPtr::<EnumObject>::from_addr(slot.cast()) });
+        enum_slots.push(slot);
+        let start = variant_ptrs.len();
+        for _ in &en.variants {
+            let vslot = builder.reserve_slot::<EnumVariantObject>();
+            variant_ptrs.push(unsafe { ThinPtr::<EnumVariantObject>::from_addr(vslot.cast()) });
+            variant_slots.push(vslot);
+        }
+        enum_variant_ranges.push(start..variant_ptrs.len());
+    }
+
+    let mut iface_slots = Vec::with_capacity(meta.interfaces.len());
+    let mut iface_ptrs = Vec::with_capacity(meta.interfaces.len());
+    for iface in &meta.interfaces {
+        let slot = builder.reserve_unsized_slot(interface_alloc_size(iface.method_names.len()));
+        iface_ptrs.push(unsafe { ThinPtr::<InterfaceObject>::from_addr(slot.cast()) });
+        iface_slots.push(slot);
+    }
+
+    let mut func_slots = Vec::with_capacity(meta.functions.len());
+    let mut func_ptrs = Vec::with_capacity(meta.functions.len());
+    for _ in &meta.functions {
+        let slot = builder.reserve_slot::<RawFunctionObject>();
+        func_ptrs.push(unsafe { ThinPtr::<RawFunctionObject>::from_addr(slot.cast()) });
+        func_slots.push(slot);
+    }
+
+    let mut type_slots = Vec::with_capacity(meta.types.len());
+    let mut type_ptrs = Vec::with_capacity(meta.types.len());
+    for _ in &meta.types {
+        let slot = builder.reserve_slot::<TypeObject>();
+        type_ptrs.push(unsafe { ThinPtr::<TypeObject>::from_addr(slot.cast()) });
+        type_slots.push(slot);
+    }
+
+    let mut string_slots = Vec::with_capacity(meta.strings.len());
+    let mut string_ptrs = Vec::with_capacity(meta.strings.len());
+    for _ in &meta.strings {
+        let slot = builder.reserve_slot::<StringObject>();
+        string_ptrs.push(unsafe { ThinPtr::<StringObject>::from_addr(slot.cast()) });
+        string_slots.push(slot);
+    }
+
+    // Pass 2: Initialize every object in-place and register drops.
+    let mut well_known = MaterializedWellKnown::default();
+    for wk in WellKnownClass::ALL {
+        let ci = meta.well_known.classes[wk.index()];
+        if ci != STATIC_WELL_KNOWN_NONE {
+            well_known.classes[wk.index()] = class_ptrs.get(ci as usize).copied();
+        }
+    }
+    if let Some(ei) = meta.well_known.ordering_enum {
+        well_known.ordering_enum = enum_ptrs.get(ei as usize).copied();
+    }
+
+    // 2a. Classes
+    for (idx, cls) in meta.classes.iter().enumerate() {
+        let slot = class_slots[idx];
+        let mut kind = ClassKind::empty();
+        if cls.is_rust {
+            kind |= ClassKind::RUST;
+        }
+        if cls.is_panic {
+            kind |= ClassKind::PANIC;
+        }
+        let field_count = u16::try_from(cls.fields.len()).expect("class field count fits in u16");
+        let pkg_ptr = pkg_ptrs[cls.pkg_idx as usize];
+        let methods_map = builder.write_map(
+            cls.methods
+                .iter()
+                .map(|(mname, fi)| (SharedStr::from(mname.as_str()), func_ptrs[*fi as usize])),
+        );
+        #[allow(clippy::ptr_as_ptr)]
+        let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
+            as *mut ClassObject;
+        unsafe {
+            write_header(slot.as_ptr(), ObjectLayout::Class);
+            (&raw mut (*prefix).field_count).write(field_count);
+            (&raw mut (*prefix).type_args).write(cls.type_args);
+            (&raw mut (*prefix).kind).write(kind);
+            (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(cls.type_tag));
+            (&raw mut (*prefix).name).write(SharedStr::from(cls.name.as_str()));
+            (&raw mut (*prefix).package).write(Some(pkg_ptr));
+            (&raw mut (*prefix).namespace_path)
+                .write(cls.namespace_path.as_deref().map(SharedStr::from));
+            (&raw mut (*prefix).methods).write(methods_map);
+            (&raw mut (*prefix).cleanup).write(cls.cleanup);
+            (&raw mut (*prefix).attrs).write(ClassAttributes {
+                description: None,
+                alias: None,
+                stream_done: false,
+                redact: false,
+                other: (),
+            });
+            (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
+            let fields_ptr = (&raw mut (*prefix).fields).cast::<ClassField>();
+            for (fi, f) in cls.fields.iter().enumerate() {
+                fields_ptr.add(fi).write(ClassField {
+                    name: SharedStr::from(f.name.as_str()),
+                    ty: build_ty_template_named(&meta, f.ty_idx),
+                    docstring: None,
+                    attrs: ClassFieldAttributes {
+                        description: None,
+                        alias: f.alias.as_deref().map(SharedStr::from),
+                        skip: f.skip,
+                        stream_done: false,
+                        must_exist: false,
+                        json_rename: f.json_rename.as_deref().map(SharedStr::from),
+                        json_flatten: false,
+                        json_fallback: false,
+                        json_omit_null: f.json_omit_null,
+                        redact: false,
+                        other: (),
+                    },
+                });
+            }
+            if const { needs_drop::<ClassObject>() } {
+                builder.register_object_drop(class_ptrs[idx].cast());
+            }
+        }
+    }
+
+    // 2b. Enums and EnumVariants
+    for (ei, en) in meta.enums.iter().enumerate() {
+        let slot = enum_slots[ei];
+        let v_range = enum_variant_ranges[ei].clone();
+        let owner_ptr = enum_ptrs[ei];
+        let enum_tag = TypeTag::from_raw(en.type_tag);
+        let pkg_ptr = pkg_ptrs[en.pkg_idx as usize];
+
+        for (local_vi, v) in en.variants.iter().enumerate() {
+            let global_vi = v_range.start + local_vi;
+            let vslot = variant_slots[global_vi];
+            unsafe {
+                vslot.write(EnumVariantObject::new(
+                    v.index,
+                    enum_tag,
+                    owner_ptr,
+                    SharedStr::from(v.name.as_str()),
+                    None,
+                    EnumVariantAttributes {
+                        description: None,
+                        alias: v.alias.as_deref().map(SharedStr::from),
+                        skip: v.skip,
+                        json_rename: v.json_rename.as_deref().map(SharedStr::from),
+                        other: (),
+                    },
+                ));
+                if const { needs_drop::<EnumVariantObject>() } {
+                    builder.register_object_drop(variant_ptrs[global_vi].cast());
+                }
+            }
+        }
+
+        let count = u32::try_from(en.variants.len()).expect("enum variant count fits in u32");
+        #[allow(clippy::ptr_as_ptr)]
+        let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
+            as *mut EnumObject;
+        unsafe {
+            write_header(slot.as_ptr(), ObjectLayout::Enum);
+            (&raw mut (*prefix).count).write(count);
+            (&raw mut (*prefix).type_tag).write(enum_tag);
+            (&raw mut (*prefix).name).write(SharedStr::from(en.name.as_str()));
+            (&raw mut (*prefix).package).write(Some(pkg_ptr));
+            (&raw mut (*prefix).namespace_path)
+                .write(en.namespace_path.as_deref().map(SharedStr::from));
+            (&raw mut (*prefix).docstring).write(None);
+            (&raw mut (*prefix).attrs).write(EnumAttributes {
+                description: None,
+                alias: None,
+                other: (),
+            });
+            let out_variants = (&raw mut (*prefix).variants).cast::<ThinPtr<EnumVariantObject>>();
+            for (local_vi, &vptr) in variant_ptrs[v_range].iter().enumerate() {
+                out_variants.add(local_vi).write(vptr);
+            }
+            if const { needs_drop::<EnumObject>() } {
+                builder.register_object_drop(owner_ptr.cast());
+            }
+        }
+    }
+
+    // 2c. Functions
+    for (idx, func) in meta.functions.iter().enumerate() {
+        let slot = func_slots[idx];
+        let pkg_ptr = pkg_ptrs[func.pkg_idx as usize];
+        let entry = resolve_entry_point(fn_ptrs, func.entry_fn_ptr_idx);
+        let ns_str = SharedStr::from(func.namespace.as_deref().unwrap_or(""));
+        let identity = FunctionIdentity::Free(LocalName {
+            name: SharedStr::from(func.name.as_str()),
+            namespace: ns_str,
+        });
+        let type_args =
+            builder.write_slice((0..func.type_arg_count).map(|i| RawFunctionTypeParam {
+                name: SharedStr::from(format!("T{i}").as_str()),
+                bounds: ArenaList::empty(),
+            }));
+        unsafe {
+            slot.write(RawFunctionObject::new(
+                CalleeLayout::EMPTY,
+                entry,
+                identity,
+                pkg_ptr,
+                func.namespace.as_deref().map(SharedStr::from),
+                None,
+                type_args,
+                ArenaList::empty(),
+                func.capture_count,
+            ));
+            if const { needs_drop::<RawFunctionObject>() } {
+                builder.register_object_drop(func_ptrs[idx].cast());
+            }
+        }
+    }
+
+    // 2d. Interfaces and their static ImplRuleObjects
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        let slot = iface_slots[ii];
+        let iface_ptr = iface_ptrs[ii];
+        let iface_tag = TypeTag::from_raw(iface.type_tag);
+        let pkg_ptr = pkg_ptrs[iface.pkg_idx as usize];
+
+        let mut rules_vec = Vec::with_capacity(iface.impl_rules.len());
+        for rule in &iface.impl_rules {
+            let owner_ptr = pkg_ptrs[rule.owner_pkg_idx as usize];
+            let for_ty_pattern = build_ty_template_head(
+                &meta,
+                &class_ptrs,
+                &enum_ptrs,
+                &iface_ptrs,
+                rule.for_ty_idx,
+            );
+            let iface_args =
+                builder.write_slice(rule.interface_args_ty_indices.iter().map(|&ti| {
+                    build_ty_template_head(&meta, &class_ptrs, &enum_ptrs, &iface_ptrs, ti)
+                }));
+            let methods = builder.write_slice(rule.method_fn_indices.iter().map(|opt_fi| {
+                opt_fi.map(|fi| MethodImpl {
+                    function: func_ptrs[fi as usize],
+                    frame: ArenaList::empty(),
+                })
+            }));
+            let field_links =
+                builder.write_slice(rule.field_links.iter().copied().map(SlotIndex::new));
+            rules_vec.push(ImplRuleObject::new(
+                iface_tag,
+                iface_ptr,
+                owner_ptr,
+                for_ty_pattern,
+                ArenaList::empty(),
+                iface_args,
+                ArenaList::empty(),
+                methods,
+                field_links,
+            ));
+        }
+        let static_rules = builder.write_slice(rules_vec.into_iter());
+
+        let method_count =
+            u32::try_from(iface.method_names.len()).expect("interface method count fits in u32");
+        #[allow(clippy::ptr_as_ptr)]
+        let prefix = ptr::slice_from_raw_parts_mut(slot.as_ptr().cast::<TombstoneObject>(), 0)
+            as *mut InterfaceObject;
+        unsafe {
+            write_header(slot.as_ptr(), ObjectLayout::Interface);
+            (&raw mut (*prefix).type_args).write(iface.type_args);
+            (&raw mut (*prefix).field_count).write(0);
+            (&raw mut (*prefix).associated_types).write(0);
+            (&raw mut (*prefix).type_tag).write(iface_tag);
+            (&raw mut (*prefix).name).write(SharedStr::from(iface.name.as_str()));
+            (&raw mut (*prefix).package).write(pkg_ptr);
+            (&raw mut (*prefix).namespace_path)
+                .write(iface.namespace_path.as_deref().map(SharedStr::from));
+            (&raw mut (*prefix).static_rules).write(static_rules);
+            (&raw mut (*prefix).dynamic_rules).write(RwLock::new(None));
+            (&raw mut (*prefix).method_count).write(method_count);
+            let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
+            for (mi, name) in iface.method_names.iter().enumerate() {
+                let default_fn = iface
+                    .default_fn_indices
+                    .get(mi)
+                    .copied()
+                    .flatten()
+                    .map(|fi| func_ptrs[fi as usize]);
+                methods_ptr.add(mi).write(InterfaceMethod {
+                    name: SharedStr::from(name.as_str()),
+                    default_fn,
+                });
+            }
+            if const { needs_drop::<InterfaceObject>() } {
+                builder.register_object_drop(iface_ptr.cast());
+            }
+        }
+    }
+
+    // 2e. Types
+    for (ti, _) in meta.types.iter().enumerate() {
+        let slot = type_slots[ti];
+        let realized = build_realized_ty(
+            &meta,
+            &class_ptrs,
+            &enum_ptrs,
+            &iface_ptrs,
+            u32::try_from(ti).expect("type index fits in u32"),
+        );
+        unsafe {
+            slot.write(TypeObject::new(None, realized));
+            if const { needs_drop::<TypeObject>() } {
+                builder.register_object_drop(type_ptrs[ti].cast());
+            }
+        }
+    }
+
+    // 2f. Long strings
+    for (si, text) in meta.strings.iter().enumerate() {
+        let slot = string_slots[si];
+        let shared = SharedStr::from(text.as_str());
+        let byte_len = shared.byte_len() as u64;
+        let char_len = shared.char_len() as u64;
+        let hash = StringHash::new(fnv1a_32(text.as_bytes()));
+        unsafe {
+            slot.write(StringObject::new(hash, byte_len, char_len, Some(shared)));
+            if const { needs_drop::<StringObject>() } {
+                builder.register_object_drop(string_ptrs[si].cast());
+            }
+        }
+    }
+
+    // 2g. Packages (with their declaration ArenaMaps)
+    let pkg_count = meta.packages.len();
+    let mut pkg_classes: Vec<Vec<(LocalName, ThinPtr<ClassObject>)>> =
+        (0..pkg_count).map(|_| Vec::new()).collect();
+    let mut pkg_enums: Vec<Vec<(LocalName, ThinPtr<EnumObject>)>> =
+        (0..pkg_count).map(|_| Vec::new()).collect();
+    let mut pkg_funcs: Vec<Vec<(LocalName, ThinPtr<RawFunctionObject>)>> =
+        (0..pkg_count).map(|_| Vec::new()).collect();
+    let mut pkg_ifaces: Vec<Vec<(LocalName, ThinPtr<InterfaceObject>)>> =
+        (0..pkg_count).map(|_| Vec::new()).collect();
+
+    for (ci, cls) in meta.classes.iter().enumerate() {
+        pkg_classes[cls.pkg_idx as usize].push((
+            LocalName {
+                name: SharedStr::from(cls.name.as_str()),
+                namespace: SharedStr::from(cls.namespace_path.as_deref().unwrap_or("")),
+            },
+            class_ptrs[ci],
+        ));
+    }
+    for (ei, en) in meta.enums.iter().enumerate() {
+        pkg_enums[en.pkg_idx as usize].push((
+            LocalName {
+                name: SharedStr::from(en.name.as_str()),
+                namespace: SharedStr::from(en.namespace_path.as_deref().unwrap_or("")),
+            },
+            enum_ptrs[ei],
+        ));
+    }
+    for (fi, func) in meta.functions.iter().enumerate() {
+        pkg_funcs[func.pkg_idx as usize].push((
+            LocalName {
+                name: SharedStr::from(func.name.as_str()),
+                namespace: SharedStr::from(func.namespace.as_deref().unwrap_or("")),
+            },
+            func_ptrs[fi],
+        ));
+    }
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        pkg_ifaces[iface.pkg_idx as usize].push((
+            LocalName {
+                name: SharedStr::from(iface.name.as_str()),
+                namespace: SharedStr::from(iface.namespace_path.as_deref().unwrap_or("")),
+            },
+            iface_ptrs[ii],
+        ));
+    }
+
+    for (pi, pkg) in meta.packages.iter().enumerate() {
+        let dep_edges: Vec<Edge> = pkg_ptrs
+            .iter()
+            .enumerate()
+            .filter(|&(oi, _)| oi != pi)
+            .map(|(_, &p)| Edge {
+                target: unsafe { p.cast::<Object>() },
+                kind: EdgeKind::Dependency,
+            })
+            .collect();
+        let deps = builder.write_slice(dep_edges.into_iter());
+        let classes_map = builder.write_map(pkg_classes[pi].drain(..));
+        let enums_map = builder.write_map(pkg_enums[pi].drain(..));
+        let funcs_map = builder.write_map(pkg_funcs[pi].drain(..));
+        let ifaces_map = builder.write_map(pkg_ifaces[pi].drain(..));
+        let slot = pkg_slots[pi];
+        unsafe {
+            slot.write(PackageObject::new(
+                pkg.kind.into(),
+                SharedStr::from(pkg.name.as_str()),
+                SharedStr::from(pkg.version.as_str()),
+                arena_ptr,
+                deps,
+                classes_map,
+                enums_map,
+                funcs_map,
+                ifaces_map,
+                ArenaMap::empty(),
+                ArenaMap::empty(),
+                ArenaMap::empty(),
+                None,
+                None,
+            ));
+            if const { needs_drop::<PackageObject>() } {
+                builder.register_object_drop(pkg_ptrs[pi].cast());
+            }
+        }
+    }
+
+    debug_assert_eq!(
+        builder.used_bytes(),
+        data_bytes,
+        "PackageArenaSizer and PackageArenaBuilder must match byte-for-byte"
+    );
+    let arena = builder.finish();
+
+    // Pass 3: Populate writable runtime tables and apply export type patches.
+    if tables.class_count > 0 {
+        assert_eq!(tables.class_count, class_ptrs.len());
+        assert!(!tables.classes_ptr.is_null());
+        for (i, &ptr) in class_ptrs.iter().enumerate() {
+            unsafe { tables.classes_ptr.add(i).write(Some(ptr)) };
+            if !tables.class_symbol_slots_ptr.is_null() {
+                let slot = unsafe { tables.class_symbol_slots_ptr.add(i).read() };
+                if !slot.is_null() {
+                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+                }
+            }
+        }
+    }
+    if tables.enum_count > 0 {
+        assert_eq!(tables.enum_count, enum_ptrs.len());
+        assert!(!tables.enums_ptr.is_null());
+        for (i, &ptr) in enum_ptrs.iter().enumerate() {
+            unsafe { tables.enums_ptr.add(i).write(Some(ptr)) };
+            if !tables.enum_symbol_slots_ptr.is_null() {
+                let slot = unsafe { tables.enum_symbol_slots_ptr.add(i).read() };
+                if !slot.is_null() {
+                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+                }
+            }
+        }
+    }
+    if tables.variant_count > 0 {
+        assert_eq!(tables.variant_count, variant_ptrs.len());
+        assert!(!tables.variants_ptr.is_null());
+        for (i, &ptr) in variant_ptrs.iter().enumerate() {
+            let raw = ptr.addr().cast::<EnumVariantObject>().as_ptr().cast_const();
+            unsafe { tables.variants_ptr.add(i).write(raw) };
+        }
+    }
+    if tables.interface_count > 0 {
+        assert_eq!(tables.interface_count, iface_ptrs.len());
+        assert!(!tables.interfaces_ptr.is_null());
+        for (i, &ptr) in iface_ptrs.iter().enumerate() {
+            unsafe { tables.interfaces_ptr.add(i).write(Some(ptr)) };
+        }
+    }
+    if tables.type_count > 0 {
+        assert_eq!(tables.type_count, type_ptrs.len());
+        assert!(!tables.types_ptr.is_null());
+        for (i, &ptr) in type_ptrs.iter().enumerate() {
+            let raw = ptr.addr().cast::<TypeObject>().as_ptr().cast_const();
+            unsafe { tables.types_ptr.add(i).write(raw) };
+        }
+    }
+    if tables.func_count > 0 {
+        assert_eq!(tables.func_count, func_ptrs.len());
+        assert!(!tables.funcs_ptr.is_null());
+        for (i, &ptr) in func_ptrs.iter().enumerate() {
+            let raw = ptr.addr().cast::<RawFunctionObject>().as_ptr().cast_const();
+            unsafe { tables.funcs_ptr.add(i).write(raw) };
+        }
+    }
+    if tables.string_count > 0 {
+        assert_eq!(tables.string_count, string_ptrs.len());
+        assert!(!tables.strings_ptr.is_null());
+        for (i, &ptr) in string_ptrs.iter().enumerate() {
+            let raw = ptr.addr().cast::<StringObject>().as_ptr().cast_const();
+            unsafe { tables.strings_ptr.add(i).write(raw) };
+        }
+    }
+    if tables.export_type_patch_count > 0 {
+        assert!(!tables.export_type_patches_ptr.is_null());
+        for i in 0..tables.export_type_patch_count {
+            let patch = unsafe { tables.export_type_patches_ptr.add(i).read() };
+            assert!(!patch.target_slot.is_null());
+            let ty_raw = type_ptrs[patch.type_idx as usize]
+                .addr()
+                .cast::<TypeObject>()
+                .as_ptr()
+                .cast_const();
+            unsafe { patch.target_slot.write(ty_raw) };
+        }
+    }
+
+    MaterializedProgram {
+        arena,
+        packages: pkg_ptrs,
+        classes: class_ptrs,
+        enums: enum_ptrs,
+        variants: variant_ptrs,
+        interfaces: iface_ptrs,
+        types: type_ptrs,
+        functions: func_ptrs,
+        strings: string_ptrs,
+        well_known,
+    }
+}

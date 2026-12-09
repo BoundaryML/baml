@@ -1,0 +1,28 @@
+[package]
+name = "std_net"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = [ "rlib", "staticlib" ]
+
+[lints]
+workspace = true
+
+[dependencies]
+baml_native_rt = { workspace = true }
+bex2_io_core = { workspace = true }
+std_common_bindings = { workspace = true }
+tokio = { workspace = true, features = [ "io-util", "net", "sync", "time" ] }
+
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = false

@@ -1418,3 +1418,164 @@ function local_helper(x: int) -> int {
         "expected updated core self_name in lambda display_param_types, got `{display_param}`"
     );
 }
+
+#[test]
+fn rust_method_inherits_enclosing_class_crate() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package(
+        "<builtin>/std_fs_test",
+        SourceRootKind::Stdlib,
+        Some("std_fs_test"),
+        vec![],
+    );
+    db.add_file(
+        pkg,
+        "<builtin>/std_fs_test/fs.baml",
+        r#"
+rust "std_fs" class File {
+    rust function _open(path: string) -> File throws never
+    rust function _read(self) -> string throws never
+    rust "std_fs_extra" function _stat(path: string) -> int throws never
+}
+"#,
+    );
+
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero)
+        .as_ref()
+        .expect("O0 lowering succeeds")
+        .clone();
+
+    let method_crate = |method_name: &str| -> Option<String> {
+        let lf = bcu
+            .funcs
+            .locals()
+            .iter()
+            .find(
+                |f| matches!(&f.key, FuncKey::Method { name, .. } if name.as_str() == method_name),
+            )
+            .unwrap_or_else(|| panic!("missing method `{method_name}`"));
+        match &lf.body.kind {
+            baml_bcu::mir::MirFunctionKind::Builtin {
+                rust: Some(meta), ..
+            } => meta.crate_name.as_ref().map(|n| n.as_str().to_string()),
+            other => panic!("expected rust builtin for `{method_name}`, got {other:?}"),
+        }
+    };
+
+    assert_eq!(method_crate("_open").as_deref(), Some("std_fs"));
+    assert_eq!(method_crate("_read").as_deref(), Some("std_fs"));
+    assert_eq!(method_crate("_stat").as_deref(), Some("std_fs_extra"));
+}
+
+fn assert_no_type_errors(db: &BridgeTestDb, file: SourceFile) {
+    for &func in file_functions(db, file) {
+        if is_required_interface_method(db, func) {
+            continue;
+        }
+        let infer = baml_compiler2_hir_ty::infer::infer_body(
+            db,
+            baml_compiler2_hir::body::BodyOwnerId::Function(func),
+        );
+        let errs: Vec<_> = infer
+            .diagnostics
+            .iter()
+            .filter(|d| d.severity == baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error)
+            .collect();
+        assert!(
+            errs.is_empty(),
+            "function `{}` has type errors: {errs:#?}",
+            function_data(db, func).name
+        );
+    }
+}
+
+#[test]
+fn nb132_for_empty_condition_lowers_cleanly() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package("/nb132", SourceRootKind::Workspace, Some("nb132"), vec![]);
+    let file = db.add_file(
+        pkg,
+        "/nb132/main.baml",
+        r#"
+function main() -> int {
+    let n = 0;
+    for (let i = 0; ; i += 1) {
+        n += 1;
+        if (i == 2) {
+            break;
+        }
+    }
+    n
+}
+"#,
+    );
+    assert_no_type_errors(&db, file);
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
+    assert!(
+        bcu.is_ok(),
+        "expected O0 lowering to succeed, got {:?}",
+        bcu.as_ref().err()
+    );
+}
+
+#[test]
+fn nb133_interface_default_nested_field_assign_lowers_cleanly() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package("/nb133", SourceRootKind::Workspace, Some("nb133"), vec![]);
+    let file = db.add_file(
+        pkg,
+        "/nb133/main.baml",
+        r#"
+class Var { x: int }
+interface HasOut {
+    output: Var
+    function bump(self) -> void throws never { self.output.x = 5; }
+}
+class C {
+    output: Var
+    implements HasOut {}
+}
+function main() -> int {
+    let c = C { output: Var { x: 1 } };
+    c.bump();
+    c.output.x
+}
+"#,
+    );
+    assert_no_type_errors(&db, file);
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
+    assert!(
+        bcu.is_ok(),
+        "expected O0 lowering to succeed, got {:?}",
+        bcu.as_ref().err()
+    );
+}
+
+#[test]
+fn nb134_never_call_narrows_like_return() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let pkg = db.add_package("/nb134", SourceRootKind::Workspace, Some("nb134"), vec![]);
+    let file = db.add_file(
+        pkg,
+        "/nb134/main.baml",
+        r#"
+function pick(xs: int[][]) -> int {
+    let x = xs.pop();
+    if (x == null) {
+        baml.sys.panic("non-empty");
+    }
+    x.length()
+}
+function main() -> int {
+    pick([[1, 2, 3]])
+}
+"#,
+    );
+    assert_no_type_errors(&db, file);
+    let bcu = lower_package_local(&db, pkg, OptLevel::Zero);
+    assert!(
+        bcu.is_ok(),
+        "expected O0 lowering to succeed, got {:?}",
+        bcu.as_ref().err()
+    );
+}

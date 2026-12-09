@@ -26,7 +26,7 @@ class ParseError {
 ///   carries an explicit tag, if an integer falls outside the BAML `int`
 ///   range, or if a float is not finite.
 //rust:gc
-rust function parse(s: string) -> root.json.json throws ParseError
+rust "std_yaml" function parse(s: string) -> root.json.json throws ParseError
 
 /// Parses YAML text and decodes it into `T`, honoring `baml.FromJson`
 /// overrides. The YAML counterpart of `baml.json.decode<T>`.

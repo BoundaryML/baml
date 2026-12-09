@@ -6,16 +6,16 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
-use baml_base::{SourceFile, SourceRoot};
+use baml_base::{LangItem, LangPackage, SourceFile, SourceRoot, lang_item};
 use baml_bcu::{
     BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
-    LocalTypeDecl, LocalTypeDef, SymbolTable, mir as bcu_mir,
+    LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, WellKnownType, mir as bcu_mir,
 };
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data::{file_impls, function_data, function_llm_meta, let_source_map},
     loc::{FunctionLoc, LetLoc},
-    package::{lang_roots, package_functions, visible_packages},
+    package::{is_served_from_interface, lang_roots, package_functions, visible_packages},
 };
 use baml_compiler2_hir_ty::package_interface::interface_digest;
 use rustc_hash::{FxBuildHasher, FxHashMap};
@@ -30,6 +30,130 @@ use crate::{
     MirInternalError, OptLevel, RuntimeLowering, global_runtime_type, is_model_invoke,
     native_key_for,
 };
+
+/// Auto-generated `PanicClass` and `ErrorClass` enums extracted from `baml_std`.
+///
+/// Exhaustive matches over these enums guarantee that any class rename, move,
+/// addition, or deletion in `baml_std/baml/` becomes a compile error here.
+#[allow(dead_code, unreachable_pub, clippy::all, clippy::pedantic)]
+mod std_items {
+    include!(concat!(env!("OUT_DIR"), "/panics_generated.rs"));
+    include!(concat!(env!("OUT_DIR"), "/errors_generated.rs"));
+}
+
+/// Resolves and field-validates every well-known `baml.*` type when lowering
+/// [`LangPackage::Baml`], recording exact local [`TypeDefId`]s in the `.bcu`.
+fn collect_baml_well_known_types(
+    local_type_defs: &[LocalTypeDef],
+) -> Vec<(WellKnownType, TypeDefId)> {
+    use std_items::{ErrorClass, PanicClass};
+
+    let resolve_and_validate = |item: LangItem, wk: WellKnownType| -> (WellKnownType, TypeDefId) {
+        let (idx, td) = local_type_defs
+            .iter()
+            .enumerate()
+            .find(|(_, td)| td.namespace.as_slice() == item.namespace() && td.name == *item.name())
+            .unwrap_or_else(|| {
+                panic!("well-known stdlib type `{item}` ({wk:?}) missing from `LangPackage::Baml`")
+            });
+        match (wk.expected_fields(), &td.decl) {
+            (Some(expected), LocalTypeDecl::Class(cls)) => {
+                let actual: Vec<&str> = cls.fields.iter().map(|f| f.name.as_str()).collect();
+                assert_eq!(
+                    actual.as_slice(),
+                    expected,
+                    "well-known stdlib class `{item}` ({wk:?}) fields drifted from runtime layout"
+                );
+            }
+            (None, LocalTypeDecl::Enum(_)) => {}
+            (Some(_), other) => {
+                panic!("well-known stdlib type `{item}` ({wk:?}) expected Class, got {other:?}")
+            }
+            (None, other) => {
+                panic!("well-known stdlib type `{item}` ({wk:?}) expected Enum, got {other:?}")
+            }
+        }
+        (
+            wk,
+            TypeDefId::new(u32::try_from(idx).expect("local type_def index fits u32")),
+        )
+    };
+
+    let mut out = Vec::with_capacity(24);
+
+    // Exhaustive match over every `baml.panics.*` class generated from `panics.baml`.
+    for &pc in PanicClass::ALL {
+        let wk = match pc {
+            PanicClass::DivisionByZero => WellKnownType::DivisionByZero,
+            PanicClass::IndexOutOfBounds => WellKnownType::IndexOutOfBounds,
+            PanicClass::InvalidFieldAccess => WellKnownType::InvalidFieldAccess,
+            PanicClass::MapKeyNotFound => WellKnownType::MapKeyNotFound,
+            PanicClass::StackOverflow => WellKnownType::StackOverflow,
+            PanicClass::AssertionFailed => WellKnownType::AssertionFailed,
+            PanicClass::Unreachable => WellKnownType::Unreachable,
+            PanicClass::Cancelled => WellKnownType::Cancelled,
+            PanicClass::UserPanic => WellKnownType::UserPanic,
+            PanicClass::Exit => WellKnownType::Exit,
+            PanicClass::AllocFailure => WellKnownType::AllocFailure,
+            PanicClass::HostUnavailable => WellKnownType::HostUnavailable,
+            PanicClass::NegativeBitShift => WellKnownType::NegativeBitShift,
+            PanicClass::SdkPanic => WellKnownType::SdkPanic,
+            PanicClass::HostContractViolation => WellKnownType::HostContractViolation,
+        };
+        out.push(resolve_and_validate(pc.item(), wk));
+    }
+
+    // Exhaustive match over every `baml.errors.*` class generated from `errors.baml`.
+    for &ec in ErrorClass::ALL {
+        let wk_opt = match ec {
+            ErrorClass::InvalidArgument => Some(WellKnownType::InvalidArgument),
+            ErrorClass::Context => Some(WellKnownType::ErrorContext),
+            ErrorClass::StackTrace => Some(WellKnownType::StackTrace),
+            ErrorClass::StackFrame => Some(WellKnownType::StackFrame),
+            ErrorClass::ParseError
+            | ErrorClass::Io
+            | ErrorClass::Timeout
+            | ErrorClass::Unsupported
+            | ErrorClass::AccessError
+            | ErrorClass::RenderPrompt
+            | ErrorClass::LlmClient
+            | ErrorClass::HostCallable
+            | ErrorClass::GenericSdkError
+            | ErrorClass::CompilationError
+            | ErrorClass::TypeMismatch
+            | ErrorClass::UnknownError => None,
+        };
+        if let Some(wk) = wk_opt {
+            out.push(resolve_and_validate(ec.item(), wk));
+        }
+    }
+
+    // Remaining well-known `baml.*` runtime types (JSON errors, DefaultHasher, Ordering).
+    for (item, wk) in [
+        (
+            lang_item!(Baml: json.ParseError),
+            WellKnownType::JsonParseError,
+        ),
+        (
+            lang_item!(Baml: json.DecodeError),
+            WellKnownType::JsonDecodeError,
+        ),
+        (
+            lang_item!(Baml: json.SerializationError),
+            WellKnownType::JsonSerializationError,
+        ),
+        (
+            lang_item!(Baml: hash.DefaultHasher),
+            WellKnownType::DefaultHasher,
+        ),
+        (lang_item!(Baml: ops.Ordering), WellKnownType::OrderingEnum),
+    ] {
+        out.push(resolve_and_validate(item, wk));
+    }
+
+    out.sort_by_key(|&(wk, _)| wk);
+    out
+}
 
 /// Minimum function count before `build_package_local` and `inline_package`
 /// fan out across rayon worker threads.
@@ -280,6 +404,13 @@ fn build_package_local_inner(
 
     let meta_digest = interface_digest(db, root);
     let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
+    let well_known_types = if lang_roots(db).package_of(root) == Some(LangPackage::Baml)
+        && !is_served_from_interface(db, root)
+    {
+        collect_baml_well_known_types(&local_type_defs)
+    } else {
+        Vec::new()
+    };
 
     Ok(BcuModule {
         meta_digest,
@@ -294,6 +425,7 @@ fn build_package_local_inner(
         global_init_order: interner.global_init_order,
         init_func: interner.init_func,
         test_init: None,
+        well_known_types,
     })
 }
 
@@ -349,8 +481,20 @@ fn lower_one_local_func<'db>(
                 *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
                 *rust = match kind {
                     bcu_mir::BuiltinKind::Vm | bcu_mir::BuiltinKind::Io => {
+                        let crate_name = func_data.rust_crate.clone().or_else(|| {
+                            if let FuncKey::Method { class, .. } = &key
+                                && let Some(LocalTypeSpec::Class(class_loc, _)) =
+                                    interner.local_type_specs.get(class.as_usize())
+                            {
+                                baml_compiler2_hir::item_data::class_data(db, *class_loc)
+                                    .rust_crate
+                                    .clone()
+                            } else {
+                                None
+                            }
+                        });
                         Some(bcu_mir::RustFnMeta {
-                            crate_name: func_data.rust_crate.clone(),
+                            crate_name,
                             directives: func_data.rust_directives,
                         })
                     }
@@ -828,5 +972,6 @@ fn finalize_inlined_module(
         global_init_order: local_module.global_init_order.clone(),
         init_func: local_module.init_func,
         test_init: local_module.test_init,
+        well_known_types: local_module.well_known_types.clone(),
     })
 }

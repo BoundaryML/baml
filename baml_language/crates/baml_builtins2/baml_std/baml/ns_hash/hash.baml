@@ -29,7 +29,7 @@ interface Hasher {
 /// "hello".hash(state)
 /// let result = state.finish();
 /// ```
-rust class DefaultHasher {
+rust "std_core" class DefaultHasher {
     //rust:gc
     rust function new() -> DefaultHasher throws never
 

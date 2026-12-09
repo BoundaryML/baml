@@ -2836,6 +2836,45 @@ mod traverse_coverage_tests {
             }
         }
     }
+
+    #[test]
+    fn nb132_c_style_for_empty_condition_lowers_to_bool_true() {
+        use crate::{Literal, LoopOrigin, Stmt};
+        let source = r#"
+function main() -> int {
+    let n = 0;
+    for (let i = 0; ; i += 1) {
+        n += 1;
+        if (i == 2) { break; }
+    }
+    n
+}
+"#;
+        let items = super::tests::parse_and_lower(source);
+        let Item::Function(f) = &items[0] else {
+            panic!("expected function item");
+        };
+        let Some(FunctionBodyDef::Expr(body, _)) = &f.body else {
+            panic!("expected expr body");
+        };
+        let while_cond = body
+            .stmts
+            .iter()
+            .find_map(|(_, stmt)| match stmt {
+                Stmt::While {
+                    condition,
+                    origin: LoopOrigin::For { .. },
+                    ..
+                } => Some(*condition),
+                _ => None,
+            })
+            .expect("expected desugared C-style for loop Stmt::While");
+        assert!(
+            matches!(body.exprs[while_cond], Expr::Literal(Literal::Bool(true))),
+            "expected empty C-style for condition to lower to Literal::Bool(true), got {:?}",
+            body.exprs[while_cond]
+        );
+    }
 }
 
 #[cfg(test)]

@@ -7,6 +7,9 @@ pub struct Natives;
 pub mod math {
     pub struct Counter;
 }
+impl ::baml_bindings::__rt::RustClassBacking for crate::math::Counter {
+    type Marker = ::baml_bindings::math::Counter::Instance;
+}
 #[allow(unused_variables)]
 impl ::baml_bindings::math::Rust for Natives {
     fn fast_mul(a: i64, b: i64) -> i64 {

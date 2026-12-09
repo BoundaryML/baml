@@ -3,7 +3,7 @@
 /// Read and write operations on a closed handle throw `Io`. `text()`
 /// additionally throws `ParseError` when the remaining bytes are not valid
 /// UTF-8.
-rust class File {
+rust "std_fs" class File {
     /// Reads the entire remaining file contents as a UTF-8 string.
     ///
     /// # Throws
@@ -117,13 +117,13 @@ rust class File {
 /// `"w+"` (read/write/truncate), `"a"` (append), `"a+"` (read/append).
 //baml:effects FsRead FsWrite
 //rust:async
-rust function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
+rust "std_fs" function open(path: string, mode: "r" | "r+" | "w" | "w+" | "a" | "a+") -> File
     throws root.errors.Io | root.errors.InvalidArgument
 
 /// Returns `true` if a file or directory exists at `path`.
 //baml:effects FsRead
 //rust:async
-rust function exists(path: string) -> bool throws root.errors.Io
+rust "std_fs" function exists(path: string) -> bool throws root.errors.Io
 
 /// Removes the file at `path`. Throws `Io` if the file does not exist or cannot be deleted.
 ///
@@ -131,18 +131,18 @@ rust function exists(path: string) -> bool throws root.errors.Io
 /// (empty directories) or `remove_dir_all` (directory trees).
 //baml:effects FsWrite
 //rust:async
-rust function remove(path: string) -> null throws root.errors.Io
+rust "std_fs" function remove(path: string) -> null throws root.errors.Io
 
 /// Returns the size of the file at `path` in bytes.
 //baml:effects FsRead
 //rust:async
-rust function size(path: string) -> int throws root.errors.Io
+rust "std_fs" function size(path: string) -> int throws root.errors.Io
 
 /// Reads the entire contents of the file at `path` as a UTF-8 string.
 /// Throws `ParseError` if the file's bytes are not valid UTF-8.
 //baml:effects FsRead
 //rust:async
-rust function read(path: string) -> string throws root.errors.Io | root.errors.ParseError
+rust "std_fs" function read(path: string) -> string throws root.errors.Io | root.errors.ParseError
 
 /// Writes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 function write(path: string, content: string) -> int throws root.errors.Io {
@@ -152,7 +152,7 @@ function write(path: string, content: string) -> int throws root.errors.Io {
 /// Writes raw bytes `content` to the file at `path`, creating or truncating it. Returns the number of bytes written.
 //baml:effects FsWrite
 //rust:async
-rust function write_bytes(path: string, content: uint8array) -> int throws root.errors.Io
+rust "std_fs" function write_bytes(path: string, content: uint8array) -> int throws root.errors.Io
 
 /// A single entry returned by `read_dir`.
 class DirEntry {
@@ -171,18 +171,18 @@ class MkdirOptions {
 /// Returns an array of directory entries for the directory at `path`.
 //baml:effects FsRead
 //rust:async
-rust function read_dir(path: string) -> DirEntry[] throws root.errors.Io
+rust "std_fs" function read_dir(path: string) -> DirEntry[] throws root.errors.Io
 
 /// Creates the directory at `path`. Pass `MkdirOptions { recursive: true }` to create parent directories.
 //baml:effects FsWrite
 //rust:async
-rust function mkdir(path: string, options: MkdirOptions) -> null throws root.errors.Io
+rust "std_fs" function mkdir(path: string, options: MkdirOptions) -> null throws root.errors.Io
 
 /// Removes the empty directory at `path`. Throws `Io` if `path` is not a
 /// directory, is not empty, or does not exist. Mirrors Bun's `fs.promises.rmdir`.
 //baml:effects FsWrite
 //rust:async
-rust function remove_dir(path: string) -> null throws root.errors.Io
+rust "std_fs" function remove_dir(path: string) -> null throws root.errors.Io
 
 /// Recursively removes the directory at `path` and all of its contents.
 /// Idempotent: returns successfully if `path` does not exist. Like Bun's
@@ -191,7 +191,7 @@ rust function remove_dir(path: string) -> null throws root.errors.Io
 /// throws `Io` if `path` is a regular file.
 //baml:effects FsWrite
 //rust:async
-rust function remove_dir_all(path: string) -> null throws root.errors.Io
+rust "std_fs" function remove_dir_all(path: string) -> null throws root.errors.Io
 
 /// Changes the permissions of the file at `path` to `mode`.
 ///
@@ -214,7 +214,7 @@ rust function remove_dir_all(path: string) -> null throws root.errors.Io
 /// Windows even when the resulting attribute is unchanged.
 //baml:effects FsWrite
 //rust:async
-rust function chmod(path: string, mode: int) -> void
+rust "std_fs" function chmod(path: string, mode: int) -> void
     throws root.errors.Io | root.errors.InvalidArgument
 
 /// Creates a symbolic link at `path` that points to `target`.
@@ -232,7 +232,7 @@ rust function chmod(path: string, mode: int) -> void
 /// `Io`.
 //baml:effects FsWrite
 //rust:async
-rust function symlink(target: string, path: string) -> void throws root.errors.Io
+rust "std_fs" function symlink(target: string, path: string) -> void throws root.errors.Io
 
 /// Filesystem metadata, following symlinks.
 class Metadata {
@@ -245,23 +245,23 @@ class Metadata {
 
 //baml:effects FsRead
 //rust:async
-rust function metadata(path: string) -> Metadata throws root.errors.Io
+rust "std_fs" function metadata(path: string) -> Metadata throws root.errors.Io
 
 /// Renames a file or directory using the OS operation. Replacement semantics are platform dependent.
 //baml:effects FsWrite
 //rust:async
-rust function rename(source: string, destination: string) -> void throws root.errors.Io
+rust "std_fs" function rename(source: string, destination: string) -> void throws root.errors.Io
 
 /// Returns the physical absolute path, resolving symlinks. The path must exist.
 //baml:effects FsRead
 //rust:async
-rust function canonicalize(path: string) -> string throws root.errors.Io
+rust "std_fs" function canonicalize(path: string) -> string throws root.errors.Io
 
 /// Writes through a unique temporary file beside destination, then atomically replaces it.
 /// Readers observe either the old complete file or the new complete file.
 //baml:effects FsWrite
 //rust:async
-rust function write_atomic(path: string, content: uint8array) -> void throws root.errors.Io
+rust "std_fs" function write_atomic(path: string, content: uint8array) -> void throws root.errors.Io
 
 /// Creates a new, empty directory in the system temporary directory and
 /// returns its absolute path. The name is `prefix` followed by random
@@ -275,12 +275,12 @@ rust function write_atomic(path: string, content: uint8array) -> void throws roo
 /// - `Io` if the directory cannot be created.
 //baml:effects FsWrite Env
 //rust:async
-rust function make_temp_dir(prefix: string) -> string
+rust "std_fs" function make_temp_dir(prefix: string) -> string
     throws root.errors.Io | root.errors.InvalidArgument
 
 /// An advisory cross-process lock. Keep the handle alive; close or process exit releases it.
 /// The lock file remains on disk and must not be deleted while other processes may use it.
-rust class Lock {
+rust "std_fs" class Lock {
     //baml:effects FsWrite
     //rust:async
     rust function close(self) -> void throws never
@@ -289,4 +289,4 @@ rust class Lock {
 /// Acquires an exclusive advisory lock, waiting up to timeout_ms. Creates missing parent directories.
 //baml:effects Lock
 //rust:async
-rust function lock(path: string, timeout_ms: int) -> Lock throws root.errors.Io
+rust "std_fs" function lock(path: string, timeout_ms: int) -> Lock throws root.errors.Io

@@ -2,9 +2,15 @@
 //!
 //! Each `glue_<crate>` depends ONLY on `bindings_<crate>`, `crates/<crate>`
 //! (aliased as `baml_user_crate`), and `baml_native_rt`. Every `rust function`
-//! gets one `#[unsafe(no_mangle)] pub extern "C" fn` shim whose body invokes
-//! the real generated trait method through `baml_native_rt::__glue` stubs so
-//! `rustc` typechecks the entire author contract end-to-end.
+//! gets one `#[unsafe(no_mangle)] pub extern "C" fn` shim matching the real
+//! BEP-092 C ABI consumed by `baml_cranelift` and `bex2_runtime`:
+//!
+//! - Bare scalar owned sync: `extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`
+//! - Marshaled owned sync & GC sync: `extern "C" fn(ctx: *mut BamlCtx, argv: *const RawVal, out: *mut RawVal)`
+//! - Owned async & GC async: `extern "C" fn(ctx: *mut BamlCtx, argv: *const RawVal) -> *mut c_void`
+//!
+//! For all `argv`-based shims, `argv` layout is strictly `[args..., type_args...]`,
+//! matching MIR `Terminator::Call` without any receiver special-casing on the caller side.
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -16,6 +22,7 @@ use crate::{
         CallMode, CratePlan, PlannedRustFn, PlannedTy, RustWorkspacePlan, ThrowsPlan, TraitOwner,
         TraitPlan,
     },
+    ty_render::{needs_custom_marshal, render_from_raw_expr, render_to_raw_expr, render_type_path},
 };
 
 /// Emit `generated/glue_<crate>/Cargo.toml`.
@@ -50,25 +57,82 @@ pub(crate) fn emit_glue_cargo_toml(
 
 /// Emit `generated/glue_<crate>/src/lib.rs`.
 pub(crate) fn emit_glue_lib_rs(crate_plan: &CratePlan) -> String {
-    let mut shims: Vec<TokenStream> = Vec::new();
-    for tp in &crate_plan.traits {
-        for func in &tp.methods {
-            shims.push(emit_shim(tp, func));
+    emit_glue_lib_rs_with_roots(
+        crate_plan,
+        &quote! { ::baml_bindings },
+        &quote! { ::baml_user_crate },
+        false,
+        false,
+    )
+}
+
+/// Emit a glue module with explicit `bindings_root` (e.g. `crate::bindings`)
+/// and `user_root` (e.g. `crate`).
+pub(crate) fn emit_glue_lib_rs_with_roots(
+    crate_plan: &CratePlan,
+    bindings_root: &TokenStream,
+    user_root: &TokenStream,
+    allow_workspace_lints: bool,
+    emit_backing_impls: bool,
+) -> String {
+    let mut backing_impls: Vec<TokenStream> = Vec::new();
+    if emit_backing_impls {
+        for path in &crate_plan.rust_classes {
+            let user_cls = render_type_path(user_root, path);
+            let bindings_cls = render_type_path(bindings_root, path);
+            backing_impls.push(quote! {
+                impl ::baml_native_rt::RustClassBacking for #user_cls {
+                    type Marker = #bindings_cls::Instance;
+                }
+            });
         }
     }
 
+    let mut shims: Vec<TokenStream> = Vec::new();
+    for tp in &crate_plan.traits {
+        for func in &tp.methods {
+            shims.push(emit_shim(tp, func, bindings_root, user_root));
+        }
+    }
+
+    let allow_attr = if allow_workspace_lints {
+        quote! {
+            #![allow(
+                non_snake_case,
+                non_camel_case_types,
+                dead_code,
+                unused_imports,
+                unused_variables,
+                unused_unsafe,
+                unsafe_code,
+                unreachable_pub,
+                clippy::all,
+                clippy::pedantic,
+                clippy::empty_structs_with_brackets,
+                clippy::redundant_clone
+            )]
+        }
+    } else {
+        quote! {
+            #![allow(
+                non_snake_case,
+                non_camel_case_types,
+                dead_code,
+                unused_imports,
+                unused_variables,
+                unused_unsafe,
+                clippy::all
+            )]
+        }
+    };
+
     let tokens = quote! {
-        #![allow(
-            non_snake_case,
-            non_camel_case_types,
-            dead_code,
-            unused_imports,
-            unused_variables,
-            clippy::all
-        )]
+        #allow_attr
 
-        use ::baml_native_rt::{BamlCtx, RawVal, __glue};
+        use ::baml_native_rt::{BamlCtx, __glue};
+        use ::baml_native_rt::__glue::RawVal;
 
+        #(#backing_impls)*
         #(#shims)*
     };
 
@@ -78,7 +142,12 @@ pub(crate) fn emit_glue_lib_rs(crate_plan: &CratePlan) -> String {
     )
 }
 
-fn emit_shim(tp: &TraitPlan, func: &PlannedRustFn) -> TokenStream {
+fn emit_shim(
+    tp: &TraitPlan,
+    func: &PlannedRustFn,
+    bindings_root: &TokenStream,
+    user_root: &TokenStream,
+) -> TokenStream {
     let sym_ident = rust_ident(&func.symbol_name);
     let method_ident = rust_ident(&func.name);
 
@@ -86,8 +155,8 @@ fn emit_shim(tp: &TraitPlan, func: &PlannedRustFn) -> TokenStream {
         TraitOwner::Namespace(ns) => {
             let mods = ns.iter().map(|m| rust_ident(m));
             (
-                quote! { ::baml_user_crate::Natives },
-                quote! { ::baml_bindings #(::#mods)* ::Rust },
+                quote! { #user_root::Natives },
+                quote! { #bindings_root #(::#mods)* ::Rust },
             )
         }
         TraitOwner::Class {
@@ -98,13 +167,13 @@ fn emit_shim(tp: &TraitPlan, func: &PlannedRustFn) -> TokenStream {
             let cls_ident = rust_ident(&path.name);
             let impl_ty = if *is_rust_class {
                 let mods2 = path.modules.iter().map(|m| rust_ident(m));
-                quote! { ::baml_user_crate #(::#mods2)* ::#cls_ident }
+                quote! { #user_root #(::#mods2)* ::#cls_ident }
             } else {
-                quote! { ::baml_user_crate::Natives }
+                quote! { #user_root::Natives }
             };
             (
                 impl_ty,
-                quote! { ::baml_bindings #(::#mods)* ::#cls_ident::Rust },
+                quote! { #bindings_root #(::#mods)* ::#cls_ident::Rust },
             )
         }
     };
@@ -121,264 +190,476 @@ fn emit_shim(tp: &TraitPlan, func: &PlannedRustFn) -> TokenStream {
                 ffi_params.push(quote! { #p_ident: #ffi_ty });
                 call_args.push(quote! { #p_ident });
             }
-            let ret_ty = ffi_scalar_ty(&func.return_ty);
+            let ret_sig = if matches!(func.return_ty, PlannedTy::Null) {
+                quote! {}
+            } else {
+                let ret_ty = ffi_scalar_ty(&func.return_ty);
+                quote! { -> #ret_ty }
+            };
             quote! {
                 #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) -> #ret_ty {
+                pub extern "C" fn #sym_ident(#(#ffi_params),*) #ret_sig {
+                    __glue::verify_abi_link();
                     #qualified_call_target(#(#call_args),*)
                 }
             }
         }
         CallMode::OwnedSync { bare_scalar: false } => {
-            let mut ffi_params = vec![quote! { ctx: *mut BamlCtx }];
             let mut prep_stmts = Vec::new();
             let mut call_args = Vec::new();
+            let mut slot = 0usize;
 
             if func.is_rust_class_self_method {
-                ffi_params.push(quote! { self_raw: RawVal });
                 prep_stmts.push(quote! {
-                    let this_ref: &#impl_type_path = __glue::borrow_rust_class(self_raw);
+                    let this_arc: ::std::sync::Arc<#impl_type_path> =
+                        __glue::share_rust_class(__glue::arg(argv, #slot));
                 });
-                call_args.push(quote! { this_ref });
+                call_args.push(quote! { &*this_arc });
+                slot += 1;
             }
 
             for (idx, p) in func.params.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("arg_{idx}"));
                 let val_ident = rust_ident(&format!("val_{idx}"));
-                if p.ty.is_ffi_scalar() {
-                    let ffi_ty = ffi_scalar_ty(&p.ty);
-                    ffi_params.push(quote! { #raw_ident: #ffi_ty });
-                    call_args.push(quote! { #raw_ident });
-                } else {
-                    ffi_params.push(quote! { #raw_ident: RawVal });
-                    match &p.ty {
-                        PlannedTy::String => {
-                            prep_stmts.push(quote! {
-                                let #val_ident: &str = __glue::borrow_str(#raw_ident);
-                            });
-                        }
-                        PlannedTy::Uint8Array => {
-                            prep_stmts.push(quote! {
-                                let #val_ident: &[u8] = __glue::borrow_bytes(#raw_ident);
-                            });
-                        }
-                        _ => {
-                            prep_stmts.push(quote! {
-                                let #val_ident = __glue::take_owned(ctx, #raw_ident);
-                            });
-                        }
+                let raw_expr = quote! { __glue::arg(argv, #slot) };
+                match &p.ty {
+                    PlannedTy::String => {
+                        prep_stmts.push(quote! {
+                            let #val_ident: ::baml_native_rt::SmallStr =
+                                __glue::snapshot_small_str(#raw_expr);
+                        });
+                        call_args.push(quote! { &*#val_ident });
                     }
-                    call_args.push(quote! { #val_ident });
+                    PlannedTy::Uint8Array => {
+                        prep_stmts.push(quote! {
+                            let #val_ident: ::baml_native_rt::BytesLease =
+                                __glue::borrow_bytes(#raw_expr);
+                        });
+                        call_args.push(quote! { &*#val_ident });
+                    }
+                    PlannedTy::Class {
+                        path,
+                        is_rust_class: true,
+                        ..
+                    } => {
+                        let cls_path = render_type_path(user_root, path);
+                        prep_stmts.push(quote! {
+                            let #val_ident: ::std::sync::Arc<#cls_path> =
+                                __glue::share_rust_class(#raw_expr);
+                        });
+                        call_args.push(quote! { &*#val_ident });
+                    }
+                    _ => {
+                        let dec = render_from_raw_expr(
+                            &p.ty,
+                            Some(user_root),
+                            &quote! { ctx },
+                            &raw_expr,
+                        );
+                        prep_stmts.push(quote! {
+                            let #val_ident = #dec;
+                        });
+                        call_args.push(quote! { #val_ident });
+                    }
                 }
+                slot += 1;
             }
+
+            let invoke_in_native = quote! {
+                let res = {
+                    let _native = __glue::NativeGuard::enter(ctx);
+                    #qualified_call_target(#(#call_args),*)
+                };
+            };
 
             let is_throwing = !matches!(func.throws, ThrowsPlan::Never);
             let ret_stmt = match (func.returns_own_rust_class, is_throwing) {
-                (true, false) => quote! {
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::box_rust_class(ctx, res)
-                },
-                (true, true) => quote! {
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::return_rust_class_result(ctx, res)
-                },
-                (false, false) => quote! {
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::return_owned(ctx, res)
-                },
-                (false, true) => quote! {
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::return_owned_result(ctx, res)
-                },
+                (true, false) => {
+                    let cls_sym = rust_ident(
+                        func.own_rust_class_symbol
+                            .as_deref()
+                            .expect("own_rust_class_symbol must be set"),
+                    );
+                    quote! {
+                        unsafe extern "C" {
+                            static #cls_sym: *const u8;
+                        }
+                        #invoke_in_native
+                        __glue::write_rust_class_by_class(ctx, out, #cls_sym, res);
+                    }
+                }
+                (true, true) => {
+                    let cls_sym = rust_ident(
+                        func.own_rust_class_symbol
+                            .as_deref()
+                            .expect("own_rust_class_symbol must be set"),
+                    );
+                    quote! {
+                        unsafe extern "C" {
+                            static #cls_sym: *const u8;
+                        }
+                        #invoke_in_native
+                        __glue::write_rust_class_result_by_class(ctx, out, #cls_sym, res);
+                    }
+                }
+                (false, false) => {
+                    if needs_custom_marshal(&func.return_ty) {
+                        let enc = render_to_raw_expr(
+                            &func.return_ty,
+                            Some(user_root),
+                            &quote! { ctx },
+                            &quote! { res },
+                        );
+                        quote! {
+                            #invoke_in_native
+                            let raw = #enc;
+                            __glue::write_out(out, raw);
+                        }
+                    } else {
+                        quote! {
+                            #invoke_in_native
+                            __glue::write_owned(ctx, out, res);
+                        }
+                    }
+                }
+                (false, true) => {
+                    if needs_custom_marshal(&func.return_ty) {
+                        let enc = render_to_raw_expr(
+                            &func.return_ty,
+                            Some(user_root),
+                            &quote! { __ctx },
+                            &quote! { __val },
+                        );
+                        quote! {
+                            #invoke_in_native
+                            __glue::write_raw_result(ctx, out, res, |__ctx, __val| #enc);
+                        }
+                    } else {
+                        quote! {
+                            #invoke_in_native
+                            __glue::write_owned_result(ctx, out, res);
+                        }
+                    }
+                }
             };
 
             quote! {
                 #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) -> RawVal {
-                    #(#prep_stmts)*
-                    #ret_stmt
+                pub extern "C" fn #sym_ident(
+                    ctx: *mut BamlCtx,
+                    argv: *const RawVal,
+                    out: *mut RawVal,
+                ) {
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_sync(ctx, out, || {
+                            #(#prep_stmts)*
+                            #ret_stmt
+                        });
+                    }
                 }
             }
         }
         CallMode::OwnedAsync => {
-            let mut ffi_params = vec![quote! { ctx: *mut BamlCtx }];
             let mut prep_stmts = Vec::new();
             let mut call_args = Vec::new();
+            let mut slot = 0usize;
 
             if func.is_rust_class_self_method {
-                ffi_params.push(quote! { self_raw: RawVal });
                 prep_stmts.push(quote! {
                     let this_arc: ::std::sync::Arc<#impl_type_path> =
-                        __glue::share_rust_class(self_raw);
+                        __glue::share_rust_class(__glue::arg(argv, #slot));
                 });
                 call_args.push(quote! { &*this_arc });
+                slot += 1;
             }
 
             for (idx, p) in func.params.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("arg_{idx}"));
                 let val_ident = rust_ident(&format!("val_{idx}"));
-                if p.ty.is_ffi_scalar() {
-                    let ffi_ty = ffi_scalar_ty(&p.ty);
-                    ffi_params.push(quote! { #raw_ident: #ffi_ty });
-                    call_args.push(quote! { #raw_ident });
-                } else {
-                    ffi_params.push(quote! { #raw_ident: RawVal });
-                    prep_stmts.push(quote! {
-                        let #val_ident = __glue::take_owned(ctx, #raw_ident);
-                    });
-                    call_args.push(quote! { #val_ident });
-                }
+                let raw_expr = quote! { __glue::arg(argv, #slot) };
+                let dec = render_from_raw_expr(&p.ty, Some(user_root), &quote! { ctx }, &raw_expr);
+                prep_stmts.push(quote! {
+                    let #val_ident = #dec;
+                });
+                call_args.push(quote! { #val_ident });
+                slot += 1;
             }
 
             let is_throwing = !matches!(func.throws, ThrowsPlan::Never);
-            let spawn_helper = match (func.returns_own_rust_class, is_throwing) {
-                (true, false) => quote! { __glue::spawn_rust_class_async },
-                (true, true) => quote! { __glue::spawn_rust_class_async_result },
-                (false, false) => quote! { __glue::spawn_owned_async },
-                (false, true) => quote! { __glue::spawn_owned_async_result },
+            let spawn_expr = match (func.returns_own_rust_class, is_throwing) {
+                (true, false) => {
+                    let cls_sym = rust_ident(
+                        func.own_rust_class_symbol
+                            .as_deref()
+                            .expect("own_rust_class_symbol must be set"),
+                    );
+                    quote! {
+                        unsafe extern "C" {
+                            static #cls_sym: *const u8;
+                        }
+                        __glue::spawn_rust_class_async_by_class(ctx, #cls_sym, async move {
+                            #qualified_call_target(#(#call_args),*).await
+                        })
+                    }
+                }
+                (true, true) => {
+                    let cls_sym = rust_ident(
+                        func.own_rust_class_symbol
+                            .as_deref()
+                            .expect("own_rust_class_symbol must be set"),
+                    );
+                    quote! {
+                        unsafe extern "C" {
+                            static #cls_sym: *const u8;
+                        }
+                        __glue::spawn_rust_class_async_result_by_class(ctx, #cls_sym, async move {
+                            #qualified_call_target(#(#call_args),*).await
+                        })
+                    }
+                }
+                (false, false) => {
+                    if needs_custom_marshal(&func.return_ty) {
+                        let enc = render_to_raw_expr(
+                            &func.return_ty,
+                            Some(user_root),
+                            &quote! { __ctx },
+                            &quote! { __val },
+                        );
+                        quote! {
+                            __glue::spawn_owned_async_with(
+                                ctx,
+                                async move {
+                                    #qualified_call_target(#(#call_args),*).await
+                                },
+                                |__ctx, __val| #enc,
+                            )
+                        }
+                    } else {
+                        quote! {
+                            __glue::spawn_owned_async(ctx, async move {
+                                #qualified_call_target(#(#call_args),*).await
+                            })
+                        }
+                    }
+                }
+                (false, true) => {
+                    if needs_custom_marshal(&func.return_ty) {
+                        let enc = render_to_raw_expr(
+                            &func.return_ty,
+                            Some(user_root),
+                            &quote! { __ctx },
+                            &quote! { __val },
+                        );
+                        quote! {
+                            __glue::spawn_owned_async_result_with(
+                                ctx,
+                                async move {
+                                    #qualified_call_target(#(#call_args),*).await
+                                },
+                                |__ctx, __val| #enc,
+                            )
+                        }
+                    } else {
+                        quote! {
+                            __glue::spawn_owned_async_result(ctx, async move {
+                                #qualified_call_target(#(#call_args),*).await
+                            })
+                        }
+                    }
+                }
             };
 
             quote! {
                 #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) -> RawVal {
-                    #(#prep_stmts)*
-                    #spawn_helper(ctx, async move {
-                        #qualified_call_target(#(#call_args),*).await
-                    })
+                pub extern "C" fn #sym_ident(
+                    ctx: *mut BamlCtx,
+                    argv: *const RawVal,
+                ) -> *mut ::core::ffi::c_void {
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_async_start(ctx, || {
+                            #(#prep_stmts)*
+                            #spawn_expr
+                        })
+                    }
                 }
             }
         }
         CallMode::GcSync => {
-            let mut ffi_params = vec![quote! { ctx: *mut BamlCtx }];
-            let mut prep_stmts = vec![quote! { let cx = __glue::enter_scope(ctx); }];
+            let mut prep_stmts = vec![quote! { let mut gc = __glue::enter_gc(ctx); }];
             let mut call_args = Vec::new();
+            let mut slot = 0usize;
 
             if func.is_rust_class_self_method {
-                ffi_params.push(quote! { self_raw: RawVal });
                 prep_stmts.push(quote! {
-                    let this_ref: &#impl_type_path = __glue::borrow_rust_class(self_raw);
+                    let this_arc: ::std::sync::Arc<#impl_type_path> =
+                        __glue::share_rust_class(__glue::arg(argv, #slot));
                 });
-                call_args.push(quote! { this_ref });
+                call_args.push(quote! { &*this_arc });
+                slot += 1;
             }
 
-            call_args.push(quote! { cx });
+            call_args.push(quote! { &mut gc });
 
+            // `argv` layout is `[args..., type_args...]`.
+            let ty_args_base = slot + func.params.len();
             for (idx, _) in func.type_param_names.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("ty_arg_{idx}"));
+                let ty_slot = ty_args_base + idx;
                 let val_ident = rust_ident(&format!("ty_val_{idx}"));
-                ffi_params.push(quote! { #raw_ident: RawVal });
                 prep_stmts.push(quote! {
-                    let #val_ident = __glue::root_type(cx, #raw_ident);
+                    let #val_ident = __glue::root_type(&gc, __glue::arg(argv, #ty_slot));
                 });
                 call_args.push(quote! { #val_ident });
             }
 
             for (idx, p) in func.params.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("arg_{idx}"));
+                let param_slot = slot + idx;
                 let val_ident = rust_ident(&format!("val_{idx}"));
-                if p.ty.is_ffi_scalar() {
-                    let ffi_ty = ffi_scalar_ty(&p.ty);
-                    ffi_params.push(quote! { #raw_ident: #ffi_ty });
-                    call_args.push(quote! { #raw_ident });
-                } else {
-                    ffi_params.push(quote! { #raw_ident: RawVal });
-                    let conv = gc_param_conv(false, &p.ty, &raw_ident);
-                    prep_stmts.push(quote! { let #val_ident = #conv; });
-                    call_args.push(quote! { #val_ident });
-                }
+                let raw_expr = quote! { __glue::arg(argv, #param_slot) };
+                let conv = gc_param_conv(false, &p.ty, &raw_expr);
+                prep_stmts.push(quote! { let #val_ident = #conv; });
+                call_args.push(quote! { #val_ident });
             }
 
             quote! {
                 #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) -> RawVal {
-                    #(#prep_stmts)*
-                    let res = #qualified_call_target(#(#call_args),*);
-                    __glue::finish_gc_sync(ctx, res)
+                pub extern "C" fn #sym_ident(
+                    ctx: *mut BamlCtx,
+                    argv: *const RawVal,
+                    out: *mut RawVal,
+                ) {
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_sync(ctx, out, || {
+                            #(#prep_stmts)*
+                            let res = #qualified_call_target(#(#call_args),*);
+                            __glue::finish_gc_sync(ctx, out, res);
+                            drop(gc);
+                        });
+                    }
                 }
             }
         }
         CallMode::GcAsync => {
-            let mut ffi_params = vec![quote! { ctx: *mut BamlCtx }];
-            let mut prep_stmts = vec![quote! { let cx = __glue::enter_async_scope(ctx); }];
+            let mut prep_stmts = Vec::new();
             let mut call_args = Vec::new();
+            let mut slot = 0usize;
 
             if func.is_rust_class_self_method {
-                ffi_params.push(quote! { self_raw: RawVal });
                 prep_stmts.push(quote! {
                     let this_arc: ::std::sync::Arc<#impl_type_path> =
-                        __glue::share_rust_class(self_raw);
+                        __glue::share_rust_class(__glue::arg(argv, #slot));
                 });
                 call_args.push(quote! { &*this_arc });
+                slot += 1;
             }
 
-            call_args.push(quote! { cx });
+            call_args.push(quote! { &mut cx });
 
+            // `argv` layout is `[args..., type_args...]`.
+            let ty_args_base = slot + func.params.len();
             for (idx, _) in func.type_param_names.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("ty_arg_{idx}"));
+                let ty_slot = ty_args_base + idx;
                 let val_ident = rust_ident(&format!("ty_val_{idx}"));
-                ffi_params.push(quote! { #raw_ident: RawVal });
                 prep_stmts.push(quote! {
-                    let #val_ident = __glue::root_type_async(cx, #raw_ident);
+                    let #val_ident = __glue::root_type_async(&cx, __glue::arg(argv, #ty_slot));
                 });
                 call_args.push(quote! { #val_ident });
             }
 
             for (idx, p) in func.params.iter().enumerate() {
-                let raw_ident = rust_ident(&format!("arg_{idx}"));
+                let param_slot = slot + idx;
                 let val_ident = rust_ident(&format!("val_{idx}"));
-                if p.ty.is_ffi_scalar() {
-                    let ffi_ty = ffi_scalar_ty(&p.ty);
-                    ffi_params.push(quote! { #raw_ident: #ffi_ty });
-                    call_args.push(quote! { #raw_ident });
-                } else {
-                    ffi_params.push(quote! { #raw_ident: RawVal });
-                    let conv = gc_param_conv(true, &p.ty, &raw_ident);
-                    prep_stmts.push(quote! { let #val_ident = #conv; });
-                    call_args.push(quote! { #val_ident });
-                }
+                let raw_expr = quote! { __glue::arg(argv, #param_slot) };
+                let conv = gc_param_conv(true, &p.ty, &raw_expr);
+                prep_stmts.push(quote! { let #val_ident = #conv; });
+                call_args.push(quote! { #val_ident });
             }
 
             quote! {
                 #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) -> RawVal {
-                    #(#prep_stmts)*
-                    __glue::spawn_gc_async(ctx, async move {
-                        #qualified_call_target(#(#call_args),*).await
-                    })
+                pub extern "C" fn #sym_ident(
+                    ctx: *mut BamlCtx,
+                    argv: *const RawVal,
+                ) -> *mut ::core::ffi::c_void {
+                    __glue::verify_abi_link();
+                    unsafe {
+                        __glue::catch_async_start(ctx, || {
+                            __glue::spawn_gc_async(ctx, |cx| {
+                                #(#prep_stmts)*
+                                async move {
+                                    let mut cx = cx;
+                                    #qualified_call_target(#(#call_args),*).await
+                                }
+                            })
+                        })
+                    }
                 }
             }
         }
     }
 }
 
-fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_ident: &proc_macro2::Ident) -> TokenStream {
+fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> TokenStream {
     match ty {
+        PlannedTy::Int
+        | PlannedTy::Float
+        | PlannedTy::Bool
+        | PlannedTy::Null
+        | PlannedTy::Never
+        | PlannedTy::Enum(_)
+        | PlannedTy::LiteralEnum(_)
+        | PlannedTy::LiteralUnit(_) => {
+            quote! { __glue::take_owned(ctx, #raw_expr) }
+        }
         PlannedTy::TypeHandle => {
             if is_async {
-                quote! { __glue::root_type_async(cx, #raw_ident) }
+                quote! { __glue::root_type_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root_type(cx, #raw_ident) }
+                quote! { __glue::root_type(&gc, #raw_expr) }
             }
         }
         PlannedTy::Option(inner) => {
             if inner.is_gc_scalar()
                 || matches!(inner.as_ref(), PlannedTy::TypeHandle | PlannedTy::Option(_))
             {
-                quote! { __glue::take_owned(ctx, #raw_ident) }
+                if matches!(inner.as_ref(), PlannedTy::TypeHandle) {
+                    if is_async {
+                        quote! {
+                            {
+                                let __raw = #raw_expr;
+                                if __raw.is_null() {
+                                    ::core::option::Option::None
+                                } else {
+                                    ::core::option::Option::Some(__glue::root_type_async(&cx, __raw))
+                                }
+                            }
+                        }
+                    } else {
+                        quote! {
+                            {
+                                let __raw = #raw_expr;
+                                if __raw.is_null() {
+                                    ::core::option::Option::None
+                                } else {
+                                    ::core::option::Option::Some(__glue::root_type(&gc, __raw))
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    quote! { __glue::take_owned(ctx, #raw_expr) }
+                }
             } else if is_async {
-                quote! { __glue::root_opt_async(cx, #raw_ident) }
+                quote! { __glue::root_opt_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root_opt(cx, #raw_ident) }
+                quote! { __glue::root_opt(&mut gc, #raw_expr) }
             }
-        }
-        PlannedTy::Enum(_) | PlannedTy::Never => {
-            quote! { __glue::take_owned(ctx, #raw_ident) }
         }
         _ => {
             if is_async {
-                quote! { __glue::root_async(cx, #raw_ident) }
+                quote! { __glue::root_async(&cx, #raw_expr) }
             } else {
-                quote! { __glue::root(cx, #raw_ident) }
+                quote! { __glue::root(&mut gc, #raw_expr) }
             }
         }
     }
