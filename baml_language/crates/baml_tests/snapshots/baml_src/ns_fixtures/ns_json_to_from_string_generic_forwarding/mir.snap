@@ -6,14 +6,45 @@ fn user.fixtures.json_to_from_string_generic_forwarding.fetch_as(s: string) -> T
     // Locals:
     let _0: T // _0 // return
     let _1: string // s // param
-    let _2: reflect.Type
+    let _2: baml.json.Naming // naming
+    let _3: bool
+    let _4: int
+    let _5: reflect.Type
 
     bb0: {
-        _2 = load_type(#0);
-        _0 = call const fn baml.json.decode<copy _2>(copy _1, naming: <omitted>) -> [bb1];
+        goto -> bb1;
     }
 
-    bb1: {
+    bb1 [inlined baml.json.decode]: {
+        _2 = const baml.json.Naming.Declared;
+        goto -> bb2;
+    }
+
+    bb2 [inlined baml.json.decode > baml.json._aliased]: {
+        _4 = discriminant(_2);
+        switch copy _4 [Naming.Aliased: bb5, Naming.Declared: bb4, otherwise: bb3] (exhaustive);
+    }
+
+    bb3 [inlined baml.json.decode > baml.json._aliased]: {
+        unreachable;
+    }
+
+    bb4 [inlined baml.json.decode > baml.json._aliased]: {
+        _3 = const false;
+        goto -> bb6;
+    }
+
+    bb5 [inlined baml.json.decode > baml.json._aliased]: {
+        _3 = const true;
+        goto -> bb6;
+    }
+
+    bb6 [inlined baml.json.decode > baml.json._decode]: {
+        _5 = load_type(#0);
+        _0 = do_not_use_heap_call json_decode<copy _5>(copy _1, copy _3) -> [bb7];
+    }
+
+    bb7: {
         return;
     }
 }

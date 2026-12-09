@@ -1587,13 +1587,9 @@ impl<'db> Builtins<'db> {
         *self.effects.borrow_mut().entry(func).or_insert_with(|| {
             let key = match func {
                 DeclRef::Source(loc) => {
-                    let body = baml_compiler2_hir::body::function_body(self.db, loc);
-                    if !matches!(
-                        body.as_ref(),
-                        baml_compiler2_hir::body::FunctionBody::Builtin(
-                            baml_compiler2_ast::ast::BuiltinKind::Vm
-                        )
-                    ) {
+                    if loc.file(self.db).source_root(self.db).kind(self.db)
+                        != SourceRootKind::Stdlib
+                    {
                         return None;
                     }
                     crate::native_key_for(self.db, loc)

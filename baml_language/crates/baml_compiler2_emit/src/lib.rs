@@ -389,19 +389,63 @@ pub(crate) fn builtin_emit_function(
     })
 }
 
+/// Returns `true` when `mir` is a stdlib inline-MIR (`//baml:trust_me_bro`)
+/// wrapper around a heap op (`Rvalue::Heap` or `Terminator::HeapCall`) that
+/// makes no BAML/virtual/indirect calls of its own.
+///
+/// Such wrappers replaced `rust function` builtins (which never produced
+/// telemetry frames because `FunctionKind != Bytecode`). Setting
+/// `Function::trace_passthrough` at emit time preserves that observability
+/// contract at O0/O1 without setting `mir.trace_passthrough` (which would
+/// prevent O2 inlining).
+pub(crate) fn is_heap_op_wrapper(mir: &baml_compiler2_mir::MirFunction) -> bool {
+    let baml_compiler2_mir::MirFunctionKind::Bytecode(body) = &mir.kind else {
+        return false;
+    };
+    let mut has_heap_op = false;
+    for block in &body.blocks {
+        for stmt in &block.statements {
+            if matches!(
+                stmt.kind,
+                baml_compiler2_mir::StatementKind::Assign {
+                    value: baml_compiler2_mir::Rvalue::Heap { .. },
+                    ..
+                }
+            ) {
+                has_heap_op = true;
+            }
+        }
+        match &block.terminator {
+            Some(baml_compiler2_mir::Terminator::HeapCall { .. }) => {
+                has_heap_op = true;
+            }
+            Some(
+                baml_compiler2_mir::Terminator::Call { .. }
+                | baml_compiler2_mir::Terminator::CallValue { .. }
+                | baml_compiler2_mir::Terminator::VirtualCall { .. },
+            ) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    has_heap_op
+}
+
 /// Fill a compiled function's signature, throws, origin, and LLM metadata
 /// from its lowered [`MirFunction`](baml_compiler2_mir::MirFunction) — the
 /// Pass-4 tail shared by the serial and parallel passes.
 fn attach_function_metadata<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     mir: &baml_compiler2_mir::MirFunction,
+    is_stdlib: bool,
     anchor: &mut refs::PackageRefs<'_, 'db>,
     compiled_fn: &mut Function,
 ) {
     if let Some(sig) = &mir.signature {
         apply_signature_metadata(lookup, compiled_fn, sig, anchor);
     }
-    compiled_fn.trace_passthrough = mir.trace_passthrough;
+    compiled_fn.trace_passthrough = mir.trace_passthrough || (is_stdlib && is_heap_op_wrapper(mir));
     compiled_fn.origin = match mir.origin {
         baml_compiler2_mir::FunctionOrigin::UserDefined => FunctionOrigin::UserDefined,
         baml_compiler2_mir::FunctionOrigin::Companion => FunctionOrigin::Companion,

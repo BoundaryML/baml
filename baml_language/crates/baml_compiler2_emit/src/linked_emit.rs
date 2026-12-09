@@ -716,7 +716,11 @@ fn compile_linked_func(
         }
     };
 
-    attach_linked_function_metadata(&lf.body, &mut compiled);
+    let is_stdlib = matches!(
+        linked.packages[pkg_idx.as_usize()].kind,
+        PackageKind::Language(_)
+    );
+    attach_linked_function_metadata(&lf.body, is_stdlib, &mut compiled);
     Some(CompiledLinkedFunc {
         function: compiled,
         fragment,
@@ -1289,11 +1293,12 @@ fn apply_linked_signature_metadata(f: &mut Function, sig: &RuntimeSignature) {
     f.display_return_type.clone_from(&sig.display_return_type);
 }
 
-fn attach_linked_function_metadata(mir: &MirFunction, compiled_fn: &mut Function) {
+fn attach_linked_function_metadata(mir: &MirFunction, is_stdlib: bool, compiled_fn: &mut Function) {
     if let Some(sig) = &mir.signature {
         apply_linked_signature_metadata(compiled_fn, sig);
     }
-    compiled_fn.trace_passthrough = mir.trace_passthrough;
+    compiled_fn.trace_passthrough =
+        mir.trace_passthrough || (is_stdlib && crate::is_heap_op_wrapper(mir));
     compiled_fn.origin = match mir.origin {
         baml_bcu::mir::FunctionOrigin::UserDefined => FunctionOrigin::UserDefined,
         baml_bcu::mir::FunctionOrigin::Companion => FunctionOrigin::Companion,

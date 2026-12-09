@@ -27,12 +27,11 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     load_type int
     alloc_map 0
     store_var _3
-    load_type string
-    load_type int
     load_var _3
     load_const "a"
     load_const 1
-    call_local baml.Map.set
+    load_const baml.Map.set
+    call_indirect
     pop 1
     load_type int
     alloc_array 0
@@ -44,24 +43,24 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     pop_jump_if_true L0
     load_var items
     container_len_local
-    store_var _12
+    store_var _10
     jump L1
 
   L0:
     load_const null
-    store_var _12
+    store_var _10
 
   L1:
-    load_var _12
+    load_var _10
     is_null
     pop_jump_if_true L2
-    load_var _12
-    store_var _11
+    load_var _10
+    store_var _9
     jump L3
 
   L2:
     load_const -1
-    store_var _11
+    store_var _9
 
   L3:
     load_var tags
@@ -69,24 +68,24 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     pop_jump_if_true L4
     load_var tags
     container_len_local
-    store_var _23
+    store_var _21
     jump L5
 
   L4:
     load_const null
-    store_var _23
+    store_var _21
 
   L5:
-    load_var _23
+    load_var _21
     is_null
     pop_jump_if_true L6
-    load_var _23
-    store_var _22
+    load_var _21
+    store_var _20
     jump L7
 
   L6:
     load_const 0
-    store_var _22
+    store_var _20
 
   L7:
     jump_if_local_const_cmp 4 == 0 L8
@@ -94,7 +93,7 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     jump L9
 
   L8:
-    load_var _22
+    load_var _20
     load_const 1
     cmp_int_op ==
 

@@ -179,7 +179,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
         _22 = load_type(string);
         goto -> bb15;
     }
@@ -842,7 +842,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
         goto -> bb14;
     }
 
-    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type]: {
+    bb14 [inlined ai.FunctionSpec.build_request > ai.FunctionSpec.output_type > reflect.Type.of]: {
         _22 = load_type(string);
         goto -> bb15;
     }

@@ -181,6 +181,7 @@ fn emit_bodies_serial<'db>(
         "BcuModule local functions must cover every slotted function"
     );
 
+    let is_stdlib = types.root.kind(db) == baml_base::SourceRootKind::Stdlib;
     for (idx, &(function, _)) in types.slotted.iter().enumerate() {
         let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
         debug_assert_eq!(
@@ -222,7 +223,7 @@ fn emit_bodies_serial<'db>(
                 }
             }
         };
-        attach_function_metadata(resolver, mir, &mut refs, &mut compiled);
+        attach_function_metadata(resolver, mir, is_stdlib, &mut refs, &mut compiled);
         place_function(&types.tables, &mut code, &mut offsets, function, compiled);
     }
     BodyPass {
@@ -402,6 +403,7 @@ fn emit_bodies_parallel<'db>(
     let mut code = ObjectPool::default();
     let mut offsets = HashMap::new();
     let mut intern = GenericFunctionInterner::default();
+    let is_stdlib = root.kind(db) == baml_base::SourceRootKind::Stdlib;
     for ((idx, &(function, _)), item) in types.slotted.iter().enumerate().zip(compiled) {
         let func_id = seeds[idx].func_id;
         debug_assert_eq!(
@@ -431,7 +433,7 @@ fn emit_bodies_parallel<'db>(
                 }
             }
         };
-        attach_function_metadata(main_resolver, mir, &mut refs, &mut compiled);
+        attach_function_metadata(main_resolver, mir, is_stdlib, &mut refs, &mut compiled);
         place_function(tables, &mut code, &mut offsets, function, compiled);
     }
     BodyPass {

@@ -2204,6 +2204,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 op.value_arity(),
                 &[],
                 args,
+                None,
                 call_span,
             );
             return;
@@ -2231,6 +2232,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         arity: usize,
         type_args: &[Operand],
         args: &[Operand],
+        destination: Option<&Place>,
         call_span: Option<baml_base::Span>,
     ) -> usize {
         debug_assert_eq!(
@@ -2253,13 +2255,37 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             bex_vm_types::sys_op_for_path(native_key)
                 .unwrap_or_else(|| panic!("unknown sys_op path: {native_key}"))
         });
+        let sys_op_return = if expected_sys_op.is_some() {
+            let dest_ty = destination
+                .and_then(|place| match place {
+                    Place::Local(local) => self.body.locals.get(local.0).map(|decl| &decl.ty),
+                    _ => None,
+                })
+                .map(
+                    |runtime_ty| match RealizedTy::try_from(runtime_ty.clone()) {
+                        Ok(realized) => {
+                            let raw = TyTemplate::from(realized);
+                            (
+                                self.target.anchor_template(&raw),
+                                self.target.spell_template(&raw),
+                            )
+                        }
+                        Err(_) => (bex_vm_types::TyTemplate::Unknown, "unknown".to_string()),
+                    },
+                );
+            Some(dest_ty.unwrap_or((bex_vm_types::TyTemplate::Null, "null".to_string())))
+        } else {
+            None
+        };
         let existing = self
             .objects
             .iter()
             .position(|o| match o {
-                Object::Function(f) => match (&f.kind, expected_sys_op) {
-                    (FunctionKind::SysOp(s), Some(exp)) => *s == exp && f.arity == arity,
-                    (FunctionKind::NativeUnresolved, None) => {
+                Object::Function(f) => match (&f.kind, expected_sys_op, &sys_op_return) {
+                    (FunctionKind::SysOp(s), Some(exp), Some((ret_ty, _))) => {
+                        *s == exp && f.arity == arity && f.return_type == *ret_ty
+                    }
+                    (FunctionKind::NativeUnresolved, None, None) => {
                         f.native_key.as_deref() == Some(native_key) && f.arity == arity
                     }
                     _ => false,
@@ -2276,8 +2302,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         baml_base::Name::new(native_key),
                     )),
                 );
-                let func = crate::builtin_emit_function(kind, identity, native_key, arity)
+                let mut func = crate::builtin_emit_function(kind, identity, native_key, arity)
                     .unwrap_or_else(|| panic!("non-callable heap op builtin `{native_key}`"));
+                if let Some((ret_ty, display_ret_ty)) = sys_op_return {
+                    func.return_type = ret_ty;
+                    func.display_return_type = display_ret_ty;
+                }
                 self.mint_object(Object::Function(Box::new(func)))
             }
         };
@@ -3000,6 +3030,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     op.value_arity(),
                     type_args,
                     args,
+                    Some(destination),
                     call_span,
                 );
                 self.terminator_pc = Some(inst);
