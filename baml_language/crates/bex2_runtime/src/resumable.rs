@@ -4008,6 +4008,16 @@ fn start_with_2_roots(
     start_driver(w, &pool, mark, build(r_a, r_b), step)
 }
 
+/// Initializes a caller-allocated (potentially uninitialized) `HookStepOut`
+/// stack slot before forming `&mut HookStepOut`.
+#[inline]
+unsafe fn init_step_out<'a>(step: *mut HookStepOut) -> &'a mut HookStepOut {
+    unsafe {
+        step.write(HookStepOut::ZERO);
+        &mut *step
+    }
+}
+
 /// Shared C-ABI resume entrypoint invoked by compiled `emit_resumable_op_loop`
 /// (and `cli_entry::run_driver_in_cli`) after each `HOOK_STEP_CALL` returns.
 #[unsafe(no_mangle)]
@@ -4022,7 +4032,7 @@ pub unsafe extern "C" fn baml_rt_driver_resume(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let state_val = value_from_parts(state_hdr, state_pay);
     let roots_val = value_from_parts(roots_hdr, roots_pay);
     let hook_ret = value_from_parts(ret_hdr, ret_pay);
@@ -4091,7 +4101,7 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     let mark = w.root_mark();
@@ -4143,7 +4153,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let mark = w.root_mark();
     let r_val = w.push_root(val);
@@ -4192,7 +4202,7 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let mark = w.root_mark();
     let r_val = w.push_root(val);
@@ -4224,7 +4234,7 @@ pub unsafe extern "C" fn baml_rt_error_context_to_string_start(
 ) -> u8 {
     const CHAIN_SEP: &str = "\n\nDuring handling of the above error, another error occurred:\n\n";
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let mark = w.root_mark();
     let mut links: Vec<(usize, usize)> = Vec::new();
     let mut cur = value_from_parts(hdr, pay);
@@ -4293,7 +4303,7 @@ pub unsafe extern "C" fn baml_rt_array_join_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let arr = value_from_parts(arr_hdr, arr_pay);
     let sep = value_from_parts(sep_hdr, sep_pay);
     let mark = w.root_mark();
@@ -4332,7 +4342,7 @@ pub unsafe extern "C" fn baml_rt_eprintln_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let mark = w.root_mark();
     let r_val = w.push_root(val);
@@ -4411,7 +4421,7 @@ pub unsafe extern "C" fn baml_rt_map_has_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let mark = w.root_mark();
@@ -4437,7 +4447,7 @@ pub unsafe extern "C" fn baml_rt_map_get_or_null_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let mark = w.root_mark();
@@ -4463,7 +4473,7 @@ pub unsafe extern "C" fn baml_rt_map_get_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let mark = w.root_mark();
@@ -4492,7 +4502,7 @@ pub unsafe extern "C" fn baml_rt_map_set_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let val = value_from_parts(val_hdr, val_pay);
@@ -4521,7 +4531,7 @@ pub unsafe extern "C" fn baml_rt_map_remove_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let mark = w.root_mark();
@@ -4549,7 +4559,7 @@ pub unsafe extern "C" fn baml_rt_map_get_or_insert_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let map = value_from_parts(map_hdr, map_pay);
     let key = value_from_parts(key_hdr, key_pay);
     let def = value_from_parts(def_hdr, def_pay);
@@ -4580,7 +4590,7 @@ pub unsafe extern "C" fn baml_rt_compare_structural_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     let mark = w.root_mark();
@@ -4622,7 +4632,7 @@ pub unsafe extern "C" fn baml_rt_hash_structural_default_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let state = value_from_parts(state_hdr, state_pay);
     // Root `val` and `state` across `hash_structural_fast`: hashing a `Map`
@@ -4671,7 +4681,7 @@ pub unsafe extern "C" fn baml_rt_dispatch_binary_op_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let lhs = value_from_parts(lhs_hdr, lhs_pay);
     let rhs = value_from_parts(rhs_hdr, rhs_pay);
     match unsafe { dispatch_binary_op_fast(w, op_ifaces, op_tag, lhs, rhs) } {
@@ -4759,7 +4769,7 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let json_str = value_from_parts(json_hdr, json_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
@@ -4798,7 +4808,7 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
     let mark = w.root_mark();
@@ -4872,7 +4882,7 @@ pub unsafe extern "C" fn baml_rt_json_stringify_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let indent_val = value_from_parts(indent_hdr, indent_pay);
     let indent_str = match unsafe { validate_indent(indent_val) } {
@@ -4901,7 +4911,7 @@ pub unsafe extern "C" fn baml_rt_json_from_start(
     step: *mut HookStepOut,
 ) -> u8 {
     let w = unsafe { &mut *worker };
-    let step = unsafe { &mut *step };
+    let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let opts = JsonWriteOpts {
         aliased: aliased != 0,
