@@ -572,6 +572,11 @@ impl AsyncTcpStream {
         sys_sock::set_tcp_nodelay(guard.raw_fd() as RawFd, nodelay)
     }
 
+    #[cfg(windows)]
+    pub fn set_nodelay(&self, _nodelay: bool) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+    }
+
     /// Configures `SO_RCVBUF` (useful for backpressure testing).
     #[cfg(unix)]
     pub fn set_recv_buffer_size(&self, size: usize) -> io::Result<()> {
@@ -579,11 +584,21 @@ impl AsyncTcpStream {
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_RCVBUF, size)
     }
 
+    #[cfg(windows)]
+    pub fn set_recv_buffer_size(&self, _size: usize) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
+    }
+
     /// Configures `SO_SNDBUF` (useful for backpressure testing).
     #[cfg(unix)]
     pub fn set_send_buffer_size(&self, size: usize) -> io::Result<()> {
         let guard = self.inner.handle.try_acquire()?;
         sys_sock::set_sock_buf_size(guard.raw_fd() as RawFd, libc::SO_SNDBUF, size)
+    }
+
+    #[cfg(windows)]
+    pub fn set_send_buffer_size(&self, _size: usize) -> io::Result<()> {
+        Err(io::Error::new(io::ErrorKind::Unsupported, "unsupported"))
     }
 
     /// Shuts down the read, write, or both halves of the TCP connection.

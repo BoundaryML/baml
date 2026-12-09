@@ -956,7 +956,7 @@ impl crate::bindings::ws::WebSocket::Rust for crate::ws::WebSocket {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(clippy::items_after_statements, unsafe_code)]
 mod tests {
     extern crate bex2_runtime;

@@ -2913,7 +2913,7 @@ function main_test() -> string throws baml.errors.InvalidArgument {
     );
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_user_panic_interface_parity() {
     // Mirrors `panic_interface.rs::PARITY_MATRIX_SOURCE` on the Cranelift/bex2 native backend.
@@ -3196,7 +3196,7 @@ function main() -> string throws never {
 //     `baml_native_rt` + `bex2_runtime` + `baml_cranelift`
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_bep092_rust_workspace_real_abi() {
     use baml_rust_workspace::{
@@ -4083,7 +4083,7 @@ function main_test() -> string throws never {
 // 27. Native stdlib parity: toml, yaml, csv, glob, archive (zero Tokio, GC stress)
 // ============================================================================
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn crc32_ieee(data: &[u8]) -> u32 {
     let mut crc: u32 = 0xFFFF_FFFF;
     for &b in data {
@@ -4100,7 +4100,7 @@ fn crc32_ieee(data: &[u8]) -> u32 {
 }
 
 /// Builds a minimal valid uncompressed (STORE) ZIP archive in memory.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     let mut central = Vec::new();
@@ -4165,7 +4165,7 @@ fn build_test_zip(files: &[(&str, &[u8])]) -> Vec<u8> {
 
 /// Builds a minimal valid `.tar.gz` (USTAR tar wrapped in a gzip stream with
 /// uncompressed stored DEFLATE blocks).
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     let mut tar = Vec::new();
     for &(name, data) in files {
@@ -4212,7 +4212,7 @@ fn build_test_tar_gz(files: &[(&str, &[u8])]) -> Vec<u8> {
     gz
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_stdlib_toml_yaml_csv_glob_archive() {
     let tmp = tempfile::tempdir().expect("tempdir");
@@ -4448,7 +4448,7 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 // ============================================================================
 
 /// Minimal RFC 6455 SHA-1 + Base64 for the local WebSocket echo test server.
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn sha1_digest(data: &[u8]) -> [u8; 20] {
     let mut h: [u32; 5] = [
         0x6745_2301,
@@ -4510,7 +4510,7 @@ fn sha1_digest(data: &[u8]) -> [u8; 20] {
     out
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn base64_encode(bytes: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
@@ -4543,7 +4543,7 @@ fn base64_encode(bytes: &[u8]) -> String {
     out
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     use std::io::{Read, Write};
     let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind ws test listener");
@@ -4622,7 +4622,7 @@ fn spawn_local_ws_echo_server() -> (String, std::thread::JoinHandle<()>) {
     (url, handle)
 }
 
-#[cfg(target_arch = "aarch64")]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #[test]
 fn e2e_stdlib_ws_echo_and_close() {
     let (url, server) = spawn_local_ws_echo_server();

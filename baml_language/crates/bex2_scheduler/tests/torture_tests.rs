@@ -11,6 +11,7 @@
 //! 5. `IoPollerOps` + `NetWaitOps` + naked `baml_rt_net_wait` + `baml_rt_arm_native_timer`
 //!    end-to-end integration.
 
+#![cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 #![allow(
     unsafe_code,
     clippy::cast_ptr_alignment,

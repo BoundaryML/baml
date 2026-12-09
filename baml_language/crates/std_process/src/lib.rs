@@ -1659,7 +1659,7 @@ impl crate::bindings::sys::_SubprocessState::Rust for crate::sys::_SubprocessSta
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(
     clippy::used_underscore_items,
     clippy::items_after_statements,
