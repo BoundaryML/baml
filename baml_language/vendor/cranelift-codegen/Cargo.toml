@@ -240,6 +240,7 @@ version = "3.1.1"
 
 [build-dependencies.cranelift-codegen-meta]
 version = "0.138.0"
+path = "../cranelift-codegen-meta"
 
 [build-dependencies.cranelift-isle]
 version = "=0.138.0"
