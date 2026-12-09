@@ -89,7 +89,8 @@ fn prune_stale_under(
     entries.sort();
 
     for path in entries {
-        if path.is_dir() {
+        let meta = fs::symlink_metadata(&path)?;
+        if meta.file_type().is_dir() {
             let child_live = prune_stale_under(native_dir, &path, expected, report)?;
             if child_live {
                 has_live_children = true;

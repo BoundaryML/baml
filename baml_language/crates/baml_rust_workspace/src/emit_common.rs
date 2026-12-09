@@ -327,9 +327,10 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
             PlannedTypeDef::Enum { path, variants } => {
                 let enum_ident = rust_ident(&path.name);
                 let var_idents = variants.iter().map(|v| rust_ident(v));
+                let repr_attr = (!variants.is_empty()).then(|| quote! { #[repr(i64)] });
                 items.push(quote! {
                     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-                    #[repr(i64)]
+                    #repr_attr
                     pub enum #enum_ident {
                         #(#var_idents,)*
                     }
