@@ -659,9 +659,13 @@ fn invoke_linker(
         } else {
             cmd.arg(&safe_runtime);
         }
-        cmd.arg("-o")
-            .arg(&safe_out)
-            .args(["-Wl,--gc-sections", "-lm", "-lpthread", "-ldl"]);
+        cmd.arg("-o").arg(&safe_out).args([
+            "-Wl,--gc-sections",
+            "-Wl,--strip-debug",
+            "-lm",
+            "-lpthread",
+            "-ldl",
+        ]);
         let label = format_linker_label(&program, &extra_args);
         let output = cmd
             .output()
