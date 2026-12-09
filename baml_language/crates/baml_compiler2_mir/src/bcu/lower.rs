@@ -1,0 +1,820 @@
+//! Package-level Salsa queries (`lower_package`, `lower_package_local`) and
+//! $O(1)$ `FuncId` index queries.
+
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+use baml_base::{SourceFile, SourceRoot};
+use baml_bcu::{
+    BcuModule, BcuSpan, COMPILER_VERSION, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal,
+    LocalTypeDecl, LocalTypeDef, SymbolTable, mir as bcu_mir,
+};
+use baml_compiler2_hir::{
+    contributions::Definition,
+    item_data::{file_impls, function_data, function_llm_meta, let_source_map},
+    loc::{DeclRef, FunctionLoc, LetLoc},
+    package::{lang_roots, package_functions, visible_packages},
+};
+use baml_compiler2_hir_ty::package_interface::interface_digest;
+use rustc_hash::{FxBuildHasher, FxHashMap};
+
+use super::{
+    BcuResolver, ModuleInterner, bcu_function_origin,
+    intern::{ImportDelta, InternerCheckpoint, LocalFuncSpec, LocalTypeSpec},
+    is_builtin_file,
+    remap::{remap_local_func_in_place, remap_mir_function_in_place},
+};
+use crate::{
+    MirInternalError, OptLevel, RuntimeLowering, global_runtime_type, is_model_invoke,
+    native_key_for,
+};
+
+/// Minimum function count before `build_package_local` and `inline_package`
+/// fan out across rayon worker threads.
+const PARALLEL_LOWER_THRESHOLD: usize = 16;
+
+/// Lower a complete source-backed package `root` directly into a validated
+/// [`BcuModule`] at optimization level `opt` (including cross-package O2
+/// inlining when `opt >= OptLevel::Two`).
+pub fn lower_package(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+) -> &Result<Arc<BcuModule>, MirInternalError> {
+    if opt >= OptLevel::Two {
+        lower_package_o2_tracked(db, root, opt.as_u8())
+    } else {
+        lower_package_local_tracked(db, root, opt.as_u8())
+    }
+}
+
+/// Lower a complete source-backed package `root` without cross-function
+/// inlining: every function's MIR comes from its own source alone.
+///
+/// The O2 inliner reads dependency callees from this query so circular calls
+/// between packages can never form a Salsa cycle.
+pub fn lower_package_local(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+) -> &Result<Arc<BcuModule>, MirInternalError> {
+    lower_package_local_tracked(db, root, opt.as_u8())
+}
+
+#[salsa::tracked(returns(ref), no_eq)]
+fn lower_package_local_tracked(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt_raw: u8,
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    let opt = OptLevel::from_u8(opt_raw);
+    let module = build_package_local(db, root, opt)?;
+    if cfg!(debug_assertions) {
+        module.validate(false).unwrap_or_else(|e| {
+            panic!(
+                "lower_package_local({:?}, {:?}) produced invalid BcuModule: {e}",
+                root.path(db),
+                opt
+            )
+        });
+    }
+    Ok(Arc::new(module))
+}
+
+#[salsa::tracked(returns(ref), no_eq)]
+fn lower_package_o2_tracked(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt_raw: u8,
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    let opt = OptLevel::from_u8(opt_raw);
+    let local_module = lower_package_local(db, root, opt)
+        .as_ref()
+        .map_err(Clone::clone)?;
+    let module = inline_package(db, root, local_module, opt);
+    if cfg!(debug_assertions) {
+        module.validate(false).unwrap_or_else(|e| {
+            panic!(
+                "lower_package({:?}, {:?}) produced invalid BcuModule: {e}",
+                root.path(db),
+                opt
+            )
+        });
+    }
+    Ok(module)
+}
+
+#[salsa::tracked(returns(ref))]
+fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<FunctionLoc<'_>, u32> {
+    let funcs = package_functions(db, root);
+    let mut map = FxHashMap::with_capacity_and_hasher(funcs.len(), FxBuildHasher);
+    for (idx, &func) in funcs.iter().enumerate() {
+        map.insert(func, u32::try_from(idx).expect("funcs fit u32"));
+    }
+    map
+}
+
+#[salsa::tracked(returns(ref))]
+fn package_global_init_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<LetLoc<'_>, u32> {
+    let base = package_functions(db, root).len();
+    let init_plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, root);
+    let mut map = FxHashMap::with_capacity_and_hasher(init_plan.order.len(), FxBuildHasher);
+    for (idx, &binding) in init_plan.order.iter().enumerate() {
+        map.insert(binding, u32::try_from(base + idx).expect("funcs fit u32"));
+    }
+    map
+}
+
+/// Look up the [`FuncId`] assigned to a local declared function `func_loc`
+/// inside `lower_package(db, root, _)`, or `None` if it owns no slot (e.g.
+/// required interface method or call-site intrinsic).
+pub fn func_id_for_function<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    func_loc: FunctionLoc<'db>,
+) -> Option<FuncId> {
+    package_func_id_map(db, root)
+        .get(&func_loc)
+        .copied()
+        .map(FuncId::new)
+}
+
+/// Look up the [`FuncId`] assigned to a local global initializer `binding`
+/// inside `lower_package(db, root, _)`.
+pub fn func_id_for_global_init<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    binding: LetLoc<'db>,
+) -> Option<FuncId> {
+    package_global_init_id_map(db, root)
+        .get(&binding)
+        .copied()
+        .map(FuncId::new)
+}
+
+/// Build a package's local (pre-inlining) [`BcuModule`] directly in
+/// `baml_bcu::mir` IR.
+fn build_package_local(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+) -> Result<BcuModule, MirInternalError> {
+    build_package_local_inner(db, root, opt, None)
+}
+
+#[cfg(test)]
+pub(super) fn build_package_local_with_mode(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+    force_parallel: bool,
+) -> Result<BcuModule, MirInternalError> {
+    build_package_local_inner(db, root, opt, Some(force_parallel))
+}
+
+fn build_package_local_inner(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    opt: OptLevel,
+    force_parallel: Option<bool>,
+) -> Result<BcuModule, MirInternalError> {
+    let mut interner = ModuleInterner::new(db, root);
+    let worker_base = interner.checkpoint();
+    let lowering = RuntimeLowering::of(db, root);
+    let root_files: Vec<SourceFile> = root.files(db).clone();
+
+    // 1. Populate local nominal type definitions in reserved order.
+    let local_type_count = interner.local_type_specs.len();
+    let mut local_type_defs = Vec::with_capacity(local_type_count);
+    for idx in 0..local_type_count {
+        let (head, decl) = match &interner.local_type_specs[idx] {
+            LocalTypeSpec::Class(class_loc, head) => {
+                let class_loc = *class_loc;
+                let head = head.clone();
+                let class_decl = interner.build_local_class_decl(class_loc, &lowering);
+                (head, LocalTypeDecl::Class(class_decl))
+            }
+            LocalTypeSpec::Enum(enum_loc, head) => {
+                let enum_loc = *enum_loc;
+                let head = head.clone();
+                let enum_decl = interner.build_local_enum_decl(enum_loc);
+                (head, LocalTypeDecl::Enum(enum_decl))
+            }
+            LocalTypeSpec::Interface(iface_loc, head) => {
+                let iface_loc = *iface_loc;
+                let head = head.clone();
+                let iface_decl = interner.build_local_interface_decl(iface_loc, &head, &lowering);
+                (head, LocalTypeDecl::Interface(iface_decl))
+            }
+            LocalTypeSpec::RecursiveAlias(_alias_loc, head) => {
+                let head = head.clone();
+                let definition = interner.build_local_alias_decl(&head, &lowering)?;
+                (head, LocalTypeDecl::RecursiveTypeAlias { definition })
+            }
+        };
+        local_type_defs.push(LocalTypeDef {
+            namespace: head.namespace().clone(),
+            name: head.name().clone(),
+            decl,
+        });
+    }
+
+    // 2. Populate local globals in reserved order.
+    let local_let_count = interner.local_lets.len();
+    let mut local_globals = Vec::with_capacity(local_let_count);
+    for idx in 0..local_let_count {
+        let (binding, head) = interner.local_lets[idx].clone();
+        let ty = global_runtime_type(db, binding).ok_or_else(|| MirInternalError {
+            message: format!(
+                "the checker recorded no type for global `{}`",
+                crate::definition_display_name(db, Definition::Let(binding))
+            ),
+            span: None,
+        })?;
+        let bcu_ty = interner.intern_runtime_ty(&ty);
+        let file_id = interner.intern_file(binding.file(db));
+        let range = let_source_map(db, binding).span;
+        let span = Some(BcuSpan::new(
+            file_id,
+            u32::from(range.start()),
+            u32::from(range.end()),
+        ));
+        local_globals.push(LocalGlobal {
+            namespace: head.namespace().clone(),
+            name: head.name().clone(),
+            ty: bcu_ty,
+            span,
+        });
+    }
+
+    // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
+    let local_func_count = interner.local_func_specs.len();
+    let is_stdlib_root = lang_roots(db).package_of(root).is_some();
+    let use_parallel = match force_parallel {
+        Some(flag) => flag && local_func_count > 0 && db.parallel_mir_db_handle().is_some(),
+        None => {
+            local_func_count >= PARALLEL_LOWER_THRESHOLD
+                && rayon::current_num_threads() > 1
+                && rayon::current_thread_index().is_none()
+                && db.parallel_mir_db_handle().is_some()
+        }
+    };
+
+    let local_funcs = if use_parallel {
+        lower_local_funcs_parallel(db, root, &mut interner, worker_base, is_stdlib_root, opt)?
+    } else {
+        lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
+    };
+
+    // 4. Package-local `implements` rules.
+    let mut impl_rules = Vec::new();
+    for &file in &root_files {
+        for &block in file_impls(db, file) {
+            if let Some(rule) = crate::impl_rules::build_impl_rule(db, block, &mut interner) {
+                impl_rules.push(rule);
+            }
+        }
+    }
+
+    let meta_digest = interface_digest(db, root);
+    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
+
+    Ok(BcuModule {
+        meta_digest,
+        compiler_version: COMPILER_VERSION.to_owned(),
+        dependencies,
+        files: interner.files,
+        file_line_starts: interner.file_line_starts,
+        type_defs: SymbolTable::from_parts(local_type_defs, interner.type_imports),
+        globals: SymbolTable::from_parts(local_globals, interner.global_imports),
+        funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
+        impl_rules,
+        global_init_order: interner.global_init_order,
+        init_func: interner.init_func,
+        test_init: None,
+    })
+}
+
+fn lower_one_local_func<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    interner: &mut ModuleInterner<'db>,
+    idx: usize,
+    is_stdlib_root: bool,
+    opt: OptLevel,
+) -> Result<LocalFunc, MirInternalError> {
+    enum Step<'db> {
+        Declared(FunctionLoc<'db>),
+        GlobalInit(LetLoc<'db>, GlobalId),
+        PackageInit,
+    }
+    let step = match interner.local_func_specs[idx] {
+        LocalFuncSpec::Declared(loc) => Step::Declared(loc),
+        LocalFuncSpec::GlobalInit { binding, global_id } => Step::GlobalInit(binding, global_id),
+        LocalFuncSpec::PackageInit => Step::PackageInit,
+    };
+    let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+
+    match step {
+        Step::Declared(func_loc) => {
+            let mut mir =
+                crate::lower::lower_function_direct(db, interner, func_id, func_loc, opt)?;
+            let key = interner.source_func_key(func_loc);
+            let src_file = func_loc.file(db);
+            let bcu_file = interner.intern_file(src_file);
+            let func_data = function_data(db, func_loc);
+            mir.signature = Some(crate::signature::build_runtime_signature(
+                db, func_loc, interner,
+            ));
+            mir.origin =
+                bcu_function_origin(is_builtin_file(db, src_file), func_data.metadata.origin);
+            mir.body_meta = if function_llm_meta(db, func_loc).is_some() {
+                Some(bcu_mir::FunctionMeta::Llm)
+            } else if is_model_invoke(db, func_loc) {
+                Some(bcu_mir::FunctionMeta::ModelInvoke)
+            } else {
+                None
+            };
+            mir.trace_passthrough = func_data.metadata.trace_passthrough;
+            mir.has_trace_hook =
+                baml_compiler2_hir::item_data::function_trace_hook(db, func_loc).is_some();
+            if let bcu_mir::MirFunctionKind::Builtin { native_key, .. } = &mut mir.kind {
+                *native_key = is_stdlib_root.then(|| native_key_for(db, func_loc));
+            }
+            mir.loop_form = crate::optimize::inline::loop_form(db, func_loc)
+                .map(|lf| interner.intern_func(DeclRef::Source(lf)));
+            Ok(LocalFunc {
+                key,
+                file: Some(bcu_file),
+                body: mir,
+            })
+        }
+        Step::GlobalInit(binding, global_id) => {
+            let mir =
+                crate::lower::lower_global_initializer_direct(db, interner, func_id, binding, opt)?;
+            let bcu_file = interner.intern_file(binding.file(db));
+            Ok(LocalFunc {
+                key: FuncKey::GlobalInit(global_id),
+                file: Some(bcu_file),
+                body: mir,
+            })
+        }
+        Step::PackageInit => {
+            let mir = crate::lower::lower_package_init_direct(db, interner, func_id, root)?;
+            Ok(LocalFunc {
+                key: FuncKey::PackageInit,
+                file: None,
+                body: mir,
+            })
+        }
+    }
+}
+
+fn lower_local_funcs_serial<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    interner: &mut ModuleInterner<'db>,
+    is_stdlib_root: bool,
+    opt: OptLevel,
+) -> Result<Vec<LocalFunc>, MirInternalError> {
+    let local_func_count = interner.local_func_specs.len();
+    let mut local_funcs = Vec::with_capacity(local_func_count);
+    for idx in 0..local_func_count {
+        let local_func = lower_one_local_func(db, root, interner, idx, is_stdlib_root, opt)?;
+        local_funcs.push(local_func);
+    }
+    Ok(local_funcs)
+}
+
+fn lower_local_funcs_parallel<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    interner: &mut ModuleInterner<'db>,
+    worker_base: InternerCheckpoint,
+    is_stdlib_root: bool,
+    opt: OptLevel,
+) -> Result<Vec<LocalFunc>, MirInternalError> {
+    type WorkerItem = Result<(LocalFunc, ImportDelta), MirInternalError>;
+
+    // Record tracked Salsa dependencies on the calling thread's `db` before
+    // fanning out to cloned worker handles (whose query stacks do not record
+    // dependencies into `lower_package_local_tracked`).
+    for &file in root.files(db) {
+        let _ = file.text(db);
+    }
+    for &pkg_root in visible_packages(db, root) {
+        // `build_runtime_signature` -> `Viewpoint::display_package` reads
+        // `self_name`, which `interface_digest` does not read on non-stdlib /
+        // interface-served roots.
+        let _ = pkg_root.self_name(db);
+        // Skip `root` itself here: `build_package_local_inner` already calls
+        // `interface_digest(db, root)` after workers complete, avoiding serial
+        // pre-computation ahead of the parallel fan-out.
+        if pkg_root != root {
+            let _ = interface_digest(db, pkg_root);
+        }
+    }
+    if let Some(seeded) = db.seeded_throw_facts() {
+        let _ = seeded.by_path(db);
+    }
+    if let Some(seeded) = db.seeded_callable_throws() {
+        let _ = seeded.by_path(db);
+    }
+    if let Some(seeded) = db.seeded_stdlib_interface() {
+        let _ = seeded.by_package(db);
+    }
+
+    let local_func_count = interner.local_func_specs.len();
+    let num_workers = rayon::current_num_threads().min(local_func_count).max(1);
+    let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
+        .map(|_| {
+            db.parallel_mir_db_handle().unwrap_or_else(|| {
+                unreachable!("parallel lowering runs only where the database hands out handles")
+            })
+        })
+        .collect();
+
+    let mut worker_outputs: Vec<Vec<(usize, WorkerItem)>> =
+        (0..num_workers).map(|_| Vec::new()).collect();
+    let next_idx = AtomicUsize::new(0);
+    let first_error_idx = AtomicUsize::new(usize::MAX);
+
+    rayon::scope(|s| {
+        for (handle, out) in handles.into_iter().zip(worker_outputs.iter_mut()) {
+            let next_idx = &next_idx;
+            let first_error_idx = &first_error_idx;
+            s.spawn(move |_| {
+                let first_idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if first_idx >= local_func_count
+                    || first_idx >= first_error_idx.load(Ordering::Relaxed)
+                {
+                    return;
+                }
+                let worker_db: &dyn crate::Db = &*handle;
+                // The calling thread may steal a task from `rayon::scope`
+                // while still inside `lower_package_local_tracked` (with the
+                // outer `db` attached in Salsa's TLS). `attach_allow_change`
+                // scopes `worker_db` cleanly and restores the outer attachment
+                // on exit.
+                salsa::attach_allow_change(worker_db, || {
+                    let mut worker_interner = ModuleInterner::new(worker_db, root);
+                    let cp = worker_interner.checkpoint();
+                    debug_assert_eq!(cp, worker_base);
+                    let mut idx = first_idx;
+                    loop {
+                        match lower_one_local_func(
+                            worker_db,
+                            root,
+                            &mut worker_interner,
+                            idx,
+                            is_stdlib_root,
+                            opt,
+                        ) {
+                            Ok(local_func) => {
+                                let delta = worker_interner.drain_delta(cp);
+                                out.push((idx, Ok((local_func, delta))));
+                            }
+                            Err(err) => {
+                                let _ = worker_interner.drain_delta(cp);
+                                first_error_idx.fetch_min(idx, Ordering::Relaxed);
+                                out.push((idx, Err(err)));
+                                break;
+                            }
+                        }
+                        idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= local_func_count || idx >= first_error_idx.load(Ordering::Relaxed)
+                        {
+                            break;
+                        }
+                    }
+                });
+            });
+        }
+    });
+
+    let mut earliest_err: Option<(usize, MirInternalError)> = None;
+    let mut slots: Vec<Option<(LocalFunc, ImportDelta)>> =
+        (0..local_func_count).map(|_| None).collect();
+    for batch in worker_outputs {
+        for (idx, res) in batch {
+            match res {
+                Ok(item) => slots[idx] = Some(item),
+                Err(err) => {
+                    if earliest_err.as_ref().is_none_or(|(best, _)| idx < *best) {
+                        earliest_err = Some((idx, err));
+                    }
+                }
+            }
+        }
+    }
+    if let Some((_, err)) = earliest_err {
+        return Err(err);
+    }
+
+    let mut local_funcs = Vec::with_capacity(local_func_count);
+    for slot in slots {
+        let (mut local_func, delta) = slot.expect("every local function index was lowered");
+        let remap = interner.merge_delta(worker_base, delta);
+        if !remap.is_identity() {
+            remap_local_func_in_place(&mut local_func, &remap, interner);
+        }
+        local_funcs.push(local_func);
+    }
+    Ok(local_funcs)
+}
+
+/// Run O2 inlining and post-inlining cleanup over every declared function in
+/// `local_module`, appending any newly-referenced foreign symbols as imports.
+fn inline_package(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    local_module: &Arc<BcuModule>,
+    opt: OptLevel,
+) -> Arc<BcuModule> {
+    inline_package_inner(db, root, local_module, opt, None)
+}
+
+#[cfg(test)]
+pub(super) fn inline_package_with_mode(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    local_module: &Arc<BcuModule>,
+    opt: OptLevel,
+    force_parallel: bool,
+) -> Arc<BcuModule> {
+    inline_package_inner(db, root, local_module, opt, Some(force_parallel))
+}
+
+fn inline_package_inner(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    local_module: &Arc<BcuModule>,
+    opt: OptLevel,
+    force_parallel: Option<bool>,
+) -> Arc<BcuModule> {
+    let declared_count = package_functions(db, root).len();
+    let use_parallel = match force_parallel {
+        Some(flag) => flag && declared_count > 0 && db.parallel_mir_db_handle().is_some(),
+        None => {
+            declared_count >= PARALLEL_LOWER_THRESHOLD
+                && rayon::current_num_threads() > 1
+                && rayon::current_thread_index().is_none()
+                && db.parallel_mir_db_handle().is_some()
+        }
+    };
+    if use_parallel {
+        inline_package_parallel(db, root, local_module, declared_count, opt)
+    } else {
+        inline_package_serial(db, root, local_module, opt)
+    }
+}
+
+fn inline_one_func<'db>(
+    interner: &mut ModuleInterner<'db>,
+    local_module: &BcuModule,
+    foreign_resolvers: &mut FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)>,
+    idx: usize,
+    func_loc: FunctionLoc<'db>,
+    func: &mut bcu_mir::MirFunction,
+    opt: OptLevel,
+) -> bool {
+    let func_id = FuncId::new(u32::try_from(idx).expect("funcs fit u32"));
+    let callee = bcu_mir::InlineCallee::Func(func_id);
+    if crate::optimize::inline::inline_function(
+        interner,
+        local_module,
+        foreign_resolvers,
+        func_loc,
+        &callee,
+        func,
+        opt,
+    ) {
+        crate::optimize::optimize_function_tree(interner, &callee, func, opt);
+        if crate::optimize::inline::release_cells(func) {
+            crate::optimize::optimize_function_tree(interner, &callee, func, opt);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn inline_package_serial<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    local_module: &Arc<BcuModule>,
+    opt: OptLevel,
+) -> Arc<BcuModule> {
+    let mut interner = ModuleInterner::from_module(db, root, local_module)
+        .unwrap_or_else(|e| unreachable!("a freshly lowered local BcuModule always resolves: {e}"));
+    let mut foreign_resolvers: FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)> =
+        FxHashMap::default();
+    let mut local_funcs = local_module.funcs.locals().to_vec();
+    let mut any_changed = false;
+
+    for (idx, &func_loc) in package_functions(db, root).iter().enumerate() {
+        if inline_one_func(
+            &mut interner,
+            local_module,
+            &mut foreign_resolvers,
+            idx,
+            func_loc,
+            &mut local_funcs[idx].body,
+            opt,
+        ) {
+            any_changed = true;
+        }
+    }
+
+    if !any_changed {
+        return Arc::clone(local_module);
+    }
+
+    finalize_inlined_module(db, local_module, interner, local_funcs)
+}
+
+fn inline_package_parallel(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    local_module: &Arc<BcuModule>,
+    declared_count: usize,
+    opt: OptLevel,
+) -> Arc<BcuModule> {
+    let worker_base = InternerCheckpoint {
+        deps: local_module.dependencies.len(),
+        files: local_module.files.len(),
+        types: local_module.type_defs.len(),
+        globals: local_module.globals.len(),
+        funcs: local_module.funcs.len(),
+    };
+    let num_workers = rayon::current_num_threads().min(declared_count).max(1);
+    let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
+        .map(|_| {
+            db.parallel_mir_db_handle().unwrap_or_else(|| {
+                unreachable!("parallel inlining runs only where the database hands out handles")
+            })
+        })
+        .collect();
+
+    let local_module_ref: &BcuModule = local_module;
+    let mut worker_outputs: Vec<Vec<(usize, Option<bcu_mir::MirFunction>, ImportDelta)>> =
+        (0..num_workers).map(|_| Vec::new()).collect();
+    let mut worker_foreign_roots: Vec<Vec<SourceRoot>> =
+        (0..num_workers).map(|_| Vec::new()).collect();
+    let next_idx = AtomicUsize::new(0);
+
+    rayon::scope(|s| {
+        for ((handle, out), touched_roots) in handles
+            .into_iter()
+            .zip(worker_outputs.iter_mut())
+            .zip(worker_foreign_roots.iter_mut())
+        {
+            let next_idx = &next_idx;
+            s.spawn(move |_| {
+                let first_idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                if first_idx >= declared_count {
+                    return;
+                }
+                let worker_db: &dyn crate::Db = &*handle;
+                salsa::attach_allow_change(worker_db, || {
+                    let mut worker_interner =
+                        ModuleInterner::from_module(worker_db, root, local_module_ref)
+                            .unwrap_or_else(|e| {
+                                unreachable!(
+                                    "a freshly lowered local BcuModule always resolves: {e}"
+                                )
+                            });
+                    let cp = worker_interner.checkpoint();
+                    debug_assert_eq!(cp, worker_base);
+                    let mut foreign_resolvers: FxHashMap<
+                        SourceRoot,
+                        (&BcuModule, BcuResolver<'_, '_>),
+                    > = FxHashMap::default();
+                    let funcs = package_functions(worker_db, root);
+                    let local_funcs_slice = local_module_ref.funcs.locals();
+                    let mut idx = first_idx;
+                    loop {
+                        let func_loc = funcs[idx];
+                        let orig_body = &local_funcs_slice[idx].body;
+                        let skip_inline = match &orig_body.kind {
+                            bcu_mir::MirFunctionKind::Builtin { .. } => {
+                                debug_assert!(
+                                    orig_body.lambdas.is_empty(),
+                                    "builtin MirFunction carries no child lambdas"
+                                );
+                                true
+                            }
+                            bcu_mir::MirFunctionKind::Bytecode(_) => {
+                                crate::optimize::inline::traced(worker_db, func_loc)
+                            }
+                        };
+                        if !skip_inline {
+                            let mut body = orig_body.clone();
+                            let changed = inline_one_func(
+                                &mut worker_interner,
+                                local_module_ref,
+                                &mut foreign_resolvers,
+                                idx,
+                                func_loc,
+                                &mut body,
+                                opt,
+                            );
+                            let delta = worker_interner.drain_delta(cp);
+                            if changed {
+                                out.push((idx, Some(body), delta));
+                            } else if !delta.is_empty() {
+                                out.push((idx, None, delta));
+                            }
+                        }
+                        idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                        if idx >= declared_count {
+                            break;
+                        }
+                    }
+                    touched_roots.extend(foreign_resolvers.keys().copied());
+                });
+            });
+        }
+    });
+
+    // Record tracked Salsa dependencies on every foreign package whose local
+    // `BcuModule` a worker read (all memo hits on the shared Salsa storage).
+    let mut recorded_roots = rustc_hash::FxHashSet::default();
+    for dep_root in worker_foreign_roots.into_iter().flatten() {
+        if recorded_roots.insert(dep_root) {
+            let _ = lower_package_local(db, dep_root, opt);
+        }
+    }
+
+    let any_changed = worker_outputs
+        .iter()
+        .flatten()
+        .any(|(_, body, _)| body.is_some());
+    if !any_changed {
+        return Arc::clone(local_module);
+    }
+
+    let mut interner = ModuleInterner::from_module(db, root, local_module)
+        .unwrap_or_else(|e| unreachable!("a freshly lowered local BcuModule always resolves: {e}"));
+    let mut updates: Vec<Option<(Option<bcu_mir::MirFunction>, ImportDelta)>> =
+        (0..declared_count).map(|_| None).collect();
+    for batch in worker_outputs {
+        for (idx, body, delta) in batch {
+            updates[idx] = Some((body, delta));
+        }
+    }
+
+    let orig_locals = local_module.funcs.locals();
+    let mut local_funcs = Vec::with_capacity(orig_locals.len());
+    for (orig, update) in orig_locals[..declared_count].iter().zip(updates) {
+        if let Some((opt_body, delta)) = update {
+            let remap = interner.merge_delta(worker_base, delta);
+            if let Some(mut body) = opt_body {
+                if !remap.is_identity() {
+                    remap_mir_function_in_place(&mut body, &remap, &interner);
+                }
+                local_funcs.push(LocalFunc {
+                    key: orig.key.clone(),
+                    file: orig.file,
+                    body,
+                });
+                continue;
+            }
+        }
+        local_funcs.push(orig.clone());
+    }
+    local_funcs.extend(orig_locals[declared_count..].iter().cloned());
+
+    finalize_inlined_module(db, local_module, interner, local_funcs)
+}
+
+fn finalize_inlined_module(
+    db: &dyn crate::Db,
+    local_module: &BcuModule,
+    interner: ModuleInterner<'_>,
+    local_funcs: Vec<LocalFunc>,
+) -> Arc<BcuModule> {
+    let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
+    Arc::new(BcuModule {
+        meta_digest: local_module.meta_digest,
+        compiler_version: local_module.compiler_version.clone(),
+        dependencies,
+        files: interner.files,
+        file_line_starts: interner.file_line_starts,
+        type_defs: SymbolTable::from_parts(
+            local_module.type_defs.locals().to_vec(),
+            interner.type_imports,
+        ),
+        globals: SymbolTable::from_parts(
+            local_module.globals.locals().to_vec(),
+            interner.global_imports,
+        ),
+        funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
+        impl_rules: local_module.impl_rules.clone(),
+        global_init_order: local_module.global_init_order.clone(),
+        init_func: local_module.init_func,
+        test_init: local_module.test_init,
+    })
+}

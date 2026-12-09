@@ -140,6 +140,21 @@ pub fn alias_head<'db>(db: &'db dyn baml_compiler2_hir::Db, alias: AliasRef<'db>
     }
 }
 
+/// The head an interface declaration is spelled by.
+pub fn interface_head<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> DeclName {
+    match interface {
+        DeclRef::Source(interface) => crate::lower::qualify_def(
+            db,
+            Definition::Interface(interface),
+            &baml_compiler2_hir::item_data::interface_data(db, interface).name,
+        ),
+        DeclRef::External(interface) => interface.head(db).clone(),
+    }
+}
+
 // ── Enumerators ──────────────────────────────────────────────────────────────
 //
 // Every declaration of a kind a root declares, on the lane the root is served

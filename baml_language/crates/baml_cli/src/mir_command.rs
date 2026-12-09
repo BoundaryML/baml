@@ -12,17 +12,13 @@ use std::{
 use anyhow::Result;
 use baml_db::{
     CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, SourceRootKind,
-    baml_compiler2_hir::{
-        contributions::Definition,
-        item_data::{file_functions, file_lets},
-        package::world_roots,
-    },
+    baml_compiler2_hir::{contributions::Definition, loc::DeclRef, package::world_roots},
     baml_compiler2_hir_ty::render::Viewpoint,
     baml_compiler2_mir::{
-        BinOp, CellId, Constant, IntrinsicOp, MirFunction, MirFunctionBody, MirFunctionId,
-        MirFunctionKind, Operand, OptLevel, Place, Rule, RuntimeTy, Rvalue, StatementKind, Subject,
-        Terminator, Violation, count_violations, definition_display_name, lower_function,
-        lower_global_initializer, lower_package_init, pretty::display_function,
+        BcuLookup, BcuResolver, BinOp, CellId, Constant, FuncKey, InlineCallee, IntrinsicOp,
+        MirFunction, MirFunctionBody, MirFunctionKind, Operand, OptLevel, Place, Rule, RuntimeTy,
+        Rvalue, StatementKind, Subject, Terminator, Violation, count_violations,
+        definition_display_name, lower_package, pretty::display_function,
     },
 };
 use clap::{Args, ValueEnum};
@@ -190,30 +186,9 @@ impl MirArgs {
                     Viewpoint::canonical(&db).display_package(root)
                 );
             }
-            let files = db.root_files(root);
-            for &file in &files {
-                for &function in file_functions(&db, file) {
-                    let name = definition_display_name(&db, Definition::Function(function));
-                    if self.selects(&name) {
-                        printer.function(&name, function);
-                    }
-                }
-            }
-            for &file in &files {
-                for &binding in file_lets(&db, file) {
-                    let name = definition_display_name(&db, Definition::Let(binding));
-                    // Selected by the global's name, or by the name its
-                    // initializer is printed under.
-                    if self.selects(&name)
-                        || self.selects(&MirFunctionId::Initializer(binding).display_name(&db))
-                    {
-                        printer.global(&name, binding);
-                    }
-                }
-            }
-            printer.package_init(root, &|name| self.selects(name));
+            printer.package(root, &|name| self.selects(name));
         }
-        if !self.functions.is_empty() && printer.matched == 0 {
+        if !self.functions.is_empty() && printer.matched == 0 && printer.compiler_bugs.is_empty() {
             crate::usage_bail!(
                 "no function or global matches {}",
                 self.functions.join(", ")
@@ -339,110 +314,104 @@ struct Printer<'a> {
 }
 
 impl Printer<'_> {
-    fn function(
-        &mut self,
-        name: &str,
-        function: baml_db::baml_compiler2_hir::loc::FunctionLoc<'_>,
-    ) {
-        self.matched += 1;
+    fn package(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
         let db = self.db;
         let opt = self.opt;
-        let lowered =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                match lower_function(db, function, opt) {
-                    Ok(mir) => {
-                        if let Some(verification) = &mut self.verification {
-                            verification.function_tree(db, mir);
-                        } else if let Some(stats) = &mut self.stats {
-                            stats.functions += 1;
-                            stats.function_tree(mir, false);
-                        } else {
-                            self.text.push_str(&display_function(db, mir));
-                            self.text.push('\n');
-                        }
-                        Ok(())
-                    }
-                    Err(error) => Err(error.to_string()),
-                }
-            }));
-        self.report(name, lowered);
-    }
-
-    fn global(&mut self, name: &str, binding: baml_db::baml_compiler2_hir::loc::LetLoc<'_>) {
-        self.matched += 1;
-        let db = self.db;
-        let opt = self.opt;
-        let lowered =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(
-                || match lower_global_initializer(db, binding, opt) {
-                    Ok(mir) => {
-                        if let Some(verification) = &mut self.verification {
-                            verification.function_tree(db, mir);
-                        } else if let Some(stats) = &mut self.stats {
-                            stats.initializers += 1;
-                            stats.function_tree(mir, false);
-                        } else {
-                            self.text.push_str(&display_function(db, mir));
-                            self.text.push('\n');
-                        }
-                        Ok(())
-                    }
-                    Err(error) => Err(error.to_string()),
-                },
-            ));
-        self.report(name, lowered);
-    }
-
-    /// The package's `$init`, when it has globals and `selects` lets its
-    /// name through.
-    fn package_init(&mut self, root: SourceRoot, selects: &dyn Fn(&str) -> bool) {
-        let db = self.db;
         let lowered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            lower_package_init(db, root)
+            lower_package(db, root, opt)
+                .as_ref()
+                .cloned()
+                .map_err(|error| error.to_string())
         }));
-        let init = match lowered {
-            Ok(Ok(None)) => return,
-            Ok(Ok(Some(init))) => init,
+        let module = match lowered {
+            Ok(Ok(module)) => module,
             failed => {
-                let name = format!("{}.$init", Viewpoint::canonical(db).display_package(root));
-                if selects(&name) {
-                    self.matched += 1;
-                    let failed = failed
-                        .map(|lowered| lowered.as_ref().map(|_| ()).map_err(ToString::to_string));
-                    self.report(&name, failed);
-                }
+                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
+                let failed = failed.map(|res| res.map(|_| ()));
+                self.report(&pkg, failed);
                 return;
             }
         };
-        let name = init.identity.display_name(db);
-        if !selects(&name) {
-            return;
-        }
-        self.matched += 1;
-        if let Some(verification) = &mut self.verification {
-            verification.function_tree(db, init);
-        } else if let Some(stats) = &mut self.stats {
-            stats.package_inits += 1;
-            stats.function_tree(init, false);
-        } else {
-            self.text.push_str(&display_function(db, init));
-            self.text.push('\n');
-        }
-        self.report(&name, Ok(Ok(())));
-    }
+        let resolver = match BcuResolver::new(db, root, &module) {
+            Ok(resolver) => resolver,
+            Err(error) => {
+                let pkg = Viewpoint::canonical(db).display_package(root).into_owned();
+                self.report(&pkg, Ok(Err(error.to_string())));
+                return;
+            }
+        };
 
-    /// Records a body lowering refused or panicked on. Lowering runs only
-    /// on checked code, so either is a compiler bug.
-    fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
-        if let Some(verification) = &mut self.verification {
-            for (function, message) in verification.structural.drain(..) {
+        for (func_id, local_func) in module.funcs.iter_locals() {
+            let mir = &local_func.body;
+            let callee = InlineCallee::Func(func_id);
+            let (name, kind) = match &local_func.key {
+                FuncKey::Free { .. }
+                | FuncKey::Method { .. }
+                | FuncKey::InterfaceDefault { .. }
+                | FuncKey::ImplMethod { .. } => {
+                    (resolver.func_display_name(func_id), ItemKind::Function)
+                }
+                FuncKey::GlobalInit(global_id) => {
+                    let name = match resolver.resolve_global(*global_id) {
+                        Some(DeclRef::Source(binding)) => {
+                            definition_display_name(db, Definition::Let(binding))
+                        }
+                        _ => resolver.func_display_name(func_id),
+                    };
+                    (name, ItemKind::GlobalInit)
+                }
+                FuncKey::PackageInit => {
+                    (resolver.func_display_name(func_id), ItemKind::PackageInit)
+                }
+                FuncKey::TestInit => continue,
+            };
+            let selected = selects(&name)
+                || (matches!(kind, ItemKind::GlobalInit)
+                    && selects(&resolver.func_display_name(func_id)));
+            if !selected {
+                continue;
+            }
+            self.matched += 1;
+            let processed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                if let Some(verification) = &mut self.verification {
+                    verification.function_tree(&resolver, &callee, mir);
+                } else if let Some(stats) = &mut self.stats {
+                    match kind {
+                        ItemKind::Function => stats.functions += 1,
+                        ItemKind::GlobalInit => stats.initializers += 1,
+                        ItemKind::PackageInit => stats.package_inits += 1,
+                    }
+                    stats.function_tree(mir, false);
+                } else {
+                    self.text
+                        .push_str(&display_function(&resolver, &callee, mir));
+                    self.text.push('\n');
+                }
+            }));
+            if let Some(verification) = &mut self.verification {
+                for (function, message) in verification.structural.drain(..) {
+                    self.compiler_bugs.push(format!(
+                        "internal compiler error: the MIR of `{function}` fails the verifier: \
+                         {message}"
+                    ));
+                    verification.structural_failures += 1;
+                }
+            }
+            if let Err(panic) = processed {
+                let message = panic_message(&*panic).map_or_else(
+                    || "panicked".to_string(),
+                    |message| format!("panicked: {message}"),
+                );
                 self.compiler_bugs.push(format!(
-                    "internal compiler error: the MIR of `{function}` fails the verifier: \
-                     {message}"
+                    "internal compiler error: processing MIR of `{name}` failed: {message}"
                 ));
-                verification.structural_failures += 1;
             }
         }
+    }
+
+    /// Records a package lowering failure or panic. Lowering runs only
+    /// on checked code, so either is a compiler bug.
+    fn report(&mut self, name: &str, lowered: std::thread::Result<Result<(), String>>) {
         let message = match lowered {
             Ok(Ok(())) => return,
             Ok(Err(message)) => message,
@@ -461,6 +430,12 @@ impl Printer<'_> {
             "internal compiler error: lowering `{name}` to MIR failed: {message}"
         ));
     }
+}
+
+enum ItemKind {
+    Function,
+    GlobalInit,
+    PackageInit,
 }
 
 /// A caught panic's message.
@@ -488,27 +463,36 @@ struct Verification {
 }
 
 impl Verification {
-    fn function_tree(&mut self, db: &ProjectDatabase, function: &MirFunction<'_>) {
-        self.check(db, Subject::Function(function));
+    fn function_tree<'db>(
+        &mut self,
+        lookup: &dyn BcuLookup<'db>,
+        callee: &InlineCallee,
+        function: &MirFunction,
+    ) {
+        self.check(lookup, Subject::Function { callee, function });
         for lambda in &function.lambdas {
-            self.function_tree(db, lambda);
+            let (kind, ordinal) = lambda
+                .synthetic
+                .expect("lambda MirFunction carries synthetic identity metadata");
+            let lambda_callee = InlineCallee::synthetic(callee.clone(), kind, ordinal);
+            self.function_tree(lookup, &lambda_callee, lambda);
         }
     }
 
-    fn check(&mut self, db: &ProjectDatabase, subject: Subject<'_, '_>) {
-        let Subject::Function(function) = subject;
+    fn check<'db>(&mut self, lookup: &dyn BcuLookup<'db>, subject: Subject<'_>) {
+        let Subject::Function { callee, function } = subject;
         // A function written in Rust is checked as a declaration: it has no
         // body to count.
         match &function.kind {
             MirFunctionKind::Bytecode(_) => self.bodies += 1,
-            MirFunctionKind::Builtin(_) => {}
+            MirFunctionKind::Builtin { .. } => {}
         }
         // The structural rules assert; a failure is a compiler bug, reported
         // with the function's name once the body is done.
         if let Err(panic) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            baml_db::baml_compiler2_mir::verify(db, subject);
+            baml_db::baml_compiler2_mir::verify(lookup, subject);
         })) {
-            let name = function.identity.display_name(db);
+            let name = lookup.inline_callee_display_name(callee);
             self.structural.push((
                 name,
                 panic_message(&*panic).unwrap_or_else(|| "panicked".to_string()),
@@ -517,7 +501,7 @@ impl Verification {
             // body the structural rules reject could panic too.
             return;
         }
-        let report = count_violations(db, subject);
+        let report = count_violations(lookup, subject);
         for violation in report.violations {
             self.violations
                 .entry(violation.rule)
@@ -606,7 +590,7 @@ struct Stats {
 }
 
 impl Stats {
-    fn function_tree(&mut self, function: &MirFunction<'_>, is_lambda: bool) {
+    fn function_tree(&mut self, function: &MirFunction, is_lambda: bool) {
         if is_lambda {
             self.lambdas += 1;
         }
@@ -618,7 +602,7 @@ impl Stats {
         }
     }
 
-    fn body(&mut self, body: &MirFunctionBody<'_>, arity: usize) {
+    fn body(&mut self, body: &MirFunctionBody, arity: usize) {
         for (index, local) in body.locals.iter().enumerate() {
             match &local.ty {
                 RuntimeTy::Unknown if index == 0 => self.unknown_return += 1,
@@ -657,7 +641,7 @@ impl Stats {
         }
     }
 
-    fn rvalue(&mut self, value: &Rvalue<'_>) {
+    fn rvalue(&mut self, value: &Rvalue) {
         match value {
             Rvalue::Use(operand) => self.operands([operand]),
             Rvalue::Narrow(operand) => {
@@ -740,7 +724,7 @@ impl Stats {
         }
     }
 
-    fn terminator(&mut self, body: &MirFunctionBody<'_>, terminator: &Terminator<'_>) {
+    fn terminator(&mut self, body: &MirFunctionBody, terminator: &Terminator) {
         match terminator {
             Terminator::VirtualCall {
                 args,
@@ -781,7 +765,7 @@ impl Stats {
         }
     }
 
-    fn operands<'o, 'db: 'o>(&mut self, operands: impl IntoIterator<Item = &'o Operand<'db>>) {
+    fn operands<'o>(&mut self, operands: impl IntoIterator<Item = &'o Operand>) {
         self.omitted += operands
             .into_iter()
             .filter(|operand| is_omitted(operand))
@@ -865,7 +849,7 @@ fn sorted_by_count<K: Clone + Ord>(counts: &BTreeMap<K, usize>) -> Vec<(K, usize
     entries
 }
 
-fn is_omitted(operand: &Operand<'_>) -> bool {
+fn is_omitted(operand: &Operand) -> bool {
     matches!(operand, Operand::Constant(Constant::OmittedArg))
 }
 
@@ -879,7 +863,7 @@ fn intrinsic_name(op: IntrinsicOp) -> &'static str {
 }
 
 /// The declared type of the local an operand reads, when it reads one.
-fn operand_ty<'b>(body: &'b MirFunctionBody<'_>, operand: &Operand<'_>) -> Option<&'b RuntimeTy> {
+fn operand_ty<'b>(body: &'b MirFunctionBody, operand: &Operand) -> Option<&'b RuntimeTy> {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => match place {
             Place::Local(local) | Place::Deref(CellId::Local(local)) => {
@@ -892,7 +876,7 @@ fn operand_ty<'b>(body: &'b MirFunctionBody<'_>, operand: &Operand<'_>) -> Optio
 }
 
 /// The kind of type a virtual call's dispatch operand is declared as.
-fn dispatch_kind(body: &MirFunctionBody<'_>, operand: &Operand<'_>) -> &'static str {
+fn dispatch_kind(body: &MirFunctionBody, operand: &Operand) -> &'static str {
     if let Operand::Constant(constant) = operand {
         return match constant {
             Constant::Int(_)

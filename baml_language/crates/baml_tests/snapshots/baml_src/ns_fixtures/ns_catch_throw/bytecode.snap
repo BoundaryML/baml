@@ -28,23 +28,23 @@ function fixtures.catch_throw.CatchWithFallback(x: int) -> string {
   L4:
     load_const "string error"
     throw
-    load_var e
-    is_type string
-    pop_jump_if_true L5
-    load_var2 4 5
-    rethrow
-
-  L5:
-    load_const "caught string"
-    jump L2
     load_var e2
     is_type int
-    pop_jump_if_true L6
+    pop_jump_if_true L5
     load_var2 2 3
     rethrow
 
-  L6:
+  L5:
     load_const "caught int fallback"
+    jump L2
+    load_var e
+    is_type string
+    pop_jump_if_true L6
+    load_var2 4 5
+    rethrow
+
+  L6:
+    load_const "caught string"
     jump L2
 }
 

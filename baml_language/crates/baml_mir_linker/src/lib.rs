@@ -1,0 +1,62 @@
+//! Pure, Salsa-free parallel MIR linker and post-link O2 optimizer over
+//! [`baml_bcu::BcuModule`] artifacts.
+//!
+//! # Pipeline
+//!
+//! 1. **Phase 1 (sequential, O(packages + exports))**: validate module
+//!    integrity and `.bmeta` digests, bind each package's dependency
+//!    [`baml_type::wire::Locator`] table to [`PackageIdx`], compute package
+//!    `$init` topological order (permitting cycles among `$init`-less language
+//!    prelude packages), compute global ID prefix sums, and construct read-only
+//!    canonical export maps.
+//! 2. **Phase 2 (100% parallel via `rayon`)**: resolve every package's imports
+//!    against the read-only export maps, relocate all local tables, MIR bodies,
+//!    and `implements` rules into global ID space, and concatenate in
+//!    deterministic `PackageIdx(0..N)` order into [`LinkedMirProgram`].
+//! 3. **Phase 3 (100% parallel via `rayon`)**: [`optimize`] runs Salsa-free
+//!    open-world coherence devirtualization, cross-package inlining (including
+//!    stdlib `loop_form` substitution and closure inlining), and post-inline
+//!    CFG cleanup.
+
+mod bind;
+mod memory;
+mod optimize;
+mod order;
+mod reducible;
+mod relocate;
+mod types;
+mod validate;
+
+#[cfg(test)]
+mod o2_tests;
+#[cfg(test)]
+mod tests;
+
+pub use optimize::{
+    inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
+    optimize, optimize_with_options,
+};
+pub use types::{
+    LinkedFile, LinkedMirProgram, LinkedPackage, MirLinkError, MirPackageInput, PackageEdge,
+    PackageIdx, PackageKind,
+};
+
+/// Link a closed set of compiled [`baml_bcu::BcuModule`] packages into a
+/// global-ID-addressed [`LinkedMirProgram`].
+pub fn link(
+    inputs: &[MirPackageInput<'_>],
+    root_package: PackageIdx,
+) -> Result<LinkedMirProgram, MirLinkError> {
+    let (meta_digests, bound_deps) = bind::validate_and_bind(inputs, root_package)?;
+    let init_order = order::compute_init_order(inputs)?;
+    let program =
+        relocate::link_and_relocate(inputs, root_package, &meta_digests, &bound_deps, init_order)?;
+
+    if cfg!(debug_assertions)
+        && let Err(err) = program.validate()
+    {
+        panic!("LinkedMirProgram invariant violated after link: {err}");
+    }
+
+    Ok(program)
+}

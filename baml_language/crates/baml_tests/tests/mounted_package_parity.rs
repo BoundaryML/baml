@@ -237,7 +237,7 @@ fn compile_source(user: &str) -> Program {
     assert_no_diagnostic_errors(&db);
     CheckedWorld::collect(&db, package(&db))
         .expect("the world checks")
-        .compile(OPT)
+        .compile_with(OPT, &baml_db::NoCache)
         .expect("source-path compile")
 }
 
