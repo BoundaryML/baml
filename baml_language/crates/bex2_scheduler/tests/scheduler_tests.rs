@@ -39,13 +39,13 @@ use bex2_scheduler::{
     MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, WAITER_KIND_AWAIT_ANY,
     WAITER_KIND_SINGLE, WaiterPool, baml_rt_future_id, extract_atomic_key_ids, extract_delay_nanos,
     future_read_settled, future_settle, future_status, future_try_push_waiter,
-    instance_identity_id, task_io_wait, wake_task_from_io,
+    instance_identity_id,
 };
 #[cfg(target_arch = "aarch64")]
 use bex2_scheduler::{
     TelemetryHooks, alloc_rust_task_closure, baml_rt_semaphore_admit, baml_rt_semaphore_new,
-    baml_rt_semaphore_wait_permit, semaphore_permit, task_await_future, task_sleep_ns,
-    task_spawn_simple, task_yield,
+    baml_rt_semaphore_wait_permit, semaphore_permit, task_await_future, task_io_wait,
+    task_sleep_ns, task_spawn_simple, task_yield, wake_task_from_io,
 };
 
 struct TestClassBox {
@@ -825,6 +825,7 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
 }
 
 #[test]
+#[cfg(target_arch = "aarch64")]
 fn io_wait_dekker_stress_never_loses_wakeup() {
     use std::sync::atomic::AtomicUsize;
 

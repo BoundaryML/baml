@@ -688,6 +688,8 @@ rwe g0 ns_cancel_cascade/cancel_cascade.baml::test:"cancel_after_gc_relocation_s
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"method_sees_class_type_arg_int"
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"method_sees_class_type_arg_string"
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"method_sees_composite_class_type_arg"
+--- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"nested_generic_envelope_reflect_and_json"
+--- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"non_first_self_generic_dispatch"
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"repeated_generic_impl_calls_keep_their_type_args"
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"union_dispatch_generic_class_int"
 --- g0 ns_class_type_args_at_runtime/class_type_args_at_runtime.baml::test:"union_dispatch_generic_class_string"
