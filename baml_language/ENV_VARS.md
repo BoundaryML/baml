@@ -6,7 +6,7 @@
 - `DEV_BAML_<COMPONENT>_*` for dev-only knobs. Users never need these.
 - Standard vars (`NO_COLOR`, `DO_NOT_TRACK`, `AWS_*`) keep their own names.
 - Prefer a CLI flag. Add an env var only if it has to be set before user code runs (bridge loading), or tools that spawn the CLI need it.
-- Booleans: `1/true/yes/on` or `0/false/no/off`. Empty means unset. A bad value is an error.
+- Booleans: `1/true/yes/on` or `0/false/no/off`, in any case, with spaces around them ignored. Empty means unset. A bad value is an error.
 - Order: flag, then env, then project config, then default.
 
 ## Where state lives
