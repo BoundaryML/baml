@@ -326,6 +326,39 @@ struct RootedPendingFinalizer {
     cleanup: bex_external_types::Handle,
 }
 
+/// Shared BEP-042 finalizer queue and in-flight tracking.
+///
+/// Every finalizer enqueued at the end of a collection receives a strictly
+/// increasing sequence ID. Each `collect_garbage` caller records the highest
+/// ID assigned up to the end of its own collection (`target_id`) and does not
+/// return until every finalizer with `min_wait_id < id <= target_id` has
+/// finished running.
+struct FinalizerQueue {
+    next_id: u64,
+    pending: VecDeque<(u64, RootedPendingFinalizer)>,
+    in_flight: rustc_hash::FxHashSet<u64>,
+}
+
+/// Removes an in-flight finalizer ID and wakes waiters even on panic or
+/// cancellation of the draining future.
+struct InFlightFinalizerGuard<'a> {
+    engine: &'a BexEngine,
+    id: u64,
+}
+
+impl Drop for InFlightFinalizerGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self
+            .engine
+            .finalizers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.in_flight.remove(&self.id);
+        drop(state);
+        self.engine.finalizer_done.notify_waiters();
+    }
+}
+
 #[derive(Clone)]
 struct RootedUnhandledSpawnError {
     report_id: usize,
@@ -578,6 +611,7 @@ struct ActiveCall {
         Option<bex_vm::telemetry::ThreadSpawnContext>,
         u64,
         bool,
+        u64,
     )>,
 }
 
@@ -1335,8 +1369,10 @@ pub struct BexEngine {
     /// BEP-042: instances a collection kept alive for their `cleanup`, with
     /// the finalizer to call, rooted as handles inside the pause that found
     /// them so a collection before the drain cannot move them out from under
-    /// the queue.
-    rooted_pending_finalizers: Mutex<VecDeque<RootedPendingFinalizer>>,
+    /// the queue, plus in-flight tracking for concurrent `collect_garbage`
+    /// callers.
+    finalizers: Mutex<FinalizerQueue>,
+    finalizer_done: tokio::sync::Notify,
     unhandled_spawn_state: Mutex<UnhandledSpawnState>,
     unhandled_spawn_delivery: tokio::sync::Mutex<()>,
 
@@ -2557,7 +2593,12 @@ impl BexEngine {
             shutdown_required: AtomicBool::new(true),
             futures: FutureManager::new(futures_permit),
             rooted_unhandled_spawn_errors: Mutex::new(VecDeque::new()),
-            rooted_pending_finalizers: Mutex::new(VecDeque::new()),
+            finalizers: Mutex::new(FinalizerQueue {
+                next_id: 0,
+                pending: VecDeque::new(),
+                in_flight: rustc_hash::FxHashSet::default(),
+            }),
+            finalizer_done: tokio::sync::Notify::new(),
             unhandled_spawn_state: Mutex::new(UnhandledSpawnState {
                 handler: None,
                 queued: VecDeque::new(),
@@ -3540,6 +3581,15 @@ impl BexEngine {
         self: &Arc<Self>,
         reason: &'static str,
     ) -> bex_heap::GcStats {
+        self.collect_garbage_with_reason_for_finalizer(reason, 0)
+            .await
+    }
+
+    async fn collect_garbage_with_reason_for_finalizer(
+        self: &Arc<Self>,
+        reason: &'static str,
+        caller_finalizer_id: u64,
+    ) -> bex_heap::GcStats {
         let cycle = bex_heap::GcCycleProfiler::start();
         #[cfg(not(target_arch = "wasm32"))]
         let park_request_guard = ParkRequestGuard::new(Arc::clone(&self.park_requested));
@@ -3550,7 +3600,7 @@ impl BexEngine {
         // Boxed so a collection's state (roots, forwarding map, statistics) is
         // not laid out inside every call's future: this is awaited from the VM
         // event loop, and a collection is rare and already allocates.
-        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle)).await
+        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle, caller_finalizer_id)).await
     }
 
     async fn collect_garbage_parked(
@@ -3558,6 +3608,7 @@ impl BexEngine {
         reason: &'static str,
         mut heap_guard: HeapGuard<'_>,
         mut cycle: bex_heap::GcCycleProfiler,
+        caller_finalizer_id: u64,
     ) -> bex_heap::GcStats {
         #[cfg(not(target_arch = "wasm32"))]
         let mut gc_telemetry = telemetry_state::GcTelemetry::start(self.telemetry.as_ref());
@@ -3679,10 +3730,18 @@ impl BexEngine {
                 cleanup: self.heap.create_handle(cleanup),
             })
             .collect::<Vec<_>>();
-        self.rooted_pending_finalizers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .extend(pending_finalizers);
+        let finalizer_target_id = {
+            let mut state = self
+                .finalizers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for item in pending_finalizers {
+                state.next_id += 1;
+                let id = state.next_id;
+                state.pending.push_back((id, item));
+            }
+            state.next_id
+        };
 
         self.bex_work.collected(cleanup_version);
         drop(heap_guard);
@@ -3705,11 +3764,12 @@ impl BexEngine {
 
         self.dispatch_unhandled_spawn_errors().await;
 
-        // BEP-042: run the `cleanup` finalizer for every instance this
-        // collection kept alive. The `heap_guard` is dropped (so `call_function`
+        // BEP-042: run and await every `cleanup` finalizer queued up to the end
+        // of this collection. The `heap_guard` is dropped (so `call_function`
         // can acquire a permit); the queue was rooted into handles inside the
         // pause, so a collection between here and the drain is harmless.
-        self.drain_finalizers().await;
+        self.drain_finalizers(finalizer_target_id, caller_finalizer_id)
+            .await;
 
         cycle.finish(&mut stats, reason, &self.heap);
         tracing::debug!(
@@ -3854,6 +3914,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
             timeout: _,
             deadline_ns: _,
             deadline,
@@ -3890,6 +3951,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
         )?;
         self.prepare_cancellation(
             &mut thread,
@@ -4796,6 +4858,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
             timeout: _,
             deadline_ns: _,
             deadline,
@@ -4899,6 +4962,7 @@ impl BexEngine {
             trace_options,
             trace_reservation,
             host_environment,
+            finalizer_id,
         )?;
         self.prepare_cancellation(
             &mut thread,
@@ -5215,6 +5279,7 @@ impl BexEngine {
         options: Option<bex_vm_types::trace::TraceOptionsData>,
         reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
         host_environment: u64,
+        finalizer_id: u64,
     ) -> Result<(), EngineError> {
         let mut context = self.launch_context.clone();
         if let Some(inherited) = inherited {
@@ -5225,12 +5290,16 @@ impl BexEngine {
             }
             context = inherited.context.clone();
             thread.host_environment = inherited.host_environment;
+            thread.finalizer_id = inherited.finalizer_id;
             thread
                 .vm
                 .inherit_hook_suppression(inherited.hook_suppression);
         }
         if host_environment != 0 {
             thread.host_environment = host_environment;
+        }
+        if finalizer_id != 0 {
+            thread.finalizer_id = finalizer_id;
         }
         let options = if let Some(reservation) = reservation {
             // A host/prepared invocation is an independent execution, not the
@@ -5279,6 +5348,7 @@ impl BexEngine {
                 thread.vm.invocation_ancestry(),
                 thread.host_environment,
                 thread.vm.hooks_suppressed(),
+                thread.finalizer_id,
             ));
         }
     }
@@ -5308,6 +5378,7 @@ impl BexEngine {
             ancestry: frame.1.clone(),
             host_environment: frame.2,
             hook_suppression: frame.3,
+            finalizer_id: frame.4,
         })
     }
 
@@ -5650,10 +5721,10 @@ impl BexEngine {
     ///
     /// Allocation spending requests a full collection. Other VMs cooperate
     /// with both automatic and explicit collections through permit renewal.
-    async fn gc_safepoint<T: RootHaver>(
+    async fn gc_safepoint(
         self: &Arc<Self>,
-        mut permit: ActiveHeapPermit<T>,
-    ) -> ActiveHeapPermit<T> {
+        mut permit: ActiveHeapPermit<BexThread>,
+    ) -> ActiveHeapPermit<BexThread> {
         let i_am_checking = self
             .checking_gc
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -5662,8 +5733,10 @@ impl BexEngine {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
             if self.heap.should_gc() {
+                let finalizer_id = permit.finalizer_id;
                 let inactive = permit.release();
-                self.collect_garbage_with_reason("automatic").await;
+                self.collect_garbage_with_reason_for_finalizer("automatic", finalizer_id)
+                    .await;
                 permit = inactive.acquire().await;
             }
             drop(checking);
@@ -5682,6 +5755,10 @@ impl BexEngine {
     /// a `SetOnce`) — calling [`Self::gc_safepoint`] there would do an
     /// extra release-and-reacquire pair around the heuristic for nothing.
     async fn maybe_collect_garbage(self: &Arc<Self>) {
+        self.maybe_collect_garbage_for_finalizer(0).await;
+    }
+
+    async fn maybe_collect_garbage_for_finalizer(self: &Arc<Self>, caller_finalizer_id: u64) {
         let i_am_checking = self
             .checking_gc
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -5689,7 +5766,8 @@ impl BexEngine {
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
             if self.heap.should_gc() {
-                self.collect_garbage_with_reason("automatic").await;
+                self.collect_garbage_with_reason_for_finalizer("automatic", caller_finalizer_id)
+                    .await;
             }
         }
         // If we are not the checker, the actual checker (some other VM) is
@@ -5697,60 +5775,96 @@ impl BexEngine {
         // is permit-released, so they're not blocking that wait.
     }
 
-    /// BEP-042: run the `cleanup` finalizer for each instance the GC kept alive
-    /// during the collection that just completed.
+    /// BEP-042: run and await every `cleanup` finalizer queued up to `target_id`.
     ///
     /// Called immediately after a collection (the GC copied each pending instance
     /// into the survivor space, so it is alive). The collection rooted the queued
-    /// instances into handles before it released the heap, so they stay valid
-    /// across any nested or concurrent collection — `collect_garbage` is `pub` and
-    /// can be called directly, where the `checking_gc` guard is NOT held, so we do
-    /// not rely on it. Each `cleanup` runs as an ordinary function call on the
-    /// real instance (passed by handle, never copied), so it sets the instance's
-    /// run-once latch; a `cleanup` racing on another fiber via an explicit call
-    /// or `defer` is deduped by that latch.
+    /// instances into handles and assigned each a monotonic sequence ID before it
+    /// released the heap, so they stay valid across any nested or concurrent
+    /// collection — `collect_garbage` is `pub` and can be called directly, where
+    /// the `checking_gc` guard is NOT held, so we do not rely on it. Each
+    /// `cleanup` runs as an ordinary function call on the real instance (passed
+    /// by handle, never copied), so it sets the instance's run-once latch.
+    ///
+    /// Popping one finalizer at a time and waiting on any in-flight finalizer
+    /// with `min_wait_id < id <= target_id` guarantees:
+    /// 1. Every ordinary `collect_garbage()` caller (`min_wait_id == 0`) waits
+    ///    until all finalizers queued up to the end of its own collection have
+    ///    finished running — even if a concurrent collector popped them first.
+    /// 2. Re-entrant collections triggered from inside a `cleanup()` body (or a
+    ///    spawned child task it awaits) pass `min_wait_id = finalizer_id`, so
+    ///    they never wait on themselves or older in-flight finalizers (strictly
+    ///    upward wait order eliminates deadlocks) while still draining any new
+    ///    finalizers they discover (`id > min_wait_id`).
     ///
     /// A throwing `cleanup` is logged and swallowed — there is no caller to
     /// propagate to on the GC path, and a bad finalizer must not break the GC
     /// (BEP-042; matches Python's `__del__`).
-    // BUG: a drain takes the WHOLE pending queue, then runs it with an
-    // `await` per finalizer, so overlapping collections break
-    // `baml.sys.collect_garbage`'s promise to run queued finalizers before
-    // returning: when one collection's drain has taken an instance's finalizer
-    // and not yet run it, a second `collect_garbage` finds the queue empty and
-    // returns first. Seen in the shared-engine corpus (any test that forces a
-    // collection, e.g. `ns_cleanup`, is exposed). The fix is for
-    // `collect_garbage` to wait for every finalizer taken up to the end of its
-    // own collection — without a `cleanup` that itself collects waiting on its
-    // own batch.
-    async fn drain_finalizers(self: &Arc<Self>) {
-        // The queue was rooted into handles inside the collection that filled
-        // it (`collect_garbage_parked`), so every pending instance — and the
-        // finalizer of a class declared at run time — stays valid however many
-        // collections a `cleanup` body triggers before its turn.
-        let pending: VecDeque<_> = std::mem::take(
-            &mut *self
-                .rooted_pending_finalizers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner),
-        );
-        for RootedPendingFinalizer { instance, cleanup } in pending {
-            let ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-            // The finalizer is called as the function it is: the collector
-            // read it off the instance's class, so no name is resolved — a
-            // class no host name reaches is finalized like any other.
-            // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
-            // allocate and trigger another collection, which re-enters this
-            // drain — boxing erases the otherwise-infinite future size.
-            let call = Box::pin(self.call_callable_for_runtime(
-                cleanup,
-                vec![sys_types::OpValue::External(BexExternalValue::Handle(
-                    instance,
-                ))],
-                ctx,
-            ));
-            if let Err(e) = call.await {
-                tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
+    async fn drain_finalizers(self: &Arc<Self>, target_id: u64, min_wait_id: u64) {
+        enum DrainAction {
+            Run(u64, RootedPendingFinalizer),
+            Wait,
+            Done,
+        }
+
+        loop {
+            // Register before inspecting queue state so a completion between
+            // dropping the mutex and awaiting cannot be missed.
+            let notified = self.finalizer_done.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
+
+            let action = {
+                let mut state = self
+                    .finalizers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if state
+                    .pending
+                    .front()
+                    .is_some_and(|(id, _)| *id <= target_id)
+                {
+                    let (id, item) = state.pending.pop_front().expect("checked non-empty");
+                    state.in_flight.insert(id);
+                    DrainAction::Run(id, item)
+                } else if state
+                    .in_flight
+                    .iter()
+                    .any(|&id| id > min_wait_id && id <= target_id)
+                {
+                    DrainAction::Wait
+                } else {
+                    DrainAction::Done
+                }
+            };
+
+            match action {
+                DrainAction::Run(id, RootedPendingFinalizer { instance, cleanup }) => {
+                    let _guard = InFlightFinalizerGuard { engine: self, id };
+                    let mut ctx =
+                        FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
+                    ctx.finalizer_id = id.max(min_wait_id);
+                    // The finalizer is called as the function it is: the collector
+                    // read it off the instance's class, so no name is resolved — a
+                    // class no host name reaches is finalized like any other.
+                    // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
+                    // allocate and trigger another collection, which re-enters this
+                    // drain — boxing erases the otherwise-infinite future size.
+                    let call = Box::pin(self.call_callable_for_runtime(
+                        cleanup,
+                        vec![sys_types::OpValue::External(BexExternalValue::Handle(
+                            instance,
+                        ))],
+                        ctx,
+                    ));
+                    if let Err(e) = call.await {
+                        tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
+                    }
+                }
+                DrainAction::Wait => {
+                    notified.await;
+                }
+                DrainAction::Done => return,
             }
         }
     }
@@ -6137,8 +6251,9 @@ impl BexEngine {
                 ),
             )
         });
+        let finalizer_id = thread.finalizer_id;
         let inactive = thread.release();
-        self.maybe_collect_garbage().await;
+        self.maybe_collect_garbage_for_finalizer(finalizer_id).await;
         let mut wait = std::pin::pin!(wait);
         let done = tokio::select! {
             biased;
@@ -6355,6 +6470,7 @@ impl BexEngine {
                     context,
                     thread.vm.hooks_suppressed(),
                     thread.host_environment,
+                    thread.finalizer_id,
                     log_capture.cloned(),
                 )
                 .await?;
@@ -6420,6 +6536,7 @@ impl BexEngine {
         context: btel_types::context::Context,
         hook_suppression: bool,
         host_environment: u64,
+        finalizer_id: u64,
         log_capture: Option<LogCaptureContext>,
     ) -> std::pin::Pin<
         Box<dyn std::future::Future<Output = Result<(), EngineError>> + Send + 'static>,
@@ -6435,6 +6552,7 @@ impl BexEngine {
             context,
             hook_suppression,
             host_environment,
+            finalizer_id,
             log_capture,
         ))
     }
@@ -6461,6 +6579,7 @@ impl BexEngine {
         context: btel_types::context::Context,
         hook_suppression: bool,
         host_environment: u64,
+        finalizer_id: u64,
         log_capture: Option<LogCaptureContext>,
     ) -> Result<(), EngineError> {
         // Count the producer until its task exits, even if its future was
@@ -6510,6 +6629,7 @@ impl BexEngine {
         let mut child_thread =
             BexThread::new_child(child_vm, child_cancel.clone(), name, future_id);
         child_thread.host_environment = host_environment;
+        child_thread.finalizer_id = finalizer_id;
         let inactive = self.heap_permit_manager.new_permit(child_thread).await;
 
         // Return type / throws type are approximated; the future's value is
@@ -6873,6 +6993,7 @@ impl BexEngine {
                                 ancestry: thread.vm.invocation_ancestry(),
                                 host_environment: thread.host_environment,
                                 hook_suppression: thread.vm.hooks_suppressed(),
+                                finalizer_id: thread.finalizer_id,
                             };
                             let host_options = (operation == SysOp::BamlHostCallHostValue)
                                 .then(|| thread.vm.take_host_call_options());
@@ -7495,8 +7616,11 @@ impl BexEngine {
             // collect, drain `cleanup()` finalizers, and only afterward resume
             // the caller.
             let engine = self.clone();
+            let finalizer_id = invocation.state.finalizer_id;
             return SysOpResult::Async(Box::pin(async move {
-                engine.collect_garbage().await;
+                engine
+                    .collect_garbage_with_reason_for_finalizer("explicit", finalizer_id)
+                    .await;
                 Ok(BexExternalValue::Null.into())
             }));
         }

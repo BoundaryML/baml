@@ -1301,6 +1301,9 @@ enum PendingDiag<'db> {
     FunctionFieldNeedsParens {
         expr: ExprId,
     },
+    ExplicitCleanupCall {
+        expr: ExprId,
+    },
     TupleIndexOutOfRange {
         expr: ExprId,
         index: i64,
@@ -7450,6 +7453,16 @@ impl<'db> InferenceContext<'db> {
             if resolved.has_infer()
                 && let Some(interface_member) = self.probe_impl_member(&resolved, member, call)
             {
+                // This fallback intentionally omits recording a member resolution
+                // (see above), so check the explicit-cleanup ban here before
+                // returning `None`.
+                if !self.suppressed(Suppress::MemberProbe)
+                    && self
+                        .declarer_resolution(&interface_member.declarer, member, Receiver::Bound)
+                        .is_some_and(|res| is_cleanup_method_resolution(self.db, &res))
+                {
+                    self.report(PendingDiag::ExplicitCleanupCall { expr: member_expr });
+                }
                 let (ty, bound) = self.interface_member_callee(interface_member, call, true);
                 return (ty, bound, None);
             }
@@ -13747,6 +13760,9 @@ impl<'db> InferenceContext<'db> {
                     ),
                     PendingDiag::FunctionFieldNeedsParens { expr } => {
                         (TirTypeError::FunctionFieldNeedsParens, expr)
+                    }
+                    PendingDiag::ExplicitCleanupCall { expr } => {
+                        (TirTypeError::ExplicitCleanupCall, expr)
                     }
                     PendingDiag::TupleElementAssign { expr } => {
                         (TirTypeError::TupleElementNotAssignable, expr)

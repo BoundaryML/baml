@@ -24,6 +24,7 @@ pub struct InheritedInvocationState {
     pub(crate) ancestry: Option<bex_vm::telemetry::ThreadSpawnContext>,
     pub(crate) host_environment: u64,
     pub(crate) hook_suppression: bool,
+    pub(crate) finalizer_id: u64,
 }
 
 impl InheritedInvocationState {
@@ -121,6 +122,8 @@ pub struct FunctionCallContext {
     pub trace_options: Option<bex_vm_types::trace::TraceOptionsData>,
     pub trace_reservation: Option<std::sync::Arc<bex_vm_types::trace::ReservedSpanData>>,
     pub host_environment: u64,
+    /// Non-zero when invoked by `BexEngine::drain_finalizers` for finalizer `id`.
+    pub(crate) finalizer_id: u64,
     // A relative timeout is consumed at the first runtime binding boundary.
     // All subsequent preparation/execution paths carry only `deadline`.
     pub(crate) timeout: Option<std::time::Duration>,
@@ -185,6 +188,7 @@ impl FunctionCallContextBuilder {
             trace_options: self.trace_options,
             trace_reservation: self.trace_reservation,
             host_environment: self.host_environment,
+            finalizer_id: 0,
             timeout: self.timeout,
             deadline_ns: self.deadline_ns,
             deadline: None,

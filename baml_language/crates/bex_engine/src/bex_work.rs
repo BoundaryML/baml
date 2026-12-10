@@ -389,7 +389,7 @@ impl BexEngine {
         if !self.bex_work.due() {
             return;
         }
-        self.collect_garbage_parked("idle", guard, cycle).await;
+        self.collect_garbage_parked("idle", guard, cycle, 0).await;
     }
 }
 

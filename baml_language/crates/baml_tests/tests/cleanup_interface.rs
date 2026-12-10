@@ -330,174 +330,69 @@ function main() -> string throws never {
 
 #[test]
 fn explicit_cleanup_calls_and_method_values_are_compile_errors() {
-    let cases: &[(&str, &str)] = &[
-        (
-            "direct method call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> void { r.cleanup(); }
-"#,
-        ),
-        (
-            "optional method call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R?) -> void { r?.cleanup(); }
-"#,
-        ),
-        (
-            "defer call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> void {
-    defer { r.cleanup(); }
-}
-"#,
-        ),
-        (
-            "bound method value",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> () -> void throws never { r.cleanup }
-"#,
-        ),
-        (
-            "nested field path bound method value",
-            r#"
+    // Every dispatch form for `baml.Cleanup.cleanup` must emit E0195 — and no
+    // unrelated errors. Inherent `Both.cleanup(true)` must remain allowed.
+    let source = r#"
+interface Tag {}
+class Item { implements Tag {} }
 class R {
     implements baml.Cleanup { function cleanup(self) -> void throws never {} }
 }
 class Holder { r: R }
-function f(h: Holder) -> () -> void throws never { h.r.cleanup }
-"#,
-        ),
-        (
-            "class static UFCS call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> void { R.cleanup(r); }
-"#,
-        ),
-        (
-            "class static method value",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f() -> (R) -> void throws never { R.cleanup }
-"#,
-        ),
-        (
-            "interface qualified call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> void { baml.Cleanup.cleanup(r); }
-"#,
-        ),
-        (
-            "interface qualified method value",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f() -> (R) -> void throws never { baml.Cleanup.cleanup }
-"#,
-        ),
-        (
-            "qualified-as call",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f(r: R) -> void { (R as baml.Cleanup).cleanup(r); }
-"#,
-        ),
-        (
-            "qualified-as method value",
-            r#"
-class R {
-    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
-}
-function f() -> (R) -> void throws never { (R as baml.Cleanup).cleanup }
-"#,
-        ),
-        (
-            "generic bound call",
-            r#"
-function f<T extends baml.Cleanup>(x: T) -> void throws never { x.cleanup(); }
-"#,
-        ),
-        (
-            "generic bound method value",
-            r#"
-function f<T extends baml.Cleanup>(x: T) -> () -> void throws never { x.cleanup }
-"#,
-        ),
-        (
-            "dynamic interface call",
-            r#"
-function f(x: baml.Cleanup) -> void throws never { x.cleanup(); }
-"#,
-        ),
-        (
-            "dynamic interface method value",
-            r#"
-function f(x: baml.Cleanup) -> () -> void throws never { x.cleanup }
-"#,
-        ),
-        (
-            "recursive self.cleanup inside cleanup",
-            r#"
-class R {
-    implements baml.Cleanup {
-        function cleanup(self) -> void throws never {
-            self.cleanup();
-        }
-    }
-}
-"#,
-        ),
-        (
-            "qualified-as on class that also has inherent cleanup",
-            r#"
 class Both {
     function cleanup(self, force: bool) -> void {}
+    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
+}
+class SelfCleanup {
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never { self.cleanup(); }
+    }
+}
+class Box<T extends Tag> {
+    items: T[],
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {}
     }
 }
-function f(b: Both) -> void {
+
+function f_direct(r: R) -> void { r.cleanup(); }
+function f_optional(r: R?) -> void { r?.cleanup(); }
+function f_defer(r: R) -> void { defer { r.cleanup(); } }
+function f_bound_val(r: R) -> () -> void throws never { r.cleanup }
+function f_nested_bound_val(h: Holder) -> () -> void throws never { h.r.cleanup }
+function f_ufcs_call(r: R) -> void { R.cleanup(r); }
+function f_ufcs_val() -> (R) -> void throws never { R.cleanup }
+function f_iface_call(r: R) -> void { baml.Cleanup.cleanup(r); }
+function f_iface_val() -> (R) -> void throws never { baml.Cleanup.cleanup }
+function f_qual_call(r: R) -> void { (R as baml.Cleanup).cleanup(r); }
+function f_qual_val() -> (R) -> void throws never { (R as baml.Cleanup).cleanup }
+function f_generic_call<T extends baml.Cleanup>(x: T) -> void throws never { x.cleanup(); }
+function f_generic_val<T extends baml.Cleanup>(x: T) -> () -> void throws never { x.cleanup }
+function f_dyn_call(x: baml.Cleanup) -> void throws never { x.cleanup(); }
+function f_dyn_val(x: baml.Cleanup) -> () -> void throws never { x.cleanup }
+function f_both_qual(b: Both) -> void {
     b.cleanup(true);
     (Both as baml.Cleanup).cleanup(b);
 }
-"#,
-        ),
-    ];
+function f_infer_var_generic() -> void {
+    let b = Box { items: [] };
+    b.cleanup();
+    b.items.push(Item {});
+}
+"#;
 
-    for (label, source) in cases {
-        let diags = error_diagnostics_for(source);
-        let cleanup_diags: Vec<_> = diags
+    let diags = error_diagnostics_for(source);
+    assert!(
+        diags
             .iter()
-            .filter(|d| d.id == DiagnosticId::ExplicitCleanupCall)
-            .collect();
-        assert_eq!(
-            cleanup_diags.len(),
-            1,
-            "case `{label}` expected exactly one E0195 ExplicitCleanupCall, got:\n{diags:#?}"
-        );
-    }
+            .all(|d| d.id == DiagnosticId::ExplicitCleanupCall),
+        "expected only E0195 ExplicitCleanupCall diagnostics, got:\n{diags:#?}"
+    );
+    assert_eq!(
+        diags.len(),
+        18,
+        "expected 18 E0195 ExplicitCleanupCall diagnostics (1 per banned form), got:\n{diags:#?}"
+    );
 }
 
 #[tokio::test]

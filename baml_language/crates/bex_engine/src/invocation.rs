@@ -303,6 +303,7 @@ mod tests {
                 context.trace_options,
                 context.trace_reservation,
                 context.host_environment,
+                context.finalizer_id,
             )
             .unwrap();
         engine
