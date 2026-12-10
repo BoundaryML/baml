@@ -211,12 +211,26 @@ impl PreparedRuntime {
 }
 
 /// Compile and validate sources without executing package initializers.
-#[allow(clippy::needless_pass_by_value)]
 pub fn prepare(
     root_path: vfs::VfsPath,
     sys_ops: SysOps,
     files: std::collections::HashMap<crate::fs::FsPath, String>,
 ) -> Result<PreparedRuntime, RuntimeError> {
+    prepare_with_source_metadata(root_path, sys_ops, files, |_, _| Ok(()))
+        .map(|(runtime, ())| runtime)
+}
+
+/// Prepare a source runtime and read host metadata from the same checked project.
+#[allow(clippy::needless_pass_by_value)]
+pub fn prepare_with_source_metadata<T>(
+    root_path: vfs::VfsPath,
+    sys_ops: SysOps,
+    files: std::collections::HashMap<crate::fs::FsPath, String>,
+    read_metadata: impl FnOnce(
+        &baml_db::ProjectDatabase,
+        baml_db::SourceRoot,
+    ) -> Result<T, RuntimeError>,
+) -> Result<(PreparedRuntime, T), RuntimeError> {
     let manifest_path =
         root_path
             .join("baml.toml")
@@ -286,11 +300,13 @@ pub fn prepare(
             message: e.to_string(),
         })?;
 
-    Ok(PreparedRuntime {
+    let metadata = read_metadata(&db, root)?;
+    let runtime = PreparedRuntime {
         program,
         sys_ops,
         artifact_telemetry: None,
-    })
+    };
+    Ok((runtime, metadata))
 }
 
 /// Initialize a runtime from a versioned BAML program artifact rather than
