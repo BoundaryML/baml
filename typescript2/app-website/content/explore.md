@@ -490,8 +490,8 @@ brew install baml
 # Install script on macOS or Linux
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
-# Arch Linux
-yay -S baml-bin
+# Arch Linux (AUR)
+paru -S baml-bin  # or: yay -S baml-bin
 ```
 
 ```powershell

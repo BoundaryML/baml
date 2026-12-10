@@ -20,9 +20,11 @@ brew install baml
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 ```
 
-### Arch Linux
+### Arch Linux (AUR)
 
 ```sh
+paru -S baml-bin
+# or
 yay -S baml-bin
 ```
 
