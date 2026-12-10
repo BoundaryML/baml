@@ -1293,3 +1293,392 @@ fn nb93_park_with_nonzero_rust_depth_hard_traps() {
         "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
     );
 }
+
+/// Calling `baml_rt_rust_closure_trampoline` while an outer `AnchorSegment` is
+/// active (e.g. from compiled BAML via `lower_indirect_call`) must bump
+/// `worker.ext.rust_depth` by 1 so attempting to park inside the Rust closure
+/// immediately hard-traps via `baml_rt_park_invalid_state`, and restore
+/// `rust_depth` cleanly on normal return.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
+    unsafe extern "C" fn observe_depth(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let depth = unsafe { (&*worker).ext.rust_depth };
+        if !out.is_null() {
+            unsafe { *out = Value::int(i64::from(depth)) };
+        }
+        worker
+    }
+
+    unsafe extern "C" fn verify_restore_root(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, observe_depth, &[]);
+        let mut observed = Value::NULL;
+        unsafe {
+            bex2_scheduler::baml_rt_rust_closure_trampoline(
+                worker.cast::<std::ffi::c_void>(),
+                &raw const clo,
+                1,
+                &raw mut observed,
+                ptr::null(),
+                0,
+            );
+        }
+        assert_eq!(observed.as_int(), Some(1));
+        assert_eq!(unsafe { (&*worker).ext.rust_depth }, 0);
+        if !out.is_null() {
+            unsafe { *out = observed };
+        }
+        worker
+    }
+
+    if std::env::var_os("BAML_RUST_CLO_TRAP_CHILD").is_some() {
+        unsafe extern "C" fn park_inside_nested_closure(
+            worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            assert_eq!(unsafe { (&*worker).ext.rust_depth }, 1);
+            unsafe { task_yield(worker) }
+        }
+
+        unsafe extern "C" fn caller_root(
+            worker: *mut OSWorker,
+            _args: *const Value,
+            _argc: usize,
+            _out: *mut Value,
+        ) -> *mut OSWorker {
+            // `run_rust_root_task` installed an outer sentinel `AnchorSegment` (`anchor_head != null`).
+            assert!(!unsafe { (&*worker).header.anchor_head }.is_null());
+            assert_eq!(unsafe { (&*worker).ext.rust_depth }, 0);
+            let clo =
+                alloc_rust_task_closure(unsafe { &mut *worker }, park_inside_nested_closure, &[]);
+            let mut out = Value::NULL;
+            unsafe {
+                bex2_scheduler::baml_rt_rust_closure_trampoline(
+                    worker.cast::<std::ffi::c_void>(),
+                    &raw const clo,
+                    1,
+                    &raw mut out,
+                    ptr::null(),
+                    0,
+                );
+            }
+            worker
+        }
+
+        let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker = OSWorker::new(Arc::clone(&rt));
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+        let _ = unsafe { sched.run_rust_root_task(&mut worker, caller_root, ptr::null(), 0) };
+        unreachable!("parking inside nested baml_rt_rust_closure_trampoline must abort");
+    }
+
+    // 1. Non-parking nested closure observes rust_depth == 1 and restores rust_depth == 0.
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, verify_restore_root, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(1));
+    assert_eq!(worker.ext.rust_depth, 0);
+
+    // 2. Parking inside a nested closure hard-traps with rust_depth=1.
+    let exe = std::env::current_exe().expect("current test binary");
+    let out = std::process::Command::new(exe)
+        .env("BAML_RUST_CLO_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "rust_closure_trampoline_under_anchor_enforces_rust_depth",
+            "--nocapture",
+        ])
+        .output()
+        .expect("spawn child test");
+    assert!(
+        !out.status.success(),
+        "child must abort when parking inside anchored baml_rt_rust_closure_trampoline"
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
+    );
+}
+
+/// Spawning in a tight loop from an already-cancelled parent must short-circuit
+/// before allocating any `BexTask` or `BexTaskStack`, returning pre-settled
+/// `FUTURE_CANCELLED` futures that reuse the cached `Cancelled` panic.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
+    static SPAWN_HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
+    static CHILD_BODY_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    fn on_spawn(_parent: *mut BexTask, _child: *mut BexTask) {
+        SPAWN_HOOK_CALLS.fetch_add(1, Ordering::SeqCst);
+    }
+
+    unsafe extern "C" fn unreachable_child(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD_BODY_CALLS.fetch_add(1, Ordering::SeqCst);
+        worker
+    }
+
+    unsafe extern "C" fn cancelled_spawn_loop_root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cur_task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+        assert!(!cur_task.is_null());
+
+        // Cancel the current root task via an external CancelToken before spawning.
+        let tok = bex2_scheduler::CancelTokenInner::new();
+        let cur_gen = unsafe { (*cur_task).generation(Ordering::Acquire) };
+        let mut wakes = Vec::new();
+        unsafe {
+            bex2_scheduler::CancelNode::attach_ext_token(
+                &raw mut (*cur_task).cancel,
+                cur_gen,
+                &tok,
+                &mut wakes,
+            );
+        }
+        let sched = Scheduler::from_worker(unsafe { &*worker }).expect("attached scheduler");
+        assert!(sched.fire_cancel_token(&tok));
+        assert!(unsafe { (*cur_task).is_cancelled() });
+
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, unreachable_child, &[]);
+        unsafe { (&mut *worker).set_global(0, clo) };
+
+        let live_before = sched.tasks.live_count();
+        let arenas_before = sched.stacks.arena_count();
+
+        let mut first_exc_words: Option<[u64; 2]> = None;
+        for i in 0..5_000usize {
+            let cur_clo = unsafe { (&*worker).get_global(0) };
+            let (w_next, fut_val) = unsafe { task_spawn_simple(worker, cur_clo) };
+            worker = w_next;
+            let fut =
+                bex2_scheduler::value_as_future(fut_val).expect("spawn must return FutureObject");
+            assert_eq!(
+                unsafe { future_status(fut) },
+                FUTURE_CANCELLED,
+                "pre-cancelled spawn must return immediately settled FUTURE_CANCELLED"
+            );
+            let (_status, exc, _ctx) = unsafe { future_read_settled(fut) };
+            assert!(exc.is_panic());
+            if i == 0 {
+                first_exc_words = Some(exc.to_words());
+            } else if i == 100 {
+                // Verify GC forwarding of cached_cancelled_panic keeps subsequent spawns valid.
+                unsafe { (&mut *worker).collect(0) };
+                first_exc_words = None;
+            } else if let Some(prev) = first_exc_words {
+                assert_eq!(
+                    exc.to_words(),
+                    prev,
+                    "cancelled spawns without intervening GC should reuse cached Cancelled panic"
+                );
+            }
+        }
+
+        assert_eq!(
+            sched.tasks.live_count(),
+            live_before,
+            "short-circuited spawns must not allocate BexTasks"
+        );
+        assert_eq!(
+            sched.stacks.arena_count(),
+            arenas_before,
+            "short-circuited spawns must not touch BexStackArenaPool"
+        );
+        if !out.is_null() {
+            unsafe { *out = Value::int(5_000) };
+        }
+        worker
+    }
+
+    SPAWN_HOOK_CALLS.store(0, Ordering::SeqCst);
+    CHILD_BODY_CALLS.store(0, Ordering::SeqCst);
+
+    let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    sched.set_telemetry_hooks(TelemetryHooks {
+        on_task_spawn: Some(on_spawn),
+        ..TelemetryHooks::default()
+    });
+
+    let t0 = Instant::now();
+    let res =
+        unsafe { sched.run_rust_root_task(&mut worker, cancelled_spawn_loop_root, ptr::null(), 0) };
+    let elapsed = t0.elapsed();
+
+    assert_eq!(res.as_int(), Some(5_000));
+    assert_eq!(SPAWN_HOOK_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(CHILD_BODY_CALLS.load(Ordering::SeqCst), 0);
+    assert_eq!(sched.stacks.arena_count(), 0);
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "5000 pre-cancelled spawns took too long: {elapsed:?}"
+    );
+}
+
+/// An idle `NativeFutureTask` that cloned its own `Waker` into its future state
+/// forms a self-reference cycle (`nf -> future -> Waker -> nf`). Dropping the
+/// owning `BexScheduler` must break the cycle and drop the future cleanly.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_self_waker_cycle_broken_on_scheduler_drop() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    static POLLED: AtomicBool = AtomicBool::new(false);
+    static DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct SelfWakingIdleFuture {
+        saved_waker: Option<Waker>,
+    }
+
+    impl Future for SelfWakingIdleFuture {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.saved_waker = Some(cx.waker().clone());
+            POLLED.store(true, Ordering::SeqCst);
+            Poll::Pending
+        }
+    }
+
+    impl Drop for SelfWakingIdleFuture {
+        fn drop(&mut self) {
+            DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    unsafe extern "C" fn spawn_self_waking_root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        let sched = Scheduler::from_worker(unsafe { &*worker }).expect("attached scheduler");
+        // Drop the returned handle WITHOUT cancelling, leaving the future idle and
+        // held alive ONLY by its own cloned Waker + the scheduler's live registry.
+        let handle = sched.spawn_native_future_ref(SelfWakingIdleFuture { saved_waker: None });
+        drop(handle);
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while !POLLED.load(Ordering::SeqCst) && Instant::now() < deadline {
+            worker = unsafe { task_yield(worker) };
+        }
+        assert!(
+            POLLED.load(Ordering::SeqCst),
+            "future must be polled once into idle"
+        );
+        assert_eq!(DROPPED.load(Ordering::SeqCst), 0);
+        worker
+    }
+
+    POLLED.store(false, Ordering::SeqCst);
+    DROPPED.store(0, Ordering::SeqCst);
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    {
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+        let _ = unsafe {
+            sched.run_rust_root_task(&mut worker, spawn_self_waking_root, ptr::null(), 0)
+        };
+        assert_eq!(
+            DROPPED.load(Ordering::SeqCst),
+            0,
+            "idle future should still be alive before scheduler drop"
+        );
+    }
+    assert_eq!(
+        DROPPED.load(Ordering::SeqCst),
+        1,
+        "BexScheduler::drop must cancel and drop idle self-waking NativeFutureTask"
+    );
+}
+
+/// A `NativeFutureTask` that panics with a payload whose `Drop` impl ALSO panics
+/// must never unwind out of `poll_on_scheduler_stack` or kill the `OSWorker`.
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_double_panic_payload_does_not_unwind() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    static SURVIVOR_RAN: AtomicBool = AtomicBool::new(false);
+
+    struct PanickingPayload;
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("secondary panic while dropping panic payload");
+        }
+    }
+
+    struct DoublePanicPollFuture;
+    impl Future for DoublePanicPollFuture {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            std::panic::panic_any(PanickingPayload);
+        }
+    }
+
+    unsafe extern "C" fn double_panic_root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let sched = Scheduler::from_worker(unsafe { &*worker }).expect("attached scheduler");
+        let h_bad = sched.spawn_native_future_ref(DoublePanicPollFuture);
+        let h_ok = sched.spawn_native_future_ref(async {
+            SURVIVOR_RAN.store(true, Ordering::SeqCst);
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!h_bad.is_completed() || !h_ok.is_completed()) && Instant::now() < deadline {
+            worker = unsafe { task_yield(worker) };
+        }
+        assert!(h_bad.is_completed());
+        assert!(h_ok.is_completed());
+        assert!(SURVIVOR_RAN.load(Ordering::SeqCst));
+        if !out.is_null() {
+            unsafe { *out = Value::int(1) };
+        }
+        worker
+    }
+
+    SURVIVOR_RAN.store(false, Ordering::SeqCst);
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, double_panic_root, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(1));
+    assert!(SURVIVOR_RAN.load(Ordering::SeqCst));
+}

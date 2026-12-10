@@ -370,9 +370,43 @@ static NATIVE_FUTURE_WAKER_VTABLE: RawWakerVTable = RawWakerVTable::new(
     NativeFutureTask::waker_drop,
 );
 
+/// Drops a caught panic payload without ever allowing a panicking payload `Drop`
+/// to unwind out of an `OSWorker` or `extern "C"` waker/FFI boundary.
+#[cold]
+fn swallow_panic_payload(payload: Box<dyn std::any::Any + Send>) {
+    if let Err(nested) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        drop(payload);
+    })) {
+        // A second panic occurred while dropping the first panic's payload: leak
+        // the secondary payload rather than aborting across an FFI/worker boundary.
+        std::mem::forget(nested);
+    }
+}
+
+/// Runs `f` inside `catch_unwind` and safely swallows any panic payload (including
+/// payloads whose own `Drop` impl panics), returning `None` if `f` panicked.
+#[inline]
+pub(crate) fn catch_unwind_swallow<R>(f: impl FnOnce() -> R) -> Option<R> {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(val) => Some(val),
+        Err(payload) => {
+            swallow_panic_payload(payload);
+            None
+        }
+    }
+}
+
 impl NativeFutureTask {
+    /// Increments the reference count by 1 (caller must already hold a live reference).
+    #[inline]
+    pub(crate) unsafe fn add_ref(ptr: *mut Self) {
+        // SAFETY: Caller holds a live counted reference.
+        unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
+    }
+
     /// Allocates a new [`NativeFutureTask`] initialized in `NF_SCHEDULED` state
-    /// with 2 references (1 for the scheduler queue, 1 for the returned [`NativeFutureHandle`]).
+    /// with 2 references (1 for the scheduler queue, 1 for the returned [`NativeFutureHandle`]),
+    /// plus 1 reference owned by `wake_gate`'s live-task registry while the scheduler is open.
     pub(crate) fn allocate<F>(
         fut: F,
         wake_gate: Arc<SchedulerWakeGate>,
@@ -388,6 +422,8 @@ impl NativeFutureTask {
             future: UnsafeCell::new(Some(Box::pin(fut))),
         });
         let ptr = Box::into_raw(boxed);
+        // SAFETY: `ptr` is valid with 2 live refs; registers an additional ref while gate is open.
+        unsafe { (*ptr).wake_gate.register_native_future(ptr) };
         (ptr, NativeFutureHandle { ptr })
     }
 
@@ -405,11 +441,44 @@ impl NativeFutureTask {
             // decrements happen-before dropping the box.
             fence(Ordering::Acquire);
             // SAFETY: Last reference dropped; `ptr` was allocated with `Box::into_raw`.
-            // Guard with `catch_unwind` (`NB-66`/`NB-75`) so a panicking `Future::drop`
-            // never unwinds across `extern "C"` or kills an `OSWorker`.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Guard with `catch_unwind_swallow` (`NB-66`/`NB-75`) so neither a panicking
+            // `Future::drop` nor a panicking panic-payload `Drop` unwinds across `extern "C"`.
+            let _ = catch_unwind_swallow(|| {
                 unsafe { drop(Box::from_raw(ptr)) };
-            }));
+            });
+        }
+    }
+
+    /// Cancels and drops `nf.future` on scheduler shutdown (or closed `wake_gate`) to
+    /// break any self-waker reference cycle (`nf -> nf.future -> Waker -> nf`).
+    ///
+    /// # Safety
+    /// Caller must hold a live counted reference to `ptr`, and `wake_gate` must already
+    /// be closed (no `OSWorker` will pop `ptr` from any queue).
+    pub(crate) unsafe fn cancel_on_shutdown(ptr: *mut Self) {
+        // SAFETY: Caller holds a live ref.
+        let nf = unsafe { &*ptr };
+        let mut s = nf.state.load(Ordering::Acquire);
+        loop {
+            if (s & (NF_COMPLETED | NF_RUNNING)) != 0 {
+                return;
+            }
+            let next = (s & !(NF_SCHEDULED | NF_NOTIFIED)) | NF_CANCELLED | NF_RUNNING;
+            match nf
+                .state
+                .compare_exchange_weak(s, next, Ordering::AcqRel, Ordering::Acquire)
+            {
+                Ok(_) => {
+                    let _ = catch_unwind_swallow(|| {
+                        // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
+                        drop(unsafe { (*nf.future.get()).take() });
+                    });
+                    // SAFETY: Caller still holds a live reference across completion.
+                    unsafe { Self::finish_completed_from_running(ptr) };
+                    return;
+                }
+                Err(actual) => s = actual,
+            }
         }
     }
 
@@ -511,7 +580,12 @@ impl NativeFutureTask {
                         // SAFETY: Queue owns the newly added reference.
                         if !unsafe { nf.wake_gate.wake_run_item(RunItem::from_native_future(ptr)) }
                         {
-                            unsafe { Self::release_ref(ptr) };
+                            // Scheduler already dropped: drop the future right here to break
+                            // any self-waker cycle before releasing the unscheduled ref.
+                            unsafe {
+                                Self::cancel_on_shutdown(ptr);
+                                Self::release_ref(ptr);
+                            }
                         }
                         return;
                     }
@@ -554,13 +628,14 @@ impl NativeFutureTask {
         };
 
         if cancelled_before_poll {
-            // Guard `Future::drop` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking
-            // `Drop` never unwinds out of `OSWorker` and always transitions to `NF_COMPLETED`.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // Guard `Future::drop` with `catch_unwind_swallow` (`NB-66`/`NB-75`) so neither
+            // a panicking `Drop` nor a panicking panic payload unwinds out of `OSWorker`.
+            let _ = catch_unwind_swallow(|| {
                 // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
                 drop(unsafe { (*nf.future.get()).take() });
-            }));
-            nf.finish_completed_from_running();
+            });
+            // SAFETY: Caller still holds the queue ref across completion.
+            unsafe { Self::finish_completed_from_running(ptr) };
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
             return None;
@@ -574,26 +649,27 @@ impl NativeFutureTask {
         });
         let mut cx = Context::from_waker(&borrowed_waker);
 
-        // Guard `Future::poll` with `catch_unwind` (`NB-66`/`NB-75`) so a panicking native
-        // future (or a `BlockingTask`/`TokioTask` resuming unwind) completes safely without
+        // Guard `Future::poll` with `catch_unwind_swallow` (`NB-66`/`NB-75`) so a panicking
+        // native future (or a panicking panic payload `Drop`) completes safely without
         // unwinding out of the scheduler thread or killing the `OSWorker`.
-        let polled = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let polled = catch_unwind_swallow(|| {
             // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
             match unsafe { (*nf.future.get()).as_mut() } {
                 Some(fut) => fut.as_mut().poll(&mut cx),
                 None => Poll::Ready(()),
             }
-        }));
+        });
 
-        if !matches!(polled, Ok(Poll::Pending)) {
-            // Completed (`Poll::Ready`) or panicked (`Err`): drop future safely while still
+        if !matches!(polled, Some(Poll::Pending)) {
+            // Completed (`Poll::Ready`) or panicked (`None`): drop future safely while still
             // on `scheduler_sp` inside `SAFEPOINT_IN_NATIVE`, transition `NF_RUNNING -> NF_COMPLETED`,
             // release the queue reference, and keep `OSWorker` alive.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = catch_unwind_swallow(|| {
                 // SAFETY: Exclusive `NF_RUNNING` ownership of `nf.future`.
                 drop(unsafe { (*nf.future.get()).take() });
-            }));
-            nf.finish_completed_from_running();
+            });
+            // SAFETY: Caller still holds the queue ref across completion.
+            unsafe { Self::finish_completed_from_running(ptr) };
             // SAFETY: Consumes queue ref.
             unsafe { Self::release_ref(ptr) };
             return None;
@@ -604,11 +680,12 @@ impl NativeFutureTask {
         loop {
             if (s & NF_CANCELLED) != 0 {
                 // Cancelled during poll: drop future safely now and complete!
-                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let _ = catch_unwind_swallow(|| {
                     // SAFETY: Still hold exclusive `NF_RUNNING` ownership of `nf.future`.
                     drop(unsafe { (*nf.future.get()).take() });
-                }));
-                nf.finish_completed_from_running();
+                });
+                // SAFETY: Caller still holds the queue ref across completion.
+                unsafe { Self::finish_completed_from_running(ptr) };
                 // SAFETY: Consumes queue ref.
                 unsafe { Self::release_ref(ptr) };
                 return None;
@@ -643,18 +720,21 @@ impl NativeFutureTask {
     }
 
     #[inline]
-    fn finish_completed_from_running(&self) {
-        let mut s = self.state.load(Ordering::Relaxed);
+    unsafe fn finish_completed_from_running(ptr: *mut Self) {
+        // SAFETY: Caller holds a live ref to `ptr`.
+        let nf = unsafe { &*ptr };
+        let mut s = nf.state.load(Ordering::Relaxed);
         loop {
             let next = (s & !(NF_RUNNING | NF_NOTIFIED | NF_SCHEDULED)) | NF_COMPLETED;
-            match self
+            match nf
                 .state
                 .compare_exchange_weak(s, next, Ordering::AcqRel, Ordering::Relaxed)
             {
-                Ok(_) => return,
+                Ok(_) => break,
                 Err(actual) => s = actual,
             }
         }
+        nf.wake_gate.unregister_native_future(ptr);
     }
 
     /// Returns the static [`RawWakerVTable`] used by [`NativeFutureTask`] wakers.

@@ -63,7 +63,8 @@ use crate::{
         PARK_OP_ATOMIC_WAIT, PARK_OP_AWAIT_ANY, PARK_OP_AWAIT_SLOW, PARK_OP_COLLECT_GARBAGE,
         PARK_OP_COMPLETE, PARK_OP_FINALIZER_NEXT, PARK_OP_IO_WAIT, PARK_OP_NET_WAIT, PARK_OP_NONE,
         PARK_OP_SEMAPHORE_WAIT, PARK_OP_SLEEP, PARK_OP_YIELD, RunItem, TASK_DEAD, TASK_NOTIFIED,
-        TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, pack_state_gen, unpack_task_handle,
+        TASK_PARKED, TASK_PARKING, TASK_RUNNABLE, TASK_RUNNING, catch_unwind_swallow,
+        pack_state_gen, unpack_task_handle,
     },
 };
 
@@ -497,11 +498,17 @@ impl WorkerSlot {
 // SchedulerWakeGate (Lifetime-Safe External Wakeup Bridge)
 // ============================================================================
 
+struct LiveNativeFutures {
+    closed: bool,
+    tasks: std::collections::HashSet<usize>,
+}
+
 /// Lifetime-safe wakeup gate bridging external threads (`NativeFutureTask` wakers,
 /// BEP-092 async future wakers, `bex2_blocking`, GC-finalized [`crate::PermitDropGuard`])
 /// to a [`BexScheduler`].
 pub struct SchedulerWakeGate {
     scheduler: RwLock<Option<*const BexScheduler>>,
+    live_native_futures: Mutex<LiveNativeFutures>,
 }
 
 // SAFETY: Access to the raw scheduler pointer is synchronized by `RwLock`; cleared in `Drop`.
@@ -513,6 +520,10 @@ impl SchedulerWakeGate {
     fn new_unlinked() -> Arc<Self> {
         Arc::new(Self {
             scheduler: RwLock::new(None),
+            live_native_futures: Mutex::new(LiveNativeFutures {
+                closed: false,
+                tasks: std::collections::HashSet::new(),
+            }),
         })
     }
 
@@ -522,6 +533,44 @@ impl SchedulerWakeGate {
 
     fn close(&self) {
         *self.scheduler.write().unwrap() = None;
+    }
+
+    /// Registers a live [`NativeFutureTask`] (taking +1 counted reference owned by
+    /// the registry) so [`BexScheduler::drop`] can cancel idle self-waking futures
+    /// and break `nf -> future -> Waker -> nf` reference cycles.
+    pub(crate) unsafe fn register_native_future(&self, ptr: *mut NativeFutureTask) {
+        let mut state = self.live_native_futures.lock().unwrap();
+        if !state.closed && state.tasks.insert(ptr as usize) {
+            // SAFETY: Caller holds a live ref; registry now owns +1 ref.
+            unsafe { NativeFutureTask::add_ref(ptr) };
+        }
+    }
+
+    /// Unregisters a completed/cancelled [`NativeFutureTask`] and releases the
+    /// registry's counted reference if it was still present.
+    pub(crate) fn unregister_native_future(&self, ptr: *mut NativeFutureTask) {
+        let removed = {
+            let mut state = self.live_native_futures.lock().unwrap();
+            state.tasks.remove(&(ptr as usize))
+        };
+        if removed {
+            // SAFETY: Registry owned +1 counted reference to `ptr`.
+            unsafe { NativeFutureTask::release_ref(ptr) };
+        }
+    }
+
+    /// Marks the registry closed and drains all remaining live [`NativeFutureTask`]
+    /// pointers, transferring each drained pointer's +1 registry reference to caller.
+    fn close_and_drain_native_futures(&self) -> Vec<*mut NativeFutureTask> {
+        let drained = {
+            let mut state = self.live_native_futures.lock().unwrap();
+            state.closed = true;
+            std::mem::take(&mut state.tasks)
+        };
+        drained
+            .into_iter()
+            .map(ptr::with_exposed_provenance_mut)
+            .collect()
     }
 
     /// Wakes `(task, expected_gen)` if the owning [`BexScheduler`] is still alive.
@@ -623,10 +672,10 @@ impl SchedulerWakeGate {
             });
             handle.into_raw()
         } else {
-            // SAFETY: Scheduler dropped; free unscheduled payload to avoid leaks (guarded by `catch_unwind`).
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            // SAFETY: Scheduler dropped; free unscheduled payload safely without unwinding.
+            let _ = catch_unwind_swallow(|| unsafe {
                 drop_fn(data);
-            }));
+            });
             ptr::null_mut()
         }
     }
@@ -713,6 +762,10 @@ pub struct BexScheduler {
     finalizers: FinalizerState,
     telemetry_hooks: Mutex<TelemetryHooks>,
     has_telemetry_hooks: AtomicBool,
+    /// Cached `(exc, ctx)` pair for `RtPanic::Cancelled("task cancelled")` reused across
+    /// fast-cancelled unstarted spawns so cancelled spawn loops avoid repeated panic/stack-trace
+    /// allocations. Traced and forwarded by `visit_scheduler_roots` during STW GC.
+    cached_cancelled_panic: Mutex<Option<(Value, Value)>>,
 }
 
 #[inline]
@@ -770,6 +823,15 @@ unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVi
             .tasks
             .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
+    }
+    if let Ok(mut guard) = scheduler.cached_cancelled_panic.try_lock()
+        && let Some((exc, ctx)) = guard.as_mut()
+    {
+        // SAFETY: Called exclusively during STW GC while all OSWorkers are paused.
+        unsafe {
+            visitor.visit_value(ptr::from_mut(exc), false);
+            visitor.visit_value(ptr::from_mut(ctx), false);
+        }
     }
 }
 
@@ -877,6 +939,7 @@ impl BexScheduler {
             finalizers: FinalizerState::new(),
             telemetry_hooks: Mutex::new(TelemetryHooks::default()),
             has_telemetry_hooks: AtomicBool::new(false),
+            cached_cancelled_panic: Mutex::new(None),
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
@@ -2827,6 +2890,46 @@ impl BexScheduler {
     // Direct-Call C-ABI Spawn (Zero SwitchFrame Switch, Zero Plan Alloc on Plain Spawn)
     // ========================================================================
 
+    /// Returns a cached `(exc, ctx)` pair for `RtPanic::Cancelled("task cancelled")`,
+    /// initializing it on first use. Never holds the lock across GC safepoints.
+    fn get_or_init_cancelled_panic(&self, worker: &mut OSWorker) -> (Value, Value) {
+        if let Some(pair) = *self.cached_cancelled_panic.lock().unwrap() {
+            return pair;
+        }
+        let (exc, ctx) =
+            worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), Value::NULL);
+        let mut guard = self.cached_cancelled_panic.lock().unwrap();
+        *guard.get_or_insert((exc, ctx))
+    }
+
+    /// Immediately settles a freshly allocated `FutureObject` as `FUTURE_CANCELLED`
+    /// reusing the cached `Cancelled` panic, without allocating a `BexTask` or stack.
+    fn finish_pre_cancelled_future(
+        &self,
+        slot: Option<usize>,
+        worker: &mut OSWorker,
+        future_val: Value,
+    ) -> Value {
+        let (live_fut, exc, ctx) =
+            if let Some((exc, ctx)) = *self.cached_cancelled_panic.lock().unwrap() {
+                (future_val, exc, ctx)
+            } else {
+                let mark = worker.root_mark();
+                let r_fut = worker.push_root(future_val);
+                let (exc, ctx) = self.get_or_init_cancelled_panic(worker);
+                let live_fut = worker.get_root(r_fut);
+                worker.pop_roots_to(mark);
+                (live_fut, exc, ctx)
+            };
+        if let Some(fut) = value_as_future(live_fut) {
+            // SAFETY: Newly allocated `FutureObject` not yet published; exclusive settlement.
+            unsafe {
+                self.settle_future_fast(slot, fut, FUTURE_CANCELLED, exc, ctx);
+            }
+        }
+        live_fut
+    }
+
     /// Direct C-ABI `spawn { body }` executed on the caller's `BexTaskStack`
     /// (zero `SwitchFrame` context switch, zero `baml.spawn.Plan` allocation,
     /// zero heap `CancelToken` allocation!).
@@ -2839,9 +2942,20 @@ impl BexScheduler {
         entry_val: Value,
         future_ty_val: Value,
     ) -> Value {
-        self.ensure_workers_started();
         let slot = self.current_worker_slot();
         let parent = worker.ext.current_task.cast::<BexTask>();
+
+        // Fast-path short-circuit when the spawning parent is already cancelled
+        // (and not shielded inside `defer`): skip `BexTask` allocation, `StackPool`,
+        // and `CancelNode` locking completely, returning a pre-settled cancelled Future.
+        if !parent.is_null() && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() }
+        {
+            let ty_opt = extract_type_ptr(future_ty_val);
+            let future_val = worker.alloc_future_val_typed(ptr::null_mut(), ty_opt);
+            return self.finish_pre_cancelled_future(slot, worker, future_val);
+        }
+
+        self.ensure_workers_started();
 
         let mark = worker.root_mark();
         let r_entry = worker.push_root(entry_val);
@@ -2954,6 +3068,20 @@ impl BexScheduler {
 
         let mark = worker.root_mark();
         let r_plan = worker.push_root(plan_val);
+
+        // Fast-path short-circuit when the spawning parent (unless `root`/shielded) or
+        // any attached `CancelToken` is already cancelled: skip `BexTask` allocation,
+        // `StackPool`, and `CancelNode` locking completely.
+        let parent_already_cancelled = !is_root_spawn
+            && !parent.is_null()
+            && unsafe { (*parent).shielded_depth == 0 && (*parent).is_cancelled() };
+        let token_already_cancelled = cancel_tokens.iter().any(|tok| tok.is_cancelled());
+        if parent_already_cancelled || token_already_cancelled {
+            let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
+            worker.pop_roots_to(mark);
+            let future_val = worker.alloc_future_val_typed(ptr::null_mut(), fut_ty);
+            return self.finish_pre_cancelled_future(slot, worker, future_val);
+        }
 
         let Some(child) = self.try_allocate_task_fast(slot) else {
             worker.pop_roots_to(mark);
@@ -3276,9 +3404,8 @@ impl BexScheduler {
         worker: &mut OSWorker,
         task: *mut BexTask,
     ) {
-        let (exc, ctx) =
-            worker.build_panic_with_cause(RtPanic::Cancelled("task cancelled"), Value::NULL);
-        // SAFETY: `task` is non-moving; `t.future` was GC-forwarded during `build_panic_with_cause`.
+        let (exc, ctx) = self.get_or_init_cancelled_panic(worker);
+        // SAFETY: `task` is non-moving; `t.future` was GC-forwarded during `get_or_init_cancelled_panic`.
         let t = unsafe { &mut *task };
         if let Some(fut) = value_as_future(t.future) {
             // SAFETY: Valid `FutureObject`.
@@ -4811,6 +4938,17 @@ impl Drop for BexScheduler {
             self.flush_worker_local_caches(slot);
         }
 
+        // Cancel & drop any remaining idle/self-waking `NativeFutureTask`s so their
+        // embedded `Waker` clones cannot form permanent reference cycles across shutdown.
+        for nf in self.wake_gate.close_and_drain_native_futures() {
+            // SAFETY: `wake_gate` is closed, all OSWorkers have exited, and the drained
+            // registry entry transferred one live counted reference to `nf`.
+            unsafe {
+                NativeFutureTask::cancel_on_shutdown(nf);
+                NativeFutureTask::release_ref(nf);
+            }
+        }
+
         let run_finalizer_queue = self.finalizers.task.swap(ptr::null_mut(), Ordering::AcqRel);
         if !run_finalizer_queue.is_null() {
             // SAFETY: All `OSWorker`s have joined and `wake_gate` is closed.
@@ -4940,10 +5078,10 @@ impl Drop for CAbiNativeFuture {
         if !self.data.is_null() {
             let d = std::mem::replace(&mut self.data, ptr::null_mut());
             let drop_fn = self.drop_fn;
-            // SAFETY: Valid `data` and `drop_fn` called exactly once; guarded by `catch_unwind`.
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            // SAFETY: Valid `data` and `drop_fn` called exactly once; guarded by `catch_unwind_swallow`.
+            let _ = catch_unwind_swallow(|| unsafe {
                 drop_fn(d);
-            }));
+            });
         }
     }
 }
@@ -4971,10 +5109,10 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future(
         current_scheduler().map(|p| unsafe { &*p })
     };
     let Some(sched) = sched_opt else {
-        // SAFETY: Drop unscheduled payload to avoid leaks (guarded by `catch_unwind`).
-        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+        // SAFETY: Drop unscheduled payload safely without unwinding across C ABI.
+        let _ = catch_unwind_swallow(|| unsafe {
             drop_fn(data);
-        }));
+        });
         return ptr::null_mut();
     };
     let handle = sched.spawn_native_future_ref(CAbiNativeFuture {
@@ -5013,10 +5151,10 @@ pub unsafe extern "C" fn baml_rt_spawn_native_future_on_gate(
         let wake_gate = unsafe { &*gate.cast::<SchedulerWakeGate>() };
         return unsafe { wake_gate.spawn_native_future_cabi(data, poll_fn, drop_fn) };
     }
-    // SAFETY: Drop unscheduled payload to avoid leaks (guarded by `catch_unwind`).
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    // SAFETY: Drop unscheduled payload safely without unwinding across C ABI.
+    let _ = catch_unwind_swallow(|| unsafe {
         drop_fn(data);
-    }));
+    });
     ptr::null_mut()
 }
 
