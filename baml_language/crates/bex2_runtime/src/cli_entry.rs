@@ -14,7 +14,7 @@ use std::{
     ffi::{CStr, c_char, c_int},
     io::Write,
     ptr,
-    sync::{Arc, Mutex},
+    sync::Arc,
 };
 
 use baml_type::{Literal, RealizedTy};
@@ -39,32 +39,6 @@ use crate::{
         start_json_parse_from_node, start_json_parse_from_str,
     },
 };
-
-static ARGV_OVERRIDE: Mutex<Option<Vec<String>>> = Mutex::new(None);
-
-/// Returns the configured CLI `argv` override, falling back to `std::env::args()`.
-pub fn argv_snapshot() -> Vec<String> {
-    if let Some(args) = ARGV_OVERRIDE.lock().unwrap().as_ref() {
-        args.clone()
-    } else {
-        std::env::args().collect()
-    }
-}
-
-struct ArgvOverrideGuard(Option<Vec<String>>);
-
-impl ArgvOverrideGuard {
-    fn install(argv: Vec<String>) -> Self {
-        let prev = ARGV_OVERRIDE.lock().unwrap().replace(argv);
-        Self(prev)
-    }
-}
-
-impl Drop for ArgvOverrideGuard {
-    fn drop(&mut self) {
-        *ARGV_OVERRIDE.lock().unwrap() = self.0.take();
-    }
-}
 
 struct SchedulerDetachGuard(Arc<Scheduler>);
 
@@ -274,7 +248,7 @@ pub unsafe fn run_packed_cli(
 
     let maps = unsafe { StackMaps::decode(stack_maps) };
     let mut worker = OSWorker::new_standalone(global_count, maps, unwind_table);
-    let _argv_guard = ArgvOverrideGuard::install(args.to_vec());
+    worker.runtime().set_argv(args.to_vec());
     let scheduler = SchedulerDetachGuard(Scheduler::new(Arc::clone(worker.runtime())));
 
     // 1. Run global package `$init` routine inside a real `BexTask` through the

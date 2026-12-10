@@ -9,7 +9,7 @@ use std::{
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
@@ -246,6 +246,9 @@ pub struct Runtime {
     synthetic_well_known_lock: Mutex<()>,
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<(u32, u32), ThinPtr<RawFunctionObject>>>,
+    /// Optional per-runtime CLI `argv` override configured by embedders or
+    /// `cli_entry`; falls back to `std::env::args()` when `None`.
+    argv: RwLock<Option<Vec<String>>>,
 }
 
 #[inline]
@@ -317,6 +320,7 @@ impl Runtime {
             synthetic_well_known_lock: Mutex::new(()),
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
+            argv: RwLock::new(None),
         });
 
         let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();
@@ -341,6 +345,27 @@ impl Runtime {
     #[inline]
     pub fn static_program(&self) -> *mut c_void {
         self.static_program.load(Ordering::Acquire)
+    }
+
+    /// Configures the CLI `argv` list owned by this [`Runtime`], read by
+    /// `baml.sys.argv()`.
+    pub fn set_argv(&self, args: Vec<String>) {
+        *self.argv.write().unwrap_or_else(PoisonError::into_inner) = Some(args);
+    }
+
+    /// Returns this [`Runtime`]'s configured CLI `argv`, falling back to
+    /// `std::env::args().collect()` when [`Runtime::set_argv`] has not been called.
+    pub fn argv(&self) -> Vec<String> {
+        if let Some(args) = self
+            .argv
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            args.clone()
+        } else {
+            std::env::args().collect()
+        }
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].

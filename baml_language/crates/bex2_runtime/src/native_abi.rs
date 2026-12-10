@@ -190,10 +190,15 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bigint(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_argv_visit(
+    worker: *mut OSWorker,
     user_data: *mut c_void,
     push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
 ) {
-    let args = crate::cli_entry::argv_snapshot();
+    let args = if worker.is_null() {
+        std::env::args().collect()
+    } else {
+        unsafe { &*worker }.runtime().argv()
+    };
     for arg in &args {
         unsafe { push_fn(user_data, arg.as_ptr(), arg.len()) };
     }
