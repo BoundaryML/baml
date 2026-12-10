@@ -182,16 +182,15 @@ function main() -> int {
 }
 ",
     );
+    let source = Path::new("baml_src").join("main.baml");
+    let function = format!("`user.untested` ({}:3)", source.display());
     let built = common::baml_cli();
     let run = |args: &[&str], unsafe_compilation| {
         let env = [("BAML_UNSAFE_COMPILATION", unsafe_compilation)];
         let output = run_baml_cli_with_env(&built, tmp.path(), args, &env);
         let [stdout, stderr] =
             [output.stdout, output.stderr].map(|out| String::from_utf8(out).unwrap());
-        assert!(
-            stderr.contains("`user.untested` (baml_src/main.baml:3)"),
-            "{stderr}"
-        );
+        assert!(stderr.contains(&function), "{stderr}");
         assert!(!stderr.contains("panicked"), "{stderr}");
         (output.status.success(), stdout, stderr)
     };
