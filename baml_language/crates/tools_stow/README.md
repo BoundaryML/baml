@@ -81,6 +81,7 @@ Crate names must follow: `<namespace>_<word>` or `<namespace>_<prefix>_<word>`
 - `myapp_core` - simple crate name
 - `myapp_api_client` - prefixed name (requires "api" in `approved_prefixes`)
 - `myapp_core_types` - auto-allowed `_types` suffix
+- `myapp_core_macros` - auto-allowed `_macros` suffix
 - `myapp_core_tests` - auto-allowed `_tests` suffix
 
 ### 4. Test Crate Pairing

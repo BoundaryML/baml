@@ -19,9 +19,7 @@ use std::{
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
-use bex2_abi::{
-    AnchorSegment, STACK_MAP_VALUE, VALUE_SIZE, WORD_SIZE, value_from_parts, value_to_parts,
-};
+use bex2_abi::{AnchorSegment, STACK_MAP_VALUE, VALUE_SIZE, WORD_SIZE};
 use bex2_heap::{RootVisitor, StackMaps};
 use bex2_heap_types::Value;
 
@@ -887,16 +885,22 @@ pub const SWITCH_FRAME_SIZE: usize = size_of::<SwitchFrame>();
 impl SwitchFrame {
     /// Writes a BAML [`Value`] into the `(res_hdr, res_pay)` return slot.
     #[inline]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "a word is 64 bits on every target the scheduler switches tasks on"
+    )]
     pub fn set_result(&mut self, val: Value) {
-        let (hdr, pay) = value_to_parts(val);
-        self.res_hdr = hdr;
-        self.res_pay = pay;
+        // The slot is two plain words: a suspended call that returns no
+        // value leaves scalars in it.
+        let [hdr, pay] = val.to_words();
+        self.res_hdr = hdr as usize;
+        self.res_pay = pay as usize;
     }
 
     /// Reads the `(res_hdr, res_pay)` return slot as a [`Value`].
     #[inline]
     pub const fn result_value(&self) -> Value {
-        value_from_parts(self.res_hdr, self.res_pay)
+        unsafe { Value::from_words([self.res_hdr as u64, self.res_pay as u64]) }
     }
 }
 

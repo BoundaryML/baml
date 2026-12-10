@@ -23,6 +23,7 @@ workspace = true
 
 [dependencies]
 baml_type = { workspace = true, default-features = false }
+bex2_abi_macros = { workspace = true }
 bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 borsh = { workspace = true }

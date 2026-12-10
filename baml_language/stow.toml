@@ -32,7 +32,7 @@
 #                          the edge to the value is hidden (implied by the key)
 #                          Example: baml_builtins = ["baml_builtins_macros"]
 #
-# Auto-allowed naming suffixes: _types, _test, _tests (no prefix needed)
+# Auto-allowed naming suffixes: _types, _macros, _test, _tests (no prefix needed)
 # Auto-allowed dependency access: _test/_tests crates
 # Ignore crates by name pattern (glob)
 # ignore_crates = ["sdk_test_*"]
@@ -334,9 +334,9 @@ link_crates = ["baml_type", "sys_types"]
 # bex2 multi-worker AOT runtime namespace configuration
 [[namespaces]]
 name = "bex2"
-# Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_io_core, bex2_telemetry
+# Approved crates: bex2_heap_types, bex2_heap_types_macros, bex2_heap, bex2_abi, bex2_abi_macros, bex2_scheduler, bex2_runtime, bex2_netpoll, bex2_blocking, bex2_async_io, bex2_tokio_compat, bex2_io_core, bex2_telemetry
 approved_prefixes = ["heap"]
-approved_suffixes = ["heap_types_macros", "io_core", "async_io", "tokio_compat"]
+approved_suffixes = ["io_core", "async_io", "tokio_compat"]
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_*"

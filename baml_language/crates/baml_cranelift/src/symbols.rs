@@ -6,6 +6,7 @@ use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
+    runtime_functions::{AbiClass, RuntimeConditions, RuntimeFunctionClass, RuntimeFunctions},
 };
 use bex2_heap_types::SmallStringObject;
 use cranelift_codegen::{
@@ -35,6 +36,8 @@ pub(crate) struct RuntimeCallSpec {
     /// `rt_func_id` directly so `mutator.header.anchor_{sp,pc,fp}` is populated.
     pub anchor_func_id: Option<CraneliftFuncId>,
     pub sig: Signature,
+    /// What a call can do to the calling task.
+    pub class: RuntimeFunctionClass,
 }
 
 impl RuntimeCallSpec {
@@ -46,164 +49,6 @@ impl RuntimeCallSpec {
             None => self.rt_func_id,
         }
     }
-}
-
-/// All `baml_rt_*` C-ABI runtime helpers imported by compiled code.
-#[derive(Debug, Clone)]
-pub(crate) struct RuntimeFuncs {
-    pub init_static_metadata: RuntimeCallSpec,
-    pub alloc: RuntimeCallSpec,
-    pub alloc_instance: RuntimeCallSpec,
-    pub alloc_string: RuntimeCallSpec,
-    pub alloc_array: RuntimeCallSpec,
-    pub alloc_map: RuntimeCallSpec,
-    pub alloc_tuple: RuntimeCallSpec,
-    pub alloc_closure: RuntimeCallSpec,
-    pub alloc_cell: RuntimeCallSpec,
-    pub alloc_bound_method: RuntimeCallSpec,
-    pub safepoint_or_overflow: RuntimeCallSpec,
-    pub safepoint_poll: RuntimeCallSpec,
-    pub driver_resume: RuntimeCallSpec,
-
-    pub string_concat: RuntimeCallSpec,
-    pub string_len: RuntimeCallSpec,
-    pub string_byte_len: RuntimeCallSpec,
-    pub string_slice: RuntimeCallSpec,
-    pub string_chars: RuntimeCallSpec,
-    pub string_eq: RuntimeCallSpec,
-    pub string_cmp: RuntimeCallSpec,
-    pub string_to_utf8: RuntimeCallSpec,
-    pub string_from_utf8: RuntimeCallSpec,
-    pub value_to_string: RuntimeCallSpec,
-    pub value_to_string_default: RuntimeCallSpec,
-    pub stack_trace_to_string: RuntimeCallSpec,
-    pub error_context_to_string: RuntimeCallSpec,
-
-    pub bytes_from_raw: RuntimeCallSpec,
-    pub bytes_zeroes: RuntimeCallSpec,
-    pub bytes_concat: RuntimeCallSpec,
-    pub bytes_slice: RuntimeCallSpec,
-    pub bytes_to_string_lossy: RuntimeCallSpec,
-    pub bytes_sort: RuntimeCallSpec,
-
-    pub array_get: RuntimeCallSpec,
-    pub array_set: RuntimeCallSpec,
-    pub array_push: RuntimeCallSpec,
-    pub task_report: RuntimeCallSpec,
-    pub task_stack: RuntimeCallSpec,
-    pub array_pop: RuntimeCallSpec,
-    pub array_clear: RuntimeCallSpec,
-    pub array_slice: RuntimeCallSpec,
-    pub array_join: RuntimeCallSpec,
-    pub array_reverse: RuntimeCallSpec,
-    pub array_concat: RuntimeCallSpec,
-    pub array_filled: RuntimeCallSpec,
-    pub array_is_primitive: RuntimeCallSpec,
-    pub cleanup_begin: RuntimeCallSpec,
-    pub array_primitive_sort: RuntimeCallSpec,
-    pub array_remove_at: RuntimeCallSpec,
-    pub array_insert: RuntimeCallSpec,
-    pub array_splice: RuntimeCallSpec,
-
-    pub map_has: RuntimeCallSpec,
-    pub map_get_or_null: RuntimeCallSpec,
-    pub map_get: RuntimeCallSpec,
-    pub map_set: RuntimeCallSpec,
-    pub map_remove: RuntimeCallSpec,
-    pub map_clear: RuntimeCallSpec,
-    pub map_entries: RuntimeCallSpec,
-    pub map_entry_at: RuntimeCallSpec,
-    pub map_get_or_insert: RuntimeCallSpec,
-
-    pub value_eq: RuntimeCallSpec,
-    pub compare_structural_default: RuntimeCallSpec,
-    pub hash_structural_default: RuntimeCallSpec,
-    pub dispatch_binary_op: RuntimeCallSpec,
-    pub deep_copy: RuntimeCallSpec,
-    pub is_truthy: RuntimeCallSpec,
-    pub is_type: RuntimeCallSpec,
-    pub eval_type_template: RuntimeCallSpec,
-    pub current_package: RuntimeCallSpec,
-    pub call_any_prepare: RuntimeCallSpec,
-    pub array_raw_slice: RuntimeCallSpec,
-    pub call_any_check_ret: RuntimeCallSpec,
-    pub alloc_realized_func: RuntimeCallSpec,
-    pub callable_type_args: RuntimeCallSpec,
-    pub make_virtual_func: RuntimeCallSpec,
-    pub make_virtual_bound_method: RuntimeCallSpec,
-    pub alloc_bound_method_typed: RuntimeCallSpec,
-    pub specialize_callable: RuntimeCallSpec,
-    pub satisfies_bound: RuntimeCallSpec,
-    pub virtual_resolve: RuntimeCallSpec,
-    pub virtual_field_get: RuntimeCallSpec,
-    pub virtual_field_set: RuntimeCallSpec,
-
-    pub throw: RuntimeCallSpec,
-    pub rethrow: RuntimeCallSpec,
-    pub preserve_error_context: RuntimeCallSpec,
-    pub trap: RuntimeCallSpec,
-    pub unimplemented_native_stdlib: RuntimeCallSpec,
-
-    pub eprintln: RuntimeCallSpec,
-
-    pub fmod: RuntimeCallSpec,
-
-    pub json_parse: RuntimeCallSpec,
-    pub json_to: RuntimeCallSpec,
-    pub json_stringify: RuntimeCallSpec,
-    pub json_from: RuntimeCallSpec,
-
-    // ── Bigint operations ────────────────────────────────────────────────
-    pub bigint_from_i64: RuntimeCallSpec,
-    pub bigint_from_le_bytes: RuntimeCallSpec,
-    pub bigint_binop: RuntimeCallSpec,
-    pub bigint_cmp: RuntimeCallSpec,
-    pub bigint_neg: RuntimeCallSpec,
-
-    // ── Concurrency & scheduler primitives ───────────────────────────────
-    pub shield_enter: RuntimeCallSpec,
-    pub shield_exit: RuntimeCallSpec,
-
-    pub spawn_closure: RuntimeCallSpec,
-    pub spawn_plan_direct: RuntimeCallSpec,
-    pub yield_task: RuntimeCallSpec,
-    pub await_slow: RuntimeCallSpec,
-    pub await_any: RuntimeCallSpec,
-    pub sleep: RuntimeCallSpec,
-    pub collect_garbage: RuntimeCallSpec,
-    pub sync_atomic_wait: RuntimeCallSpec,
-    pub semaphore_wait_permit: RuntimeCallSpec,
-
-    pub future_cancel: RuntimeCallSpec,
-    pub future_state: RuntimeCallSpec,
-    pub future_id: RuntimeCallSpec,
-
-    pub cancel_token_new: RuntimeCallSpec,
-    pub cancel_token_any: RuntimeCallSpec,
-    pub cancel_token_cancel: RuntimeCallSpec,
-    pub cancel_token_is_cancelled: RuntimeCallSpec,
-
-    pub semaphore_new: RuntimeCallSpec,
-    pub semaphore_capacity: RuntimeCallSpec,
-    pub semaphore_active_count: RuntimeCallSpec,
-    pub semaphore_queued_count: RuntimeCallSpec,
-    pub semaphore_admit: RuntimeCallSpec,
-    pub semaphore_admitted: RuntimeCallSpec,
-    pub permit_release: RuntimeCallSpec,
-
-    pub sync_held: RuntimeCallSpec,
-    pub sync_enter: RuntimeCallSpec,
-    pub sync_exit: RuntimeCallSpec,
-
-    /// Optional BEP-092 async C-ABI hooks exported by `bex2_runtime/src/native_abi.rs`.
-    pub native_abi: Option<NativeAbiRuntimeFuncs>,
-}
-
-/// Optional BEP-092 async C-ABI hooks exported by `bex2_scheduler` / `bex2_runtime`.
-#[derive(Debug, Clone)]
-pub(crate) struct NativeAbiRuntimeFuncs {
-    /// Stack-safe naked stub switching to `OSWorker.scheduler_sp` before polling.
-    pub async_await: RuntimeCallSpec,
 }
 
 /// Constructs a C-ABI [`AbiParam`], attaching `uext` (`ArgumentExtension::Uext`)
@@ -218,628 +63,74 @@ fn c_abi_param(ty: ir::Type) -> AbiParam {
     }
 }
 
-impl RuntimeFuncs {
-    /// Declares all `baml_rt_*` imports (and conditionally `baml_native_rt_*`
-    /// async hooks) and their anchor stubs in `module`.
-    pub(crate) fn declare<M: Module>(
-        module: &mut M,
-        c_conv: CallConv,
-        needs_native_async: bool,
-    ) -> EmitResult<Self> {
-        fn decl_raw<M: Module>(
-            module: &mut M,
-            c_conv: CallConv,
-            name: &str,
-            params: &[ir::Type],
-            rets: &[ir::Type],
-            needs_anchor: bool,
-        ) -> EmitResult<RuntimeCallSpec> {
-            let mut sig = Signature::new(c_conv);
-            for &p in params {
-                sig.params.push(c_abi_param(p));
-            }
-            for &r in rets {
-                sig.returns.push(c_abi_param(r));
-            }
-            let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
-            let anchor_func_id = if needs_anchor {
-                let stub_name = format!("__baml_anchor_{name}");
+const fn clif_type(class: AbiClass) -> ir::Type {
+    match class {
+        AbiClass::I64 => types::I64,
+        AbiClass::I32 => types::I32,
+        AbiClass::I8 => types::I8,
+        AbiClass::F64 => types::F64,
+    }
+}
+
+/// All `baml_rt_*` C-ABI runtime helpers imported by compiled code: one
+/// field per entry of the list in [`bex2_abi::runtime_functions`].
+pub(crate) type RuntimeFuncs = RuntimeFunctions<RuntimeCallSpec>;
+
+/// Declares the runtime functions and their anchor stubs in `module`, in the
+/// order they are listed.
+fn declare_runtime_functions<M: Module>(
+    module: &mut M,
+    c_conv: CallConv,
+    conditions: RuntimeConditions,
+) -> EmitResult<RuntimeFuncs> {
+    RuntimeFuncs::declare(conditions, |function| {
+        let abi_params = |classes: &[AbiClass]| {
+            classes
+                .iter()
+                .map(|&class| c_abi_param(clif_type(class)))
+                .collect()
+        };
+        let sig = Signature {
+            params: abi_params(function.parameters),
+            returns: abi_params(function.returns),
+            call_conv: c_conv,
+        };
+        let rt_func_id = module.declare_function(function.name, Linkage::Import, &sig)?;
+        let anchor_func_id = match function.class {
+            RuntimeFunctionClass::Anchored => {
+                let stub_name = format!("__baml_anchor_{}", function.name);
                 Some(module.declare_function(&stub_name, Linkage::Local, &sig)?)
-            } else {
-                None
-            };
-            Ok(RuntimeCallSpec {
-                rt_func_id,
-                anchor_func_id,
-                sig,
-            })
-        }
-
-        let p = types::I64;
-        let i32_t = types::I32;
-        let i8_t = types::I8;
-        let f64_t = types::F64;
-
-        // Naked `return_to_scheduler` stubs: NEVER wrapped in anchor stubs so
-        // SwitchFrame sits directly below the compiled BAML caller frame!
-        let yield_task = decl_raw(module, c_conv, "baml_rt_yield", &[], &[], false)?;
-        let await_slow = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_await_slow",
-            &[p, p, p],
-            &[p, p],
-            false,
-        )?;
-        let await_any = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_await_any",
-            &[p, p, p],
-            &[p, p],
-            false,
-        )?;
-        let sleep = decl_raw(module, c_conv, "baml_rt_sleep", &[p, p, p], &[p, p], false)?;
-        let collect_garbage =
-            decl_raw(module, c_conv, "baml_rt_collect_garbage", &[p], &[], false)?;
-        let sync_atomic_wait = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_sync_atomic_wait",
-            &[p, p, p],
-            &[p, p],
-            false,
-        )?;
-        let semaphore_wait_permit = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_semaphore_wait_permit",
-            &[p, p, p],
-            &[p, p],
-            false,
-        )?;
-
-        let unimplemented_native_stdlib = decl_raw(
-            module,
-            c_conv,
-            "baml_rt_unimplemented_native_stdlib",
-            &[p, p, p, p],
-            &[],
-            true,
-        )?;
-
-        let native_abi = if needs_native_async {
-            Some(NativeAbiRuntimeFuncs {
-                async_await: decl_raw(
-                    module,
-                    c_conv,
-                    "baml_rt_async_await",
-                    &[p, p],
-                    &[p, p],
-                    false,
-                )?,
-            })
-        } else {
-            None
+            }
+            RuntimeFunctionClass::NeverSafepoint | RuntimeFunctionClass::Suspends => None,
         };
-
-        let mut decl = |name: &'static str,
-                        params: &[ir::Type],
-                        ret: Option<ir::Type>,
-                        needs_anchor: bool|
-         -> EmitResult<RuntimeCallSpec> {
-            let rets: &[ir::Type] = match &ret {
-                Some(r) => std::slice::from_ref(r),
-                None => &[],
-            };
-            decl_raw(module, c_conv, name, params, rets, needs_anchor)
-        };
-
-        Ok(Self {
-            // Called directly from C inside `baml_program_init` before any BAML
-            // frame exists (`anchor_head == NULL`); internal heap allocations in
-            // `install_well_known` root explicitly on `OSWorker::root_stack`.
-            init_static_metadata: decl(
-                "baml_rt_init_static_metadata",
-                &[p, p, p, p, p, p],
-                None,
-                false,
-            )?,
-            alloc: decl("baml_rt_alloc", &[p, p], Some(p), true)?,
-            alloc_instance: decl("baml_rt_alloc_instance", &[p, p, p], None, true)?,
-            alloc_string: decl("baml_rt_alloc_string", &[p, p, p, p], None, true)?,
-            alloc_array: decl("baml_rt_alloc_array", &[p, p, p, p], None, true)?,
-            alloc_map: decl("baml_rt_alloc_map", &[p, p, p, p, p], None, true)?,
-            alloc_tuple: decl("baml_rt_alloc_tuple", &[p, p, p, p, p], None, true)?,
-            alloc_closure: decl(
-                "baml_rt_alloc_closure",
-                &[p, p, p, p, p, p, p, p, p],
-                None,
-                true,
-            )?,
-            alloc_cell: decl("baml_rt_alloc_cell", &[p, p, p, p], None, true)?,
-            alloc_bound_method: decl(
-                "baml_rt_alloc_bound_method",
-                &[p, p, p, p, p, p, p],
-                None,
-                true,
-            )?,
-            safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
-            safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
-            driver_resume: decl(
-                "baml_rt_driver_resume",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-
-            string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
-            string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
-            string_byte_len: decl("baml_rt_string_byte_len", &[p, p], Some(p), false)?,
-            string_slice: decl("baml_rt_string_slice", &[p, p, p, p, p, p], None, true)?,
-            string_chars: decl("baml_rt_string_chars", &[p, p, p, p], None, true)?,
-            string_eq: decl("baml_rt_string_eq", &[p, p, p, p], Some(i8_t), false)?,
-            string_cmp: decl("baml_rt_string_cmp", &[p, p, p, p], Some(p), false)?,
-            string_to_utf8: decl("baml_rt_string_to_utf8", &[p, p, p, p], None, true)?,
-            string_from_utf8: decl("baml_rt_string_from_utf8", &[p, p, p, p], None, true)?,
-            value_to_string: decl(
-                "baml_rt_value_to_string_start",
-                &[p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            value_to_string_default: decl(
-                "baml_rt_value_to_string_default_start",
-                &[p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            stack_trace_to_string: decl(
-                "baml_rt_stack_trace_to_string",
-                &[p, p, p, p],
-                None,
-                true,
-            )?,
-            error_context_to_string: decl(
-                "baml_rt_error_context_to_string_start",
-                &[p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-
-            bytes_from_raw: decl("baml_rt_bytes_from_raw", &[p, p, p, p], None, true)?,
-            bytes_zeroes: decl("baml_rt_bytes_zeroes", &[p, p, p], None, true)?,
-            bytes_concat: decl("baml_rt_bytes_concat", &[p, p, p, p, p, p], None, true)?,
-            bytes_slice: decl("baml_rt_bytes_slice", &[p, p, p, p, p, p], None, true)?,
-            bytes_to_string_lossy: decl(
-                "baml_rt_bytes_to_string_lossy",
-                &[p, p, p, p],
-                None,
-                true,
-            )?,
-            bytes_sort: decl("baml_rt_bytes_sort", &[p, p, p], None, true)?,
-
-            array_get: decl("baml_rt_array_get", &[p, p, p, p, p], None, true)?,
-            array_set: decl("baml_rt_array_set", &[p, p, p, p, p, p], None, true)?,
-            array_push: decl("baml_rt_array_push", &[p, p, p, p, p], Some(p), true)?,
-            task_report: decl("baml_rt_task_report", &[p], None, true)?,
-            task_stack: decl("baml_rt_task_stack", &[p], None, true)?,
-            array_pop: decl("baml_rt_array_pop", &[p, p, p, p], None, true)?,
-            array_clear: decl("baml_rt_array_clear", &[p, p, p], None, true)?,
-            array_slice: decl("baml_rt_array_slice", &[p, p, p, p, p, p], None, true)?,
-            array_join: decl(
-                "baml_rt_array_join_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            array_reverse: decl("baml_rt_array_reverse", &[p, p, p, p], None, true)?,
-            array_concat: decl("baml_rt_array_concat", &[p, p, p, p, p, p], None, true)?,
-            array_filled: decl("baml_rt_array_filled", &[p, p, p, p, p, p], None, true)?,
-            array_is_primitive: decl("baml_rt_array_is_primitive", &[p, p], Some(p), false)?,
-            cleanup_begin: decl("baml_rt_cleanup_begin", &[p, p], Some(p), false)?,
-            array_primitive_sort: decl("baml_rt_array_primitive_sort", &[p, p, p, p], None, true)?,
-            array_remove_at: decl("baml_rt_array_remove_at", &[p, p, p, p, p], None, true)?,
-            array_insert: decl("baml_rt_array_insert", &[p, p, p, p, p, p], Some(p), true)?,
-            array_splice: decl("baml_rt_array_splice", &[p, p, p, p, p, p, p], None, true)?,
-
-            map_has: decl(
-                "baml_rt_map_has_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            map_get_or_null: decl(
-                "baml_rt_map_get_or_null_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            map_get: decl(
-                "baml_rt_map_get_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            map_set: decl(
-                "baml_rt_map_set_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            map_remove: decl(
-                "baml_rt_map_remove_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            map_clear: decl("baml_rt_map_clear", &[p, p, p], None, true)?,
-            map_entries: decl("baml_rt_map_entries", &[p, p, p, p], None, true)?,
-            map_entry_at: decl("baml_rt_map_entry_at", &[p, p, p, p, p], None, true)?,
-            map_get_or_insert: decl(
-                "baml_rt_map_get_or_insert_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-
-            value_eq: decl(
-                "baml_rt_value_eq_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            compare_structural_default: decl(
-                "baml_rt_compare_structural_default_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            hash_structural_default: decl(
-                "baml_rt_hash_structural_default_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            dispatch_binary_op: decl(
-                "baml_rt_dispatch_binary_op_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            deep_copy: decl("baml_rt_deep_copy", &[p, p, p, p], None, true)?,
-            is_truthy: decl("baml_rt_is_truthy", &[p, p], Some(i8_t), false)?,
-            is_type: decl("baml_rt_is_type", &[p, p, p, p], Some(i8_t), false)?,
-            eval_type_template: decl("baml_rt_eval_type_template", &[p, p, p, p, p], None, true)?,
-            current_package: decl("baml_rt_current_package", &[p, p, p], None, true)?,
-            call_any_prepare: decl(
-                "baml_rt_call_any_prepare",
-                &[p, p, p, p, p, p, p],
-                Some(p),
-                true,
-            )?,
-            array_raw_slice: decl("baml_rt_array_raw_slice", &[p, p, p], Some(p), false)?,
-            call_any_check_ret: decl("baml_rt_call_any_check_ret", &[p, p, p, p, p], None, true)?,
-            alloc_realized_func: decl("baml_rt_alloc_realized_func", &[p, p, p, p, p], None, true)?,
-            callable_type_args: decl("baml_rt_callable_type_args", &[p, p, p], Some(p), false)?,
-            make_virtual_func: decl(
-                "baml_rt_make_virtual_func",
-                &[p, p, p, p, p, p, i32_t, p, p, p],
-                None,
-                true,
-            )?,
-            make_virtual_bound_method: decl(
-                "baml_rt_make_virtual_bound_method",
-                &[p, p, p, p, p, p, i32_t, p, p, p],
-                None,
-                true,
-            )?,
-            alloc_bound_method_typed: decl(
-                "baml_rt_alloc_bound_method_typed",
-                &[p, p, p, p, p, p, i8_t, p],
-                None,
-                true,
-            )?,
-            specialize_callable: decl(
-                "baml_rt_specialize_callable",
-                &[p, p, p, p, p, p],
-                None,
-                true,
-            )?,
-            satisfies_bound: decl(
-                "baml_rt_satisfies_bound",
-                &[p, p, p, p, p],
-                Some(i8_t),
-                false,
-            )?,
-            virtual_resolve: decl(
-                "baml_rt_virtual_resolve",
-                &[p, p, p, p, p, p, i32_t, p, p, p],
-                Some(p),
-                true,
-            )?,
-            virtual_field_get: decl(
-                "baml_rt_virtual_field_get",
-                &[p, p, p, p, i32_t, p],
-                None,
-                true,
-            )?,
-            virtual_field_set: decl(
-                "baml_rt_virtual_field_set",
-                &[p, p, p, p, i32_t, p, p],
-                None,
-                true,
-            )?,
-
-            throw: decl("baml_rt_throw", &[p, p, p], None, true)?,
-            rethrow: decl("baml_rt_rethrow", &[p, p, p, p, p], None, true)?,
-            preserve_error_context: decl(
-                "baml_rt_preserve_error_context",
-                &[p, p, p, p, p],
-                None,
-                false,
-            )?,
-            trap: decl("baml_rt_trap", &[p, i8_t, p, p], None, true)?,
-            unimplemented_native_stdlib,
-
-            eprintln: decl("baml_rt_eprintln_start", &[p, p, p, p], Some(i8_t), true)?,
-
-            fmod: decl("baml_rt_fmod", &[f64_t, f64_t], Some(f64_t), false)?,
-
-            json_parse: decl(
-                "baml_rt_json_parse_start",
-                &[p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            json_to: decl(
-                "baml_rt_json_to_start",
-                &[p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            json_stringify: decl(
-                "baml_rt_json_stringify_start",
-                &[p, p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-            json_from: decl(
-                "baml_rt_json_from_start",
-                &[p, p, p, p, p, p, p],
-                Some(i8_t),
-                true,
-            )?,
-
-            bigint_from_i64: decl("baml_rt_bigint_from_i64", &[p, p, p], None, true)?,
-            bigint_from_le_bytes: decl("baml_rt_bigint_from_le_bytes", &[p, p, p, p], None, true)?,
-            bigint_binop: decl(
-                "baml_rt_bigint_binop",
-                &[p, i32_t, p, p, p, p, p],
-                None,
-                true,
-            )?,
-            bigint_cmp: decl("baml_rt_bigint_cmp", &[p, p, p, p], Some(p), false)?,
-            bigint_neg: decl("baml_rt_bigint_neg", &[p, p, p, p], None, true)?,
-
-            shield_enter: decl("baml_rt_shield_enter", &[p], None, false)?,
-            shield_exit: decl("baml_rt_shield_exit", &[p], None, false)?,
-
-            spawn_closure: decl(
-                "baml_rt_spawn_closure_typed",
-                &[p, p, p, p, p, p],
-                None,
-                true,
-            )?,
-            spawn_plan_direct: decl("baml_rt_spawn_plan_direct", &[p, p, p, p, p], None, true)?,
-            yield_task,
-            await_slow,
-            await_any,
-            sleep,
-            collect_garbage,
-            sync_atomic_wait,
-            semaphore_wait_permit,
-
-            future_cancel: decl("baml_rt_future_cancel", &[p, p, p], Some(i8_t), false)?,
-            future_state: decl("baml_rt_future_state", &[p, p, p, p, p], None, false)?,
-            future_id: decl("baml_rt_future_id", &[p, p], Some(p), false)?,
-
-            cancel_token_new: decl("baml_rt_cancel_token_new", &[p, p, p], None, true)?,
-            cancel_token_any: decl("baml_rt_cancel_token_any", &[p, p, p, p, p], None, true)?,
-            cancel_token_cancel: decl("baml_rt_cancel_token_cancel", &[p, p, p], Some(p), false)?,
-            cancel_token_is_cancelled: decl(
-                "baml_rt_cancel_token_is_cancelled",
-                &[p, p],
-                Some(i8_t),
-                false,
-            )?,
-
-            semaphore_new: decl("baml_rt_semaphore_new", &[p, p, p, p], None, true)?,
-            semaphore_capacity: decl("baml_rt_semaphore_capacity", &[p, p], Some(p), false)?,
-            semaphore_active_count: decl(
-                "baml_rt_semaphore_active_count",
-                &[p, p],
-                Some(p),
-                false,
-            )?,
-            semaphore_queued_count: decl(
-                "baml_rt_semaphore_queued_count",
-                &[p, p],
-                Some(p),
-                false,
-            )?,
-            semaphore_admit: decl(
-                "baml_rt_semaphore_admit_permit",
-                &[p, p, p, p, p],
-                None,
-                true,
-            )?,
-            semaphore_admitted: decl("baml_rt_semaphore_admitted", &[p, p], Some(i8_t), false)?,
-            permit_release: decl("baml_rt_permit_release", &[p, p, p], None, false)?,
-
-            sync_held: decl("baml_rt_sync_held", &[p, p, p, p], None, true)?,
-            sync_enter: decl("baml_rt_sync_enter", &[p, p, p, p], None, true)?,
-            sync_exit: decl("baml_rt_sync_exit", &[p, p, p], None, false)?,
-
-            native_abi,
+        Ok(RuntimeCallSpec {
+            rt_func_id,
+            anchor_func_id,
+            sig,
+            class: function.class,
         })
-    }
+    })
+}
 
-    /// Returns all [`RuntimeCallSpec`]s that require an anchor stub, in deterministic order.
-    pub(crate) fn anchor_specs(&self) -> Vec<&RuntimeCallSpec> {
-        let all = [
-            &self.alloc,
-            &self.alloc_instance,
-            &self.alloc_string,
-            &self.alloc_array,
-            &self.alloc_map,
-            &self.alloc_tuple,
-            &self.alloc_closure,
-            &self.alloc_cell,
-            &self.alloc_bound_method,
-            &self.safepoint_or_overflow,
-            &self.safepoint_poll,
-            &self.driver_resume,
-            &self.string_concat,
-            &self.string_len,
-            &self.string_byte_len,
-            &self.string_slice,
-            &self.string_chars,
-            &self.string_eq,
-            &self.string_to_utf8,
-            &self.string_from_utf8,
-            &self.value_to_string,
-            &self.value_to_string_default,
-            &self.stack_trace_to_string,
-            &self.error_context_to_string,
-            &self.bytes_from_raw,
-            &self.bytes_zeroes,
-            &self.bytes_concat,
-            &self.bytes_slice,
-            &self.bytes_to_string_lossy,
-            &self.bytes_sort,
-            &self.array_get,
-            &self.array_set,
-            &self.array_push,
-            &self.task_report,
-            &self.task_stack,
-            &self.array_pop,
-            &self.array_clear,
-            &self.array_slice,
-            &self.array_join,
-            &self.array_reverse,
-            &self.array_concat,
-            &self.array_filled,
-            &self.array_is_primitive,
-            &self.cleanup_begin,
-            &self.array_primitive_sort,
-            &self.array_remove_at,
-            &self.array_insert,
-            &self.array_splice,
-            &self.map_has,
-            &self.map_get_or_null,
-            &self.map_get,
-            &self.map_set,
-            &self.map_remove,
-            &self.map_clear,
-            &self.map_entries,
-            &self.map_entry_at,
-            &self.map_get_or_insert,
-            &self.value_eq,
-            &self.compare_structural_default,
-            &self.hash_structural_default,
-            &self.dispatch_binary_op,
-            &self.deep_copy,
-            &self.is_truthy,
-            &self.is_type,
-            &self.eval_type_template,
-            &self.current_package,
-            &self.call_any_prepare,
-            &self.array_raw_slice,
-            &self.call_any_check_ret,
-            &self.alloc_realized_func,
-            &self.make_virtual_func,
-            &self.make_virtual_bound_method,
-            &self.alloc_bound_method_typed,
-            &self.specialize_callable,
-            &self.virtual_resolve,
-            &self.virtual_field_get,
-            &self.virtual_field_set,
-            &self.throw,
-            &self.rethrow,
-            &self.trap,
-            &self.unimplemented_native_stdlib,
-            &self.eprintln,
-            &self.fmod,
-            &self.json_parse,
-            &self.json_to,
-            &self.json_stringify,
-            &self.json_from,
-            &self.bigint_from_i64,
-            &self.bigint_from_le_bytes,
-            &self.bigint_binop,
-            &self.bigint_cmp,
-            &self.bigint_neg,
-            &self.spawn_closure,
-            &self.spawn_plan_direct,
-            &self.cancel_token_new,
-            &self.cancel_token_any,
-            &self.semaphore_new,
-            &self.semaphore_admit,
-            &self.sync_held,
-            &self.sync_enter,
-        ];
-        all.into_iter()
-            .filter(|s| s.anchor_func_id.is_some())
-            .collect()
-    }
+/// The runtime functions compiled code calls through an anchor stub, in
+/// declaration order.
+fn anchor_specs(runtime: &RuntimeFuncs) -> Vec<&RuntimeCallSpec> {
+    runtime
+        .iter()
+        .filter(|spec| spec.class == RuntimeFunctionClass::Anchored)
+        .collect()
+}
 
-    /// Returns the `CraneliftFuncId::as_u32()` set of runtime helper imports that are
-    /// guaranteed never to trigger GC or suspend/yield (excludes anchor-wrapped
-    /// helpers AND naked scheduler-yield stubs).
-    #[cfg(any(debug_assertions, test))]
-    pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
-        let non_safepoint_specs = [
-            &self.init_static_metadata,
-            &self.string_len,
-            &self.string_byte_len,
-            &self.string_eq,
-            &self.string_cmp,
-            &self.array_is_primitive,
-            &self.array_raw_slice,
-            &self.is_truthy,
-            &self.is_type,
-            &self.callable_type_args,
-            &self.satisfies_bound,
-            &self.preserve_error_context,
-            &self.cleanup_begin,
-            &self.fmod,
-            &self.bigint_cmp,
-            &self.shield_enter,
-            &self.shield_exit,
-            &self.future_cancel,
-            &self.future_state,
-            &self.future_id,
-            &self.cancel_token_cancel,
-            &self.cancel_token_is_cancelled,
-            &self.semaphore_capacity,
-            &self.semaphore_active_count,
-            &self.semaphore_queued_count,
-            &self.semaphore_admitted,
-            &self.permit_release,
-            &self.sync_exit,
-        ];
-        non_safepoint_specs
-            .into_iter()
-            .map(|spec| {
-                debug_assert!(
-                    spec.anchor_func_id.is_none(),
-                    "non-safepoint helper must not have an anchor stub"
-                );
-                spec.rt_func_id.as_u32()
-            })
-            .collect()
-    }
+/// The `CraneliftFuncId::as_u32()` set of runtime helper imports that are
+/// guaranteed never to trigger GC or suspend/yield (excludes anchor-wrapped
+/// helpers AND naked scheduler-yield stubs).
+#[cfg(any(debug_assertions, test))]
+fn non_safepoint_func_ids(runtime: &RuntimeFuncs) -> rustc_hash::FxHashSet<u32> {
+    runtime
+        .iter()
+        .filter(|spec| spec.class == RuntimeFunctionClass::NeverSafepoint)
+        .map(|spec| spec.rt_func_id.as_u32())
+        .collect()
 }
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
@@ -1074,7 +365,13 @@ impl CompiledSymbols {
         colocated: bool,
         emit_c_main: bool,
     ) -> EmitResult<Self> {
-        let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
+        let runtime = declare_runtime_functions(
+            module,
+            c_conv,
+            RuntimeConditions {
+                needs_native_async: reach.needs_native_async,
+            },
+        )?;
 
         // 1. Internal compiled BAML functions.
         let mut internal_funcs = Vec::with_capacity(reach.funcs.len());
@@ -1182,6 +479,11 @@ impl CompiledSymbols {
                     rt_func_id,
                     anchor_func_id,
                     sig,
+                    class: if needs_anchor {
+                        RuntimeFunctionClass::Anchored
+                    } else {
+                        RuntimeFunctionClass::NeverSafepoint
+                    },
                 },
             );
         }
@@ -1349,7 +651,7 @@ impl CompiledSymbols {
     /// Returns every anchor stub spec (runtime helpers + BEP-092 `rust function`s)
     /// in deterministic order.
     pub(crate) fn all_anchor_specs(&self, reach: &ReachableSet) -> Vec<&RuntimeCallSpec> {
-        let mut specs = self.runtime.anchor_specs();
+        let mut specs = anchor_specs(&self.runtime);
         for rf in &reach.bep092_rust_fns {
             if let Some(call_spec) = self.bep092_rust_funcs.get(&rf.fid)
                 && call_spec.anchor_func_id.is_some()
@@ -1364,7 +666,7 @@ impl CompiledSymbols {
     /// (both runtime helpers and bare-scalar BEP-092 functions).
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn non_safepoint_func_ids(&self) -> rustc_hash::FxHashSet<u32> {
-        let mut set = self.runtime.non_safepoint_func_ids();
+        let mut set = non_safepoint_func_ids(&self.runtime);
         for spec in self.bep092_rust_funcs.values() {
             if spec.anchor_func_id.is_none() {
                 set.insert(spec.rt_func_id.as_u32());
@@ -1390,23 +692,8 @@ mod tests {
     #[test]
     fn all_runtime_call_specs_are_referenced_in_cranelift() {
         let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-        let symbols_rs =
-            std::fs::read_to_string(src_dir.join("symbols.rs")).expect("read symbols.rs");
-
-        let mut fields = Vec::new();
-        for line in symbols_rs.lines() {
-            let trimmed = line.trim();
-            if let Some(rest) = trimmed.strip_prefix("pub ")
-                && let Some((name, ty)) = rest.split_once(':')
-                && ty.trim().starts_with("RuntimeCallSpec")
-            {
-                fields.push(name.trim().to_owned());
-            }
-        }
-        assert!(
-            !fields.is_empty(),
-            "failed to parse any RuntimeCallSpec fields from symbols.rs"
-        );
+        let fields = super::RuntimeFuncs::FIELD_NAMES;
+        assert!(!fields.is_empty());
 
         let mut combined = String::new();
         for file in [
@@ -1425,7 +712,7 @@ mod tests {
         let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         let bytes = combined.as_bytes();
         let mut unused = Vec::new();
-        for field in &fields {
+        for field in fields {
             let needle = format!(".{field}");
             let mut found = false;
             let mut offset = 0;
@@ -1439,7 +726,7 @@ mod tests {
                 offset = end;
             }
             if !found {
-                unused.push(field.as_str());
+                unused.push(*field);
             }
         }
         assert!(

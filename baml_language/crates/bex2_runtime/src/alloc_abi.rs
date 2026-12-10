@@ -9,7 +9,7 @@ use bex2_abi::{
 };
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
-    StringObject, StringSliceObject, ThinPtr, TypeObject, Value,
+    StringObject, StringSliceObject, ThinPtr, TypeObject, Value, ValueHeader, ValuePayload,
 };
 
 #[inline]
@@ -261,8 +261,8 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_cell(
     worker: *mut OSWorker,
-    initial_hdr: usize,
-    initial_pay: usize,
+    initial_hdr: ValueHeader,
+    initial_pay: ValuePayload,
     out: *mut Value,
 ) {
     let val = unsafe { (*worker).alloc_cell_val(value_from_parts(initial_hdr, initial_pay)) };
@@ -278,8 +278,8 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method(
     entry_ptr: *const u8,
     function_ptr: Option<ThinPtr<RawFunctionObject>>,
     layout_raw: u64,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: ValueHeader,
+    recv_pay: ValuePayload,
     out: *mut Value,
 ) {
     let val = match function_ptr {

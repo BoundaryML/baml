@@ -29,7 +29,7 @@ use bex2_abi::{
     StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc, StaticWellKnown, TAG_OBJ_GENERIC,
     TAG_OBJ_STRING, TrampolineFn, WellKnownClass, array_storage_data_ptr, closure_captures_ptr,
     enum_variant_to_value, instance_slots_ptr, rust_instance_to_value, tuple_data_ptr,
-    value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload, value_to_parts,
+    value_as_raw_ptr, value_layout, value_raw_payload, value_to_parts,
 };
 use bex2_heap::{EXTERNAL_BYTES_GC_THRESHOLD, STACK_MAP_VALUE, StackMaps, object_byte_size};
 use bex2_heap_types::{
@@ -2401,14 +2401,15 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
         // Keep the top byte zero so Value::BUSY_WORD is never set in test values.
         let hdr = tag_val & 0x00FF_FFFF_FFFF_FFFF;
         let pay = hdr.wrapping_mul(MAGIC);
-        #[allow(clippy::cast_possible_truncation)]
-        value_from_parts(hdr as usize, pay as usize)
+        // SAFETY: nothing reads these as the kind of value their header
+        // says: only the two words are compared.
+        unsafe { Value::from_words([hdr, pay]) }
     };
     let check_untorn = |v: Value| {
-        let (hdr, pay) = value_to_parts(v);
+        let [hdr, pay] = v.to_words();
         assert_eq!(
-            pay as u64,
-            (hdr as u64).wrapping_mul(MAGIC),
+            pay,
+            hdr.wrapping_mul(MAGIC),
             "TORN 128-BIT VALUE READ: header={hdr:#018x}, payload={pay:#018x}"
         );
     };

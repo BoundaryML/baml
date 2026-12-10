@@ -25,6 +25,7 @@ pub mod ops;
 pub mod reflect;
 pub mod resumable;
 pub mod runtime_builtins;
+mod runtime_functions;
 pub mod static_materialize;
 
 pub use bex2_abi::{OSWorker, Runtime};

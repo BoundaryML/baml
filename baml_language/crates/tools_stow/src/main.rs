@@ -14,7 +14,7 @@
 //! 1. No nested crates (flat structure only)
 //! 2. Crate names must match folder names
 //! 3. Crate names must be `<namespace>_<word>` or `<namespace>_<approved_prefix>_<word>`
-//!    - Auto-allowed suffixes: `_types`, `_test`, `_tests` (no prefix needed)
+//!    - Auto-allowed suffixes: `_types`, `_macros`, `_test`, `_tests` (no prefix needed)
 //! 4. Crates ending in `_test` or `_tests` must have a corresponding prefix crate
 //! 5. All dependencies must use `{ workspace = true }` format
 //! 6. Dependency restrictions (configurable whitelist/blacklist per dependency)
@@ -885,7 +885,7 @@ fn check_crate_name_matches_folder(
 }
 
 /// Auto-allowed suffixes for crate naming (no prefix needed)
-const AUTO_ALLOWED_SUFFIXES: &[&str] = &["types", "test", "tests"];
+const AUTO_ALLOWED_SUFFIXES: &[&str] = &["types", "macros", "test", "tests"];
 
 fn check_crate_naming_convention(
     folder_name: &str,
@@ -988,7 +988,7 @@ fn check_crate_naming_convention(
                     crate_name: crate_name.to_string(),
                     file_path: cargo_path.to_path_buf(),
                     message: format!(
-                        "Crate name '{crate_name}' has unapproved structure. Expected {ns}_<word>, {ns}_<approved>_<word>, or ending in _types/_test/_tests",
+                        "Crate name '{crate_name}' has unapproved structure. Expected {ns}_<word>, {ns}_<approved>_<word>, or ending in _types/_macros/_test/_tests",
                         ns = namespace.name
                     ),
                 });
@@ -1988,7 +1988,7 @@ fn generate_dependency_graph_svg(
                         return (ns.name.clone(), Some(parts[0].to_string()));
                     }
                     let last = *parts.last().unwrap();
-                    if ["types", "test", "tests"].contains(&last) {
+                    if AUTO_ALLOWED_SUFFIXES.contains(&last) {
                         return (ns.name.clone(), Some(parts[0].to_string()));
                     }
                 }

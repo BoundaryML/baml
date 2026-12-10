@@ -55,6 +55,8 @@ unsafe extern "C" fn baml_rt_park_invalid_state(
 mod aarch64_impl {
     use core::arch::naked_asm;
 
+    use bex2_heap_types::{ValueHeader, ValuePayload};
+
     use super::{
         BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
         BEX_TASK_BOOT_OUT_OFFSET, BEX_TASK_BOOT_RECEIVER_PAY_OFFSET,
@@ -259,8 +261,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_spawn_plan(
-        _plan_hdr: usize,
-        _plan_pay: usize,
+        _plan_hdr: ValueHeader,
+        _plan_pay: ValuePayload,
         _packed_slots: usize,
     ) {
         naked_asm!(
@@ -276,8 +278,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_slow(
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: ValueHeader,
+        _future_pay: ValuePayload,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -293,8 +295,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_await_any(
-        _futures_hdr: usize,
-        _futures_pay: usize,
+        _futures_hdr: ValueHeader,
+        _futures_pay: ValuePayload,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -310,8 +312,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_sleep(
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: ValueHeader,
+        _delay_pay: ValuePayload,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -412,8 +414,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_sync_atomic_wait(
-        _ticket_hdr: usize,
-        _ticket_pay: usize,
+        _ticket_hdr: ValueHeader,
+        _ticket_pay: ValuePayload,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -429,8 +431,8 @@ mod aarch64_impl {
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
     pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: ValueHeader,
+        _held_pay: ValuePayload,
         _shielded_flag: usize,
     ) {
         naked_asm!(
@@ -474,6 +476,8 @@ pub use aarch64_impl::{
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 mod x86_64_sysv_impl {
     use core::arch::naked_asm;
+
+    use bex2_heap_types::{ValueHeader, ValuePayload};
 
     use super::{
         BEX_TASK_BOOT_ARG_COUNT_OFFSET, BEX_TASK_BOOT_ARGS_PTR_OFFSET, BEX_TASK_BOOT_FN_OFFSET,
@@ -675,7 +679,7 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_spawn_plan(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_spawn_plan(_: ValueHeader, _: ValuePayload, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -687,7 +691,7 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_await_slow(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_await_slow(_: ValueHeader, _: ValuePayload, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -699,7 +703,7 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_await_any(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_await_any(_: ValueHeader, _: ValuePayload, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -711,7 +715,7 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_sleep(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_sleep(_: ValueHeader, _: ValuePayload, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -792,7 +796,7 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_sync_atomic_wait(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_sync_atomic_wait(_: ValueHeader, _: ValuePayload, _: usize) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -804,7 +808,11 @@ mod x86_64_sysv_impl {
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
     #[unsafe(naked)]
-    pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
+        _: ValueHeader,
+        _: ValuePayload,
+        _: usize,
+    ) {
         naked_asm!(
             "xor ecx, ecx",
             "mov r10d, {OP}",
@@ -844,6 +852,8 @@ pub use x86_64_sysv_impl::{
 
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 mod stub_impl {
+    use bex2_heap_types::{ValueHeader, ValuePayload};
+
     use super::{BexTask, OSWorker};
 
     pub unsafe extern "C" fn enter_task(_worker: *mut OSWorker, _task: *mut BexTask) {
@@ -867,22 +877,22 @@ mod stub_impl {
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_spawn_plan(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_spawn_plan(_: ValueHeader, _: ValuePayload, _: usize) {
         unimplemented!("baml_rt_spawn_plan not yet implemented on this target");
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_await_slow(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_await_slow(_: ValueHeader, _: ValuePayload, _: usize) {
         unimplemented!("baml_rt_await_slow not yet implemented on this target");
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_await_any(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_await_any(_: ValueHeader, _: ValuePayload, _: usize) {
         unimplemented!("baml_rt_await_any not yet implemented on this target");
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_sleep(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_sleep(_: ValueHeader, _: ValuePayload, _: usize) {
         unimplemented!("baml_rt_sleep not yet implemented on this target");
     }
 
@@ -907,12 +917,16 @@ mod stub_impl {
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_sync_atomic_wait(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_sync_atomic_wait(_: ValueHeader, _: ValuePayload, _: usize) {
         unimplemented!("baml_rt_sync_atomic_wait not yet implemented on this target");
     }
 
     #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
-    pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(_: usize, _: usize, _: usize) {
+    pub unsafe extern "C" fn baml_rt_semaphore_wait_permit(
+        _: ValueHeader,
+        _: ValuePayload,
+        _: usize,
+    ) {
         unimplemented!("baml_rt_semaphore_wait_permit not yet implemented on this target");
     }
 

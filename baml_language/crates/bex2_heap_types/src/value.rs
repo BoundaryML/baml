@@ -17,10 +17,7 @@ use crate::{Object, ThinPtr, TruncatedTypeTag};
 #[repr(C, align(16))]
 pub struct Value {
     header: ValueHeader,
-    // A whole word whatever the value holds, and not a union of the kinds of
-    // payload: every byte of a value is then initialized, which reading it as
-    // two words requires.
-    payload: u64,
+    payload: ValuePayload,
     // Marks `Value` as `!Send + !Sync` with zero layout impact (still 16B, align 16).
     _not_send: PhantomData<*mut ()>,
 }
@@ -35,6 +32,16 @@ pub struct ValueHeader {
     flags: ValueHeaderFlags,
 }
 const _: () = assert!(::core::mem::size_of::<ValueHeader>() == 8);
+
+/// The second word of a [`Value`]: what it holds, or the address of what it
+/// points at. Which of those is for the [`ValueHeader`] beside it to say.
+///
+/// A whole word whatever the value holds, and not a union of the kinds of
+/// payload: every byte of a value is then initialized, which reading it as
+/// two words requires.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct ValuePayload(u64);
 
 impl ValueHeader {
     pub const fn type_tag(self) -> TruncatedTypeTag {
@@ -125,17 +132,17 @@ impl Value {
 
     /// `None` if this is not a `bool`.
     pub fn as_boolean(self) -> Option<bool> {
-        (self.header.type_tag == TruncatedTypeTag::BOOL).then_some(self.payload != 0)
+        (self.header.type_tag == TruncatedTypeTag::BOOL).then_some(self.payload.0 != 0)
     }
 
     /// `None` if this is not an `int`.
     pub fn as_int(self) -> Option<i64> {
-        (self.header.type_tag == TruncatedTypeTag::INT).then_some(self.payload.cast_signed())
+        (self.header.type_tag == TruncatedTypeTag::INT).then_some(self.payload.0.cast_signed())
     }
 
     /// `None` if this is not a `float`.
     pub fn as_float(self) -> Option<f64> {
-        (self.header.type_tag == TruncatedTypeTag::FLOAT).then_some(f64::from_bits(self.payload))
+        (self.header.type_tag == TruncatedTypeTag::FLOAT).then_some(f64::from_bits(self.payload.0))
     }
 
     /// The object this value points at, or `None` if it is an immediate.
@@ -155,7 +162,7 @@ impl Value {
     /// points at an object.
     #[expect(unsafe_code)]
     pub unsafe fn as_object(self) -> ThinPtr<Object> {
-        let address = usize::try_from(self.payload)
+        let address = usize::try_from(self.payload.0)
             .unwrap_or_else(|_| unreachable!("an address is no wider than a word"));
         // SAFETY: by the caller's contract the payload is the address of an
         // object, which is not null.
@@ -181,6 +188,24 @@ impl Value {
                 payload: [0; 3],
                 flags: ValueHeaderFlags::empty(),
             },
+            payload: ValuePayload(payload),
+            _not_send: PhantomData,
+        }
+    }
+
+    /// The two words of a value, as compiled code passes one: each in a
+    /// register of its own.
+    pub const fn to_parts(self) -> (ValueHeader, ValuePayload) {
+        (self.header, self.payload)
+    }
+
+    /// # Safety
+    ///
+    /// The header is one a value of the payload's kind has.
+    #[expect(unsafe_code)]
+    pub const unsafe fn from_parts(header: ValueHeader, payload: ValuePayload) -> Self {
+        Self {
+            header,
             payload,
             _not_send: PhantomData,
         }

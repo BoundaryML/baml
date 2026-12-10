@@ -1151,7 +1151,7 @@ mod aarch64_bridges {
     use std::ffi::c_void;
 
     use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn};
-    use bex2_heap_types::Value;
+    use bex2_heap_types::{Value, ValueHeader, ValuePayload};
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
@@ -1245,8 +1245,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: ValueHeader,
+        _future_pay: ValuePayload,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1290,8 +1290,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: ValueHeader,
+        _delay_pay: ValuePayload,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(
@@ -1421,7 +1421,7 @@ mod x86_64_sysv_bridges {
     use std::ffi::c_void;
 
     use bex2_abi::{OS_WORKER_ANCHOR_HEAD_OFFSET, OSWorker, OSWorkerHeader, ProgramInitFn};
-    use bex2_heap_types::Value;
+    use bex2_heap_types::{Value, ValueHeader, ValuePayload};
 
     use super::{baml_rt_program_init_once, root_init_and_run_rust};
     use crate::switch::{baml_rt_await_slow, baml_rt_io_wait, baml_rt_sleep, baml_rt_yield};
@@ -1515,8 +1515,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: ValueHeader,
+        _future_pay: ValuePayload,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1564,8 +1564,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: ValueHeader,
+        _delay_pay: ValuePayload,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(

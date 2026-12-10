@@ -17,7 +17,7 @@ pub use bex2_heap::{
 use bex2_heap_types::{
     ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
     SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
-    Value, ValueHeaderFlags,
+    Value, ValueHeader, ValueHeaderFlags, ValuePayload,
 };
 
 // ============================================================================
@@ -292,16 +292,14 @@ const _: () = assert!(Value::NULL.with_panic().to_words()[0] == PANIC_BIT);
 
 /// Reconstructs a [`Value`] from its `(header, payload)` register pair.
 #[inline]
-pub const fn value_from_parts(header: usize, payload: usize) -> Value {
-    unsafe { Value::from_words([header as u64, payload as u64]) }
+pub const fn value_from_parts(header: ValueHeader, payload: ValuePayload) -> Value {
+    unsafe { Value::from_parts(header, payload) }
 }
 
 /// Splits a [`Value`] into its `(header, payload)` register pair.
 #[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub const fn value_to_parts(val: Value) -> (usize, usize) {
-    let [h, p] = val.to_words();
-    (h as usize, p as usize)
+pub const fn value_to_parts(val: Value) -> (ValueHeader, ValuePayload) {
+    val.to_parts()
 }
 
 /// Returns the raw 64-bit payload word of `val`.

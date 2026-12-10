@@ -1965,7 +1965,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime.r#yield.call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2015,7 +2015,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime.r#yield.call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2306,7 +2306,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         if let Some(first) = args.first() {
                             let val = self.lower_operand(first, unwind)?;
                             let _ = self.emit_resumable_op_loop(
-                                self.symbols.runtime.eprintln.call_target(),
+                                self.symbols.runtime.eprintln_start.call_target(),
                                 &[RtArg::Mutator, RtArg::Val(val)],
                                 unwind,
                             );
@@ -2774,7 +2774,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
                         Ok(self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_get.call_target(),
+                            self.symbols.runtime.map_get_start.call_target(),
                             &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
                             unwind,
                         ))
@@ -3007,7 +3007,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
                         let _ = self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_set.call_target(),
+                            self.symbols.runtime.map_set_start.call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Val(base_val),
@@ -3273,7 +3273,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
                 for (kv, vv) in eval_entries {
                     let _ = self.emit_resumable_op_loop(
-                        self.symbols.runtime.map_set.call_target(),
+                        self.symbols.runtime.map_set_start.call_target(),
                         &[
                             RtArg::Mutator,
                             RtArg::Val(map),
@@ -5829,7 +5829,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.null_val()
         };
         let fut_val = self.call_rt_out(
-            self.symbols.runtime.spawn_closure.call_target(),
+            self.symbols.runtime.spawn_closure_typed.call_target(),
             &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
         );
         self.emit_exception_check(eff_unwind);
@@ -7015,7 +7015,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let s = self.heap_arg(name, args, 0)?;
                 let permit_cls = self.optional_class_ptr(self.reach.concurrency_types.permit_class);
                 Ok(self.call_rt_out(
-                    rt.semaphore_admit.call_target(),
+                    rt.semaphore_admit_permit.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(permit_cls), RtArg::Val(s)],
                 ))
             }
@@ -7065,7 +7065,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let a = self.heap_arg(name, args, 0)?;
                 let s = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.array_join.call_target(),
+                    rt.array_join_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(s)],
                     unwind,
                 ))
@@ -7074,7 +7074,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_has.call_target(),
+                    rt.map_has_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7083,7 +7083,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_null.call_target(),
+                    rt.map_get_or_null_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7092,7 +7092,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get.call_target(),
+                    rt.map_get_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7103,7 +7103,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let key = self.heap_arg(name, args, 1)?;
                 let val = self.heap_arg(name, args, 2)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_set.call_target(),
+                    rt.map_set_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(map),
@@ -7117,7 +7117,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_remove.call_target(),
+                    rt.map_remove_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7142,7 +7142,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
+                    rt.json_parse_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(aliased), ty_arg],
                     unwind,
                 ))
@@ -7166,7 +7166,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().iconst(types::I64, 0)
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
+                    rt.json_stringify_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7191,7 +7191,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
+                    rt.json_from_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7207,7 +7207,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let zero = self.builder.ins().iconst(types::I64, 0);
                 let one = self.builder.ins().iconst(types::I64, 1);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
+                    rt.json_from_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7232,7 +7232,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
+                    rt.json_to_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(j),
@@ -7253,7 +7253,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
+                    rt.json_to_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(j),
@@ -7275,7 +7275,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ToStringDefault => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string_default.call_target(),
+                    rt.value_to_string_default_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7290,7 +7290,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ErrorContextToString => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.error_context_to_string.call_target(),
+                    rt.error_context_to_string_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7298,7 +7298,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ToStringPrimitive => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string.call_target(),
+                    rt.value_to_string_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7307,7 +7307,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let l = self.heap_arg(name, args, 0)?;
                 let r = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_eq.call_target(),
+                    rt.value_eq_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(l), RtArg::Val(r)],
                     unwind,
                 ))
@@ -7349,7 +7349,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let k = self.heap_arg(name, args, 1)?;
                 let d = self.heap_arg(name, args, 2)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_insert.call_target(),
+                    rt.map_get_or_insert_start.call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k), RtArg::Val(d)],
                     unwind,
                 ))
@@ -7368,7 +7368,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let compare_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.compare_iface);
                 Ok(self.emit_resumable_op_loop(
-                    rt.compare_structural_default.call_target(),
+                    rt.compare_structural_default_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(ordering_enum),
@@ -7387,7 +7387,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let equals_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.equals_iface);
                 Ok(self.emit_resumable_op_loop(
-                    rt.hash_structural_default.call_target(),
+                    rt.hash_structural_default_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(hasher_iface),
@@ -7422,7 +7422,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
                 }
                 Ok(self.emit_resumable_op_loop(
-                    rt.dispatch_binary_op.call_target(),
+                    rt.dispatch_binary_op_start.call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(op_ifaces_ptr),
@@ -7651,18 +7651,18 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
                 // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
                 // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
-                let native_rt = self
+                let async_await = self
                     .symbols
                     .runtime
-                    .native_abi
+                    .async_await
                     .as_ref()
-                    .expect("native_abi runtime symbols declared");
+                    .expect("declared for a program that awaits a native operation");
                 let shielded_imm = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let res_val = self.call_rt_pair(
-                    native_rt.async_await.call_target(),
+                    async_await.call_target(),
                     &[RtArg::Raw(op_ptr), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);

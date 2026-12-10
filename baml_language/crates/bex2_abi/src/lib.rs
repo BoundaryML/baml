@@ -7,6 +7,7 @@
 pub mod abi;
 pub mod exceptions;
 pub mod layout;
+pub mod runtime_functions;
 pub mod static_meta;
 pub mod worker;
 

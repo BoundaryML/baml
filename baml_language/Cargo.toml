@@ -137,6 +137,7 @@ baml_lsp = { path = "crates/baml_lsp" }
 baml_lsp_server = { path = "crates/baml_lsp_server", default-features = false }
 baml_release = { path = "crates/baml_release" }
 bex2_abi = { path = "crates/bex2_abi" }
+bex2_abi_macros = { path = "crates/bex2_abi_macros" }
 bex2_async_io = { path = "crates/bex2_async_io" }
 bex2_blocking = { path = "crates/bex2_blocking" }
 bex2_heap = { path = "crates/bex2_heap" }

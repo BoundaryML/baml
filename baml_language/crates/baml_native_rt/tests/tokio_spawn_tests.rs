@@ -21,7 +21,7 @@ use std::{
 };
 
 use baml_native_rt::{__glue, AsyncCx, BamlCtx, tokio_spawn, tokio_spawn_blocking};
-use bex2_abi::{OSWorker, Runtime, value_from_parts, value_to_parts};
+use bex2_abi::{OSWorker, Runtime, value_to_parts};
 use bex2_heap::StackMaps;
 use bex2_heap_types::{FUTURE_CANCELLED, Value};
 use bex2_scheduler::{
@@ -50,7 +50,9 @@ unsafe fn call_async_await_on_worker(
             clobber_abi("C"),
         );
     }
-    (out_worker, value_from_parts(hdr, pay))
+    (out_worker, unsafe {
+        Value::from_words([hdr as u64, pay as u64])
+    })
 }
 
 #[cfg(all(unix, target_arch = "x86_64"))]
@@ -74,7 +76,9 @@ unsafe fn call_async_await_on_worker(
             clobber_abi("sysv64"),
         );
     }
-    (out_worker, value_from_parts(hdr, pay))
+    (out_worker, unsafe {
+        Value::from_words([hdr as u64, pay as u64])
+    })
 }
 
 /// Tests BOTH:

@@ -720,8 +720,8 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: bex2_heap_types::ValueHeader,
+        _held_pay: bex2_heap_types::ValuePayload,
         _shielded: usize,
     ) -> *mut OSWorker {
         core::arch::naked_asm!(
@@ -757,8 +757,8 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: bex2_heap_types::ValueHeader,
+        _held_pay: bex2_heap_types::ValuePayload,
         _shielded: usize,
     ) -> *mut OSWorker {
         core::arch::naked_asm!(
