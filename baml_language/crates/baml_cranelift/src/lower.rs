@@ -3673,7 +3673,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, unwind)?);
                 }
-                self.lower_inline_heap_op(*op, &eval_args, dest_place)
+                self.lower_inline_heap_op(*op, &eval_args, dest_place, unwind)
             }
         }
     }
@@ -6582,21 +6582,22 @@ impl<'a> FuncLowerer<'a, '_> {
         val
     }
 
-    /// Lowers a non-suspending, infallible [`InlineHeapOp`] from `Rvalue::Heap`.
+    /// Lowers a non-suspending [`InlineHeapOp`] from `Rvalue::Heap`.
     ///
-    /// None of `Pure`, `InPlaceMut`, `Alloc`, or `InPlaceMutAlloc` can throw:
-    /// GC finalizers run exclusively on the scheduler's `run_finalizer_queue` task and
-    /// never throw onto mutator allocation sites.
+    /// `Pure`, `InPlaceMut`, and `InPlaceMutAlloc` are infallible; `AllocHeapOp::DeepCopy`
+    /// checks for a pending exception after calling `baml_rt_deep_copy` in case post-copy
+    /// map rehashing panics.
     fn lower_inline_heap_op(
         &mut self,
         op: InlineHeapOp,
         args: &[GcVal],
         dest_place: Option<&Place>,
+        unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         match op {
             InlineHeapOp::Pure(sub) => self.lower_pure_heap_op(sub, args),
             InlineHeapOp::InPlaceMut(sub) => self.lower_in_place_mut_heap_op(sub, args),
-            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args, dest_place),
+            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args, dest_place, unwind),
             InlineHeapOp::InPlaceMutAlloc(sub) => self.lower_in_place_mut_alloc_heap_op(sub, args),
         }
     }
@@ -6677,12 +6678,13 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Lowers a read-only, infallible GC-allocating [`AllocHeapOp`].
+    /// Lowers a GC-allocating [`AllocHeapOp`].
     fn lower_alloc_heap_op(
         &mut self,
         sub: AllocHeapOp,
         args: &[GcVal],
         dest_place: Option<&Place>,
+        unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
         let name = sub.name();
         let rt = &self.symbols.runtime;
@@ -6829,7 +6831,10 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             AllocHeapOp::DeepCopy => {
                 let v = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(rt.deep_copy.call_target(), &[RtArg::Mutator, RtArg::Val(v)]))
+                let res =
+                    self.call_rt_out(rt.deep_copy.call_target(), &[RtArg::Mutator, RtArg::Val(v)]);
+                self.emit_exception_check(unwind);
+                Ok(res)
             }
         }
     }

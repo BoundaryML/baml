@@ -1514,25 +1514,53 @@ impl EqDriver {
                 let ll = unsafe { value_layout(vl) };
                 let rl = unsafe { value_layout(vr) };
                 if ll == Some(ObjectLayout::Cell) || rl == Some(ObjectLayout::Cell) {
-                    let nl = if ll == Some(ObjectLayout::Cell) {
-                        unsafe {
-                            (*value_as_raw_ptr(vl).cast::<CellObject>())
-                                .value
-                                .get_relaxed()
+                    // Unwrap consecutive Cells without GC allocations, breaking cycles
+                    // (e.g. a self-referencing Cell vs int) while allowing long acyclic chains.
+                    let mut seen = HashSet::new();
+                    let (mut cur_l, mut cur_r) = (vl, vr);
+                    let mut hit_cycle = false;
+                    loop {
+                        let c_ll = unsafe { value_layout(cur_l) };
+                        let c_rl = unsafe { value_layout(cur_r) };
+                        if c_ll != Some(ObjectLayout::Cell) && c_rl != Some(ObjectLayout::Cell) {
+                            break;
                         }
-                    } else {
-                        vl
-                    };
-                    let nr = if rl == Some(ObjectLayout::Cell) {
-                        unsafe {
-                            (*value_as_raw_ptr(vr).cast::<CellObject>())
-                                .value
-                                .get_relaxed()
+                        let key = (
+                            if cur_l.is_object() {
+                                value_raw_payload(cur_l)
+                            } else {
+                                0
+                            },
+                            if cur_r.is_object() {
+                                value_raw_payload(cur_r)
+                            } else {
+                                0
+                            },
+                        );
+                        if !seen.insert(key) {
+                            hit_cycle = true;
+                            break;
                         }
+                        if c_ll == Some(ObjectLayout::Cell) {
+                            cur_l = unsafe {
+                                (*value_as_raw_ptr(cur_l).cast::<CellObject>())
+                                    .value
+                                    .get_relaxed()
+                            };
+                        }
+                        if c_rl == Some(ObjectLayout::Cell) {
+                            cur_r = unsafe {
+                                (*value_as_raw_ptr(cur_r).cast::<CellObject>())
+                                    .value
+                                    .get_relaxed()
+                            };
+                        }
+                    }
+                    if hit_cycle {
+                        self.pending_res = Some(false);
                     } else {
-                        vr
-                    };
-                    self.pending_pair = Some(pool.push_pair(w, nl, nr));
+                        self.pending_pair = Some(pool.push_pair(w, cur_l, cur_r));
+                    }
                     continue;
                 }
 

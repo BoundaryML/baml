@@ -4208,17 +4208,51 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
             && w.take_exception().is_some()
     );
 
-    // Existing pending exception must not be overwritten by sync map helpers.
-    w.throw_panic(bex2_abi::RtPanic::UserPanic("PRIOR_EXC"));
-    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
-    assert!(!unsafe { map_has(&mut w, m, k) });
-    let (prior, _) = w.take_exception().expect("prior exception preserved");
-    let prior_msg = unsafe { format_value_to_string(&mut w, prior) }.unwrap_or_default();
-    assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
+    // Existing pending exception must not be overwritten by sync map helpers (hooked OR cyclic key).
+    let cyc = w.alloc_array_val(1, unk_ty);
+    let r_cyc = w.push_root(cyc);
+    let c0 = w.get_root(r_cyc);
+    unsafe { array_push(&mut w, c0, c0) };
+    for r_bad in [r_k1, r_cyc] {
+        w.throw_panic(bex2_abi::RtPanic::UserPanic("PRIOR_EXC"));
+        let (m, k) = (w.get_root(r_map), w.get_root(r_bad));
+        assert!(!unsafe { map_has(&mut w, m, k) });
+        let (prior, _) = w.take_exception().expect("prior exception preserved");
+        let prior_msg = unsafe { format_value_to_string(&mut w, prior) }.unwrap_or_default();
+        assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
+    }
 
-    // deep_copy on a map whose key mixes a Hash-hooked instance + cloneable RustInstance must throw.
+    // deep_copy on a map whose key mixes a Hash-hooked instance + cloneable RustInstance must throw,
+    // whereas a cloneable RustInstance stored inside a Hash-hooked class's own field is NOT a
+    // structural hash input and preserves the stored hash.
     let ri = w.alloc_rust_handle_cloneable(None, 42u64);
     let r_ri = w.push_root(ri);
+    let field_hook = unsafe { w.alloc_instance_val(key_cls) };
+    let r_fh = w.push_root(field_hook);
+    unsafe {
+        w.heap().store_slot(
+            w.no_gc(),
+            &*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_fh))),
+            w.get_root(r_ri),
+        );
+    }
+    let fm = w.alloc_map_val(4, unk_ty, unk_ty);
+    let r_fm = w.push_root(fm);
+    let (mh, mp) = value_to_parts(w.get_root(r_fm));
+    let (kh, kp) = value_to_parts(w.get_root(r_fh));
+    let (vh, vp) = value_to_parts(Value::int(9));
+    let _ = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            bex2_runtime::resumable::baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    let fm_val = w.get_root(r_fm);
+    let _ = unsafe { deep_copy(&mut w, fm_val) };
+    assert!(
+        !w.has_exception(),
+        "handle hidden behind Hash hook must not fail deep_copy"
+    );
+
     let hk = w.alloc_tuple_val(&[(unk_ty, w.get_root(r_k1)), (unk_ty, w.get_root(r_ri))]);
     let r_hk = w.push_root(hk);
     let hm = w.alloc_map_val(4, unk_ty, unk_ty);
@@ -5038,6 +5072,16 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
         })
     };
     assert_eq!(eq_res.as_boolean(), Some(false));
+
+    // 4. Self-referencing Cell compared to an int terminates cleanly as `false`.
+    let cell = w.alloc_cell_val(Value::NULL);
+    let r_cell = w.push_root(cell);
+    let cv = w.get_root(r_cell);
+    unsafe {
+        let cell_obj = &*value_as_raw_ptr(cv).cast::<bex2_heap_types::CellObject>();
+        w.heap().store_slot(w.no_gc(), &cell_obj.value, cv);
+    }
+    assert!(!unsafe { value_eq(&mut w, cv, Value::int(1)) });
 }
 
 #[test]
@@ -5117,4 +5161,24 @@ fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
         msg.contains("ToString") && !msg.contains("Hash/Equals"),
         "got: {msg:?}"
     );
+
+    // 4. 256-byte Bytes buffer in an array must not drain container node budget before trailing hook.
+    HOOK_CALLS.store(0, Ordering::SeqCst);
+    let b256 = w.alloc_bytes_val(&[0u8; 256]);
+    let r_b256 = w.push_root(b256);
+    let ba = w.alloc_array_val(2, unk_ty);
+    let r_ba = w.push_root(ba);
+    let (cba, cb) = (w.get_root(r_ba), w.get_root(r_b256));
+    unsafe { array_push(&mut w, cba, cb) };
+    let (cba, ct) = (w.get_root(r_ba), w.get_root(r_tail));
+    unsafe { array_push(&mut w, cba, ct) };
+    let (ah, ap) = value_to_parts(w.get_root(r_ba));
+    let rendered = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            baml_rt_value_to_string_start(w, ah, ap, step)
+        })
+    };
+    let text = unsafe { read_str(rendered) }.expect("rendered");
+    assert_eq!(HOOK_CALLS.load(Ordering::SeqCst), 1);
+    assert!(text.ends_with(", TAIL_HOOK]"));
 }
