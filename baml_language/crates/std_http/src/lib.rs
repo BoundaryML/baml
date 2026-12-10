@@ -207,8 +207,8 @@ fn find_header<'a>(headers: &'a [(String, String)], target: &HeaderName) -> Opti
         .map(|(_, v)| v.as_str())
 }
 
-fn proxy_key(proxy: Option<&ProxyTarget>) -> Option<(bool, &str)> {
-    proxy.map(|p| (p.use_tls, p.connect_addr.as_str()))
+fn proxy_key(proxy: Option<&ProxyTarget>) -> Option<(bool, String)> {
+    proxy.map(|p| (p.use_tls, p.connect_addr.to_ascii_lowercase()))
 }
 
 fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
@@ -1051,6 +1051,13 @@ mod tests {
         }
     }
 
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
@@ -1067,13 +1074,6 @@ mod tests {
         let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
         let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
-
-        struct StopOnDrop(Arc<AtomicBool>);
-        impl Drop for StopOnDrop {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
 
         let _handle = sched.spawn_native_future(async move {
             let _stop = StopOnDrop(stop_root_bg);
@@ -1432,6 +1432,21 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             ]
         );
 
+        // Proxy identity compares hostnames case-insensitively with effective port + TLS flag.
+        let p_upper = ProxyTarget {
+            host: "PROXY.LOCAL".into(),
+            connect_addr: "PROXY.LOCAL:8080".into(),
+            use_tls: false,
+            basic_auth: None,
+        };
+        let p_lower = ProxyTarget {
+            host: "proxy.local".into(),
+            connect_addr: "proxy.local:8080".into(),
+            use_tls: false,
+            basic_auth: None,
+        };
+        assert_eq!(proxy_key(Some(&p_upper)), proxy_key(Some(&p_lower)));
+
         // Proxy change strips Proxy-Authorization even on same-origin redirect.
         let (_, _, h) = apply(
             StatusCode::FOUND,
@@ -1685,7 +1700,8 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
 
             let done = Arc::new(AtomicBool::new(false));
             let done_bg = Arc::clone(&done);
-            let _slow_proxy = spawn_native(async move {
+            let slow_proxy = spawn_native(async move {
+                let _done = StopOnDrop(done_bg);
                 let (mut s, _) = proxy_listener.accept().await.unwrap();
                 let _ = read_headers(&mut s).await;
                 bex2_async_io::sleep(Duration::from_millis(70)).await;
@@ -1694,7 +1710,6 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                     .await;
                 bex2_async_io::sleep(Duration::from_millis(200)).await;
                 let _ = s.shutdown(Shutdown::Both);
-                done_bg.store(true, Ordering::Release);
             });
 
             let start = Instant::now();
@@ -1715,9 +1730,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
             .await;
             let elapsed = start.elapsed();
 
-            while !done.load(Ordering::Acquire) {
+            let wait_start = Instant::now();
+            while !done.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(2) {
                 bex2_async_io::sleep(Duration::from_millis(2)).await;
             }
+            slow_proxy.cancel();
             (res, elapsed)
         });
 

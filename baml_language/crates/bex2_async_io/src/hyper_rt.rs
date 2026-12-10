@@ -672,7 +672,11 @@ impl ConnectDeadline {
         let Some(rem) = self.remaining() else {
             return Err(Elapsed);
         };
-        timeout(rem, fut).await
+        let out = timeout(rem, fut).await?;
+        if self.remaining().is_none() {
+            return Err(Elapsed);
+        }
+        Ok(out)
     }
 }
 

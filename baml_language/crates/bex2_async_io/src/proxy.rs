@@ -4,9 +4,92 @@ use std::{future::poll_fn, pin::Pin, task::Poll};
 
 use base64::Engine as _;
 use hyper::rt::{Read as HyperRead, ReadBuf, Write as HyperWrite};
-pub use hyper_util::client::proxy::matcher::{Intercept, Matcher as ProxyMatcher};
+pub use hyper_util::client::proxy::matcher::Intercept;
 
 const MAX_CONNECT_RESPONSE_BYTES: usize = 16 * 1024;
+
+fn has_wildcard_no_proxy(raw: &str) -> bool {
+    raw.split(',').any(|p| p.trim() == "*")
+}
+
+/// Wrapper around `hyper-util`'s proxy `Matcher` that also honors `NO_PROXY=*` for IP literals.
+#[derive(Debug)]
+pub struct ProxyMatcher {
+    inner: hyper_util::client::proxy::matcher::Matcher,
+    bypass_all: bool,
+}
+
+impl ProxyMatcher {
+    #[must_use]
+    pub fn from_env() -> Self {
+        let bypass_all = std::env::var_os("REQUEST_METHOD").is_none()
+            && std::env::var("NO_PROXY")
+                .or_else(|_| std::env::var("no_proxy"))
+                .is_ok_and(|v| has_wildcard_no_proxy(&v));
+        Self {
+            inner: hyper_util::client::proxy::matcher::Matcher::from_env(),
+            bypass_all,
+        }
+    }
+
+    #[must_use]
+    pub fn builder() -> ProxyMatcherBuilder {
+        ProxyMatcherBuilder {
+            inner: hyper_util::client::proxy::matcher::Matcher::builder(),
+            bypass_all: false,
+        }
+    }
+
+    #[must_use]
+    pub fn intercept(&self, dst: &http::Uri) -> Option<Intercept> {
+        if self.bypass_all {
+            return None;
+        }
+        self.inner.intercept(dst)
+    }
+}
+
+/// Builder for [`ProxyMatcher`].
+pub struct ProxyMatcherBuilder {
+    inner: hyper_util::client::proxy::matcher::Builder,
+    bypass_all: bool,
+}
+
+impl ProxyMatcherBuilder {
+    #[must_use]
+    pub fn all(mut self, val: impl AsRef<str>) -> Self {
+        self.inner = self.inner.all(val.as_ref().to_string());
+        self
+    }
+
+    #[must_use]
+    pub fn http(mut self, val: impl AsRef<str>) -> Self {
+        self.inner = self.inner.http(val.as_ref().to_string());
+        self
+    }
+
+    #[must_use]
+    pub fn https(mut self, val: impl AsRef<str>) -> Self {
+        self.inner = self.inner.https(val.as_ref().to_string());
+        self
+    }
+
+    #[must_use]
+    pub fn no(mut self, val: impl AsRef<str>) -> Self {
+        let s = val.as_ref();
+        self.bypass_all = has_wildcard_no_proxy(s);
+        self.inner = self.inner.no(s.to_string());
+        self
+    }
+
+    #[must_use]
+    pub fn build(self) -> ProxyMatcher {
+        ProxyMatcher {
+            inner: self.inner.build(),
+            bypass_all: self.bypass_all,
+        }
+    }
+}
 
 /// Resolved HTTP/HTTPS proxy target returned by [`resolve_proxy`].
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -90,20 +173,6 @@ pub fn resolve_proxy(
         return Ok(None);
     };
 
-    // hyper-util 0.1.21 stores `NO_PROXY=*` only in its domain matcher, skipping it for IP
-    // literals. Since `lookup_uri` matched a proxy for `scheme`, probing a non-IP, non-DNS
-    // authority returns `None` iff a wildcard `*` `NO_PROXY` rule is active.
-    if matches!(parsed.host(), Some(url::Host::Ipv4(_) | url::Host::Ipv6(_)))
-        && let Ok(probe) = http::Uri::builder()
-            .scheme(scheme)
-            .authority("~")
-            .path_and_query("/")
-            .build()
-        && matcher.intercept(&probe).is_none()
-    {
-        return Ok(None);
-    }
-
     let proxy_uri = intercept.uri();
     let (use_tls, default_port) = match proxy_uri.scheme_str() {
         Some("http") => (false, 80),
@@ -115,10 +184,27 @@ pub fn resolve_proxy(
         }
         None => return Err("proxy configuration is missing a scheme".to_string()),
     };
-    let proxy_host = proxy_uri
-        .host()
+    let authority = proxy_uri
+        .authority()
         .ok_or_else(|| "proxy configuration is missing a host".to_string())?;
-    let proxy_port = proxy_uri.port_u16().unwrap_or(default_port);
+    let proxy_host = authority.host();
+    if proxy_host.is_empty() {
+        return Err("proxy configuration is missing a host".to_string());
+    }
+    let host_port = authority
+        .as_str()
+        .rsplit_once('@')
+        .map_or(authority.as_str(), |(_, hp)| hp);
+    let has_explicit_port = host_port
+        .strip_prefix('[')
+        .and_then(|s| s.split_once(']').map(|(_, rest)| rest))
+        .unwrap_or(host_port)
+        .contains(':');
+    let proxy_port = match (has_explicit_port, proxy_uri.port_u16()) {
+        (true, Some(port)) => port,
+        (true, None) => return Err("proxy configuration has an invalid port".to_string()),
+        (false, _) => default_port,
+    };
     let basic_auth = intercept
         .basic_auth()
         .and_then(|hv| hv.to_str().ok())
@@ -348,12 +434,29 @@ mod tests {
                 "NO_PROXY=* must bypass {u}"
             );
         }
+        // Non-wildcard NO_PROXY (including `~`) must not bypass unrelated IP literals.
+        let tilde = ProxyMatcher::builder()
+            .all("http://all.proxy:3128")
+            .no("~")
+            .build();
+        for u in ["http://127.0.0.1:8080/", "https://[::1]:8443/"] {
+            assert!(
+                res(u, &tilde).unwrap().is_some(),
+                "NO_PROXY=~ must not bypass {u}"
+            );
+        }
 
-        // Unsupported proxy scheme errors omit credentials.
+        // Unsupported proxy scheme and invalid explicit port errors omit credentials.
         let socks = ProxyMatcher::builder()
             .http("socks5://suser:spass@socks.local:1080")
             .build();
         let err = res("http://example.com/", &socks).unwrap_err();
+        assert!(!err.contains("suser") && !err.contains("spass"));
+
+        let bad_port = ProxyMatcher::builder()
+            .http("http://suser:spass@proxy.local:65536")
+            .build();
+        let err = res("http://example.com/", &bad_port).unwrap_err();
         assert!(!err.contains("suser") && !err.contains("spass"));
 
         // Basic auth synthesis and URL sanitization.

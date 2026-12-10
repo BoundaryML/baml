@@ -1058,6 +1058,13 @@ mod tests {
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
@@ -1074,13 +1081,6 @@ mod tests {
         let rt = Runtime::new(1, StackMaps::empty(), ptr::null());
         let sched = BexScheduler::with_worker_count(Arc::clone(&rt), workers);
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
-
-        struct StopOnDrop(Arc<AtomicBool>);
-        impl Drop for StopOnDrop {
-            fn drop(&mut self) {
-                self.0.store(true, Ordering::Release);
-            }
-        }
 
         let _handle = sched.spawn_native_future(async move {
             let _stop = StopOnDrop(stop_root_bg);
@@ -1296,7 +1296,8 @@ mod tests {
             let done = Arc::new(AtomicBool::new(false));
             let done_bg = Arc::clone(&done);
 
-            let _proxy = spawn_native(async move {
+            let proxy = spawn_native(async move {
+                let _done = StopOnDrop(done_bg);
                 for _ in 0..2 {
                     let (s, _) = proxy_listener.accept().await.unwrap();
                     let conn = read_http_headers(&s).await;
@@ -1309,7 +1310,6 @@ mod tests {
                     g.0.push(conn);
                     g.1.push(upgrade);
                 }
-                done_bg.store(true, Ordering::Release);
             });
 
             let proxy_url = format!("http://puser:ppass@{proxy_addr}");
@@ -1341,9 +1341,11 @@ mod tests {
             )
             .await;
 
-            while !done.load(Ordering::Acquire) {
+            let wait_start = std::time::Instant::now();
+            while !done.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(2) {
                 bex2_async_io::sleep(Duration::from_millis(1)).await;
             }
+            proxy.cancel();
             captured.lock().unwrap().clone()
         });
 
