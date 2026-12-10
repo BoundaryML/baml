@@ -306,13 +306,18 @@ impl TelemetryRecording {
 
     /// Resolve the selected endpoint and credential without making a network request.
     pub fn from_boundary_env() -> Option<Self> {
+        Self::from_boundary_env_with_project(None)
+    }
+
+    /// Supply a host project default while preserving environment overrides and local recording.
+    pub fn from_boundary_env_with_project(project: Option<&str>) -> Option<Self> {
         btel_settings::mode::from_env().ok().flatten()?;
         if baml_env::string_var(BOUNDARY_API_KEY).ok()?.as_deref()
             == Some(bcs_api::credentials::LOCAL_API_KEY)
         {
             return Some(Self::user_files(RecordingConfig::default()));
         }
-        Self::from_boundary_defaults(None, None)
+        Self::from_boundary_defaults(project, None)
     }
 
     /// Hosts pass artifact/project defaults; process environment variables take precedence.

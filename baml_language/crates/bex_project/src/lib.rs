@@ -154,9 +154,34 @@ pub struct PreparedRuntime {
     program: Program,
     sys_ops: SysOps,
     artifact_telemetry: Option<btel_settings::artifact::ArtifactTelemetry>,
+    #[cfg(not(target_arch = "wasm32"))]
+    boundary_project: Option<String>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn recording_project(manifest: &baml_db::manifest::BamlToml) -> Option<String> {
+    manifest
+        .unknown
+        .get("boundary")?
+        .get("project")?
+        .as_str()
+        .map(str::to_owned)
 }
 
 impl PreparedRuntime {
+    /// Use a host manifest as the default if the supplied sources omit a recording project.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[must_use]
+    pub fn with_boundary_manifest_fallback(mut self, manifest: Option<&str>) -> Self {
+        if self.boundary_project.is_none() {
+            self.boundary_project = manifest
+                .and_then(|text| baml_db::manifest::parse(text).ok())
+                .as_ref()
+                .and_then(recording_project);
+        }
+        self
+    }
+
     #[must_use]
     pub fn with_artifact_telemetry(
         mut self,
@@ -187,8 +212,10 @@ impl PreparedRuntime {
             )?));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(recording) = bex_engine::TelemetryRecording::from_boundary_env()
-            .map(bex_engine::TelemetryRecording::preferring_cwd_project)
+        if let Some(recording) = bex_engine::TelemetryRecording::from_boundary_env_with_project(
+            self.boundary_project.as_deref(),
+        )
+        .map(bex_engine::TelemetryRecording::preferring_cwd_project)
         {
             let engine = BexEngine::new_with_telemetry_recording(
                 self.program,
@@ -235,13 +262,15 @@ pub fn prepare(
             name: "baml.toml supplied with both relative and absolute paths".to_owned(),
         });
     }
-    let claim = manifest
+    let manifest = manifest
         .map(|(_, text)| baml_db::manifest::parse(text))
         .transpose()
         .map_err(|error| RuntimeError::InvalidArgument {
             name: format!("baml.toml: {error}"),
-        })?
-        .map(|manifest| baml_db::manifest::claimed_identity(&manifest))
+        })?;
+    let claim = manifest
+        .as_ref()
+        .map(baml_db::manifest::claimed_identity)
         .unwrap_or_default();
     let mut db = baml_db::ProjectDatabase::new();
     db.ensure_stdlib_sources();
@@ -290,6 +319,8 @@ pub fn prepare(
         program,
         sys_ops,
         artifact_telemetry: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        boundary_project: manifest.as_ref().and_then(recording_project),
     })
 }
 
@@ -320,6 +351,8 @@ pub fn prepare_from_bytecode(
         program,
         sys_ops,
         artifact_telemetry: None,
+        #[cfg(not(target_arch = "wasm32"))]
+        boundary_project: None,
     })
 }
 
