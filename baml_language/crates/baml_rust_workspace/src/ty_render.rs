@@ -115,9 +115,9 @@ pub(crate) fn render_owned_ty(
         PlannedTy::String => quote! { ::std::string::String },
         PlannedTy::Uint8Array => quote! { ::std::vec::Vec<u8> },
         PlannedTy::Bigint => quote! { #root::__rt::BigInt },
-        PlannedTy::Enum(path) | PlannedTy::LiteralEnum(path) | PlannedTy::LiteralUnit(path) => {
-            render_type_path(root, path)
-        }
+        PlannedTy::Enum { path, .. }
+        | PlannedTy::LiteralEnum(path)
+        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::Class {
             path,
             is_rust_class: true,
@@ -160,9 +160,9 @@ pub(crate) fn render_marker_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStrea
         PlannedTy::String => quote! { #root::__rt::Str },
         PlannedTy::Uint8Array => quote! { #root::__rt::Bytes },
         PlannedTy::Bigint => quote! { #root::__rt::Bigint },
-        PlannedTy::Enum(path) | PlannedTy::LiteralEnum(path) | PlannedTy::LiteralUnit(path) => {
-            render_type_path(root, path)
-        }
+        PlannedTy::Enum { path, .. }
+        | PlannedTy::LiteralEnum(path)
+        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::Class { path, .. } => {
             let p = render_type_path(root, path);
             quote! { #p::Instance }
@@ -199,9 +199,9 @@ pub(crate) fn render_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStrea
         PlannedTy::Bool => quote! { bool },
         PlannedTy::Null => quote! { () },
         PlannedTy::Never => quote! { ::core::convert::Infallible },
-        PlannedTy::Enum(path) | PlannedTy::LiteralEnum(path) | PlannedTy::LiteralUnit(path) => {
-            render_type_path(root, path)
-        }
+        PlannedTy::Enum { path, .. }
+        | PlannedTy::LiteralEnum(path)
+        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::TypeHandle => quote! { #root::__rt::Type<'s> },
         PlannedTy::Option(inner) => {
             let inner_rooted = render_rooted_ty(root, inner);
@@ -223,9 +223,9 @@ pub(crate) fn render_async_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> Toke
         PlannedTy::Bool => quote! { bool },
         PlannedTy::Null => quote! { () },
         PlannedTy::Never => quote! { ::core::convert::Infallible },
-        PlannedTy::Enum(path) | PlannedTy::LiteralEnum(path) | PlannedTy::LiteralUnit(path) => {
-            render_type_path(root, path)
-        }
+        PlannedTy::Enum { path, .. }
+        | PlannedTy::LiteralEnum(path)
+        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::TypeHandle => quote! { #root::__rt::AsyncType<'s> },
         PlannedTy::Option(inner) => {
             let inner_rooted = render_async_rooted_ty(root, inner);
@@ -486,6 +486,126 @@ pub(crate) fn render_from_raw_expr(
     }
 }
 
+/// Render an expression producing a runtime `TypeObject` `RawVal` for `ty`.
+pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> TokenStream {
+    match ty {
+        PlannedTy::Int => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_INT) } }
+        }
+        PlannedTy::Float => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_FLOAT) } }
+        }
+        PlannedTy::Bool => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BOOL) } }
+        }
+        PlannedTy::Null => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_NULL) } }
+        }
+        PlannedTy::Never => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_NEVER) } }
+        }
+        PlannedTy::String => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_STRING) } }
+        }
+        PlannedTy::Uint8Array => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BYTES) } }
+        }
+        PlannedTy::Bigint => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BIGINT) } }
+        }
+        PlannedTy::TypeHandle => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_TYPE) } }
+        }
+        PlannedTy::Class { symbol_name, .. } if !symbol_name.is_empty() => {
+            let cls_sym = rust_ident(symbol_name);
+            quote! {
+                {
+                    unsafe extern "C" {
+                        static #cls_sym: *const u8;
+                    }
+                    unsafe { ::baml_native_rt::__glue::type_class(#ctx_expr, #cls_sym) }
+                }
+            }
+        }
+        PlannedTy::Enum { symbol_name, .. } if !symbol_name.is_empty() => {
+            let enum_sym = rust_ident(symbol_name);
+            quote! {
+                {
+                    unsafe extern "C" {
+                        static #enum_sym: *const u8;
+                    }
+                    unsafe { ::baml_native_rt::__glue::type_enum(#ctx_expr, #enum_sym) }
+                }
+            }
+        }
+        PlannedTy::List(inner) => {
+            let inner_ty = render_baml_type_expr(inner, &quote! { __ctx });
+            quote! {
+                {
+                    let __ctx = #ctx_expr;
+                    let __inner_ty = #inner_ty;
+                    unsafe { ::baml_native_rt::__glue::type_list(__ctx, __inner_ty) }
+                }
+            }
+        }
+        PlannedTy::Map { key, value } => {
+            let k_ty = render_baml_type_expr(key, &quote! { __ctx });
+            let v_ty = render_baml_type_expr(value, &quote! { __ctx });
+            quote! {
+                {
+                    let __ctx = #ctx_expr;
+                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = #k_ty;
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = #v_ty;
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe { ::baml_native_rt::__glue::type_map(__ctx, __kt_live, __vt_live) }
+                }
+            }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_ty = render_baml_type_expr(inner, &quote! { __ctx });
+            quote! {
+                {
+                    let __ctx = #ctx_expr;
+                    let __inner_ty = #inner_ty;
+                    unsafe { ::baml_native_rt::__glue::type_optional(__ctx, __inner_ty) }
+                }
+            }
+        }
+        PlannedTy::Tuple(elems) => {
+            let slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                .map(|i| rust_ident(&format!("__ts{i}")))
+                .collect();
+            let push_stmts = elems.iter().enumerate().map(|(i, e)| {
+                let si = &slot_idents[i];
+                let et = render_baml_type_expr(e, &quote! { __ctx });
+                quote! {
+                    let __tv = #et;
+                    let #si = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __tv) };
+                }
+            });
+            let read_exprs = slot_idents.iter().map(|si| {
+                quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, #si) } }
+            });
+            quote! {
+                {
+                    let __ctx = #ctx_expr;
+                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    #(#push_stmts)*
+                    let __elem_tys = [#(#read_exprs),*];
+                    unsafe { ::baml_native_rt::__glue::type_tuple(__ctx, &__elem_tys) }
+                }
+            }
+        }
+        _ => {
+            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_UNKNOWN) } }
+        }
+    }
+}
+
 /// Render an expression encoding `val_expr` of owned Rust type `ty` into a `RawVal`.
 pub(crate) fn render_to_raw_expr(
     ty: &PlannedTy,
@@ -527,26 +647,48 @@ pub(crate) fn render_to_raw_expr(
         PlannedTy::Map { key, value } => {
             let k = render_to_raw_expr(key, user_root, &c, &v);
             let val = render_to_raw_expr(value, user_root, &c, &v);
+            let k_ty = render_baml_type_expr(key, &c);
+            let v_ty = render_baml_type_expr(value, &c);
             quote! {
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_map_with(
-                        #ctx_expr,
-                        #val_expr,
-                        |__ctx, __val| #k,
-                        |__ctx, __val| #val,
-                    )
+                {
+                    let __ctx = #ctx_expr;
+                    let __entries = #val_expr;
+                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = #k_ty;
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = #v_ty;
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_map_typed_with(
+                            __ctx,
+                            __kt_live,
+                            __vt_live,
+                            __entries,
+                            |__ctx, __val| #k,
+                            |__ctx, __val| #val,
+                        )
+                    }
                 }
             }
         }
         PlannedTy::List(inner) => {
             let inner_expr = render_to_raw_expr(inner, user_root, &c, &v);
+            let inner_ty = render_baml_type_expr(inner, &c);
             quote! {
-                unsafe {
-                    ::baml_native_rt::__glue::alloc_list_with(
-                        #ctx_expr,
-                        #val_expr,
-                        |__ctx, __val| #inner_expr,
-                    )
+                {
+                    let __ctx = #ctx_expr;
+                    let __items = #val_expr;
+                    let __elem_ty = #inner_ty;
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_list_typed_with(
+                            __ctx,
+                            __elem_ty,
+                            __items,
+                            |__ctx, __val| #inner_expr,
+                        )
+                    }
                 }
             }
         }
@@ -569,12 +711,23 @@ pub(crate) fn render_to_raw_expr(
                 let slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
                     .map(|i| rust_ident(&format!("__s{i}")))
                     .collect();
+                let ty_slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+                    .map(|i| rust_ident(&format!("__ts{i}")))
+                    .collect();
                 let pattern = if elems.len() == 1 {
                     let e0 = &elem_idents[0];
                     quote! { (#e0,) }
                 } else {
                     quote! { (#(#elem_idents),*) }
                 };
+                let push_ty_stmts = elems.iter().enumerate().map(|(i, e)| {
+                    let tsi = &ty_slot_idents[i];
+                    let ty_expr = render_baml_type_expr(e, &quote! { __ctx });
+                    quote! {
+                        let __tv = #ty_expr;
+                        let #tsi = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __tv) };
+                    }
+                });
                 let push_stmts = elems.iter().enumerate().map(|(i, e)| {
                     let ei = &elem_idents[i];
                     let si = &slot_idents[i];
@@ -584,6 +737,9 @@ pub(crate) fn render_to_raw_expr(
                         let #si = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };
                     }
                 });
+                let read_ty_exprs = ty_slot_idents.iter().map(|tsi| {
+                    quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, #tsi) } }
+                });
                 let read_exprs = slot_idents.iter().map(|si| {
                     quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, #si) } }
                 });
@@ -592,9 +748,11 @@ pub(crate) fn render_to_raw_expr(
                         let __ctx = #ctx_expr;
                         let #pattern = #val_expr;
                         let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                        #(#push_ty_stmts)*
                         #(#push_stmts)*
+                        let __elem_tys = [#(#read_ty_exprs),*];
                         let __elems = [#(#read_exprs),*];
-                        unsafe { ::baml_native_rt::__glue::alloc_tuple(__ctx, &__elems) }
+                        unsafe { ::baml_native_rt::__glue::alloc_tuple_typed(__ctx, &__elem_tys, &__elems) }
                     }
                 }
             }

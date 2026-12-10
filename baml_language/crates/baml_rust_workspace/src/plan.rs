@@ -70,7 +70,11 @@ pub enum PlannedTy {
     String,
     Uint8Array,
     Bigint,
-    Enum(TypePath),
+    Enum {
+        path: TypePath,
+        /// Linker-resolved `__baml_enum_*` descriptor symbol for this enum.
+        symbol_name: String,
+    },
     /// Generated Rust enum for a BAML literal union (e.g. `"tar.gz" | "zip"`, `NB-88`).
     LiteralEnum(TypePath),
     /// Generated zero-sized unit struct for a single BAML literal (e.g. `"v1"`, `NB-88`).
@@ -111,7 +115,7 @@ impl PlannedTy {
             | Self::String
             | Self::Uint8Array
             | Self::Bigint
-            | Self::Enum(_)
+            | Self::Enum { .. }
             | Self::LiteralEnum(_)
             | Self::LiteralUnit(_) => true,
             Self::Class { has_owned, .. } => *has_owned,
@@ -134,7 +138,7 @@ impl PlannedTy {
             | Self::String
             | Self::Uint8Array
             | Self::Bigint
-            | Self::Enum(_)
+            | Self::Enum { .. }
             | Self::LiteralEnum(_)
             | Self::LiteralUnit(_) => true,
             Self::Class {
@@ -167,7 +171,7 @@ impl PlannedTy {
                 | Self::Bool
                 | Self::Null
                 | Self::Never
-                | Self::Enum(_)
+                | Self::Enum { .. }
                 | Self::LiteralEnum(_)
                 | Self::LiteralUnit(_)
         )
@@ -184,7 +188,7 @@ impl PlannedTy {
             Self::String => "String".into(),
             Self::Uint8Array => "Bytes".into(),
             Self::Bigint => "Bigint".into(),
-            Self::Enum(p)
+            Self::Enum { path: p, .. }
             | Self::LiteralEnum(p)
             | Self::LiteralUnit(p)
             | Self::Class { path: p, .. } => to_pascal_case(&p.name),
@@ -201,7 +205,7 @@ impl PlannedTy {
     /// Qualified `PascalCase` fallback name used when two error variants share a short name.
     pub fn variant_qualified_name(&self) -> String {
         match self {
-            Self::Enum(p)
+            Self::Enum { path: p, .. }
             | Self::LiteralEnum(p)
             | Self::LiteralUnit(p)
             | Self::Class { path: p, .. } => {
@@ -465,6 +469,7 @@ struct Planner<'a> {
     class_rust_crate: HashMap<TypePath, String>,
     /// Linker-resolved `__baml_class_*` symbol per class `TypePath`.
     class_symbol: HashMap<TypePath, String>,
+    enum_symbol: HashMap<TypePath, String>,
 
     /// Finalized common type definitions.
     common_types: BTreeMap<TypePath, PlannedTypeDef>,
@@ -545,6 +550,7 @@ impl<'a> Planner<'a> {
             class_is_rust: HashMap::new(),
             class_rust_crate: HashMap::new(),
             class_symbol: HashMap::new(),
+            enum_symbol: HashMap::new(),
             common_types: BTreeMap::new(),
             literal_alias_hints: HashMap::new(),
             literal_types: HashMap::new(),
@@ -595,6 +601,7 @@ impl<'a> Planner<'a> {
                 LocalTypeDecl::Enum(enm) => {
                     let symbol_name =
                         mangle_enum_symbol(&self.pkg_symbol_id, &ns_strs, def.name.as_str());
+                    self.enum_symbol.insert(path.clone(), symbol_name.clone());
                     self.type_def_paths.insert(td_id, path.clone());
                     let variants = enm
                         .variants
@@ -664,6 +671,7 @@ impl<'a> Planner<'a> {
                         ExportedType::Enum { variants, .. } => {
                             let symbol_name =
                                 mangle_enum_symbol(&dep_symbol_id, &ns_strs, name.as_str());
+                            self.enum_symbol.insert(path.clone(), symbol_name.clone());
                             let variants =
                                 variants.iter().map(|v| v.as_str().to_string()).collect();
                             self.raw_types.insert(
@@ -1141,7 +1149,10 @@ impl<'a> Planner<'a> {
                 .type_def_paths
                 .get(td_id)
                 .cloned()
-                .map_or(PlannedTy::Any, PlannedTy::Enum),
+                .map_or(PlannedTy::Any, |path| {
+                    let symbol_name = self.enum_symbol.get(&path).cloned().unwrap_or_default();
+                    PlannedTy::Enum { path, symbol_name }
+                }),
             TyTemplate::Class(td_id, _) => {
                 let Some(path) = self.type_def_paths.get(td_id).cloned() else {
                     return PlannedTy::Any;
@@ -1246,7 +1257,10 @@ impl<'a> Planner<'a> {
             },
             Ty::Enum(wire) | Ty::EnumVariant(wire, _) => self
                 .resolve_wire_name(dep_idx, wire)
-                .map_or(PlannedTy::Any, PlannedTy::Enum),
+                .map_or(PlannedTy::Any, |path| {
+                    let symbol_name = self.enum_symbol.get(&path).cloned().unwrap_or_default();
+                    PlannedTy::Enum { path, symbol_name }
+                }),
             Ty::Class(wire, _) => {
                 let Some(path) = self.resolve_wire_name(dep_idx, wire) else {
                     return PlannedTy::Any;

@@ -962,6 +962,16 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                                 let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
                                 #to_raw_body
                             }
+
+                            #[inline]
+                            unsafe fn baml_type(
+                                ctx: *mut ::baml_native_rt::BamlCtx,
+                            ) -> ::baml_native_rt::__glue::RawVal {
+                                unsafe extern "C" {
+                                    static #cls_sym: *const u8;
+                                }
+                                unsafe { ::baml_native_rt::__glue::type_class(ctx, #cls_sym) }
+                            }
                         }
 
                         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
@@ -1177,6 +1187,16 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                             _ctx: *mut __C,
                         ) -> ::baml_native_rt::__glue::RawVal {
                             #to_body
+                        }
+
+                        #[inline]
+                        unsafe fn baml_type(
+                            ctx: *mut ::baml_native_rt::BamlCtx,
+                        ) -> ::baml_native_rt::__glue::RawVal {
+                            unsafe extern "C" {
+                                static #enum_sym: *const u8;
+                            }
+                            unsafe { ::baml_native_rt::__glue::type_enum(ctx, #enum_sym) }
                         }
                     }
 
