@@ -623,20 +623,40 @@ impl<'db> InferenceContext<'db> {
         subject: &Ty,
         interface: &InferInterface,
     ) -> Result<Option<ConfirmedImpl<'db>>, Selection> {
-        let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
-        let mut applicable = None;
-        for facts in candidates {
+        let mut candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
+        candidates.retain(|facts| {
             let probe = self.probe();
-            let applies = self.confirm_impl(goal, interface, &facts).is_some();
+            let applies = self.confirm_impl(goal, interface, facts).is_some();
             self.rollback_probe(probe);
-            if applies {
-                if applicable.is_some() {
-                    return Err(Selection::Ambiguous);
+            applies
+        });
+        if candidates.len() > 1 {
+            // A lone header keeps its nested obligations for diagnostics. With
+            // competition, discard candidates whose known bounds already fail.
+            candidates.retain(|facts| {
+                if facts
+                    .generic_params()
+                    .iter()
+                    .all(|(_, bounds)| bounds.is_empty())
+                {
+                    return true;
                 }
-                applicable = Some(facts);
+                let probe = self.probe();
+                let mut bindings = self
+                    .confirm_impl(goal, interface, facts)
+                    .expect("the matching header re-confirms");
+                for ty in bindings.values_mut() {
+                    *ty = self.table.resolve_completely(ty);
+                }
+                let holds = crate::impls::bounds_hold(self.db, facts, &bindings);
+                self.rollback_probe(probe);
+                holds
+            });
+            if candidates.len() > 1 {
+                return Err(Selection::Ambiguous);
             }
         }
-        let Some(facts) = applicable else {
+        let Some(facts) = candidates.pop() else {
             if crate::impls::is_structural_interface(self.db, interface) {
                 return Ok(None);
             }

@@ -221,3 +221,29 @@ test "multiple mounted implementations leave the interface argument ambiguous" {
         packages = { "dep": evidence },
     )
 }
+
+test "only mounted implementations with applicable bounds count toward ambiguity" {
+    let evidence = root.compiler.CompileFixturePackage({ "dep.baml": `
+        interface Evidence<A, B> {}
+        interface Named { type Name }
+        class Tag { implements Named { type Name = string } }
+        class Box<T> { value T }
+        implement<N, T extends Named<Name = N>> Evidence<int, N> for Box<T> {}
+        implement<T> Evidence<string, bool> for Box<T> {}
+    ` });
+    root.compiler.AssertCompiles(
+        { "main.baml": `
+            function accept<A, B>(value: dep.Evidence<A, B>) -> int { 1 }
+            function check(value: dep.Box<int>) -> int { accept(value) }
+        ` },
+        packages = { "dep": evidence },
+    );
+    root.compiler.AssertHasMessage(
+        { "main.baml": `
+            function accept<A, B>(value: dep.Evidence<A, B>) -> int { 1 }
+            function check(value: dep.Box<dep.Tag>) -> int { accept(value) }
+        ` },
+        "more than one implementation",
+        packages = { "dep": evidence },
+    )
+}

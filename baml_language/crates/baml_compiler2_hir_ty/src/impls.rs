@@ -1305,13 +1305,7 @@ fn impls_for_type_cached<'db>(
             {
                 continue;
             }
-            if !bounds_hold(
-                db,
-                &facts,
-                &bindings,
-                BLANKET_IMPL_BOUND_DEPTH,
-                &mut Vec::new(),
-            ) {
+            if !bounds_hold(db, &facts, &bindings) {
                 continue;
             }
             // The skip the doc comment describes: an implemented
@@ -2078,7 +2072,7 @@ fn resolve_within_depth<'db>(
             let Some(bindings) = match_impl_head(db, &facts, concrete, interface, &eq) else {
                 continue;
             };
-            if !bounds_hold(db, &facts, &bindings, depth, in_progress) {
+            if !bounds_hold_within_depth(db, &facts, &bindings, depth, in_progress) {
                 continue;
             }
             resolved = Some(ResolvedImpl { facts, bindings });
@@ -2514,7 +2508,21 @@ pub fn matched_impl_facts<'db>(
 /// Verifies a matched impl's declared bounds at the realized bindings.
 /// Unbound or still-symbolic bounds are vacuous (the caller's
 /// obligation); realized ones recurse with the budget.
-fn bounds_hold(
+pub(crate) fn bounds_hold(
+    db: &dyn baml_compiler2_hir::Db,
+    facts: &ResolvedImplFacts<'_>,
+    bindings: &FxHashMap<ParamTy, Ty>,
+) -> bool {
+    bounds_hold_within_depth(
+        db,
+        facts,
+        bindings,
+        BLANKET_IMPL_BOUND_DEPTH,
+        &mut Vec::new(),
+    )
+}
+
+fn bounds_hold_within_depth(
     db: &dyn baml_compiler2_hir::Db,
     facts: &ResolvedImplFacts<'_>,
     bindings: &FxHashMap<ParamTy, Ty>,
@@ -2526,9 +2534,20 @@ fn bounds_hold(
             continue;
         };
         for bound in bounds {
-            let bound = bound.as_reference().substitute_bindings(bindings);
+            let mut bound = bound.as_reference().substitute_bindings(bindings);
             if !is_realized(actual) || !bound.generics.iter().all(is_realized) {
                 continue;
+            }
+            // An unknown pin can still be inferred. Its interface and any
+            // already-known pins must still apply to this receiver.
+            if bound
+                .associated_types
+                .iter()
+                .any(|(_, pin)| pin.has_infer())
+            {
+                let mut pins = bound.associated_types.into_vec();
+                pins.retain(|(_, pin)| !pin.has_infer());
+                bound.associated_types = pins.into_boxed_slice();
             }
             if structural_interface(db, &bound.name) == Some(baml_type::StructuralInterface::Hash) {
                 if depth == 0
