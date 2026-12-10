@@ -1828,13 +1828,23 @@ pub fn runtime_throw_facts(
         &crate::callable::callable_throws(db, func_loc).0,
     )
     .into_iter()
-    // A bare rigid var (a callback's synthetic effect param in
-    // `throws int | E`) has no runtime representation and DROPS from the
-    // runtime set - the SDK recovers the host-error arm through its
-    // untagged decode fallback (TIR's runtime sets never carried the var
-    // either). Tagging it as the top type instead would mis-tag the
-    // thrown value's wire envelope and break that fallback.
-    .filter(|fact| !matches!(fact, Ty::TypeVar(..)))
+    // A bare synthetic effect param (`__effect_param_N`, minted for a
+    // callback's omitted `throws` clause in `throws int | E`) has no runtime
+    // representation and DROPS from the runtime set - the SDK recovers the
+    // host-error arm through its untagged decode fallback (TIR's runtime sets
+    // never carried the var either). Tagging it as the top type instead would
+    // mis-tag the thrown value's wire envelope and break that fallback.
+    // Declared generic type parameters (e.g. `function fail<T>(x: T) -> int
+    // throws T`) are real runtime frame slots and stay in the set so `.bmeta`
+    // (`PackageInterface`) and MIR `RuntimeSignature::throws_type` preserve
+    // `throws T`.
+    .filter(|fact| {
+        !matches!(
+            fact,
+            Ty::TypeVar(param)
+                if !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
+        )
+    })
     .collect()
 }
 

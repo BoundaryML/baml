@@ -2146,3 +2146,83 @@ fn a_dangling_re_export_is_refused() {
         "the re-export `view.choose` names `app.choose`, which its package does not export as that kind"
     );
 }
+
+#[test]
+fn generic_throws_type_var_is_preserved_in_bmeta_and_runtime_signature() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/generic-throws-bmeta"));
+    let source = r#"
+function fail<T>(x: T) -> int throws T {
+    throw x
+}
+
+function fail_or_int<T>(x: T, flag: bool) -> int throws int | T {
+    if (flag) {
+        throw 1
+    }
+    throw x
+}
+
+function apply(f: () -> int) -> int {
+    f()
+}
+"#;
+    db.file("main.baml", source);
+    assert_no_diagnostic_errors(&db);
+
+    let root = db.workspace_root().expect("workspace root");
+    let iface = package_interface(&db, root);
+
+    let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
+    let fail_facts = iface
+        .throw_sets
+        .transitive_for(&Name::new("fail"))
+        .expect("fail throw set");
+    assert_eq!(
+        fail_facts.iter().cloned().collect::<Vec<_>>(),
+        vec![t_var.clone()],
+        "generic `throws T` must not be erased to `throws never`",
+    );
+
+    let union_facts = iface
+        .throw_sets
+        .transitive_for(&Name::new("fail_or_int"))
+        .expect("fail_or_int throw set");
+    assert!(union_facts.contains(&baml_type::Ty::Int));
+    assert!(union_facts.contains(&t_var));
+
+    // A synthetic callback effect param (`__effect_param_0`) still drops from
+    // `runtime_throw_facts` so the SDK untagged fallback stays intact.
+    let apply_facts = iface
+        .throw_sets
+        .transitive_for(&Name::new("apply"))
+        .expect("apply throw set");
+    assert!(
+        apply_facts.is_empty(),
+        "synthetic callback effect param should still drop from runtime_throw_facts: {apply_facts:?}",
+    );
+
+    // Round-trip through `.bmeta` (`BcuMeta` Borsh artifact) and verify `throws T` survives.
+    let meta = export_interface(&db, root);
+    let bytes = meta.encode_artifact().expect("encode BcuMeta");
+    let decoded = BcuMeta::decode_artifact(&bytes).expect("decode BcuMeta");
+    let imported = import_interface(&db, root, &decoded).expect("import BcuMeta");
+    assert_eq!(
+        imported.throw_sets.transitive_for(&Name::new("fail")),
+        Some(fail_facts),
+        "generic `throws T` must survive .bmeta encode/decode round-trip",
+    );
+
+    // Also verify MIR / VM emission maps `throws T` to `TyTemplate::TypeArgRef(0)` (not `Never`).
+    let program = baml_tests::engine::compile_source(source);
+    let fail_idx =
+        baml_tests::engine::function_index(&program, "user.fail").expect("user.fail compiled");
+    let Some(bex_vm_types::Object::Function(fail_fn)) = program.objects.get(fail_idx) else {
+        panic!("expected Function object for user.fail");
+    };
+    assert_eq!(
+        fail_fn.throws_type,
+        baml_type::TyTemplate::TypeArgRef(0),
+        "MIR/VM RuntimeSignature.throws_type must preserve TypeArgRef(0) for `throws T`",
+    );
+}
