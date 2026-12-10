@@ -490,18 +490,24 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
     );
     let run_server = MockServer::start().await;
     ingest_api(&run_server).await;
-    let run = || {
-        Command::new(temp.path().join("out"))
+    // This repo's `.envrc` exports `DO_NOT_TRACK=1`, which stops recording to
+    // an embedded destination; each run states the value it means.
+    let run = |do_not_track: Option<&str>| {
+        let mut command = Command::new(temp.path().join("out"));
+        command
             .env("BOUNDARY_API_URL", run_server.uri())
             .env_remove("BAML_WRAPPER_BOUNDARY_API_KEY")
             .env("BOUNDARY_API_KEY", "bdry_secret_customer_do_not_use")
             .env("BOUNDARY_PROJECT", "customer/other-project")
             .env("BAML_TELEMETRY", "medium")
-            .env("BAML_HOME", common::shared_baml_home())
-            .output()
-            .unwrap()
+            .env("BAML_HOME", common::shared_baml_home());
+        match do_not_track {
+            Some(value) => command.env("DO_NOT_TRACK", value),
+            None => command.env_remove("DO_NOT_TRACK"),
+        };
+        command.output().unwrap()
     };
-    let output = run();
+    let output = run(None);
     succeeded(&output);
     assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
     assert_eq!(String::from_utf8_lossy(&output.stderr), "");
@@ -529,13 +535,22 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
     }
     assert_eq!(build_server.received_requests().await.unwrap().len(), 2);
 
+    // The cross-tool opt-out outranks the recording level: the program runs
+    // and nothing reaches the publisher's destination.
+    run_server.reset().await;
+    let output = run(Some("1"));
+    succeeded(&output);
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
+    assert_eq!(String::from_utf8_lossy(&output.stderr), "");
+    assert_eq!(run_server.received_requests().await.unwrap().len(), 0);
+
     run_server.reset().await;
     Mock::given(method("POST"))
         .respond_with(ResponseTemplate::new(503))
         .expect(4)
         .mount(&run_server)
         .await;
-    let output = run();
+    let output = run(None);
     succeeded(&output);
     assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
     assert!(String::from_utf8_lossy(&output.stderr).contains("warning:"));
@@ -1651,6 +1666,8 @@ BOUNDARY_API_KEY = "BOUNDARY_API_KEY"
             let mut command = Command::new(temp.path().join("out"));
             command
                 .env("BOUNDARY_API_URL", server.uri())
+                // Set by this repo's `.envrc`; it stops embedded recording.
+                .env_remove("DO_NOT_TRACK")
                 .env_remove("BOUNDARY_PROJECT")
                 .env_remove("BOUNDARY_API_KEY")
                 .env_remove("BAML_TELEMETRY")
@@ -1872,6 +1889,8 @@ function main() -> int {{
                 let before = server.received_requests().await.unwrap().len();
                 let mut command = Command::new(project.path().join("out"));
                 command
+                    // The matrix isolates the recording control.
+                    .env_remove("DO_NOT_TRACK")
                     .current_dir(project.path())
                     .env("HOME", home.path())
                     .env("USERPROFILE", home.path())
@@ -1929,6 +1948,8 @@ function main() -> int {{
             let before = server.received_requests().await.unwrap().len();
             let mut command = Command::new(project.path().join("out"));
             command
+                // The matrix isolates the recording control.
+                .env_remove("DO_NOT_TRACK")
                 .current_dir(project.path())
                 .env("HOME", home.path())
                 .env("USERPROFILE", home.path())
