@@ -45,7 +45,7 @@ use bex2_runtime::{
     cli_entry::run_packed_cli,
     json::{parse_json_value, stringify_json_value},
     native_abi::{
-        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v5_9f3c7a1d,
+        NATIVE_ASYNC_DONE, NATIVE_ASYNC_WAIT, baml_abi_v6_4a2e8c1b,
         baml_native_rt_alloc_instance_by_class, baml_native_rt_alloc_rust_class_by_class,
         baml_native_rt_array_new, baml_native_rt_array_push, baml_native_rt_async_drop,
         baml_native_rt_async_poll, baml_native_rt_async_root_get, baml_native_rt_async_root_push,
@@ -2976,7 +2976,7 @@ fn native_abi_exports_match_baml_native_rt_imports_one_to_one() {
         !abi_exported.is_empty() && abi_exported == abi_imported,
         "NB-76 baml_abi_* link symbol mismatch: exported={abi_exported:?}, imported={abi_imported:?}"
     );
-    assert_eq!(baml_abi_v5_9f3c7a1d, 0);
+    assert_eq!(baml_abi_v6_4a2e8c1b, 0);
 }
 
 #[test]

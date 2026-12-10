@@ -34,7 +34,7 @@ use crate::static_materialize::{
 /// so linking an ABI-mismatched native crate against `bex2_runtime` fails at link time.
 /// SYNC: must match `baml_native_rt` (verified in `bex2_runtime/tests/runtime_tests.rs`).
 #[unsafe(no_mangle)]
-pub static baml_abi_v5_9f3c7a1d: u8 = 0;
+pub static baml_abi_v6_4a2e8c1b: u8 = 0;
 
 // ============================================================================
 // Static Metadata Materialization

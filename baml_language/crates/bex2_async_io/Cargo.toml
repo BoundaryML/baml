@@ -25,6 +25,7 @@ default = [  ]
 hyper = [ "dep:hyper" ]
 tls = [ "hyper", "dep:rustls", "dep:rustls-pki-types" ]
 proxy = [
+  "hyper",
   "dep:base64",
   "dep:http",
   "dep:hyper-util",
@@ -33,9 +34,9 @@ proxy = [
 ]
 
 [dependencies]
-base64 = { workspace = true, optional = true }
 bex2_blocking = { workspace = true }
 bex2_netpoll = { workspace = true }
+base64 = { workspace = true, optional = true }
 http = { workspace = true, optional = true }
 hyper = { workspace = true, optional = true }
 hyper-util = { workspace = true, optional = true, features = [ "client-proxy" ] }

@@ -38,4 +38,4 @@ pub use net::{
     resolve_socket_addrs,
 };
 #[cfg(feature = "tls")]
-pub use tls::{TlsStream, server_name_from_host};
+pub use tls::{MaybeTlsStream, TlsStream, server_name_from_host};

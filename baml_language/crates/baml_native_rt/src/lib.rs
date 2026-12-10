@@ -1216,7 +1216,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
-        pub(crate) static baml_abi_v5_9f3c7a1d: u8;
+        pub(crate) static baml_abi_v6_4a2e8c1b: u8;
 
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
@@ -1393,10 +1393,10 @@ pub mod __glue {
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
 
-    /// Forces a link-time reference to `baml_abi_v5_9f3c7a1d` (`NB-76`).
+    /// Forces a link-time reference to `baml_abi_v6_4a2e8c1b` (`NB-76`).
     #[inline]
     pub fn verify_abi_link() {
-        let _ = std::hint::black_box(&raw const ffi::baml_abi_v5_9f3c7a1d);
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v6_4a2e8c1b);
     }
 
     // ── Internal Unsafe Marshaling Traits ────────────────────────────────────

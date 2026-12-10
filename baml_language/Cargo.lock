@@ -8206,7 +8206,6 @@ dependencies = [
  "hyper",
  "rustls",
  "rustls-native-certs",
- "rustls-pemfile",
  "rustls-pki-types",
  "std_common_bindings",
  "tungstenite",

@@ -35,7 +35,6 @@ bex2_heap_types = { workspace = true }
 bex2_netpoll = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
-rustls-pemfile = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false
