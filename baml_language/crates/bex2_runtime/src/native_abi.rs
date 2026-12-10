@@ -241,7 +241,7 @@ pub unsafe extern "C" fn baml_native_rt_type_prim(
     }
 }
 
-/// Returns a [`TypeObject`] `Value` for a non-generic class (`is_enum == false`) or enum (`is_enum == true`) descriptor pointer.
+/// Returns a `TypeObject` `Value` for a non-generic class (`is_enum == false`) or enum (`is_enum == true`) descriptor pointer.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_named(
     worker: *mut OSWorker,
@@ -269,7 +269,7 @@ pub unsafe extern "C" fn baml_native_rt_type_named(
     }
 }
 
-/// Returns a compound [`TypeObject`] `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`.
+/// Returns a compound `TypeObject` `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_compound(
     worker: *mut OSWorker,
