@@ -439,7 +439,16 @@ pub(crate) fn prepare_static_metadata(
             (sig.docstring.clone(), ps, Some(r), Some(th))
         }
         None => {
-            let ps: Vec<StaticParamDesc> = if !mir_fn.layout.0.is_empty() {
+            let ps: Vec<StaticParamDesc> = if mir_fn.layout.0.is_empty() {
+                vec![
+                    StaticParamDesc {
+                        name: String::new(),
+                        is_kwarg: false,
+                        ty_idx: unknown_ty_idx,
+                    };
+                    mir_fn.arity
+                ]
+            } else {
                 mir_fn
                     .layout
                     .0
@@ -447,17 +456,8 @@ pub(crate) fn prepare_static_metadata(
                     .map(|slot| StaticParamDesc {
                         name: slot
                             .as_ref()
-                            .map(|n| n.as_str().to_owned())
-                            .unwrap_or_default(),
+                            .map_or_else(String::new, |n| n.as_str().to_owned()),
                         is_kwarg: slot.is_some(),
-                        ty_idx: unknown_ty_idx,
-                    })
-                    .collect()
-            } else {
-                (0..mir_fn.arity)
-                    .map(|_| StaticParamDesc {
-                        name: String::new(),
-                        is_kwarg: false,
                         ty_idx: unknown_ty_idx,
                     })
                     .collect()
@@ -677,7 +677,7 @@ pub(crate) fn prepare_static_metadata(
             .map(|(n, _)| n.as_str().to_owned())
             .collect();
         let lookup_req_ty = |ty: &baml_bcu::mir::RuntimeTy| -> u32 {
-            let k = interface_req_ty_to_type_key(program, tid, iface, ty);
+            let k = interface_req_ty_to_type_key(tid, iface, ty);
             reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
                 u32::try_from(i).expect("type idx fits u32")
             })

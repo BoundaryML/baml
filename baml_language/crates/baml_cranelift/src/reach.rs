@@ -1159,7 +1159,6 @@ fn template_to_type_key_inner(ty: &TyTemplate) -> TypeKey {
 }
 
 pub(crate) fn interface_req_ty_to_type_key(
-    _program: &LinkedMirProgram,
     iface_id: TypeDefId,
     iface: &baml_bcu::LocalInterfaceDecl,
     ty: &RuntimeTy,
@@ -1175,6 +1174,7 @@ fn runtime_ty_to_type_key_scoped(
     ty: &RuntimeTy,
     iface_scope: Option<(TypeDefId, &baml_bcu::LocalInterfaceDecl)>,
 ) -> TypeKey {
+    let rec = |t: &RuntimeTy| runtime_ty_to_type_key_scoped(t, iface_scope);
     match ty {
         RuntimeTy::Null => TypeKey::Null,
         RuntimeTy::Bool => TypeKey::Bool,
@@ -1183,50 +1183,23 @@ fn runtime_ty_to_type_key_scoped(
         RuntimeTy::String => TypeKey::String,
         RuntimeTy::Uint8Array => TypeKey::Bytes,
         RuntimeTy::Bigint => TypeKey::Bigint,
-        RuntimeTy::Class(id, args) => TypeKey::Class(
-            *id,
-            args.iter()
-                .map(|a| runtime_ty_to_type_key_scoped(a, iface_scope))
-                .collect(),
-        ),
+        RuntimeTy::Class(id, args) => TypeKey::Class(*id, args.iter().map(rec).collect()),
         RuntimeTy::Enum(id) => TypeKey::Enum(*id),
         RuntimeTy::EnumVariant(id, variant) => {
             TypeKey::EnumVariant(*id, variant.as_str().to_owned())
         }
         RuntimeTy::Interface(id, args, assoc) => TypeKey::Interface(
             *id,
-            args.iter()
-                .map(|a| runtime_ty_to_type_key_scoped(a, iface_scope))
-                .collect(),
+            args.iter().map(rec).collect(),
             assoc
                 .iter()
-                .map(|(n, t)| {
-                    (
-                        n.as_str().to_owned(),
-                        runtime_ty_to_type_key_scoped(t, iface_scope),
-                    )
-                })
+                .map(|(n, t)| (n.as_str().to_owned(), rec(t)))
                 .collect(),
         ),
-        RuntimeTy::List(inner) => {
-            TypeKey::Array(Box::new(runtime_ty_to_type_key_scoped(inner, iface_scope)))
-        }
-        RuntimeTy::Map { key, value } => TypeKey::Map(
-            Box::new(runtime_ty_to_type_key_scoped(key, iface_scope)),
-            Box::new(runtime_ty_to_type_key_scoped(value, iface_scope)),
-        ),
-        RuntimeTy::Tuple(elems) => TypeKey::Tuple(
-            elems
-                .iter()
-                .map(|e| runtime_ty_to_type_key_scoped(e, iface_scope))
-                .collect(),
-        ),
-        RuntimeTy::Union(members) => normalize_union_keys(
-            members
-                .iter()
-                .map(|m| runtime_ty_to_type_key_scoped(m, iface_scope))
-                .collect(),
-        ),
+        RuntimeTy::List(inner) => TypeKey::Array(Box::new(rec(inner))),
+        RuntimeTy::Map { key, value } => TypeKey::Map(Box::new(rec(key)), Box::new(rec(value))),
+        RuntimeTy::Tuple(elems) => TypeKey::Tuple(elems.iter().map(rec).collect()),
+        RuntimeTy::Union(members) => normalize_union_keys(members.iter().map(rec).collect()),
         RuntimeTy::Literal(lit, _) => literal_to_type_key(lit),
         RuntimeTy::Function {
             params,
@@ -1238,18 +1211,15 @@ fn runtime_ty_to_type_key_scoped(
                 .map(|p| {
                     (
                         p.name.as_ref().map(|n| n.as_str().to_owned()),
-                        runtime_ty_to_type_key_scoped(&p.ty, iface_scope),
+                        rec(&p.ty),
                         p.mode,
                     )
                 })
                 .collect(),
-            Box::new(runtime_ty_to_type_key_scoped(ret, iface_scope)),
-            Box::new(runtime_ty_to_type_key_scoped(throws, iface_scope)),
+            Box::new(rec(ret)),
+            Box::new(rec(throws)),
         ),
-        RuntimeTy::Future(ok, err) => TypeKey::Future(
-            Box::new(runtime_ty_to_type_key_scoped(ok, iface_scope)),
-            Box::new(runtime_ty_to_type_key_scoped(err, iface_scope)),
-        ),
+        RuntimeTy::Future(ok, err) => TypeKey::Future(Box::new(rec(ok)), Box::new(rec(err))),
         RuntimeTy::Never => TypeKey::Never,
         RuntimeTy::Type => TypeKey::Type,
         RuntimeTy::TypeAlias(id) => TypeKey::TypeAlias(*id),
@@ -1282,22 +1252,13 @@ fn runtime_ty_to_type_key_scoped(
                 );
             }
             TypeKey::AssociatedTypeProjection {
-                base: Box::new(runtime_ty_to_type_key_scoped(base, iface_scope)),
+                base: Box::new(rec(base)),
                 iface: interface.name,
-                iface_args: interface
-                    .generics
-                    .iter()
-                    .map(|g| runtime_ty_to_type_key_scoped(g, iface_scope))
-                    .collect(),
+                iface_args: interface.generics.iter().map(rec).collect(),
                 iface_assoc: interface
                     .associated_types
                     .iter()
-                    .map(|(n, t)| {
-                        (
-                            n.as_str().to_owned(),
-                            runtime_ty_to_type_key_scoped(t, iface_scope),
-                        )
-                    })
+                    .map(|(n, t)| (n.as_str().to_owned(), rec(t)))
                     .collect(),
                 member: member.as_str().to_owned(),
             }
@@ -2161,12 +2122,12 @@ impl<'a> ReachState<'a> {
                 }
                 for req in &iface.requires {
                     self.enqueue_type(req.name);
-                    for g in &req.generics {
-                        let k = interface_req_ty_to_type_key(self.program, tid, iface, g);
-                        self.register_type_key(&k);
-                    }
-                    for (_, t) in &req.associated_types {
-                        let k = interface_req_ty_to_type_key(self.program, tid, iface, t);
+                    for ty in req
+                        .generics
+                        .iter()
+                        .chain(req.associated_types.iter().map(|(_, t)| t))
+                    {
+                        let k = interface_req_ty_to_type_key(tid, iface, ty);
                         self.register_type_key(&k);
                     }
                 }

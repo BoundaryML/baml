@@ -20,12 +20,12 @@ const CALLEE_LAYOUT_BOUND_TAS_TAG: u8 = 1;
 #[inline]
 const fn callee_layout_with_bound_tas(bound: usize) -> CalleeLayout {
     #[allow(clippy::cast_possible_truncation)]
-    let clamped = if bound > u16::MAX as usize {
+    let [lo, hi] = (if bound > u16::MAX as usize {
         u16::MAX
     } else {
         bound as u16
-    };
-    let [lo, hi] = clamped.to_le_bytes();
+    })
+    .to_le_bytes();
     CalleeLayout::new([lo, hi, CALLEE_LAYOUT_BOUND_TAS_TAG, 0, 0, 0])
 }
 
@@ -36,6 +36,130 @@ const fn bound_tas_from_layout(layout: CalleeLayout) -> Option<usize> {
         Some(u16::from_le_bytes([raw[0], raw[1]]) as usize)
     } else {
         None
+    }
+}
+
+unsafe fn alloc_realized_fn_val(
+    w: &mut OSWorker,
+    entry: bex2_heap_types::EntryPoint,
+    raw_fn: ThinPtr<RawFunctionObject>,
+    ta_ptrs: &[ThinPtr<TypeObject>],
+    bound_len: usize,
+) -> Value {
+    let rf = unsafe {
+        w.alloc_realized_function_with_entry(
+            callee_layout_with_bound_tas(bound_len),
+            entry,
+            raw_fn,
+            ta_ptrs,
+        )
+    };
+    unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) }
+}
+
+unsafe fn alloc_bound_method_val(
+    w: &mut OSWorker,
+    entry: bex2_heap_types::EntryPoint,
+    raw_fn: ThinPtr<RawFunctionObject>,
+    recv: Value,
+    ta_ptrs: &[ThinPtr<TypeObject>],
+    bound_len: usize,
+) -> Value {
+    let bm = unsafe {
+        w.alloc_bound_method_with_entry(
+            callee_layout_with_bound_tas(bound_len),
+            entry,
+            raw_fn,
+            recv,
+            ta_ptrs,
+        )
+    };
+    unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) }
+}
+
+fn fn_call_layout(func: &RawFunctionObject, skip: usize) -> CallLayout {
+    let params = unsafe { func.value_args.as_slice_unchecked() };
+    let start = skip.min(params.len());
+    CallLayout(
+        params[start..]
+            .iter()
+            .map(|p| p.is_kwarg.then(|| Name::new(&*p.name)))
+            .collect(),
+    )
+}
+
+unsafe fn alloc_type_args_array(w: &mut OSWorker, slice: &[ThinPtr<TypeObject>]) -> Value {
+    if slice.is_empty() {
+        return Value::NULL;
+    }
+    let mark = w.root_mark();
+    let ta_roots: Vec<usize> = slice
+        .iter()
+        .map(|&ta| {
+            let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, ta.cast::<Object>()) };
+            w.push_root(tv)
+        })
+        .collect();
+    let ty_ty = w.sentinels().type_type;
+    let arr = w.alloc_array_val(ta_roots.len(), ty_ty);
+    let r_arr = w.push_root(arr);
+    for r in ta_roots {
+        let tv = w.get_root(r);
+        unsafe { array_push(w, w.get_root(r_arr), tv) };
+    }
+    let live = w.get_root(r_arr);
+    w.pop_roots_to(mark);
+    live
+}
+
+unsafe fn pack_call_arrays(
+    w: &mut OSWorker,
+    final_args: &[Value],
+    bound_ta: &[ThinPtr<TypeObject>],
+    out_args_arr: *mut Value,
+    out_ta_arr: *mut Value,
+) {
+    let mark = w.root_mark();
+    let arg_roots: Vec<Option<usize>> = final_args
+        .iter()
+        .map(|v| (!v.is_omitted()).then(|| w.push_root(*v)))
+        .collect();
+    let ta_roots: Vec<usize> = bound_ta
+        .iter()
+        .map(|&tptr| {
+            let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tptr.cast::<Object>()) };
+            w.push_root(tv)
+        })
+        .collect();
+
+    let unk_ty = w.sentinels().unknown_type;
+    let args_arr = w.alloc_array_val(final_args.len(), unk_ty);
+    let r_args_arr = w.push_root(args_arr);
+    for r_opt in arg_roots {
+        let v = r_opt.map_or(Value::OMITTED, |r| w.get_root(r));
+        unsafe { array_push(w, w.get_root(r_args_arr), v) };
+    }
+
+    let ta_arr = if ta_roots.is_empty() {
+        Value::NULL
+    } else {
+        let ty_ty = w.sentinels().type_type;
+        let a = w.alloc_array_val(ta_roots.len(), ty_ty);
+        let r_ta_arr = w.push_root(a);
+        for r in ta_roots {
+            let tv = w.get_root(r);
+            unsafe { array_push(w, w.get_root(r_ta_arr), tv) };
+        }
+        w.get_root(r_ta_arr)
+    };
+
+    let live_args_arr = w.get_root(r_args_arr);
+    w.pop_roots_to(mark);
+    if !out_args_arr.is_null() {
+        unsafe { *out_args_arr = live_args_arr };
+    }
+    if !out_ta_arr.is_null() {
+        unsafe { *out_ta_arr = ta_arr };
     }
 }
 
@@ -616,51 +740,16 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
         return std::ptr::null();
     }
 
-    // Root every non-omitted final argument + bound type arg across array allocation.
-    let mut arg_roots: Vec<Option<usize>> = Vec::with_capacity(final_args.len());
-    for v in &final_args {
-        if v.is_omitted() {
-            arg_roots.push(None);
-        } else {
-            arg_roots.push(Some(w.push_root(*v)));
-        }
+    unsafe {
+        pack_call_arrays(
+            w,
+            &final_args,
+            &info.bound_type_args,
+            out_args_arr,
+            out_ta_arr,
+        );
     }
-    let mut ta_roots: Vec<usize> = Vec::with_capacity(info.bound_type_args.len());
-    for &tptr in &info.bound_type_args {
-        let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tptr.cast::<Object>()) };
-        ta_roots.push(w.push_root(tv));
-    }
-
-    let unk_ty = w.sentinels().unknown_type;
-    let args_arr = w.alloc_array_val(final_args.len(), unk_ty);
-    let r_args_arr = w.push_root(args_arr);
-    for r_opt in arg_roots {
-        let v = r_opt.map_or(Value::OMITTED, |r| w.get_root(r));
-        unsafe { array_push(w, w.get_root(r_args_arr), v) };
-    }
-
-    let ta_arr = if ta_roots.is_empty() {
-        Value::NULL
-    } else {
-        let ty_ty = w.sentinels().type_type;
-        let a = w.alloc_array_val(ta_roots.len(), ty_ty);
-        let r_ta_arr = w.push_root(a);
-        for r in ta_roots {
-            let tv = w.get_root(r);
-            unsafe { array_push(w, w.get_root(r_ta_arr), tv) };
-        }
-        w.get_root(r_ta_arr)
-    };
-
-    let live_args_arr = w.get_root(r_args_arr);
     w.pop_roots_to(mark);
-
-    if !out_args_arr.is_null() {
-        unsafe { *out_args_arr = live_args_arr };
-    }
-    if !out_ta_arr.is_null() {
-        unsafe { *out_ta_arr = ta_arr };
-    }
     info.entry
 }
 
@@ -761,28 +850,16 @@ pub unsafe extern "C" fn baml_rt_alloc_realized_func(
     if type_args.len() < expected_ta_len {
         type_args.resize(expected_ta_len, unknown_ty);
     }
-    let entry = unsafe { raw_fn.as_ref().entry };
-    let rf = unsafe {
-        w.alloc_realized_function_with_entry(
-            callee_layout_with_bound_tas(bound_len),
-            entry,
-            raw_fn,
-            &type_args,
-        )
-    };
-    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) };
+    let val =
+        unsafe { alloc_realized_fn_val(w, raw_fn.as_ref().entry, raw_fn, &type_args, bound_len) };
     if !out.is_null() {
         unsafe { *out = val };
     }
 }
 
-/// Decodes a compact `CallLayout` byte blob produced by `baml_cranelift::reach::encode_call_layout`:
-/// `[u32 len LE][for each slot: 0u8 (None) | 1u8 + u32 name_len LE + UTF-8 bytes]`.
+/// Decodes a compact `CallLayout` byte blob (`baml_cranelift::reach::encode_call_layout`).
 fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
-    if bytes.len() < 4 {
-        return None;
-    }
-    let count = u32::from_le_bytes(bytes[0..4].try_into().ok()?) as usize;
+    let count = u32::from_le_bytes(bytes.get(0..4)?.try_into().ok()?) as usize;
     let mut pos = 4usize;
     let mut slots = Vec::with_capacity(count);
     for _ in 0..count {
@@ -793,9 +870,8 @@ fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
             1 => {
                 let nlen = u32::from_le_bytes(bytes.get(pos..pos + 4)?.try_into().ok()?) as usize;
                 pos += 4;
-                let name_bytes = bytes.get(pos..pos + nlen)?;
+                let name = std::str::from_utf8(bytes.get(pos..pos + nlen)?).ok()?;
                 pos += nlen;
-                let name = std::str::from_utf8(name_bytes).ok()?;
                 slots.push(Some(Name::new(name)));
             }
             _ => return None,
@@ -805,14 +881,7 @@ fn decode_call_layout(bytes: &[u8]) -> Option<CallLayout> {
 }
 
 /// Prepares an indirect `Terminator::CallValue` with a non-trivial `CallLayout`
-/// (optional / keyword arguments) for scheduler-safe `call_indirect` dispatch.
-///
-/// Validates and remaps `args_ptr[0..argc]` from `layout_ptr[0..layout_len]` onto
-/// the runtime callee's declared parameter layout via `CallLayout::map_to`, fills
-/// omitted optional parameters with `Value::OMITTED`, prepends the closure object
-/// or bound-method receiver when applicable, and outputs GC-rooted `ArrayObject`s
-/// for `(out_args_arr, out_ta_arr)` (with `Value::NULL` when `bound_type_args` is
-/// empty). Returns the callee's `TrampolineFn` entry pointer (or null on panic).
+/// for scheduler-safe `call_indirect` dispatch.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn baml_rt_call_value_prepare(
@@ -854,28 +923,16 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
     };
     let raw = value_as_raw_ptr(callee_val);
 
-    let (entry, prefix_arg, target_layout, bound_ta): (
-        *const u8,
-        Option<Value>,
-        CallLayout,
-        Vec<ThinPtr<TypeObject>>,
-    ) = match obj_layout {
+    let (entry, prefix_arg, target_layout, bound_ta) = match obj_layout {
         ObjectLayout::RawFunction => {
             let fn_ptr = unsafe {
                 ThinPtr::<RawFunctionObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
             let func = unsafe { fn_ptr.as_ref() };
-            let params = unsafe { func.value_args.as_slice_unchecked() };
-            let layout = CallLayout(
-                params
-                    .iter()
-                    .map(|p| p.is_kwarg.then(|| Name::new(&*p.name)))
-                    .collect(),
-            );
             (
                 func.entry.as_ptr().as_ptr().cast_const(),
                 None,
-                layout,
+                fn_call_layout(&func, 0),
                 Vec::new(),
             )
         }
@@ -885,17 +942,10 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
             };
             let rf_ref = unsafe { rf.as_ref() };
             let func = unsafe { rf_ref.function().as_ref() };
-            let params = unsafe { func.value_args.as_slice_unchecked() };
-            let layout = CallLayout(
-                params
-                    .iter()
-                    .map(|p| p.is_kwarg.then(|| Name::new(&*p.name)))
-                    .collect(),
-            );
             (
                 rf_ref.entry().as_ptr().as_ptr().cast_const(),
                 None,
-                layout,
+                fn_call_layout(&func, 0),
                 rf_ref.type_args().to_vec(),
             )
         }
@@ -905,18 +955,10 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
             };
             let bm_ref = unsafe { bm.as_ref() };
             let func = unsafe { bm_ref.function().as_ref() };
-            let params = unsafe { func.value_args.as_slice_unchecked() };
-            let skip_self = usize::from(!params.is_empty());
-            let layout = CallLayout(
-                params[skip_self..]
-                    .iter()
-                    .map(|p| p.is_kwarg.then(|| Name::new(&*p.name)))
-                    .collect(),
-            );
             (
                 bm_ref.entry().as_ptr().as_ptr().cast_const(),
                 Some(*bm_ref.receiver()),
-                layout,
+                fn_call_layout(&func, 1),
                 bm_ref.type_args().to_vec(),
             )
         }
@@ -925,18 +967,11 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
                 unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let cl_ref = unsafe { cl.as_ref() };
             let func = unsafe { cl_ref.function().as_ref() };
-            let params = unsafe { func.value_args.as_slice_unchecked() };
-            let layout = CallLayout(
-                params
-                    .iter()
-                    .map(|p| p.is_kwarg.then(|| Name::new(&*p.name)))
-                    .collect(),
-            );
             // Closure trampolines read inline captured `TypeObject`s when `nta == 0`.
             (
                 cl_ref.entry().as_ptr().as_ptr().cast_const(),
                 Some(callee_val),
-                layout,
+                fn_call_layout(&func, 0),
                 Vec::new(),
             )
         }
@@ -945,11 +980,10 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
                 ThinPtr::<HostClosureObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
             let hc_ref = unsafe { hc.as_ref() };
-            let layout = CallLayout::positional(hc_ref.params().len());
             (
                 hc_ref.entry().as_ptr().as_ptr().cast_const(),
                 Some(callee_val),
-                layout,
+                CallLayout::positional(hc_ref.params().len()),
                 Vec::new(),
             )
         }
@@ -972,64 +1006,19 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
         final_args.push(p);
     }
     for slot_opt in mapping {
-        let v = slot_opt
-            .and_then(|idx| args_slice.get(idx).copied())
-            .unwrap_or(Value::OMITTED);
-        final_args.push(v);
+        final_args.push(
+            slot_opt
+                .and_then(|idx| args_slice.get(idx).copied())
+                .unwrap_or(Value::OMITTED),
+        );
     }
 
-    let mark = w.root_mark();
-    let mut arg_roots: Vec<Option<usize>> = Vec::with_capacity(final_args.len());
-    for v in &final_args {
-        if v.is_omitted() {
-            arg_roots.push(None);
-        } else {
-            arg_roots.push(Some(w.push_root(*v)));
-        }
-    }
-    let mut ta_roots: Vec<usize> = Vec::with_capacity(bound_ta.len());
-    for &tptr in &bound_ta {
-        let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tptr.cast::<Object>()) };
-        ta_roots.push(w.push_root(tv));
-    }
-
-    let unk_ty = w.sentinels().unknown_type;
-    let args_arr = w.alloc_array_val(final_args.len(), unk_ty);
-    let r_args_arr = w.push_root(args_arr);
-    for r_opt in arg_roots {
-        let v = r_opt.map_or(Value::OMITTED, |r| w.get_root(r));
-        unsafe { array_push(w, w.get_root(r_args_arr), v) };
-    }
-
-    let ta_arr = if ta_roots.is_empty() {
-        Value::NULL
-    } else {
-        let ty_ty = w.sentinels().type_type;
-        let a = w.alloc_array_val(ta_roots.len(), ty_ty);
-        let r_ta_arr = w.push_root(a);
-        for r in ta_roots {
-            let tv = w.get_root(r);
-            unsafe { array_push(w, w.get_root(r_ta_arr), tv) };
-        }
-        w.get_root(r_ta_arr)
-    };
-
-    let live_args_arr = w.get_root(r_args_arr);
-    w.pop_roots_to(mark);
-
-    if !out_args_arr.is_null() {
-        unsafe { *out_args_arr = live_args_arr };
-    }
-    if !out_ta_arr.is_null() {
-        unsafe { *out_ta_arr = ta_arr };
-    }
+    unsafe { pack_call_arrays(w, &final_args, &bound_ta, out_args_arr, out_ta_arr) };
     entry
 }
 
-/// Extracts all bound `type_args` of a `RealizedFunctionObject` or
-/// `BoundMethodObject` into a GC-managed `ArrayObject` of exact length (with NO
-/// fixed-size cap or truncation). Writes `Value::NULL` with zero allocations when
-/// the callable has no bound type arguments (`RawFunction`, `Closure`, or 0-arg).
+/// Extracts all bound `type_args` of a `RealizedFunctionObject` or `BoundMethodObject`
+/// into a GC-managed `ArrayObject` of exact length (or `Value::NULL` when empty).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_callable_type_args_arr(
     worker: *mut OSWorker,
@@ -1061,25 +1050,7 @@ pub unsafe extern "C" fn baml_rt_callable_type_args_arr(
         }
         _ => return,
     };
-    if slice.is_empty() {
-        return;
-    }
-
-    let mark = w.root_mark();
-    let mut ta_roots: Vec<usize> = Vec::with_capacity(slice.len());
-    for &ta in slice {
-        let tv = unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, ta.cast::<Object>()) };
-        ta_roots.push(w.push_root(tv));
-    }
-    let ty_ty = w.sentinels().type_type;
-    let arr = w.alloc_array_val(ta_roots.len(), ty_ty);
-    let r_arr = w.push_root(arr);
-    for r in ta_roots {
-        let tv = w.get_root(r);
-        unsafe { array_push(w, w.get_root(r_arr), tv) };
-    }
-    let live_arr = w.get_root(r_arr);
-    w.pop_roots_to(mark);
+    let live_arr = unsafe { alloc_type_args_array(w, slice) };
     if !out_ta_arr.is_null() {
         unsafe { *out_ta_arr = live_arr };
     }
@@ -1181,18 +1152,16 @@ pub unsafe extern "C" fn baml_rt_make_virtual_func(
             }
         })
         .collect();
-    let bound_len = frame.len().min(expected_ta);
-    let entry = unsafe { raw_fn.as_ref().entry };
-    let rf = unsafe {
-        w.alloc_realized_function_with_entry(
-            callee_layout_with_bound_tas(bound_len),
-            entry,
+    let val = unsafe {
+        alloc_realized_fn_val(
+            w,
+            raw_fn.as_ref().entry,
             raw_fn,
             &ta_ptrs,
+            frame.len().min(expected_ta),
         )
     };
     w.pop_roots_to(mark);
-    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) };
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -1301,18 +1270,17 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     }
 
     let live_recv = w.get_root(r_recv);
-    let entry = unsafe { raw_fn.as_ref().entry };
-    let bm = unsafe {
-        w.alloc_bound_method_with_entry(
-            callee_layout_with_bound_tas(bound_len),
-            entry,
+    let val = unsafe {
+        alloc_bound_method_val(
+            w,
+            raw_fn.as_ref().entry,
             raw_fn,
             live_recv,
             &ta_ptrs,
+            bound_len,
         )
     };
     w.pop_roots_to(mark);
-    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) };
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -1411,18 +1379,17 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
         .collect();
     let bound_len = frame.len().min(expected_ta);
     let live_recv = w.get_root(r_recv);
-    let entry = unsafe { raw_fn.as_ref().entry };
-    let bm = unsafe {
-        w.alloc_bound_method_with_entry(
-            callee_layout_with_bound_tas(bound_len),
-            entry,
+    let val = unsafe {
+        alloc_bound_method_val(
+            w,
+            raw_fn.as_ref().entry,
             raw_fn,
             live_recv,
             &ta_ptrs,
+            bound_len,
         )
     };
     w.pop_roots_to(mark);
-    let val = unsafe { Value::object(TAG_OBJ_FUNCTION, bm.cast::<Object>()) };
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -1470,6 +1437,26 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
         }
     };
 
+    let merge_tas = |existing: &[ThinPtr<TypeObject>],
+                     callee_layout: CalleeLayout,
+                     expected_ta: usize,
+                     w: &OSWorker|
+     -> (Vec<ThinPtr<TypeObject>>, usize) {
+        let prefix_len = bound_tas_from_layout(callee_layout)
+            .unwrap_or_else(|| expected_ta.saturating_sub(new_ta_roots.len()))
+            .min(existing.len());
+        let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(expected_ta);
+        ta_ptrs.extend_from_slice(&existing[..prefix_len]);
+        for &r in &new_ta_roots {
+            if ta_ptrs.len() < expected_ta {
+                ta_ptrs.push(resolve_ta(w, r));
+            }
+        }
+        let bound_len = ta_ptrs.len();
+        ta_ptrs.resize(expected_ta, unknown_ty);
+        (ta_ptrs, bound_len)
+    };
+
     let result = match layout {
         ObjectLayout::RawFunction => {
             let raw_fn = unsafe {
@@ -1483,144 +1470,55 @@ pub unsafe extern "C" fn baml_rt_specialize_callable(
                 .map(|&r| resolve_ta(w, r))
                 .collect();
             let bound_len = ta_ptrs.len();
-            while ta_ptrs.len() < expected_ta {
-                ta_ptrs.push(unknown_ty);
-            }
-            let entry = unsafe { raw_fn.as_ref().entry };
-            let rf = unsafe {
-                w.alloc_realized_function_with_entry(
-                    callee_layout_with_bound_tas(bound_len),
-                    entry,
-                    raw_fn,
-                    &ta_ptrs,
-                )
-            };
-            unsafe { Value::object(TAG_OBJ_FUNCTION, rf.cast::<Object>()) }
+            ta_ptrs.resize(expected_ta, unknown_ty);
+            unsafe { alloc_realized_fn_val(w, raw_fn.as_ref().entry, raw_fn, &ta_ptrs, bound_len) }
         }
         ObjectLayout::RealizedFunction => {
             let rf = unsafe {
                 ThinPtr::<RealizedFunctionObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
             let rf_ref = unsafe { rf.as_ref() };
-            let raw_fn = *rf_ref.function();
-            let entry = *rf_ref.entry();
+            let (raw_fn, entry) = (*rf_ref.function(), *rf_ref.entry());
             let expected_ta =
                 usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
-            let prefix_len = bound_tas_from_layout(*rf_ref.layout())
-                .unwrap_or_else(|| expected_ta.saturating_sub(new_ta_roots.len()))
-                .min(rf_ref.type_args().len());
-            let existing_prefix: Vec<Value> = rf_ref.type_args()[..prefix_len]
-                .iter()
-                .map(|&tp| unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tp.cast::<Object>()) })
-                .collect();
-            let prefix_roots: Vec<usize> =
-                existing_prefix.iter().map(|&tv| w.push_root(tv)).collect();
-
-            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(expected_ta);
-            for &r in &prefix_roots {
-                ta_ptrs.push(resolve_ta(w, r));
-            }
-            for &r in &new_ta_roots {
-                if ta_ptrs.len() < expected_ta {
-                    ta_ptrs.push(resolve_ta(w, r));
-                }
-            }
-            let bound_len = ta_ptrs.len();
-            while ta_ptrs.len() < expected_ta {
-                ta_ptrs.push(unknown_ty);
-            }
-            let new_rf = unsafe {
-                w.alloc_realized_function_with_entry(
-                    callee_layout_with_bound_tas(bound_len),
-                    entry,
-                    raw_fn,
-                    &ta_ptrs,
-                )
-            };
-            unsafe { Value::object(TAG_OBJ_FUNCTION, new_rf.cast::<Object>()) }
+            let (ta_ptrs, bound_len) =
+                merge_tas(rf_ref.type_args(), *rf_ref.layout(), expected_ta, w);
+            unsafe { alloc_realized_fn_val(w, entry, raw_fn, &ta_ptrs, bound_len) }
         }
         ObjectLayout::BoundMethod => {
             let bm = unsafe {
                 ThinPtr::<BoundMethodObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
             let bm_ref = unsafe { bm.as_ref() };
-            let raw_fn = *bm_ref.function();
-            let entry = *bm_ref.entry();
-            let recv = *bm_ref.receiver();
+            let (raw_fn, entry, recv) = (*bm_ref.function(), *bm_ref.entry(), *bm_ref.receiver());
             let expected_ta =
                 usize::try_from(unsafe { raw_fn.as_ref().type_args.len() }).unwrap_or(0);
-            // Leading receiver/impl/interface type args occupy `0..prefix_len`, tracked
-            // explicitly in `bm.layout` so trailing scoped `let type` slots in
-            // `raw_fn.type_args` never shift newly supplied method type args out of place.
-            let prefix_len = bound_tas_from_layout(*bm_ref.layout())
-                .unwrap_or_else(|| expected_ta.saturating_sub(new_ta_roots.len()))
-                .min(bm_ref.type_args().len());
-            let existing_prefix: Vec<Value> = bm_ref.type_args()[..prefix_len]
-                .iter()
-                .map(|&tp| unsafe { Value::object(bex2_abi::TAG_OBJ_TYPE, tp.cast::<Object>()) })
-                .collect();
-            let r_recv = w.push_root(recv);
-            let prefix_roots: Vec<usize> =
-                existing_prefix.iter().map(|&tv| w.push_root(tv)).collect();
-
-            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(expected_ta);
-            for &r in &prefix_roots {
-                ta_ptrs.push(resolve_ta(w, r));
-            }
-            for &r in &new_ta_roots {
-                if ta_ptrs.len() < expected_ta {
-                    ta_ptrs.push(resolve_ta(w, r));
-                }
-            }
-            let bound_len = ta_ptrs.len();
-            while ta_ptrs.len() < expected_ta {
-                ta_ptrs.push(unknown_ty);
-            }
-            let live_recv = w.get_root(r_recv);
-            let new_bm = unsafe {
-                w.alloc_bound_method_with_entry(
-                    callee_layout_with_bound_tas(bound_len),
-                    entry,
-                    raw_fn,
-                    live_recv,
-                    &ta_ptrs,
-                )
-            };
-            unsafe { Value::object(TAG_OBJ_FUNCTION, new_bm.cast::<Object>()) }
+            let (ta_ptrs, bound_len) =
+                merge_tas(bm_ref.type_args(), *bm_ref.layout(), expected_ta, w);
+            unsafe { alloc_bound_method_val(w, entry, raw_fn, recv, &ta_ptrs, bound_len) }
         }
         ObjectLayout::Closure => {
             let cl =
                 unsafe { ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let cl_ref = unsafe { cl.as_ref() };
-            let raw_fn = *cl_ref.function();
-            let entry = *cl_ref.entry();
-            let clo_layout = *cl_ref.layout();
+            let (raw_fn, entry, clo_layout) =
+                (*cl_ref.function(), *cl_ref.entry(), *cl_ref.layout());
             let func_ref = unsafe { raw_fn.as_ref() };
             let total_ta = usize::try_from(func_ref.type_args.len()).unwrap_or(0);
             let cap_count = func_ref.capture_count as usize;
-            let prefix_len = bound_tas_from_layout(clo_layout)
-                .unwrap_or_else(|| total_ta.saturating_sub(new_ta_roots.len()))
-                .min(total_ta);
             let captures = cl_ref.captures();
-
-            let mut ta_ptrs: Vec<ThinPtr<TypeObject>> = Vec::with_capacity(total_ta);
-            for cap in captures.iter().take(prefix_len) {
-                ta_ptrs.push(unsafe { cap.generic });
-            }
-            for &r in &new_ta_roots {
-                if ta_ptrs.len() < total_ta {
-                    ta_ptrs.push(resolve_ta(w, r));
-                }
-            }
-            let bound_len = ta_ptrs.len();
-            while ta_ptrs.len() < total_ta {
-                ta_ptrs.push(unknown_ty);
-            }
-            let mut cell_ptrs: Vec<ThinPtr<bex2_heap_types::CellObject>> =
-                Vec::with_capacity(cap_count);
-            for cap in captures.iter().skip(total_ta).take(cap_count) {
-                cell_ptrs.push(unsafe { cap.cell });
-            }
+            let existing: Vec<ThinPtr<TypeObject>> = captures
+                .iter()
+                .take(total_ta)
+                .map(|c| unsafe { c.generic })
+                .collect();
+            let (ta_ptrs, bound_len) = merge_tas(&existing, clo_layout, total_ta, w);
+            let cell_ptrs: Vec<ThinPtr<bex2_heap_types::CellObject>> = captures
+                .iter()
+                .skip(total_ta)
+                .take(cap_count)
+                .map(|c| unsafe { c.cell })
+                .collect();
             let new_clo = unsafe {
                 w.alloc_closure_with_entry(
                     callee_layout_with_bound_tas(bound_len),

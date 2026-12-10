@@ -182,14 +182,6 @@ impl ClassHooksIndex {
     }
 }
 
-/// One direct `requires` edge of a materialized interface (`interface A requires B<args, assoc>`).
-pub struct MaterializedInterfaceRequire {
-    pub target: ThinPtr<InterfaceObject>,
-    pub target_head: TypeHead,
-    pub args: Box<[TyTemplate<TypeHead>]>,
-    pub assoc: Box<[(baml_type::Name, TyTemplate<TypeHead>)]>,
-}
-
 /// Live materialized static program objects anchored in a single [`PackageArena`].
 pub struct MaterializedProgram {
     arena: ThinPtr<PackageArena>,
@@ -206,7 +198,7 @@ pub struct MaterializedProgram {
     interface_assoc_names: Vec<(usize, Box<[baml_type::Name]>)>,
     /// Sorted by `iface_ptr.addr() as usize` for O(log N) lock-free lookup of
     /// direct super-interface requirements (`requires`).
-    interface_requires: Vec<(usize, Box<[MaterializedInterfaceRequire]>)>,
+    interface_requires: Vec<(usize, Box<[TyTemplateInterface<TypeHead>]>)>,
     type_aliases: Vec<ThinPtr<TypeAliasObject>>,
     types: Vec<ThinPtr<TypeObject>>,
     /// Non-ground `TyTemplate<TypeHead>`s parallel to [`Self::types`] (`Some`
@@ -280,7 +272,7 @@ impl MaterializedProgram {
     pub fn interface_requires(
         &self,
         iface: ThinPtr<InterfaceObject>,
-    ) -> &[MaterializedInterfaceRequire] {
+    ) -> &[TyTemplateInterface<TypeHead>] {
         let key = iface.addr().as_ptr() as usize;
         match self
             .interface_requires
@@ -1517,40 +1509,34 @@ pub unsafe fn materialize_static_metadata(
         .collect();
     interface_assoc_names.sort_unstable_by_key(|(k, _)| *k);
 
-    let mut interface_requires: Vec<(usize, Box<[MaterializedInterfaceRequire]>)> = meta
+    let mut interface_requires: Vec<(usize, Box<[TyTemplateInterface<TypeHead>]>)> = meta
         .interfaces
         .iter()
         .enumerate()
         .filter(|(_, iface)| !iface.requires.is_empty())
         .map(|(i, iface)| {
-            let reqs: Box<[MaterializedInterfaceRequire]> = iface
+            let reqs: Box<[TyTemplateInterface<TypeHead>]> = iface
                 .requires
                 .iter()
                 .map(|r| {
-                    let target = iface_ptrs[r.iface_idx as usize];
-                    let target_head = ctx.interface_head(r.iface_idx);
                     let target_assoc = &meta.interfaces[r.iface_idx as usize].assoc_names;
-                    let args: Box<[TyTemplate<TypeHead>]> = r
-                        .args_ty_indices
-                        .iter()
-                        .map(|&ti| ctx.build_ty_template_head(ti))
-                        .collect();
-                    let assoc: Box<[(baml_type::Name, TyTemplate<TypeHead>)]> = r
-                        .assoc_bindings
-                        .iter()
-                        .filter_map(|&(ai, ti)| {
-                            let aname = target_assoc.get(ai as usize)?;
-                            Some((
-                                baml_type::Name::new(aname.as_str()),
-                                ctx.build_ty_template_head(ti),
-                            ))
-                        })
-                        .collect();
-                    MaterializedInterfaceRequire {
-                        target,
-                        target_head,
-                        args,
-                        assoc,
+                    TyTemplateInterface {
+                        name: ctx.interface_head(r.iface_idx),
+                        generics: r
+                            .args_ty_indices
+                            .iter()
+                            .map(|&ti| ctx.build_ty_template_head(ti))
+                            .collect(),
+                        associated_types: r
+                            .assoc_bindings
+                            .iter()
+                            .filter_map(|&(ai, ti)| {
+                                Some((
+                                    Name::new(target_assoc.get(ai as usize)?.as_str()),
+                                    ctx.build_ty_template_head(ti),
+                                ))
+                            })
+                            .collect(),
                     }
                 })
                 .collect();

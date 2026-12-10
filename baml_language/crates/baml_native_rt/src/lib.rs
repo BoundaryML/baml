@@ -782,7 +782,13 @@ impl<'s> Gc<'s> {
         let raws: Vec<__glue::RawVal> = elems.iter().map(|r| self.get_root_raw(r)).collect();
         let mut out = __glue::RawVal::NULL;
         unsafe {
-            ffi::baml_native_rt_alloc_tuple(self.ctx, raws.as_ptr(), raws.len(), &raw mut out);
+            ffi::baml_native_rt_alloc_typed_tuple(
+                self.ctx,
+                std::ptr::null(),
+                raws.as_ptr(),
+                raws.len(),
+                &raw mut out,
+            );
         }
         self.push_raw(out)
     }
@@ -1242,35 +1248,16 @@ mod ffi {
             push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
         );
         pub(crate) fn baml_native_rt_type_prim(ctx: *mut BamlCtx, kind: u8, out: *mut RawVal);
-        pub(crate) fn baml_native_rt_type_class(
+        pub(crate) fn baml_native_rt_type_named(
             ctx: *mut BamlCtx,
-            class_ptr: *const u8,
+            is_enum: bool,
+            desc_ptr: *const u8,
             out: *mut RawVal,
         );
-        pub(crate) fn baml_native_rt_type_enum(
+        pub(crate) fn baml_native_rt_type_compound(
             ctx: *mut BamlCtx,
-            enum_ptr: *const u8,
-            out: *mut RawVal,
-        );
-        pub(crate) fn baml_native_rt_type_list(
-            ctx: *mut BamlCtx,
-            elem_ty: *const RawVal,
-            out: *mut RawVal,
-        );
-        pub(crate) fn baml_native_rt_type_map(
-            ctx: *mut BamlCtx,
-            key_ty: *const RawVal,
-            val_ty: *const RawVal,
-            out: *mut RawVal,
-        );
-        pub(crate) fn baml_native_rt_type_optional(
-            ctx: *mut BamlCtx,
-            inner_ty: *const RawVal,
-            out: *mut RawVal,
-        );
-        pub(crate) fn baml_native_rt_type_tuple(
-            ctx: *mut BamlCtx,
-            elem_tys: *const RawVal,
+            kind: u8,
+            args: *const RawVal,
             len: usize,
             out: *mut RawVal,
         );
@@ -1306,12 +1293,6 @@ mod ffi {
         pub(crate) fn baml_native_rt_alloc_typed_tuple(
             ctx: *mut BamlCtx,
             elem_tys: *const RawVal,
-            elems: *const RawVal,
-            len: usize,
-            out: *mut RawVal,
-        );
-        pub(crate) fn baml_native_rt_alloc_tuple(
-            ctx: *mut BamlCtx,
             elems: *const RawVal,
             len: usize,
             out: *mut RawVal,
@@ -1488,49 +1469,49 @@ pub mod __glue {
     }
 
     #[inline]
-    pub unsafe fn type_class(ctx: *mut BamlCtx, class_ptr: *const u8) -> RawVal {
+    pub unsafe fn type_named(ctx: *mut BamlCtx, is_enum: bool, desc_ptr: *const u8) -> RawVal {
         let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_type_class(ctx, class_ptr, &raw mut out) };
+        unsafe { ffi::baml_native_rt_type_named(ctx, is_enum, desc_ptr, &raw mut out) };
         out
+    }
+
+    #[inline]
+    pub unsafe fn type_compound(ctx: *mut BamlCtx, kind: u8, args: &[RawVal]) -> RawVal {
+        let mut out = RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_type_compound(ctx, kind, args.as_ptr(), args.len(), &raw mut out);
+        }
+        out
+    }
+
+    #[inline]
+    pub unsafe fn type_class(ctx: *mut BamlCtx, class_ptr: *const u8) -> RawVal {
+        unsafe { type_named(ctx, false, class_ptr) }
     }
 
     #[inline]
     pub unsafe fn type_enum(ctx: *mut BamlCtx, enum_ptr: *const u8) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_type_enum(ctx, enum_ptr, &raw mut out) };
-        out
+        unsafe { type_named(ctx, true, enum_ptr) }
     }
 
     #[inline]
     pub unsafe fn type_list(ctx: *mut BamlCtx, elem_ty: RawVal) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_type_list(ctx, &raw const elem_ty, &raw mut out) };
-        out
-    }
-
-    #[inline]
-    pub unsafe fn type_map(ctx: *mut BamlCtx, key_ty: RawVal, val_ty: RawVal) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_type_map(ctx, &raw const key_ty, &raw const val_ty, &raw mut out);
-        }
-        out
+        unsafe { type_compound(ctx, 0, &[elem_ty]) }
     }
 
     #[inline]
     pub unsafe fn type_optional(ctx: *mut BamlCtx, inner_ty: RawVal) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe { ffi::baml_native_rt_type_optional(ctx, &raw const inner_ty, &raw mut out) };
-        out
+        unsafe { type_compound(ctx, 1, &[inner_ty]) }
+    }
+
+    #[inline]
+    pub unsafe fn type_map(ctx: *mut BamlCtx, key_ty: RawVal, val_ty: RawVal) -> RawVal {
+        unsafe { type_compound(ctx, 2, &[key_ty, val_ty]) }
     }
 
     #[inline]
     pub unsafe fn type_tuple(ctx: *mut BamlCtx, elem_tys: &[RawVal]) -> RawVal {
-        let mut out = RawVal::NULL;
-        unsafe {
-            ffi::baml_native_rt_type_tuple(ctx, elem_tys.as_ptr(), elem_tys.len(), &raw mut out);
-        }
-        out
+        unsafe { type_compound(ctx, 3, elem_tys) }
     }
 
     pub unsafe trait __ToRawVal<C: __BamlCtxMarker = BamlCtx> {
@@ -2014,23 +1995,12 @@ pub mod __glue {
     unsafe impl<A: __ToRawVal> __ToRawVal for (A,) {
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
-            let t0 = unsafe { A::baml_type(ctx) };
-            let st0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const t0) };
-            let e0 = unsafe { self.0.to_raw(ctx) };
-            let s0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const e0) };
-            let mut rt0 = RawVal::NULL;
-            let mut r0 = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_get_root(ctx, st0, &raw mut rt0);
-                ffi::baml_native_rt_get_root(ctx, s0, &raw mut r0);
-            }
-            let elem_tys = [rt0];
-            let elems = [r0];
-            unsafe { alloc_tuple_typed(ctx, &elem_tys, &elems) }
+            let st0 = unsafe { push_root_raw(ctx, A::baml_type(ctx)) };
+            let s0 = unsafe { push_root_raw(ctx, self.0.to_raw(ctx)) };
+            unsafe { alloc_tuple_typed(ctx, &[get_root_raw(ctx, st0)], &[get_root_raw(ctx, s0)]) }
         }
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
-            let t0 = unsafe { A::baml_type(ctx) };
-            unsafe { type_tuple(ctx, &[t0]) }
+            unsafe { type_tuple(ctx, &[A::baml_type(ctx)]) }
         }
     }
     unsafe impl<A: __ToRawVal> __IntoThrownRawVal for (A,) {
@@ -2052,41 +2022,23 @@ pub mod __glue {
     unsafe impl<A: __ToRawVal, B: __ToRawVal> __ToRawVal for (A, B) {
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
-            let t0 = unsafe { A::baml_type(ctx) };
-            let st0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const t0) };
-            let t1 = unsafe { B::baml_type(ctx) };
-            let st1 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const t1) };
-            let v0 = unsafe { self.0.to_raw(ctx) };
-            let s0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v0) };
-            let v1 = unsafe { self.1.to_raw(ctx) };
-            let s1 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v1) };
-            let mut rt0 = RawVal::NULL;
-            let mut rt1 = RawVal::NULL;
-            let mut r0 = RawVal::NULL;
-            let mut r1 = RawVal::NULL;
+            let st0 = unsafe { push_root_raw(ctx, A::baml_type(ctx)) };
+            let st1 = unsafe { push_root_raw(ctx, B::baml_type(ctx)) };
+            let s0 = unsafe { push_root_raw(ctx, self.0.to_raw(ctx)) };
+            let s1 = unsafe { push_root_raw(ctx, self.1.to_raw(ctx)) };
             unsafe {
-                ffi::baml_native_rt_get_root(ctx, st0, &raw mut rt0);
-                ffi::baml_native_rt_get_root(ctx, st1, &raw mut rt1);
-                ffi::baml_native_rt_get_root(ctx, s0, &raw mut r0);
-                ffi::baml_native_rt_get_root(ctx, s1, &raw mut r1);
+                alloc_tuple_typed(
+                    ctx,
+                    &[get_root_raw(ctx, st0), get_root_raw(ctx, st1)],
+                    &[get_root_raw(ctx, s0), get_root_raw(ctx, s1)],
+                )
             }
-            let elem_tys = [rt0, rt1];
-            let elems = [r0, r1];
-            unsafe { alloc_tuple_typed(ctx, &elem_tys, &elems) }
         }
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
-            let t0 = unsafe { A::baml_type(ctx) };
-            let st0 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const t0) };
-            let t1 = unsafe { B::baml_type(ctx) };
-            let st1 = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const t1) };
-            let mut rt0 = RawVal::NULL;
-            let mut rt1 = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_get_root(ctx, st0, &raw mut rt0);
-                ffi::baml_native_rt_get_root(ctx, st1, &raw mut rt1);
-            }
-            unsafe { type_tuple(ctx, &[rt0, rt1]) }
+            let st0 = unsafe { push_root_raw(ctx, A::baml_type(ctx)) };
+            let st1 = unsafe { push_root_raw(ctx, B::baml_type(ctx)) };
+            unsafe { type_tuple(ctx, &[get_root_raw(ctx, st0), get_root_raw(ctx, st1)]) }
         }
     }
     unsafe impl<A: __ToRawVal, B: __ToRawVal> __IntoThrownRawVal for (A, B) {
@@ -2701,7 +2653,13 @@ pub mod __glue {
     pub unsafe fn alloc_tuple(ctx: *mut BamlCtx, elems: &[RawVal]) -> RawVal {
         let mut out = RawVal::NULL;
         unsafe {
-            ffi::baml_native_rt_alloc_tuple(ctx, elems.as_ptr(), elems.len(), &raw mut out);
+            ffi::baml_native_rt_alloc_typed_tuple(
+                ctx,
+                std::ptr::null(),
+                elems.as_ptr(),
+                elems.len(),
+                &raw mut out,
+            );
         }
         out
     }

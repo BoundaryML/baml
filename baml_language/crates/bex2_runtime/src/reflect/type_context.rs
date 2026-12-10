@@ -635,10 +635,10 @@ impl<'a> RuntimeTypeContext<'a> {
 
     fn interface_requires_inner(
         self,
-        cur: &RealizedInterfaceRef,
-        sup: &RealizedInterfaceRef,
+        cur: &Interface<TypeHead>,
+        sup: &Interface<TypeHead>,
         fuel: u32,
-        visited: &mut Vec<RealizedInterfaceRef>,
+        visited: &mut Vec<Interface<TypeHead>>,
     ) -> bool {
         if fuel == 0 || visited.contains(cur) {
             return false;
@@ -646,7 +646,7 @@ impl<'a> RuntimeTypeContext<'a> {
         let Some(program) = self.program else {
             return false;
         };
-        let Some(cur_iface_ptr) = as_interface_ptr(cur.head) else {
+        let Some(cur_iface_ptr) = as_interface_ptr(cur.name) else {
             return false;
         };
         let reqs = program.interface_requires(cur_iface_ptr);
@@ -654,21 +654,28 @@ impl<'a> RuntimeTypeContext<'a> {
             return false;
         }
         let iface_type_args = usize::from(unsafe { *cur_iface_ptr.as_ref().type_args() });
-        if cur.args.len() < iface_type_args {
+        if cur.generics.len() < iface_type_args {
             return false;
         }
         let assoc_names = program.interface_assoc_names(cur_iface_ptr);
-        let mut present: Vec<bool> = Vec::with_capacity(iface_type_args + assoc_names.len());
-        let mut env: Vec<RealizedTy<TypeHead>> =
-            Vec::with_capacity(iface_type_args + assoc_names.len());
-        for a in cur.args.iter().take(iface_type_args) {
+        let mut present = Vec::with_capacity(iface_type_args + assoc_names.len());
+        let mut env = Vec::with_capacity(iface_type_args + assoc_names.len());
+        for a in cur.generics.iter().take(iface_type_args) {
+            let Ok(r) = RealizedTy::try_from(a) else {
+                return false;
+            };
             present.push(true);
-            env.push(a.clone());
+            env.push(r);
         }
         for aname in assoc_names {
-            if let Some((_, ty)) = cur.assoc.iter().find(|(n, _)| n == aname) {
+            if let Some(Ok(r)) = cur
+                .associated_types
+                .iter()
+                .find(|(n, _)| n == aname)
+                .map(|(_, t)| RealizedTy::try_from(t))
+            {
                 present.push(true);
-                env.push(ty.clone());
+                env.push(r);
             } else {
                 present.push(false);
                 env.push(RealizedTy::Unknown);
@@ -677,56 +684,37 @@ impl<'a> RuntimeTypeContext<'a> {
 
         visited.push(cur.clone());
         let eq_ctx = StructuralEquivCtx(self);
-        let mut holds = false;
-        for req in reqs {
-            let mut req_args = Vec::with_capacity(req.args.len());
-            let mut args_ok = true;
-            for tmpl in &req.args {
-                if !template_slots_available(tmpl, &present) {
-                    args_ok = false;
-                    break;
-                }
-                let Ok(realized) = tmpl.substitute(&env, &self) else {
-                    args_ok = false;
-                    break;
-                };
-                req_args.push(realized);
-            }
-            if !args_ok {
-                continue;
-            }
-            let mut req_assoc = Vec::with_capacity(req.assoc.len());
-            for (name, tmpl) in &req.assoc {
-                if template_slots_available(tmpl, &present)
-                    && let Ok(realized) = tmpl.substitute(&env, &self)
-                {
-                    req_assoc.push((name.clone(), realized));
-                }
-            }
-
-            let next = RealizedInterfaceRef {
-                head: req.target_head,
-                args: req_args,
-                assoc: req_assoc,
+        let subst = |tmpl: &TyTemplate<TypeHead>| -> Option<Ty<TypeHead>> {
+            template_slots_available(tmpl, &present)
+                .then(|| tmpl.substitute(&env, &self).ok().map(|r| Ty::from(&r)))
+                .flatten()
+        };
+        let holds = reqs.iter().any(|req| {
+            let Some(req_args) = req.generics.iter().map(subst).collect::<Option<Box<[_]>>>()
+            else {
+                return false;
             };
-            let satisfies = next.head == sup.head
-                && next.args.len() == sup.args.len()
+            let req_assoc: Box<[(Name, Ty<TypeHead>)]> = req
+                .associated_types
+                .iter()
+                .filter_map(|(n, t)| Some((n.clone(), subst(t)?)))
+                .collect();
+            let next = Interface::new(req.name, req_args, req_assoc);
+            let satisfies = next.name == sup.name
+                && next.generics.len() == sup.generics.len()
                 && next
-                    .args
+                    .generics
                     .iter()
-                    .zip(sup.args.iter())
-                    .all(|(a, b)| eq_ctx.equivalent(a.as_ty(), b.as_ty()))
-                && sup.assoc.iter().all(|(sn, st)| {
-                    next.assoc
+                    .zip(sup.generics.iter())
+                    .all(|(a, b)| eq_ctx.equivalent(a, b))
+                && sup.associated_types.iter().all(|(sn, st)| {
+                    next.associated_types
                         .iter()
                         .find(|(rn, _)| rn == sn)
-                        .is_some_and(|(_, rt)| eq_ctx.equivalent(rt.as_ty(), st.as_ty()))
+                        .is_some_and(|(_, rt)| eq_ctx.equivalent(rt, st))
                 });
-            if satisfies || self.interface_requires_inner(&next, sup, fuel - 1, visited) {
-                holds = true;
-                break;
-            }
-        }
+            satisfies || self.interface_requires_inner(&next, sup, fuel - 1, visited)
+        });
         visited.pop();
         holds
     }
@@ -795,14 +783,8 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
 
     fn interface_requires(&self, sub: &Interface<TypeHead>, sup: &Interface<TypeHead>) -> bool {
         const MAX_REQUIRES_DEPTH: u32 = 64;
-        let Some(sub_ref) = RealizedInterfaceRef::from_interface(sub) else {
-            return false;
-        };
-        let Some(sup_ref) = RealizedInterfaceRef::from_interface(sup) else {
-            return false;
-        };
         let mut visited = Vec::new();
-        self.interface_requires_inner(&sub_ref, &sup_ref, MAX_REQUIRES_DEPTH, &mut visited)
+        self.interface_requires_inner(sub, sup, MAX_REQUIRES_DEPTH, &mut visited)
     }
 
     fn enum_variants(&self, head: &TypeHead) -> Option<Vec<Name>> {
@@ -973,81 +955,12 @@ fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr
     Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
 }
 
-#[derive(Clone, PartialEq, Eq)]
-struct RealizedInterfaceRef {
-    head: TypeHead,
-    args: Vec<RealizedTy<TypeHead>>,
-    assoc: Vec<(Name, RealizedTy<TypeHead>)>,
-}
-
-impl RealizedInterfaceRef {
-    fn from_interface(iface: &Interface<TypeHead>) -> Option<Self> {
-        let args = iface
-            .generics
-            .iter()
-            .map(RealizedTy::try_from)
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        let assoc = iface
-            .associated_types
-            .iter()
-            .map(|(n, t)| RealizedTy::try_from(t).map(|ty| (n.clone(), ty)))
-            .collect::<Result<Vec<_>, _>>()
-            .ok()?;
-        Some(Self {
-            head: iface.name,
-            args,
-            assoc,
-        })
-    }
-}
-
 fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool {
-    match ty {
-        TyTemplate::TypeArgRef(slot) => present.get(*slot as usize).copied().unwrap_or(false),
-        TyTemplate::Class(_, args) => args.iter().all(|a| template_slots_available(a, present)),
-        TyTemplate::Interface(_, args, assoc) => {
-            args.iter().all(|a| template_slots_available(a, present))
-                && assoc
-                    .iter()
-                    .all(|(_, t)| template_slots_available(t, present))
-        }
-        TyTemplate::List(inner) => template_slots_available(inner, present),
-        TyTemplate::Map { key, value } => {
-            template_slots_available(key, present) && template_slots_available(value, present)
-        }
-        TyTemplate::Tuple(elems) | TyTemplate::Union(elems) => {
-            elems.iter().all(|e| template_slots_available(e, present))
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            params
-                .iter()
-                .all(|p| template_slots_available(&p.ty, present))
-                && template_slots_available(ret, present)
-                && template_slots_available(throws, present)
-        }
-        TyTemplate::Future(ok, err) => {
-            template_slots_available(ok, present) && template_slots_available(err, present)
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            template_slots_available(base, present)
-                && interface
-                    .generics
-                    .iter()
-                    .all(|g| template_slots_available(g, present))
-                && interface
-                    .associated_types
-                    .iter()
-                    .all(|(_, t)| template_slots_available(t, present))
-        }
-        _ => true,
-    }
+    let mut ok = true;
+    ty.for_each_type_arg_ref(&mut |slot| {
+        ok &= present.get(slot as usize).copied().unwrap_or(false);
+    });
+    ok
 }
 
 pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {

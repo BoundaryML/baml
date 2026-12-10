@@ -488,120 +488,84 @@ pub(crate) fn render_from_raw_expr(
 
 /// Render an expression producing a runtime `TypeObject` `RawVal` for `ty`.
 pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> TokenStream {
+    let g = quote! { ::baml_native_rt::__glue };
     match ty {
-        PlannedTy::Int => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_INT) } }
+        PlannedTy::Class { symbol_name, .. } | PlannedTy::Enum { symbol_name, .. }
+            if !symbol_name.is_empty() =>
+        {
+            let sym = rust_ident(symbol_name);
+            let ctor = if matches!(ty, PlannedTy::Enum { .. }) {
+                quote! { type_enum }
+            } else {
+                quote! { type_class }
+            };
+            quote! {{
+                unsafe extern "C" { static #sym: *const u8; }
+                unsafe { #g::#ctor(#ctx_expr, #sym) }
+            }}
         }
-        PlannedTy::Float => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_FLOAT) } }
-        }
-        PlannedTy::Bool => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BOOL) } }
-        }
-        PlannedTy::Null => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_NULL) } }
-        }
-        PlannedTy::Never => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_NEVER) } }
-        }
-        PlannedTy::String => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_STRING) } }
-        }
-        PlannedTy::Uint8Array => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BYTES) } }
-        }
-        PlannedTy::Bigint => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_BIGINT) } }
-        }
-        PlannedTy::TypeHandle => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_TYPE) } }
-        }
-        PlannedTy::Class { symbol_name, .. } if !symbol_name.is_empty() => {
-            let cls_sym = rust_ident(symbol_name);
-            quote! {
-                {
-                    unsafe extern "C" {
-                        static #cls_sym: *const u8;
-                    }
-                    unsafe { ::baml_native_rt::__glue::type_class(#ctx_expr, #cls_sym) }
-                }
-            }
-        }
-        PlannedTy::Enum { symbol_name, .. } if !symbol_name.is_empty() => {
-            let enum_sym = rust_ident(symbol_name);
-            quote! {
-                {
-                    unsafe extern "C" {
-                        static #enum_sym: *const u8;
-                    }
-                    unsafe { ::baml_native_rt::__glue::type_enum(#ctx_expr, #enum_sym) }
-                }
-            }
-        }
-        PlannedTy::List(inner) => {
+        PlannedTy::List(inner) | PlannedTy::Option(inner) => {
             let inner_ty = render_baml_type_expr(inner, &quote! { __ctx });
-            quote! {
-                {
-                    let __ctx = #ctx_expr;
-                    let __inner_ty = #inner_ty;
-                    unsafe { ::baml_native_rt::__glue::type_list(__ctx, __inner_ty) }
-                }
-            }
+            let ctor = if matches!(ty, PlannedTy::List(_)) {
+                quote! { type_list }
+            } else {
+                quote! { type_optional }
+            };
+            quote! {{
+                let __ctx = #ctx_expr;
+                let __inner = #inner_ty;
+                unsafe { #g::#ctor(__ctx, __inner) }
+            }}
         }
         PlannedTy::Map { key, value } => {
             let k_ty = render_baml_type_expr(key, &quote! { __ctx });
             let v_ty = render_baml_type_expr(value, &quote! { __ctx });
-            quote! {
-                {
-                    let __ctx = #ctx_expr;
-                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                    let __kt = #k_ty;
-                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
-                    let __vt = #v_ty;
-                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
-                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
-                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
-                    unsafe { ::baml_native_rt::__glue::type_map(__ctx, __kt_live, __vt_live) }
-                }
-            }
-        }
-        PlannedTy::Option(inner) => {
-            let inner_ty = render_baml_type_expr(inner, &quote! { __ctx });
-            quote! {
-                {
-                    let __ctx = #ctx_expr;
-                    let __inner_ty = #inner_ty;
-                    unsafe { ::baml_native_rt::__glue::type_optional(__ctx, __inner_ty) }
-                }
-            }
+            quote! {{
+                let __ctx = #ctx_expr;
+                let _g = unsafe { #g::RootMarkGuard::enter(__ctx) };
+                let __kt = #k_ty;
+                let __sk = unsafe { #g::push_root_raw(__ctx, __kt) };
+                let __vt = #v_ty;
+                let __sv = unsafe { #g::push_root_raw(__ctx, __vt) };
+                unsafe { #g::type_map(__ctx, #g::get_root_raw(__ctx, __sk), #g::get_root_raw(__ctx, __sv)) }
+            }}
         }
         PlannedTy::Tuple(elems) => {
-            let slot_idents: Vec<proc_macro2::Ident> = (0..elems.len())
+            let slots: Vec<_> = (0..elems.len())
                 .map(|i| rust_ident(&format!("__ts{i}")))
                 .collect();
-            let push_stmts = elems.iter().enumerate().map(|(i, e)| {
-                let si = &slot_idents[i];
+            let pushes = elems.iter().zip(&slots).map(|(e, si)| {
                 let et = render_baml_type_expr(e, &quote! { __ctx });
                 quote! {
                     let __tv = #et;
-                    let #si = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __tv) };
+                    let #si = unsafe { #g::push_root_raw(__ctx, __tv) };
                 }
             });
-            let read_exprs = slot_idents.iter().map(|si| {
-                quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, #si) } }
-            });
-            quote! {
-                {
-                    let __ctx = #ctx_expr;
-                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
-                    #(#push_stmts)*
-                    let __elem_tys = [#(#read_exprs),*];
-                    unsafe { ::baml_native_rt::__glue::type_tuple(__ctx, &__elem_tys) }
-                }
-            }
+            let reads = slots
+                .iter()
+                .map(|si| quote! { unsafe { #g::get_root_raw(__ctx, #si) } });
+            quote! {{
+                let __ctx = #ctx_expr;
+                let _g = unsafe { #g::RootMarkGuard::enter(__ctx) };
+                #(#pushes)*
+                let __elem_tys = [#(#reads),*];
+                unsafe { #g::type_tuple(__ctx, &__elem_tys) }
+            }}
         }
         _ => {
-            quote! { unsafe { ::baml_native_rt::__glue::type_prim(#ctx_expr, ::baml_native_rt::__glue::PRIM_UNKNOWN) } }
+            let prim = match ty {
+                PlannedTy::Null => quote! { PRIM_NULL },
+                PlannedTy::Bool => quote! { PRIM_BOOL },
+                PlannedTy::Int => quote! { PRIM_INT },
+                PlannedTy::Float => quote! { PRIM_FLOAT },
+                PlannedTy::String => quote! { PRIM_STRING },
+                PlannedTy::Uint8Array => quote! { PRIM_BYTES },
+                PlannedTy::Bigint => quote! { PRIM_BIGINT },
+                PlannedTy::TypeHandle => quote! { PRIM_TYPE },
+                PlannedTy::Never => quote! { PRIM_NEVER },
+                _ => quote! { PRIM_UNKNOWN },
+            };
+            quote! { unsafe { #g::type_prim(#ctx_expr, #g::#prim) } }
         }
     }
 }

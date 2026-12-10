@@ -6252,6 +6252,37 @@ impl<'a> FuncLowerer<'a, '_> {
         );
         self.emit_exception_check(unwind);
 
+        let ret_val =
+            self.call_prepared_trampoline(trampoline_ptr, args_arr_slot, ta_arr_slot, unwind);
+
+        self.call_rt_void(
+            self.symbols.runtime.call_any_check_ret.call_target(),
+            &[RtArg::Mutator, RtArg::Val(ret_val), RtArg::Val(expected_r)],
+        );
+        self.emit_exception_check(unwind);
+
+        Ok(ret_val)
+    }
+
+    fn array_raw_slice(&mut self, arr_val: GcVal, len_addr: ir::Value) -> (ir::Value, ir::Value) {
+        let ptr = self.call_rt_scalar(
+            self.symbols.runtime.array_raw_slice.call_target(),
+            &[RtArg::Val(arr_val), RtArg::Raw(len_addr)],
+        );
+        let len = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), len_addr, 0);
+        (ptr, len)
+    }
+
+    fn call_prepared_trampoline(
+        &mut self,
+        trampoline_ptr: ir::Value,
+        args_arr_slot: ir::StackSlot,
+        ta_arr_slot: ir::StackSlot,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
         let args_arr_val = self.load_value_from_slot(args_arr_slot);
         let ta_arr_val = self.load_value_from_slot(ta_arr_slot);
         let argc_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
@@ -6267,31 +6298,12 @@ impl<'a> FuncLowerer<'a, '_> {
         ));
         let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
 
-        let slice_target = self.symbols.runtime.array_raw_slice.call_target();
-        let argv_ptr = self.call_rt_scalar(
-            slice_target,
-            &[RtArg::Val(args_arr_val), RtArg::Raw(argc_addr)],
-        );
-        let mem = MemFlagsData::trusted();
-        let argc = self.builder.ins().load(types::I64, mem, argc_addr, 0);
-
-        let ta_ptr = self.call_rt_scalar(
-            slice_target,
-            &[RtArg::Val(ta_arr_val), RtArg::Raw(nta_addr)],
-        );
-        let nta = self.builder.ins().load(types::I64, mem, nta_addr, 0);
-
+        let (argv_ptr, argc) = self.array_raw_slice(args_arr_val, argc_addr);
+        let (ta_ptr, nta) = self.array_raw_slice(ta_arr_val, nta_addr);
         let ret_val =
             self.call_indirect_trampoline_raw(trampoline_ptr, argv_ptr, argc, ta_ptr, nta);
         self.emit_exception_check(unwind);
-
-        self.call_rt_void(
-            self.symbols.runtime.call_any_check_ret.call_target(),
-            &[RtArg::Mutator, RtArg::Val(ret_val), RtArg::Val(expected_r)],
-        );
-        self.emit_exception_check(unwind);
-
-        Ok(ret_val)
+        ret_val
     }
 
     /// Resolves a virtual method's `TrampolineFn` pointer AND unified leading
@@ -6418,10 +6430,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Lowers an indirect `Terminator::CallValue` carrying named/optional slots in
-    /// `layout` via the scheduler-safe 2-step sequence (ZERO Rust frames on
-    /// `BexTaskStack` while the callee executes):
-    /// 1. `baml_rt_call_value_prepare(m, callee, args, argc, layout_ptr, layout_len, &out_args_arr, &out_ta_arr) -> trampoline_ptr`
-    /// 2. Non-allocating `baml_rt_array_raw_slice` + `call_indirect(trampoline_ptr, ...)`.
+    /// `layout` via `baml_rt_call_value_prepare` + scheduler-safe `call_indirect`.
     fn lower_indirect_call_with_layout(
         &mut self,
         callee_val: GcVal,
@@ -6453,40 +6462,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ],
         );
         self.emit_exception_check(unwind);
-
-        let args_arr_val = self.load_value_from_slot(args_arr_slot);
-        let ta_arr_val = self.load_value_from_slot(ta_arr_slot);
-        let argc_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            8,
-            3,
-        ));
-        let argc_addr = self.builder.ins().stack_addr(types::I64, argc_slot, 0);
-        let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            8,
-            3,
-        ));
-        let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
-
-        let slice_target = self.symbols.runtime.array_raw_slice.call_target();
-        let argv_ptr = self.call_rt_scalar(
-            slice_target,
-            &[RtArg::Val(args_arr_val), RtArg::Raw(argc_addr)],
-        );
-        let mem = MemFlagsData::trusted();
-        let argc = self.builder.ins().load(types::I64, mem, argc_addr, 0);
-
-        let ta_ptr = self.call_rt_scalar(
-            slice_target,
-            &[RtArg::Val(ta_arr_val), RtArg::Raw(nta_addr)],
-        );
-        let nta = self.builder.ins().load(types::I64, mem, nta_addr, 0);
-
-        let ret_val =
-            self.call_indirect_trampoline_raw(trampoline_ptr, argv_ptr, argc, ta_ptr, nta);
-        self.emit_exception_check(unwind);
-        Ok(ret_val)
+        Ok(self.call_prepared_trampoline(trampoline_ptr, args_arr_slot, ta_arr_slot, unwind))
     }
 
     fn lower_indirect_call(
@@ -6576,13 +6552,7 @@ impl<'a> FuncLowerer<'a, '_> {
             );
             (recv, bm_fn)
         });
-        let slice_target = self.symbols.runtime.array_raw_slice.call_target();
-        let bm_ta_ptr =
-            self.call_rt_scalar(slice_target, &[RtArg::Val(bm_ta_arr), RtArg::Raw(nta_addr)]);
-        let bm_nta = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), nta_addr, 0);
+        let (bm_ta_ptr, bm_nta) = self.array_raw_slice(bm_ta_arr, nta_addr);
         let mut bm_args = Vec::with_capacity(eval_args.len() + 1);
         bm_args.push(recv);
         bm_args.extend_from_slice(&eval_args);
@@ -6609,14 +6579,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 i32::try_from(RAW_FUNCTION_ENTRY_OFFSET).unwrap(),
             )
         });
-        let raw_ta_ptr = self.call_rt_scalar(
-            slice_target,
-            &[RtArg::Val(raw_ta_arr), RtArg::Raw(nta_addr)],
-        );
-        let raw_nta = self
-            .builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), nta_addr, 0);
+        let (raw_ta_ptr, raw_nta) = self.array_raw_slice(raw_ta_arr, nta_addr);
         let raw_res = self.call_indirect_trampoline_with_targs(
             raw_fn,
             &eval_args,
