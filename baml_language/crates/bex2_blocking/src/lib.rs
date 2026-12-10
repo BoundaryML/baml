@@ -13,11 +13,10 @@
 
 #![allow(unsafe_code, clippy::missing_safety_doc)]
 
-#[cfg(not(feature = "standalone"))]
-use std::ffi::c_void;
 use std::{
     any::Any,
     collections::VecDeque,
+    ffi::c_void,
     future::Future,
     panic::{AssertUnwindSafe, catch_unwind, resume_unwind},
     pin::Pin,
@@ -33,7 +32,6 @@ use std::{
 /// Default idle timeout before a quiet blocking worker thread exits cleanly (30 seconds).
 pub const DEFAULT_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
-#[cfg(not(feature = "standalone"))]
 unsafe extern "C" {
     fn baml_rt_blocking_pool_get_or_init(
         init_fn: unsafe extern "C" fn() -> *mut c_void,
@@ -87,26 +85,17 @@ pub struct BlockingPool {
 
 impl BlockingPool {
     /// Returns the process-wide singleton [`BlockingPool`], coordinated through
-    /// `bex2_runtime`'s `baml_rt_blocking_pool_get_or_init` C-ABI hook (or a local
-    /// `OnceLock` when compiled with `--features standalone`).
+    /// `bex2_runtime`'s `baml_rt_blocking_pool_get_or_init` C-ABI hook.
     pub fn global() -> &'static Self {
-        #[cfg(not(feature = "standalone"))]
-        {
-            unsafe extern "C" fn init_global() -> *mut c_void {
-                let pool = Box::new(BlockingPool::new());
-                Box::into_raw(pool).cast::<c_void>()
-            }
+        unsafe extern "C" fn init_global() -> *mut c_void {
+            let pool = Box::new(BlockingPool::new());
+            Box::into_raw(pool).cast::<c_void>()
+        }
 
-            // SAFETY: `init_global` returns a leaked `'static` `BlockingPool` pointer.
-            let raw = unsafe { baml_rt_blocking_pool_get_or_init(init_global) };
-            // SAFETY: Always initialized before returning.
-            unsafe { &*raw.cast::<Self>() }
-        }
-        #[cfg(feature = "standalone")]
-        {
-            static LOCAL: std::sync::OnceLock<BlockingPool> = std::sync::OnceLock::new();
-            LOCAL.get_or_init(BlockingPool::new)
-        }
+        // SAFETY: `init_global` returns a leaked `'static` `BlockingPool` pointer.
+        let raw = unsafe { baml_rt_blocking_pool_get_or_init(init_global) };
+        // SAFETY: Always initialized before returning.
+        unsafe { &*raw.cast::<Self>() }
     }
 
     /// Creates a new lazy [`BlockingPool`] bounded at `max(64, 4 * available_parallelism)`

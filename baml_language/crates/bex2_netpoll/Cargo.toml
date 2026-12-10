@@ -15,8 +15,6 @@ crate-type = [ "rlib" ]
 
 [features]
 default = [  ]
-# Fallback local `OnceLock` singleton when linking without `bex2_runtime`.
-standalone = [  ]
 
 [lints]
 workspace = true
