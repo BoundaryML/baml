@@ -1078,7 +1078,15 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         let (holders, possible) = match value {
             Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
                 let (holders, possible) = self.operand_value(known, operand);
-                (holders, Some(possible))
+                // MIR does not state the type of a function constant. What is
+                // written is of the type the destination declares.
+                let stated = match operand {
+                    Operand::Constant(constant) => {
+                        constant_ty(self.types.lookup, constant).is_some()
+                    }
+                    Operand::Copy(_) | Operand::Move(_) => true,
+                };
+                (holders, stated.then_some(possible))
             }
             _ => (Places::new(), None),
         };

@@ -26,3 +26,25 @@ test "narrowed function value is accepted as a concrete call argument" {
 test "narrowed function value is accepted as a generic call argument" {
     assert.equal(apply_generic(defaulted_combine, 1), 16)
 }
+
+function nfv_answer() -> int throws never {
+    7
+}
+
+function nfv_choose(flag: bool) -> (() -> int throws never) throws never {
+    let chosen: (() -> int throws never)? = if (flag) {
+        nfv_answer
+    } else {
+        null
+    };
+    if (chosen != null) {
+        chosen
+    } else {
+        () -> int throws never { 1 }
+    }
+}
+
+test "a named function in a nullable local narrows to the function" {
+    assert.equal(nfv_choose(true)(), 7);
+    assert.equal(nfv_choose(false)(), 1);
+}
