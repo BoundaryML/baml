@@ -54,7 +54,7 @@ use crate::{
         validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast,
     },
     ops::{
-        DispatchBinaryFast, FORMAT_MAX_NODES, FastHashErr, HookKind, MAX_RECURSION_DEPTH,
+        DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
@@ -813,7 +813,7 @@ struct FormatDriver {
     buf: String,
     frames: Vec<FormatFrame>,
     active: Vec<usize>,
-    nodes_remaining: usize,
+    budget: FormatBudget,
     pending: Option<(usize, bool, bool)>,
 }
 
@@ -823,7 +823,7 @@ impl FormatDriver {
             buf: String::new(),
             frames: Vec::new(),
             active: Vec::new(),
-            nodes_remaining: FORMAT_MAX_NODES,
+            budget: FormatBudget::new(),
             pending: Some((r_val, skip_top_hook, false)),
         }
     }
@@ -839,7 +839,12 @@ impl FormatDriver {
         {
             self.frames.pop();
             self.active.pop();
-            self.buf.push_str(unsafe { read_str(ret).unwrap_or("") });
+            let s = unsafe { read_str(ret).unwrap_or("") };
+            if !self.frames.is_empty() && !self.budget.take_bytes(s.len()) {
+                self.buf.push_str("<...>");
+            } else {
+                self.buf.push_str(s);
+            }
         }
 
         loop {
@@ -847,7 +852,7 @@ impl FormatDriver {
                 // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_depth`.
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_roots(w, &self.active);
-                let mut rem = self.nodes_remaining;
+                let mut rem = self.budget;
                 let val = pool.get(w, r_val);
                 let fast = unsafe {
                     format_value_depth(
@@ -862,14 +867,14 @@ impl FormatDriver {
                 };
                 w.pop_roots_to(tmark);
                 if let Ok(s) = fast {
-                    self.nodes_remaining = rem;
+                    self.budget = rem;
                     self.buf.push_str(&s);
                     continue;
                 }
 
                 // `format_value_depth` only returns `NeedsResumable` for non-cyclic containers/hooks
-                // within `MAX_RECURSION_DEPTH` and with `nodes_remaining > 0`.
-                self.nodes_remaining = self.nodes_remaining.saturating_sub(1);
+                // within `MAX_RECURSION_DEPTH` and with `budget.nodes > 0`.
+                self.budget.nodes = self.budget.nodes.saturating_sub(1);
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
@@ -887,6 +892,7 @@ impl FormatDriver {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
                         let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
                         self.buf.push('[');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Array {
                             r_arr: r_val,
                             idx: 0,
@@ -902,6 +908,7 @@ impl FormatDriver {
                         };
                         let len = unsafe { *tup.as_ref().len() } as usize;
                         self.buf.push('(');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Tuple {
                             r_tup: r_val,
                             idx: 0,
@@ -912,6 +919,7 @@ impl FormatDriver {
                         self.active.push(r_val);
                         let entries = pool.push_map_entries_snapshot(w, val);
                         self.buf.push('{');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Map {
                             entries,
                             idx: 0,
@@ -938,10 +946,12 @@ impl FormatDriver {
                             ));
                         }
                         self.buf.push_str(cls_ref.name());
+                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
                         if cls_ref.fields().is_empty() {
                             self.active.pop();
                         } else {
                             self.buf.push_str(" { ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(3);
                             self.frames.push(FormatFrame::Instance {
                                 r_inst: r_val,
                                 class,
@@ -969,11 +979,19 @@ impl FormatDriver {
                         self.buf.push(']');
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>]");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
@@ -989,11 +1007,19 @@ impl FormatDriver {
                         self.buf.push(')');
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>)");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
                         let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
@@ -1009,14 +1035,23 @@ impl FormatDriver {
                         self.buf.push('}');
                         self.frames.pop();
                         self.active.pop();
+                    } else if !*doing_val && self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>}");
+                        self.frames.pop();
+                        self.active.pop();
                     } else if !*doing_val {
                         if *idx > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         *doing_val = true;
                         self.pending = Some((entries[*idx].0, false, true));
                     } else {
                         self.buf.push_str(": ");
+                        self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         let r_v = entries[*idx].1;
                         *idx += 1;
                         *doing_val = false;
@@ -1030,15 +1065,24 @@ impl FormatDriver {
                         self.buf.push_str(" }");
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...> }");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let fname: &str = &fields[i].name;
                         self.buf.push_str(fname);
                         self.buf.push_str(": ");
+                        self.budget.bytes = self.budget.bytes.saturating_sub(fname.len() + 2);
                         let type_args = usize::from(*cls_ref.type_args());
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
                         let fv = unsafe {
@@ -1434,21 +1478,14 @@ impl EqDriver {
                         self.pending_res = Some(true);
                         continue;
                     }
-                    if self.is_active_pair(w, pool, lp, rp) {
-                        if let Some(flags) = self.active_flags.last_mut() {
-                            flags.1 = true;
-                        }
-                        self.pending_res = Some(true);
-                        continue;
-                    }
                     if self.is_seen_equal(w, pool, lp, rp) {
                         self.pending_res = Some(true);
                         continue;
                     }
                 }
                 // Delegate leaves, layout/class/type_args/length mismatches, and empty
-                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` so non-trivial
-                // containers immediately push a frame here and participate in DAG memoization.
+                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` BEFORE the
+                // active-pair shortcut so hook-mutated map/array lengths are still rejected.
                 let mut empty_active = Vec::new();
                 let fast = unsafe {
                     value_eq_depth_fast(w, vl, vr, MAX_RECURSION_DEPTH, &mut empty_active)
@@ -1464,6 +1501,16 @@ impl EqDriver {
                 // Only Cell / Instance / RustInstance (hooked) / Array / Tuple / Map can return `NeedsResumable`.
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
+                if vl.is_object()
+                    && vr.is_object()
+                    && self.is_active_pair(w, pool, value_raw_payload(vl), value_raw_payload(vr))
+                {
+                    if let Some(flags) = self.active_flags.last_mut() {
+                        flags.1 = true;
+                    }
+                    self.pending_res = Some(true);
+                    continue;
+                }
                 let ll = unsafe { value_layout(vl) };
                 let rl = unsafe { value_layout(vr) };
                 if ll == Some(ObjectLayout::Cell) || rl == Some(ObjectLayout::Cell) {
@@ -1775,13 +1822,94 @@ impl EqDriver {
 // ============================================================================
 
 #[derive(Clone, Copy)]
-enum MapOpKind {
+pub(crate) enum MapOpKind {
     Has,
     GetOrNull,
     Get,
     SetReturningPrev,
     Remove,
     GetOrInsert,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SyncMapHookKind {
+    HashOrEq,
+    ToString,
+}
+
+pub(crate) enum SyncHashErr {
+    NeedsHook,
+    Unhashable(String),
+}
+
+/// Runs [`EqDriver`] synchronously for hook-free deep/large/DAG values.
+/// Returns `Err(NeedsResumable)` only when an actual custom `Equals` hook is hit.
+pub(crate) fn value_eq_sync_fallback(
+    w: &mut OSWorker,
+    lhs: Value,
+    rhs: Value,
+) -> Result<bool, NeedsResumable> {
+    let mark = w.root_mark();
+    let t_l = w.push_root(lhs);
+    let t_r = w.push_root(rhs);
+    let pool = RootPool::new(w);
+    let (r_l, r_r) = pool.push_pair(w, w.get_root(t_l), w.get_root(t_r));
+    let res = match EqDriver::new(r_l, r_r).step(w, &pool, None) {
+        DriverStep::Done(eq) => Ok(eq),
+        DriverStep::Call(_) => Err(NeedsResumable),
+    };
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Runs [`HashDriver`] synchronously for hook-free deep/nested-map keys.
+pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u32, SyncHashErr> {
+    let mark = w.root_mark();
+    let t_v = w.push_root(val);
+    let pool = RootPool::new(w);
+    let r_v = pool.push(w, w.get_root(t_v));
+    let res = match HashDriver::new(r_v).step(w, &pool, None) {
+        DriverStep::Done(Ok(h)) => Ok(h),
+        DriverStep::Done(Err(msg)) => Err(SyncHashErr::Unhashable(msg)),
+        DriverStep::Call(_) => Err(SyncHashErr::NeedsHook),
+    };
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Runs [`MapOpDriver`] synchronously for hook-free deep/large/DAG/nested-map keys.
+/// Returns `Err(SyncMapHookKind)` only when an actual custom `Hash`/`Equals`/`ToString` hook is hit.
+pub(crate) fn map_op_sync_fallback(
+    w: &mut OSWorker,
+    kind: MapOpKind,
+    map: Value,
+    key: Value,
+    val: Value,
+) -> Result<Value, SyncMapHookKind> {
+    let mark = w.root_mark();
+    let t_map = w.push_root(map);
+    let t_key = w.push_root(key);
+    let t_val = w.push_root(val);
+    let pool = RootPool::new(w);
+    let r_map = pool.push(w, w.get_root(t_map));
+    let r_key = pool.push(w, w.get_root(t_key));
+    let r_val = pool.push(w, w.get_root(t_val));
+    let mut driver = MapOpDriver {
+        kind,
+        r_map,
+        r_key,
+        r_val,
+        phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
+    };
+    let res = match driver.step(w, &pool, None) {
+        DriverStep::Done(v) => Ok(v),
+        DriverStep::Call(_) => Err(match driver.phase {
+            MapOpPhase::FormatMissingKey(_) => SyncMapHookKind::ToString,
+            _ => SyncMapHookKind::HashOrEq,
+        }),
+    };
+    w.pop_roots_to(mark);
+    res
 }
 
 enum MapOpPhase {

@@ -64,8 +64,47 @@ pub(crate) fn lookup_class_hook(
 /// Maximum structural recursion depth for equality, formatting, and hashing (cycle guard).
 pub const MAX_RECURSION_DEPTH: usize = 128;
 
-/// Maximum formatted nodes per top-level `to_string` traversal (`NB-56` DAG cap).
+/// Maximum formatted container nodes per top-level `to_string` traversal (`NB-56` DAG cap).
 pub(crate) const FORMAT_MAX_NODES: usize = 256;
+
+/// Maximum formatted output bytes inside containers per top-level `to_string` traversal.
+pub(crate) const FORMAT_MAX_BYTES: usize = 64 * 1024;
+
+/// Independent container-node and output-byte budgets for `format_value_depth` / `FormatDriver`.
+#[derive(Clone, Copy)]
+pub(crate) struct FormatBudget {
+    pub(crate) nodes: usize,
+    pub(crate) bytes: usize,
+}
+
+impl FormatBudget {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self {
+            nodes: FORMAT_MAX_NODES,
+            bytes: FORMAT_MAX_BYTES,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn take_node(&mut self) -> bool {
+        if self.nodes == 0 {
+            return false;
+        }
+        self.nodes -= 1;
+        true
+    }
+
+    #[inline]
+    pub(crate) fn take_bytes(&mut self, n: usize) -> bool {
+        if n > self.bytes {
+            self.bytes = 0;
+            return false;
+        }
+        self.bytes -= n;
+        true
+    }
+}
 
 /// Fast-path bailout sentinel signaling that a BAML hook or virtual method must
 /// execute via the zero-Rust-frame resumable driver loop in `resumable.rs`.
@@ -319,19 +358,10 @@ pub(crate) const fn fold_hash_u32(h: u64) -> u32 {
     if folded == 0 { 1 } else { folded }
 }
 
-/// Returns a stable non-zero 64-bit identity ID for `slot`, lazily assigning one
-/// via CAS on first access so concurrent readers always observe the same ID.
-#[inline]
-pub(crate) fn lazy_identity_id(slot: &AtomicU64) -> u64 {
-    bex2_abi::lazy_object_identity_id(slot)
-}
-
-/// Returns a stable non-zero 32-bit identity ID for `slot`, lazily assigning one
-/// via CAS on first access so concurrent readers always observe the same ID.
-#[inline]
-pub(crate) fn lazy_identity_id_u32(slot: &AtomicU32) -> u32 {
-    bex2_abi::lazy_object_identity_id_u32(slot)
-}
+pub(crate) use bex2_abi::{
+    lazy_object_identity_id as lazy_identity_id,
+    lazy_object_identity_id_u32 as lazy_identity_id_u32,
+};
 
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
 /// `baml_type::normalize::normalize`, so equivalent types (`int | string` vs
@@ -1031,7 +1061,8 @@ pub unsafe fn string_eq(a: Value, b: Value) -> bool {
 }
 
 /// Formats any non-hooked [`Value`] into a Rust `String`, guarding against cycles
-/// via `active` ancestors and bounding DAG expansion at [`FORMAT_MAX_NODES`] (`NB-56`).
+/// via `active` ancestors and bounding DAG expansion ([`FORMAT_MAX_NODES`]) and
+/// nested output size ([`FORMAT_MAX_BYTES`]).
 ///
 /// Bails with [`NeedsResumable`] on the first encountered custom `ToString` hook.
 pub(crate) unsafe fn format_value_fast(
@@ -1040,7 +1071,7 @@ pub(crate) unsafe fn format_value_fast(
     skip_top_hook: bool,
 ) -> Result<String, NeedsResumable> {
     let mut active = Vec::new();
-    let mut nodes_remaining = FORMAT_MAX_NODES;
+    let mut budget = FormatBudget::new();
     unsafe {
         format_value_depth(
             worker,
@@ -1049,7 +1080,7 @@ pub(crate) unsafe fn format_value_fast(
             skip_top_hook,
             false,
             &mut active,
-            &mut nodes_remaining,
+            &mut budget,
         )
     }
 }
@@ -1059,6 +1090,15 @@ pub unsafe fn format_value_to_string(worker: &mut OSWorker, val: Value) -> Optio
     unsafe { format_value_fast(worker, val, false) }.ok()
 }
 
+#[inline]
+fn take_format_leaf(depth: usize, budget: &mut FormatBudget, s: String) -> String {
+    if depth > 0 && !budget.take_bytes(s.len()) {
+        "<...>".to_string()
+    } else {
+        s
+    }
+}
+
 pub(crate) unsafe fn format_value_depth(
     worker: &mut OSWorker,
     val: Value,
@@ -1066,36 +1106,43 @@ pub(crate) unsafe fn format_value_depth(
     skip_top_hook: bool,
     nested: bool,
     active: &mut Vec<usize>,
-    nodes_remaining: &mut usize,
+    budget: &mut FormatBudget,
 ) -> Result<String, NeedsResumable> {
-    if depth >= MAX_RECURSION_DEPTH {
+    if depth >= MAX_RECURSION_DEPTH || (depth > 0 && budget.bytes == 0) {
         return Ok("<...>".to_string());
     }
 
     if val.is_null() {
-        return Ok("null".to_string());
+        return Ok(take_format_leaf(depth, budget, "null".to_string()));
     }
     if val.is_omitted() {
-        return Ok("<omitted>".to_string());
+        return Ok(take_format_leaf(depth, budget, "<omitted>".to_string()));
     }
     if let Some(b) = val.as_boolean() {
-        return Ok(if b { "true" } else { "false" }.to_string());
+        return Ok(take_format_leaf(
+            depth,
+            budget,
+            if b { "true" } else { "false" }.to_string(),
+        ));
     }
     if let Some(i) = val.as_int() {
-        return Ok(i.to_string());
+        return Ok(take_format_leaf(depth, budget, i.to_string()));
     }
     if let Some(f) = val.as_float() {
-        return Ok(format_float(f));
+        return Ok(take_format_leaf(depth, budget, format_float(f)));
     }
     let Some(layout) = (unsafe { value_layout(val) }) else {
-        return Ok(format!("<immediate tag={:?}>", val.header().type_tag()));
+        return Ok(take_format_leaf(
+            depth,
+            budget,
+            format!("<immediate tag={:?}>", val.header().type_tag()),
+        ));
     };
     match layout {
         ObjectLayout::Cell => {
-            if *nodes_remaining == 0 {
+            if !budget.take_node() {
                 return Ok("<...>".to_string());
             }
-            *nodes_remaining -= 1;
             let inner = unsafe {
                 (*value_as_raw_ptr(val).cast::<CellObject>())
                     .value
@@ -1109,26 +1156,39 @@ pub(crate) unsafe fn format_value_depth(
                     skip_top_hook,
                     nested,
                     active,
-                    nodes_remaining,
+                    budget,
                 )
             }
         }
-        ObjectLayout::BigInt => Ok(unsafe { bigint_to_num(val) }.to_string()),
+        ObjectLayout::BigInt => Ok(take_format_leaf(
+            depth,
+            budget,
+            unsafe { bigint_to_num(val) }.to_string(),
+        )),
         ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
             let s = unsafe { read_str(val).unwrap_or("") };
-            Ok(if nested {
+            if depth > 0 && s.len().saturating_add(if nested { 2 } else { 0 }) > budget.bytes {
+                budget.bytes = 0;
+                return Ok("<...>".to_string());
+            }
+            let out = if nested {
                 format!("{s:?}")
             } else {
                 s.to_string()
-            })
+            };
+            Ok(take_format_leaf(depth, budget, out))
         }
         ObjectLayout::EnumVariant => {
             let ev = value_as_raw_ptr(val).cast::<EnumVariantObject>();
-            Ok(unsafe { &*(*ev).name }.to_string())
+            Ok(take_format_leaf(
+                depth,
+                budget,
+                unsafe { &*(*ev).name }.to_string(),
+            ))
         }
         ObjectLayout::Type => {
             let ty_obj = unsafe { &*value_as_raw_ptr(val).cast::<TypeObject>() };
-            Ok(ty_obj.ty.to_string())
+            Ok(take_format_leaf(depth, budget, ty_obj.ty.to_string()))
         }
         ObjectLayout::RustInstance => {
             let raw = value_as_raw_ptr(val);
@@ -1137,7 +1197,7 @@ pub(crate) unsafe fn format_value_depth(
             };
             let inst_ref = unsafe { inst.as_ref() };
             let cls_ref = unsafe { inst_ref.class().as_ref() };
-            Ok(cls_ref.name().to_string())
+            Ok(take_format_leaf(depth, budget, cls_ref.name().to_string()))
         }
         ObjectLayout::Instance => {
             let cur_payload = value_raw_payload(val);
@@ -1148,10 +1208,9 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
-            if *nodes_remaining == 0 {
+            if !budget.take_node() {
                 return Ok("<...>".to_string());
             }
-            *nodes_remaining -= 1;
             let raw = value_as_raw_ptr(val);
             let inst =
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
@@ -1165,7 +1224,7 @@ pub(crate) unsafe fn format_value_depth(
             let class_name = cls_ref.name().to_string();
             let fields = cls_ref.fields();
             if fields.is_empty() {
-                return Ok(class_name);
+                return Ok(take_format_leaf(depth, budget, class_name));
             }
 
             let mark = worker.root_mark();
@@ -1176,25 +1235,27 @@ pub(crate) unsafe fn format_value_depth(
             let mut buf = String::new();
             buf.push_str(&class_name);
             buf.push_str(" { ");
+            budget.bytes = budget.bytes.saturating_sub(buf.len());
             for (i, field) in fields.iter().enumerate() {
+                if budget.bytes == 0 {
+                    if i > 0 {
+                        buf.push_str(", ");
+                    }
+                    buf.push_str("<...>");
+                    break;
+                }
                 if i > 0 {
                     buf.push_str(", ");
+                    budget.bytes = budget.bytes.saturating_sub(2);
                 }
                 buf.push_str(&field.name);
                 buf.push_str(": ");
+                budget.bytes = budget.bytes.saturating_sub(field.name.len() + 2);
                 let cur_raw = value_as_raw_ptr(worker.get_root(r_inst));
                 let field_val =
                     unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
                 let rendered = match unsafe {
-                    format_value_depth(
-                        worker,
-                        field_val,
-                        depth + 1,
-                        false,
-                        true,
-                        active,
-                        nodes_remaining,
-                    )
+                    format_value_depth(worker, field_val, depth + 1, false, true, active, budget)
                 } {
                     Ok(s) => s,
                     Err(e) => {
@@ -1219,14 +1280,14 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
-            if *nodes_remaining == 0 {
+            if !budget.take_node() {
                 return Ok("<...>".to_string());
             }
-            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_arr = worker.push_root(val);
             active.push(r_arr);
             let mut buf = String::from("[");
+            budget.bytes = budget.bytes.saturating_sub(1);
             let mut i = 0usize;
             loop {
                 let cur_arr = value_as_raw_ptr(worker.get_root(r_arr)).cast::<ArrayObject>();
@@ -1234,21 +1295,21 @@ pub(crate) unsafe fn format_value_depth(
                 if i >= cur_len {
                     break;
                 }
+                if budget.bytes == 0 {
+                    if i > 0 {
+                        buf.push_str(", ");
+                    }
+                    buf.push_str("<...>");
+                    break;
+                }
                 if i > 0 {
                     buf.push_str(", ");
+                    budget.bytes = budget.bytes.saturating_sub(2);
                 }
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
                 let rendered = match unsafe {
-                    format_value_depth(
-                        worker,
-                        elem,
-                        depth + 1,
-                        false,
-                        true,
-                        active,
-                        nodes_remaining,
-                    )
+                    format_value_depth(worker, elem, depth + 1, false, true, active, budget)
                 } {
                     Ok(s) => s,
                     Err(e) => {
@@ -1274,10 +1335,9 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
-            if *nodes_remaining == 0 {
+            if !budget.take_node() {
                 return Ok("<...>".to_string());
             }
-            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_map = worker.push_root(val);
             active.push(r_map);
@@ -1287,9 +1347,18 @@ pub(crate) unsafe fn format_value_depth(
                 .map(|(k, v, _)| (worker.push_root(k), worker.push_root(v)))
                 .collect();
             let mut buf = String::from("{");
+            budget.bytes = budget.bytes.saturating_sub(1);
             for (i, (rk, rv)) in entry_roots.into_iter().enumerate() {
+                if budget.bytes == 0 {
+                    if i > 0 {
+                        buf.push_str(", ");
+                    }
+                    buf.push_str("<...>");
+                    break;
+                }
                 if i > 0 {
                     buf.push_str(", ");
+                    budget.bytes = budget.bytes.saturating_sub(2);
                 }
                 let k_str = match unsafe {
                     format_value_depth(
@@ -1299,7 +1368,7 @@ pub(crate) unsafe fn format_value_depth(
                         false,
                         true,
                         active,
-                        nodes_remaining,
+                        budget,
                     )
                 } {
                     Ok(s) => s,
@@ -1317,7 +1386,7 @@ pub(crate) unsafe fn format_value_depth(
                         false,
                         true,
                         active,
-                        nodes_remaining,
+                        budget,
                     )
                 } {
                     Ok(s) => s,
@@ -1329,6 +1398,7 @@ pub(crate) unsafe fn format_value_depth(
                 };
                 buf.push_str(&k_str);
                 buf.push_str(": ");
+                budget.bytes = budget.bytes.saturating_sub(2);
                 buf.push_str(&v_str);
             }
             buf.push('}');
@@ -1345,10 +1415,9 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
-            if *nodes_remaining == 0 {
+            if !budget.take_node() {
                 return Ok("<...>".to_string());
             }
-            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_tup = worker.push_root(val);
             active.push(r_tup);
@@ -1357,23 +1426,24 @@ pub(crate) unsafe fn format_value_depth(
                 unsafe { ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let len = unsafe { *tup.as_ref().len() } as usize;
             let mut buf = String::from("(");
+            budget.bytes = budget.bytes.saturating_sub(1);
             for i in 0..len {
+                if budget.bytes == 0 {
+                    if i > 0 {
+                        buf.push_str(", ");
+                    }
+                    buf.push_str("<...>");
+                    break;
+                }
                 if i > 0 {
                     buf.push_str(", ");
+                    budget.bytes = budget.bytes.saturating_sub(2);
                 }
                 let cur_raw = value_as_raw_ptr(worker.get_root(r_tup));
                 let slots = unsafe { tuple_data_ptr(cur_raw) };
                 let elem = unsafe { (*slots.add(i)).value };
                 let rendered = match unsafe {
-                    format_value_depth(
-                        worker,
-                        elem,
-                        depth + 1,
-                        false,
-                        true,
-                        active,
-                        nodes_remaining,
-                    )
+                    format_value_depth(worker, elem, depth + 1, false, true, active, budget)
                 } {
                     Ok(s) => s,
                     Err(e) => {
@@ -1395,9 +1465,14 @@ pub(crate) unsafe fn format_value_depth(
         ObjectLayout::Bytes => {
             use std::fmt::Write as _;
             let bytes = unsafe { read_bytes_slice(val).unwrap_or(&[]) };
-            let limit = bytes.len().min(*nodes_remaining);
+            let byte_cap = if depth > 0 {
+                budget.bytes / 3 + 1
+            } else {
+                usize::MAX
+            };
+            let limit = bytes.len().min(budget.nodes).min(byte_cap);
             let truncated = bytes.len() > limit;
-            *nodes_remaining -= limit;
+            budget.nodes -= limit;
             let mut rendered = String::with_capacity(limit * 4 + 2);
             rendered.push('[');
             for (i, b) in bytes.iter().take(limit).enumerate() {
@@ -1413,15 +1488,21 @@ pub(crate) unsafe fn format_value_depth(
                 rendered.push_str("<...>");
             }
             rendered.push(']');
-            Ok(rendered)
+            Ok(take_format_leaf(depth, budget, rendered))
         }
         ObjectLayout::Closure
         | ObjectLayout::BoundMethod
         | ObjectLayout::RawFunction
         | ObjectLayout::RealizedFunction
-        | ObjectLayout::HostClosure => Ok("<function>".to_string()),
-        ObjectLayout::Future => Ok("<future>".to_string()),
-        other => Ok(format!("<object layout={other:?}>")),
+        | ObjectLayout::HostClosure => {
+            Ok(take_format_leaf(depth, budget, "<function>".to_string()))
+        }
+        ObjectLayout::Future => Ok(take_format_leaf(depth, budget, "<future>".to_string())),
+        other => Ok(take_format_leaf(
+            depth,
+            budget,
+            format!("<object layout={other:?}>"),
+        )),
     }
 }
 
@@ -2517,27 +2598,72 @@ pub(crate) unsafe fn map_has_fast(
     found.map(|opt| opt.is_some())
 }
 
-/// Raises a BAML panic when a synchronous non-resumable map helper is called with
-/// a key requiring a custom `baml.ops.Equals` / `hash` hook.
-#[cold]
-fn throw_sync_map_hook_panic(w: &mut OSWorker, op: &str) {
-    let msg = format!(
-        "map key requires custom Hash/Equals hook, which is unsupported in synchronous {op}"
-    );
-    w.throw_panic(RtPanic::UserPanic(&msg));
+/// Executes a synchronous map operation: runs `fast`, falling back to `MapOpDriver`
+/// for hook-free deep/DAG/nested-map keys, or raising a BAML panic on an actual hook
+/// (while preserving any already-pending exception on `w`).
+#[inline]
+fn run_sync_map_op(
+    w: &mut OSWorker,
+    kind: crate::resumable::MapOpKind,
+    map: Value,
+    key: Value,
+    val: Value,
+    fast: impl FnOnce(&mut OSWorker, Value, Value, Value) -> Result<Value, NeedsResumable>,
+) -> Value {
+    use crate::resumable::{MapOpKind, SyncMapHookKind};
+    let (op, default_ret) = match kind {
+        MapOpKind::Has => ("map_has", Value::boolean(false)),
+        MapOpKind::GetOrNull => ("map_get_or_null", Value::NULL),
+        MapOpKind::Get => ("map_get", Value::NULL),
+        MapOpKind::SetReturningPrev => ("map_set", Value::NULL),
+        MapOpKind::Remove => ("map_remove", Value::NULL),
+        MapOpKind::GetOrInsert => ("map_get_or_insert", Value::NULL),
+    };
+    let mark = w.root_mark();
+    let (r_map, r_key, r_val) = (w.push_root(map), w.push_root(key), w.push_root(val));
+    let res = match fast(w, map, key, val) {
+        Ok(v) => v,
+        Err(NeedsResumable) if w.has_exception() => default_ret,
+        Err(NeedsResumable) => match crate::resumable::map_op_sync_fallback(
+            w,
+            kind,
+            w.get_root(r_map),
+            w.get_root(r_key),
+            w.get_root(r_val),
+        ) {
+            Ok(v) => v,
+            Err(hook_kind) => {
+                if !w.has_exception() {
+                    let msg = match hook_kind {
+                        SyncMapHookKind::HashOrEq => format!(
+                            "map key requires custom Hash/Equals hook, which is unsupported in synchronous {op}"
+                        ),
+                        SyncMapHookKind::ToString => format!(
+                            "missing map key requires custom ToString hook, which is unsupported in synchronous {op}"
+                        ),
+                    };
+                    w.throw_panic(RtPanic::UserPanic(&msg));
+                }
+                default_ret
+            }
+        },
+    };
+    w.pop_roots_to(mark);
+    res
 }
 
-/// Returns `true` if `map` contains `key` (non-hooked fast path).
-///
-/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
+/// Returns `true` if `map` contains `key` (non-hooked sync path).
 pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
-    match unsafe { map_has_fast(w, map, key) } {
-        Ok(found) => found,
-        Err(NeedsResumable) => {
-            throw_sync_map_hook_panic(w, "map_has");
-            false
-        }
-    }
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::Has,
+        map,
+        key,
+        Value::NULL,
+        |w, m, k, _| unsafe { map_has_fast(w, m, k) }.map(Value::boolean),
+    )
+    .as_boolean()
+    .unwrap_or(false)
 }
 
 /// Fast-path `map_get_or_null`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
@@ -2569,17 +2695,16 @@ pub(crate) unsafe fn map_get_or_null_fast(
     res.map(|opt| opt.unwrap_or(Value::NULL))
 }
 
-/// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked fast path).
-///
-/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
+/// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked sync path).
 pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    match unsafe { map_get_or_null_fast(w, map, key) } {
-        Ok(val) => val,
-        Err(NeedsResumable) => {
-            throw_sync_map_hook_panic(w, "map_get_or_null");
-            Value::NULL
-        }
-    }
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::GetOrNull,
+        map,
+        key,
+        Value::NULL,
+        |w, m, k, _| unsafe { map_get_or_null_fast(w, m, k) },
+    )
 }
 
 /// Fast-path `map_get`; bails with [`NeedsResumable`] if hashing, equality, or missing-key
@@ -2629,13 +2754,14 @@ pub(crate) unsafe fn map_get_fast(
 /// Looks up `key` in `map` via seqlock; throws an exception if absent, unhashable,
 /// or if `key` requires custom `Hash` / `Equals` / `ToString` hooks.
 pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    match unsafe { map_get_fast(w, map, key) } {
-        Ok(val) => val,
-        Err(NeedsResumable) => {
-            throw_sync_map_hook_panic(w, "map_get");
-            Value::NULL
-        }
-    }
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::Get,
+        map,
+        key,
+        Value::NULL,
+        |w, m, k, _| unsafe { map_get_fast(w, m, k) },
+    )
 }
 
 /// Copies live entries from locked `map` into freshly pre-allocated `(new_entries, new_index)`
@@ -3073,14 +3199,16 @@ pub(crate) unsafe fn map_set_fast(
     }
 }
 
-/// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked fast path).
-///
-/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks
-/// (never silently drops the entry or aborts via `debug_assert!`).
+/// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked sync path).
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
-    if unsafe { map_set_fast(w, map, key, val) }.is_err() {
-        throw_sync_map_hook_panic(w, "map_set");
-    }
+    let _ = run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::SetReturningPrev,
+        map,
+        key,
+        val,
+        |w, m, k, v| unsafe { map_set_fast(w, m, k, v) }.map(|_| Value::NULL),
+    );
 }
 
 /// Fast-path `map_remove`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
@@ -3130,17 +3258,16 @@ pub(crate) unsafe fn map_remove_fast(
     Ok(removed)
 }
 
-/// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked fast path).
-///
-/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
+/// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked sync path).
 pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    match unsafe { map_remove_fast(w, map, key) } {
-        Ok(val) => val,
-        Err(NeedsResumable) => {
-            throw_sync_map_hook_panic(w, "map_remove");
-            Value::NULL
-        }
-    }
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::Remove,
+        map,
+        key,
+        Value::NULL,
+        |w, m, k, _| unsafe { map_remove_fast(w, m, k) },
+    )
 }
 
 /// Returns an `ArrayObject` containing all live keys in insertion order.
@@ -3413,9 +3540,25 @@ pub(crate) unsafe fn value_eq_fast(
     unsafe { value_eq_depth_fast(w, lhs, rhs, 0, &mut active) }
 }
 
-/// Structural equality between two BAML [`Value`]s (non-hooked fast path).
+/// Structural equality between two BAML [`Value`]s (non-hooked sync path).
+///
+/// Falls back to [`crate::resumable::value_eq_sync_fallback`] when the fast-path
+/// recursion or step budget is exhausted so hook-free deep/large/DAG values always
+/// return their exact structural equality.
 pub unsafe fn value_eq(w: &mut OSWorker, lhs: Value, rhs: Value) -> bool {
-    unsafe { value_eq_fast(w, lhs, rhs) }.unwrap_or(false)
+    let mark = w.root_mark();
+    let r_l = w.push_root(lhs);
+    let r_r = w.push_root(rhs);
+    let res = match unsafe { value_eq_fast(w, lhs, rhs) } {
+        Ok(eq) => eq,
+        Err(NeedsResumable) => {
+            let l = w.get_root(r_l);
+            let r = w.get_root(r_r);
+            crate::resumable::value_eq_sync_fallback(w, l, r).unwrap_or(false)
+        }
+    };
+    w.pop_roots_to(mark);
+    res
 }
 
 pub(crate) unsafe fn value_eq_depth_fast(
@@ -6542,17 +6685,16 @@ pub(crate) unsafe fn map_get_or_insert_fast(
     }
 }
 
-/// Returns the existing value for `key` if present, or inserts `(key, default)` (non-hooked fast path).
-///
-/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
+/// Returns the existing value for `key` if present, or inserts `(key, default)` (non-hooked sync path).
 pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
-    match unsafe { map_get_or_insert_fast(w, map, key, default) } {
-        Ok(val) => val,
-        Err(NeedsResumable) => {
-            throw_sync_map_hook_panic(w, "map_get_or_insert");
-            Value::NULL
-        }
-    }
+    run_sync_map_op(
+        w,
+        crate::resumable::MapOpKind::GetOrInsert,
+        map,
+        key,
+        default,
+        |w, m, k, d| unsafe { map_get_or_insert_fast(w, m, k, d) },
+    )
 }
 
 /// Lock-serialized ascending in-place sort of a [`BytesObject`] (`uint8array.sort()`).
@@ -6693,9 +6835,9 @@ struct DeepCopyState {
     worklist: Vec<DeepCopyFrame>,
     /// Root slots of every newly created `MapObject` in pre-order (outer before inner).
     copied_maps: Vec<usize>,
-    /// Set to `true` if any cloneable `RustInstance` was cloned (giving it a new
-    /// `identity_id`, which changes hashes of direct and composite keys referencing it).
-    cloned_rust_instance: bool,
+    /// Root slots of cloned identity-hashed `RustInstance`s (new `identity_id` invalidates
+    /// stored hashes only for map keys that can reach one of these objects).
+    cloned_identity_roots: Vec<usize>,
 }
 
 /// Deep-copies `val`, cloning nested `Array`, `Map`, `Instance`, `Tuple`, and
@@ -6707,16 +6849,19 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
         visited: DeepCopyVisited::new(w.heap().gc_epoch()),
         worklist: Vec::new(),
         copied_maps: Vec::new(),
-        cloned_rust_instance: false,
+        cloned_identity_roots: Vec::new(),
     };
     let root_cloned = unsafe { deep_copy_shallow(w, val, &mut state) };
     let r_res = w.push_root(root_cloned);
     unsafe { deep_copy_drain(w, &mut state) };
-    if state.cloned_rust_instance {
+    if !state.cloned_identity_roots.is_empty() && !state.copied_maps.is_empty() {
         // Rehash copied maps in reverse pre-order (inner before outer) now that all
-        // composite keys (tuples, arrays, instances, nested maps) are fully populated.
+        // composite keys are populated, touching only keys that reach a cloned identity.
         for &r_map in state.copied_maps.iter().rev() {
-            unsafe { deep_copy_rehash_map(w, r_map) };
+            if !unsafe { deep_copy_rehash_map(w, r_map, &state.cloned_identity_roots) } {
+                w.pop_roots_to(mark);
+                return Value::NULL;
+            }
         }
     }
     let res = w.get_root(r_res);
@@ -6879,7 +7024,9 @@ unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopySt
             let dst = unsafe { bex2_heap::rust_instance_to_value(dst_ri) };
             let r_dst = w.push_root(dst);
             state.visited.insert(w, r_src, r_dst);
-            state.cloned_rust_instance = true;
+            if lookup_class_hook(w, unsafe { cls.as_ref() }, HookKind::Hash).is_none() {
+                state.cloned_identity_roots.push(r_dst);
+            }
             w.get_root(r_dst)
         }
         // Primitives, immutable strings/bigints/enums/types, closures, futures, and
@@ -7001,22 +7148,149 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
     }
 }
 
-/// Recomputes key hashes and rebuilds `r_map`'s hash table if any key's hash
-/// changed after `deep_copy` (e.g. direct or composite keys containing a cloned
-/// `RustInstance` whose `identity_id` changed).
-unsafe fn deep_copy_rehash_map(w: &mut OSWorker, r_map: usize) {
+/// Returns `true` iff the freshly copied object graph rooted at `root` can reach
+/// any cloned identity-hashed `RustInstance` in `cloned_payloads`. Visits each
+/// unique object at most once (no exponential expansion on shared-child DAGs) and
+/// performs zero GC allocations.
+fn key_reaches_cloned_identity(
+    root: Value,
+    cloned_payloads: &std::collections::HashSet<u64>,
+    clean: &mut std::collections::HashSet<u64>,
+) -> bool {
+    if !root.is_object() {
+        return false;
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut stack = vec![root];
+    let mut map_buf = Vec::new();
+    while let Some(v) = stack.pop() {
+        if !v.is_object() {
+            continue;
+        }
+        let pay = value_raw_payload(v);
+        if cloned_payloads.contains(&pay) {
+            return true;
+        }
+        if clean.contains(&pay) || !visited.insert(pay) {
+            continue;
+        }
+        match unsafe { value_layout(v) } {
+            Some(ObjectLayout::Array) => {
+                let arr = value_as_raw_ptr(v).cast::<ArrayObject>();
+                let (len, st) = unsafe { snapshot_array_len_and_storage(arr) };
+                if len > 0 {
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    for i in 0..len {
+                        stack.push(unsafe { (*data.add(i)).get_relaxed() });
+                    }
+                }
+            }
+            Some(ObjectLayout::Tuple) => {
+                let raw = value_as_raw_ptr(v);
+                let tup = unsafe {
+                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let len = unsafe { *tup.as_ref().len() } as usize;
+                let slots = unsafe { tuple_data_ptr(raw) };
+                for i in 0..len {
+                    stack.push(unsafe { (*slots.add(i)).value });
+                }
+            }
+            Some(ObjectLayout::Instance) => {
+                let raw = value_as_raw_ptr(v);
+                let inst = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let cls_ref = unsafe { (*inst.as_ref().class()).as_ref() };
+                let type_args = usize::from(*cls_ref.type_args());
+                let field_count = usize::from(*cls_ref.field_count());
+                let slots = unsafe { instance_slots_ptr(raw) };
+                for i in 0..field_count {
+                    stack.push(unsafe { (*slots.add(type_args + i)).get_relaxed() });
+                }
+            }
+            Some(ObjectLayout::Map) => {
+                let map_ptr = value_as_raw_ptr(v).cast::<MapObject>();
+                map_buf.clear();
+                let _ = unsafe { map_snapshot_entries_attempt(map_ptr, &mut map_buf) };
+                for &(mk, mv, _) in &map_buf {
+                    stack.push(mk);
+                    stack.push(mv);
+                }
+            }
+            _ => {}
+        }
+    }
+    clean.extend(visited);
+    false
+}
+
+/// Recomputes key hashes and rebuilds `r_map`'s hash table only for keys that can
+/// reach a cloned identity-hashed `RustInstance`. Returns `false` if a BAML panic
+/// was raised (e.g. an affected composite key also requires a custom `Hash` hook).
+unsafe fn deep_copy_rehash_map(
+    w: &mut OSWorker,
+    r_map: usize,
+    cloned_identity_roots: &[usize],
+) -> bool {
     let mark = w.root_mark();
     let raw_pairs = unsafe { snapshot_map_entries_rooted(w, r_map) };
     if raw_pairs.is_empty() {
-        return;
+        return true;
     }
+
+    // Zero-GC reachability pass: skip unaffected keys (e.g. shared-child DAGs) entirely.
+    let cloned_payloads: std::collections::HashSet<u64> = cloned_identity_roots
+        .iter()
+        .map(|&r| value_raw_payload(w.get_root(r)))
+        .collect();
+    let mut clean = std::collections::HashSet::new();
+    let mut affected = Vec::with_capacity(raw_pairs.len());
+    let mut any_affected = false;
+    for &(k, _, _) in &raw_pairs {
+        let hit = key_reaches_cloned_identity(k, &cloned_payloads, &mut clean);
+        any_affected |= hit;
+        affected.push(hit);
+    }
+    if !any_affected {
+        return true;
+    }
+
     let mut rooted: Vec<(usize, usize, u32)> = Vec::with_capacity(raw_pairs.len());
     for (k, v, old_h) in raw_pairs {
         rooted.push((w.push_root(k), w.push_root(v), old_h));
     }
     let mut any_changed = false;
-    for (r_k, _, h) in &mut rooted {
-        let new_h = unsafe { hash_value_fast(w, w.get_root(*r_k)) }.unwrap_or(*h);
+    for (idx, (r_k, _, h)) in rooted.iter_mut().enumerate() {
+        if !affected[idx] {
+            continue;
+        }
+        let k = w.get_root(*r_k);
+        let rehashed = match unsafe { hash_value_fast(w, k) } {
+            Ok(nh) => Ok(nh),
+            Err(FastHashErr::NeedsResumable) => {
+                crate::resumable::hash_value_sync_fallback(w, w.get_root(*r_k))
+            }
+            Err(FastHashErr::Unhashable(msg)) => {
+                Err(crate::resumable::SyncHashErr::Unhashable(msg))
+            }
+        };
+        let new_h = match rehashed {
+            Ok(nh) => nh,
+            Err(err) => {
+                if !w.has_exception() {
+                    let msg = match &err {
+                        crate::resumable::SyncHashErr::NeedsHook => {
+                            "deep_copy cannot rehash map key combining custom Hash hook with cloned Rust instance"
+                        }
+                        crate::resumable::SyncHashErr::Unhashable(m) => m.as_str(),
+                    };
+                    w.throw_panic(RtPanic::UserPanic(msg));
+                }
+                w.pop_roots_to(mark);
+                return false;
+            }
+        };
         if new_h != *h {
             *h = new_h;
             any_changed = true;
@@ -7024,7 +7298,7 @@ unsafe fn deep_copy_rehash_map(w: &mut OSWorker, r_map: usize) {
     }
     if !any_changed {
         w.pop_roots_to(mark);
-        return;
+        return true;
     }
 
     let len = rooted.len();
@@ -7090,6 +7364,7 @@ unsafe fn deep_copy_rehash_map(w: &mut OSWorker, r_map: usize) {
         unlock_container(map);
     }
     w.pop_roots_to(mark);
+    true
 }
 
 /// Allocates an array of `len` copies of `val` with element type `elem_ty` into `out`.

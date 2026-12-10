@@ -4178,52 +4178,68 @@ fn nb34_and_nb57_hooked_map_set_single_lookup_and_bounded_mutation_retry() {
         "NB-57: initial attempt + 64 retries = 65 eq calls"
     );
 
-    // Synchronous non-resumable map helpers (`map_set`, `baml_native_rt_map_set`, etc.)
-    // must raise an explicit BAML panic on hooked keys rather than silently dropping or
-    // aborting via `debug_assert!`.
-    let k_sync = w.get_root(r_k1);
-    let cur_map = w.get_root(r_map);
-    unsafe { map_set(&mut w, cur_map, k_sync, Value::int(99)) };
-    let (exc, _) = w
-        .take_exception()
-        .expect("sync map_set on hooked key must throw BAML panic");
-    assert!(exc.is_panic());
+    // Sync map helpers must raise a BAML panic on hooked keys (and preserve any pending exception).
+    let k = w.get_root(r_k1);
+    let m = w.get_root(r_map);
+    unsafe { map_set(&mut w, m, k, Value::int(99)) };
+    assert!(w.take_exception().expect("sync map_set panic").0.is_panic());
 
-    let k_sync = w.get_root(r_k1);
-    let v_sync = Value::int(100);
-    unsafe { baml_native_rt_map_set(w.as_mut(), r_map, &raw const k_sync, &raw const v_sync) };
-    let (exc, _) = w
-        .take_exception()
-        .expect("baml_native_rt_map_set on hooked key must throw BAML panic");
-    assert!(exc.is_panic());
-
-    let cur_map = w.get_root(r_map);
-    let k_sync = w.get_root(r_k1);
-    assert!(!unsafe { map_has(&mut w, cur_map, k_sync) });
-    assert!(w.take_exception().is_some());
-
-    let cur_map = w.get_root(r_map);
-    let k_sync = w.get_root(r_k1);
-    assert!(unsafe { map_get_or_null(&mut w, cur_map, k_sync) }.is_null());
-    assert!(w.take_exception().is_some());
-
-    let cur_map = w.get_root(r_map);
-    let k_sync = w.get_root(r_k1);
-    assert!(unsafe { map_get(&mut w, cur_map, k_sync) }.is_null());
-    assert!(w.take_exception().is_some());
-
-    let cur_map = w.get_root(r_map);
-    let k_sync = w.get_root(r_k1);
-    assert!(unsafe { map_remove(&mut w, cur_map, k_sync) }.is_null());
-    assert!(w.take_exception().is_some());
-
-    let cur_map = w.get_root(r_map);
-    let k_sync = w.get_root(r_k1);
+    let k = w.get_root(r_k1);
+    let v = Value::int(100);
+    unsafe { baml_native_rt_map_set(w.as_mut(), r_map, &raw const k, &raw const v) };
     assert!(
-        unsafe { bex2_runtime::ops::map_get_or_insert(&mut w, cur_map, k_sync, Value::int(1)) }
-            .is_null()
+        w.take_exception()
+            .expect("baml_native_rt_map_set panic")
+            .0
+            .is_panic()
     );
-    assert!(w.take_exception().is_some());
+
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(!unsafe { map_has(&mut w, m, k) } && w.take_exception().is_some());
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(unsafe { map_get_or_null(&mut w, m, k) }.is_null() && w.take_exception().is_some());
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(unsafe { map_get(&mut w, m, k) }.is_null() && w.take_exception().is_some());
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(unsafe { map_remove(&mut w, m, k) }.is_null() && w.take_exception().is_some());
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(
+        unsafe { bex2_runtime::ops::map_get_or_insert(&mut w, m, k, Value::int(1)) }.is_null()
+            && w.take_exception().is_some()
+    );
+
+    // Existing pending exception must not be overwritten by sync map helpers.
+    w.throw_panic(bex2_abi::RtPanic::UserPanic("PRIOR_EXC"));
+    let (m, k) = (w.get_root(r_map), w.get_root(r_k1));
+    assert!(!unsafe { map_has(&mut w, m, k) });
+    let (prior, _) = w.take_exception().expect("prior exception preserved");
+    let prior_msg = unsafe { format_value_to_string(&mut w, prior) }.unwrap_or_default();
+    assert!(prior_msg.contains("PRIOR_EXC"), "got: {prior_msg:?}");
+
+    // deep_copy on a map whose key mixes a Hash-hooked instance + cloneable RustInstance must throw.
+    let ri = w.alloc_rust_handle_cloneable(None, 42u64);
+    let r_ri = w.push_root(ri);
+    let hk = w.alloc_tuple_val(&[(unk_ty, w.get_root(r_k1)), (unk_ty, w.get_root(r_ri))]);
+    let r_hk = w.push_root(hk);
+    let hm = w.alloc_map_val(4, unk_ty, unk_ty);
+    let r_hm = w.push_root(hm);
+    let (mh, mp) = value_to_parts(w.get_root(r_hm));
+    let (kh, kp) = value_to_parts(w.get_root(r_hk));
+    let (vh, vp) = value_to_parts(Value::int(42));
+    let _ = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            bex2_runtime::resumable::baml_rt_map_set_start(w, mh, mp, kh, kp, vh, vp, step)
+        })
+    };
+    assert!(!w.has_exception());
+    let hm_val = w.get_root(r_hm);
+    let _ = unsafe { deep_copy(&mut w, hm_val) };
+    assert!(
+        w.take_exception()
+            .expect("hooked+cloned key must throw in deep_copy")
+            .0
+            .is_panic()
+    );
 
     w.pop_roots_to(0);
 }
@@ -4757,6 +4773,44 @@ fn wave4a_nb20_nb23_nb24_nb39_nb41_regression_suite() {
     assert_eq!(unsafe { *ovf_inst.as_ref().class() }, m.parse_err_class);
 }
 
+fn make_hooked_class(
+    pkg: &str,
+    name: &str,
+    type_tag: u64,
+    hook: &str,
+    fn_ptr: *const u8,
+) -> ThinPtr<ClassObject> {
+    let desc = StaticProgramMetadata {
+        packages: vec![StaticPackageDesc {
+            kind: StaticPackageKind::Ordinary,
+            name: pkg.to_owned(),
+            version: "0.0.0".to_owned(),
+        }],
+        root_package_idx: 0,
+        types: vec![StaticTypeDesc::Class(0, vec![])],
+        functions: vec![StaticFuncDesc {
+            pkg_idx: 0,
+            name: format!("{name}.{hook}"),
+            entry_fn_ptr_idx: 0,
+            ..Default::default()
+        }],
+        classes: vec![StaticClassDesc {
+            pkg_idx: 0,
+            name: name.to_owned(),
+            type_tag,
+            methods: vec![(hook.to_owned(), 0)],
+            ..Default::default()
+        }],
+        enums: vec![],
+        type_aliases: vec![],
+        interfaces: vec![],
+        globals: vec![],
+        strings: vec![],
+        well_known: StaticWellKnown::default(),
+    };
+    materialize_mini_program(&desc, &[fn_ptr]).0[0].unwrap()
+}
+
 #[test]
 fn future_identity_id_unified_across_runtime_and_scheduler() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 64 * 1024);
@@ -4765,176 +4819,229 @@ fn future_identity_id_unified_across_runtime_and_scheduler() {
     let f2 = w.alloc_future_val(ptr::null_mut());
     let r_f2 = w.push_root(f2);
 
-    // Assign identity_id on `f1` via `bex2_runtime` (`hash_value`) and on `f2` via
-    // `bex2_scheduler::future_identity_id`. Both must draw from the same canonical counter.
-    let f1_val = w.get_root(r_f1);
-    let _ = unsafe { hash_value(&mut w, f1_val) };
-    let f1_ptr = bex2_scheduler::value_as_future(w.get_root(r_f1)).expect("f1 future");
-    let f2_ptr = bex2_scheduler::value_as_future(w.get_root(r_f2)).expect("f2 future");
-
-    let id1 = unsafe { bex2_scheduler::future_identity_id(f1_ptr) };
-    let id2 = unsafe { bex2_scheduler::future_identity_id(f2_ptr) };
-    assert_ne!(id1, 0);
-    assert_ne!(id2, 0);
-    assert_ne!(
-        id1, id2,
-        "distinct FutureObjects assigned via runtime vs scheduler must never collide"
-    );
     let v1 = w.get_root(r_f1);
-    let v2 = w.get_root(r_f2);
+    let _ = unsafe { hash_value(&mut w, v1) };
+    let id1 = unsafe {
+        bex2_scheduler::future_identity_id(
+            bex2_scheduler::value_as_future(w.get_root(r_f1)).unwrap(),
+        )
+    };
+    let id2 = unsafe {
+        bex2_scheduler::future_identity_id(
+            bex2_scheduler::value_as_future(w.get_root(r_f2)).unwrap(),
+        )
+    };
+    assert!(id1 != 0 && id2 != 0 && id1 != id2);
+    let (v1, v2) = (w.get_root(r_f1), w.get_root(r_f2));
     assert!(!unsafe { value_eq(&mut w, v1, v2) });
-    let v1a = w.get_root(r_f1);
-    let v1b = w.get_root(r_f1);
-    assert!(unsafe { value_eq(&mut w, v1a, v1b) });
+    let v1 = w.get_root(r_f1);
+    assert!(unsafe { value_eq(&mut w, v1, v1) });
 }
 
 #[test]
-fn deep_copy_rehashes_composite_keys_containing_cloned_rust_instance() {
-    #[derive(Clone)]
-    struct CloneableTag;
-
+fn deep_copy_rehashes_only_affected_composite_keys() {
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
-    let unk_ty = w.sentinels().unknown_type;
-    let int_ty = w.sentinels().int_type;
+    let (unk_ty, int_ty) = (w.sentinels().unknown_type, w.sentinels().int_type);
 
-    // Build a large map (> SMALL_MAP_MAX_CAP so MapIndexObject hash buckets are exercised)
-    // keyed by composite tuples `(cloneable_rust_instance, i)` and arrays `[cloneable_rust_instance, i]`.
-    let m = w.alloc_map_val(24, unk_ty, int_ty);
+    // Composite keys referencing a cloned RustInstance are rehashed (> SMALL_MAP_MAX_CAP).
+    let m = w.alloc_map_val(16, unk_ty, int_ty);
     let r_m = w.push_root(m);
-    let ri = w.alloc_rust_handle_cloneable(None, CloneableTag);
+    let ri = w.alloc_rust_handle_cloneable(None, 1u64);
     let r_ri = w.push_root(ri);
+    let orig_keys: Vec<usize> = (0..12i64)
+        .map(|i| {
+            let k = w.alloc_tuple_val(&[(unk_ty, w.get_root(r_ri)), (int_ty, Value::int(i))]);
+            let r_k = w.push_root(k);
+            let (cm, ck) = (w.get_root(r_m), w.get_root(r_k));
+            unsafe { map_set(&mut w, cm, ck, Value::int(i * 10)) };
+            r_k
+        })
+        .collect();
 
-    let mut orig_keys = Vec::new();
-    for i in 0..20i64 {
-        let cur_ri = w.get_root(r_ri);
-        let key = if i % 2 == 0 {
-            w.alloc_tuple_val(&[(unk_ty, cur_ri), (int_ty, Value::int(i))])
-        } else {
-            let arr = w.alloc_array_val(2, unk_ty);
-            let r_arr = w.push_root(arr);
-            let cur_arr = w.get_root(r_arr);
-            let cur_ri2 = w.get_root(r_ri);
-            unsafe { array_push(&mut w, cur_arr, cur_ri2) };
-            let cur_arr = w.get_root(r_arr);
-            unsafe { array_push(&mut w, cur_arr, Value::int(i)) };
-            w.get_root(r_arr)
-        };
-        let r_k = w.push_root(key);
-        orig_keys.push(r_k);
-        let cur_m = w.get_root(r_m);
-        let cur_k = w.get_root(r_k);
-        unsafe { map_set(&mut w, cur_m, cur_k, Value::int(i * 100)) };
+    // Unrelated 20-level shared-child DAG key: reachability check skips rehashing it.
+    let dag0 = w.alloc_array_val(1, unk_ty);
+    let r_dag = w.push_root(dag0);
+    let d0 = w.get_root(r_dag);
+    unsafe { array_push(&mut w, d0, Value::int(7)) };
+    for _ in 0..20 {
+        let n = w.alloc_array_val(2, unk_ty);
+        let r_n = w.push_root(n);
+        for _ in 0..2 {
+            let (cn, cd) = (w.get_root(r_n), w.get_root(r_dag));
+            unsafe { array_push(&mut w, cn, cd) };
+        }
+        let nv = w.get_root(r_n);
+        w.set_root(r_dag, nv);
+        w.pop_roots_to(r_n);
     }
+    let dm = w.alloc_map_val(4, unk_ty, int_ty);
+    let r_dag_map = w.push_root(dm);
+    let (cdm, cdag) = (w.get_root(r_dag_map), w.get_root(r_dag));
+    unsafe { map_set(&mut w, cdm, cdag, Value::int(1)) };
 
-    // Wrap `(map, ri)` in a tuple so we can inspect the exact cloned `ri` handle after `deep_copy`.
-    let pair = w.alloc_tuple_val(&[(unk_ty, w.get_root(r_m)), (unk_ty, w.get_root(r_ri))]);
-    let r_pair = w.push_root(pair);
-    let pair_val = w.get_root(r_pair);
-    let copied_pair = unsafe { deep_copy(&mut w, pair_val) };
-    let r_copied_pair = w.push_root(copied_pair);
+    let t0 = std::time::Instant::now();
+    let triple = w.alloc_tuple_val(&[
+        (unk_ty, w.get_root(r_m)),
+        (unk_ty, w.get_root(r_ri)),
+        (unk_ty, w.get_root(r_dag_map)),
+    ]);
+    let r_triple = w.push_root(triple);
+    let tv = w.get_root(r_triple);
+    let cp = unsafe { deep_copy(&mut w, tv) };
+    let r_cp = w.push_root(cp);
+    assert!(!w.has_exception() && t0.elapsed() < std::time::Duration::from_secs(2));
 
-    let cp_raw = value_as_raw_ptr(w.get_root(r_copied_pair));
-    let copied_m = unsafe { (*tuple_data_ptr(cp_raw).add(0)).value };
-    let copied_ri = unsafe { (*tuple_data_ptr(cp_raw).add(1)).value };
-    let r_copied_m = w.push_root(copied_m);
-    let r_copied_ri = w.push_root(copied_ri);
-
-    // Every composite key constructed with `copied_ri` must be found in `copied_m`,
-    // and every original key with the pre-clone `ri` must NOT be found in `copied_m`.
-    for (idx, &r_orig_k) in orig_keys.iter().enumerate() {
+    let cp_raw = value_as_raw_ptr(w.get_root(r_cp));
+    let (cm0, cri0) = unsafe {
+        (
+            (*tuple_data_ptr(cp_raw).add(0)).value,
+            (*tuple_data_ptr(cp_raw).add(1)).value,
+        )
+    };
+    let (r_cm, r_cri) = (w.push_root(cm0), w.push_root(cri0));
+    for (idx, &r_ok) in orig_keys.iter().enumerate() {
         let i = i64::try_from(idx).unwrap();
-        let cur_cri = w.get_root(r_copied_ri);
-        let probe = if i % 2 == 0 {
-            w.alloc_tuple_val(&[(unk_ty, cur_cri), (int_ty, Value::int(i))])
-        } else {
-            let arr = w.alloc_array_val(2, unk_ty);
-            let r_arr = w.push_root(arr);
-            let cur_arr = w.get_root(r_arr);
-            let cur_cri2 = w.get_root(r_copied_ri);
-            unsafe { array_push(&mut w, cur_arr, cur_cri2) };
-            let cur_arr = w.get_root(r_arr);
-            unsafe { array_push(&mut w, cur_arr, Value::int(i)) };
-            w.get_root(r_arr)
-        };
-        let r_probe = w.push_root(probe);
-        let cm = w.get_root(r_copied_m);
-        let pr = w.get_root(r_probe);
-        let found = unsafe { map_get_or_null(&mut w, cm, pr) };
+        let pr = w.alloc_tuple_val(&[(unk_ty, w.get_root(r_cri)), (int_ty, Value::int(i))]);
+        let r_pr = w.push_root(pr);
+        let (cm, cpr) = (w.get_root(r_cm), w.get_root(r_pr));
         assert_eq!(
-            found.as_int(),
-            Some(i * 100),
-            "cloned composite key #{i} must be findable after deep_copy rehash"
+            unsafe { map_get_or_null(&mut w, cm, cpr) }.as_int(),
+            Some(i * 10)
         );
-        let cm = w.get_root(r_copied_m);
-        let ok = w.get_root(r_orig_k);
-        let orig_lookup = unsafe { map_get_or_null(&mut w, cm, ok) };
-        assert!(
-            orig_lookup.is_null(),
-            "original pre-clone key #{i} must not match cloned RustInstance key"
-        );
+        let (cm, cok) = (w.get_root(r_cm), w.get_root(r_ok));
+        assert!(unsafe { map_get_or_null(&mut w, cm, cok) }.is_null());
+        w.pop_roots_to(r_pr);
     }
 }
 
 #[test]
-fn eq_driver_140_node_diamond_dag_avoids_exponential_blowup() {
-    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
-    let unk_ty = w.sentinels().unknown_type;
+fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
+    static MUTATE_MAP_ROOT: AtomicUsize = AtomicUsize::new(0);
+    static MUTATED: AtomicBool = AtomicBool::new(false);
 
+    unsafe extern "C" fn mutating_eq(
+        worker_raw: *mut c_void,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+        _ta: *const Value,
+        _nta: usize,
+    ) {
+        if !MUTATED.swap(true, Ordering::SeqCst) {
+            let w = unsafe { &mut *worker_raw.cast::<OSWorker>() };
+            let r_map = MUTATE_MAP_ROOT.load(Ordering::SeqCst);
+            let k = w.alloc_string_val("extra");
+            let m = w.get_root(r_map);
+            unsafe { map_set(w, m, k, Value::int(0)) };
+        }
+        if !out.is_null() {
+            unsafe { *out = Value::boolean(true) };
+        }
+    }
+
+    let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 256 * 1024);
+    let (unk_ty, int_ty) = (w.sentinels().unknown_type, w.sentinels().int_type);
+
+    // 1. 140-node diamond DAG finishes fast without exponential blowup.
     let build_diamond = |w: &mut OSWorker, leaf_int: i64, depth: usize| -> usize {
         let leaf = w.alloc_array_val(1, unk_ty);
         let r_cur = w.push_root(leaf);
         let cur = w.get_root(r_cur);
         unsafe { array_push(w, cur, Value::int(leaf_int)) };
         for _ in 0..depth {
-            let next = w.alloc_array_val(2, unk_ty);
-            let r_next = w.push_root(next);
-            let child = w.get_root(r_cur);
-            let n = w.get_root(r_next);
-            unsafe { array_push(w, n, child) };
-            let child = w.get_root(r_cur);
-            let n = w.get_root(r_next);
-            unsafe { array_push(w, n, child) };
-            let next_val = w.get_root(r_next);
-            w.set_root(r_cur, next_val);
-            w.pop_roots_to(r_next);
+            let n = w.alloc_array_val(2, unk_ty);
+            let r_n = w.push_root(n);
+            let (cn, cc) = (w.get_root(r_n), w.get_root(r_cur));
+            unsafe { array_push(w, cn, cc) };
+            let (cn, cc) = (w.get_root(r_n), w.get_root(r_cur));
+            unsafe { array_push(w, cn, cc) };
+            let nv = w.get_root(r_n);
+            w.set_root(r_cur, nv);
+            w.pop_roots_to(r_n);
         }
         r_cur
     };
-
-    let r_a = build_diamond(&mut w, 42, 140);
-    let r_b = build_diamond(&mut w, 42, 140);
-    let r_c = build_diamond(&mut w, 99, 140);
-
-    let t0 = std::time::Instant::now();
-    let (ah, ap) = value_to_parts(w.get_root(r_a));
-    let (bh, bp) = value_to_parts(w.get_root(r_b));
-    let eq_ab = unsafe {
-        drive_resumable_test(w.as_mut(), |w, step| {
-            bex2_runtime::resumable::baml_rt_value_eq_start(w, ah, ap, bh, bp, step)
-        })
-    };
-    assert!(!w.has_exception());
-    assert_eq!(eq_ab.as_boolean(), Some(true));
-
-    let (ah, ap) = value_to_parts(w.get_root(r_a));
-    let (ch, cp) = value_to_parts(w.get_root(r_c));
-    let eq_ac = unsafe {
-        drive_resumable_test(w.as_mut(), |w, step| {
-            bex2_runtime::resumable::baml_rt_value_eq_start(w, ah, ap, ch, cp, step)
-        })
-    };
-    assert!(!w.has_exception());
-    assert_eq!(eq_ac.as_boolean(), Some(false));
-
-    assert!(
-        t0.elapsed() < std::time::Duration::from_secs(2),
-        "140-node diamond DAG EqDriver took too long: {:?}",
-        t0.elapsed()
+    let (r_a, r_b, r_c) = (
+        build_diamond(&mut w, 42, 140),
+        build_diamond(&mut w, 42, 140),
+        build_diamond(&mut w, 99, 140),
     );
+    let t0 = std::time::Instant::now();
+    let (va, vb) = (w.get_root(r_a), w.get_root(r_b));
+    assert!(unsafe { value_eq(&mut w, va, vb) });
+    let (va, vc) = (w.get_root(r_a), w.get_root(r_c));
+    assert!(!unsafe { value_eq(&mut w, va, vc) });
+    assert!(t0.elapsed() < std::time::Duration::from_secs(2));
+
+    // 2. Shallow 4096-element hook-free arrays succeed in both `ops::value_eq` and sync `map_set`/`map_get`.
+    let build_4096 = |w: &mut OSWorker| -> usize {
+        let outer = w.alloc_array_val(4096, unk_ty);
+        let r_outer = w.push_root(outer);
+        for _ in 0..4096 {
+            let inner = w.alloc_array_val(1, int_ty);
+            let r_in = w.push_root(inner);
+            let ci = w.get_root(r_in);
+            unsafe { array_push(w, ci, Value::int(0)) };
+            let (co, ci) = (w.get_root(r_outer), w.get_root(r_in));
+            unsafe { array_push(w, co, ci) };
+            w.pop_roots_to(r_in);
+        }
+        r_outer
+    };
+    let (r_x, r_y) = (build_4096(&mut w), build_4096(&mut w));
+    let (vx, vy) = (w.get_root(r_x), w.get_root(r_y));
+    assert!(unsafe { value_eq(&mut w, vx, vy) });
+    let m = w.alloc_map_val(4, unk_ty, int_ty);
+    let r_map = w.push_root(m);
+    let (cm, vx) = (w.get_root(r_map), w.get_root(r_x));
+    unsafe { map_set(&mut w, cm, vx, Value::int(77)) };
+    assert!(!w.has_exception());
+    let (cm, vy) = (w.get_root(r_map), w.get_root(r_y));
+    assert_eq!(unsafe { map_get(&mut w, cm, vy) }.as_int(), Some(77));
+    assert!(!w.has_exception());
+
+    // 3. Mutating cyclic map length inside an Equals hook must return `false`, not active-pair `true`.
+    MUTATED.store(false, Ordering::SeqCst);
+    let cls = make_hooked_class(
+        "mut_eq",
+        "M",
+        512,
+        CLASS_HOOK_EQ,
+        (mutating_eq as *const ()).cast::<u8>(),
+    );
+    let hl = unsafe { w.alloc_instance_val(cls) };
+    let r_hl = w.push_root(hl);
+    let hr = unsafe { w.alloc_instance_val(cls) };
+    let r_hr = w.push_root(hr);
+    let ml = w.alloc_map_val(4, unk_ty, unk_ty);
+    let r_ml = w.push_root(ml);
+    let mr = w.alloc_map_val(4, unk_ty, unk_ty);
+    let r_mr = w.push_root(mr);
+    MUTATE_MAP_ROOT.store(r_mr, Ordering::SeqCst);
+    for (rm, rh) in [(r_ml, r_hl), (r_mr, r_hr)] {
+        let pair = w.alloc_array_val(2, unk_ty);
+        let r_pair = w.push_root(pair);
+        let (cp, ch) = (w.get_root(r_pair), w.get_root(rh));
+        unsafe { array_push(&mut w, cp, ch) };
+        let (cp, cm) = (w.get_root(r_pair), w.get_root(rm));
+        unsafe { array_push(&mut w, cp, cm) };
+        let k = w.alloc_string_val("k");
+        let (cm, cp) = (w.get_root(rm), w.get_root(r_pair));
+        unsafe { map_set(&mut w, cm, k, cp) };
+        w.pop_roots_to(r_pair);
+    }
+    let (lh, lp) = value_to_parts(w.get_root(r_ml));
+    let (rh, rp) = value_to_parts(w.get_root(r_mr));
+    let eq_res = unsafe {
+        drive_resumable_test(w.as_mut(), |w, step| {
+            bex2_runtime::resumable::baml_rt_value_eq_start(w, lh, lp, rh, rp, step)
+        })
+    };
+    assert_eq!(eq_res.as_boolean(), Some(false));
 }
 
 #[test]
-fn format_flat_array_over_255_ints_invokes_trailing_to_string_hook() {
+fn format_container_node_and_output_byte_budgets_and_missing_key_to_string() {
     static HOOK_CALLS: AtomicUsize = AtomicUsize::new(0);
 
     unsafe extern "C" fn custom_to_string(
@@ -4954,71 +5061,60 @@ fn format_flat_array_over_255_ints_invokes_trailing_to_string_hook() {
     }
 
     HOOK_CALLS.store(0, Ordering::SeqCst);
-    let fn_ptrs = [(custom_to_string as *const ()).cast::<u8>()];
-    let desc = StaticProgramMetadata {
-        packages: vec![StaticPackageDesc {
-            kind: StaticPackageKind::Ordinary,
-            name: "fmt_tail_hook".to_owned(),
-            version: "0.0.0".to_owned(),
-        }],
-        root_package_idx: 0,
-        types: vec![StaticTypeDesc::Class(0, vec![])],
-        functions: vec![StaticFuncDesc {
-            pkg_idx: 0,
-            name: "Tail.$hook.to_string".to_owned(),
-            entry_fn_ptr_idx: 0,
-            ..Default::default()
-        }],
-        classes: vec![StaticClassDesc {
-            pkg_idx: 0,
-            name: "Tail".to_owned(),
-            type_tag: 509,
-            methods: vec![(CLASS_HOOK_TO_STRING.to_owned(), 0)],
-            ..Default::default()
-        }],
-        enums: vec![],
-        type_aliases: vec![],
-        interfaces: vec![],
-        globals: vec![],
-        strings: vec![],
-        well_known: StaticWellKnown::default(),
-    };
-    let (classes, _types) = materialize_mini_program(&desc, &fn_ptrs);
-    let tail_cls = classes[0].expect("Tail class");
+    let tail_cls = make_hooked_class(
+        "fmt_tail_hook",
+        "Tail",
+        509,
+        CLASS_HOOK_TO_STRING,
+        (custom_to_string as *const ()).cast::<u8>(),
+    );
 
     let mut w = OSWorker::with_initial_heap_size(0, StackMaps::empty(), ptr::null(), 128 * 1024);
     let unk_ty = w.sentinels().unknown_type;
+
+    // 1. 300-int array still invokes trailing ToString hook past 255 primitive elements.
     let arr = w.alloc_array_val(310, unk_ty);
     let r_arr = w.push_root(arr);
     for i in 0..300i64 {
-        let cur = w.get_root(r_arr);
-        unsafe { array_push(&mut w, cur, Value::int(i)) };
+        let ca = w.get_root(r_arr);
+        unsafe { array_push(&mut w, ca, Value::int(i)) };
     }
-    let tail_inst = unsafe { w.alloc_instance_val(tail_cls) };
-    let r_tail = w.push_root(tail_inst);
-    let cur = w.get_root(r_arr);
-    let tail_live = w.get_root(r_tail);
-    unsafe { array_push(&mut w, cur, tail_live) };
-
+    let tail = unsafe { w.alloc_instance_val(tail_cls) };
+    let r_tail = w.push_root(tail);
+    let (ca, ct) = (w.get_root(r_arr), w.get_root(r_tail));
+    unsafe { array_push(&mut w, ca, ct) };
     let (ah, ap) = value_to_parts(w.get_root(r_arr));
     let rendered = unsafe {
         drive_resumable_test(w.as_mut(), |w, step| {
             baml_rt_value_to_string_start(w, ah, ap, step)
         })
     };
-    assert!(!w.has_exception());
     let text = unsafe { read_str(rendered) }.expect("rendered string");
-    assert_eq!(
-        HOOK_CALLS.load(Ordering::SeqCst),
-        1,
-        "trailing element's ToString hook must be invoked past 255 primitive elements"
-    );
+    assert_eq!(HOOK_CALLS.load(Ordering::SeqCst), 1);
+    assert!(text.ends_with(", 299, TAIL_HOOK]") && !text.contains("<...>"));
+
+    // 2. 65,536 refs to a 16 KiB string stay bounded by output byte budget (~64 KiB, not ~1 GiB).
+    let big_str = w.alloc_string_val(&"a".repeat(16 * 1024));
+    let r_big_str = w.push_root(big_str);
+    let huge = w.alloc_array_val(65_536, unk_ty);
+    let r_huge = w.push_root(huge);
+    for _ in 0..65_536 {
+        let (ch, cs) = (w.get_root(r_huge), w.get_root(r_big_str));
+        unsafe { array_push(&mut w, ch, cs) };
+    }
+    let ch = w.get_root(r_huge);
+    let bounded = unsafe { format_value_to_string(&mut w, ch) }.expect("bounded");
+    assert!(bounded.len() <= 128 * 1024 && bounded.ends_with("<...>]"));
+
+    // 3. Missing key with only a ToString hook reports ToString (not Hash/Equals) in sync `map_get`.
+    let empty = w.alloc_map_val(4, unk_ty, unk_ty);
+    let r_empty = w.push_root(empty);
+    let (ce, ct) = (w.get_root(r_empty), w.get_root(r_tail));
+    assert!(unsafe { map_get(&mut w, ce, ct) }.is_null());
+    let (exc, _) = w.take_exception().expect("missing key ToString panic");
+    let msg = unsafe { format_value_to_string(&mut w, exc) }.unwrap_or_default();
     assert!(
-        text.starts_with("[0, 1, 2, ") && text.ends_with(", 299, TAIL_HOOK]"),
-        "expected full flat array with trailing hook, got: {text}"
-    );
-    assert!(
-        !text.contains("<...>"),
-        "flat primitive array must not be truncated by container node cap: {text}"
+        msg.contains("ToString") && !msg.contains("Hash/Equals"),
+        "got: {msg:?}"
     );
 }

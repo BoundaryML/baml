@@ -397,16 +397,32 @@ pub(crate) fn catch_unwind_swallow<R>(f: impl FnOnce() -> R) -> Option<R> {
 }
 
 impl NativeFutureTask {
-    /// Increments the reference count by 1 (caller must already hold a live reference).
+    /// Atomically upgrades the strong reference count from `>= 1` to `refs + 1`.
+    /// Returns `false` if the strong refcount has already reached `0`.
     #[inline]
-    pub(crate) unsafe fn add_ref(ptr: *mut Self) {
-        // SAFETY: Caller holds a live counted reference.
-        unsafe { (*ptr).state.fetch_add(NF_REF_ONE, Ordering::Relaxed) };
+    pub(crate) unsafe fn try_add_ref(ptr: *mut Self) -> bool {
+        // SAFETY: Caller synchronizes via `live_native_futures` lock so `ptr` is not yet freed.
+        let state = unsafe { &(*ptr).state };
+        let mut s = state.load(Ordering::Relaxed);
+        loop {
+            if (s >> 8) == 0 {
+                return false;
+            }
+            match state.compare_exchange_weak(
+                s,
+                s + NF_REF_ONE,
+                Ordering::Acquire,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(actual) => s = actual,
+            }
+        }
     }
 
     /// Allocates a new [`NativeFutureTask`] initialized in `NF_SCHEDULED` state
-    /// with 2 references (1 for the scheduler queue, 1 for the returned [`NativeFutureHandle`]),
-    /// plus 1 reference owned by `wake_gate`'s live-task registry while the scheduler is open.
+    /// with 2 strong references (1 for the scheduler queue, 1 for the returned
+    /// [`NativeFutureHandle`]) and registers a non-owning pointer in `wake_gate`.
     pub(crate) fn allocate<F>(
         fut: F,
         wake_gate: Arc<SchedulerWakeGate>,
@@ -422,12 +438,11 @@ impl NativeFutureTask {
             future: UnsafeCell::new(Some(Box::pin(fut))),
         });
         let ptr = Box::into_raw(boxed);
-        // SAFETY: `ptr` is valid with 2 live refs; registers an additional ref while gate is open.
         unsafe { (*ptr).wake_gate.register_native_future(ptr) };
         (ptr, NativeFutureHandle { ptr })
     }
 
-    /// Decrements the reference count; frees the [`NativeFutureTask`] when it hits 0.
+    /// Decrements the reference count; unregisters and frees [`NativeFutureTask`] when it hits 0.
     ///
     /// # Safety
     /// Caller must own one live counted reference to `ptr`.
@@ -438,11 +453,12 @@ impl NativeFutureTask {
         debug_assert!(prev_refs >= 1, "NativeFutureTask double-release");
         if prev_refs == 1 {
             // Acquire fence ensures all writes by other threads before their Release
-            // decrements happen-before dropping the box.
+            // decrements happen-before unregistering and dropping the box.
             fence(Ordering::Acquire);
-            // SAFETY: Last reference dropped; `ptr` was allocated with `Box::into_raw`.
-            // Guard with `catch_unwind_swallow` (`NB-66`/`NB-75`) so neither a panicking
-            // `Future::drop` nor a panicking panic-payload `Drop` unwinds across `extern "C"`.
+            // Unregister BEFORE freeing so `close_and_drain_native_futures` (which holds
+            // the same lock during `try_add_ref`) can never dereference freed memory.
+            unsafe { (*ptr).wake_gate.unregister_native_future(ptr) };
+            // SAFETY: Last reference dropped and unregistered; `ptr` came from `Box::into_raw`.
             let _ = catch_unwind_swallow(|| {
                 unsafe { drop(Box::from_raw(ptr)) };
             });
