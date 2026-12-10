@@ -442,7 +442,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
     // Dependencies:
     //   DepSlot(1): Prelude(Baml)
     //   DepSlot(2): Direct { edge: "lib", digest: lib_meta }
-    //   DepSlot(3): Transitive { via: DepSlot(2), edge: "core" }
+    //   DepSlot(3): Transitive { digest: core_meta }
     let mut app_mod = empty_module(&app_meta);
     app_mod.files.push("app/main.baml".to_owned());
     app_mod.file_line_starts.push(vec![0]);
@@ -454,8 +454,7 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         digest: lib_meta.payload_digest(),
     });
     app_mod.dependencies.push(Locator::Transitive {
-        via: DepSlot(2),
-        edge: Name::new("core"),
+        digest: core_meta.payload_digest(),
     });
 
     // Imports: lib.Boxed, core.Color, core.Show, core.SEED, baml.answer, Boxed.get, Impl(Show for Boxed).fmt
@@ -1406,8 +1405,7 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
         digest: b_meta.payload_digest(),
     });
     c_mod.dependencies.push(Locator::Transitive {
-        via: DepSlot(1),
-        edge: Name::new("iface_pkg"),
+        digest: a_meta.payload_digest(),
     });
     let c_widget_id = c_mod
         .type_defs
@@ -3176,4 +3174,177 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
             )
         })
     }));
+}
+
+#[test]
+fn negative_transitive_dependency_digest_mismatch() {
+    let leaf_meta = make_meta("leaf");
+    let leaf_mod = empty_module(&leaf_meta);
+
+    let mid_meta = make_meta("mid");
+    let mut mid_mod = empty_module(&mid_meta);
+    mid_mod.dependencies.push(Locator::Direct {
+        edge: Name::new("leaf"),
+        digest: leaf_meta.payload_digest(),
+    });
+
+    let app_meta = make_meta("app");
+    let mut app_mod = empty_module(&app_meta);
+    app_mod.dependencies.push(Locator::Direct {
+        edge: Name::new("mid"),
+        digest: mid_meta.payload_digest(),
+    });
+    // Record a stale digest for transitive dependency `leaf`.
+    app_mod
+        .dependencies
+        .push(Locator::Transitive { digest: [0xEE; 32] });
+
+    let inputs = [
+        MirPackageInput {
+            display_name: Name::new("leaf"),
+            kind: PackageKind::Ordinary,
+            edges: vec![],
+            meta: &leaf_meta,
+            module: &leaf_mod,
+        },
+        MirPackageInput {
+            display_name: Name::new("mid"),
+            kind: PackageKind::Ordinary,
+            edges: vec![PackageEdge {
+                name: Name::new("leaf"),
+                target: PackageIdx(0),
+            }],
+            meta: &mid_meta,
+            module: &mid_mod,
+        },
+        MirPackageInput {
+            display_name: Name::new("app"),
+            kind: PackageKind::Ordinary,
+            edges: vec![PackageEdge {
+                name: Name::new("mid"),
+                target: PackageIdx(1),
+            }],
+            meta: &app_meta,
+            module: &app_mod,
+        },
+    ];
+
+    let err = link(&inputs, PackageIdx(2)).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            MirLinkError::MissingTransitiveDependency {
+                slot: 2,
+                digest,
+                ..
+            } if digest == [0xEE; 32]
+        ),
+        "expected MissingTransitiveDependency for stale transitive digest, got {err:?}"
+    );
+}
+
+#[test]
+fn diamond_dependency_unifies_on_single_package_and_digest() {
+    let d_meta = make_meta("leaf_d");
+    let mut d_mod = empty_module(&d_meta);
+    d_mod.type_defs.push_local(LocalTypeDef {
+        namespace: vec![],
+        name: Name::new("Token"),
+        decl: LocalTypeDecl::Class(LocalClassDecl {
+            fields: vec![],
+            description: None,
+            alias: None,
+            docstring: None,
+            stream_done: false,
+            redact: false,
+            is_panic: false,
+            declared_crossing: ClassCrossing::Fields,
+            media: None,
+            rust_type__vm_only: None,
+            rust: None,
+            generic_param_count: 0,
+            methods: vec![],
+            cleanup: None,
+        }),
+    });
+    let d_digest = d_meta.payload_digest();
+
+    let b_meta = make_meta("pkg_b");
+    let b_mod = empty_module(&b_meta);
+
+    let c_meta = make_meta("pkg_c");
+    let mut c_mod = empty_module(&c_meta);
+    c_mod.dependencies.push(Locator::Direct {
+        edge: Name::new("d_from_c"),
+        digest: d_digest,
+    });
+    c_mod
+        .type_defs
+        .push_import(TypeDefRef::new(WireName::qualified(
+            DepSlot(1),
+            vec![],
+            Name::new("Token"),
+        )));
+
+    // Put Transitive BEFORE Direct slots and give `b` no edge to `d` at all.
+    let a_meta = make_meta("pkg_a");
+    let mut a_mod = empty_module(&a_meta);
+    a_mod.dependencies = vec![
+        Locator::Transitive { digest: d_digest },
+        Locator::Direct {
+            edge: Name::new("b"),
+            digest: b_meta.payload_digest(),
+        },
+        Locator::Direct {
+            edge: Name::new("c"),
+            digest: c_meta.payload_digest(),
+        },
+    ];
+    a_mod
+        .type_defs
+        .push_import(TypeDefRef::new(WireName::qualified(
+            DepSlot(1),
+            vec![],
+            Name::new("Token"),
+        )));
+
+    let pkg = |name: &str, edges, meta, module| MirPackageInput {
+        display_name: Name::new(name),
+        kind: PackageKind::Ordinary,
+        edges,
+        meta,
+        module,
+    };
+    let inputs = [
+        pkg("leaf_d", vec![], &d_meta, &d_mod),
+        pkg("pkg_b", vec![], &b_meta, &b_mod),
+        pkg(
+            "pkg_c",
+            vec![PackageEdge {
+                name: Name::new("d_from_c"),
+                target: PackageIdx(0),
+            }],
+            &c_meta,
+            &c_mod,
+        ),
+        pkg(
+            "pkg_a",
+            vec![
+                PackageEdge {
+                    name: Name::new("b"),
+                    target: PackageIdx(1),
+                },
+                PackageEdge {
+                    name: Name::new("c"),
+                    target: PackageIdx(2),
+                },
+            ],
+            &a_meta,
+            &a_mod,
+        ),
+    ];
+
+    let program = link(&inputs, PackageIdx(3)).expect("diamond link succeeds purely by digest");
+    assert_eq!(program.package(PackageIdx(0)).meta_digest, d_digest);
+    assert_eq!(program.type_defs.len(), 1);
 }

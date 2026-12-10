@@ -1,9 +1,9 @@
 //! What a runtime compile produces and what a `reflect.CompileArtifact`
 //! holds between `_compile` and `_finish`.
 
-use baml_linker_types::EmittedPackage;
+use baml_linker_types::{Digest, EmittedPackage};
 use bex_heap::Handle;
-use bex_vm_types::RuntimeCompileDiagnostic;
+use bex_vm_types::{RuntimeCompileDiagnostic, RuntimePackageIdentity};
 use indexmap::IndexMap;
 
 /// Successful compiler output retained by the runtime: one package's
@@ -17,6 +17,12 @@ pub struct RuntimeCompileArtifact {
     /// Versioned artifact containing the enriched check surface for mounting
     /// this package in a later compile.
     pub interface_blob: Vec<u8>,
+    /// Mapping from each mounted package or anonymous declaration's `.bmeta`
+    /// digest to its [`RuntimePackageIdentity`], so the VM graft can bind
+    /// content-addressed `Locator::Transitive { digest }` entries even against
+    /// projected `with_types` views and anonymous runtime classes/enums that
+    /// carry no compiled `.bmeta` blob on the heap.
+    pub mount_digests: Vec<(Digest, RuntimePackageIdentity)>,
     /// Non-error diagnostics produced by the successful compilation.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
     /// The compile as a build, when the request asked for one
@@ -196,6 +202,7 @@ mod memory_tests {
                 },
                 build: None,
                 interface_blob: Vec::new(),
+                mount_digests: Vec::new(),
                 diagnostics: vec![RuntimeCompileDiagnostic {
                     code: "warning".into(),
                     message: "y".repeat(50_000),
@@ -250,6 +257,7 @@ mod memory_tests {
                     )])),
                 })),
                 interface_blob: Vec::new(),
+                mount_digests: Vec::new(),
                 diagnostics: Vec::new(),
             },
             pins: IndexMap::new(),

@@ -179,6 +179,7 @@ pub struct ModuleInterner<'db> {
     pub(super) file_line_starts: Vec<Vec<u32>>,
     file_sources: Vec<Option<SourceFile>>,
     file_by_id: FxHashMap<FileId, BcuFileId>,
+    file_by_root_path: FxHashMap<(SourceRoot, String), BcuFileId>,
     known_files: FxHashMap<FileId, SourceFile>,
 
     // TypeDefs: locals occupy `0..local_type_specs.len()`, imports follow.
@@ -222,13 +223,17 @@ impl<'db> ModuleInterner<'db> {
         let mut file_line_starts = Vec::with_capacity(root_files.len());
         let mut file_sources = Vec::with_capacity(root_files.len());
         let mut file_by_id = FxHashMap::with_capacity_and_hasher(root_files.len(), FxBuildHasher);
+        let mut file_by_root_path =
+            FxHashMap::with_capacity_and_hasher(root_files.len(), FxBuildHasher);
         let mut known_files = FxHashMap::default();
         for &file in &root_files {
             let bcu_id = BcuFileId::new(u32::try_from(files.len()).expect("files fit u32"));
-            files.push(relative_source_path(db, file));
+            let rel_path = relative_source_path(db, file);
+            files.push(rel_path.clone());
             file_line_starts.push(build_line_starts(file.text(db)));
             file_sources.push(Some(file));
             file_by_id.insert(file.file_id(db), bcu_id);
+            file_by_root_path.insert((file.source_root(db), rel_path), bcu_id);
             known_files.insert(file.file_id(db), file);
         }
         for &pkg_root in visible_packages(db, root) {
@@ -369,6 +374,7 @@ impl<'db> ModuleInterner<'db> {
             file_line_starts,
             file_sources,
             file_by_id,
+            file_by_root_path,
             known_files,
             local_type_specs,
             type_def_decls,
@@ -428,6 +434,10 @@ impl<'db> ModuleInterner<'db> {
             interner.file_sources.push(source_file);
             if let Some(sf) = source_file {
                 interner.file_by_id.entry(sf.file_id(db)).or_insert(bcu_id);
+                interner
+                    .file_by_root_path
+                    .entry((sf.source_root(db), rel_path.clone()))
+                    .or_insert(bcu_id);
                 interner.known_files.entry(sf.file_id(db)).or_insert(sf);
             }
         }
@@ -498,12 +508,14 @@ impl<'db> ModuleInterner<'db> {
 
         let mut extra_files = Vec::new();
         if self.files.len() > cp.files {
-            self.files.truncate(cp.files);
+            let drained_paths: Vec<String> = self.files.drain(cp.files..).collect();
             self.file_line_starts.truncate(cp.files);
             extra_files.reserve(self.file_sources.len() - cp.files);
-            for opt_sf in self.file_sources.drain(cp.files..) {
+            for (opt_sf, path) in self.file_sources.drain(cp.files..).zip(drained_paths) {
                 let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
                 self.file_by_id.remove(&sf.file_id(self.db));
+                self.file_by_root_path
+                    .remove(&(sf.source_root(self.db), path));
                 extra_files.push(sf);
             }
         }
@@ -719,17 +731,22 @@ impl<'db> ModuleInterner<'db> {
         if let Some(&id) = self.file_by_id.get(&fid) {
             return id;
         }
+        let file_root = file.source_root(self.db);
         let rel_path = relative_source_path(self.db, file);
         debug_assert!(
-            !self.files.contains(&rel_path),
-            "relative_source_path collision `{rel_path}` across distinct FileIds"
+            !self
+                .file_by_root_path
+                .contains_key(&(file_root, rel_path.clone())),
+            "relative_source_path collision `{rel_path}` within package `{}` across distinct FileIds",
+            file_root.path(self.db).display(),
         );
         let id = BcuFileId::new(u32::try_from(self.files.len()).expect("files fit u32"));
-        self.files.push(rel_path);
+        self.files.push(rel_path.clone());
         self.file_line_starts
             .push(build_line_starts(file.text(self.db)));
         self.file_sources.push(Some(file));
         self.file_by_id.insert(fid, id);
+        self.file_by_root_path.insert((file_root, rel_path), id);
         self.known_files.entry(fid).or_insert(file);
         id
     }

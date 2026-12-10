@@ -2,7 +2,7 @@
 
 use baml_base::LangPackage;
 use baml_type::wire::{DepSlot, Digest, Locator};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::types::{MirLinkError, MirPackageInput, PackageIdx, PackageKind};
 
@@ -77,11 +77,27 @@ pub(crate) fn validate_and_bind(
         meta_digests.push(actual);
     }
 
-    // 2. Bind each package's dependency locators -> Vec<PackageIdx>.
+    // 2. Index ordinary packages by `.bmeta` content digest for pure content-addressed
+    //    `Locator::Transitive { digest }` resolution, then bind each package's slots.
+    let mut ordinary_by_digest: FxHashMap<Digest, PackageIdx> = FxHashMap::default();
+    for (pkg_index, (input, &digest)) in inputs.iter().zip(&meta_digests).enumerate() {
+        if matches!(input.kind, PackageKind::Ordinary) {
+            ordinary_by_digest
+                .entry(digest)
+                .or_insert_with(|| PackageIdx::of(pkg_index));
+        }
+    }
+
     let mut bound_all = Vec::with_capacity(inputs.len());
     for (pkg_index, input) in inputs.iter().enumerate() {
         let owner = PackageIdx::of(pkg_index);
-        let bound = bind_package_deps(inputs, &meta_digests, owner, &input.module.dependencies)?;
+        let bound = bind_package_deps(
+            inputs,
+            &meta_digests,
+            &ordinary_by_digest,
+            owner,
+            &input.module.dependencies,
+        )?;
         bound_all.push(bound);
     }
 
@@ -98,6 +114,7 @@ fn find_language_package(inputs: &[MirPackageInput<'_>], lang: LangPackage) -> O
 fn bind_package_deps(
     inputs: &[MirPackageInput<'_>],
     meta_digests: &[Digest],
+    ordinary_by_digest: &FxHashMap<Digest, PackageIdx>,
     owner: PackageIdx,
     dependencies: &[Locator],
 ) -> Result<Vec<PackageIdx>, MirLinkError> {
@@ -146,32 +163,15 @@ fn bind_package_deps(
                 }
                 bound.push(target_idx);
             }
-            Locator::Transitive { via, edge } => {
-                let Some(via_dep_idx) = via.dependency_index() else {
-                    return Err(MirLinkError::InvalidLocatorOrder {
+            Locator::Transitive { digest } => {
+                let target_idx = *ordinary_by_digest.get(digest).ok_or_else(|| {
+                    MirLinkError::MissingTransitiveDependency {
                         package: owner_input.display_name.clone(),
                         slot: current_slot.0,
-                        via: via.0,
-                    });
-                };
-                if via_dep_idx >= index {
-                    return Err(MirLinkError::InvalidLocatorOrder {
-                        package: owner_input.display_name.clone(),
-                        slot: current_slot.0,
-                        via: via.0,
-                    });
-                }
-                let parent_idx = bound[via.0 as usize];
-                let parent_input = &inputs[parent_idx.as_usize()];
-                let target_edge = parent_input
-                    .edges
-                    .iter()
-                    .find(|e| e.name == *edge)
-                    .ok_or_else(|| MirLinkError::UnknownDependency {
-                        package: parent_input.display_name.clone(),
-                        edge: edge.clone(),
-                    })?;
-                bound.push(target_edge.target);
+                        digest: *digest,
+                    }
+                })?;
+                bound.push(target_idx);
             }
         }
     }

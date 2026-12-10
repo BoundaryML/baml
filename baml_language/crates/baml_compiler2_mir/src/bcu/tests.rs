@@ -370,11 +370,13 @@ fn verify_bcu_module(
         let dep_root = resolver
             .resolve_slot(slot)
             .unwrap_or_else(|| panic!("[{pkg_label}] unresolved DepSlot({})", slot.0));
-        if let Locator::Direct { digest, .. } = &module.dependencies[idx] {
+        if let Locator::Direct { digest, .. } | Locator::Transitive { digest, .. } =
+            &module.dependencies[idx]
+        {
             assert_eq!(
                 *digest,
                 interface_digest(db, dep_root),
-                "[{pkg_label}] direct dep digest mismatch for slot {}",
+                "[{pkg_label}] dependency digest mismatch for slot {}",
                 slot.0
             );
         }
@@ -1578,4 +1580,183 @@ function main() -> int {
         "expected O0 lowering to succeed, got {:?}",
         bcu.as_ref().err()
     );
+}
+
+#[test]
+fn o2_inlining_across_same_relative_file_path_does_not_collide() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+
+    // `lib` (`Stdlib` so O2 cross-package inlining triggers) and `app` both have
+    // `relative_source_path == "main.baml"`.
+    let lib = db.add_package("/lib", SourceRootKind::Stdlib, Some("lib"), vec![]);
+    let lib_file = db.add_file(
+        lib,
+        "main.baml",
+        "function helper(x: int) -> int throws never { x + 41 }\n",
+    );
+    let app = db.add_package(
+        "/app",
+        SourceRootKind::Workspace,
+        Some("app"),
+        vec![("lib", lib)],
+    );
+    let app_file = db.add_file(
+        app,
+        "/app/main.baml",
+        "function run(n: int) -> int throws never { lib.helper(n) }\n",
+    );
+    assert_no_type_errors(&db, lib_file);
+    assert_no_type_errors(&db, app_file);
+
+    let o2 = lower_package(&db, app, OptLevel::Two)
+        .as_ref()
+        .expect("O2 lowering with shared `main.baml` must succeed");
+    o2.validate(false).expect("O2 BcuModule validates");
+
+    let run_fn = o2
+        .funcs
+        .locals()
+        .iter()
+        .find(|f| matches!(&f.key, FuncKey::Free(wn) if wn.name().as_str() == "run"))
+        .expect("run");
+    assert!(!run_fn.body.inline_scopes.is_empty());
+
+    let resolver = BcuResolver::new(&db, app, o2).expect("BcuResolver::new");
+    let foreign_idx = o2
+        .files
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(i, p)| (p == "main.baml").then_some(i))
+        .expect("foreign main.baml entry");
+    assert_eq!(resolver.resolve_file(BcuFileId::new(0)), Some(app_file));
+    assert_eq!(
+        resolver.resolve_file(BcuFileId::new(u32::try_from(foreign_idx).unwrap())),
+        Some(lib_file)
+    );
+}
+
+#[test]
+fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
+    use baml_compiler2_hir_ty::package_interface::{export_interface, import_interface};
+
+    let build_diamond = |b_has_d: bool, b_first: bool| {
+        let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+        let d = db.add_package("/d", SourceRootKind::Dependency, Some("d"), vec![]);
+        let d_file = db.add_file(d, "/d/d.baml", "class Token { value: int }\n");
+
+        let b = db.add_package(
+            "/b",
+            SourceRootKind::Dependency,
+            Some("b"),
+            if b_has_d { vec![("d_b", d)] } else { vec![] },
+        );
+        let b_src = if b_has_d {
+            "function from_b() -> d_b.Token { d_b.Token { value: 1 } }\n"
+        } else {
+            "function noop() -> int { 0 }\n"
+        };
+        let b_file = db.add_file(b, "/b/b.baml", b_src);
+
+        let c = db.add_package(
+            "/c",
+            SourceRootKind::Dependency,
+            Some("c"),
+            vec![("d_c", d)],
+        );
+        let c_file = db.add_file(
+            c,
+            "/c/c.baml",
+            "function from_c() -> d_c.Token { d_c.Token { value: 2 } }\n",
+        );
+
+        let app = db.add_package(
+            "/app",
+            SourceRootKind::Workspace,
+            Some("app"),
+            vec![("b", b), ("c", c)],
+        );
+        let app_src = match (b_has_d, b_first) {
+            (true, true) => {
+                "function pick(f: bool) -> int { (if (f) { b.from_b() } else { c.from_c() }).value }\n"
+            }
+            (true, false) => {
+                "function pick(f: bool) -> int { (if (f) { c.from_c() } else { b.from_b() }).value }\n"
+            }
+            (false, _) => "function pick(f: bool) -> int { c.from_c().value }\n",
+        };
+        let app_file = db.add_file(app, "/app/app.baml", app_src);
+        for f in [d_file, b_file, c_file, app_file] {
+            assert_no_type_errors(&db, f);
+        }
+        (db, d, d_file, b, b_file, c_file, app)
+    };
+
+    // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
+    //    and a single `Locator::Transitive { digest }` for `d`.
+    let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
+    let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
+    let d_digest_v1 = interface_digest(&db, d);
+    let app_meta_v1 = export_interface(&db, app);
+    let app_bcu_v1 = lower_package_local(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("app O0")
+        .clone();
+    assert_eq!(
+        app_meta_v1.payload_digest(),
+        export_interface(&db_rev, app_rev).payload_digest()
+    );
+    let trans_v1: Vec<_> = app_bcu_v1
+        .dependencies
+        .iter()
+        .filter_map(|l| match l {
+            Locator::Transitive { digest } => Some(*digest),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(trans_v1, vec![d_digest_v1]);
+
+    // 2. When `b` drops its edge to `d` while `c` still reaches `d`, importing `app`'s
+    //    `.bmeta` and resolving `app`'s `.bcu` still bind `d` purely by digest.
+    let (db_dropped, d_dropped, _, b_dropped, _, _, app_dropped) = build_diamond(false, false);
+    let mut app_meta_rebased = app_meta_v1;
+    for loc in &mut app_meta_rebased.dependencies {
+        if let Locator::Direct { edge, digest } = loc
+            && edge.as_str() == "b"
+        {
+            *digest = interface_digest(&db_dropped, b_dropped);
+        }
+    }
+    assert!(import_interface(&db_dropped, app_dropped, &app_meta_rebased).is_ok());
+    let resolver = BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1)
+        .expect("BcuResolver resolves transitive d by digest after b drops its edge");
+    let d_slot = DepSlot::of_dependency_index(
+        app_bcu_v1
+            .dependencies
+            .iter()
+            .position(|l| matches!(l, Locator::Transitive { digest } if *digest == d_digest_v1))
+            .expect("d slot"),
+    );
+    assert_eq!(resolver.resolve_slot(d_slot), Some(d_dropped));
+
+    // 3. Mutating leaf `d` deterministically propagates into `app`'s transitive digest.
+    d_file
+        .set_text(&mut db)
+        .to("class Token { value: int, tag: string }\n".to_owned());
+    b_file
+        .set_text(&mut db)
+        .to("function from_b() -> d_b.Token { d_b.Token { value: 1, tag: \"b\" } }\n".to_owned());
+    c_file
+        .set_text(&mut db)
+        .to("function from_c() -> d_c.Token { d_c.Token { value: 2, tag: \"c\" } }\n".to_owned());
+    let d_digest_v2 = interface_digest(&db, d);
+    let app_bcu_v2 = lower_package_local(&db, app, OptLevel::Zero)
+        .as_ref()
+        .expect("app O0 v2")
+        .clone();
+    assert_ne!(d_digest_v1, d_digest_v2);
+    assert_ne!(app_bcu_v1.payload_digest(), app_bcu_v2.payload_digest());
+    assert!(app_bcu_v2.dependencies.contains(&Locator::Transitive {
+        digest: d_digest_v2
+    }));
 }

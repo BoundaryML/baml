@@ -813,7 +813,7 @@ fn multi_crate_full_matrix_generates_and_cargo_checks() {
     let glue_default = &ws.generated_files[Path::new("generated/glue_default/src/lib.rs")];
     assert!(
         glue_default.contains(
-            "pub extern \"C\" fn __baml_rust_F_7_my_upkg_0_3_gcd(arg_0: i64, arg_1: i64) -> i64"
+            "pub extern \"C\" fn __baml_rust_F_17_h0000000000000000_0_3_gcd(\n    arg_0: i64,\n    arg_1: i64,\n) -> i64"
         ),
         "bare scalar sync fn should compile to bare C call:\n{glue_default}"
     );

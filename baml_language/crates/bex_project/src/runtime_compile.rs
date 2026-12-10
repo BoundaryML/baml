@@ -852,9 +852,14 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             }),
             _ => None,
         };
+        let mount_digests = mount_roots
+            .iter()
+            .map(|(&identity, &root)| (interface_digest(&db, root), identity))
+            .collect();
         Ok(RuntimeCompileArtifact {
             emitted,
             interface_blob,
+            mount_digests,
             diagnostics,
             build,
         })

@@ -58,9 +58,8 @@ pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Resul
                 Locator::Prelude(_) => {
                     writeln!(f, "    {prefix} = prelude")?;
                 }
-                Locator::Transitive { via, .. } => {
-                    let parent = slot_prefix(&module.dependencies, *via);
-                    writeln!(f, "    {prefix} = transitive via {parent}")?;
+                Locator::Transitive { digest } => {
+                    writeln!(f, "    {prefix} = transitive {}", hex_digest(digest))?;
                 }
             }
         }
@@ -2346,10 +2345,7 @@ mod tests {
                     digest: [0xab; 32],
                 },
                 Locator::Prelude(LangPackage::Baml),
-                Locator::Transitive {
-                    via: DepSlot::of_dependency_index(0),
-                    edge: Name::new("net"),
-                },
+                Locator::Transitive { digest: [0xef; 32] },
             ],
             files: vec!["src/main.baml".to_owned()],
             file_line_starts: vec![vec![0]],
@@ -2397,6 +2393,19 @@ mod tests {
         let mut modified = module.clone();
         modified.meta_digest = [0xef; 32];
         assert_ne!(digest_a, modified.payload_digest());
+
+        // Changing a transitive dependency's digest must change both payload and semantic digests.
+        let mut modified_transitive = module.clone();
+        if let Locator::Transitive { digest, .. } = &mut modified_transitive.dependencies[2] {
+            *digest = [0x42; 32];
+        } else {
+            panic!("expected transitive locator at index 2");
+        }
+        assert_ne!(digest_a, modified_transitive.payload_digest());
+        assert_ne!(
+            module.semantic_digest(),
+            modified_transitive.semantic_digest()
+        );
 
         // Different NaN bit patterns must serialize and digest identically.
         let mut nan_a = module.clone();
@@ -2609,7 +2618,7 @@ mod tests {
         assert!(rendered.contains("  deps {\n"));
         assert!(rendered.contains("    http = direct "));
         assert!(rendered.contains("    baml = prelude\n"));
-        assert!(rendered.contains("    http.net = transitive via http\n"));
+        assert!(rendered.contains(&format!("    dep_3 = transitive {}\n", "ef".repeat(32))));
         assert!(rendered.contains("  files {\n    f0 = \"src/main.baml\"\n  }\n"));
         assert!(rendered.contains("    class root.User<T0> {\n"));
         assert!(rendered.contains("      cleanup = root.User.cleanup\n"));

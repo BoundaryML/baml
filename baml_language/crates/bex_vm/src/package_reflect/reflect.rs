@@ -1082,6 +1082,7 @@ impl BamlClassPackage for PackageReflectImpl {
             package_ptr,
             super::graft::LoadTarget::Package,
             &artifact.emitted,
+            &artifact.mount_digests,
             &[],
         ) {
             Ok(loaded) => loaded,

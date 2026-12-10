@@ -732,6 +732,7 @@ impl BexVm {
             patched,
             LoadTarget::Patch(&plan),
             &artifact.emitted,
+            &artifact.mount_digests,
             &commits,
         )
         .map_err(|error| {

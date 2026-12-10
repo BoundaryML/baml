@@ -21,7 +21,7 @@ use baml_base::{LangPackage, Name, SourceRootKind};
 use baml_bcu::{BcuMeta, BcuModule};
 use baml_compiler_diagnostics::Severity;
 use baml_compiler2_emit::OptLevel;
-use baml_compiler2_hir::package::{edge_table, lang_roots};
+use baml_compiler2_hir::package::lang_roots;
 use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_compiler2_mir::lower_package_local;
 use baml_db::{ProjectDatabase, SourceRootSpec, collect_compiler2_diagnostics};
@@ -30,7 +30,6 @@ use baml_rust_workspace::{
     sync_workspace_to_disk,
 };
 use baml_tests::engine::TestDbExt;
-use baml_type::wire::Locator;
 use tempfile::TempDir;
 
 fn baml_native_rt_path() -> PathBuf {
@@ -79,34 +78,17 @@ fn collect_dep_metas(
     pkg_root: baml_base::SourceRoot,
     bcu: &BcuModule,
 ) -> Vec<BcuMeta> {
-    let lang_map = lang_roots(db);
-    let mut slot_roots: Vec<baml_base::SourceRoot> = Vec::with_capacity(bcu.dependencies.len() + 1);
-    slot_roots.push(pkg_root);
-
-    let mut metas = Vec::with_capacity(bcu.dependencies.len());
-    for loc in &bcu.dependencies {
-        let dep_root = match loc {
-            Locator::Prelude(lp) => lang_map.get(*lp).unwrap_or_else(|| {
-                panic!("missing lang root for prelude {lp:?}");
-            }),
-            Locator::Direct { edge, .. } => edge_table(db, pkg_root)
-                .iter()
-                .find(|(e, _)| e == edge)
-                .map(|(_, r)| *r)
-                .unwrap_or_else(|| panic!("missing direct edge `{edge}`")),
-            Locator::Transitive { via, edge } => {
-                let via_root = slot_roots[via.0 as usize];
-                edge_table(db, via_root)
-                    .iter()
-                    .find(|(e, _)| e == edge)
-                    .map(|(_, r)| *r)
-                    .unwrap_or_else(|| panic!("missing transitive edge `{edge}` via {via:?}"))
-            }
-        };
-        slot_roots.push(dep_root);
-        metas.push(export_interface(db, dep_root));
-    }
-    metas
+    let resolver =
+        baml_compiler2_mir::BcuResolver::new(db, pkg_root, bcu).expect("BcuResolver::new");
+    (0..bcu.dependencies.len())
+        .map(|idx| {
+            let slot = baml_type::wire::DepSlot::of_dependency_index(idx);
+            let dep_root = resolver
+                .resolve_slot(slot)
+                .unwrap_or_else(|| panic!("unresolved dep slot {}", slot.0));
+            export_interface(db, dep_root)
+        })
+        .collect()
 }
 
 #[test]

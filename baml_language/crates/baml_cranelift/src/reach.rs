@@ -3601,7 +3601,7 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
     ) {
         return None;
     }
-    let pkg_name = program.package(*pkg_idx).display_name.as_str();
+    let pkg_sym_id = crate::rodata::package_symbol_id(program.package(*pkg_idx));
     let (symbol_name, is_enclosing_rust_class) = match &lf.key {
         FuncKey::Free(wire) => {
             let ns: Vec<String> = wire
@@ -3610,7 +3610,7 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
                 .map(|n| n.as_str().to_string())
                 .collect();
             (
-                mangle_rust_free_fn(pkg_name, &ns, wire.name().as_str()),
+                mangle_rust_free_fn(&pkg_sym_id, &ns, wire.name().as_str()),
                 false,
             )
         }
@@ -3623,7 +3623,7 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
                 .map(|n| n.as_str().to_string())
                 .collect();
             (
-                mangle_rust_method(pkg_name, &ns, td.name.as_str(), name.as_str()),
+                mangle_rust_method(&pkg_sym_id, &ns, td.name.as_str(), name.as_str()),
                 is_rust_cls,
             )
         }

@@ -340,8 +340,6 @@ pub struct LocalFunc {
 /// Structural invariant violation detected by [`BcuModule::validate`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BcuValidationError {
-    #[error("dependency slot {slot} has invalid transitive via slot {via}")]
-    InvalidTransitiveDep { slot: u32, via: u32 },
     #[error("{context}: dependency slot {slot} is out of bounds (dependencies len = {len})")]
     DepSlotOutOfBounds {
         context: String,
@@ -612,22 +610,7 @@ struct Validator<'a> {
 
 impl Validator<'_> {
     fn validate(&self) -> Result<(), BcuValidationError> {
-        // 1. Dependency table topological ordering.
-        for (index, locator) in self.module.dependencies.iter().enumerate() {
-            if let Locator::Transitive { via, .. } = locator {
-                let valid = via
-                    .dependency_index()
-                    .is_some_and(|via_idx| via_idx < index);
-                if !valid {
-                    return Err(BcuValidationError::InvalidTransitiveDep {
-                        slot: DepSlot::of_dependency_index(index).0,
-                        via: via.0,
-                    });
-                }
-            }
-        }
-
-        // 1b. File line-starts table matches files table 1-to-1 and each entry
+        // 1. File line-starts table matches files table 1-to-1 and each entry
         // is non-empty, starts with 0, and is strictly ascending.
         if self.module.file_line_starts.len() != self.module.files.len() {
             return Err(BcuValidationError::FileLineStartsLenMismatch {

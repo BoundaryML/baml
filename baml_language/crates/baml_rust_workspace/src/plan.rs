@@ -12,12 +12,12 @@ use baml_base::{LangPackage, Name, RustDirective};
 use baml_bcu::{
     BcuMeta, BcuModule, ExportedClassBody, ExportedType, FuncKey, LocalClassDecl, LocalTypeDecl,
     LocalTypeDef, RustFnMeta, TypeDefId, TypeDefRef, mangle_class_symbol, mangle_enum_symbol,
-    mangle_rust_free_fn, mangle_rust_method,
+    mangle_package_id, mangle_rust_free_fn, mangle_rust_method,
     mir::{MirFunctionKind, RuntimeSignature, TyTemplate},
 };
 use baml_type::{
     Ty, WireName,
-    wire::{DepSlot, Locator},
+    wire::{DepSlot, Digest, Locator},
 };
 
 use crate::{
@@ -443,6 +443,7 @@ enum RawTypeInfo {
 struct Planner<'a> {
     pkg_name: &'a str,
     pkg_slug: String,
+    pkg_symbol_id: String,
     bcu: &'a BcuModule,
     dep_metas: &'a [&'a BcuMeta],
     opts: &'a CodegenOptions,
@@ -485,6 +486,11 @@ impl<'a> Planner<'a> {
         opts: &'a CodegenOptions,
     ) -> Self {
         let pkg_slug = cargo_slug(pkg_name);
+        let self_lang = LangPackage::ALL
+            .iter()
+            .copied()
+            .find(|lp| lp.manifest_name() == pkg_name);
+        let pkg_symbol_id = mangle_package_id(self_lang, &bcu.meta_digest);
 
         let dep_module_roots: Vec<Vec<String>> = bcu
             .dependencies
@@ -494,12 +500,19 @@ impl<'a> Planner<'a> {
             .collect();
 
         // Build lookup from `(dep_idx, nested_slot)` to top-level `dep_metas` index
-        // by matching `Locator::Prelude` or claimed package name.
+        // by matching `Locator::Prelude`, then content `Digest`, falling back to
+        // claimed package name for synthetic test fixtures.
         let mut by_prelude: HashMap<LangPackage, usize> = HashMap::new();
+        let mut by_digest: HashMap<Digest, usize> = HashMap::new();
         let mut by_name: HashMap<String, usize> = HashMap::new();
         for (idx, (loc, meta)) in bcu.dependencies.iter().zip(dep_metas.iter()).enumerate() {
             if let Locator::Prelude(lp) = loc {
                 by_prelude.insert(*lp, idx);
+            } else {
+                by_digest.insert(meta.payload_digest(), idx);
+                if let Some(d) = loc.digest() {
+                    by_digest.entry(d).or_insert(idx);
+                }
             }
             by_name.insert(dep_package_name(loc, meta), idx);
         }
@@ -511,9 +524,11 @@ impl<'a> Planner<'a> {
                 let slot = DepSlot(u32::try_from(slot_zero + 1).expect("dep slot fits u32"));
                 let resolved = match loc {
                     Locator::Prelude(lp) => by_prelude.get(lp).copied(),
-                    Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => {
-                        by_name.get(edge.as_str()).copied()
-                    }
+                    Locator::Direct { edge, digest } => by_digest
+                        .get(digest)
+                        .copied()
+                        .or_else(|| by_name.get(edge.as_str()).copied()),
+                    Locator::Transitive { digest } => by_digest.get(digest).copied(),
                 };
                 nested_dep_map.insert((dep_idx, slot), resolved);
             }
@@ -522,6 +537,7 @@ impl<'a> Planner<'a> {
         Self {
             pkg_name,
             pkg_slug,
+            pkg_symbol_id,
             bcu,
             dep_metas,
             opts,
@@ -552,7 +568,7 @@ impl<'a> Planner<'a> {
                 LocalTypeDecl::Class(cls) => {
                     let is_rust_class = cls.rust.is_some();
                     let symbol_name =
-                        mangle_class_symbol(self.pkg_name, &ns_strs, def.name.as_str());
+                        mangle_class_symbol(&self.pkg_symbol_id, &ns_strs, def.name.as_str());
                     self.type_def_paths.insert(td_id, path.clone());
                     self.class_is_rust.insert(path.clone(), is_rust_class);
                     self.class_symbol.insert(path.clone(), symbol_name.clone());
@@ -582,7 +598,7 @@ impl<'a> Planner<'a> {
                 }
                 LocalTypeDecl::Enum(enm) => {
                     let symbol_name =
-                        mangle_enum_symbol(self.pkg_name, &ns_strs, def.name.as_str());
+                        mangle_enum_symbol(&self.pkg_symbol_id, &ns_strs, def.name.as_str());
                     self.type_def_paths.insert(td_id, path.clone());
                     let variants = enm
                         .variants
@@ -606,7 +622,12 @@ impl<'a> Planner<'a> {
         // 2. All imported types from `dep_metas` (including every visible `is_panic` class)
         //    and map every `bcu.type_defs.imports()` `TypeDefId` to its `TypePath`.
         for (dep_idx, meta) in self.dep_metas.iter().enumerate() {
-            let runtime_pkg = dep_package_name(&self.bcu.dependencies[dep_idx], meta);
+            let dep_symbol_id = match &self.bcu.dependencies[dep_idx] {
+                Locator::Prelude(lp) => mangle_package_id(Some(*lp), &[0; 32]),
+                Locator::Direct { .. } | Locator::Transitive { .. } => {
+                    mangle_package_id(None, &meta.payload_digest())
+                }
+            };
             for (ns, items) in &meta.rows.types {
                 let ns_strs: Vec<&str> = ns.iter().map(Name::as_str).collect();
                 for (name, exported) in items {
@@ -621,7 +642,7 @@ impl<'a> Planner<'a> {
                         } => {
                             let is_rust_class = matches!(body, ExportedClassBody::RustType(_));
                             let symbol_name =
-                                mangle_class_symbol(&runtime_pkg, &ns_strs, name.as_str());
+                                mangle_class_symbol(&dep_symbol_id, &ns_strs, name.as_str());
                             self.class_is_rust.insert(path.clone(), is_rust_class);
                             self.class_symbol.insert(path.clone(), symbol_name.clone());
                             let fields = match body {
@@ -646,7 +667,7 @@ impl<'a> Planner<'a> {
                         }
                         ExportedType::Enum { variants, .. } => {
                             let symbol_name =
-                                mangle_enum_symbol(&runtime_pkg, &ns_strs, name.as_str());
+                                mangle_enum_symbol(&dep_symbol_id, &ns_strs, name.as_str());
                             let variants =
                                 variants.iter().map(|v| v.as_str().to_string()).collect();
                             self.raw_types.insert(
@@ -1419,7 +1440,7 @@ impl<'a> Planner<'a> {
                         } else {
                             format!("{}.{}.{fn_name}", self.pkg_name, ns.join("."))
                         };
-                        let sym = mangle_rust_free_fn(self.pkg_name, &ns, &fn_name);
+                        let sym = mangle_rust_free_fn(&self.pkg_symbol_id, &ns, &fn_name);
                         (TraitOwner::Namespace(ns), fn_name, display_path, sym, None)
                     }
                     FuncKey::Method { class, name } => {
@@ -1447,7 +1468,7 @@ impl<'a> Planner<'a> {
                             cls_path.display_dotted()
                         );
                         let sym = mangle_rust_method(
-                            self.pkg_name,
+                            &self.pkg_symbol_id,
                             &cls_path.modules,
                             &cls_path.name,
                             &method_name,
@@ -1692,8 +1713,9 @@ impl<'a> Planner<'a> {
         // Under GC mode, `returns_own_rust_class` is false (returns `Root<'s, C::Instance>`).
         let returns_own_rust_class = !mode.is_gc() && returns_own_rust_class;
         let own_rust_class_symbol = if returns_own_rust_class {
-            enclosing_rust_class
-                .map(|cls| mangle_class_symbol(self.pkg_name, &cls.modules, cls.name.as_str()))
+            enclosing_rust_class.map(|cls| {
+                mangle_class_symbol(&self.pkg_symbol_id, &cls.modules, cls.name.as_str())
+            })
         } else {
             None
         };
@@ -1852,9 +1874,8 @@ fn dep_package_name(loc: &Locator, meta: &BcuMeta) -> String {
     }
     match loc {
         Locator::Prelude(lp) => lp.manifest_name().to_string(),
-        Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => {
-            edge.as_str().to_string()
-        }
+        Locator::Direct { edge, .. } => edge.as_str().to_string(),
+        Locator::Transitive { digest } => mangle_package_id(None, digest),
     }
 }
 

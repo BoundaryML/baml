@@ -16,7 +16,7 @@ expression: "&ws1.generated_files[Path::new(\"generated/glue_fast/src/lib.rs\")]
 use ::baml_native_rt::{BamlCtx, __glue};
 use ::baml_native_rt::__glue::RawVal;
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_9_fast_umul(
+pub extern "C" fn __baml_rust_F_17_h0000000000000000_1_4_math_9_fast_umul(
     arg_0: i64,
     arg_1: i64,
 ) -> i64 {
@@ -24,7 +24,7 @@ pub extern "C" fn __baml_rust_F_7_my_upkg_1_4_math_9_fast_umul(
     <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::fast_mul(arg_0, arg_1)
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_8_dist_usq(
+pub extern "C" fn __baml_rust_M_17_h0000000000000000_0_5_Point_8_dist_usq(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
     out: *mut RawVal,
@@ -53,7 +53,7 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_0_5_Point_8_dist_usq(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
+pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_3_new(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
     out: *mut RawVal,
@@ -71,7 +71,7 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
                     )
                 };
                 unsafe extern "C" {
-                    static __baml_class_7_my_upkg_1_4_math_7_Counter: *const u8;
+                    static __baml_class_17_h0000000000000000_1_4_math_7_Counter: *const u8;
                 }
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
@@ -82,7 +82,7 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
                 __glue::write_rust_class_by_class(
                     ctx,
                     out,
-                    __baml_class_7_my_upkg_1_4_math_7_Counter,
+                    __baml_class_17_h0000000000000000_1_4_math_7_Counter,
                     res,
                 );
             },
@@ -90,7 +90,7 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_new(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_inc(
+pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_3_inc(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
     out: *mut RawVal,
@@ -123,7 +123,7 @@ pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_3_inc(
     }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn __baml_rust_M_7_my_upkg_1_4_math_7_Counter_4_load(
+pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_4_load(
     ctx: *mut BamlCtx,
     argv: *const RawVal,
 ) -> *mut ::core::ffi::c_void {

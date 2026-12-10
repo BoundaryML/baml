@@ -194,8 +194,8 @@ fn wire_contract(unit: &CompilationUnit) -> String {
             baml_linker_types::Locator::Prelude(language) => {
                 format!("dep @{slot} {} prelude", language.manifest_name())
             }
-            baml_linker_types::Locator::Transitive { via, edge } => {
-                format!("dep @{slot} {edge} via @{}", via.0)
+            baml_linker_types::Locator::Transitive { .. } => {
+                format!("dep @{slot} transitive, digested")
             }
         });
     }
