@@ -5,7 +5,7 @@
 //!
 //! 1. `baml_source_multi_crate_pipeline_cargo_checks`: real `.baml` source using
 //!    PR 1's `rust "<crate>"` syntax, `//rust:async`, `//rust:gc`, `rust class`,
-//!    plain class methods, `throws`, enums, and `baml.errors.Panic`.
+//!    plain class methods, `throws`, enums, and `baml.panics.Panic`.
 //! 2. `real_baml_stdlib_generates_and_cargo_checks`: stress-tests `baml_rust_workspace`
 //!    across the ENTIRE real `baml` stdlib package (~458 real `rust function`s and
 //!    ~30 `rust class`es) and runs `cargo check --offline --workspace` on the result!

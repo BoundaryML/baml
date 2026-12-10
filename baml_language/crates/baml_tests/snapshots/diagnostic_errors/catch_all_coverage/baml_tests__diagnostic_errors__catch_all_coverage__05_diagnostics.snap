@@ -49,13 +49,13 @@ source: crates/baml_tests/src/generated_tests.rs
  68 │ ╭─▶     greet(1) catch_all_panics (e) {
  69 │ │           int => "int",
  70 │ │           string => "string",
- 71 │ │           baml.errors.Panic => "panic",
+ 71 │ │           baml.panics.Panic => "panic",
  72 │ ╰─▶     }
     ╰────
 
   [type] E0062
 
-  × non-exhaustive catch_all_panics on type int | string | Greeting; missing: baml.errors.Panic
+  × non-exhaustive catch_all_panics on type int | string | Greeting; missing: baml.panics.Panic
     ╭─[catch_all_coverage.baml:77:5]
  77 │ ╭─▶     greet(1) catch_all_panics (e) {
  78 │ │           int => "int",
@@ -77,7 +77,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0062
 
-  × non-exhaustive catch_all_panics on type int | string | Greeting; missing: baml.errors.Panic
+  × non-exhaustive catch_all_panics on type int | string | Greeting; missing: baml.panics.Panic
      ╭─[catch_all_coverage.baml:116:5]
  116 │ ╭─▶     greet(1) catch_all_panics (e) {
  117 │ │           int => "int",

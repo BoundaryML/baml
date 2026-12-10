@@ -6922,7 +6922,7 @@ impl LoweringContext<'_, '_> {
                 crate::dispatch::place_ty(self.interner, self.builder.declared(), &place)
                     .unwrap_or(RuntimeTy::Unknown);
             // A `catch_all` binding over a non-throwing body is typed `never`
-            // by TIR while its MIR landing local holds `baml.errors.Panic`.
+            // by TIR while its MIR landing local holds `baml.panics.Panic`.
             // Copy at `declared` only when `dest` is compatible (equal,
             // supertype, or subtype) so `contract::type_change` never emits an
             // illegal `Narrow` between unrelated types in an unreachable
@@ -11702,7 +11702,7 @@ impl<'db> LoweringContext<'_, 'db> {
     fn lower_to_operand(&mut self, expr_id: AstExprId) -> Lowered<Operand> {
         let mut ty = self.expr_ty(expr_id)?;
         // A `catch_all` binding over a non-throwing body is typed `never` by
-        // TIR, while its MIR landing local holds `baml.errors.Panic` (the
+        // TIR, while its MIR landing local holds `baml.panics.Panic` (the
         // runtime panics the clause traps). Keep the local's MIR type instead
         // of materializing a `never`-typed temporary that `Rule::NeverRead`
         // forbids reading.

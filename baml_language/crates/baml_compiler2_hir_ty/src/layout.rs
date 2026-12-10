@@ -353,7 +353,7 @@ pub fn class_media<'db>(
     .then_some(baml_type::MediaKind::Generic)
 }
 
-/// The `baml.errors.Panic` marker interface head, if the `baml` package is installed.
+/// The `baml.panics.Panic` marker interface head, if the `baml` package is installed.
 pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
     DeclName::of_lang_item(
         baml_compiler2_hir::package::lang_roots(db),
@@ -403,7 +403,7 @@ fn class_in_body_impl_for<'db>(
 }
 
 /// Whether `class` is a panic class: true iff the class's own declaration
-/// carries an in-body `implements baml.errors.Panic {}` (or its `.bmeta` row
+/// carries an in-body `implements baml.panics.Panic {}` (or its `.bmeta` row
 /// records `is_panic: true` for imported classes).
 ///
 /// Checking this depends solely on the class's own declaration (never on global
@@ -477,7 +477,7 @@ pub fn class_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> 
     class_ref_of(db, head).is_some_and(|class| class_is_panic(db, class))
 }
 
-/// Whether `interface` is `baml.errors.Panic` or transitively `requires` it.
+/// Whether `interface` is `baml.panics.Panic` or transitively `requires` it.
 pub fn interface_is_panic<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -490,7 +490,7 @@ pub fn interface_is_panic<'db>(
         .any(|req| interface_head(db, req) == panic_head)
 }
 
-/// Whether the interface named `head` is `baml.errors.Panic` or transitively `requires` it.
+/// Whether the interface named `head` is `baml.panics.Panic` or transitively `requires` it.
 pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     interface_ref_of(db, head).is_some_and(|iface| interface_is_panic(db, iface))
 }

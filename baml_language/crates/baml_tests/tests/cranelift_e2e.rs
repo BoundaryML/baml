@@ -2924,12 +2924,12 @@ fn e2e_user_panic_interface_parity() {
 class MyPanic {
     code: int,
     msg: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class BoxPanic<T> {
     value: T,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -2983,20 +2983,20 @@ function main() -> string throws never {
         let p: MyPanic => p.code
     };
 
-    // 3. User panic CAUGHT by `catch (e) { baml.errors.Panic => ... }` and `catch_all_panics (_)`.
+    // 3. User panic CAUGHT by `catch (e) { baml.panics.Panic => ... }` and `catch_all_panics (_)`.
     let c3_iface = throw_my_panic(31) catch (e) {
-        baml.errors.Panic => 31
+        baml.panics.Panic => 31
     };
     let c3_cap = throw_my_panic(32) catch_all_panics (e) {
         _ => 32
     };
 
-    // 4. Regular error NOT caught by `baml.errors.Panic`, CAUGHT by `catch (_)`.
+    // 4. Regular error NOT caught by `baml.panics.Panic`, CAUGHT by `catch (_)`.
     let c4 = {
         {
             throw_my_error()
         } catch (e) {
-            baml.errors.Panic => -1
+            baml.panics.Panic => -1
         }
     } catch (e) {
         _ => 44
@@ -3013,21 +3013,21 @@ function main() -> string throws never {
         let bp: BoxPanic<int> => bp.value
     };
     let c5_iface = throw_box_panic(52) catch (e) {
-        baml.errors.Panic => 52
+        baml.panics.Panic => 52
     };
 
-    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.errors.Panic`.
+    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.panics.Panic`.
     let c6_div0 = divide(1, 0) catch (e) {
-        baml.errors.Panic => 61
+        baml.panics.Panic => 61
     };
     let c6_oob = oob() catch (e) {
-        baml.errors.Panic => 62
+        baml.panics.Panic => 62
     };
     let c6_sys = {
         baml.sys.panic("sys_boom");
         0
     } catch (e) {
-        baml.errors.Panic => 63
+        baml.panics.Panic => 63
     };
     let cancel_fut = spawn {
         baml.sys.sleep(baml.time.Duration.from_seconds(10));
@@ -3035,7 +3035,7 @@ function main() -> string throws never {
     };
     cancel_fut.cancel();
     let c6_cancel = (await cancel_fut) catch (e) {
-        baml.errors.Panic => 64
+        baml.panics.Panic => 64
     };
 
     // 7. `spawn { throw MyPanic }` + `await` propagates as panic, and `all_settled` captures Panicked.
@@ -5755,7 +5755,7 @@ fn e2e_reflect_generic_hooks_cleanup_panic_and_nested_json() {
     // Native Cranelift E2E coverage for Wave 1-C invariants:
     // - NB-25: `reflect.Type.of<T>()` + `x is T` inside ALL 5 runtime hooks on
     //   a generic class (`ToString`, `ToJson`, `Equals`, `Hash`, `Cleanup`)
-    // - NB-43: `Cleanup` hook on a `baml.errors.Panic` class preserves panic tag
+    // - NB-43: `Cleanup` hook on a `baml.panics.Panic` class preserves panic tag
     // - NB-46: nested generic `Envelope<Tag>` structural `baml.json.to` +
     //   generic `parse<T>` wrapper (`JsonDecode` / `JsonTo` type-arg plumbing)
     let src = r#"
@@ -5829,11 +5829,11 @@ class PanicResource<T> {
     code: int,
     log: Log,
 
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            let is_p = self is baml.errors.Panic;
+            let is_p = self is baml.panics.Panic;
             self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
         }
     }
@@ -6949,7 +6949,7 @@ function main_test() -> string throws never {
         reflect.errors.CompilationError => true,
     };
 
-    // 3. Forged kind-view receiver panics cleanly (catchable as `baml.errors.Panic`).
+    // 3. Forged kind-view receiver panics cleanly (catchable as `baml.panics.Panic`).
     let forged_panicked = {
         let cls = match (reflect.Type.of<User>().as_class()) {
             let c: reflect.Class => c,
@@ -6959,7 +6959,7 @@ function main_test() -> string throws never {
         let _ = cls.fields();
         false
     } catch (e) {
-        baml.errors.Panic => true,
+        baml.panics.Panic => true,
     };
 
     `${imp_explicit}:${imp_assoc}:${imp_blanket}:${imp_hash}:${imp_any}:${imp_iface_self}|${baml_ok}:${valid_tree}:${reject_unknown}:${reject_iface}:${reject_null}:${reject_bytes}|${forged_panicked}`
@@ -8111,47 +8111,47 @@ function main_test() -> string {
 
     let c = C.type().as_class() ?? throw "c";
     c._ty = bad_ty;
-    let c_panics = { let _ = c.fields(); false } catch (e) { baml.errors.Panic => true };
-    let c_name_panics = { let _ = c.name(); false } catch (e) { baml.errors.Panic => true };
+    let c_panics = { let _ = c.fields(); false } catch (e) { baml.panics.Panic => true };
+    let c_name_panics = { let _ = c.name(); false } catch (e) { baml.panics.Panic => true };
 
     let en = E.type().as_enum() ?? throw "e";
     en._ty = bad_ty;
-    let e_panics = { let _ = en.values(); false } catch (e) { baml.errors.Panic => true };
+    let e_panics = { let _ = en.values(); false } catch (e) { baml.panics.Panic => true };
 
     let u = reflect.Type.of<int | string>().as_union() ?? throw "u";
     u._ty = bad_ty;
-    let u_panics = { let _ = u.member_types(); false } catch (e) { baml.errors.Panic => true };
+    let u_panics = { let _ = u.member_types(); false } catch (e) { baml.panics.Panic => true };
 
     let l = reflect.Type.of<"hi">().as_literal() ?? throw "l";
     l._ty = bad_ty;
-    let l_panics = { let _ = l.value(); false } catch (e) { baml.errors.Panic => true };
+    let l_panics = { let _ = l.value(); false } catch (e) { baml.panics.Panic => true };
 
     let a = reflect.Type.of<int[]>().as_array() ?? throw "a";
     a._ty = bad_ty;
-    let a_panics = { let _ = a.element_type(); false } catch (e) { baml.errors.Panic => true };
+    let a_panics = { let _ = a.element_type(); false } catch (e) { baml.panics.Panic => true };
 
     let m = reflect.Type.of<map<string, int>>().as_map() ?? throw "m";
     m._ty = bad_ty;
-    let m_panics = { let _ = m.key_type(); false } catch (e) { baml.errors.Panic => true };
+    let m_panics = { let _ = m.key_type(); false } catch (e) { baml.panics.Panic => true };
 
     let i = reflect.Type.of<I>().as_interface() ?? throw "i";
     i._ty = bad_ty;
-    let i_panics = { let _ = i.as_type(); false } catch (e) { baml.errors.Panic => true };
+    let i_panics = { let _ = i.as_type(); false } catch (e) { baml.panics.Panic => true };
 
     let p = int.type().as_primitive() ?? throw "p";
     p._ty = bad_cls_ty;
-    let p_panics = { let _ = p.as_type(); false } catch (e) { baml.errors.Panic => true };
+    let p_panics = { let _ = p.as_type(); false } catch (e) { baml.panics.Panic => true };
 
     let f = reflect.Type.of<FnT>().as_function() ?? throw "f";
     f._ty = bad_ty;
-    let f_panics = { let _ = f.return_type(); false } catch (e) { baml.errors.Panic => true };
+    let f_panics = { let _ = f.return_type(); false } catch (e) { baml.panics.Panic => true };
 
     let t = reflect.Type.of<(int, string)>().as_tuple() ?? throw "t";
     t._ty = bad_ty;
-    let t_panics = { let _ = t.element_types(); false } catch (e) { baml.errors.Panic => true };
+    let t_panics = { let _ = t.element_types(); false } catch (e) { baml.panics.Panic => true };
 
-    let pkg_panics = { let _ = reflect.Package { _inner: 123 }.find_class("C"); false } catch (e) { baml.errors.Panic => true };
-    let pkg_list_panics = { let _ = reflect.Package { _inner: "bogus" }.classes(); false } catch (e) { baml.errors.Panic => true };
+    let pkg_panics = { let _ = reflect.Package { _inner: 123 }.find_class("C"); false } catch (e) { baml.panics.Panic => true };
+    let pkg_list_panics = { let _ = reflect.Package { _inner: "bogus" }.classes(); false } catch (e) { baml.panics.Panic => true };
 
     `${c_panics}:${c_name_panics}:${e_panics}:${u_panics}:${l_panics}:${a_panics}:${m_panics}:${i_panics}:${p_panics}:${f_panics}:${t_panics}:${pkg_panics}:${pkg_list_panics}`
 }

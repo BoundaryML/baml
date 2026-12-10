@@ -4292,7 +4292,7 @@ impl BexVm {
     }
 
     /// Whether `value` is a panic: an instance of a class whose declaration
-    /// carries an in-body `implements baml.errors.Panic {}` (`Class.is_panic`).
+    /// carries an in-body `implements baml.panics.Panic {}` (`Class.is_panic`).
     pub fn is_panic(&self, value: Value) -> bool {
         self.instance_class(value)
             .is_some_and(|class| matches!(self.get_object(class), Object::Class(c) if c.is_panic))

@@ -174,7 +174,7 @@ class Failure<E> {
 
 /// A task panicked, including cancellation (`baml.panics.Cancelled`).
 class Panicked {
-    panic: root.errors.Panic,
+    panic: root.panics.Panic,
     context: root.errors.Context,
 }
 
@@ -201,7 +201,7 @@ function all_settled<T, E>(
             // `f` has settled, so awaiting it only reads its outcome: a panic
             // caught here, `Cancelled` included, is the input's.
             let value = (await f) catch_all_panics (e, context) {
-                let panic: root.errors.Panic => {
+                let panic: root.panics.Panic => {
                     outcomes.push(root.future.Panicked {
                         panic: panic,
                         context: context,

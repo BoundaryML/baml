@@ -1,9 +1,9 @@
 // Panics are RAISED, not thrown: an instance of any class declaring an in-body
-// `implements baml.errors.Panic {}` travels the ordinary unwind path but is
+// `implements baml.panics.Panic {}` travels the ordinary unwind path but is
 // excluded from three places — the `throws` contract, what a `_` catch arm
 // traps, and `catch_all` exhaustiveness.
 //
-// Classification is driven by the `baml.errors.Panic` marker interface (both
+// Classification is driven by the `baml.panics.Panic` marker interface (both
 // stdlib `baml.panics.*` classes and user-defined panic classes), so throwing
 // any panic raises exactly as `baml.sys.panic` does and contributes nothing to
 // the throws channel.
