@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-bex2_async_io = { workspace = true, features = [ "tls" ] }
+bex2_async_io = { workspace = true, features = [ "tls", "proxy" ] }
 std_common_bindings = { workspace = true }
 http = { workspace = true }
 hyper = { workspace = true }
@@ -35,6 +35,7 @@ bex2_heap_types = { workspace = true }
 bex2_netpoll = { workspace = true }
 bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
+rustls-pemfile = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false

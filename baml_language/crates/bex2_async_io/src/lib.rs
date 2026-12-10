@@ -21,6 +21,8 @@
 
 pub mod hyper_rt;
 pub mod net;
+#[cfg(feature = "proxy")]
+pub mod proxy;
 #[cfg(feature = "tls")]
 pub mod tls;
 
@@ -28,11 +30,12 @@ pub use bex2_netpoll::PollMode;
 #[cfg(feature = "hyper")]
 pub use hyper_rt::{BexHyperExecutor, BexHyperTimer};
 pub use hyper_rt::{
-    BexSleep, Elapsed, NativeTaskHandle, Timeout, sleep, sleep_until, spawn_native, timeout,
+    BexSleep, ConnectDeadline, Elapsed, NativeTaskHandle, Timeout, sleep, sleep_until,
+    spawn_native, timeout,
 };
 pub use net::{
     AsyncTcpListener, AsyncTcpReadHalf, AsyncTcpStream, AsyncTcpWriteHalf, AsyncUdpSocket,
     resolve_socket_addrs,
 };
 #[cfg(feature = "tls")]
-pub use tls::TlsStream;
+pub use tls::{TlsStream, server_name_from_host};

@@ -632,6 +632,50 @@ pub fn timeout<F: Future>(duration: Duration, fut: F) -> Timeout<F> {
     }
 }
 
+/// Single wall-clock deadline shared across multi-phase connection setup
+/// (TCP connect, optional proxy `CONNECT` tunnel, and optional TLS handshake).
+#[derive(Clone, Copy, Debug)]
+pub struct ConnectDeadline {
+    deadline: Instant,
+    limit: Duration,
+}
+
+impl ConnectDeadline {
+    /// Starts a new connect deadline expiring `limit` from now.
+    #[must_use]
+    pub fn start(limit: Duration) -> Self {
+        Self {
+            deadline: Instant::now() + limit,
+            limit,
+        }
+    }
+
+    /// Returns the original configured timeout limit.
+    #[must_use]
+    pub const fn limit(&self) -> Duration {
+        self.limit
+    }
+
+    /// Returns the remaining duration before expiry, or `None` if already elapsed.
+    #[must_use]
+    pub fn remaining(&self) -> Option<Duration> {
+        let rem = self.deadline.saturating_duration_since(Instant::now());
+        (!rem.is_zero()).then_some(rem)
+    }
+
+    /// Runs `fut` bounded by the remaining time on this deadline.
+    ///
+    /// # Errors
+    /// Returns [`Elapsed`] if the deadline has already expired or expires before
+    /// `fut` resolves.
+    pub async fn run<F: Future>(&self, fut: F) -> Result<F::Output, Elapsed> {
+        let Some(rem) = self.remaining() else {
+            return Err(Elapsed);
+        };
+        timeout(rem, fut).await
+    }
+}
+
 /// Future returned by [`timeout`].
 pub struct Timeout<F: Future> {
     fut: Pin<Box<F>>,

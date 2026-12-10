@@ -11,7 +11,21 @@ use std::{
 
 use hyper::rt::{Read, ReadBuf, ReadBufCursor, Write};
 use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection};
-use rustls_pki_types::ServerName;
+use rustls_pki_types::{InvalidDnsNameError, ServerName};
+
+/// Builds a rustls [`ServerName`] from a URL host string, stripping RFC 3986
+/// square brackets around IPv6 literals (e.g., `"[::1]"` -> `::1`).
+///
+/// # Errors
+/// Returns [`InvalidDnsNameError`] if the unbracketed host is neither a valid
+/// DNS name nor an IP address literal.
+pub fn server_name_from_host(host: &str) -> Result<ServerName<'static>, InvalidDnsNameError> {
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    ServerName::try_from(unbracketed.to_owned())
+}
 
 /// Asynchronous TLS stream wrapping any [`hyper::rt::Read`] + [`hyper::rt::Write`]
 /// transport with a heap-boxed sans-IO [`rustls::Connection`].
