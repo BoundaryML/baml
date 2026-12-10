@@ -48,6 +48,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         dependencies: Vec::new(),
         files: Vec::new(),
         file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
         type_defs: SymbolTable::new(),
         globals: SymbolTable::new(),
         funcs: SymbolTable::new(),
@@ -3199,34 +3200,33 @@ fn negative_transitive_dependency_digest_mismatch() {
         .dependencies
         .push(Locator::Transitive { digest: [0xEE; 32] });
 
+    let pkg = |name: &str, edges, meta, module| MirPackageInput {
+        display_name: Name::new(name),
+        kind: PackageKind::Ordinary,
+        edges,
+        meta,
+        module,
+    };
     let inputs = [
-        MirPackageInput {
-            display_name: Name::new("leaf"),
-            kind: PackageKind::Ordinary,
-            edges: vec![],
-            meta: &leaf_meta,
-            module: &leaf_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("mid"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
+        pkg("leaf", vec![], &leaf_meta, &leaf_mod),
+        pkg(
+            "mid",
+            vec![PackageEdge {
                 name: Name::new("leaf"),
                 target: PackageIdx(0),
             }],
-            meta: &mid_meta,
-            module: &mid_mod,
-        },
-        MirPackageInput {
-            display_name: Name::new("app"),
-            kind: PackageKind::Ordinary,
-            edges: vec![PackageEdge {
+            &mid_meta,
+            &mid_mod,
+        ),
+        pkg(
+            "app",
+            vec![PackageEdge {
                 name: Name::new("mid"),
                 target: PackageIdx(1),
             }],
-            meta: &app_meta,
-            module: &app_mod,
-        },
+            &app_meta,
+            &app_mod,
+        ),
     ];
 
     let err = link(&inputs, PackageIdx(2)).unwrap_err();
@@ -3241,6 +3241,63 @@ fn negative_transitive_dependency_digest_mismatch() {
         ),
         "expected MissingTransitiveDependency for stale transitive digest, got {err:?}"
     );
+
+    // Two distinct reachable packages with identical `.bmeta` digests must fail
+    // with `AmbiguousTransitiveDependency` instead of silently picking the first.
+    let leaf_digest = leaf_meta.payload_digest();
+    let mut mid2_mod = empty_module(&mid_meta);
+    mid2_mod.dependencies = vec![
+        Locator::Direct {
+            edge: Name::new("leaf_a"),
+            digest: leaf_digest,
+        },
+        Locator::Direct {
+            edge: Name::new("leaf_b"),
+            digest: leaf_digest,
+        },
+    ];
+    let mut app_ambig = empty_module(&app_meta);
+    app_ambig.dependencies = vec![
+        Locator::Direct {
+            edge: Name::new("mid"),
+            digest: mid_meta.payload_digest(),
+        },
+        Locator::Transitive {
+            digest: leaf_digest,
+        },
+    ];
+    let ambig_inputs = [
+        pkg("leaf_a", vec![], &leaf_meta, &leaf_mod),
+        pkg("leaf_b", vec![], &leaf_meta, &leaf_mod),
+        pkg(
+            "mid",
+            vec![
+                PackageEdge {
+                    name: Name::new("leaf_a"),
+                    target: PackageIdx(0),
+                },
+                PackageEdge {
+                    name: Name::new("leaf_b"),
+                    target: PackageIdx(1),
+                },
+            ],
+            &mid_meta,
+            &mid2_mod,
+        ),
+        pkg(
+            "app",
+            vec![PackageEdge {
+                name: Name::new("mid"),
+                target: PackageIdx(2),
+            }],
+            &app_meta,
+            &app_ambig,
+        ),
+    ];
+    assert!(matches!(
+        link(&ambig_inputs, PackageIdx(3)),
+        Err(MirLinkError::AmbiguousTransitiveDependency { slot: 2, digest, .. }) if digest == leaf_digest
+    ));
 }
 
 #[test]

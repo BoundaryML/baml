@@ -56,7 +56,7 @@ use baml_type::typetag::TypeTag;
 use bex_heap::{Reservation, TlabHolder};
 use bex_vm_types::{
     AtomicValueSlot, BodyKey, ConstValue, DeclPath, FnPath, GlobalIndex, HeapPtr, Object,
-    ObjectIndex, ObjectType, RuntimePackageIdentity, TyTemplate, TypeHead,
+    ObjectIndex, ObjectType, TyTemplate, TypeHead,
     bytecode::{SwitchDispatch, SwitchKey},
     head_walk::visit_object_heads_mut,
     relink::{IndexOperand, visit_object_operands},
@@ -154,7 +154,7 @@ pub(crate) fn load_package(
     package_ptr: HeapPtr,
     target: LoadTarget<'_>,
     emitted: &EmittedPackage,
-    mount_digests: &[(Digest, RuntimePackageIdentity)],
+    mount_digests: &[(Digest, HeapPtr)],
     commits: &[Commit<'_>],
 ) -> Result<Loaded, LinkError> {
     let unit = &emitted.unit;
@@ -292,7 +292,7 @@ fn load_tail(
     vm: &mut BexVm,
     package_ptr: HeapPtr,
     tail: &InitTail,
-    mount_digests: &[(Digest, RuntimePackageIdentity)],
+    mount_digests: &[(Digest, HeapPtr)],
     commits: &[Commit<'_>],
     image: &mut Image,
 ) -> Result<LoadedTail, LinkError> {
@@ -887,12 +887,12 @@ fn bind_slots(
     vm: &BexVm,
     package_ptr: HeapPtr,
     entries: &[Locator],
-    mount_digests: &[(Digest, RuntimePackageIdentity)],
+    mount_digests: &[(Digest, HeapPtr)],
 ) -> Result<Vec<Bound>, LinkError> {
     let Object::Package(root_package) = vm.get_object(package_ptr) else {
         unreachable!("a bound dependency slot is a package")
     };
-    let mut transitive_by_digest: Option<HashMap<Digest, HeapPtr>> = None;
+    let mut transitive_by_digest: Option<HashMap<Digest, Option<HeapPtr>>> = None;
     let mut bound: Vec<Bound> = Vec::with_capacity(entries.len());
 
     let to_bound = |ptr: HeapPtr| match vm.get_object(ptr) {
@@ -928,14 +928,23 @@ fn bind_slots(
                 let by_digest = transitive_by_digest.get_or_insert_with(|| {
                     index_reachable_by_digest(vm, package_ptr, mount_digests)
                 });
-                let Some(&target) = by_digest.get(digest) else {
-                    return Err(link_error(format!(
-                        "transitive dependency slot {} with digest {digest:02x?} names no \
-                         reachable mounted package",
-                        index + 1
-                    )));
-                };
-                bound.push(to_bound(target));
+                match by_digest.get(digest) {
+                    Some(Some(target)) => bound.push(to_bound(*target)),
+                    Some(None) => {
+                        return Err(link_error(format!(
+                            "transitive dependency slot {} with digest {digest:02x?} is ambiguous \
+                             across multiple reachable mounted packages",
+                            index + 1
+                        )));
+                    }
+                    None => {
+                        return Err(link_error(format!(
+                            "transitive dependency slot {} with digest {digest:02x?} names no \
+                             reachable mounted package",
+                            index + 1
+                        )));
+                    }
+                }
             }
         }
     }
@@ -944,15 +953,28 @@ fn bind_slots(
 
 /// Walk every mounted package and anonymous declaration reachable from
 /// `package_ptr`'s edges and index them by their `.bmeta` content digest.
+///
+/// Maps each digest to `Some(ptr)` when unique among reachable mounts, or
+/// `None` when two distinct reachable mounts share the same digest.
 fn index_reachable_by_digest(
     vm: &BexVm,
     package_ptr: HeapPtr,
-    mount_digests: &[(Digest, RuntimePackageIdentity)],
-) -> HashMap<Digest, HeapPtr> {
+    mount_digests: &[(Digest, HeapPtr)],
+) -> HashMap<Digest, Option<HeapPtr>> {
     let mut visited: HashSet<HeapPtr> = HashSet::new();
     let mut queue: VecDeque<HeapPtr> = VecDeque::new();
-    let mut reachable_by_identity: HashMap<RuntimePackageIdentity, HeapPtr> = HashMap::new();
-    let mut by_digest: HashMap<Digest, HeapPtr> = HashMap::new();
+    let mut by_digest: HashMap<Digest, Option<HeapPtr>> = HashMap::new();
+    let record =
+        |by_digest: &mut HashMap<Digest, Option<HeapPtr>>, digest: Digest, ptr: HeapPtr| {
+            by_digest
+                .entry(digest)
+                .and_modify(|slot| {
+                    if *slot != Some(ptr) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(ptr));
+        };
 
     visited.insert(package_ptr);
     if let Object::Package(root) = vm.get_object(package_ptr) {
@@ -964,7 +986,6 @@ fn index_reachable_by_digest(
     }
 
     while let Some(ptr) = queue.pop_front() {
-        reachable_by_identity.insert(RuntimePackageIdentity::of(ptr), ptr);
         if let Object::Package(pkg) = vm.get_object(ptr) {
             if matches!(pkg.kind, PackageKind::Ordinary)
                 && let ExportSurface::Compiled(blob) = &pkg.surface
@@ -973,7 +994,7 @@ fn index_reachable_by_digest(
                     blob,
                 )
             {
-                by_digest.entry(digest).or_insert(ptr);
+                record(&mut by_digest, digest, ptr);
             }
             for edge in pkg.edges.values() {
                 if visited.insert(edge.target) {
@@ -984,11 +1005,11 @@ fn index_reachable_by_digest(
     }
 
     // Also bind projected views and anonymous declarations (which carry no
-    // compiled `.bmeta` blob on the heap) strictly against reachable heap
-    // pointers pinned by `package_ptr`'s edges.
-    for &(digest, identity) in mount_digests {
-        if let Some(&ptr) = reachable_by_identity.get(&identity) {
-            by_digest.entry(digest).or_insert(ptr);
+    // compiled `.bmeta` blob on the heap) strictly against live heap pointers
+    // reachable from `package_ptr`'s edges.
+    for &(digest, ptr) in mount_digests {
+        if ptr != package_ptr && visited.contains(&ptr) {
+            record(&mut by_digest, digest, ptr);
         }
     }
 

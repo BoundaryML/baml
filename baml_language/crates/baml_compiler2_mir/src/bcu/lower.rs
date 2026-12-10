@@ -418,6 +418,7 @@ fn build_package_local_inner(
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,
+        foreign_file_owners: interner.foreign_file_owners,
         type_defs: SymbolTable::from_parts(local_type_defs, interner.type_imports),
         globals: SymbolTable::from_parts(local_globals, interner.global_imports),
         funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
@@ -959,6 +960,7 @@ fn finalize_inlined_module(
         dependencies,
         files: interner.files,
         file_line_starts: interner.file_line_starts,
+        foreign_file_owners: interner.foreign_file_owners,
         type_defs: SymbolTable::from_parts(
             local_module.type_defs.locals().to_vec(),
             interner.type_imports,

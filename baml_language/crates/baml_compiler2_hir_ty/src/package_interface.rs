@@ -222,6 +222,9 @@ pub enum ImportError {
     /// A content-addressed transitive dependency digest matched no reachable
     /// package in this root's dependency closure.
     UnknownTransitiveDependency { slot: u32, digest: Digest },
+    /// A content-addressed transitive dependency digest matched multiple
+    /// distinct reachable packages in this root's dependency closure.
+    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
     /// A dependency-table entry names an edge the package it is located
     /// through does not have: the blob assumes a world this root is not in.
     UnknownDependency { slot: u32, edge: Name },
@@ -306,6 +309,11 @@ impl std::fmt::Display for ImportError {
             Self::UnknownTransitiveDependency { slot, digest } => write!(
                 f,
                 "transitive dependency slot {slot} with digest {} was not found in the dependency closure",
+                hex(digest)
+            ),
+            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
+                f,
+                "transitive dependency slot {slot} with digest {} is ambiguous across multiple reachable packages",
                 hex(digest)
             ),
             Self::UnknownDependency { slot, edge } => write!(
@@ -452,12 +460,15 @@ pub fn import_interface(
 
 /// Index every non-prelude package reachable in `root`'s transitive dependency
 /// closure (excluding `root` itself) by its exported interface content digest.
+///
+/// Maps each digest to `Some(target)` when unique across distinct reachable
+/// roots, or `None` when two distinct reachable roots share the same digest.
 pub fn reachable_ordinary_by_digest(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
-) -> FxHashMap<Digest, baml_base::SourceRoot> {
+) -> FxHashMap<Digest, Option<baml_base::SourceRoot>> {
     let lang = baml_compiler2_hir::package::lang_roots(db);
-    let mut map = FxHashMap::default();
+    let mut map: FxHashMap<Digest, Option<baml_base::SourceRoot>> = FxHashMap::default();
     let mut queue = std::collections::VecDeque::new();
     let mut visited = FxHashSet::default();
     visited.insert(root);
@@ -468,7 +479,13 @@ pub fn reachable_ordinary_by_digest(
     }
     while let Some(curr) = queue.pop_front() {
         if lang.package_of(curr).is_none() {
-            map.entry(interface_digest(db, curr)).or_insert(curr);
+            map.entry(interface_digest(db, curr))
+                .and_modify(|slot| {
+                    if *slot != Some(curr) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(curr));
         }
         for &(_, dep) in edge_table(db, curr) {
             if visited.insert(dep) {
@@ -491,7 +508,7 @@ fn bind_locators(
     locators: &[Locator],
 ) -> Result<Vec<baml_base::SourceRoot>, ImportError> {
     let lang = baml_compiler2_hir::package::lang_roots(db);
-    let mut transitive_by_digest: Option<FxHashMap<Digest, baml_base::SourceRoot>> = None;
+    let mut transitive_by_digest: Option<FxHashMap<Digest, Option<baml_base::SourceRoot>>> = None;
     let mut bound = Vec::with_capacity(locators.len() + 1);
     bound.push(root);
 
@@ -528,13 +545,21 @@ fn bind_locators(
             Locator::Transitive { digest } => {
                 let index_map = transitive_by_digest
                     .get_or_insert_with(|| reachable_ordinary_by_digest(db, root));
-                let Some(&target) = index_map.get(digest) else {
-                    return Err(ImportError::UnknownTransitiveDependency {
-                        slot: slot.0,
-                        digest: *digest,
-                    });
-                };
-                bound.push(target);
+                match index_map.get(digest) {
+                    Some(Some(target)) => bound.push(*target),
+                    Some(None) => {
+                        return Err(ImportError::AmbiguousTransitiveDependency {
+                            slot: slot.0,
+                            digest: *digest,
+                        });
+                    }
+                    None => {
+                        return Err(ImportError::UnknownTransitiveDependency {
+                            slot: slot.0,
+                            digest: *digest,
+                        });
+                    }
+                }
             }
         }
     }

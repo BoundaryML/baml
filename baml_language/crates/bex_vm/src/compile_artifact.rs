@@ -40,6 +40,10 @@ pub struct RuntimeCompileArtifact {
 pub struct PinnedArtifact {
     pub artifact: RuntimeCompileArtifact,
     pub pins: IndexMap<String, Handle>,
+    /// GC-rooted handles for mounted packages and anonymous declarations paired
+    /// with their `.bmeta` digests, so `_finish` resolves transitive slots
+    /// safely even when GC moves heap objects between `_compile` and `_finish`.
+    pub mount_pins: Vec<(Digest, Handle)>,
 }
 
 /// One-shot storage used by the BAML `CompileArtifact` wrapper: holds the
@@ -68,6 +72,7 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
         {
             let artifact = &mut pinned.artifact;
             meter.bytes(artifact.interface_blob.capacity());
+            measure_vec(meter, &artifact.mount_digests);
             measure_vec(meter, &artifact.diagnostics);
             for diagnostic in &artifact.diagnostics {
                 measure_diagnostic(meter, diagnostic);
@@ -76,6 +81,7 @@ impl bex_vm_types::BexRustData for RuntimeCompileArtifactSlot {
             for key in pinned.pins.keys() {
                 meter.bytes(key.capacity());
             }
+            measure_vec(meter, &pinned.mount_pins);
             if let Some(build) = &artifact.build {
                 measure_build(meter, build);
             }
@@ -212,6 +218,7 @@ mod memory_tests {
                 }],
             },
             pins: IndexMap::new(),
+            mount_pins: Vec::new(),
         });
         let mut meter = Meter::census();
         slot.measure(&mut meter);
@@ -261,6 +268,7 @@ mod memory_tests {
                 diagnostics: Vec::new(),
             },
             pins: IndexMap::new(),
+            mount_pins: Vec::new(),
         });
         let mut meter = Meter::census();
         slot.measure(&mut meter);

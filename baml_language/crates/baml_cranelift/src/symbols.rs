@@ -1228,20 +1228,45 @@ impl CompiledSymbols {
         let strings_table_data =
             decl_bss("__baml_strings_table", static_meta_plan.long_string_count)?;
 
-        let mut class_symbol_data = Vec::with_capacity(static_meta_plan.class_symbols.len());
-        for sym in &static_meta_plan.class_symbols {
-            class_symbol_data.push(module.declare_data(sym, Linkage::Export, true, false)?);
-        }
+        let has_rust_glue = !bep092_rust_funcs.is_empty()
+            || reach.types.iter().any(|&tid| {
+                matches!(
+                    &program.type_def(tid).1.decl,
+                    baml_bcu::LocalTypeDecl::Class(cls) if cls.rust.is_some()
+                )
+            });
+        let mut decl_descriptor_symbols = |syms: &[String]| -> EmitResult<Vec<DataId>> {
+            let mut counts: FxHashMap<&str, usize> = FxHashMap::default();
+            for sym in syms {
+                *counts.entry(sym.as_str()).or_default() += 1;
+            }
+            let mut out = Vec::with_capacity(syms.len());
+            for (i, sym) in syms.iter().enumerate() {
+                let did = if counts[sym.as_str()] == 1 {
+                    module.declare_data(sym, Linkage::Export, true, false)?
+                } else if has_rust_glue {
+                    return Err(CompileError::Module(format!(
+                        "duplicate native descriptor symbol `{sym}` across distinct packages \
+                         with identical metadata digest"
+                    )));
+                } else {
+                    // Pure-BAML packages sharing identical `.bmeta` digests still need
+                    // distinct local `.bss` descriptor slots without `DuplicateDefinition`.
+                    let local_sym = format!("{sym}__dup{i}");
+                    module.declare_data(&local_sym, Linkage::Local, true, false)?
+                };
+                out.push(did);
+            }
+            Ok(out)
+        };
+
+        let class_symbol_data = decl_descriptor_symbols(&static_meta_plan.class_symbols)?;
+        let enum_symbol_data = decl_descriptor_symbols(&static_meta_plan.enum_symbols)?;
         let class_symbol_slots_data = if class_symbol_data.is_empty() {
             None
         } else {
             Some(module.declare_data("__baml_class_symbol_slots", Linkage::Local, false, false)?)
         };
-
-        let mut enum_symbol_data = Vec::with_capacity(static_meta_plan.enum_symbols.len());
-        for sym in &static_meta_plan.enum_symbols {
-            enum_symbol_data.push(module.declare_data(sym, Linkage::Export, true, false)?);
-        }
         let enum_symbol_slots_data = if enum_symbol_data.is_empty() {
             None
         } else {

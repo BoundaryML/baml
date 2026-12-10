@@ -171,6 +171,7 @@ rust function call_dynamic(x: unknown) -> unknown throws unknown
         external_crates: BTreeSet::new(),
         emit_scaffolds: true,
         implicit_gc_fallback: false,
+        lang_package: None,
     };
 
     let ws = generate_workspace("native_pkg", bcu, &dep_metas, &opts)
@@ -222,6 +223,7 @@ fn real_baml_stdlib_generates_and_cargo_checks() {
         // Some stdlib functions have not yet been migrated to explicit `//rust:gc`
         // for BEP-092 v4 owned-vs-gc rules; promote them cleanly to stress-test all ~458 fns.
         implicit_gc_fallback: true,
+        lang_package: Some(LangPackage::Baml),
     };
 
     let ws = generate_workspace("baml", bcu, &dep_metas, &opts)
@@ -260,6 +262,7 @@ fn std_crates_match_baml_stdlib_bcu() {
         external_crates: BTreeSet::from(["baml_runtime".to_string()]),
         emit_scaffolds: true,
         implicit_gc_fallback: true,
+        lang_package: Some(LangPackage::Baml),
     };
 
     let bundle =

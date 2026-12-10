@@ -2651,5 +2651,12 @@ mod tests {
         let compiled =
             compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile ok");
         assert!(!compiled.object.is_empty());
+
+        // Identical `.bmeta` digests across pure-BAML packages must still compile
+        // without Cranelift `DuplicateDefinition` on descriptor `.bss` slots.
+        program.packages[1].meta_digest = [0x11; 32];
+        let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
+            .expect("identical meta_digest pure-BAML packages compile without DuplicateDefinition");
+        assert!(!compiled_same.object.is_empty());
     }
 }

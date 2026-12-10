@@ -1586,27 +1586,34 @@ function main() -> int {
 fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
 
-    // `lib` (`Stdlib` so O2 cross-package inlining triggers) and `app` both have
-    // `relative_source_path == "main.baml"`.
-    let lib = db.add_package("/lib", SourceRootKind::Stdlib, Some("lib"), vec![]);
-    let lib_file = db.add_file(
-        lib,
+    // Two distinct foreign packages (`lib1`, `lib2`, `Stdlib` so O2 cross-package
+    // inlining triggers) and `app` all share `relative_source_path == "main.baml"`.
+    let lib1 = db.add_package("/lib1", SourceRootKind::Stdlib, Some("lib1"), vec![]);
+    let lib1_file = db.add_file(
+        lib1,
         "main.baml",
-        "function helper(x: int) -> int throws never { x + 41 }\n",
+        "function helper1(x: int) -> int throws never { x + 41 }\n",
+    );
+    let lib2 = db.add_package("/lib2", SourceRootKind::Stdlib, Some("lib2"), vec![]);
+    let lib2_file = db.add_file(
+        lib2,
+        "main.baml",
+        "function helper2(x: int) -> int throws never { x + 1 }\n",
     );
     let app = db.add_package(
         "/app",
         SourceRootKind::Workspace,
         Some("app"),
-        vec![("lib", lib)],
+        vec![("lib1", lib1), ("lib2", lib2)],
     );
     let app_file = db.add_file(
         app,
         "/app/main.baml",
-        "function run(n: int) -> int throws never { lib.helper(n) }\n",
+        "function run(n: int) -> int throws never { lib1.helper1(n) + lib2.helper2(n) }\n",
     );
-    assert_no_type_errors(&db, lib_file);
-    assert_no_type_errors(&db, app_file);
+    for f in [lib1_file, lib2_file, app_file] {
+        assert_no_type_errors(&db, f);
+    }
 
     let o2 = lower_package(&db, app, OptLevel::Two)
         .as_ref()
@@ -1622,18 +1629,12 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert!(!run_fn.body.inline_scopes.is_empty());
 
     let resolver = BcuResolver::new(&db, app, o2).expect("BcuResolver::new");
-    let foreign_idx = o2
-        .files
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find_map(|(i, p)| (p == "main.baml").then_some(i))
-        .expect("foreign main.baml entry");
-    assert_eq!(resolver.resolve_file(BcuFileId::new(0)), Some(app_file));
-    assert_eq!(
-        resolver.resolve_file(BcuFileId::new(u32::try_from(foreign_idx).unwrap())),
-        Some(lib_file)
-    );
+    let resolved_files: Vec<Option<SourceFile>> = (0..o2.files.len())
+        .map(|i| resolver.resolve_file(BcuFileId::new(u32::try_from(i).unwrap())))
+        .collect();
+    assert_eq!(resolved_files[0], Some(app_file));
+    assert!(resolved_files[1..].contains(&Some(lib1_file)));
+    assert!(resolved_files[1..].contains(&Some(lib2_file)));
 }
 
 #[test]
@@ -1678,12 +1679,17 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         );
         let app_src = match (b_has_d, b_first) {
             (true, true) => {
-                "function pick(f: bool) -> int { (if (f) { b.from_b() } else { c.from_c() }).value }\n"
+                "let shared = if (true) { b.from_b() } else { c.from_c() }\n\
+                 function pick(f: bool) -> int { (if (f) { b.from_b() } else { c.from_c() }).value }\n"
             }
             (true, false) => {
-                "function pick(f: bool) -> int { (if (f) { c.from_c() } else { b.from_b() }).value }\n"
+                "let shared = if (true) { c.from_c() } else { b.from_b() }\n\
+                 function pick(f: bool) -> int { (if (f) { c.from_c() } else { b.from_b() }).value }\n"
             }
-            (false, _) => "function pick(f: bool) -> int { c.from_c().value }\n",
+            (false, _) => {
+                "let shared = c.from_c()\n\
+                 function pick(f: bool) -> int { c.from_c().value }\n"
+            }
         };
         let app_file = db.add_file(app, "/app/app.baml", app_src);
         for f in [d_file, b_file, c_file, app_file] {
@@ -1693,7 +1699,7 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
     };
 
     // 1. Swapping diamond discovery order produces byte-identical app .bmeta digest
-    //    and a single `Locator::Transitive { digest }` for `d`.
+    //    and a single `Locator::Transitive { digest }` for `d` in both `.bmeta` and `.bcu`.
     let (mut db, d, d_file, _, b_file, c_file, app) = build_diamond(true, true);
     let (db_rev, _, _, _, _, _, app_rev) = build_diamond(true, false);
     let d_digest_v1 = interface_digest(&db, d);
@@ -1706,15 +1712,22 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
         app_meta_v1.payload_digest(),
         export_interface(&db_rev, app_rev).payload_digest()
     );
-    let trans_v1: Vec<_> = app_bcu_v1
-        .dependencies
-        .iter()
-        .filter_map(|l| match l {
-            Locator::Transitive { digest } => Some(*digest),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(trans_v1, vec![d_digest_v1]);
+    let transitive_digests = |deps: &[Locator]| -> Vec<_> {
+        deps.iter()
+            .filter_map(|l| match l {
+                Locator::Transitive { digest } => Some(*digest),
+                _ => None,
+            })
+            .collect()
+    };
+    assert_eq!(
+        transitive_digests(&app_meta_v1.dependencies),
+        vec![d_digest_v1]
+    );
+    assert_eq!(
+        transitive_digests(&app_bcu_v1.dependencies),
+        vec![d_digest_v1]
+    );
 
     // 2. When `b` drops its edge to `d` while `c` still reaches `d`, importing `app`'s
     //    `.bmeta` and resolving `app`'s `.bcu` still bind `d` purely by digest.
@@ -1727,7 +1740,16 @@ fn diamond_transitive_locator_unifies_propagates_and_is_route_invariant() {
             *digest = interface_digest(&db_dropped, b_dropped);
         }
     }
-    assert!(import_interface(&db_dropped, app_dropped, &app_meta_rebased).is_ok());
+    let imported = import_interface(&db_dropped, app_dropped, &app_meta_rebased)
+        .expect("import_interface resolves transitive d by digest after b drops its edge");
+    let shared_row = imported
+        .lookup_value(&[], &Name::new("shared"))
+        .expect("exported shared value row");
+    assert!(
+        matches!(&shared_row.ty, baml_type::Ty::Class(head, _) if head.root() == d_dropped && head.name().as_str() == "Token"),
+        "expected imported shared value type to bind to d_dropped.Token, got {:?}",
+        shared_row.ty
+    );
     let resolver = BcuResolver::new(&db_dropped, app_dropped, &app_bcu_v1)
         .expect("BcuResolver resolves transitive d by digest after b drops its edge");
     let d_slot = DepSlot::of_dependency_index(

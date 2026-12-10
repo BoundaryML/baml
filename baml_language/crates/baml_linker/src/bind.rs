@@ -3,7 +3,7 @@
 //! edge table + interface fingerprint, language packages by identity, and
 //! transitive dependencies purely by interface digest.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use baml_linker_types::{Digest, Locator, PackageRecord};
 use bex_vm_types::types::{EdgeKind, PackageKind};
@@ -20,21 +20,37 @@ pub(super) struct Tables {
 
 impl Linker<'_, '_> {
     pub(super) fn bind_all(&self) -> Result<PerPackage<Tables>, LinkError> {
-        let ordinary_by_digest = self.index_ordinary_by_digest();
         PerPackage::try_from_set(self.set, |id, package| {
+            let mut reachable = None;
             Ok(Tables {
-                unit: self.bind(id, &package.unit.dependencies, &ordinary_by_digest)?,
+                unit: self.bind(id, &package.unit.dependencies, &mut reachable)?,
                 tail: match package.tail {
-                    Some(tail) => self.bind(id, &tail.dependencies, &ordinary_by_digest)?,
+                    Some(tail) => self.bind(id, &tail.dependencies, &mut reachable)?,
                     None => Vec::new(),
                 },
             })
         })
     }
 
-    fn index_ordinary_by_digest(&self) -> HashMap<Digest, LinkPackageId> {
-        let mut by_digest = HashMap::new();
-        for id in self.set.ids() {
+    /// Index every ordinary package reachable in `owner`'s transitive dependency
+    /// closure (excluding `owner` itself) by its `.bmeta` content digest.
+    ///
+    /// Maps each digest to `Some(id)` when unique among reachable packages, or
+    /// `None` when two distinct reachable packages share the same digest.
+    fn reachable_ordinary_by_digest(
+        &self,
+        owner: LinkPackageId,
+    ) -> HashMap<Digest, Option<LinkPackageId>> {
+        let mut by_digest: HashMap<Digest, Option<LinkPackageId>> = HashMap::new();
+        let mut visited: HashSet<LinkPackageId> = HashSet::new();
+        let mut queue: VecDeque<LinkPackageId> = VecDeque::new();
+        visited.insert(owner);
+        for edge in &self.set.package(owner).edges {
+            if visited.insert(edge.target) {
+                queue.push_back(edge.target);
+            }
+        }
+        while let Some(id) = queue.pop_front() {
             let pkg = self.set.package(id);
             if matches!(pkg.kind, PackageKind::Ordinary)
                 && let Ok(digest) = baml_artifact::payload_digest(
@@ -42,7 +58,19 @@ impl Linker<'_, '_> {
                     &pkg.record.interface_blob,
                 )
             {
-                by_digest.entry(digest).or_insert(id);
+                by_digest
+                    .entry(digest)
+                    .and_modify(|slot| {
+                        if *slot != Some(id) {
+                            *slot = None;
+                        }
+                    })
+                    .or_insert(Some(id));
+            }
+            for edge in &pkg.edges {
+                if visited.insert(edge.target) {
+                    queue.push_back(edge.target);
+                }
             }
         }
         by_digest
@@ -52,13 +80,14 @@ impl Linker<'_, '_> {
     /// - `Prelude(language)` binds the set's language package by identity.
     /// - `Direct { edge, digest }` locates `edge` in `owner`'s edge table and
     ///   verifies the bound ordinary package's interface payload has `digest`.
-    /// - `Transitive { digest }` binds directly to the ordinary package in the
-    ///   set whose interface payload has `digest`, independent of any route.
+    /// - `Transitive { digest }` binds directly to the unique ordinary package
+    ///   reachable from `owner` whose interface payload has `digest`, independent
+    ///   of any intermediate route.
     fn bind(
         &self,
         owner: LinkPackageId,
         dependencies: &[Locator],
-        ordinary_by_digest: &HashMap<Digest, LinkPackageId>,
+        reachable: &mut Option<HashMap<Digest, Option<LinkPackageId>>>,
     ) -> Result<Vec<LinkPackageId>, LinkError> {
         let owner_name = self.set.name(owner);
         let mut bound = Vec::with_capacity(dependencies.len() + 1);
@@ -108,14 +137,25 @@ impl Linker<'_, '_> {
                     bound.push(edge_entry.target);
                 }
                 Locator::Transitive { digest } => {
-                    let Some(&target) = ordinary_by_digest.get(digest) else {
-                        return Err(LinkError::invalid(format!(
-                            "package `{owner_name}` transitive dependency slot {} with digest \
-                             {digest:02x?} was not found in the link set",
-                            index + 1,
-                        )));
-                    };
-                    bound.push(target);
+                    let by_digest =
+                        reachable.get_or_insert_with(|| self.reachable_ordinary_by_digest(owner));
+                    match by_digest.get(digest) {
+                        Some(Some(target)) => bound.push(*target),
+                        Some(None) => {
+                            return Err(LinkError::invalid(format!(
+                                "package `{owner_name}` transitive dependency slot {} with digest \
+                                 {digest:02x?} is ambiguous across multiple reachable packages",
+                                index + 1,
+                            )));
+                        }
+                        None => {
+                            return Err(LinkError::invalid(format!(
+                                "package `{owner_name}` transitive dependency slot {} with digest \
+                                 {digest:02x?} was not found in its reachable dependency closure",
+                                index + 1,
+                            )));
+                        }
+                    }
                 }
             }
         }

@@ -45,6 +45,11 @@ pub struct BcuModule {
     /// Line-start byte offsets (`[0, pos_after_nl_1, ...]`) for each file in
     /// [`Self::files`], parallel to [`Self::files`].
     pub file_line_starts: Vec<Vec<u32>>,
+    /// Owning dependency slot for each foreign file entry in [`Self::files`]
+    /// (for example, spans pulled in from dependencies by cross-package O2
+    /// inlining), disambiguating identical relative paths such as `main.baml`
+    /// across distinct dependencies.
+    pub foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
     /// Nominal type definitions (`Class` | `Enum` | `Interface` | `RecursiveTypeAlias`).
     ///
     /// `locals` carry [`LocalTypeDef`] (path + runtime declaration metadata omitted
@@ -622,6 +627,11 @@ impl Validator<'_> {
             if starts.first() != Some(&0) || starts.windows(2).any(|w| w[0] >= w[1]) {
                 return Err(BcuValidationError::InvalidFileLineStarts { file_idx });
             }
+        }
+        for &(file_id, dep_slot) in &self.module.foreign_file_owners {
+            let ctx = format!("foreign_file_owner file {}", file_id.raw());
+            self.check_file_id(file_id, &ctx)?;
+            self.check_import_slot(dep_slot, &ctx)?;
         }
 
         // 2. TypeDef table.

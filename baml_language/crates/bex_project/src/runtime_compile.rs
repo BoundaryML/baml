@@ -138,6 +138,7 @@ fn mount_order(
 /// entry for each language package a head names, under the package's fixed
 /// name: the same table an export of a compiled package builds.
 fn projected_interface(
+    mount_name: &Name,
     surface: &bex_vm_types::RuntimeProjectedSurface,
     edges: &IndexMap<Name, bex_vm_types::RuntimeMountEdge>,
     built: &IndexMap<bex_vm_types::RuntimePackageIdentity, PackageInterface<WireName>>,
@@ -460,7 +461,15 @@ fn projected_interface(
         });
     }
     Ok(BcuMeta {
-        claimed: baml_base::ClaimedIdentity::default(),
+        // Tag each projected mount (with_types views and anonymous runtime
+        // classes/enums) with its request-unique mount name so two distinct
+        // runtime objects with identical shapes (e.g. two `reflect.Class.new("Token", {})`)
+        // get distinct digests while one shared object unifies on a single digest.
+        claimed: baml_base::ClaimedIdentity {
+            registry: Some("__runtime_mount".to_owned()),
+            name: Some(mount_name.as_str().to_owned()),
+            ..baml_base::ClaimedIdentity::default()
+        },
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: slots.locators(),
         rows: interface,
@@ -741,7 +750,7 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
                     // Every edge's target is mounted already (`mount_order`),
                     // so its digest is the digest of the root serving it.
                     let interface =
-                        projected_interface(surface, &mount.edges, &built, &|identity| {
+                        projected_interface(&name, surface, &mount.edges, &built, &|identity| {
                             interface_digest(&db, mount_roots[&identity])
                         })
                         .map_err(|diagnostic| vec![diagnostic])?;

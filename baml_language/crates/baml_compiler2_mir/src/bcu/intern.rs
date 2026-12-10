@@ -177,6 +177,7 @@ pub struct ModuleInterner<'db> {
     // cross-package inlining spans).
     pub(super) files: Vec<String>,
     pub(super) file_line_starts: Vec<Vec<u32>>,
+    pub(super) foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
     file_sources: Vec<Option<SourceFile>>,
     file_by_id: FxHashMap<FileId, BcuFileId>,
     file_by_root_path: FxHashMap<(SourceRoot, String), BcuFileId>,
@@ -372,6 +373,7 @@ impl<'db> ModuleInterner<'db> {
             deps: DependencyTable::new(root),
             files,
             file_line_starts,
+            foreign_file_owners: Vec::new(),
             file_sources,
             file_by_id,
             file_by_root_path,
@@ -423,6 +425,9 @@ impl<'db> ModuleInterner<'db> {
         }
 
         // Replay extra files beyond own package's files.
+        interner
+            .foreign_file_owners
+            .clone_from(&module.foreign_file_owners);
         let own_file_count = interner.files.len();
         for (idx, rel_path) in module.files.iter().enumerate().skip(own_file_count) {
             let bcu_id = BcuFileId::new(u32::try_from(idx).expect("files fit u32"));
@@ -510,6 +515,8 @@ impl<'db> ModuleInterner<'db> {
         if self.files.len() > cp.files {
             let drained_paths: Vec<String> = self.files.drain(cp.files..).collect();
             self.file_line_starts.truncate(cp.files);
+            self.foreign_file_owners
+                .retain(|(fid, _)| fid.as_usize() < cp.files);
             extra_files.reserve(self.file_sources.len() - cp.files);
             for (opt_sf, path) in self.file_sources.drain(cp.files..).zip(drained_paths) {
                 let sf = opt_sf.expect("dynamically interned foreign file always has SourceFile");
@@ -744,6 +751,10 @@ impl<'db> ModuleInterner<'db> {
         self.files.push(rel_path.clone());
         self.file_line_starts
             .push(build_line_starts(file.text(self.db)));
+        if file_root != self.root {
+            let dep = self.deps.slot(self.db, file_root);
+            self.foreign_file_owners.push((id, dep));
+        }
         self.file_sources.push(Some(file));
         self.file_by_id.insert(fid, id);
         self.file_by_root_path.insert((file_root, rel_path), id);

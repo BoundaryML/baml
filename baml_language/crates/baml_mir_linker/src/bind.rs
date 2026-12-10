@@ -1,5 +1,7 @@
 //! Phase 1 input validation and dependency locator binding.
 
+use std::collections::VecDeque;
+
 use baml_base::LangPackage;
 use baml_type::wire::{DepSlot, Digest, Locator};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -77,27 +79,12 @@ pub(crate) fn validate_and_bind(
         meta_digests.push(actual);
     }
 
-    // 2. Index ordinary packages by `.bmeta` content digest for pure content-addressed
-    //    `Locator::Transitive { digest }` resolution, then bind each package's slots.
-    let mut ordinary_by_digest: FxHashMap<Digest, PackageIdx> = FxHashMap::default();
-    for (pkg_index, (input, &digest)) in inputs.iter().zip(&meta_digests).enumerate() {
-        if matches!(input.kind, PackageKind::Ordinary) {
-            ordinary_by_digest
-                .entry(digest)
-                .or_insert_with(|| PackageIdx::of(pkg_index));
-        }
-    }
-
+    // 2. Bind each package's dependency slots (scoping `Locator::Transitive` to
+    //    each owner's reachable dependency closure and rejecting ambiguous digests).
     let mut bound_all = Vec::with_capacity(inputs.len());
     for (pkg_index, input) in inputs.iter().enumerate() {
         let owner = PackageIdx::of(pkg_index);
-        let bound = bind_package_deps(
-            inputs,
-            &meta_digests,
-            &ordinary_by_digest,
-            owner,
-            &input.module.dependencies,
-        )?;
+        let bound = bind_package_deps(inputs, &meta_digests, owner, &input.module.dependencies)?;
         bound_all.push(bound);
     }
 
@@ -111,14 +98,53 @@ fn find_language_package(inputs: &[MirPackageInput<'_>], lang: LangPackage) -> O
         .find_map(|(i, pkg)| (pkg.kind == PackageKind::Language(lang)).then(|| PackageIdx::of(i)))
 }
 
+/// Index every ordinary package reachable in `owner`'s transitive dependency
+/// closure (excluding `owner` itself) by `.bmeta` digest, mapping each digest
+/// to `Some(idx)` when unique or `None` when ambiguous across distinct packages.
+fn reachable_ordinary_by_digest(
+    inputs: &[MirPackageInput<'_>],
+    meta_digests: &[Digest],
+    owner: PackageIdx,
+) -> FxHashMap<Digest, Option<PackageIdx>> {
+    let mut by_digest: FxHashMap<Digest, Option<PackageIdx>> = FxHashMap::default();
+    let mut visited: FxHashSet<PackageIdx> = FxHashSet::default();
+    let mut queue: VecDeque<PackageIdx> = VecDeque::new();
+    visited.insert(owner);
+    for edge in &inputs[owner.as_usize()].edges {
+        if visited.insert(edge.target) {
+            queue.push_back(edge.target);
+        }
+    }
+    while let Some(idx) = queue.pop_front() {
+        let input = &inputs[idx.as_usize()];
+        if matches!(input.kind, PackageKind::Ordinary) {
+            let digest = meta_digests[idx.as_usize()];
+            by_digest
+                .entry(digest)
+                .and_modify(|slot| {
+                    if *slot != Some(idx) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(idx));
+        }
+        for edge in &input.edges {
+            if visited.insert(edge.target) {
+                queue.push_back(edge.target);
+            }
+        }
+    }
+    by_digest
+}
+
 fn bind_package_deps(
     inputs: &[MirPackageInput<'_>],
     meta_digests: &[Digest],
-    ordinary_by_digest: &FxHashMap<Digest, PackageIdx>,
     owner: PackageIdx,
     dependencies: &[Locator],
 ) -> Result<Vec<PackageIdx>, MirLinkError> {
     let owner_input = &inputs[owner.as_usize()];
+    let mut reachable: Option<FxHashMap<Digest, Option<PackageIdx>>> = None;
     let mut bound = Vec::with_capacity(dependencies.len() + 1);
     // DepSlot(0) = SELF.
     bound.push(owner);
@@ -164,14 +190,26 @@ fn bind_package_deps(
                 bound.push(target_idx);
             }
             Locator::Transitive { digest } => {
-                let target_idx = *ordinary_by_digest.get(digest).ok_or_else(|| {
-                    MirLinkError::MissingTransitiveDependency {
-                        package: owner_input.display_name.clone(),
-                        slot: current_slot.0,
-                        digest: *digest,
+                let by_digest = reachable.get_or_insert_with(|| {
+                    reachable_ordinary_by_digest(inputs, meta_digests, owner)
+                });
+                match by_digest.get(digest) {
+                    Some(Some(target_idx)) => bound.push(*target_idx),
+                    Some(None) => {
+                        return Err(MirLinkError::AmbiguousTransitiveDependency {
+                            package: owner_input.display_name.clone(),
+                            slot: current_slot.0,
+                            digest: *digest,
+                        });
                     }
-                })?;
-                bound.push(target_idx);
+                    None => {
+                        return Err(MirLinkError::MissingTransitiveDependency {
+                            package: owner_input.display_name.clone(),
+                            slot: current_slot.0,
+                            digest: *digest,
+                        });
+                    }
+                }
             }
         }
     }

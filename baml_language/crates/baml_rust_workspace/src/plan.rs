@@ -486,11 +486,7 @@ impl<'a> Planner<'a> {
         opts: &'a CodegenOptions,
     ) -> Self {
         let pkg_slug = cargo_slug(pkg_name);
-        let self_lang = LangPackage::ALL
-            .iter()
-            .copied()
-            .find(|lp| lp.manifest_name() == pkg_name);
-        let pkg_symbol_id = mangle_package_id(self_lang, &bcu.meta_digest);
+        let pkg_symbol_id = mangle_package_id(opts.lang_package, &bcu.meta_digest);
 
         let dep_module_roots: Vec<Vec<String>> = bcu
             .dependencies

@@ -45,6 +45,7 @@ pub enum BcuResolveError {
     MissingPrelude(baml_base::LangPackage),
     MissingEdge { from: String, edge: Name },
     MissingTransitiveDependency { slot: u32, digest: Digest },
+    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
 }
 
 impl std::fmt::Display for BcuResolveError {
@@ -62,6 +63,10 @@ impl std::fmt::Display for BcuResolveError {
             Self::MissingTransitiveDependency { slot, digest } => write!(
                 f,
                 "transitive dependency slot {slot} with digest {digest:02x?} not found in dependency closure"
+            ),
+            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
+                f,
+                "transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
             ),
         }
     }
@@ -306,7 +311,7 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         let lang = lang_roots(db);
         let mut slot_roots = Vec::with_capacity(module.dependencies.len() + 1);
         slot_roots.push(root); // DepSlot::SELF
-        let mut transitive_by_digest: Option<FxHashMap<Digest, SourceRoot>> = None;
+        let mut transitive_by_digest: Option<FxHashMap<Digest, Option<SourceRoot>>> = None;
 
         for (index, locator) in module.dependencies.iter().enumerate() {
             let bound = match locator {
@@ -326,12 +331,22 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                             db, root,
                         )
                     });
-                    *index_map
-                        .get(digest)
-                        .ok_or(BcuResolveError::MissingTransitiveDependency {
-                            slot: DepSlot::of_dependency_index(index).0,
-                            digest: *digest,
-                        })?
+                    let slot = DepSlot::of_dependency_index(index).0;
+                    match index_map.get(digest) {
+                        Some(Some(target)) => *target,
+                        Some(None) => {
+                            return Err(BcuResolveError::AmbiguousTransitiveDependency {
+                                slot,
+                                digest: *digest,
+                            });
+                        }
+                        None => {
+                            return Err(BcuResolveError::MissingTransitiveDependency {
+                                slot,
+                                digest: *digest,
+                            });
+                        }
+                    }
                 }
             };
             slot_roots.push(bound);
@@ -358,19 +373,41 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                 own_path_to_file.insert(relative_source_path(db, file), file);
             }
 
-            // Own package files always occupy the leading prefix `0..own_file_count`.
-            // Entries beyond `own_file_count` are foreign files (e.g. from cross-package
-            // O2 inlining spans) and MUST resolve against foreign roots rather than
-            // colliding with an own file that happens to share the same relative path
-            // (such as `/app/main.baml` vs `/lib/main.baml`).
+            let mut foreign_owner_by_file: FxHashMap<usize, SourceRoot> = FxHashMap::default();
+            for &(fid, dep) in &self.module.foreign_file_owners {
+                if let Some(&owner) = self.slot_roots.get(dep.0 as usize) {
+                    foreign_owner_by_file.insert(fid.as_usize(), owner);
+                }
+            }
+            let mut per_owner_files: FxHashMap<SourceRoot, FxHashMap<String, SourceFile>> =
+                FxHashMap::default();
+
+            // Own package files occupy the leading prefix `0..own_file_count`.
+            // Foreign files with an explicit `foreign_file_owners` entry resolve
+            // strictly inside their owning dependency root so two dependencies
+            // sharing `main.baml` never collide.
             let own_file_count = root_files.len().min(self.module.files.len());
             let mut resolved: Vec<Option<SourceFile>> = Vec::with_capacity(self.module.files.len());
-            for rel in &self.module.files[..own_file_count] {
-                resolved.push(own_path_to_file.get(rel).copied());
+            for (idx, rel) in self.module.files.iter().enumerate() {
+                if let Some(&owner) = foreign_owner_by_file.get(&idx) {
+                    let owner_map = per_owner_files.entry(owner).or_insert_with(|| {
+                        owner
+                            .files(db)
+                            .iter()
+                            .map(|&f| (relative_source_path(db, f), f))
+                            .collect()
+                    });
+                    resolved.push(owner_map.get(rel).copied());
+                } else if idx < own_file_count {
+                    resolved.push(own_path_to_file.get(rel).copied());
+                } else {
+                    resolved.push(None);
+                }
             }
 
-            let has_foreign_slots = own_file_count < self.module.files.len();
-            if has_foreign_slots || resolved.iter().any(Option::is_none) {
+            // Fallback for unowned foreign slots (e.g., synthetic fixtures without
+            // `foreign_file_owners`).
+            if resolved.iter().any(Option::is_none) {
                 let mut foreign_path_to_file: FxHashMap<String, SourceFile> = FxHashMap::default();
                 for &dep_root in &self.slot_roots[1..] {
                     if dep_root == self.root {
@@ -404,16 +441,10 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
                     })
                 };
 
-                for (slot, rel) in resolved
-                    .iter_mut()
-                    .zip(&self.module.files[..own_file_count])
-                {
-                    if slot.is_none() {
+                for (idx, (slot, rel)) in resolved.iter_mut().zip(&self.module.files).enumerate() {
+                    if slot.is_none() && !foreign_owner_by_file.contains_key(&idx) {
                         *slot = resolve_foreign(rel);
                     }
-                }
-                for rel in &self.module.files[own_file_count..] {
-                    resolved.push(resolve_foreign(rel));
                 }
             }
 

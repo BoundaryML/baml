@@ -13,7 +13,7 @@ use baml_compiler_diagnostics::{
     runtime_type::{self, InvalidIdentifierKind},
 };
 use baml_type::{normalize, normalize::TypeContext};
-use bex_heap::TlabHolder;
+use bex_heap::{TlabHolder, WeakHeapRef as _};
 use bex_vm_types::{
     DeclPath, FnPath, HeapPtr, Interface, Object, RealizedTy, RootHaver, RootVisitor, Ty,
     TyTemplate,
@@ -1036,7 +1036,11 @@ impl BamlClassPackage for PackageReflectImpl {
         artifact: &Value,
         packages: &IndexMap<bex_str::BexStr, Value>,
     ) -> NativeCallResult {
-        let PinnedArtifact { artifact, pins } = match take_compile_artifact(
+        let PinnedArtifact {
+            artifact,
+            pins,
+            mount_pins,
+        } = match take_compile_artifact(
             vm,
             *artifact,
             "reflect.Package._finish received an invalid artifact",
@@ -1052,6 +1056,14 @@ impl BamlClassPackage for PackageReflectImpl {
             Ok(dependencies) => dependencies,
             Err(message) => return invalid_argument(vm, message).into(),
         };
+        let mount_digests: Vec<_> = mount_pins
+            .iter()
+            .filter_map(|(digest, handle)| {
+                vm.heap
+                    .resolve_handle_ptr(handle.slab_key())
+                    .map(|ptr| (*digest, ptr))
+            })
+            .collect();
         let package = Package {
             name: baml_type::Name::new(baml_type::RESERVED_USER_PACKAGE),
             kind: PackageKind::Ordinary,
@@ -1082,7 +1094,7 @@ impl BamlClassPackage for PackageReflectImpl {
             package_ptr,
             super::graft::LoadTarget::Package,
             &artifact.emitted,
-            &artifact.mount_digests,
+            &mount_digests,
             &[],
         ) {
             Ok(loaded) => loaded,

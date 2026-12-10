@@ -184,9 +184,18 @@ pub enum MirLinkError {
     },
 
     #[error(
-        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} not found in link set"
+        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} not found in reachable dependency closure"
     )]
     MissingTransitiveDependency {
+        package: Name,
+        slot: u32,
+        digest: Digest,
+    },
+
+    #[error(
+        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
+    )]
+    AmbiguousTransitiveDependency {
         package: Name,
         slot: u32,
         digest: Digest,
