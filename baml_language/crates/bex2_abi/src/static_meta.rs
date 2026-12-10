@@ -390,6 +390,10 @@ pub struct StaticInterfaceDesc {
     pub assoc_count: u16,
     /// Declared associated type names in declaration order (indexed by `AssocIndex`).
     pub assoc_names: Vec<String>,
+    /// Declared direct super-interface requirements (`interface A requires B<...>`).
+    /// Type parameter refs `0..type_args` refer to this interface's generic params;
+    /// `type_args..type_args + assoc_count` refer to `Self.<Assoc>` pins.
+    pub requires: Vec<StaticInterfaceBoundDesc>,
     pub structural_default: Option<StructuralInterface>,
     pub method_names: Vec<String>,
     /// Per-method default function index into [`StaticProgramMetadata::functions`].
@@ -483,10 +487,12 @@ pub enum StaticTypeDesc {
     Type,
     /// Template placeholder for an enclosing/rule generic type parameter slot.
     TypeArgRef(u32),
-    /// Symbolic associated-type projection `(base as Interface).member`.
+    /// Symbolic associated-type projection `(base as Interface<args>).member`.
     AssociatedTypeProjection {
         base: u32,
         iface_idx: u32,
+        iface_args: Vec<u32>,
+        iface_assoc: Vec<(String, u32)>,
         member: String,
     },
 }

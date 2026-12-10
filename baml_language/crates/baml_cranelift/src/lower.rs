@@ -3333,6 +3333,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
 
                 let mut eval_type_args = Vec::with_capacity(lam_type_arity);
+                let mut bound_type_args_count: usize = 0;
                 if lam_type_arity > 0 {
                     if !type_arg_templates.is_empty() {
                         if type_arg_templates.len() < lam_required_incoming {
@@ -3344,6 +3345,7 @@ impl<'a> FuncLowerer<'a, '_> {
                                 ),
                             ));
                         }
+                        bound_type_args_count = type_arg_templates.len().min(lam_type_arity);
                         let mut unknown_ty: Option<GcVal> = None;
                         for ti in 0..lam_type_arity {
                             let tv = if let Some(tmpl) = type_arg_templates.get(ti) {
@@ -3354,6 +3356,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             eval_type_args.push(tv);
                         }
                     } else if self.type_arg_vars.len() >= lam_required_incoming {
+                        bound_type_args_count = self.type_arg_vars.len().min(lam_type_arity);
                         let mut unknown_ty: Option<GcVal> = None;
                         for ti in 0..lam_type_arity {
                             let tv = if let Some(&var) = self.type_arg_vars.get(ti) {
@@ -3377,7 +3380,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 let raw_fn_ptr = self
                     .load_lambda_func_ptr(lam_cfid)
                     .unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
-                let layout_id = self.builder.ins().iconst(types::I64, 0);
+                let encoded_layout =
+                    i64::from(u16::try_from(bound_type_args_count).unwrap_or(u16::MAX))
+                        | (1i64 << 16);
+                let layout_id = self.builder.ins().iconst(types::I64, encoded_layout);
                 Ok(self.call_rt_out(
                     self.symbols.runtime.alloc_closure.call_target(),
                     &[
@@ -5024,17 +5030,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
                 ..
             } => {
-                if layout.0.iter().any(Option::is_some) {
-                    return Err(self.unsupported(
-                        "Terminator::CallValue",
-                        "named/optional keyword CallLayout on indirect call not yet supported in AOT",
-                    ));
-                }
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
                 let effective_len = args.len().saturating_sub(usize::from(*has_trace));
                 let value_arg_ops = &args[..effective_len];
                 let callee_val = self.lower_operand(callee, eff_unwind)?;
-                let res = self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?;
+                let res = if layout.0.iter().any(Option::is_some) {
+                    self.lower_indirect_call_with_layout(
+                        callee_val,
+                        value_arg_ops,
+                        layout,
+                        eff_unwind,
+                    )?
+                } else {
+                    self.lower_indirect_call(callee_val, &[], value_arg_ops, eff_unwind)?
+                };
                 self.write_place(destination, res, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[target.0], &[]);
             }
@@ -6408,6 +6417,78 @@ impl<'a> FuncLowerer<'a, '_> {
         res
     }
 
+    /// Lowers an indirect `Terminator::CallValue` carrying named/optional slots in
+    /// `layout` via the scheduler-safe 2-step sequence (ZERO Rust frames on
+    /// `BexTaskStack` while the callee executes):
+    /// 1. `baml_rt_call_value_prepare(m, callee, args, argc, layout_ptr, layout_len, &out_args_arr, &out_ta_arr) -> trampoline_ptr`
+    /// 2. Non-allocating `baml_rt_array_raw_slice` + `call_indirect(trampoline_ptr, ...)`.
+    fn lower_indirect_call_with_layout(
+        &mut self,
+        callee_val: GcVal,
+        value_arg_ops: &[Operand],
+        layout: &baml_type::CallLayout,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<GcVal, UnsupportedMir> {
+        let mut eval_args = Vec::with_capacity(value_arg_ops.len());
+        for op in value_arg_ops {
+            eval_args.push(self.lower_operand(op, unwind)?);
+        }
+
+        let encoded = crate::reach::encode_call_layout(layout);
+        let blob_idx = self.reach.raw_bytes_index(&encoded);
+        let layout_ptr = self.data_addr(self.symbols.raw_bytes_data[blob_idx]);
+        let layout_len = self
+            .builder
+            .ins()
+            .iconst(types::I64, i64::try_from(encoded.len()).unwrap());
+
+        let (trampoline_ptr, args_arr_slot, ta_arr_slot) = self.call_rt_i64_out2(
+            self.symbols.runtime.call_value_prepare.call_target(),
+            &[
+                RtArg::Mutator,
+                RtArg::Val(callee_val),
+                RtArg::ValSliceWithLen(&eval_args),
+                RtArg::Raw(layout_ptr),
+                RtArg::Raw(layout_len),
+            ],
+        );
+        self.emit_exception_check(unwind);
+
+        let args_arr_val = self.load_value_from_slot(args_arr_slot);
+        let ta_arr_val = self.load_value_from_slot(ta_arr_slot);
+        let argc_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let argc_addr = self.builder.ins().stack_addr(types::I64, argc_slot, 0);
+        let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
+
+        let slice_target = self.symbols.runtime.array_raw_slice.call_target();
+        let argv_ptr = self.call_rt_scalar(
+            slice_target,
+            &[RtArg::Val(args_arr_val), RtArg::Raw(argc_addr)],
+        );
+        let mem = MemFlagsData::trusted();
+        let argc = self.builder.ins().load(types::I64, mem, argc_addr, 0);
+
+        let ta_ptr = self.call_rt_scalar(
+            slice_target,
+            &[RtArg::Val(ta_arr_val), RtArg::Raw(nta_addr)],
+        );
+        let nta = self.builder.ins().load(types::I64, mem, nta_addr, 0);
+
+        let ret_val =
+            self.call_indirect_trampoline_raw(trampoline_ptr, argv_ptr, argc, ta_ptr, nta);
+        self.emit_exception_check(unwind);
+        Ok(ret_val)
+    }
+
     fn lower_indirect_call(
         &mut self,
         callee_val: GcVal,
@@ -6415,19 +6496,17 @@ impl<'a> FuncLowerer<'a, '_> {
         value_arg_ops: &[Operand],
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        const MAX_CALLABLE_TYPE_ARGS: usize = 16;
-
         let mut eval_args = Vec::with_capacity(value_arg_ops.len());
         for op in value_arg_ops {
             eval_args.push(self.lower_operand(op, unwind)?);
         }
 
-        let ta_slot = self.alloc_out_value_array_slot(MAX_CALLABLE_TYPE_ARGS);
-        let ta_base = self.builder.ins().stack_addr(types::I64, ta_slot, 0);
-        let ta_cap = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::try_from(MAX_CALLABLE_TYPE_ARGS).unwrap());
+        let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            8,
+            3,
+        ));
+        let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
 
         let done_bb = self.builder.create_block();
         let done_res = self.append_gc_block_param(done_bb);
@@ -6479,8 +6558,12 @@ impl<'a> FuncLowerer<'a, '_> {
             self.call_indirect_trampoline_with_targs(clo_fn, &clo_args, None, type_arg_vals);
         self.builder.ins().jump(done_bb, &[clo_res.as_block_arg()]);
 
-        // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + bound `type_args`
+        // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + arbitrary-length bound `type_args`
         self.builder.switch_to_block(bm_bb);
+        let bm_ta_arr = self.call_rt_out(
+            self.symbols.runtime.callable_type_args.call_target(),
+            &[RtArg::Mutator, RtArg::Val(callee_val)],
+        );
         let (recv, bm_fn) = self.no_safepoint(|ns| {
             let (_, cp) = ns.unpack_val(callee_val);
             let recv =
@@ -6493,27 +6576,30 @@ impl<'a> FuncLowerer<'a, '_> {
             );
             (recv, bm_fn)
         });
-        let bm_nta = self.call_rt_scalar(
-            self.symbols.runtime.callable_type_args.call_target(),
-            &[
-                RtArg::Payload(callee_val),
-                RtArg::Raw(ta_base),
-                RtArg::Raw(ta_cap),
-            ],
-        );
+        let slice_target = self.symbols.runtime.array_raw_slice.call_target();
+        let bm_ta_ptr =
+            self.call_rt_scalar(slice_target, &[RtArg::Val(bm_ta_arr), RtArg::Raw(nta_addr)]);
+        let bm_nta = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), nta_addr, 0);
         let mut bm_args = Vec::with_capacity(eval_args.len() + 1);
         bm_args.push(recv);
         bm_args.extend_from_slice(&eval_args);
         let bm_res = self.call_indirect_trampoline_with_targs(
             bm_fn,
             &bm_args,
-            Some((ta_base, bm_nta)),
+            Some((bm_ta_ptr, bm_nta)),
             type_arg_vals,
         );
         self.builder.ins().jump(done_bb, &[bm_res.as_block_arg()]);
 
-        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]` + bound `type_args`
+        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]` + arbitrary-length bound `type_args`
         self.builder.switch_to_block(raw_bb);
+        let raw_ta_arr = self.call_rt_out(
+            self.symbols.runtime.callable_type_args.call_target(),
+            &[RtArg::Mutator, RtArg::Val(callee_val)],
+        );
         let raw_fn = self.no_safepoint(|ns| {
             let (_, cp) = ns.unpack_val(callee_val);
             ns.ins().load(
@@ -6523,18 +6609,18 @@ impl<'a> FuncLowerer<'a, '_> {
                 i32::try_from(RAW_FUNCTION_ENTRY_OFFSET).unwrap(),
             )
         });
-        let raw_nta = self.call_rt_scalar(
-            self.symbols.runtime.callable_type_args.call_target(),
-            &[
-                RtArg::Payload(callee_val),
-                RtArg::Raw(ta_base),
-                RtArg::Raw(ta_cap),
-            ],
+        let raw_ta_ptr = self.call_rt_scalar(
+            slice_target,
+            &[RtArg::Val(raw_ta_arr), RtArg::Raw(nta_addr)],
         );
+        let raw_nta = self
+            .builder
+            .ins()
+            .load(types::I64, MemFlagsData::trusted(), nta_addr, 0);
         let raw_res = self.call_indirect_trampoline_with_targs(
             raw_fn,
             &eval_args,
-            Some((ta_base, raw_nta)),
+            Some((raw_ta_ptr, raw_nta)),
             type_arg_vals,
         );
         self.builder.ins().jump(done_bb, &[raw_res.as_block_arg()]);

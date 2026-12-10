@@ -52,8 +52,9 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        CompiledFuncId, ReachableSet, TypeKey, format_func_display_name, realized_ty_to_type_key,
-        runtime_ty_to_type_key, template_to_type_key,
+        CompiledFuncId, ReachableSet, TypeKey, format_func_display_name,
+        interface_req_ty_to_type_key, realized_ty_to_type_key, runtime_ty_to_type_key,
+        template_to_type_key,
     },
     symbols::{ClassHookFuncs, CompiledSymbols},
 };
@@ -412,26 +413,57 @@ pub(crate) fn prepare_static_metadata(
         });
     }
 
-    let extract_sig = |sig_opt: &Option<baml_bcu::mir::RuntimeSignature>| match sig_opt {
+    let extract_sig = |mir_fn: &baml_bcu::mir::MirFunction| match &mir_fn.signature {
         Some(sig) => {
             let ps: Vec<StaticParamDesc> = sig
                 .param_names
                 .iter()
                 .enumerate()
-                .map(|(i, pname)| StaticParamDesc {
-                    name: pname.clone(),
-                    is_kwarg: sig.param_has_default.get(i).copied().unwrap_or(false),
-                    ty_idx: sig
-                        .param_types
-                        .get(i)
-                        .map_or(unknown_ty_idx, &lookup_template_ty),
+                .map(|(i, pname)| {
+                    let is_kwarg = mir_fn.layout.0.get(i).map_or_else(
+                        || sig.param_has_default.get(i).copied().unwrap_or(false),
+                        Option::is_some,
+                    );
+                    StaticParamDesc {
+                        name: pname.clone(),
+                        is_kwarg,
+                        ty_idx: sig
+                            .param_types
+                            .get(i)
+                            .map_or(unknown_ty_idx, &lookup_template_ty),
+                    }
                 })
                 .collect();
             let r = lookup_template_ty(&sig.return_type);
             let th = lookup_template_ty(&sig.throws_type);
             (sig.docstring.clone(), ps, Some(r), Some(th))
         }
-        None => (None, Vec::new(), None, None),
+        None => {
+            let ps: Vec<StaticParamDesc> = if !mir_fn.layout.0.is_empty() {
+                mir_fn
+                    .layout
+                    .0
+                    .iter()
+                    .map(|slot| StaticParamDesc {
+                        name: slot
+                            .as_ref()
+                            .map(|n| n.as_str().to_owned())
+                            .unwrap_or_default(),
+                        is_kwarg: slot.is_some(),
+                        ty_idx: unknown_ty_idx,
+                    })
+                    .collect()
+            } else {
+                (0..mir_fn.arity)
+                    .map(|_| StaticParamDesc {
+                        name: String::new(),
+                        is_kwarg: false,
+                        ty_idx: unknown_ty_idx,
+                    })
+                    .collect()
+            };
+            (None, ps, None, None)
+        }
     };
 
     // 3. Static RawFunctionObjects (first-class function values, bound-method
@@ -460,7 +492,7 @@ pub(crate) fn prepare_static_metadata(
                 false,
             ),
         };
-        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&lf.body.signature);
+        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&lf.body);
         let idx = u32::try_from(functions.len()).expect("static func count fits u32");
         functions.push(StaticFuncDesc {
             pkg_idx: pkg_idx.raw(),
@@ -644,6 +676,28 @@ pub(crate) fn prepare_static_metadata(
             .iter()
             .map(|(n, _)| n.as_str().to_owned())
             .collect();
+        let lookup_req_ty = |ty: &baml_bcu::mir::RuntimeTy| -> u32 {
+            let k = interface_req_ty_to_type_key(program, tid, iface, ty);
+            reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
+                u32::try_from(i).expect("type idx fits u32")
+            })
+        };
+        let requires: Vec<StaticInterfaceBoundDesc> = iface
+            .requires
+            .iter()
+            .filter_map(|req| {
+                let &ri = interface_idx.get(&req.name)?;
+                Some(StaticInterfaceBoundDesc {
+                    iface_idx: ri,
+                    args_ty_indices: req.generics.iter().map(&lookup_req_ty).collect(),
+                    assoc_bindings: req
+                        .associated_types
+                        .iter()
+                        .map(|(m, ty)| (lookup_assoc_idx(req.name, m.as_str()), lookup_req_ty(ty)))
+                        .collect(),
+                })
+            })
+            .collect();
         interfaces.push(StaticInterfaceDesc {
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
@@ -653,6 +707,7 @@ pub(crate) fn prepare_static_metadata(
             field_count: u16::try_from(iface.fields.len()).expect("interface field_count fits u16"),
             assoc_count: u16::try_from(assoc_names.len()).expect("interface assoc_count fits u16"),
             assoc_names,
+            requires,
             structural_default: iface.structural_default.as_ref().map(|(kind, _)| *kind),
             method_names,
             default_fn_indices,
@@ -680,7 +735,7 @@ pub(crate) fn prepare_static_metadata(
             crate::reach::CompiledFuncKey::Lambda { root, .. } => *root,
         };
         let (pkg_idx, _) = program.func(root_fid);
-        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&mir_fn.signature);
+        let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(mir_fn);
         let idx = u32::try_from(functions.len()).expect("static func count fits u32");
         functions.push(StaticFuncDesc {
             pkg_idx: pkg_idx.raw(),
@@ -802,11 +857,26 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::AssociatedTypeProjection {
                 base,
                 iface,
+                iface_args,
+                iface_assoc,
                 member,
             } => match interface_idx.get(iface) {
                 Some(&ii) => StaticTypeDesc::AssociatedTypeProjection {
                     base: u32::try_from(reach.type_index(base)).expect("type index fits u32"),
                     iface_idx: ii,
+                    iface_args: iface_args
+                        .iter()
+                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
+                        .collect(),
+                    iface_assoc: iface_assoc
+                        .iter()
+                        .map(|(n, t)| {
+                            (
+                                n.clone(),
+                                u32::try_from(reach.type_index(t)).expect("type index fits u32"),
+                            )
+                        })
+                        .collect(),
                     member: member.clone(),
                 },
                 None => StaticTypeDesc::Unknown,
