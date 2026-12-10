@@ -35,6 +35,7 @@ use baml_compiler2_ast::ExprId;
 use baml_type::interned::{InferInterface, InferTy, Ty, TyVocabulary};
 
 use super::InferenceContext;
+use crate::impls::ResolvedImplFacts;
 
 /// Why a type must implement an interface, which decides what proves it.
 ///
@@ -233,7 +234,7 @@ pub(super) struct InterfaceInstantiation {
 /// The one impl selection confirmed, with the instantiation of its own
 /// parameters that confirms it.
 type ConfirmedImpl<'db> = (
-    &'db crate::impls::ImplFacts<'db>,
+    ResolvedImplFacts<'db>,
     rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 );
 
@@ -606,7 +607,7 @@ impl<'db> InferenceContext<'db> {
             subject: subject.clone(),
             interface: interface.clone(),
         });
-        self.register_impl_bound_obligations(facts, &instantiation, at, &nested);
+        self.register_impl_bound_obligations(&facts, &instantiation, at, &nested);
         Selection::Confirmed
     }
 
@@ -623,10 +624,10 @@ impl<'db> InferenceContext<'db> {
         interface: &InferInterface,
     ) -> Result<Option<ConfirmedImpl<'db>>, Selection> {
         let candidates = crate::impls::impl_candidates(self.db, goal, &interface.name);
-        let mut applicable: Option<&'db crate::impls::ImplFacts<'db>> = None;
+        let mut applicable = None;
         for facts in candidates {
             let probe = self.probe();
-            let applies = self.confirm_impl(goal, interface, facts).is_some();
+            let applies = self.confirm_impl(goal, interface, &facts).is_some();
             self.rollback_probe(probe);
             if applies {
                 if applicable.is_some() {
@@ -655,7 +656,7 @@ impl<'db> InferenceContext<'db> {
             return Err(Selection::NoCandidate);
         };
         let instantiation = self
-            .confirm_impl(goal, interface, facts)
+            .confirm_impl(goal, interface, &facts)
             .expect("the unique applicable candidate re-confirms");
         Ok(Some((facts, instantiation)))
     }
@@ -1008,7 +1009,7 @@ impl<'db> InferenceContext<'db> {
     /// confirmed for.
     fn register_impl_bound_obligations(
         &mut self,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &ResolvedImplFacts<'_>,
         instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
         at: ExprId,
         required_for: &[RequiredFor],
@@ -1017,7 +1018,7 @@ impl<'db> InferenceContext<'db> {
             !required_for.is_empty(),
             "a header bound is required for the goal its impl was confirmed for"
         );
-        for (param, bounds) in &facts.generic_params {
+        for (param, bounds) in facts.generic_params() {
             let Some(arg) = instantiation.get(param) else {
                 continue;
             };
@@ -1044,14 +1045,14 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         goal: &Ty,
         interface: &InferInterface,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &ResolvedImplFacts<'_>,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
-        if facts.interface.generics.len() != interface.generics.len() {
+        if facts.interface().generics.len() != interface.generics.len() {
             return None;
         }
         let instantiation = self.confirm_impl_subject(goal, facts)?;
         for (pattern, requested) in facts
-            .interface
+            .interface()
             .generics
             .iter()
             .zip(interface.generics.iter())
@@ -1062,22 +1063,22 @@ impl<'db> InferenceContext<'db> {
         }
         for (name, requested) in &interface.associated_types {
             let supplied = facts
-                .associated_types
+                .associated_types()
                 .iter()
                 .find(|(declared, _)| declared == name)
                 .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
                     let implemented = InferInterface::new(
-                        facts.interface.name.clone(),
+                        facts.interface().name.clone(),
                         facts
-                            .interface
+                            .interface()
                             .generics
                             .iter()
                             .map(|ty| ty.substitute_bindings(&instantiation))
                             .collect::<Vec<_>>()
                             .into_boxed_slice(),
                         facts
-                            .interface
+                            .interface()
                             .associated_types
                             .iter()
                             .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
@@ -1123,21 +1124,21 @@ impl<'db> InferenceContext<'db> {
     fn confirm_impl_subject(
         &mut self,
         goal: &Ty,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &ResolvedImplFacts<'_>,
     ) -> Option<rustc_hash::FxHashMap<baml_type::ParamTy, Ty>> {
-        if let InferTy::TypeVar(param) = facts.for_ty_pattern.kind()
-            && facts.generic_params.iter().any(|(p, _)| p == param)
+        if let InferTy::TypeVar(param) = facts.for_ty_pattern().kind()
+            && facts.generic_params().iter().any(|(p, _)| p == param)
             && !crate::impls::is_concrete_receiver(goal)
         {
             return None;
         }
         let instantiation: rustc_hash::FxHashMap<baml_type::ParamTy, Ty> = facts
-            .generic_params
+            .generic_params()
             .iter()
             .map(|(param, _)| (param.clone(), self.fresh_generic_arg(param)))
             .collect();
         let for_ty = facts
-            .for_ty_pattern
+            .for_ty_pattern()
             .as_ty()
             .substitute_bindings(&instantiation);
         // Unification is structural: an alias nested where the header has
@@ -1169,15 +1170,15 @@ impl<'db> InferenceContext<'db> {
             return None;
         }
         let lang = baml_compiler2_hir::package::lang_roots(self.db);
-        let mut applicable: Option<&crate::impls::ImplFacts<'_>> = None;
+        let mut applicable = None;
         for facts in crate::impls::all_impl_facts(self.db, self.viewer()) {
-            if !crate::impls::provides_concrete_members(lang, &facts.interface.name)
-                || crate::impls::is_concrete_type_member(lang, &facts.interface.name, name)
+            if !crate::impls::provides_concrete_members(lang, &facts.interface().name)
+                || crate::impls::is_concrete_type_member(lang, &facts.interface().name, name)
             {
                 continue;
             }
             let probe = self.probe();
-            let applies = self.probe_candidate(receiver, name, facts).is_some();
+            let applies = self.probe_candidate(receiver, name, &facts).is_some();
             self.rollback_probe(probe);
             if applies {
                 if applicable.is_some() {
@@ -1229,13 +1230,13 @@ impl<'db> InferenceContext<'db> {
             return Some(member);
         };
         let (member, instantiation) = self
-            .probe_candidate(receiver, name, facts)
+            .probe_candidate(receiver, name, &facts)
             .expect("the unique applicable candidate re-confirms");
         let required_for = [RequiredFor {
             subject: receiver.clone(),
-            interface: instantiate_interface(&facts.interface, &instantiation),
+            interface: instantiate_interface(facts.interface(), &instantiation),
         }];
-        self.register_impl_bound_obligations(facts, &instantiation, at, &required_for);
+        self.register_impl_bound_obligations(&facts, &instantiation, at, &required_for);
         Some(member)
     }
 
@@ -1249,7 +1250,7 @@ impl<'db> InferenceContext<'db> {
         &mut self,
         receiver: &Ty,
         name: &baml_type::Name,
-        facts: &crate::impls::ImplFacts<'_>,
+        facts: &ResolvedImplFacts<'_>,
     ) -> Option<(
         crate::method_resolution::InterfaceMember<'db>,
         rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
@@ -1261,18 +1262,23 @@ impl<'db> InferenceContext<'db> {
         // variables, not stay symbolic projections over a receiver the
         // oracle refuses (it is var-carrying by construction here).
         let mut pins: Vec<(baml_type::Name, Ty)> = facts
-            .interface
+            .interface()
             .associated_types
             .iter()
             .map(|(pin, ty)| (pin, ty))
-            .chain(facts.associated_types.iter().map(|(pin, ty)| (pin, &**ty)))
+            .chain(
+                facts
+                    .associated_types()
+                    .iter()
+                    .map(|(pin, ty)| (pin, &**ty)),
+            )
             .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
             .collect();
         pins.dedup_by(|(a, _), (b, _)| a == b);
         let implemented = InferInterface::new(
-            facts.interface.name.clone(),
+            facts.interface().name.clone(),
             facts
-                .interface
+                .interface()
                 .generics
                 .iter()
                 .map(|arg| arg.substitute_bindings(&instantiation))

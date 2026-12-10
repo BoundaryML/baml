@@ -1416,23 +1416,17 @@ pub(crate) fn impl_candidates<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     goal: &Ty,
     interface_name: &DeclName,
-) -> Vec<&'db ImplFacts<'db>> {
+) -> Vec<ResolvedImplFacts<'db>> {
     let lang = lang_roots(db);
-    let mut roots: Vec<baml_base::SourceRoot> = vec![interface_name.root()];
+    let mut roots = vec![interface_name.root()];
     collect_packages(lang, goal, &mut roots);
     roots.sort();
     roots.dedup();
-    let mut out = Vec::new();
-    for package in roots {
-        for &block in package_impl_locs(db, package) {
-            if let Some(facts) = impl_facts(db, block).resolved()
-                && facts.interface.name == *interface_name
-            {
-                out.push(facts);
-            }
-        }
-    }
-    out
+    roots
+        .into_iter()
+        .flat_map(|package| package_impl_candidates(db, package))
+        .filter(|facts| facts.interface().name == *interface_name)
+        .collect()
 }
 
 /// Every impl block `viewer` can see, for the method PROBE's candidate
@@ -1442,16 +1436,11 @@ pub(crate) fn impl_candidates<'db>(
 pub(crate) fn all_impl_facts(
     db: &dyn baml_compiler2_hir::Db,
     viewer: baml_base::SourceRoot,
-) -> Vec<&ImplFacts<'_>> {
-    let mut out = Vec::new();
-    for &package in baml_compiler2_hir::package::visible_packages(db, viewer) {
-        for &block in package_impl_locs(db, package) {
-            if let Some(facts) = impl_facts(db, block).resolved() {
-                out.push(facts);
-            }
-        }
-    }
-    out
+) -> Vec<ResolvedImplFacts<'_>> {
+    baml_compiler2_hir::package::visible_packages(db, viewer)
+        .iter()
+        .flat_map(|&package| package_impl_candidates(db, package))
+        .collect()
 }
 
 const STRUCTURAL_INTERFACES: &[(&[&str], &str, baml_type::StructuralInterface)] = &[
