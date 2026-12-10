@@ -17,8 +17,9 @@ use bex2_heap_types::{
 };
 
 use crate::{
-    arena_builder::{PackageArenaBuilder, PackageArenaSizer},
+    ArenaAlloc,
     layout::{array_storage_alloc_size, map_entries_alloc_size, prefix_mut, thin_from_raw},
+    package_arena::{PackageArenaBuilder, PackageArenaSizer},
 };
 
 /// Permanently-live singleton objects allocated in a dedicated [`PackageArena`].
@@ -63,14 +64,14 @@ impl Sentinels {
         let map_size = map_entries_alloc_size(0);
 
         let mut sizer = PackageArenaSizer::new();
-        sizer.reserve_unsized_object::<ArrayStorageObject>(arr_size);
-        sizer.reserve_unsized_object::<MapEntriesObject>(map_size);
+        sizer.alloc_unsized_object::<ArrayStorageObject>(arr_size);
+        sizer.alloc_unsized_object::<MapEntriesObject>(map_size);
         for _ in 0..9 {
-            sizer.reserve_object::<TypeObject>();
+            sizer.alloc_value::<TypeObject>();
         }
-        sizer.reserve_object::<SmallStringObject>();
+        sizer.alloc_value::<SmallStringObject>();
 
-        let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
+        let mut builder = PackageArenaBuilder::new(sizer.capacity());
 
         // 1. 0-capacity ArrayStorageObject
         let arr_raw = builder.reserve_unsized_slot(arr_size).as_ptr();
@@ -105,7 +106,6 @@ impl Sentinels {
                 .expect("StackOverflow message fits in SmallStringObject"),
         );
 
-        debug_assert_eq!(builder.used_bytes(), builder.capacity());
         let arena = builder.finish();
 
         Self {

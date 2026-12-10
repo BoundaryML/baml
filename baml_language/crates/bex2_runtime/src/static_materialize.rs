@@ -17,7 +17,8 @@ use bex2_abi::{
     WellKnownClass, fnv1a_32,
 };
 use bex2_heap::{
-    PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
+    ArenaAlloc, ArenaCapacity, PackageArenaBuilder, PackageArenaSizer, class_alloc_size,
+    enum_alloc_size, interface_alloc_size,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes, ClassField,
@@ -602,54 +603,54 @@ fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Opt
     (alias_idx, existing_type_idx)
 }
 
-fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
+fn compute_arena_capacity(meta: &StaticProgramMetadata) -> ArenaCapacity {
     let mut sizer = PackageArenaSizer::new();
     let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
     let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
     for _ in &meta.packages {
-        sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
+        sizer.alloc_data(size_of::<PackageObject>(), align_of::<PackageObject>());
     }
     for cls in &meta.classes {
-        sizer.reserve_raw(class_alloc_size(cls.fields.len()), 16);
+        sizer.alloc_data(class_alloc_size(cls.fields.len()), 16);
     }
     for en in &meta.enums {
-        sizer.reserve_raw(enum_alloc_size(en.variants.len()), 16);
+        sizer.alloc_data(enum_alloc_size(en.variants.len()), 16);
         for _ in &en.variants {
-            sizer.reserve_raw(
+            sizer.alloc_data(
                 size_of::<EnumVariantObject>(),
                 align_of::<EnumVariantObject>(),
             );
         }
     }
     for iface in &meta.interfaces {
-        sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
+        sizer.alloc_data(interface_alloc_size(iface.method_names.len()), 16);
     }
     for _ in &meta.type_aliases {
-        sizer.reserve_raw(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
+        sizer.alloc_data(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
     }
     for _ in &meta.functions {
-        sizer.reserve_raw(
+        sizer.alloc_data(
             size_of::<RawFunctionObject>(),
             align_of::<RawFunctionObject>(),
         );
     }
     for _ in &meta.types {
-        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+        sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     if needs_extra_json_type {
-        sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
+        sizer.alloc_data(size_of::<TypeObject>(), align_of::<TypeObject>());
     }
     for _ in &meta.strings {
-        sizer.reserve_raw(size_of::<StringObject>(), align_of::<StringObject>());
+        sizer.alloc_data(size_of::<StringObject>(), align_of::<StringObject>());
     }
 
     // Pass 2a: Class methods maps + drop nodes.
     for cls in &meta.classes {
-        sizer.reserve_map::<SharedStr, ThinPtr<RawFunctionObject>>(cls.methods.len());
+        sizer.alloc_slice::<(SharedStr, ThinPtr<RawFunctionObject>)>(cls.methods.len());
         if const { needs_drop::<ClassObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -657,30 +658,30 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     for en in &meta.enums {
         if const { needs_drop::<EnumVariantObject>() } {
             for _ in &en.variants {
-                sizer.reserve_drop();
+                sizer.alloc_drop_node();
             }
         }
         if const { needs_drop::<EnumObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2b2: TypeAlias drop nodes.
     if const { needs_drop::<TypeAliasObject>() } {
         for _ in &meta.type_aliases {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2c: Function type_args, value_args, optional FunctionSignatureMeta + drop nodes.
     for func in &meta.functions {
-        sizer.reserve_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
-        sizer.reserve_slice::<RawFunctionValueParam>(func.params.len());
+        sizer.alloc_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
+        sizer.alloc_slice::<RawFunctionValueParam>(func.params.len());
         if func.ret_ty_idx.is_some() && func.throws_ty_idx.is_some() {
-            sizer.reserve_value::<FunctionSignatureMeta>();
+            sizer.alloc_value::<FunctionSignatureMeta>();
         }
         if const { needs_drop::<RawFunctionObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -689,45 +690,43 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
         for rule in &iface.impl_rules {
             for bounds in &rule.generic_param_bounds {
                 for b in bounds {
-                    sizer.reserve_slice::<TyTemplate<TypeHead>>(b.args_ty_indices.len());
-                    sizer.reserve_slice::<AssocBinding<TyTemplate<TypeHead>>>(
-                        b.assoc_bindings.len(),
-                    );
+                    sizer.alloc_slice::<TyTemplate<TypeHead>>(b.args_ty_indices.len());
+                    sizer.alloc_slice::<AssocBinding<TyTemplate<TypeHead>>>(b.assoc_bindings.len());
                 }
-                sizer.reserve_slice::<InterfaceBound>(bounds.len());
+                sizer.alloc_slice::<InterfaceBound>(bounds.len());
             }
-            sizer.reserve_slice::<ArenaList<InterfaceBound>>(rule.generic_param_bounds.len());
-            sizer.reserve_slice::<TyTemplate<TypeHead>>(rule.interface_args_ty_indices.len());
-            sizer.reserve_slice::<AssocBinding<TyTemplate<TypeHead>>>(rule.interface_assoc.len());
+            sizer.alloc_slice::<ArenaList<InterfaceBound>>(rule.generic_param_bounds.len());
+            sizer.alloc_slice::<TyTemplate<TypeHead>>(rule.interface_args_ty_indices.len());
+            sizer.alloc_slice::<AssocBinding<TyTemplate<TypeHead>>>(rule.interface_assoc.len());
             for (mi, opt_fi) in rule.method_fn_indices.iter().enumerate() {
                 if opt_fi.is_some() {
                     let frame_len = rule.method_frames.get(mi).map_or(0, Vec::len);
-                    sizer.reserve_slice::<TyTemplate<TypeHead>>(frame_len);
+                    sizer.alloc_slice::<TyTemplate<TypeHead>>(frame_len);
                 }
             }
-            sizer.reserve_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
-            sizer.reserve_slice::<SlotIndex>(rule.field_links.len());
+            sizer.alloc_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
+            sizer.alloc_slice::<SlotIndex>(rule.field_links.len());
         }
-        sizer.reserve_slice::<ImplRuleObject>(iface.impl_rules.len());
+        sizer.alloc_slice::<ImplRuleObject>(iface.impl_rules.len());
         if const { needs_drop::<InterfaceObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2e: Type drop nodes.
     if const { needs_drop::<TypeObject>() } {
         for _ in &meta.types {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
         if needs_extra_json_type {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
     // Pass 2f: String drop nodes.
     if const { needs_drop::<StringObject>() } {
         for _ in &meta.strings {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
@@ -762,19 +761,19 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     }
 
     for pkg_idx in 0..pkg_count {
-        sizer.reserve_slice::<Edge>(pkg_count.saturating_sub(1));
-        sizer.reserve_map::<LocalName, ThinPtr<ClassObject>>(pkg_class_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<EnumObject>>(pkg_enum_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<RawFunctionObject>>(pkg_func_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<InterfaceObject>>(pkg_iface_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, ThinPtr<TypeAliasObject>>(pkg_alias_counts[pkg_idx]);
-        sizer.reserve_map::<LocalName, u32>(pkg_global_counts[pkg_idx]);
+        sizer.alloc_slice::<Edge>(pkg_count.saturating_sub(1));
+        sizer.alloc_slice::<(LocalName, ThinPtr<ClassObject>)>(pkg_class_counts[pkg_idx]);
+        sizer.alloc_slice::<(LocalName, ThinPtr<EnumObject>)>(pkg_enum_counts[pkg_idx]);
+        sizer.alloc_slice::<(LocalName, ThinPtr<RawFunctionObject>)>(pkg_func_counts[pkg_idx]);
+        sizer.alloc_slice::<(LocalName, ThinPtr<InterfaceObject>)>(pkg_iface_counts[pkg_idx]);
+        sizer.alloc_slice::<(LocalName, ThinPtr<TypeAliasObject>)>(pkg_alias_counts[pkg_idx]);
+        sizer.alloc_slice::<(LocalName, u32)>(pkg_global_counts[pkg_idx]);
         if const { needs_drop::<PackageObject>() } {
-            sizer.reserve_drop();
+            sizer.alloc_drop_node();
         }
     }
 
-    sizer.finish()
+    sizer.capacity()
 }
 
 /// Decodes Borsh-serialized [`StaticProgramMetadata`], materializes all static
@@ -788,8 +787,7 @@ pub unsafe fn materialize_static_metadata(
     let meta: StaticProgramMetadata =
         borsh::from_slice(meta_bytes).expect("failed to Borsh-decode StaticProgramMetadata");
 
-    let data_bytes = compute_arena_bytes(&meta);
-    let mut builder = PackageArenaBuilder::with_capacity(data_bytes);
+    let mut builder = PackageArenaBuilder::new(compute_arena_capacity(&meta));
     let arena_ptr = builder.arena_ptr();
 
     // Pass 1: Reserve addresses for all objects so cyclic/cross references can
@@ -1372,11 +1370,6 @@ pub unsafe fn materialize_static_metadata(
         }
     }
 
-    debug_assert_eq!(
-        builder.used_bytes(),
-        data_bytes,
-        "PackageArenaSizer and PackageArenaBuilder must match byte-for-byte"
-    );
     let arena = builder.finish();
 
     // Pass 3: Populate writable runtime tables and apply export type patches.
