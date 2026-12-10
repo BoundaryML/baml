@@ -1541,6 +1541,71 @@ async fn the_shutdown_timeout_bounds_waiting_admission_and_drops_what_is_left() 
 }
 
 #[tokio::test]
+async fn zero_shutdown_timeout_never_dispatches_work_queued_behind_a_stalled_plan() {
+    // A zero bound drops pending uploads as soon as draining starts: the
+    // plan already in flight stays the only request, and the file waiting
+    // for admission behind it is refused with the timeout, never sent.
+    let server = MockServer::start().await;
+    let dispatched = Arc::new(AtomicUsize::new(0));
+    let counter = dispatched.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |_: &Request| {
+            counter.fetch_add(1, Ordering::SeqCst);
+            ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
+        })
+        .mount(&server)
+        .await;
+    let mut settings = config(&server);
+    settings.request_timeout = Duration::from_secs(10);
+    settings.max_pending_plans = 1;
+    settings.shutdown_timeout = Duration::ZERO;
+    let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failed = failures.clone();
+    let delivery = Arc::new(
+        BcsDelivery::new(settings, move |error| failed.lock().unwrap().push(error)).unwrap(),
+    );
+    let handle = delivery.handle();
+    let pool = SnapshotPool::unbounded(Limits::default());
+    let mut files = files(2).into_iter();
+    handle
+        .try_submit(
+            files.next().unwrap(),
+            vec![scalar(&pool, 0)],
+            vec![proposed(0, UploadKind::Recording, &[0])],
+        )
+        .unwrap();
+    // The stalled plan holds the only slot: wait until it is in flight,
+    // then queue the last file behind it as at shutdown.
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while dispatched.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let (producer, last, capture) = (handle.clone(), files.next().unwrap(), scalar(&pool, 1));
+    let waiting = tokio::task::spawn_blocking(move || {
+        producer.try_submit(
+            last,
+            vec![capture],
+            vec![proposed(0, UploadKind::Recording, &[0])],
+        )
+    });
+    delivery.start_draining();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(DeliveryError::ShutdownTimeout)
+    );
+    assert_eq!(finish(delivery).await, Err(DeliveryError::ShutdownTimeout));
+    assert_eq!(*failures.lock().unwrap(), [DeliveryError::ShutdownTimeout]);
+    assert_eq!(dispatched.load(Ordering::SeqCst), 1);
+    assert_eq!(pool.stats().in_use, 0);
+}
+
+#[tokio::test]
 async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_lane_work() {
     let server = MockServer::start().await;
     let base = server.uri();

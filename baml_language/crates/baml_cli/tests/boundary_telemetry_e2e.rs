@@ -1540,3 +1540,40 @@ function fail() -> int throws string {
         .expect("the raise names user.fail");
     assert_eq!(fail.build_id.as_deref(), Some(dynamic_build.as_slice()));
 }
+
+/// `BAML_TELEMETRY_SHUTDOWN_TIMEOUT` bounds how long shutdown waits for the
+/// cloud drain: a Boundary that answers only after the bound surfaces the
+/// bounded drain as the initial-connection warning while the run still
+/// succeeds and prints its result.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn telemetry_shutdown_timeout_bounds_delivery_drain() {
+    let temp = fixture("function main() -> int { 7 }\n");
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(
+            ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(30)),
+        )
+        .mount(&server)
+        .await;
+    let output = Command::new(common::baml_cli())
+        .args(["run", "main"])
+        .current_dir(temp.path())
+        .env("BOUNDARY_API_URL", server.uri())
+        .env("BOUNDARY_API_KEY", KEY)
+        .env("BOUNDARY_PROJECT", "acme/app")
+        .env("BAML_TELEMETRY", "medium")
+        .env("BAML_TELEMETRY_SHUTDOWN_TIMEOUT", "500ms")
+        .env("BAML_HOME", temp.path().join("home"))
+        .env("BAML_CLI_ALLOW_DIRECT", "1")
+        .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
+        .env("DO_NOT_TRACK", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "7\n");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("warning: Could not communicate with Boundary"),
+        "bounded drain must surface as the initial-connection warning: {stderr}"
+    );
+}

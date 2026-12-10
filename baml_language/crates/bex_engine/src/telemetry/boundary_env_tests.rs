@@ -1,8 +1,11 @@
-use std::{process::Command, sync::Arc};
+use std::{process::Command, sync::Arc, time::Duration};
 
 use btel_types::context::Context;
 
-use super::{BOUNDARY_API_KEY, Destination, TelemetryRecording};
+use super::{
+    BAML_TELEMETRY_SHUTDOWN_TIMEOUT, BOUNDARY_API_KEY, Destination, TelemetryRecording,
+    parse_shutdown_timeout,
+};
 
 #[test]
 fn from_boundary_env() {
@@ -130,4 +133,88 @@ fn from_boundary_env() {
         assert_eq!(Some(authorization.authentication.bearer().expose()), key);
         assert!(delivery.bearer_token.is_none());
     }
+}
+
+#[test]
+/// The shutdown-timeout parser accepts the `--shutdown-timeout` units and
+/// bare `0` (drop pending uploads when draining starts), and rejects
+/// everything else, including `none` (an unbounded drain).
+fn shutdown_timeout_parses_like_the_flag() {
+    assert_eq!(
+        parse_shutdown_timeout("500ms"),
+        Some(Duration::from_millis(500))
+    );
+    assert_eq!(parse_shutdown_timeout("15s"), Some(Duration::from_secs(15)));
+    assert_eq!(parse_shutdown_timeout("2m"), Some(Duration::from_secs(120)));
+    assert_eq!(parse_shutdown_timeout(" 3S "), Some(Duration::from_secs(3)));
+    assert_eq!(parse_shutdown_timeout("0s"), Some(Duration::ZERO));
+    assert_eq!(parse_shutdown_timeout("0"), Some(Duration::ZERO));
+    for raw in [
+        "", "15", "s", "1.5s", "-1s", "10h", "abc", "5 s", "none", "NONE",
+    ] {
+        assert_eq!(parse_shutdown_timeout(raw), None, "{raw:?}");
+    }
+}
+
+#[test]
+/// `BAML_TELEMETRY_SHUTDOWN_TIMEOUT` retunes cloud delivery only when it
+/// parses; unset and invalid values keep the 5 second default.
+fn shutdown_timeout_env() {
+    const CASE: &str = "BAML_SHUTDOWN_TIMEOUT_TEST_CASE";
+    const URL: &str = "https://example.invalid/publisher/";
+    const KEY: &str = "bml_test_key";
+    let cases: [(Option<&str>, Duration); 8] = [
+        (None, Duration::from_secs(5)),
+        (Some("500ms"), Duration::from_millis(500)),
+        (Some("15s"), Duration::from_secs(15)),
+        (Some("2m"), Duration::from_secs(120)),
+        (Some("0s"), Duration::ZERO),
+        (Some("0"), Duration::ZERO),
+        (Some("bogus"), Duration::from_secs(5)),
+        (Some("none"), Duration::from_secs(5)),
+    ];
+    let Some(case) = baml_env::raw_var(CASE) else {
+        for (index, (value, _)) in cases.iter().enumerate() {
+            let mut command = Command::new(std::env::current_exe().unwrap());
+            command.args([
+                "--exact",
+                "telemetry::boundary_env_tests::shutdown_timeout_env",
+                "--nocapture",
+            ]);
+            command
+                .env(CASE, index.to_string())
+                .env_remove(BAML_TELEMETRY_SHUTDOWN_TIMEOUT)
+                .env_remove("BAML_TELEMETRY")
+                .env_remove(BOUNDARY_API_KEY)
+                .env_remove("BOUNDARY_API_URL")
+                .env_remove("BOUNDARY_PROJECT")
+                .env(
+                    "BAML_HOME",
+                    format!(
+                        "/tmp/baml-shutdown-timeout-tests-{}-{index}",
+                        std::process::id()
+                    ),
+                );
+            if let Some(value) = value {
+                command.env(BAML_TELEMETRY_SHUTDOWN_TIMEOUT, value);
+            }
+            command.env("BOUNDARY_API_URL", URL);
+            command.env(BOUNDARY_API_KEY, KEY);
+            let output = command.output().unwrap();
+            assert!(
+                output.status.success(),
+                "case {index}:\n{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr),
+            );
+        }
+        return;
+    };
+
+    let (_, expected) = cases[case.parse::<usize>().unwrap()];
+    let recording = TelemetryRecording::from_boundary_env().expect("cloud recording");
+    let Destination::Cloud { delivery, .. } = recording.destination else {
+        panic!("Boundary environment must select cloud delivery");
+    };
+    assert_eq!(delivery.shutdown_timeout, expected);
 }
