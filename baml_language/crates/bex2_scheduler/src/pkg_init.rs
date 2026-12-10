@@ -2150,17 +2150,17 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
 ) {
     // SAFETY: Caller guarantees `worker`, `args`, and `out` are valid.
     let w = worker.cast::<OSWorker>();
-    let bumped = !unsafe { (*w).header.anchor_head }.is_null();
+    let bumped = !unsafe { (&*w).header.anchor_head }.is_null();
     let prev_depth = if bumped {
-        let prev = unsafe { (*w).ext.rust_depth };
-        unsafe { (*w).ext.rust_depth = prev.wrapping_add(1) };
+        let prev = unsafe { (&*w).ext.rust_depth };
+        unsafe { (&mut *w).ext.rust_depth = prev.wrapping_add(1) };
         prev
     } else {
         0
     };
     let post = unsafe { dispatch_rust_closure_trampoline(w, args, arg_count, out) };
     if bumped {
-        unsafe { (*post).ext.rust_depth = prev_depth };
+        unsafe { (&mut *post).ext.rust_depth = prev_depth };
     }
 }
 
