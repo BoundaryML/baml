@@ -2041,7 +2041,7 @@ rwe g0 ns_glob/glob.baml::test:"glob_scan_skips_broken_symlinks_by_default_lengt
 rwe g0 ns_glob/glob.baml::test:"glob_scan_throws_on_broken_symlink_when_opted_in"
 --- g1 ns_global_variables/global_variables.baml::global:ADD_RETRIES
 --- g1 ns_global_variables/global_variables.baml::global:COUNTER
-rwe g95 ns_global_variables/global_variables.baml::global:CURRENT_PACKAGE
+rwe g96 ns_global_variables/global_variables.baml::global:CURRENT_PACKAGE
 --- g0 ns_global_variables/global_variables.baml::global:DEFAULT_INPUT
 --- g0 ns_global_variables/global_variables.baml::global:DOUBLED
 --- g0 ns_global_variables/global_variables.baml::global:EITHER
@@ -2062,7 +2062,7 @@ rwe g95 ns_global_variables/global_variables.baml::global:CURRENT_PACKAGE
 --- g0 ns_global_variables/global_variables.baml::global:THROUGH_HELPER
 --- g0 ns_global_variables/global_variables.baml::global:float
 --- g0 ns_global_variables/global_variables.baml::global:registry
-rwe g95 ns_global_variables/global_variables.baml::test:"global_variables"
+rwe g96 ns_global_variables/global_variables.baml::test:"global_variables"
 --- g1 ns_global_variables/ns_package_shadowing/package_shadowing.baml::global:reflect
 --- g1 ns_global_variables/ns_package_shadowing/package_shadowing.baml::test:"a global named like a package shadows it"
 --- g1 ns_global_variables/ns_reflection/reflection.baml::global:ENDPOINT
@@ -2070,7 +2070,7 @@ rwe g95 ns_global_variables/global_variables.baml::test:"global_variables"
 --- g0 ns_global_variables/ns_reflection/reflection.baml::global:NOTHING
 --- g0 ns_global_variables/ns_reflection/reflection.baml::global:RETRIES
 --- g1 ns_global_variables/ns_reflection/reflection.baml::global:SHARED
-rwe g95 ns_global_variables/ns_reflection/reflection.baml::test:"global reflection"
+rwe g96 ns_global_variables/ns_reflection/reflection.baml::test:"global reflection"
 --- g1 ns_global_variables/ns_settings/settings.baml::global:MAYBE_STATE
 --- g0 ns_global_variables/ns_settings/settings.baml::global:RETRY_BUDGET
 --- g1 ns_global_variables/ns_settings/settings.baml::global:SCALE
@@ -3726,6 +3726,28 @@ rwe g0 ns_llm_anthropic/anthropic_client.baml::test:"anthropic_stream_usage_spli
 rwe g0 ns_llm_anthropic/anthropic_client.baml::test:"anthropic_svg_image_rejected"
 rwe g0 ns_llm_anthropic/anthropic_client.baml::test:"anthropic_tool_round_trip"
 rwe g0 ns_llm_anthropic/anthropic_client.baml::test:"live"
+--- g0 ns_llm_antigravity/antigravity.baml::global:AGY_FAKE
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_default_command_args"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_default_model_is_left_to_agy"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_envelope_calls_become_tool_uses"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_envelope_deduplicates_call_ids_in_batch_and_across_turns"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_envelope_final_becomes_text"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_envelope_lifts_defs_and_closes_each_object"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_full_command_args"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_has_no_http_preview"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_log_content_follows_capture_wire"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_print_timeout_grace_is_monotonic"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_process"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_rejects_image_prompt_input"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_rejects_journal_media"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_rejects_malformed_envelopes_as_parse_failed"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_rejects_nonpositive_timeout_before_spawning"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_rejects_pdf_prompt_input"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_sandbox_disabled_omits_flag"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_shorthand_builds_the_client"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_stdin_is_one_role_labeled_user_message"
+--- g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_tool_protocol_asks_for_encoded_arguments"
+rwe g0 ns_llm_antigravity/antigravity.baml::test:"antigravity_transcript_preserves_tool_ids_and_errors"
 rwe g0 ns_llm_bedrock/bedrock.baml::test:"bedrock_additional_model_request_fields"
 rwe g0 ns_llm_bedrock/bedrock.baml::test:"bedrock_assistant_first_no_system"
 rwe g0 ns_llm_bedrock/bedrock.baml::test:"bedrock_assistant_first_with_system"
@@ -3923,8 +3945,9 @@ rwe g0 ns_llm_images/images.baml::test:"openai_images_streaming_unsupported"
 rwe g0 ns_llm_images/images.baml::test:"openai_images_union_output"
 rwe g0 ns_llm_images/images.baml::test:"openai_images_url_fetch_failure"
 rwe g0 ns_llm_images/images.baml::test:"openai_images_url_mode_inlines"
+--- g1 ns_llm_live_smoke/live_smoke.baml::global:LiveSmokeAntigravityClient
 --- g1 ns_llm_live_smoke/live_smoke.baml::global:LiveSmokeCodexClient
-rwe g1 ns_llm_live_smoke/live_smoke.baml::test:"live"
+rwe g2 ns_llm_live_smoke/live_smoke.baml::test:"live"
 rwe g0 ns_llm_mock/example_openai_client.baml::test:"example_openai_non_streaming"
 rwe g0 ns_llm_mock/example_openai_client.baml::test:"example_openai_streaming"
 rwe g0 ns_llm_mock/mock_provider.baml::test:"mock_json_captures_request"
@@ -5037,17 +5060,17 @@ rwe g0 ns_promptast_accessors/promptast_accessors.baml::test:"message_parts_pres
 --- g0 ns_reflect_call_any_phase1/ns_call_any_propagates_callee_typed_throw/call_any_propagates_callee_typed_throw.baml::test:"call_any_propagates_callee_typed_throw"
 --- g0 ns_reflect_call_any_phase1/ns_call_any_rejects_missing_key_and_type_mismatches/call_any_rejects_missing_key_and_type_mismatches.baml::test:"call_any_rejects_missing_key_and_type_mismatches"
 --- g1 ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml::global:TestClient
-rwe g95 ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml::test:"call_any_still_invokes_a_non_generic_companion"
+rwe g96 ns_reflect_call_any_phase1/ns_call_any_still_invokes_a_non_generic_companion/call_any_still_invokes_a_non_generic_companion.baml::test:"call_any_still_invokes_a_non_generic_companion"
 --- g0 ns_reflect_call_any_phase1/ns_call_any_widens_int_for_float_param/call_any_widens_int_for_float_param.baml::test:"call_any_widens_int_for_float_param"
 --- g0 ns_reflect_call_any_phase1/ns_duplicate_runtime_enum_value_uses_compiler_diagnostic/duplicate_runtime_enum_value_uses_compiler_diagnostic.baml::test:"duplicate_runtime_enum_value_uses_compiler_diagnostic"
 --- g1 ns_reflect_call_any_phase1/ns_empty_runtime_enum_fails_at_the_render_boundary/empty_runtime_enum_fails_at_the_render_boundary.baml::global:TestClient
 rwe g1 ns_reflect_call_any_phase1/ns_empty_runtime_enum_fails_at_the_render_boundary/empty_runtime_enum_fails_at_the_render_boundary.baml::test:"empty_runtime_enum_fails_at_the_render_boundary"
 --- g1 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml::global:TestClient
-rwe g95 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml::test:"get_function_refuses_an_unspecialized_generic_companion"
+rwe g96 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_companion/get_function_refuses_an_unspecialized_generic_companion.baml::test:"get_function_refuses_an_unspecialized_generic_companion"
 --- g1 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml::global:TestClient
-rwe g95 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml::test:"get_function_refuses_an_unspecialized_generic_through_any_function"
+rwe g96 ns_reflect_call_any_phase1/ns_get_function_refuses_an_unspecialized_generic_through_any_function/get_function_refuses_an_unspecialized_generic_through_any_function.baml::test:"get_function_refuses_an_unspecialized_generic_through_any_function"
 --- g1 ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml::global:TestClient
-rwe g95 ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml::test:"get_function_still_extracts_a_non_generic_companion"
+rwe g96 ns_reflect_call_any_phase1/ns_get_function_still_extracts_a_non_generic_companion/get_function_still_extracts_a_non_generic_companion.baml::test:"get_function_still_extracts_a_non_generic_companion"
 --- g0 ns_reflect_call_any_phase1/ns_instantiated_generic_function_reflects_precisely_and_dispatches/instantiated_generic_function_reflects_precisely_and_dispatches.baml::test:"instantiated_generic_function_reflects_precisely_and_dispatches"
 --- g0 ns_reflect_call_any_phase1/ns_json_rejects_unknown_uint8array_call_any_results/json_rejects_unknown_uint8array_call_any_results.baml::test:"json_rejects_unknown_uint8array_call_any_results"
 rwe g0 ns_reflect_call_any_phase1/ns_json_serializes_unknown_call_any_results_by_runtime_value/json_serializes_unknown_call_any_results_by_runtime_value.baml::test:"json_serializes_unknown_call_any_results_by_runtime_value"
@@ -5290,9 +5313,9 @@ rwe g1 ns_runtime_interface_witnesses/runtime_interface_witnesses.baml::test:"wi
 --- g0 ns_runtime_leaf_narrowing/runtime_leaf_narrowing.baml::test:"match recognizes type runtime values"
 rwe g0 ns_runtime_package_api_consistency/runtime_package_api_consistency.baml::test:"kind_specific_finders_return_null_on_a_miss"
 rwe g0 ns_runtime_package_api_consistency/runtime_package_api_consistency.baml::test:"p8_requires_all_precise_type_finders_and_enumerators"
-rwe g95 ns_runtime_package_api_consistency/runtime_package_api_consistency.baml::test:"package_class_enumeration_preserves_declaration_order"
+rwe g96 ns_runtime_package_api_consistency/runtime_package_api_consistency.baml::test:"package_class_enumeration_preserves_declaration_order"
 rwe g0 ns_runtime_package_api_consistency/runtime_package_api_consistency.baml::test:"package_type_finders_and_enumerators_are_precise_by_kind"
-rwe g95 ns_runtime_package_compile_phase1/current_package.baml::test:"current package inside a compiled package is the compiled package"
+rwe g96 ns_runtime_package_compile_phase1/current_package.baml::test:"current package inside a compiled package is the compiled package"
 rwe g0 ns_runtime_package_compile_phase1/finish_pins.baml::test:"finish accepts the packages the artifact was compiled against"
 rwe g0 ns_runtime_package_compile_phase1/finish_pins.baml::test:"finish refuses a map that omits a pinned dependency"
 rwe g0 ns_runtime_package_compile_phase1/finish_pins.baml::test:"finish refuses a map with a package the artifact was not compiled against"

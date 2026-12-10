@@ -76,11 +76,13 @@ pub enum LangPackage {
     ClaudeCode,
     /// See [`Self::Openai`].
     Codex,
+    /// See [`Self::Openai`].
+    Antigravity,
 }
 
 impl LangPackage {
     /// Every stdlib package, in declaration order: `ALL[i] as usize == i`.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::Baml,
         Self::Reflect,
         Self::Ai,
@@ -96,6 +98,7 @@ impl LangPackage {
         Self::Vercel,
         Self::ClaudeCode,
         Self::Codex,
+        Self::Antigravity,
     ];
 
     /// The package's `[package].name` in the stdlib manifests — the ONE
@@ -118,6 +121,7 @@ impl LangPackage {
             Self::Vercel => "vercel",
             Self::ClaudeCode => "claude_code",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
         }
     }
 
