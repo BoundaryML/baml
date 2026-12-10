@@ -1,6 +1,5 @@
 ---
 source: crates/baml_cli/src/commands.rs
-assertion_line: 581
 expression: surface
 ---
 baml
@@ -203,6 +202,7 @@ baml mir (hidden)
   --opt <OPT> [default: O2]
   --package <NAME>
   --stats [default: false]
+  --unjudged [default: false]
   --verify [default: false]
   -e, --expression <EXPRESSION>
   <path>

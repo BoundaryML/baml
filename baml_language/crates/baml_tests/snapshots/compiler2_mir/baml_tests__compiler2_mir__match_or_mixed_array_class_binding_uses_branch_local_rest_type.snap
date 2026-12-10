@@ -16,80 +16,72 @@ fn user.f(v: user.NumberBag | int[][]) -> int {
     let _10: bool
     let _11: int
     let _12: int[]
-    let _13: bool
+    let _13: int
     let _14: bool
-    let _15: int
-    let _16: bool
-    let _17: int
+    let _15: int[]
+    let _16: int
+    let _17: int[] // field
     let _18: int[]
-    let _19: int[]
-    let _20: int
-    let _21: int[] // field
-    let _22: int[]
-    let _23: int
+    let _19: int
 
     bb0: {
         _2 = is_type(copy _1, user.NumberBag);
-        branch copy _2 -> [bb10, bb1];
+        branch copy _2 -> [bb9, bb1];
     }
 
     bb1: {
         _8 = is_type_tag(copy _1, LIST);
-        branch copy _8 -> [bb2, bb6];
+        branch copy _8 -> [bb2, bb5];
     }
 
     bb2: {
         _9 = len(_1);
         _10 = int_ge copy _9, const 1_i64;
-        branch copy _10 -> [bb3, bb6];
+        branch copy _10 -> [bb3, bb5];
     }
 
     bb3: {
         _11 = const 0_i64;
         _12 = copy _1[_11];
-        _13 = is_type(copy _12, int[]);
-        branch copy _13 -> [bb4, bb6];
+        goto -> bb4;
     }
 
     bb4: {
-        _14 = is_type(copy _12, int[]);
-        branch copy _14 -> [bb5, bb6];
+        _13 = len(_12);
+        _14 = int_ge copy _13, const 0_i64;
+        branch copy _14 -> [bb6, bb5];
     }
 
     bb5: {
-        _15 = len(_12);
-        _16 = int_ge copy _15, const 0_i64;
-        branch copy _16 -> [bb7, bb6];
-    }
-
-    bb6: {
         _0 = const 0_i64;
         return;
     }
 
-    bb7: {
-        _17 = const 0_i64;
-        _18 = copy _1[_17];
-        _20 = len(_18);
+    bb6: {
+        _16 = len(_12);
+        goto -> bb7;
+    }
+
+    bb7 [inlined baml.Array.slice]: {
+        _15 = heap.array_slice(copy _12, const 0_i64, copy _16);
         goto -> bb8;
     }
 
-    bb8 [inlined baml.Array.slice]: {
-        _19 = heap.array_slice(copy _18, const 0_i64, copy _20);
-        goto -> bb9;
-    }
-
-    bb9: {
-        _21 = copy _19;
-        _22 = copy _21;
-        _23 = const 0_i64;
-        _0 = copy _22[_23];
+    bb8: {
+        _17 = copy _15;
+        _18 = copy _17;
+        _19 = const 0_i64;
+        _0 = copy _18[_19];
         return;
     }
 
-    bb10: {
-        _3 = narrow copy _1;
+    bb9: {
+        _3 = narrow copy _1; // user.NumberBag | int[][] -> user.NumberBag
         _4 = copy _3.0;
+        goto -> bb10;
+    }
+
+    bb10: {
         _5 = copy _4;
         _6 = copy _5;
         _7 = const 0_i64;

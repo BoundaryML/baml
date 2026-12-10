@@ -525,12 +525,21 @@ pub(crate) fn place_ty<'db>(
             .as_ref()
             .map(|ty| lookup.resolve_runtime_ty(ty)),
         Place::Capture(_) => None,
-        Place::Index { base, .. } => match place_ty(lookup, declared, base)? {
-            DeclRuntimeTy::List(element) => Some(*element),
-            DeclRuntimeTy::Map { value, .. } => Some(*value),
-            DeclRuntimeTy::Uint8Array => Some(DeclRuntimeTy::Int),
-            _ => None,
-        },
+        Place::Index { base, .. } => {
+            let element = |container: &DeclRuntimeTy| match container {
+                DeclRuntimeTy::List(element) => Some((**element).clone()),
+                DeclRuntimeTy::Map { value, .. } => Some((**value).clone()),
+                DeclRuntimeTy::Uint8Array => Some(DeclRuntimeTy::Int),
+                _ => None,
+            };
+            match place_ty(lookup, declared, base)? {
+                DeclRuntimeTy::Union(containers) => {
+                    let elements: Option<Vec<_>> = containers.iter().map(element).collect();
+                    Some(crate::ir::decl_union_of(db, elements?))
+                }
+                container => element(&container),
+            }
+        }
         Place::Field { base, field } => match place_ty(lookup, declared, base)?.strip_null() {
             DeclRuntimeTy::Tuple(elements) => elements.get(*field).cloned(),
             DeclRuntimeTy::Class(head, args) => {
@@ -541,8 +550,10 @@ pub(crate) fn place_ty<'db>(
                     &declared,
                     &|ty| matches!(ty, Ty::TypeVar(param) if generics.contains(param)),
                 );
+                // A field's declaration may name an alias, which its package expands.
+                let aliases = &crate::resolved_aliases_for_package(db, head.root()).0;
                 if !through_parameter {
-                    return DeclRuntimeTy::try_from(&declared).ok();
+                    return baml_type::lower_to_runtime(&declared, aliases).ok();
                 }
                 if args.len() != generics.len() {
                     return None;
@@ -551,7 +562,11 @@ pub(crate) fn place_ty<'db>(
                     &generics,
                     &args.iter().map(Ty::from).collect::<Vec<_>>(),
                 );
-                DeclRuntimeTy::try_from(&baml_type::unify::substitute_ty(&declared, &bindings)).ok()
+                baml_type::lower_to_runtime(
+                    &baml_type::unify::substitute_ty(&declared, &bindings),
+                    aliases,
+                )
+                .ok()
             }
             _ => None,
         },

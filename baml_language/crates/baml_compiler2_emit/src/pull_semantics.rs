@@ -32,12 +32,7 @@ pub(crate) trait PullSink {
     /// Load a field of `base`, the instance place the field applies to.
     fn load_field(&mut self, field: usize, name: &str, base: &Place) -> Result<(), Self::Error>;
     /// Load an element of `base`, the container place the index applies to.
-    fn load_index(
-        &mut self,
-        kind: IndexKind,
-        base: &Place,
-        index: Local,
-    ) -> Result<(), Self::Error>;
+    fn load_index(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error>;
 
     /// Complete the typed instruction `op` on operands of `kind` after its
     /// operands have been pulled. The operands are given for a sink that
@@ -319,10 +314,8 @@ pub(crate) fn walk_place_pull<S: PullSink>(sink: &mut S, place: &Place) -> Resul
         }
         Place::Index { base, index, kind } => {
             walk_place_pull(sink, base)?;
-            if *kind != IndexKind::Tuple {
-                walk_place_pull(sink, &Place::Local(*index))?;
-            }
-            sink.load_index(*kind, base, *index)
+            walk_place_pull(sink, &Place::Local(*index))?;
+            sink.load_index(*kind, base)
         }
     }
 }

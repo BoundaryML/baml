@@ -97,11 +97,8 @@ class Point {
     label string
 }
 
-/// Receiver evaluations are observable, so pin them: `?.` lowers its receiver
-/// twice (once for the null test, once for the call itself). A regression that
-/// re-lowered the original `x?.m` node *underneath* the guard made it three,
-/// and the third evaluation reading a member off a freshly-null receiver died
-/// with `expected instance, got any`.
+/// Receiver evaluations are observable, so pin them: the value `?.` tests for
+/// null is the value the call uses.
 class EvalCounter {
     n int
 }
@@ -122,10 +119,10 @@ function counted(c: EvalCounter) -> Callables? {
     Callables { describe: (v: int) -> string { "field:" + v.to_string() } }
 }
 
-/// Non-null for the first two evaluations, null afterwards.
-function counted_null_after_two(c: EvalCounter) -> Callables? {
+/// Non-null for the first evaluation, null afterwards.
+function counted_null_after_one(c: EvalCounter) -> Callables? {
     c.n = c.n + 1
-    if (c.n <= 2) {
+    if (c.n <= 1) {
         return Callables { describe: (v: int) -> string { "field:" + v.to_string() } }
     }
     null
@@ -364,18 +361,18 @@ function method_eval_count_fn() -> string {
     `${out ?? "null"}/${c.n}`
 }
 
-/// The regression's third receiver evaluation read a member off the null this
-/// receiver starts returning, aborting with `expected instance, got any`.
-function callable_field_null_after_two_fn() -> string {
+/// A second evaluation would read a member off the null this receiver starts
+/// returning.
+function callable_field_null_after_one_fn() -> string {
     let c = EvalCounter { n: 0 }
-    let out = (counted_null_after_two(c)?.describe)?.(1)
+    let out = (counted_null_after_one(c)?.describe)?.(1)
     `${out ?? "null"}/${c.n}`
 }
 
-test "optional_chain_evaluates_its_receiver_exactly_twice" {
-    assert.equal(callable_field_eval_count_fn(), "field:1/2")
-    assert.equal(method_eval_count_fn(), "method:1/2")
-    assert.equal(callable_field_null_after_two_fn(), "field:1/2")
+test "optional_chain_evaluates_its_receiver_once" {
+    assert.equal(callable_field_eval_count_fn(), "field:1/1")
+    assert.equal(method_eval_count_fn(), "method:1/1")
+    assert.equal(callable_field_null_after_one_fn(), "field:1/1")
 }
 
 // ─── Negative control: non-generic `?.` calls are unchanged ───────────────────

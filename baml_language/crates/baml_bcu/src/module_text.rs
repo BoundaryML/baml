@@ -940,8 +940,10 @@ fn fmt_statement(
                 IntrinsicOp::Log(LogLevel::Debug) => "log_debug",
                 IntrinsicOp::Log(LogLevel::Warn) => "log_warn",
                 IntrinsicOp::Log(LogLevel::Error) => "log_error",
-                IntrinsicOp::BindType(slot) => {
-                    write!(f, "bind_type({slot}")?;
+                IntrinsicOp::BindType { slot, param } => {
+                    // The statement that binds it numbers a scoped parameter.
+                    let param = param & !baml_type::SCOPED_PARAM_BIT;
+                    write!(f, "bind_type({slot} as {param}")?;
                     for arg in args {
                         write!(f, ", ")?;
                         fmt_operand(f, arg, renderer)?;
@@ -1813,6 +1815,7 @@ mod tests {
             }),
             lambdas: Vec::new(),
             synthetic: Some((SyntheticKind::Lambda, 0)),
+            scoped_type_params: Vec::new(),
             layout: CallLayout::positional(1),
             signature: Some(RuntimeSignature {
                 param_names: vec!["delta".to_owned()],
@@ -2044,6 +2047,7 @@ mod tests {
             }),
             lambdas: vec![lambda_fn],
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: CallLayout::positional(1),
             signature: Some(RuntimeSignature {
                 param_names: vec!["x".to_owned()],
@@ -2091,6 +2095,7 @@ mod tests {
             }),
             lambdas: Vec::new(),
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: CallLayout::default(),
             signature: None,
             origin: FunctionOrigin::UserDefined,
@@ -2163,6 +2168,7 @@ mod tests {
                     },
                     lambdas: Vec::new(),
                     synthetic: None,
+                    scoped_type_params: Vec::new(),
                     layout: CallLayout::positional(2),
                     signature: None,
                     origin: FunctionOrigin::Builtin,
@@ -2218,6 +2224,7 @@ mod tests {
                     }),
                     lambdas: Vec::new(),
                     synthetic: None,
+                    scoped_type_params: Vec::new(),
                     layout: CallLayout::default(),
                     signature: None,
                     origin: FunctionOrigin::Internal,
@@ -2288,6 +2295,7 @@ mod tests {
                     }),
                     lambdas: Vec::new(),
                     synthetic: None,
+                    scoped_type_params: Vec::new(),
                     layout: CallLayout::default(),
                     signature: None,
                     origin: FunctionOrigin::Internal,
@@ -2771,6 +2779,7 @@ mod tests {
                 },
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(0),
                 signature: None,
                 origin: FunctionOrigin::Builtin,

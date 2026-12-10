@@ -22,6 +22,7 @@ mod devirtualize;
 mod effects;
 pub(crate) mod inline;
 mod loops;
+mod narrowing;
 mod redundancy;
 mod scalar_replace;
 mod values;
@@ -102,7 +103,7 @@ pub fn resolve_dispatches(
 }
 
 /// Run the verifier on `subject`, in any build: panic on the first broken
-/// structural invariant (rules 1 to 15) or [asserted](contract::Rule::is_asserted)
+/// structural invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
 /// contract rule. Optimization runs it after every function under debug
 /// assertions; a consumer calls it to check the exact MIR it translates.
 pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
@@ -2496,6 +2497,29 @@ fn verify_mir<'db>(
     // 15. A value is copied, and passed to a direct call, only at a type its
     //     declaration allows.
     verify_operand_types(lookup, body, name);
+
+    // 16. No slot of a tuple is written: a tuple is a value, and what a test
+    //     shows of one holds for every copy of it.
+    for block in &body.blocks {
+        let assigned = block.statements.iter().filter_map(|stmt| match &stmt.kind {
+            crate::StatementKind::Assign { destination, .. } => Some(destination),
+            _ => None,
+        });
+        let returned = block
+            .terminator
+            .as_ref()
+            .and_then(scalar_replace::terminator_destination);
+        for destination in assigned.chain(returned) {
+            let is_slot = matches!(destination, Place::Field { base, .. } if matches!(
+                crate::dispatch::place_ty(lookup, body.declared(), base),
+                Some(crate::DeclRuntimeTy::Tuple(_))
+            ));
+            assert!(
+                !is_slot,
+                "a tuple's slot is written at {destination} in MIR function {name}"
+            );
+        }
+    }
 }
 
 /// No local's declared type, at any depth, is a class the compiler alias

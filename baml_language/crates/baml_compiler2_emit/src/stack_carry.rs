@@ -1390,18 +1390,10 @@ impl PullSink for StackCarryPullSink<'_> {
 
     fn load_index(
         &mut self,
-        kind: baml_compiler2_mir::IndexKind,
+        _kind: baml_compiler2_mir::IndexKind,
         _base: &Place,
-        _index: Local,
     ) -> Result<(), Self::Error> {
-        if !self
-            .sim
-            .pop_n(if kind == baml_compiler2_mir::IndexKind::Tuple {
-                1
-            } else {
-                2
-            })
-        {
+        if !self.sim.pop_n(2) {
             return Err(());
         }
         self.sim.push();

@@ -32,7 +32,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb2: {
-        _4 = widen const null;
+        _4 = widen const null; // null -> null | ai.Client
         goto -> bb3;
     }
 
@@ -47,12 +47,12 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb5: {
-        _6 = widen const null;
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
         goto -> bb6;
     }
 
     bb6: {
-        _11 = widen copy _6;
+        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         _10 = copy _11;
         _12 = load_type(unknown);
         _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
@@ -116,7 +116,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     }
 
     bb2: {
-        _3 = widen const null;
+        _3 = widen const null; // null -> null | ai.Client
         goto -> bb3;
     }
 
@@ -141,7 +141,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@build_request(topic: string, cli
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _12 = narrow copy _10;
+        _12 = narrow copy _10; // null | ai.Client -> ai.Client
         _9 = copy _12;
         goto -> bb9;
     }
@@ -459,7 +459,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb14: {
-        _3 = widen const null;
+        _3 = widen const null; // null -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -468,7 +468,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb16: {
-        _3 = widen copy _31;
+        _3 = widen copy _31; // codex.CodexClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -477,7 +477,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb18: {
-        _3 = widen copy _29;
+        _3 = widen copy _29; // claude_code.ClaudeCodeClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -486,7 +486,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb20: {
-        _3 = widen copy _27;
+        _3 = widen copy _27; // vercel.AiGatewayImageClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -495,7 +495,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb22: {
-        _3 = widen copy _25;
+        _3 = widen copy _25; // aws.BedrockClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -504,7 +504,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb24: {
-        _3 = widen copy _23;
+        _3 = widen copy _23; // google.VertexClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -513,7 +513,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb26: {
-        _3 = widen copy _21;
+        _3 = widen copy _21; // google.GeminiClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -522,7 +522,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb28: {
-        _3 = widen copy _19;
+        _3 = widen copy _19; // typesafeai.Client -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -531,7 +531,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb30: {
-        _3 = widen copy _17;
+        _3 = widen copy _17; // anthropic.Client -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -540,7 +540,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb32: {
-        _3 = widen copy _15;
+        _3 = widen copy _15; // openai.OpenRouterClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -549,7 +549,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb34: {
-        _3 = widen copy _13;
+        _3 = widen copy _13; // openai.OllamaClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -558,7 +558,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb36: {
-        _3 = widen copy _11;
+        _3 = widen copy _11; // openai.ImageClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -567,7 +567,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb38: {
-        _3 = widen copy _9;
+        _3 = widen copy _9; // openai.DecisionsClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -576,7 +576,7 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb40: {
-        _3 = widen copy _7;
+        _3 = widen copy _7; // openai.ChatClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -585,12 +585,12 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 
     bb42: {
-        _3 = widen copy _5;
+        _3 = widen copy _5; // openai.ResponsesClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
     bb43: {
-        _0 = widen copy _3;
+        _0 = widen copy _3; // null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient -> null | ai.Client
         return;
     }
 }
@@ -624,7 +624,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     }
 
     bb2: {
-        _4 = widen const null;
+        _4 = widen const null; // null -> null | ai.stream.StreamingClient
         goto -> bb3;
     }
 
@@ -639,7 +639,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     }
 
     bb5: {
-        _6 = widen const null;
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
         goto -> bb6;
     }
 
@@ -649,7 +649,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
 
     bb7: {
         _9 = copy _4;
-        _11 = widen copy _6;
+        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         _10 = copy _11;
         _12 = call const fn trace._passthrough() -> [bb8];
     }
@@ -695,7 +695,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb2: {
-        _4 = widen const null;
+        _4 = widen const null; // null -> null | ai.Client
         goto -> bb3;
     }
 
@@ -710,12 +710,12 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb5: {
-        _6 = widen const null;
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
         goto -> bb6;
     }
 
     bb6: {
-        _11 = widen copy _6;
+        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         _10 = copy _11;
         _12 = load_type(unknown);
         _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
@@ -779,7 +779,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     }
 
     bb2: {
-        _3 = widen const null;
+        _3 = widen const null; // null -> null | ai.Client
         goto -> bb3;
     }
 
@@ -804,7 +804,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@build_request(topic: string, c
     }
 
     bb7 [inlined ai.FunctionSpec.build_request]: {
-        _12 = narrow copy _10;
+        _12 = narrow copy _10; // null | ai.Client -> ai.Client
         _9 = copy _12;
         goto -> bb9;
     }
@@ -970,29 +970,32 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     let _14: unknown[]
     let _15: string
     let _16: reflect.Type
-    let _17: int
-    let _18: string[]
-    let _19: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
-    let _20: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
-    let _21: reflect.Type
-    let _22: int
-    let _23: unknown[]
-    let _24: string
-    let _25: reflect.Type
-    let _26: int
-    let _27: string[]
-    let _28: ""
-    let _29: ""
-    let _30: reflect.Type
-    let _31: string[]
-    let _32: unknown[]
-    let _33: string[]
-    let _34: unknown[]
-    let _35: bool
-    let _36: ai.errors.PromptRenderError
-    let _37: baml.errors.Panic
-    let _38: string[]
-    let _39: unknown[]
+    let _17: string
+    let _18: ""
+    let _19: ""
+    let _20: int
+    let _21: string[]
+    let _22: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
+    let _23: ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
+    let _24: reflect.Type
+    let _25: int
+    let _26: unknown[]
+    let _27: string
+    let _28: reflect.Type
+    let _29: int
+    let _30: string[]
+    let _31: ""
+    let _32: ""
+    let _33: reflect.Type
+    let _34: string[]
+    let _35: unknown[]
+    let _36: string[]
+    let _37: unknown[]
+    let _38: bool
+    let _39: ai.errors.PromptRenderError
+    let _40: baml.errors.Panic
+    let _41: string[]
+    let _42: unknown[]
 
     bb0 [unwind bb8]: {
         _4 = ai.internal.SpecCtx { copy _1 };
@@ -1008,6 +1011,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     }
 
     bb1 [unwind bb8]: {
+        _7 = const "";
         _14 = copy _6;
         _15 = copy *capture[0];
         _16 = load_type(unknown);
@@ -1015,41 +1019,45 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     }
 
     bb2 [unwind bb8]: {
+        _19 = narrow copy _7; // string -> ""
+        _18 = copy _19;
+        _17 = string_concat copy _18, const ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n";
+        drop(_17);
         _7 = const ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n";
-        _18 = copy _5;
-        _20 = narrow copy _7;
-        _19 = copy _20;
-        _21 = load_type(string);
-        _17 = call const fn baml.Array.push<copy _21>(copy _18, copy _19) -> [bb3, unwind: bb8];
+        _21 = copy _5;
+        _23 = narrow copy _7; // string -> ".\nAn escaped marker stays literal and does not warn: ${topic}\n\n"
+        _22 = copy _23;
+        _24 = load_type(string);
+        _20 = call const fn baml.Array.push<copy _24>(copy _21, copy _22) -> [bb3, unwind: bb8];
     }
 
     bb3 [unwind bb8]: {
         _7 = const "";
-        _23 = copy _6;
-        _24 = call const fn ai.internal.SpecCtx.output_format(copy _4, prefix: <omitted>, or_splitter: <omitted>, enum_value_prefix: <omitted>, hoisted_class_prefix: <omitted>, always_hoist_enums: <omitted>, quote_class_fields: <omitted>, hoist_classes: <omitted>, map_style: <omitted>, render_null_as: <omitted>) -> [bb4, unwind: bb8];
+        _26 = copy _6;
+        _27 = call const fn ai.internal.SpecCtx.output_format(copy _4, prefix: <omitted>, or_splitter: <omitted>, enum_value_prefix: <omitted>, hoisted_class_prefix: <omitted>, always_hoist_enums: <omitted>, quote_class_fields: <omitted>, hoist_classes: <omitted>, map_style: <omitted>, render_null_as: <omitted>) -> [bb4, unwind: bb8];
     }
 
     bb4 [unwind bb8]: {
-        _25 = load_type(unknown);
-        _22 = call const fn baml.Array.push<copy _25>(copy _23, copy _24) -> [bb5, unwind: bb8];
+        _28 = load_type(unknown);
+        _25 = call const fn baml.Array.push<copy _28>(copy _26, copy _27) -> [bb5, unwind: bb8];
     }
 
     bb5 [unwind bb8]: {
-        _27 = copy _5;
-        _29 = narrow copy _7;
-        _28 = copy _29;
-        _30 = load_type(string);
-        _26 = call const fn baml.Array.push<copy _30>(copy _27, copy _28) -> [bb6, unwind: bb8];
+        _30 = copy _5;
+        _32 = narrow copy _7; // string -> ""
+        _31 = copy _32;
+        _33 = load_type(string);
+        _29 = call const fn baml.Array.push<copy _33>(copy _30, copy _31) -> [bb6, unwind: bb8];
     }
 
     bb6 [unwind bb8]: {
-        _31 = copy _5;
-        _32 = copy _6;
-        _38 = copy _31;
-        _39 = copy _32;
-        _33 = copy _38;
-        _34 = copy _39;
-        _0 = call const fn ai.internal.assemble_llm_prompt(copy _33, copy _34) -> [bb7, unwind: bb8];
+        _34 = copy _5;
+        _35 = copy _6;
+        _41 = copy _34;
+        _42 = copy _35;
+        _36 = copy _41;
+        _37 = copy _42;
+        _0 = call const fn ai.internal.assemble_llm_prompt(copy _36, copy _37) -> [bb7, unwind: bb8];
     }
 
     bb7: {
@@ -1057,14 +1065,14 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     }
 
     bb8 [landing _2, _3] [handling bb8]: {
-        _35 = is_type_tag(copy _2, PANIC);
-        branch copy _35 -> [bb10, bb9];
+        _38 = is_type_tag(copy _2, PANIC);
+        branch copy _38 -> [bb10, bb9];
     }
 
     bb9 [handling bb8]: {
-        _37 = copy _2;
-        _36 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _37 };
-        throw copy _36;
+        _40 = copy _2;
+        _39 = ai.errors.PromptRenderError { const "prompt template rendering threw", copy _40 };
+        throw copy _39;
     }
 
     bb10 [handling bb8]: {
@@ -1179,7 +1187,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb14: {
-        _3 = widen const null;
+        _3 = widen const null; // null -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1188,7 +1196,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb16: {
-        _3 = widen copy _31;
+        _3 = widen copy _31; // codex.CodexClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1197,7 +1205,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb18: {
-        _3 = widen copy _29;
+        _3 = widen copy _29; // claude_code.ClaudeCodeClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1206,7 +1214,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb20: {
-        _3 = widen copy _27;
+        _3 = widen copy _27; // vercel.AiGatewayImageClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1215,7 +1223,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb22: {
-        _3 = widen copy _25;
+        _3 = widen copy _25; // aws.BedrockClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1224,7 +1232,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb24: {
-        _3 = widen copy _23;
+        _3 = widen copy _23; // google.VertexClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1233,7 +1241,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb26: {
-        _3 = widen copy _21;
+        _3 = widen copy _21; // google.GeminiClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1242,7 +1250,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb28: {
-        _3 = widen copy _19;
+        _3 = widen copy _19; // typesafeai.Client -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1251,7 +1259,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb30: {
-        _3 = widen copy _17;
+        _3 = widen copy _17; // anthropic.Client -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1260,7 +1268,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb32: {
-        _3 = widen copy _15;
+        _3 = widen copy _15; // openai.OpenRouterClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1269,7 +1277,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb34: {
-        _3 = widen copy _13;
+        _3 = widen copy _13; // openai.OllamaClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1278,7 +1286,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb36: {
-        _3 = widen copy _11;
+        _3 = widen copy _11; // openai.ImageClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1287,7 +1295,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb38: {
-        _3 = widen copy _9;
+        _3 = widen copy _9; // openai.DecisionsClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1296,7 +1304,7 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb40: {
-        _3 = widen copy _7;
+        _3 = widen copy _7; // openai.ChatClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
@@ -1305,12 +1313,12 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 
     bb42: {
-        _3 = widen copy _5;
+        _3 = widen copy _5; // openai.ResponsesClient -> null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient
         goto -> bb43;
     }
 
     bb43: {
-        _0 = widen copy _3;
+        _0 = widen copy _3; // null | openai.ChatClient | openai.DecisionsClient | openai.ImageClient | openai.OllamaClient | openai.OpenRouterClient | openai.ResponsesClient | anthropic.Client | typesafeai.Client | google.GeminiClient | google.VertexClient | aws.BedrockClient | vercel.AiGatewayImageClient | claude_code.ClaudeCodeClient | codex.CodexClient -> null | ai.Client
         return;
     }
 }
@@ -1344,7 +1352,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     }
 
     bb2: {
-        _4 = widen const null;
+        _4 = widen const null; // null -> null | ai.stream.StreamingClient
         goto -> bb3;
     }
 
@@ -1359,7 +1367,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     }
 
     bb5: {
-        _6 = widen const null;
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
         goto -> bb6;
     }
 
@@ -1369,7 +1377,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
 
     bb7: {
         _9 = copy _4;
-        _11 = widen copy _6;
+        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         _10 = copy _11;
         _12 = call const fn trace._passthrough() -> [bb8];
     }

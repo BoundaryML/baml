@@ -20,7 +20,6 @@ function tuples.tpe_carried_prefix() -> (int, int) {
 function tuples.tpe_slot_sum(t: (int, string, int)) -> int {
     load_var t
     load_tuple_field .0
-    store_var_load_var a
     load_var t
     load_tuple_field .2
     add_int
@@ -29,8 +28,6 @@ function tuples.tpe_slot_sum(t: (int, string, int)) -> int {
 
 function tuples.tpe_union_slot_mixed(t: (int, bool) | (float, bool)) -> string {
     load_var t
-    store_var _2
-    load_var _2
     narrow_bind (int, bool), slot=2
     pop_jump_if_true L0
     load_const "float"

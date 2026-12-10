@@ -50,6 +50,10 @@ pub enum Rule {
     /// (to a wider one), and `narrow_bind` binds a narrower type. A cell a
     /// closure captures holds the type the lambda declares for it.
     RetypingCopy,
+    /// On every path to a `narrow`, the tests the value it reads has passed
+    /// show that it is of the type narrowed to, and a `narrow_bind` tests for
+    /// the type it binds ([`super::narrowing`]).
+    UntestedNarrow,
     /// A local's declared type is in its one spelling
     /// ([`crate::canonical_ty`]).
     UnionOrder,
@@ -93,7 +97,7 @@ pub enum Rule {
 
 impl Rule {
     /// Every rule, in the order a report lists them.
-    pub const ALL: [Rule; 23] = [
+    pub const ALL: [Rule; 24] = [
         Rule::DispatchOperand,
         Rule::OmittedOutsideCallArgument,
         Rule::OmittedCompare,
@@ -103,6 +107,7 @@ impl Rule {
         Rule::NeverCall,
         Rule::NeverRead,
         Rule::RetypingCopy,
+        Rule::UntestedNarrow,
         Rule::UnionOrder,
         Rule::UnknownTemporary,
         Rule::OperandKind,
@@ -156,7 +161,8 @@ impl Rule {
             | Rule::UnknownMember
             | Rule::UnionOrder
             | Rule::OperandKind
-            | Rule::NullCompare => true,
+            | Rule::NullCompare
+            | Rule::UntestedNarrow => true,
         }
     }
 
@@ -172,6 +178,7 @@ impl Rule {
             Rule::NeverCall => "never-call",
             Rule::NeverRead => "never-read",
             Rule::RetypingCopy => "retyping-copy",
+            Rule::UntestedNarrow => "untested-narrow",
             Rule::UnionOrder => "union-order",
             Rule::UnknownTemporary => "unknown-temporary",
             Rule::OperandKind => "operand-kind",
@@ -219,6 +226,9 @@ impl Rule {
             Rule::RetypingCopy => {
                 "a copy, move or constant whose type is not its destination's, or a `narrow`, \
                  `widen` or `narrow_bind` that does not narrow or widen"
+            }
+            Rule::UntestedNarrow => {
+                "a `narrow` of a value that the tests before it do not show to be of that type"
             }
             Rule::UnionOrder => {
                 "a local declared with a type not in its one spelling: a union nested, \
@@ -549,7 +559,7 @@ fn constant_is(constant: &Constant, literal: &Literal) -> bool {
 /// The type of the value a constant is: the literal type of an int,
 /// string or bool, the variant's type of an enum variant, else the
 /// constant's own type (`float`, `null`, a global's declared type).
-fn constant_ty<'db>(
+pub(super) fn constant_ty<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     constant: &Constant,
 ) -> Option<DeclRuntimeTy> {
@@ -580,6 +590,18 @@ fn constant_ty<'db>(
         literal,
         baml_type::Freshness::Regular,
     ))
+}
+
+/// The constant that is the one value of the literal type `literal`.
+pub(crate) fn literal_constant(literal: &Literal) -> Constant {
+    match literal {
+        Literal::Int(value) => Constant::Int(*value),
+        Literal::Bigint(value) => Constant::Bigint(value.clone()),
+        // Kept as it is spelled.
+        Literal::Float(spelled) => Constant::Float(spelled.parse().unwrap_or(0.0)),
+        Literal::String(value) => Constant::String(value.clone()),
+        Literal::Bool(value) => Constant::Bool(*value),
+    }
 }
 
 /// The rvalue that moves `operand`, a value of type `from` (a constant: its
@@ -715,6 +737,8 @@ struct Checker<'a, 'db, L: BcuLookup<'db> + ?Sized> {
     viewpoint: Viewpoint<'db>,
     /// The type parameters the subject's frame has a slot for.
     params: Vec<baml_type::ParamTy>,
+    /// See [`MirFunction::scoped_type_params`].
+    scoped_params: Vec<u32>,
     select: &'a dyn Fn(Rule) -> bool,
     /// Whether the body is a package's `$init`.
     in_init: bool,
@@ -730,6 +754,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             facts: baml_compiler2_hir_ty::facts::Facts::new(db),
             viewpoint: Viewpoint::canonical(db),
             params: Vec::new(),
+            scoped_params: Vec::new(),
             select,
             in_init: false,
             violations: Vec::new(),
@@ -775,6 +800,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             self.db(),
             super::enclosing_function(self.lookup, callee),
         );
+        self.scoped_params.clone_from(&function.scoped_type_params);
         self.facts = facts_for(self.lookup, callee);
         self.function_declaration(callee, function);
         self.omittable_parameters(function);
@@ -854,10 +880,15 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                             self.render(&declared)
                         ),
                     ),
-                    _ => self.cannot_judge(
+                    (held, decl) => self.cannot_judge(
                         Rule::RetypingCopy,
                         site,
-                        format!("capture {capture} of lambda {lambda_idx} has no declared type"),
+                        format!(
+                            "capture {capture} of lambda {lambda_idx}: {} = cell {}: {}",
+                            self.declared_text(decl.as_ref()),
+                            operand_text(operand),
+                            self.declared_text(held.as_ref()),
+                        ),
                     ),
                 }
             }
@@ -1023,6 +1054,30 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                         ),
                     );
                 }
+            }
+        }
+        if self.wants(Rule::UntestedNarrow) {
+            let unproven = super::narrowing::unproven(
+                self.lookup,
+                &self.facts,
+                &self.params,
+                &self.scoped_params,
+                body,
+            );
+            for narrow in unproven {
+                let rest: Vec<String> = narrow
+                    .rest
+                    .iter()
+                    .map(|ty| format!("`{}`", self.render(ty)))
+                    .collect();
+                let detail = format!(
+                    "{}: `{}` = narrow {}, which can still be {}",
+                    narrow.destination,
+                    self.render(&narrow.to),
+                    operand_text(&narrow.source),
+                    rest.join(", "),
+                );
+                self.report(Rule::UntestedNarrow, narrow.site, detail);
             }
         }
         for block in &body.blocks {
@@ -1380,6 +1435,14 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
         }
     }
 
+    /// A declared type for a reader, or that there is none.
+    fn declared_text(&self, ty: Option<&DeclRuntimeTy>) -> String {
+        ty.map_or_else(
+            || "<no declared type>".to_string(),
+            |ty| format!("`{}`", self.render(ty)),
+        )
+    }
+
     /// A copy, move or constant keeps its type; `narrow` moves to a
     /// narrower type and `widen` to a wider one.
     fn type_change(
@@ -1396,12 +1459,26 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             _ => return,
         };
         let declared = body.declared();
-        let Some(to) = crate::dispatch::place_ty(self.lookup, declared, destination) else {
-            self.cannot_judge(
-                Rule::RetypingCopy,
-                site,
-                format!("{destination} has no declared type"),
-            );
+        let to = crate::dispatch::place_ty(self.lookup, declared, destination);
+        // What the site moves, with the types it does declare.
+        let undeclared = |this: &Self, to: Option<&DeclRuntimeTy>| {
+            let from = match operand {
+                Operand::Constant(_) => String::new(),
+                Operand::Copy(_) | Operand::Move(_) => {
+                    let from = crate::dispatch::operand_ty(this.lookup, declared, operand);
+                    format!(": {}", this.declared_text(from.as_ref()))
+                }
+            };
+            format!(
+                "{destination}: {} = {}{}{from}",
+                this.declared_text(to),
+                change.map_or(String::new(), |change| format!("{change} ")),
+                operand_text(operand),
+            )
+        };
+        let Some(to) = to else {
+            let detail = undeclared(self, None);
+            self.cannot_judge(Rule::RetypingCopy, site, detail);
             return;
         };
         if let Operand::Constant(constant) = operand {
@@ -1411,11 +1488,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             let fits = |ty: &DeclRuntimeTy| constant_fits(self.lookup, constant, ty);
             let broken = match (change, fits(&to)) {
                 (_, None) => {
-                    self.cannot_judge(
-                        Rule::RetypingCopy,
-                        site,
-                        format!("{} has no declared type", operand_text(operand)),
-                    );
+                    let detail = undeclared(self, Some(&to));
+                    self.cannot_judge(Rule::RetypingCopy, site, detail);
                     return;
                 }
                 (None, Some(fits)) => !fits,
@@ -1454,11 +1528,8 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
             }
         };
         let (Some(same), Some(from)) = (same, from) else {
-            self.cannot_judge(
-                Rule::RetypingCopy,
-                site,
-                format!("{} has no declared type", operand_text(operand)),
-            );
+            let detail = undeclared(self, Some(&to));
+            self.cannot_judge(Rule::RetypingCopy, site, detail);
             return;
         };
         let detail = |this: &Self| {
@@ -1482,7 +1553,17 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Checker<'a, 'db, L> {
                     }
                     member => may_share_a_value(member, &to),
                 };
-                !self.is_subtype(&to, &from) && !shares(&from)
+                // A pattern reads a tuple at what it knows of its slots,
+                // which is less than a tuple inlined there declares.
+                let is_tuple = |ty: &DeclRuntimeTy| match ty {
+                    DeclRuntimeTy::Union(members) => members
+                        .iter()
+                        .any(|ty| matches!(ty, DeclRuntimeTy::Tuple(_))),
+                    ty => matches!(ty, DeclRuntimeTy::Tuple(_)),
+                };
+                !(self.is_subtype(&to, &from)
+                    || shares(&from)
+                    || is_tuple(&from) && matches!(to, DeclRuntimeTy::Tuple(_)))
             }
             Some(_) => !self.is_subtype(&from, &to),
         };
@@ -2488,13 +2569,14 @@ pub(crate) mod tests {
     }
 
     /// `body` as a function the verifier checks.
-    pub(super) fn as_function(body: &MirFunctionBody) -> MirFunction {
+    pub(crate) fn as_function(body: &MirFunctionBody) -> MirFunction {
         MirFunction {
             arity: 0,
             span: None,
             kind: MirFunctionKind::Bytecode(body.clone()),
             lambdas: Vec::new(),
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: baml_type::CallLayout::default(),
             signature: None,
             origin: crate::FunctionOrigin::default(),
@@ -2508,14 +2590,18 @@ pub(crate) mod tests {
     /// The sites of `rule` in `body`, and whether the verifier rejects it
     /// for breaking `rule`.
     fn judge(body: &MirFunctionBody, rule: Rule) -> (usize, bool) {
+        judge_function(&as_function(body), rule)
+    }
+
+    /// [`judge`] for a whole function.
+    pub(crate) fn judge_function(function: &MirFunction, rule: Rule) -> (usize, bool) {
         let db = TestDb::default();
         let root = test_root(&db);
         let lookup = TestLookup::new(&db, root);
         let callee = lookup.init_callee();
-        let function = as_function(body);
         let subject = Subject::Function {
             callee: &callee,
-            function: &function,
+            function,
         };
         let sites = count_violations(&lookup, subject)
             .violations
@@ -2883,6 +2969,7 @@ pub(crate) mod tests {
             }),
             lambdas: Vec::new(),
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: baml_type::CallLayout::default(),
             signature: None,
             origin: crate::FunctionOrigin::default(),
@@ -3097,7 +3184,7 @@ pub(crate) mod tests {
         let initial = match from {
             RuntimeTy::Int => Rvalue::Use(Operand::Constant(Constant::Int(1))),
             RuntimeTy::Null => Rvalue::Use(Operand::Constant(Constant::Null)),
-            _ => Rvalue::Widen(Operand::Constant(Constant::Null)),
+            _ => Rvalue::Widen(Operand::Constant(Constant::Int(1))),
         };
         MirFunctionBody {
             blocks: vec![block(
@@ -3267,9 +3354,9 @@ pub(crate) mod tests {
         assert_eq!(
             judge(
                 &moves(RuntimeTy::Int, RuntimeTy::String, Rvalue::Narrow(read())),
-                Rule::RetypingCopy
+                Rule::UntestedNarrow
             ),
-            (1, Rule::RetypingCopy.is_asserted())
+            (1, true)
         );
     }
 

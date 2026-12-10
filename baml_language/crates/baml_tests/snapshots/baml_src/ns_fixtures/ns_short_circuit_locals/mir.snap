@@ -87,7 +87,7 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     }
 
     bb3: {
-        _9 = narrow copy _7;
+        _9 = narrow copy _7; // int | baml.iter.Done -> int
         _10 = copy _9;
         _12 = copy _10;
         _11 = int_gt copy _12, const 0_i64;
@@ -233,27 +233,27 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
         _2 = copy _3;
         _32 = copy _1;
         _33 = copy _2;
-        _5 = widen copy _32;
-        _6 = widen copy _33;
+        _5 = widen copy _32; // int[] -> null | int[]
+        _6 = widen copy _33; // map<string, int> -> null | map<string, int>
         _12 = copy _5;
         _13 = is_type(copy _12, null);
         branch copy _13 -> [bb5, bb3];
     }
 
     bb3: {
-        _14 = copy _5;
-        _15 = narrow copy _14;
+        _14 = copy _12;
+        _15 = narrow copy _14; // null | int[] -> int[]
         _11 = len(_15);
         goto -> bb4;
     }
 
     bb4: {
-        _10 = widen copy _11;
+        _10 = widen copy _11; // int -> int | null
         goto -> bb6;
     }
 
     bb5: {
-        _10 = widen const null;
+        _10 = widen const null; // null -> int | null
         goto -> bb6;
     }
 
@@ -263,7 +263,7 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb7: {
-        _17 = narrow copy _10;
+        _17 = narrow copy _10; // int | null -> int
         _9 = copy _17;
         goto -> bb9;
     }
@@ -282,19 +282,19 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb10: {
-        _25 = copy _6;
-        _26 = narrow copy _25;
+        _25 = copy _23;
+        _26 = narrow copy _25; // null | map<string, int> -> map<string, int>
         _22 = len(_26);
         goto -> bb11;
     }
 
     bb11: {
-        _21 = widen copy _22;
+        _21 = widen copy _22; // int -> int | null
         goto -> bb13;
     }
 
     bb12: {
-        _21 = widen const null;
+        _21 = widen const null; // null -> int | null
         goto -> bb13;
     }
 
@@ -304,7 +304,7 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb14: {
-        _28 = narrow copy _21;
+        _28 = narrow copy _21; // int | null -> int
         _20 = copy _28;
         goto -> bb16;
     }

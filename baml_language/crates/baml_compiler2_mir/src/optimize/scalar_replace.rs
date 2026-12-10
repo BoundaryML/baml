@@ -702,7 +702,7 @@ enum Access {
 }
 
 /// The place a terminator stores its result in, on its normal edge.
-fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
+pub(super) fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }

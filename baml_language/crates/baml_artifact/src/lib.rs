@@ -206,7 +206,9 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// panic, error, JSON, and ordering types by BCU identity rather than names.
 /// Version 47: `PureHeapOp::ArrayAt` (`heap.array_at`) added to `baml_bcu` for
 /// atomic `baml.Array.at`, shifting subsequent `PureHeapOp` Borsh discriminants.
-pub const FORMAT_VERSION: u32 = 47;
+/// Version 48: `IndexKind::Tuple` is gone from `baml_bcu`: MIR reads a tuple
+/// slot as `Place::Field`. `baml.Map._entries` returns `(K[], V[])`.
+pub const FORMAT_VERSION: u32 = 48;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

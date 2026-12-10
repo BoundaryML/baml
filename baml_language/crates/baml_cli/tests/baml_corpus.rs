@@ -25,6 +25,7 @@ const OPCODES_RUN_ELSEWHERE: &[&str] = &[
     "Unreachable",
     // Kept for older bytecode; the compiler no longer emits them.
     "AllocVariant",
+    "Copy",
     "TraceHookRich",
     "JumpIfFalse",
     // Map access compiles to `baml.Map` calls; these handlers refuse to run.

@@ -1116,6 +1116,7 @@ impl Relocator<'_> {
                 .map(|l| self.relocate_mir_function(l))
                 .collect(),
             synthetic: func.synthetic,
+            scoped_type_params: func.scoped_type_params.clone(),
             layout: func.layout.clone(),
             signature: func
                 .signature

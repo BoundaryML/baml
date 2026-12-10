@@ -985,7 +985,7 @@ fn body_max_type_arg_slots(body: &MirFunctionBody, type_param_names: &[String]) 
     for bb in &body.blocks {
         for stmt in &bb.statements {
             if let StatementKind::Intrinsic {
-                op: baml_bcu::mir::IntrinsicOp::BindType(slot),
+                op: baml_bcu::mir::IntrinsicOp::BindType { slot, .. },
                 ..
             } = &stmt.kind
             {
@@ -1004,7 +1004,7 @@ fn body_required_incoming_type_args(body: &MirFunctionBody, type_param_names: &[
     for bb in &body.blocks {
         for stmt in &bb.statements {
             if let StatementKind::Intrinsic {
-                op: baml_bcu::mir::IntrinsicOp::BindType(slot),
+                op: baml_bcu::mir::IntrinsicOp::BindType { slot, .. },
                 ..
             } = &stmt.kind
             {
@@ -3802,6 +3802,7 @@ mod tests {
                     }),
                     lambdas: Vec::new(),
                     synthetic: None,
+                    scoped_type_params: Vec::new(),
                     layout: CallLayout::positional(0),
                     signature: None,
                     origin: FunctionOrigin::UserDefined,
@@ -3825,6 +3826,7 @@ mod tests {
                     },
                     lambdas: Vec::new(),
                     synthetic: None,
+                    scoped_type_params: Vec::new(),
                     layout: CallLayout::positional(2),
                     signature: None,
                     origin: FunctionOrigin::Builtin,

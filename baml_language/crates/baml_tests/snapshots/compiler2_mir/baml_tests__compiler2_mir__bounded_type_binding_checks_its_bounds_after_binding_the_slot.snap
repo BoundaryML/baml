@@ -24,7 +24,7 @@ fn user.checked(t: reflect.Type) -> bool {
     let _8: null | Bound
 
     bb0: {
-        bind_type(0, copy _1);
+        bind_type(0 as 1, copy _1);
         _2 = load_type(#0);
         _3 = satisfies_bound(copy _2, user.Named);
         branch copy _3 -> [bb1, bb2];
@@ -41,7 +41,7 @@ fn user.checked(t: reflect.Type) -> bool {
     }
 
     bb3: {
-        _5 = widen const null;
+        _5 = widen const null; // null -> null | Bound
         goto -> bb4;
     }
 
@@ -66,7 +66,7 @@ fn user.guarded(t: reflect.Type) -> bool {
     let _3: bool
 
     bb0: {
-        bind_type(0, copy _1);
+        bind_type(0 as 1, copy _1);
         _2 = load_type(#0);
         _3 = satisfies_bound(copy _2, user.Named);
         branch copy _3 -> [bb2, bb1];

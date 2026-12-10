@@ -763,7 +763,7 @@ fn assert_rebound_slots_dominate_their_reads(body: &MirFunctionBody) {
     for block in &body.blocks {
         for (idx, stmt) in block.statements.iter().enumerate() {
             if let StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType(slot),
+                op: IntrinsicOp::BindType { slot, .. },
                 ..
             } = &stmt.kind
             {
@@ -1049,7 +1049,7 @@ fn body_rebinds_type_slots(body: &MirFunctionBody) -> bool {
             matches!(
                 stmt.kind,
                 StatementKind::Intrinsic {
-                    op: IntrinsicOp::BindType(_),
+                    op: IntrinsicOp::BindType { .. },
                     ..
                 }
             )
@@ -2427,7 +2427,7 @@ mod tests {
     fn bind_type(slot: u32) -> Statement {
         Statement {
             kind: StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType(slot),
+                op: IntrinsicOp::BindType { slot, param: slot },
                 args: vec![Operand::Constant(Constant::Null)],
             },
             span: None,

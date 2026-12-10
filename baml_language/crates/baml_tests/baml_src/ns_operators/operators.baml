@@ -1225,3 +1225,125 @@ test "operator_union_rhs_and_union_negate_dispatch" {
     assert.equal(ops_field_compound_add_union(5), Poly { v: 15 });
     assert.equal(ops_field_compound_add_union(0.5), Poly { v: 1010 })
 }
+
+// `x op= v` reads `x` at the type a test before it left, and writes it at the
+// type it is declared.
+function ops_compound_narrowed(x: int | string | null) -> int | string | null {
+    let held = x;
+    if (held is int) {
+        held += 10;
+        held *= 2;
+    } else if (held != null) {
+        held += "!";
+    }
+    held
+}
+
+// The right side runs after `x` was read, as in `x = x + v`.
+function ops_compound_rhs_clears(x: int?) -> int? {
+    let held = x;
+    if (held != null) {
+        held += {
+            held = null;
+            5
+        };
+    }
+    held
+}
+
+function ops_compound_rhs_writes(x: int) -> int {
+    let held = x;
+    held += {
+        held = 10;
+        5
+    };
+    held
+}
+
+test "operator_compound_assignment_on_a_narrowed_variable" {
+    assert.equal(ops_compound_narrowed(1), 22);
+    assert.equal(ops_compound_narrowed("a"), "a!");
+    assert.equal(ops_compound_narrowed(null), null);
+    assert.equal(ops_compound_rhs_clears(1), 6);
+    assert.equal(ops_compound_rhs_writes(1), 6);
+    assert.equal(ops_compound_rhs_clears(null), null)
+}
+
+function ops_five(log: int[]) -> 5 {
+    log.push(1);
+    5
+}
+
+// The checker knows `5 + 1` and `-5`, and the operands run all the same.
+test "an_operator_the_checker_computes_runs_its_operands" {
+    let log: int[] = [];
+    let sum = ops_five(log) + 1;
+    let negated = -ops_five(log);
+    assert.equal([sum, negated, log.length()], [6, -5, 2])
+}
+
+// A variable of a wider type holds what the checker computed.
+test "a_variable_assigned_a_computed_string" {
+    let text = "";
+    text = "";
+    text = text + ".";
+    text = text + "x";
+    assert.equal(text, ".x")
+}
+
+// The object an assignment stores in is the one its target names before the
+// right side runs, as the list is in `xs[i] = v`.
+
+interface OpsCount {
+    n: int,
+}
+
+class OpsCounter {
+    n: int,
+    implements OpsCount {}
+}
+
+class OpsHolder {
+    held: OpsCounter,
+}
+
+test "the_right_side_of_an_assignment_replaces_the_receiver" {
+    let v = OpsCounter { n: 1 };
+    let old_v = v;
+    v.n = {
+        v = OpsCounter { n: 50 };
+        5
+    };
+    assert.equal([v.n, old_v.n], [50, 5]);
+    v.n += {
+        v = old_v;
+        5
+    };
+    assert.equal(v.n, 5);
+
+    let w = OpsHolder {
+        held: OpsCounter { n: 1 },
+    };
+    let old_w = w.held;
+    w.held.n += {
+        w.held = OpsCounter { n: 50 };
+        5
+    };
+    assert.equal([w.held.n, old_w.n], [50, 6]);
+
+    let i: OpsCount = OpsCounter { n: 1 };
+    let old_i = i;
+    i.n += {
+        i = OpsCounter { n: 50 };
+        5
+    };
+    assert.equal([i.n, old_i.n], [50, 6]);
+
+    let xs = [1];
+    let old_xs = xs;
+    xs[0] += {
+        xs = [50];
+        5
+    };
+    assert.equal([xs[0], old_xs[0]], [50, 6])
+}

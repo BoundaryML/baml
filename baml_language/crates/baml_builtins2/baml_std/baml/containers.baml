@@ -921,8 +921,8 @@ class Map<K, V> {
         })
     }
 
-    /// (internal) Returns every entry in one step, as the flat array
-    /// `[key0, value0, key1, value1, ...]` in insertion order.
+    /// (internal) Returns every key and every value in one step, each in
+    /// insertion order: the key at an index is the key of the value there.
     ///
     /// The compiler copies the operand of a map spread (`{ ...m }`) from this
     /// snapshot. One read under the map's lock means the copied entries are
@@ -931,7 +931,7 @@ class Map<K, V> {
     /// a value it never had. The values are not copied: a reference type is
     /// shared with the map.
     //baml:trust_me_bro
-    function _entries(self) -> unknown[] throws never {
+    function _entries(self) -> (K[], V[]) throws never {
         `
             bb0: {
                 _0 = heap.map_entries(copy _1);

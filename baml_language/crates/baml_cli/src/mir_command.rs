@@ -78,6 +78,10 @@ pub struct MirArgs {
     /// (and which, unless a whole standard library package is counted).
     #[arg(long, conflicts_with = "stats")]
     pub verify: bool,
+
+    /// With `--verify`, also list every site a rule cannot judge.
+    #[arg(long, requires = "verify")]
+    pub unjudged: bool,
 }
 
 #[derive(ValueEnum, Clone, Copy, Debug, PartialEq, Eq)]
@@ -211,7 +215,7 @@ impl MirArgs {
                 && roots
                     .iter()
                     .any(|root| root.kind(&db) == SourceRootKind::Stdlib);
-            text = verification.render(!whole_standard_library);
+            text = verification.render(!whole_standard_library || self.unjudged, self.unjudged);
         }
         Ok(Dump::Printed {
             text,
@@ -459,7 +463,7 @@ struct Verification {
     structural: Vec<(String, String)>,
     structural_failures: usize,
     violations: BTreeMap<Rule, Vec<(String, Violation)>>,
-    unjudged: BTreeMap<Rule, usize>,
+    unjudged: BTreeMap<Rule, Vec<(String, Violation)>>,
 }
 
 impl Verification {
@@ -509,17 +513,20 @@ impl Verification {
                 .push((report.function.clone(), violation));
         }
         for violation in report.unjudged {
-            *self.unjudged.entry(violation.rule).or_default() += 1;
+            self.unjudged
+                .entry(violation.rule)
+                .or_default()
+                .push((report.function.clone(), violation));
         }
     }
 
-    fn render(&self, with_sites: bool) -> String {
+    fn render(&self, with_sites: bool, with_unjudged: bool) -> String {
         let mut text = String::new();
         let _ = writeln!(text, "bodies verified        {:>7}", self.bodies);
         let _ = writeln!(text, "lowering failures      {:>7}", self.lowering_failures);
         let _ = writeln!(
             text,
-            "structural failures    {:>7}  (rules 1 to 15, asserted)",
+            "structural failures    {:>7}  (rules 1 to 16, asserted)",
             self.structural_failures
         );
         let _ = writeln!(text);
@@ -535,27 +542,44 @@ impl Verification {
         );
         for rule in Rule::ALL {
             let sites = self.violations.get(&rule).map_or(0, Vec::len);
-            let unjudged = self.unjudged.get(&rule).copied().unwrap_or(0);
+            let unjudged = self.unjudged.get(&rule).map_or(0, Vec::len);
             let _ = writeln!(text, "{:<width$}  {sites:>7}  {unjudged:>10}", rule.name());
         }
         let _ = writeln!(text);
         for rule in Rule::ALL {
             let _ = writeln!(text, "{:<width$}  {}", rule.name(), rule.statement());
         }
+        if with_unjudged {
+            for (rule, sites) in &self.unjudged {
+                let _ = writeln!(text, "\n{} ({} not judged)", rule.name(), sites.len());
+                for (function, violation) in sites {
+                    let _ = writeln!(
+                        text,
+                        "  {function} {}: {}",
+                        violation.site, violation.detail
+                    );
+                }
+            }
+        }
         if !with_sites {
             return text;
         }
+        let shown = if with_unjudged {
+            usize::MAX
+        } else {
+            SITES_PER_RULE
+        };
         for (rule, sites) in &self.violations {
             let _ = writeln!(text, "\n{} ({} sites)", rule.name(), sites.len());
-            for (function, violation) in sites.iter().take(SITES_PER_RULE) {
+            for (function, violation) in sites.iter().take(shown) {
                 let _ = writeln!(
                     text,
                     "  {function} {}: {}",
                     violation.site, violation.detail
                 );
             }
-            if sites.len() > SITES_PER_RULE {
-                let _ = writeln!(text, "  ... and {} more", sites.len() - SITES_PER_RULE);
+            if sites.len() > shown {
+                let _ = writeln!(text, "  ... and {} more", sites.len() - shown);
             }
         }
         text
@@ -862,7 +886,7 @@ fn is_omitted(operand: &Operand) -> bool {
 fn intrinsic_name(op: IntrinsicOp) -> &'static str {
     match op {
         IntrinsicOp::Log(_) => "log",
-        IntrinsicOp::BindType(_) => "bind_type",
+        IntrinsicOp::BindType { .. } => "bind_type",
         IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
         IntrinsicOp::BuiltinTraceHook(_) => "builtin_trace_hook",
     }
@@ -931,6 +955,7 @@ mod tests {
             opt: MirOpt::O0,
             stats,
             verify: false,
+            unjudged: false,
         }
     }
 

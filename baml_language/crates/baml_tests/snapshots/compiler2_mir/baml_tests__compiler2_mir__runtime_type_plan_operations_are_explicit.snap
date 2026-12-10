@@ -17,15 +17,14 @@ fn user.f(t: reflect.Type, value: unknown) -> bool {
     let _0: bool // _0 // return
     let _1: reflect.Type // t // param
     let _2: unknown // value // param
-    let _3: unknown // checked unknown
+    let _3: T
     let _4: T // x
     let _5: T
     let _6: bool
 
     bb0: {
-        bind_type(0, copy _1);
-        _3 = copy _2;
-        _3 = narrow_bind copy _3 as TypeArgRef(0) -> [bb2, bb1];
+        bind_type(0 as 0, copy _1);
+        _3 = narrow_bind copy _2 as TypeArgRef(0) -> [bb2, bb1]; // unknown -> T
     }
 
     bb1: {
@@ -34,7 +33,7 @@ fn user.f(t: reflect.Type, value: unknown) -> bool {
     }
 
     bb2: {
-        _4 = narrow copy _3;
+        _4 = copy _3;
         goto -> bb3;
     }
 

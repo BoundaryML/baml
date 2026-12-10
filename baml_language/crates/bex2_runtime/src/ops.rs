@@ -5212,7 +5212,7 @@ pub unsafe extern "C" fn baml_rt_rethrow(
     }
 }
 
-/// Cold trap handler for Cranelift-compiled arithmetic and tuple bounds checks.
+/// Cold trap handler for Cranelift-compiled code.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_trap(worker: *mut OSWorker, trap_code: u8, arg0: i64, arg1: i64) {
     let w = unsafe { &mut *worker };
@@ -6248,77 +6248,50 @@ pub unsafe fn map_clear(w: &mut OSWorker, map: Value) {
     w.pop_roots_to(mark);
 }
 
-/// Returns a flat `ArrayObject` `[key0, val0, key1, val1, ...]` of all live map
-/// entries in insertion order, taken under a single consistent lock snapshot.
+/// Returns `(K[], V[])`: every live key and every live value of `map` in
+/// insertion order, from one consistent snapshot, so the key at an index is
+/// the key of the value there.
 pub unsafe fn map_entries(w: &mut OSWorker, map: Value) -> Value {
-    let unk_ty = w.sentinels().unknown_type;
-    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
-        return w.alloc_array_val(0, unk_ty);
-    }
     let mark = w.root_mark();
     let r_map = w.push_root(map);
+    let is_map = unsafe { value_layout(map) } == Some(ObjectLayout::Map);
+    // Type objects never move.
+    let [key_ty, value_ty] = if is_map {
+        let object = value_as_raw_ptr(map).cast::<MapObject>();
+        unsafe { [(*object).key_ty, (*object).value_ty] }
+    } else {
+        [w.sentinels().unknown_type; 2]
+    };
+    let entries = if is_map {
+        unsafe { snapshot_map_entries_rooted(w, r_map) }
+    } else {
+        Vec::new()
+    };
+    let (keys, values): (Vec<Value>, Vec<Value>) = entries
+        .into_iter()
+        .map(|(key, value, _)| (key, value))
+        .unzip();
+    // Rooted before the keys' list is allocated.
+    let r_values: Vec<usize> = values.into_iter().map(|value| w.push_root(value)).collect();
 
-    loop {
-        let obj = value_as_raw_ptr(w.get_root(r_map)).cast::<MapObject>();
-        let len = unsafe { (&*(&raw const (*obj).len).cast::<AtomicU32>()).load(Ordering::Acquire) }
-            as usize;
-        let flat_len = len
-            .checked_mul(2)
-            .expect("map entries array length overflow");
+    let keys = w.alloc_array(key_ty, &keys);
+    let r_keys =
+        w.push_root(unsafe { Value::object(bex2_abi::TAG_OBJ_ARRAY, keys.cast::<Object>()) });
+    let values: Vec<Value> = r_values.iter().map(|&root| w.get_root(root)).collect();
+    let values = w.alloc_array(value_ty, &values);
+    let r_values =
+        w.push_root(unsafe { Value::object(bex2_abi::TAG_OBJ_ARRAY, values.cast::<Object>()) });
 
-        let out = w.alloc_array_val(flat_len, unk_ty);
-        let r_out = w.push_root(out);
-
-        let cur_map = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
-        let cur_len = unsafe { (*cur_map).len } as usize;
-        let cur_flat = cur_len
-            .checked_mul(2)
-            .expect("map entries array length overflow");
-        let dst_arr = value_as_raw_ptr(w.get_root(r_out)).cast::<ArrayObject>();
-        let dst_st = unsafe { (*dst_arr).ptr };
-        #[allow(clippy::cast_possible_truncation)]
-        let dst_cap = unsafe { *dst_st.as_ref().capacity() } as usize;
-
-        if cur_flat > dst_cap {
-            unsafe { unlock_container(cur_map) };
-            w.pop_roots_to(r_out);
-            continue;
-        }
-
-        unsafe {
-            let entries_ptr = (*cur_map).entries;
-            #[allow(clippy::cast_possible_truncation)]
-            let cap = *entries_ptr.as_ref().capacity() as usize;
-            if cur_len > 0 && cap > 0 {
-                let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
-                let limit = ((*cur_map).used as usize).min(cap);
-                let records = map_entries_records_ptr(entries_raw);
-                let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
-                let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
-                let no_gc = w.no_gc();
-                let mut written = 0usize;
-                for i in 0..limit {
-                    if written + 2 > dst_cap {
-                        break;
-                    }
-                    if *hashes.add(i) != 0 {
-                        let rec = &*records.add(i);
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written), rec.key.get_relaxed());
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(written + 1), rec.value.get_relaxed());
-                        written += 2;
-                    }
-                }
-                publish_array_len_and_storage(w, dst_arr, written, dst_st);
-            }
-            unlock_container(cur_map);
-        }
-
-        let res = w.get_root(r_out);
-        w.pop_roots_to(mark);
-        return res;
-    }
+    let [keys_ty, values_ty] = [key_ty, value_ty].map(|ty| {
+        let element = unsafe { ty.as_ref().ty.clone() };
+        w.alloc_type(None, RealizedTy::List(Box::new(element)))
+    });
+    let entries = w.alloc_tuple_val(&[
+        (keys_ty, w.get_root(r_keys)),
+        (values_ty, w.get_root(r_values)),
+    ]);
+    w.pop_roots_to(mark);
+    entries
 }
 
 enum MapEntryAtOutcome {

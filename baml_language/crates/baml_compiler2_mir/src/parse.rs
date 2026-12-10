@@ -677,6 +677,8 @@ impl<'a> MirParser<'a> {
             } else if self.eat_keyword("bind_type") {
                 self.expect_char('(')?;
                 let slot = self.parse_u32()?;
+                self.expect_keyword("as")?;
+                let param = baml_type::SCOPED_PARAM_BIT | self.parse_u32()?;
                 let mut args = Vec::new();
                 while self.eat_char(',') {
                     args.push(self.parse_operand()?);
@@ -685,7 +687,7 @@ impl<'a> MirParser<'a> {
                 self.expect_char(';')?;
                 bb.statements.push(Statement {
                     kind: StatementKind::Intrinsic {
-                        op: IntrinsicOp::BindType(slot),
+                        op: IntrinsicOp::BindType { slot, param },
                         args,
                     },
                     span: None,
@@ -1492,12 +1494,9 @@ impl<'a> MirParser<'a> {
     fn infer_index_kind(&self, base: &Place) -> IndexKind {
         if let Place::Local(l) = base
             && let Some(decl) = self.locals.get(l.0)
+            && matches!(decl.ty, RuntimeTy::Map { .. })
         {
-            match &decl.ty {
-                RuntimeTy::Map { .. } => return IndexKind::Map,
-                RuntimeTy::Tuple(_) => return IndexKind::Tuple,
-                _ => {}
-            }
+            return IndexKind::Map;
         }
         IndexKind::Array
     }
