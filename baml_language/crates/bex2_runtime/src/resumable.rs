@@ -21,6 +21,7 @@
 use std::{
     any::TypeId,
     cmp::Ordering as StdOrdering,
+    collections::HashSet,
     ffi::c_void,
     fmt::Write as _,
     io::Write as _,
@@ -33,6 +34,7 @@ use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     HookStepOut, OSWorker, RtPanic, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
     rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
+    value_raw_payload,
 };
 use bex2_heap_types::{
     ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject, MapObject,
@@ -1220,11 +1222,28 @@ impl EqFrame {
     }
 }
 
+/// Maximum number of proven-equal non-hooked container pairs memoized per [`EqDriver`].
+const EQ_DRIVER_MAX_SEEN_EQUAL: usize = 65_536;
+
 struct EqDriver {
     frames: Vec<EqFrame>,
     active: Vec<(usize, usize)>,
+    /// Parallel to `active`: `(used_hook, used_cycle)` for each open container frame.
+    active_flags: Vec<(bool, bool)>,
+    /// Rooted proven-equal non-hooked, non-cycle-dependent container pairs (`RootPool` slots).
+    seen_roots: Vec<(usize, usize)>,
+    /// Normalized `(min_payload, max_payload)` index of `seen_roots` valid for `seen_epoch`.
+    seen_index: HashSet<(u64, u64)>,
+    seen_epoch: u64,
     pending_pair: Option<(usize, usize)>,
     pending_res: Option<bool>,
+}
+
+struct PoppedActiveEq {
+    r_l: usize,
+    r_r: usize,
+    used_hook: bool,
+    used_cycle: bool,
 }
 
 impl EqDriver {
@@ -1232,18 +1251,103 @@ impl EqDriver {
         Self {
             frames: Vec::new(),
             active: Vec::new(),
+            active_flags: Vec::new(),
+            seen_roots: Vec::new(),
+            seen_index: HashSet::new(),
+            seen_epoch: 0,
             pending_pair: Some((r_l, r_r)),
             pending_res: None,
         }
     }
 
     #[inline]
-    fn pop_frame(&mut self) -> Option<EqFrame> {
+    fn push_active(&mut self, r_l: usize, r_r: usize) {
+        self.active.push((r_l, r_r));
+        self.active_flags.push((false, false));
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) -> Option<(EqFrame, Option<PoppedActiveEq>)> {
         let f = self.frames.pop()?;
-        if f.tracks_active() {
-            self.active.pop();
+        let popped = if f.tracks_active() {
+            let (r_l, r_r) = self.active.pop()?;
+            let (used_hook, used_cycle) = self.active_flags.pop().unwrap_or((true, true));
+            if let Some(parent_flags) = self.active_flags.last_mut() {
+                parent_flags.0 |= used_hook;
+                parent_flags.1 |= used_cycle;
+            }
+            Some(PoppedActiveEq {
+                r_l,
+                r_r,
+                used_hook,
+                used_cycle,
+            })
+        } else {
+            None
+        };
+        Some((f, popped))
+    }
+
+    #[inline]
+    fn finish_container_frame_equal(&mut self, w: &OSWorker, pool: &RootPool) {
+        if let Some((_, Some(popped))) = self.pop_frame()
+            && !popped.used_hook
+            && !popped.used_cycle
+        {
+            self.record_seen_equal(w, pool, popped.r_l, popped.r_r);
         }
-        Some(f)
+    }
+
+    /// Invalidates all memoized structural equalities after a custom BAML hook runs
+    /// (since the hook may mutate heap objects or have observable side effects) and
+    /// marks the enclosing frame as hook-dependent.
+    #[inline]
+    fn on_custom_hook_ran(&mut self) {
+        self.seen_roots.clear();
+        self.seen_index.clear();
+        if let Some(flags) = self.active_flags.last_mut() {
+            flags.0 = true;
+        }
+    }
+
+    fn ensure_seen_fresh(&mut self, w: &OSWorker, pool: &RootPool) {
+        let epoch = w.heap().gc_epoch();
+        if epoch != self.seen_epoch {
+            self.seen_index.clear();
+            for &(rl, rr) in &self.seen_roots {
+                let lp = value_raw_payload(pool.get(w, rl));
+                let rp = value_raw_payload(pool.get(w, rr));
+                self.seen_index.insert((lp.min(rp), lp.max(rp)));
+            }
+            self.seen_epoch = epoch;
+        }
+    }
+
+    fn is_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
+        if self.seen_roots.is_empty() {
+            return false;
+        }
+        self.ensure_seen_fresh(w, pool);
+        self.seen_index.contains(&(lp.min(rp), lp.max(rp)))
+    }
+
+    fn record_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, r_l: usize, r_r: usize) {
+        if self.seen_roots.len() >= EQ_DRIVER_MAX_SEEN_EQUAL {
+            return;
+        }
+        self.ensure_seen_fresh(w, pool);
+        let lp = value_raw_payload(pool.get(w, r_l));
+        let rp = value_raw_payload(pool.get(w, r_r));
+        if self.seen_index.insert((lp.min(rp), lp.max(rp))) {
+            self.seen_roots.push((r_l, r_r));
+        }
+    }
+
+    #[inline]
+    fn is_active_pair(&self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
+        self.active.iter().any(|&(rl, rr)| {
+            value_raw_payload(pool.get(w, rl)) == lp && value_raw_payload(pool.get(w, rr)) == rp
+        })
     }
 
     fn step(
@@ -1256,20 +1360,25 @@ impl EqDriver {
             match self.frames.last_mut() {
                 Some(EqFrame::AfterEqHook) => {
                     self.frames.pop();
+                    self.on_custom_hook_ran();
                     self.pending_res = Some(ret.as_boolean().unwrap_or(false));
                 }
                 Some(EqFrame::Map {
                     stage: MapEntryStage::HashingKey(hsub),
                     ..
-                }) => match hsub.step(w, pool, Some(ret)) {
-                    DriverStep::Call(c) => return DriverStep::Call(c),
-                    DriverStep::Done(res) => {
-                        if w.has_exception() {
-                            return DriverStep::Done(false);
+                }) => {
+                    let step_res = hsub.step(w, pool, Some(ret));
+                    self.on_custom_hook_ran();
+                    match step_res {
+                        DriverStep::Call(c) => return DriverStep::Call(c),
+                        DriverStep::Done(res) => {
+                            if w.has_exception() {
+                                return DriverStep::Done(false);
+                            }
+                            self.handle_map_key_hash_done(w, pool, res.ok());
                         }
-                        self.handle_map_key_hash_done(w, pool, res.ok());
                     }
-                },
+                }
                 _ => return DriverStep::Done(false),
             }
         }
@@ -1278,7 +1387,7 @@ impl EqDriver {
             if let Some(eq) = self.pending_res.take() {
                 if !eq {
                     let mut hit_barrier = false;
-                    while let Some(f) = self.pop_frame() {
+                    while let Some((f, _)) = self.pop_frame() {
                         if matches!(f, EqFrame::CandidateBarrier) {
                             hit_barrier = true;
                             break;
@@ -1316,15 +1425,34 @@ impl EqDriver {
             }
 
             if let Some((r_l, r_r)) = self.pending_pair.take() {
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_pair_roots(w, &self.active);
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
-                // Delegate leaves, pointer identity, type_args, cycles, and non-hooked
-                // subtrees within `MAX_RECURSION_DEPTH` to `value_eq_depth_fast`.
-                let fast =
-                    unsafe { value_eq_depth_fast(w, vl, vr, self.frames.len(), &mut active_roots) };
-                w.pop_roots_to(tmark);
+                if vl.is_object() && vr.is_object() {
+                    let lp = value_raw_payload(vl);
+                    let rp = value_raw_payload(vr);
+                    if lp == rp {
+                        self.pending_res = Some(true);
+                        continue;
+                    }
+                    if self.is_active_pair(w, pool, lp, rp) {
+                        if let Some(flags) = self.active_flags.last_mut() {
+                            flags.1 = true;
+                        }
+                        self.pending_res = Some(true);
+                        continue;
+                    }
+                    if self.is_seen_equal(w, pool, lp, rp) {
+                        self.pending_res = Some(true);
+                        continue;
+                    }
+                }
+                // Delegate leaves, layout/class/type_args/length mismatches, and empty
+                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` so non-trivial
+                // containers immediately push a frame here and participate in DAG memoization.
+                let mut empty_active = Vec::new();
+                let fast = unsafe {
+                    value_eq_depth_fast(w, vl, vr, MAX_RECURSION_DEPTH, &mut empty_active)
+                };
                 if let Ok(eq) = fast {
                     if w.has_exception() {
                         return DriverStep::Done(false);
@@ -1378,7 +1506,7 @@ impl EqDriver {
                                 r_r,
                             ));
                         }
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Instance {
                             r_l,
                             r_r,
@@ -1406,7 +1534,7 @@ impl EqDriver {
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::Array) => {
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
                     }
                     Some(ObjectLayout::Tuple) => {
@@ -1416,7 +1544,7 @@ impl EqDriver {
                             ))
                         };
                         let len = unsafe { *ta.as_ref().len() } as usize;
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Tuple {
                             r_l,
                             r_r,
@@ -1434,7 +1562,7 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Map {
                             entries,
                             r_other: r_r,
@@ -1461,7 +1589,7 @@ impl EqDriver {
                     idx,
                 } => {
                     if *idx >= *field_count {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1485,7 +1613,7 @@ impl EqDriver {
                     if len_l != len_r {
                         self.pending_res = Some(false);
                     } else if *idx >= len_l {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1501,7 +1629,7 @@ impl EqDriver {
                 }
                 EqFrame::Tuple { r_l, r_r, idx, len } => {
                     if *idx >= *len {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1589,7 +1717,7 @@ impl EqDriver {
         match stage {
             MapEntryStage::NextEntry => {
                 if *idx >= entries.len() {
-                    self.pop_frame();
+                    self.finish_container_frame_equal(w, pool);
                     self.pending_res = Some(true);
                     return None;
                 }

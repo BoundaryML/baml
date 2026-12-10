@@ -319,45 +319,18 @@ pub(crate) const fn fold_hash_u32(h: u64) -> u32 {
     if folded == 0 { 1 } else { folded }
 }
 
-/// Global counter for lazily assigned GC-stable 64-bit object identity hashes
-/// (`RustInstanceObject::identity_id`, `ClosureObject::identity_id`).
-static NEXT_OBJ_IDENTITY_ID: AtomicU64 = AtomicU64::new(1);
-
-/// Global counter for lazily assigned GC-stable 32-bit identity hashes
-/// (`FutureObject::identity_id`).
-static NEXT_OBJ_IDENTITY_ID_U32: AtomicU32 = AtomicU32::new(1);
-
 /// Returns a stable non-zero 64-bit identity ID for `slot`, lazily assigning one
 /// via CAS on first access so concurrent readers always observe the same ID.
 #[inline]
 pub(crate) fn lazy_identity_id(slot: &AtomicU64) -> u64 {
-    let existing = slot.load(Ordering::Relaxed);
-    if existing != 0 {
-        return existing;
-    }
-    let fresh = NEXT_OBJ_IDENTITY_ID.fetch_add(1, Ordering::Relaxed);
-    match slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => fresh,
-        Err(winner) => winner,
-    }
+    bex2_abi::lazy_object_identity_id(slot)
 }
 
 /// Returns a stable non-zero 32-bit identity ID for `slot`, lazily assigning one
 /// via CAS on first access so concurrent readers always observe the same ID.
 #[inline]
 pub(crate) fn lazy_identity_id_u32(slot: &AtomicU32) -> u32 {
-    let existing = slot.load(Ordering::Relaxed);
-    if existing != 0 {
-        return existing;
-    }
-    let mut fresh = NEXT_OBJ_IDENTITY_ID_U32.fetch_add(1, Ordering::Relaxed);
-    if fresh == 0 {
-        fresh = NEXT_OBJ_IDENTITY_ID_U32.fetch_add(1, Ordering::Relaxed);
-    }
-    match slot.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => fresh,
-        Err(winner) => winner,
-    }
+    bex2_abi::lazy_object_identity_id_u32(slot)
 }
 
 /// Deterministic 64-bit hash of a [`RealizedTy<TypeHead>`] via canonical
@@ -1095,10 +1068,9 @@ pub(crate) unsafe fn format_value_depth(
     active: &mut Vec<usize>,
     nodes_remaining: &mut usize,
 ) -> Result<String, NeedsResumable> {
-    if depth >= MAX_RECURSION_DEPTH || *nodes_remaining == 0 {
+    if depth >= MAX_RECURSION_DEPTH {
         return Ok("<...>".to_string());
     }
-    *nodes_remaining -= 1;
 
     if val.is_null() {
         return Ok("null".to_string());
@@ -1120,6 +1092,10 @@ pub(crate) unsafe fn format_value_depth(
     };
     match layout {
         ObjectLayout::Cell => {
+            if *nodes_remaining == 0 {
+                return Ok("<...>".to_string());
+            }
+            *nodes_remaining -= 1;
             let inner = unsafe {
                 (*value_as_raw_ptr(val).cast::<CellObject>())
                     .value
@@ -1172,6 +1148,10 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
+            if *nodes_remaining == 0 {
+                return Ok("<...>".to_string());
+            }
+            *nodes_remaining -= 1;
             let raw = value_as_raw_ptr(val);
             let inst =
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
@@ -1239,6 +1219,10 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
+            if *nodes_remaining == 0 {
+                return Ok("<...>".to_string());
+            }
+            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_arr = worker.push_root(val);
             active.push(r_arr);
@@ -1290,6 +1274,10 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
+            if *nodes_remaining == 0 {
+                return Ok("<...>".to_string());
+            }
+            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_map = worker.push_root(val);
             active.push(r_map);
@@ -1357,6 +1345,10 @@ pub(crate) unsafe fn format_value_depth(
             {
                 return Ok("<...>".to_string());
             }
+            if *nodes_remaining == 0 {
+                return Ok("<...>".to_string());
+            }
+            *nodes_remaining -= 1;
             let mark = worker.root_mark();
             let r_tup = worker.push_root(val);
             active.push(r_tup);
@@ -2525,9 +2517,27 @@ pub(crate) unsafe fn map_has_fast(
     found.map(|opt| opt.is_some())
 }
 
+/// Raises a BAML panic when a synchronous non-resumable map helper is called with
+/// a key requiring a custom `baml.ops.Equals` / `hash` hook.
+#[cold]
+fn throw_sync_map_hook_panic(w: &mut OSWorker, op: &str) {
+    let msg = format!(
+        "map key requires custom Hash/Equals hook, which is unsupported in synchronous {op}"
+    );
+    w.throw_panic(RtPanic::UserPanic(&msg));
+}
+
 /// Returns `true` if `map` contains `key` (non-hooked fast path).
+///
+/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
 pub unsafe fn map_has(w: &mut OSWorker, map: Value, key: Value) -> bool {
-    unsafe { map_has_fast(w, map, key) }.unwrap_or(false)
+    match unsafe { map_has_fast(w, map, key) } {
+        Ok(found) => found,
+        Err(NeedsResumable) => {
+            throw_sync_map_hook_panic(w, "map_has");
+            false
+        }
+    }
 }
 
 /// Fast-path `map_get_or_null`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
@@ -2560,8 +2570,16 @@ pub(crate) unsafe fn map_get_or_null_fast(
 }
 
 /// Looks up `key` in `map`, returning `Value::NULL` if absent (non-hooked fast path).
+///
+/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
 pub unsafe fn map_get_or_null(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    unsafe { map_get_or_null_fast(w, map, key) }.unwrap_or(Value::NULL)
+    match unsafe { map_get_or_null_fast(w, map, key) } {
+        Ok(val) => val,
+        Err(NeedsResumable) => {
+            throw_sync_map_hook_panic(w, "map_get_or_null");
+            Value::NULL
+        }
+    }
 }
 
 /// Fast-path `map_get`; bails with [`NeedsResumable`] if hashing, equality, or missing-key
@@ -2608,9 +2626,16 @@ pub(crate) unsafe fn map_get_fast(
     Ok(Value::NULL)
 }
 
-/// Looks up `key` in `map` via seqlock; throws an exception if absent or unhashable.
+/// Looks up `key` in `map` via seqlock; throws an exception if absent, unhashable,
+/// or if `key` requires custom `Hash` / `Equals` / `ToString` hooks.
 pub unsafe fn map_get(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    unsafe { map_get_fast(w, map, key) }.unwrap_or(Value::NULL)
+    match unsafe { map_get_fast(w, map, key) } {
+        Ok(val) => val,
+        Err(NeedsResumable) => {
+            throw_sync_map_hook_panic(w, "map_get");
+            Value::NULL
+        }
+    }
 }
 
 /// Copies live entries from locked `map` into freshly pre-allocated `(new_entries, new_index)`
@@ -3049,9 +3074,13 @@ pub(crate) unsafe fn map_set_fast(
 }
 
 /// Inserts or updates `(key, val)` in `map` while preserving insertion order (non-hooked fast path).
+///
+/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks
+/// (never silently drops the entry or aborts via `debug_assert!`).
 pub unsafe fn map_set(w: &mut OSWorker, map: Value, key: Value, val: Value) {
-    let res = unsafe { map_set_fast(w, map, key, val) };
-    debug_assert!(res.is_ok(), "sync map_set called on hooked key");
+    if unsafe { map_set_fast(w, map, key, val) }.is_err() {
+        throw_sync_map_hook_panic(w, "map_set");
+    }
 }
 
 /// Fast-path `map_remove`; bails with [`NeedsResumable`] when `key` needs custom `Hash` or `Equals`.
@@ -3102,8 +3131,16 @@ pub(crate) unsafe fn map_remove_fast(
 }
 
 /// Removes `key` from `map`, returning the removed value or `Value::NULL` if absent (non-hooked fast path).
+///
+/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
 pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
-    unsafe { map_remove_fast(w, map, key) }.unwrap_or(Value::NULL)
+    match unsafe { map_remove_fast(w, map, key) } {
+        Ok(val) => val,
+        Err(NeedsResumable) => {
+            throw_sync_map_hook_panic(w, "map_remove");
+            Value::NULL
+        }
+    }
 }
 
 /// Returns an `ArrayObject` containing all live keys in insertion order.
@@ -3347,6 +3384,11 @@ unsafe fn type_ptr_slice_eq(
     true
 }
 
+/// Fast-path structural-equality node budget before spilling to `EqDriver`
+/// (which memoizes proven-equal non-hooked container pairs so shared-child DAGs
+/// finish in O(V + E) instead of O(2^N)).
+const FAST_EQ_MAX_STEPS: usize = 4096;
+
 /// Non-GC structural equality for map probes; bails with [`NeedsResumable`] on
 /// custom `Equals` hooks, nested `Map` keys, or recursion deeper than [`MAX_RECURSION_DEPTH`].
 #[inline]
@@ -3356,7 +3398,8 @@ unsafe fn value_eq_no_gc(w: &OSWorker, lhs: Value, rhs: Value) -> Result<bool, N
         w,
         active: &mut active,
     };
-    unsafe { value_eq_core(&mut mode, lhs, rhs, 0) }
+    let mut steps = 0usize;
+    unsafe { value_eq_core(&mut mode, lhs, rhs, 0, &mut steps) }
 }
 
 /// Fast-path structural equality between two BAML [`Value`]s; bails with
@@ -3383,7 +3426,8 @@ pub(crate) unsafe fn value_eq_depth_fast(
     active: &mut Vec<(usize, usize)>,
 ) -> Result<bool, NeedsResumable> {
     let mut mode = MapEqMode::WithWorker { w, active };
-    unsafe { value_eq_core(&mut mode, lhs, rhs, depth) }
+    let mut steps = 0usize;
+    unsafe { value_eq_core(&mut mode, lhs, rhs, depth, &mut steps) }
 }
 
 /// Single structural equality core shared by `value_eq_depth_fast` and map probes.
@@ -3392,13 +3436,15 @@ pub(crate) unsafe fn value_eq_depth_fast(
 /// 1. Pointer-identity short-circuit runs BEFORE custom `eq_hook`.
 /// 2. Generic class `type_args` are compared BEFORE fields and `eq_hook`.
 /// 3. Coinductive cycle guard returns `Ok(true)` for active `(lhs, rhs)` pairs.
-/// 4. Recursion at `depth >= MAX_RECURSION_DEPTH` returns `Err(NeedsResumable)`
-///    so `EqDriver` finishes arbitrarily deep acyclic graphs on the heap.
+/// 4. Recursion at `depth >= MAX_RECURSION_DEPTH` or `*steps >= FAST_EQ_MAX_STEPS`
+///    returns `Err(NeedsResumable)` so `EqDriver` finishes arbitrarily deep or
+///    shared-child DAG graphs on the heap with memoization.
 unsafe fn value_eq_core(
     mode: &mut MapEqMode<'_>,
     lhs: Value,
     rhs: Value,
     depth: usize,
+    steps: &mut usize,
 ) -> Result<bool, NeedsResumable> {
     if lhs.is_null() && rhs.is_null() {
         return Ok(true);
@@ -3418,9 +3464,10 @@ unsafe fn value_eq_core(
     let ll_opt = unsafe { value_layout(lhs) };
     let rl_opt = unsafe { value_layout(rhs) };
     if ll_opt == Some(ObjectLayout::Cell) || rl_opt == Some(ObjectLayout::Cell) {
-        if depth >= MAX_RECURSION_DEPTH {
+        if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
             return Err(NeedsResumable);
         }
+        *steps += 1;
         let nl = if ll_opt == Some(ObjectLayout::Cell) {
             unsafe {
                 (*value_as_raw_ptr(lhs).cast::<CellObject>())
@@ -3439,7 +3486,7 @@ unsafe fn value_eq_core(
         } else {
             rhs
         };
-        return unsafe { value_eq_core(mode, nl, nr, depth + 1) };
+        return unsafe { value_eq_core(mode, nl, nr, depth + 1, steps) };
     }
     let (Some(ll), Some(rl)) = (ll_opt, rl_opt) else {
         return Ok(false);
@@ -3491,8 +3538,8 @@ unsafe fn value_eq_core(
         ObjectLayout::Future => {
             let a = value_as_raw_ptr(lhs).cast::<FutureObject>();
             let b = value_as_raw_ptr(rhs).cast::<FutureObject>();
-            let id_a = unsafe { (*a).identity_id.load(Ordering::Relaxed) };
-            let id_b = unsafe { (*b).identity_id.load(Ordering::Relaxed) };
+            let id_a = unsafe { (*a).identity_id.load(Ordering::Acquire) };
+            let id_b = unsafe { (*b).identity_id.load(Ordering::Acquire) };
             Ok(id_a != 0 && id_a == id_b)
         }
         ObjectLayout::RealizedFunction => {
@@ -3606,11 +3653,14 @@ unsafe fn value_eq_core(
             if mode.is_active(lp, rp) {
                 return Ok(true);
             }
-            if depth >= MAX_RECURSION_DEPTH {
+            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
                 return Err(NeedsResumable);
             }
+            *steps += 1;
             let field_count = usize::from(*ca_ref.field_count());
-            unsafe { value_eq_instance_fields(mode, lhs, rhs, type_args, field_count, depth) }
+            unsafe {
+                value_eq_instance_fields(mode, lhs, rhs, type_args, field_count, depth, steps)
+            }
         }
         ObjectLayout::Tuple => {
             let lt_raw = value_as_raw_ptr(lhs);
@@ -3626,10 +3676,11 @@ unsafe fn value_eq_core(
             if mode.is_active(lp, rp) {
                 return Ok(true);
             }
-            if depth >= MAX_RECURSION_DEPTH {
+            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
                 return Err(NeedsResumable);
             }
-            unsafe { value_eq_tuple_slots(mode, lhs, rhs, len, depth) }
+            *steps += 1;
+            unsafe { value_eq_tuple_slots(mode, lhs, rhs, len, depth, steps) }
         }
         ObjectLayout::Array => {
             let cur_l = value_as_raw_ptr(lhs).cast::<ArrayObject>();
@@ -3642,10 +3693,11 @@ unsafe fn value_eq_core(
             if mode.is_active(lp, rp) {
                 return Ok(true);
             }
-            if depth >= MAX_RECURSION_DEPTH {
+            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
                 return Err(NeedsResumable);
             }
-            unsafe { value_eq_array_elems(mode, lhs, rhs, depth) }
+            *steps += 1;
+            unsafe { value_eq_array_elems(mode, lhs, rhs, depth, steps) }
         }
         ObjectLayout::Map => {
             let cur_l = value_as_raw_ptr(lhs).cast::<MapObject>();
@@ -3665,13 +3717,14 @@ unsafe fn value_eq_core(
             if mode.is_active(lp, rp) {
                 return Ok(true);
             }
-            if depth >= MAX_RECURSION_DEPTH {
+            if depth >= MAX_RECURSION_DEPTH || *steps >= FAST_EQ_MAX_STEPS {
                 return Err(NeedsResumable);
             }
+            *steps += 1;
             match mode {
                 MapEqMode::BailOnMap { .. } => Err(NeedsResumable),
                 MapEqMode::WithWorker { w, active } => unsafe {
-                    value_eq_maps(w, active, lhs, rhs, depth)
+                    value_eq_maps(w, active, lhs, rhs, depth, steps)
                 },
             }
         }
@@ -3686,6 +3739,7 @@ unsafe fn value_eq_instance_fields(
     type_args: usize,
     field_count: usize,
     depth: usize,
+    steps: &mut usize,
 ) -> Result<bool, NeedsResumable> {
     match mode {
         MapEqMode::BailOnMap { w, active } => {
@@ -3698,7 +3752,7 @@ unsafe fn value_eq_instance_fields(
             for i in 0..field_count {
                 let vl = unsafe { (*sa.add(type_args + i)).get_relaxed() };
                 let vr = unsafe { (*sb.add(type_args + i)).get_relaxed() };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         if let MapEqMode::BailOnMap { active, .. } = inner {
@@ -3725,7 +3779,7 @@ unsafe fn value_eq_instance_fields(
                 let vl = unsafe { (*instance_slots_ptr(cur_l).add(type_args + i)).get_relaxed() };
                 let vr = unsafe { (*instance_slots_ptr(cur_r).add(type_args + i)).get_relaxed() };
                 let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         res = other;
@@ -3746,6 +3800,7 @@ unsafe fn value_eq_tuple_slots(
     rhs: Value,
     len: usize,
     depth: usize,
+    steps: &mut usize,
 ) -> Result<bool, NeedsResumable> {
     match mode {
         MapEqMode::BailOnMap { w, active } => {
@@ -3759,7 +3814,7 @@ unsafe fn value_eq_tuple_slots(
                 let vl = unsafe { (*sl.add(i)).value };
                 let vr = unsafe { (*sr.add(i)).value };
                 let mut inner = MapEqMode::BailOnMap { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         res = other;
@@ -3782,7 +3837,7 @@ unsafe fn value_eq_tuple_slots(
                 let vl = unsafe { (*tuple_data_ptr(cur_l).add(i)).value };
                 let vr = unsafe { (*tuple_data_ptr(cur_r).add(i)).value };
                 let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         res = other;
@@ -3802,6 +3857,7 @@ unsafe fn value_eq_array_elems(
     lhs: Value,
     rhs: Value,
     depth: usize,
+    steps: &mut usize,
 ) -> Result<bool, NeedsResumable> {
     match mode {
         MapEqMode::BailOnMap { w, active } => {
@@ -3822,7 +3878,7 @@ unsafe fn value_eq_array_elems(
                 let vl = unsafe { (*da.add(i)).get_relaxed() };
                 let vr = unsafe { (*db.add(i)).get_relaxed() };
                 let mut inner = MapEqMode::BailOnMap { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         res = other;
@@ -3857,7 +3913,7 @@ unsafe fn value_eq_array_elems(
                 let vl = unsafe { (*dl.add(i)).get_relaxed() };
                 let vr = unsafe { (*dr.add(i)).get_relaxed() };
                 let mut inner = MapEqMode::WithWorker { w, active };
-                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1) } {
+                match unsafe { value_eq_core(&mut inner, vl, vr, depth + 1, steps) } {
                     Ok(true) => {}
                     other => {
                         res = other;
@@ -3879,6 +3935,7 @@ unsafe fn value_eq_maps(
     lhs: Value,
     rhs: Value,
     depth: usize,
+    steps: &mut usize,
 ) -> Result<bool, NeedsResumable> {
     let mark = w.root_mark();
     let rl = w.push_root(lhs);
@@ -3923,7 +3980,7 @@ unsafe fn value_eq_maps(
         };
         let ev = w.get_root(r_ev);
         let mut inner = MapEqMode::WithWorker { w, active };
-        match unsafe { value_eq_core(&mut inner, ev, other_val, depth + 1) } {
+        match unsafe { value_eq_core(&mut inner, ev, other_val, depth + 1, steps) } {
             Ok(true) => {}
             other => {
                 res = other;
@@ -6486,8 +6543,16 @@ pub(crate) unsafe fn map_get_or_insert_fast(
 }
 
 /// Returns the existing value for `key` if present, or inserts `(key, default)` (non-hooked fast path).
+///
+/// Throws a BAML panic on `w` if `key` requires custom `Hash` or `Equals` hooks.
 pub unsafe fn map_get_or_insert(w: &mut OSWorker, map: Value, key: Value, default: Value) -> Value {
-    unsafe { map_get_or_insert_fast(w, map, key, default) }.unwrap_or(Value::NULL)
+    match unsafe { map_get_or_insert_fast(w, map, key, default) } {
+        Ok(val) => val,
+        Err(NeedsResumable) => {
+            throw_sync_map_hook_panic(w, "map_get_or_insert");
+            Value::NULL
+        }
+    }
 }
 
 /// Lock-serialized ascending in-place sort of a [`BytesObject`] (`uint8array.sort()`).
@@ -6623,30 +6688,46 @@ enum DeepCopyFrame {
     },
 }
 
+struct DeepCopyState {
+    visited: DeepCopyVisited,
+    worklist: Vec<DeepCopyFrame>,
+    /// Root slots of every newly created `MapObject` in pre-order (outer before inner).
+    copied_maps: Vec<usize>,
+    /// Set to `true` if any cloneable `RustInstance` was cloned (giving it a new
+    /// `identity_id`, which changes hashes of direct and composite keys referencing it).
+    cloned_rust_instance: bool,
+}
+
 /// Deep-copies `val`, cloning nested `Array`, `Map`, `Instance`, `Tuple`, and
 /// `Bytes` objects iteratively (O(1) Rust stack, safe at depth 10,000+) while
 /// preserving sharing, cycles, generational write barriers, and GC soundness.
 pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     let mark = w.root_mark();
-    let mut visited = DeepCopyVisited::new(w.heap().gc_epoch());
-    let mut worklist = Vec::new();
-    let root_cloned = unsafe { deep_copy_shallow(w, val, &mut visited, &mut worklist) };
+    let mut state = DeepCopyState {
+        visited: DeepCopyVisited::new(w.heap().gc_epoch()),
+        worklist: Vec::new(),
+        copied_maps: Vec::new(),
+        cloned_rust_instance: false,
+    };
+    let root_cloned = unsafe { deep_copy_shallow(w, val, &mut state) };
     let r_res = w.push_root(root_cloned);
-    unsafe { deep_copy_drain(w, &mut visited, &mut worklist) };
+    unsafe { deep_copy_drain(w, &mut state) };
+    if state.cloned_rust_instance {
+        // Rehash copied maps in reverse pre-order (inner before outer) now that all
+        // composite keys (tuples, arrays, instances, nested maps) are fully populated.
+        for &r_map in state.copied_maps.iter().rev() {
+            unsafe { deep_copy_rehash_map(w, r_map) };
+        }
+    }
     let res = w.get_root(r_res);
     w.pop_roots_to(mark);
     res
 }
 
 /// Shallow-clones `val` (allocating an empty container shell and pushing a
-/// [`DeepCopyFrame`] onto `worklist` for its children) or returns an existing
+/// [`DeepCopyFrame`] onto `state.worklist` for its children) or returns an existing
 /// visited clone / shared leaf immediately.
-unsafe fn deep_copy_shallow(
-    w: &mut OSWorker,
-    val: Value,
-    visited: &mut DeepCopyVisited,
-    worklist: &mut Vec<DeepCopyFrame>,
-) -> Value {
+unsafe fn deep_copy_shallow(w: &mut OSWorker, val: Value, state: &mut DeepCopyState) -> Value {
     let layout = unsafe { value_layout(val) };
     if matches!(
         layout,
@@ -6658,7 +6739,7 @@ unsafe fn deep_copy_shallow(
                 | ObjectLayout::Bytes
                 | ObjectLayout::RustInstance
         )
-    ) && let Some(existing) = visited.find(w, val)
+    ) && let Some(existing) = state.visited.find(w, val)
     {
         return existing;
     }
@@ -6670,8 +6751,8 @@ unsafe fn deep_copy_shallow(
             let (len, _) = unsafe { snapshot_array_len_and_storage(obj) };
             let dst = w.alloc_array_val(len, unsafe { (*obj).ty });
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
-            worklist.push(DeepCopyFrame::Array {
+            state.visited.insert(w, r_src, r_dst);
+            state.worklist.push(DeepCopyFrame::Array {
                 r_src,
                 r_dst,
                 idx: 0,
@@ -6686,10 +6767,11 @@ unsafe fn deep_copy_shallow(
                     as usize;
             let dst = w.alloc_map_val(len, unsafe { (*obj).key_ty }, unsafe { (*obj).value_ty });
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
+            state.visited.insert(w, r_src, r_dst);
+            state.copied_maps.push(r_dst);
             let r_pending_k = w.push_root(Value::NULL);
             let r_pending_v = w.push_root(Value::NULL);
-            worklist.push(DeepCopyFrame::Map {
+            state.worklist.push(DeepCopyFrame::Map {
                 r_src,
                 r_dst,
                 pairs: None,
@@ -6715,7 +6797,7 @@ unsafe fn deep_copy_shallow(
             };
             let dst = unsafe { w.alloc_instance_val(cls) };
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
+            state.visited.insert(w, r_src, r_dst);
 
             let src_slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_src))) };
             let dst_slots = unsafe { instance_slots_ptr(value_as_raw_ptr(w.get_root(r_dst))) };
@@ -6730,7 +6812,7 @@ unsafe fn deep_copy_shallow(
                 }
             }
             if field_count > 0 {
-                worklist.push(DeepCopyFrame::Instance {
+                state.worklist.push(DeepCopyFrame::Instance {
                     r_src,
                     r_dst,
                     type_args,
@@ -6754,9 +6836,9 @@ unsafe fn deep_copy_shallow(
                 .collect();
             let dst = w.alloc_tuple_val(&placeholders);
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
+            state.visited.insert(w, r_src, r_dst);
             if len > 0 {
-                worklist.push(DeepCopyFrame::Tuple {
+                state.worklist.push(DeepCopyFrame::Tuple {
                     r_src,
                     r_dst,
                     idx: 0,
@@ -6770,7 +6852,7 @@ unsafe fn deep_copy_shallow(
             let owned = copy_atomic_bytes(unsafe { read_bytes_slice(val).unwrap_or(&[]) });
             let dst = w.alloc_bytes_val(&owned);
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
+            state.visited.insert(w, r_src, r_dst);
             w.get_root(r_dst)
         }
         Some(ObjectLayout::RustInstance) => {
@@ -6796,7 +6878,8 @@ unsafe fn deep_copy_shallow(
             let dst_ri = unsafe { w.alloc_rust_instance(cls, new_payload, &type_args) };
             let dst = unsafe { bex2_heap::rust_instance_to_value(dst_ri) };
             let r_dst = w.push_root(dst);
-            visited.insert(w, r_src, r_dst);
+            state.visited.insert(w, r_src, r_dst);
+            state.cloned_rust_instance = true;
             w.get_root(r_dst)
         }
         // Primitives, immutable strings/bigints/enums/types, closures, futures, and
@@ -6805,27 +6888,23 @@ unsafe fn deep_copy_shallow(
     }
 }
 
-/// Drains `worklist` iteratively in LIFO DFS order using O(1) Rust stack space.
-unsafe fn deep_copy_drain(
-    w: &mut OSWorker,
-    visited: &mut DeepCopyVisited,
-    worklist: &mut Vec<DeepCopyFrame>,
-) {
-    while !worklist.is_empty() {
-        let top_idx = worklist.len() - 1;
-        match &mut worklist[top_idx] {
+/// Drains `state.worklist` iteratively in LIFO DFS order using O(1) Rust stack space.
+unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
+    while !state.worklist.is_empty() {
+        let top_idx = state.worklist.len() - 1;
+        match &mut state.worklist[top_idx] {
             DeepCopyFrame::Array { r_src, r_dst, idx } => {
                 let (r_src, r_dst, i) = (*r_src, *r_dst, *idx);
                 let cur_src = value_as_raw_ptr(w.get_root(r_src)).cast::<ArrayObject>();
                 let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_src) };
                 if i >= cur_len {
-                    worklist.pop();
+                    state.worklist.pop();
                     continue;
                 }
                 *idx = i + 1;
                 let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
                 let elem = unsafe { (*data.add(i)).get_relaxed() };
-                let cloned_elem = unsafe { deep_copy_shallow(w, elem, visited, worklist) };
+                let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
                 unsafe { array_push(w, w.get_root(r_dst), cloned_elem) };
             }
             DeepCopyFrame::Map {
@@ -6851,15 +6930,7 @@ unsafe fn deep_copy_drain(
 
                 if *has_pending {
                     *has_pending = false;
-                    let k = w.get_root(r_pk);
-                    // Only rehash `RustInstance` keys, which carry a fresh `identity_id` after
-                    // deep-copy and have no BAML child graph; leave other keys using
-                    // `*pending_hash` so cyclic/nested graphs are not hashed while incomplete.
-                    let h = if unsafe { value_layout(k) } == Some(ObjectLayout::RustInstance) {
-                        unsafe { hash_value_fast(w, k) }.unwrap_or(*pending_hash)
-                    } else {
-                        *pending_hash
-                    };
+                    let h = *pending_hash;
                     unsafe { map_insert_unique_with_hash(w, r_dst, r_pk, r_pv, h) };
                     w.set_root(r_pk, Value::NULL);
                     w.set_root(r_pv, Value::NULL);
@@ -6867,16 +6938,16 @@ unsafe fn deep_copy_drain(
                 }
 
                 let Some((rk, rv, h)) = pairs.as_ref().and_then(|p| p.get(*idx).copied()) else {
-                    worklist.pop();
+                    state.worklist.pop();
                     continue;
                 };
                 *idx += 1;
                 *pending_hash = h;
                 *has_pending = true;
 
-                let ck = unsafe { deep_copy_shallow(w, w.get_root(rk), visited, worklist) };
+                let ck = unsafe { deep_copy_shallow(w, w.get_root(rk), state) };
                 w.set_root(r_pk, ck);
-                let cv = unsafe { deep_copy_shallow(w, w.get_root(rv), visited, worklist) };
+                let cv = unsafe { deep_copy_shallow(w, w.get_root(rv), state) };
                 w.set_root(r_pv, cv);
             }
             DeepCopyFrame::Instance {
@@ -6887,7 +6958,7 @@ unsafe fn deep_copy_drain(
                 field_count,
             } => {
                 if *field_idx >= *field_count {
-                    worklist.pop();
+                    state.worklist.pop();
                     continue;
                 }
                 let (r_src, r_dst, type_args, i) = (*r_src, *r_dst, *type_args, *field_idx);
@@ -6896,7 +6967,7 @@ unsafe fn deep_copy_drain(
                     (*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_src))).add(type_args + i))
                         .get_relaxed()
                 };
-                let cloned_field = unsafe { deep_copy_shallow(w, field_val, visited, worklist) };
+                let cloned_field = unsafe { deep_copy_shallow(w, field_val, state) };
                 let dst_slot = unsafe {
                     &*instance_slots_ptr(value_as_raw_ptr(w.get_root(r_dst))).add(type_args + i)
                 };
@@ -6909,14 +6980,14 @@ unsafe fn deep_copy_drain(
                 len,
             } => {
                 if *idx >= *len {
-                    worklist.pop();
+                    state.worklist.pop();
                     continue;
                 }
                 let (r_src, r_dst, i) = (*r_src, *r_dst, *idx);
                 *idx = i + 1;
                 let elem =
                     unsafe { (*tuple_data_ptr(value_as_raw_ptr(w.get_root(r_src))).add(i)).value };
-                let cloned_elem = unsafe { deep_copy_shallow(w, elem, visited, worklist) };
+                let cloned_elem = unsafe { deep_copy_shallow(w, elem, state) };
                 // Reload `slot_ty` freshly from the rooted source tuple AFTER cloning the
                 // element (`NB-08`) and write through the barriered `store_tuple_slot` (`NB-07`).
                 let fresh_slot_ty =
@@ -6928,6 +6999,97 @@ unsafe fn deep_copy_drain(
             }
         }
     }
+}
+
+/// Recomputes key hashes and rebuilds `r_map`'s hash table if any key's hash
+/// changed after `deep_copy` (e.g. direct or composite keys containing a cloned
+/// `RustInstance` whose `identity_id` changed).
+unsafe fn deep_copy_rehash_map(w: &mut OSWorker, r_map: usize) {
+    let mark = w.root_mark();
+    let raw_pairs = unsafe { snapshot_map_entries_rooted(w, r_map) };
+    if raw_pairs.is_empty() {
+        return;
+    }
+    let mut rooted: Vec<(usize, usize, u32)> = Vec::with_capacity(raw_pairs.len());
+    for (k, v, old_h) in raw_pairs {
+        rooted.push((w.push_root(k), w.push_root(v), old_h));
+    }
+    let mut any_changed = false;
+    for (r_k, _, h) in &mut rooted {
+        let new_h = unsafe { hash_value_fast(w, w.get_root(*r_k)) }.unwrap_or(*h);
+        if new_h != *h {
+            *h = new_h;
+            any_changed = true;
+        }
+    }
+    if !any_changed {
+        w.pop_roots_to(mark);
+        return;
+    }
+
+    let len = rooted.len();
+    let cap = len.max(1);
+    let new_entries = w.alloc_map_entries(cap);
+    let r_entries =
+        w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_entries.cast::<Object>()) });
+    let r_index = if cap > SMALL_MAP_MAX_CAP {
+        let new_index = w.alloc_map_index((cap * 2).next_power_of_two());
+        Some(w.push_root(unsafe { Value::object(TAG_OBJ_GENERIC, new_index.cast::<Object>()) }))
+    } else {
+        None
+    };
+
+    let map = unsafe { lock_container_rooted::<MapObject>(w, r_map) };
+    let ne_raw = value_as_raw_ptr(w.get_root(r_entries));
+    let ne =
+        unsafe { ThinPtr::<MapEntriesObject>::from_addr(NonNull::new_unchecked(ne_raw.cast())) };
+    let ni = r_index.map(|ri| {
+        let ni_raw = value_as_raw_ptr(w.get_root(ri));
+        unsafe { ThinPtr::<MapIndexObject>::from_addr(NonNull::new_unchecked(ni_raw.cast())) }
+    });
+
+    let no_gc = w.no_gc();
+    unsafe {
+        let dst_raw = ne.addr().as_ptr().cast::<u8>();
+        let dst_records = map_entries_records_ptr(dst_raw);
+        let dst_hashes = map_entries_hashes_ptr_raw(dst_raw, cap);
+        let (dst_slots_opt, mask_usize) = match ni {
+            Some(idx_ptr) => {
+                let idx_raw = idx_ptr.addr().as_ptr().cast::<u8>();
+                #[allow(clippy::cast_possible_truncation)]
+                let slot_count = *idx_ptr.as_ref().slot_count() as usize;
+                (Some(map_index_slots_ptr(idx_raw)), slot_count - 1)
+            }
+            None => (None, 0),
+        };
+
+        for (idx, &(r_k, r_v, h)) in rooted.iter().enumerate() {
+            let k = w.get_root(r_k);
+            let v = w.get_root(r_v);
+            let dst_rec = &*dst_records.add(idx);
+            w.heap().store_slot(no_gc, &dst_rec.key, k);
+            w.heap().store_slot(no_gc, &dst_rec.value, v);
+            *dst_hashes.add(idx) = h;
+            if let Some(dst_slots) = dst_slots_opt {
+                let mut b = (h as usize) & mask_usize;
+                while *dst_slots.add(b) != MAP_SLOT_EMPTY {
+                    b = (b + 1) & mask_usize;
+                }
+                let rec_u32 = u32::try_from(idx).expect("map entry count exceeds u32");
+                *dst_slots.add(b) = pack_map_slot(h, rec_u32);
+            }
+        }
+
+        publish_map_backing(w, map, ne, ni);
+        #[allow(clippy::cast_possible_truncation)]
+        let mask_u32 = mask_usize as u32;
+        let len_u32 = u32::try_from(len).expect("map entry count fits in u32");
+        (&*(&raw const (*map).mask).cast::<AtomicU32>()).store(mask_u32, Ordering::Release);
+        (&*(&raw const (*map).used).cast::<AtomicU32>()).store(len_u32, Ordering::Release);
+        (&*(&raw const (*map).len).cast::<AtomicU32>()).store(len_u32, Ordering::Release);
+        unlock_container(map);
+    }
+    w.pop_roots_to(mark);
 }
 
 /// Allocates an array of `len` copies of `val` with element type `elem_ty` into `out`.
