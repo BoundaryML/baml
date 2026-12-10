@@ -2317,7 +2317,7 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
 
 /// A `for` over an array runs the iterator's hidden `iter` and `next`, which
 /// the optimizer copies into the loop. Neither has a span, and the function
-/// holding the loop keeps its own.
+/// holding the loop keeps its own, inside the span of the host's call.
 #[tokio::test]
 async fn a_for_loop_leaves_its_functions_span_alone() {
     let source = r#"
@@ -2334,7 +2334,7 @@ async fn a_for_loop_leaves_its_functions_span_alone() {
     let n = bex_engine::BexExternalValue::Int(1);
     let results = record_compiled_calls(
         project.path(),
-        baml_test_support::compile_source_with_opt(source, baml_test_support::OptLevel::Two),
+        baml_test_support::compile_linked(source, baml_test_support::OptLevel::Two),
         &[],
         vec![("work", vec![bex_engine::BexCallArg::Provided(Box::new(n))])],
         RecordingConfig::default(),
@@ -2347,12 +2347,13 @@ async fn a_for_loop_leaves_its_functions_span_alone() {
             &mut index,
             "SELECT s.span_name, parent.span_name, count(*)
              FROM spans s LEFT JOIN spans parent ON parent.span_id = s.parent_span_id
-             WHERE s.span_name != 'baml.gc' GROUP BY 1, 2 ORDER BY 1"
+             WHERE s.span_name != 'baml.gc' GROUP BY 1, 2 ORDER BY 1, 2"
         )
         .rows,
         vec![
             vec![json!("user.step"), json!("user.work"), json!(3)],
             vec![json!("user.work"), json!(null), json!(1)],
+            vec![json!("user.work"), json!("user.work"), json!(1)],
         ]
     );
 }

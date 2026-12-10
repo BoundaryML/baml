@@ -35,7 +35,7 @@
 
 use std::sync::LazyLock;
 
-use baml_db::{ProjectDatabase, stdlib_prefix::decode_artifact, testing};
+use baml_db::{CheckedWorld, ProjectDatabase, stdlib_prefix::decode_artifact, testing};
 pub use baml_db::{
     stdlib_prefix::{OptLevel, StdlibPrefix},
     testing::{assert_no_diagnostic_errors, assert_no_user_diagnostic_errors, check_user_files},
@@ -104,6 +104,17 @@ pub fn compile_source(source: &str) -> Program {
 /// Compile BAML source with a specific optimization level.
 pub fn compile_source_with_opt(source: &str, opt: OptLevel) -> Program {
     testing::compile_source_with_prefix(prefix(opt), source, opt)
+}
+
+/// Compile BAML source the way `baml run` and `baml pack` do: every package
+/// lowered, then linked, and optimized as one program at `opt`.
+pub fn compile_linked(source: &str, opt: OptLevel) -> Program {
+    let db = setup_test_db(source);
+    let root = db.workspace_root().expect("the test source has a package");
+    CheckedWorld::collect(&db, root)
+        .expect("test source should type-check")
+        .compile(opt)
+        .expect("test source should compile")
 }
 
 /// Compile multiple BAML files at the given relative paths in one project.
