@@ -29,7 +29,6 @@ class Resource {
 }
 function make_log() -> string[] { [] }
 function make_resource(log: string[]) -> Resource { Resource { log: log } }
-function clean(r: Resource) -> void { r.cleanup() }
 function read_log(log: string[]) -> string[] { log }
 
 class Crate<T> {
@@ -117,10 +116,9 @@ async fn cleanup_runs_when_instance_is_collected() {
 }
 
 #[tokio::test]
-async fn gc_does_not_rerun_cleanup_already_done_explicitly() {
-    // SuppressFinalize: an instance cleaned explicitly (latch set) before it
-    // becomes garbage is NOT finalized again by the GC — the marker count stays
-    // at 1, not 2.
+async fn gc_runs_cleanup_at_most_once_across_repeated_collections() {
+    // Once GC finalizes an unreachable instance, subsequent collections must
+    // not re-run `cleanup` — the marker count stays at 1, not 2.
     let engine = engine();
 
     let log = engine
@@ -133,20 +131,8 @@ async fn gc_does_not_rerun_cleanup_already_done_explicitly() {
         .await
         .unwrap();
 
-    // Clean it explicitly (sets the run-once latch), pushing one marker.
-    engine
-        .call_function("clean", vec![resource.clone()], ctx(), false)
-        .await
-        .unwrap();
-    let before = engine
-        .call_function("read_log", vec![log.clone()], ctx(), true)
-        .await
-        .unwrap();
-    assert_eq!(expect_strings(&before), vec!["cleaned"]);
-
-    // Drop the root, then GC must skip the already-cleaned instance — no second
-    // marker.
     drop(resource);
+    engine.collect_garbage().await;
     engine.collect_garbage().await;
 
     let after = engine

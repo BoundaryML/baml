@@ -14890,6 +14890,37 @@ impl<'db> InferenceContext<'db> {
             if let Some(body) = body {
                 reachability::add_diagnostics(body, &result, &self.loop_verdicts, &mut diags);
             }
+            // Ban explicit user calls and method-value references to
+            // `baml.Cleanup.cleanup` across every dispatch form (direct,
+            // optional, bound method value, class-static UFCS, interface-
+            // qualified, qualified-as, generic bound, dynamic interface, and
+            // intermediate path segments). Compiler-generated GC finalizer
+            // dispatch does not go through expression member resolution.
+            let mut explicit_cleanup_exprs: rustc_hash::FxHashSet<ExprId> =
+                rustc_hash::FxHashSet::default();
+            for (&expr, resolution) in &result.member_resolutions {
+                if is_cleanup_method_resolution(self.db, resolution) {
+                    explicit_cleanup_exprs.insert(expr);
+                }
+            }
+            for (&expr, path) in &result.path_resolutions {
+                if path.segments.iter().any(|segment| {
+                    segment
+                        .resolution
+                        .as_ref()
+                        .is_some_and(|res| is_cleanup_method_resolution(self.db, res))
+                }) {
+                    explicit_cleanup_exprs.insert(expr);
+                }
+            }
+            for expr in explicit_cleanup_exprs {
+                diags.push(TirDiagnostic {
+                    error: TirTypeError::ExplicitCleanupCall,
+                    severity: DiagnosticSeverity::Error,
+                    primary: DiagnosticLocation::Expr(expr),
+                    related: Vec::new(),
+                });
+            }
             // The finish fixpoint may re-attempt a failing obligation
             // once per round - identical findings collapse to one.
             diags.sort_by_key(|d| match d.primary {
@@ -16804,6 +16835,37 @@ fn diagnostic_example_ty(ty: &Ty) -> Ty {
     match ty.kind() {
         InferTy::Error | InferTy::InferVar { .. } => Ty::int(),
         kind => Ty::intern(kind.map_children(diagnostic_example_ty)),
+    }
+}
+
+/// Whether `resolution` targets `baml.Cleanup.cleanup` (either virtually
+/// through `baml.Cleanup` or concretely through an `implements baml.Cleanup`
+/// block, in-package or imported via `.bmeta`). Inherent `cleanup` methods and
+/// unrelated interfaces named `cleanup` return `false`.
+fn is_cleanup_method_resolution<'db, T>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    resolution: &MemberResolution<'db, T>,
+) -> bool {
+    match resolution {
+        MemberResolution::Method {
+            callee: MethodCallee::Virtual {
+                interface, method, ..
+            },
+            ..
+        } => {
+            method.as_str() == baml_base::CLEANUP_METHOD
+                && crate::layout::interface_is_cleanup(db, *interface)
+        }
+        MemberResolution::Method {
+            callee: MethodCallee::Concrete {
+                impl_block, func, ..
+            },
+            ..
+        } => {
+            crate::callable::callable_display_name(db, *func).as_str() == baml_base::CLEANUP_METHOD
+                && crate::layout::impl_is_cleanup(db, *impl_block)
+        }
+        _ => false,
     }
 }
 
