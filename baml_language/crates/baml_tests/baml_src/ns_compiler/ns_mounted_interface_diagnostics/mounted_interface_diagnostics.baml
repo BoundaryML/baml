@@ -247,3 +247,33 @@ test "only mounted implementations with applicable bounds count toward ambiguity
         packages = { "dep": evidence },
     )
 }
+
+test "a union alias and its canonical type have the same blanket implementations" {
+    let evidence = root.compiler.CompileFixturePackage({ "dep.baml": `
+        interface Evidence<A> {}
+        interface Named {}
+        implement<X> Named for X {}
+        class Box<T> { value T }
+        implement<T extends Named> Evidence<int> for Box<T> {}
+        implement<T> Evidence<string> for Box<T> {}
+    ` });
+    for (let ty in ["bool", "Flags"]) {
+        root.compiler.AssertHasMessage(
+            { "main.baml": `
+                type Flags = true | false
+                function accept<A>(value: dep.Evidence<A>) -> int { 1 }
+                function check(value: dep.Box<` + ty + `>) -> int { accept(value) }
+            ` },
+            "more than one implementation",
+            packages = { "dep": evidence },
+        )
+    }
+    root.compiler.AssertCompiles(
+        { "main.baml": `
+            type Tree = int | Tree[]
+            function accept<A>(value: dep.Evidence<A>) -> int { 1 }
+            function check(value: dep.Box<Tree>) -> int { accept(value) }
+        ` },
+        packages = { "dep": evidence },
+    )
+}

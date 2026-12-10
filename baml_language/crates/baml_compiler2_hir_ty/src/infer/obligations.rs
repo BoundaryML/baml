@@ -421,7 +421,8 @@ impl<'db> InferenceContext<'db> {
                 // while a literal type written as the argument stays a
                 // literal, which `is_abstract_head` refuses. The implements
                 // verdict below judges every literal by its base.
-                let mut bound_subject = super::widen_fresh_literal(&written);
+                let bound_subject =
+                    self.canonicalize_bound_union(super::widen_fresh_literal(&written));
                 let mut ty = widen_literal(&written);
                 // One spelling, one verdict (B-1576): resolution can ground a
                 // syntactic union after this obligation registered, and the
@@ -441,17 +442,6 @@ impl<'db> InferenceContext<'db> {
                         }
                         Err(_) => {}
                     }
-                }
-                // The bound's subject is judged canonically too: a type is its
-                // value set, so `true | false` written as a type argument is
-                // `bool`, `1 | int` is `int` and `int | never` is `int`, each
-                // one concrete type. Only a union still a union once
-                // canonical, or a literal written alone, is abstract.
-                if let InferTy::Union(..) = bound_subject.kind()
-                    && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&bound_subject)
-                {
-                    bound_subject = self.canonicalize_unions(&closed).into_ty();
-                    bound_subject = self.expand_alias_ty(&bound_subject);
                 }
                 if purpose == GoalPurpose::Coercion {
                     match ty.kind() {
@@ -646,7 +636,8 @@ impl<'db> InferenceContext<'db> {
                     .confirm_impl(goal, interface, facts)
                     .expect("the matching header re-confirms");
                 for ty in bindings.values_mut() {
-                    *ty = self.table.resolve_completely(ty);
+                    let resolved = self.table.resolve_completely(ty);
+                    *ty = self.canonicalize_bound_union(resolved);
                 }
                 let holds = crate::impls::bounds_hold(self.db, facts, &bindings);
                 self.rollback_probe(probe);
@@ -689,6 +680,20 @@ impl<'db> InferenceContext<'db> {
             .confirm_impl(goal, interface, &facts)
             .expect("the unique applicable candidate re-confirms");
         Ok(Some((facts, instantiation)))
+    }
+
+    /// A closed union may denote one concrete type (`true | false` is
+    /// `bool`). Judge a bound the same way when probing a candidate and when
+    /// checking its nested obligations. An open union can still change.
+    fn canonicalize_bound_union(&self, ty: Ty) -> Ty {
+        let expanded = self.expand_alias_ty(&ty);
+        if matches!(expanded.kind(), InferTy::Union(..))
+            && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&expanded)
+        {
+            // A recursive alias can canonicalize back to its own name.
+            return self.expand_alias_ty(&self.canonicalize_unions(&closed).into_ty());
+        }
+        ty
     }
 
     /// The one instantiation - every generic argument and associated-type
