@@ -332,3 +332,72 @@ test "a_test_of_one_part_decides_the_others" {
     assert.equal(te_list_of_either([1, 2, 3]), "1-3");
     assert.equal(te_list_of_either(["a"]), "other")
 }
+
+function te_rest(xs: (int | string)[] | int[]) -> (int | string)[] {
+    match (xs) {
+        [let first: int, ..let rest] => rest,
+        _ => [],
+    }
+}
+
+test "the_rest_of_a_list_is_a_new_list_of_its_own_type" {
+    let ints: int[] = [1, 2, 3];
+    let rest = te_rest(ints);
+    rest.push("z");
+    assert.equal(rest, [2, 3, "z"]);
+    let held: unknown = rest;
+    assert.is_true(!(held is int[]));
+    assert.is_true(held is (int | string)[]);
+    assert.equal(ints, [1, 2, 3])
+}
+
+// The two list arms take every list, so the last arm is for a string.
+function te_list_then_type(xs: int[] | string) -> string {
+    match (xs) {
+        [let head, ..] => `starts with ${head}`,
+        [] => "empty",
+        let s: string => s,
+    }
+}
+
+type TeTree = int | TeTree[]
+
+function te_any_list_then_rest(t: TeTree) -> string {
+    match (t) {
+        [..] => "list",
+        let leaf => `leaf ${leaf}`,
+    }
+}
+
+interface TeNamed {
+    function name(self) -> string throws never
+}
+
+class TeDog {
+    n string
+}
+
+implement TeNamed for TeDog {
+    function name(self) -> string {
+        self.n
+    }
+}
+
+function te_interface_then_type(x: TeDog | int) -> string {
+    match (x) {
+        let named: TeNamed => named.name(),
+        let i: int => `int ${i}`,
+    }
+}
+
+test "the_last_arm_takes_what_the_others_leave" {
+    assert.equal(
+        [te_list_then_type([1]), te_list_then_type([]), te_list_then_type("s")],
+        ["starts with 1", "empty", "s"],
+    );
+    assert.equal([te_any_list_then_rest([5]), te_any_list_then_rest(5)], ["list", "leaf 5"]);
+    assert.equal(
+        [te_interface_then_type(TeDog { n: "rex" }), te_interface_then_type(2)],
+        ["rex", "int 2"],
+    )
+}

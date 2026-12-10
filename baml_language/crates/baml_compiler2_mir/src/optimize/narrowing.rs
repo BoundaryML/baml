@@ -445,7 +445,11 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
             (SwitchKey::Class(class), SwitchKey::Int(typetag::PANIC)) => {
                 self.lookup.resolve_type_def(class).as_ref().map(is_panic)
             }
-            (SwitchKey::Int(typetag::PANIC), SwitchKey::Class(_)) => None,
+            // A panic may be an instance of any class that is one.
+            (SwitchKey::Int(typetag::PANIC), SwitchKey::Class(class)) => {
+                let head = self.lookup.resolve_type_def(class);
+                head.filter(|head| !is_panic(head)).map(|_| false)
+            }
             _ => Some(false),
         }
     }
@@ -508,15 +512,42 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         let mut both = Possible::new();
         for &member in possible {
             for &is in held {
-                let Member::Is(ty) = self.get(is) else {
-                    unreachable!("a type's members are types")
+                let disjoint = match (self.get(member), self.get(is)) {
+                    (_, Member::Is(ty)) => self.are_disjoint(member, &ty),
+                    (Member::Is(ty), _) => self.are_disjoint(is, &ty),
+                    _ => false,
                 };
-                if !self.are_disjoint(member, &ty) {
+                if !disjoint {
                     both.insert(self.both(member, is));
                 }
             }
         }
         both
+    }
+
+    /// Adds what is `shown` of places to what is known of them, both of
+    /// which hold.
+    fn add_shown(&self, known: &mut BTreeMap<usize, Possible>, shown: &BTreeMap<usize, Possible>) {
+        for (place, shown) in shown {
+            match known.get_mut(place) {
+                Some(known) if known.is_subset(shown) => {}
+                Some(known) if !shown.is_subset(known) => *known = self.all_both(known, shown),
+                _ => {
+                    known.insert(*place, shown.clone());
+                }
+            }
+        }
+    }
+
+    /// Whether `member` names a type parameter the body binds, which a later
+    /// binding can make another type.
+    fn names_bound_param(&self, member: usize) -> bool {
+        let bound = |param: &ParamTy| !self.params.contains(param);
+        match self.get(member) {
+            Member::Is(ty) => baml_type_runtime::contains_typevar_where(&Ty::from(&ty), &bound),
+            Member::All(parts) => parts.iter().any(|part| self.names_bound_param(*part)),
+            Member::OfKind(_) | Member::TupleOf(_) => false,
+        }
     }
 
     /// A type every value of `member` is of, to name it by.
@@ -682,7 +713,11 @@ impl Known {
     }
 
     /// What holds on both of two paths that meet.
-    fn meet(&self, other: &Self) -> Self {
+    fn meet<'db, L: BcuLookup<'db> + ?Sized>(
+        &self,
+        other: &Self,
+        types: &Types<'_, 'db, L>,
+    ) -> Self {
         // What is less than declared on both: a place missing on either side
         // can be all it declares.
         fn either(
@@ -717,7 +752,7 @@ impl Known {
                     let side = |known: &Self, says: Option<&Says>, side: usize| match says {
                         Some(Says::When(sides)) => sides[side].as_ref().map(|says| {
                             let mut possible = known.possible.clone();
-                            possible.extend(says.clone());
+                            types.add_shown(&mut possible, says);
                             possible
                         }),
                         _ => Some(known.possible.clone()),
@@ -831,6 +866,18 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         (holders, possible)
     }
 
+    /// [`Self::value_of`] what `operand` reads, or of the constant it is.
+    fn operand_value(&self, known: &Known, operand: &Operand) -> (Places, Possible) {
+        match operand {
+            Operand::Copy(place) | Operand::Move(place) => self.value_of(known, place),
+            Operand::Constant(constant) => {
+                let ty = constant_ty(self.types.lookup, constant);
+                let possible = self.types.members(&ty.unwrap_or(DeclRuntimeTy::Unknown));
+                (Places::new(), possible)
+            }
+        }
+    }
+
     /// What the declaration of `place` says its value can be.
     fn declared(&self, place: &Place) -> Possible {
         match self.numbered.ids.get(place) {
@@ -898,7 +945,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                     continue;
                 }
                 let mut shown = known.clone();
-                shown.possible.extend(side.clone());
+                self.types.add_shown(&mut shown.possible, side);
                 self.narrow_tuples(&mut shown);
                 shown
                     .possible
@@ -958,7 +1005,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 op: UnaryOp::Truthy,
                 operand,
             } => {
-                let (holders, possible) = self.value_of(known, read(operand)?);
+                let (holders, possible) = self.operand_value(known, operand);
                 let truthy: Possible = possible
                     .iter()
                     .copied()
@@ -967,12 +1014,12 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 Some(Self::sides(&holders, &possible, &truthy))
             }
             Rvalue::IsType { operand, test } => {
-                let (holders, possible) = self.value_of(known, read(operand)?);
+                let (holders, possible) = self.operand_value(known, operand);
                 let [failed, passed] = self.types.sides(&known.frame, &possible, test);
                 Some(Self::sides(&holders, &failed, &passed))
             }
             Rvalue::IsTypeTag { operand, tag } => {
-                let (holders, possible) = self.value_of(known, read(operand)?);
+                let (holders, possible) = self.operand_value(known, operand);
                 let side = |passed| self.types.of_kind(&possible, SwitchKey::Int(*tag), passed);
                 Some(Self::sides(&holders, &side(false), &side(true)))
             }
@@ -1006,8 +1053,17 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 ..
             } => {
                 // A value shown to be a `T` was one of what `T` was before.
-                known.possible.clear();
-                known.says.clear();
+                let stays = |_: &usize, possible: &mut Possible| {
+                    !possible.iter().any(|is| self.types.names_bound_param(*is))
+                };
+                known.possible.retain(stays);
+                for says in known.says.values_mut() {
+                    if let Says::When(sides) = says {
+                        for side in sides.iter_mut().flatten() {
+                            side.retain(stays);
+                        }
+                    }
+                }
                 known.frame.insert(*slot, *param);
                 return;
             }
@@ -1021,16 +1077,8 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
         let says = self.says(known, value);
         let (holders, possible) = match value {
             Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
-                match operand {
-                    Operand::Copy(source) | Operand::Move(source) => {
-                        let (holders, possible) = self.value_of(known, source);
-                        (holders, Some(possible))
-                    }
-                    Operand::Constant(constant) => (
-                        Places::new(),
-                        constant_ty(self.types.lookup, constant).map(|ty| self.types.members(&ty)),
-                    ),
-                }
+                let (holders, possible) = self.operand_value(known, operand);
+                (holders, Some(possible))
             }
             _ => (Places::new(), None),
         };
@@ -1077,7 +1125,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                     .into_iter()
                     .filter_map(|(target, side)| {
                         let mut known = known.clone();
-                        known.possible.extend(side?);
+                        self.types.add_shown(&mut known.possible, &side?);
                         Some((*target, known))
                     })
                     .collect()
@@ -1089,12 +1137,7 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Walk<'_, 'db, L> {
                 then_block,
                 else_block,
             } => {
-                let (holders, possible) = match source {
-                    Operand::Copy(source) | Operand::Move(source) => self.value_of(&known, source),
-                    Operand::Constant(_) => {
-                        (Places::new(), self.types.members(&DeclRuntimeTy::Unknown))
-                    }
-                };
+                let (holders, possible) = self.operand_value(&known, source);
                 let [failed, passed] = self.types.sides(&known.frame, &possible, test);
                 let mut edges = Vec::new();
                 if !failed.is_empty() {
@@ -1416,7 +1459,7 @@ pub(super) fn unproven<'db>(
         for statement in &block.statements {
             walk.step(&mut known, &statement.kind);
             if block.unwind.is_some() {
-                raised = raised.meet(&known);
+                raised = raised.meet(&known, &walk.types);
             }
         }
         let mut edges = block
@@ -1439,7 +1482,7 @@ pub(super) fn unproven<'db>(
             let entry = &mut entries[target.0];
             let joined = match entry {
                 None => arriving,
-                Some(before) => before.meet(&arriving),
+                Some(before) => before.meet(&arriving, &walk.types),
             };
             if entry.as_ref() != Some(&joined) {
                 *entry = Some(joined);
@@ -1477,13 +1520,17 @@ pub(super) fn unproven<'db>(
         for (index, statement) in block.statements.iter().enumerate() {
             if let StatementKind::Assign { destination, value } = &statement.kind
                 && let Rvalue::Narrow(source) = value
-                && let Some(place) = read(source)
             {
                 let site = Site::Statement {
                     block: block.id,
                     index,
                 };
-                report(site, destination, source, walk.value_of(&known, place).1);
+                report(
+                    site,
+                    destination,
+                    source,
+                    walk.operand_value(&known, source).1,
+                );
             }
             walk.step(&mut known, &statement.kind);
         }
@@ -1493,11 +1540,10 @@ pub(super) fn unproven<'db>(
             destination,
             ..
         }) = &block.terminator
-            && let Some(place) = read(source)
         {
-            let [_, passed] = walk
-                .types
-                .sides(&known.frame, &walk.value_of(&known, place).1, test);
+            let [_, passed] =
+                walk.types
+                    .sides(&known.frame, &walk.operand_value(&known, source).1, test);
             let destination = Place::Local(*destination);
             report(Site::Terminator(block.id), &destination, source, passed);
         }
@@ -1537,6 +1583,7 @@ mod tests {
                 let _15: (int | string, int | string)
                 let _16: (int | string, int | string)
                 let _17: int
+                let _18: reflect.Type
                 {blocks}
             }}"
         );
@@ -1628,6 +1675,25 @@ mod tests {
                 "a pattern reads the slots of any tuple as `unknown`",
                 "bb0: { _12 = narrow copy _5; _0 = const 1_i64; return; }",
             ),
+            (
+                "binding a type variable changes nothing for an `int`",
+                "bb0: { _8 = is_type(copy _1, int); branch copy _8 -> [bb1, bb2]; }
+                 bb1: { _18 = load_type(int); bind_type(0 as 1, copy _18); _17 = narrow copy _1; _0 = copy _17; return; }
+                 bb2: { _0 = const 0_i64; return; }",
+            ),
+            (
+                "each of two tests made earlier rules out a type",
+                "bb0: { _8 = is_type(copy _1, string); _9 = is_type(copy _1, null); branch copy _8 -> [bb3, bb1]; }
+                 bb1: { branch copy _9 -> [bb3, bb2]; }
+                 bb2: { _17 = narrow copy _1; _0 = copy _17; return; }
+                 bb3: { _0 = const 0_i64; return; }",
+            ),
+            (
+                "no constant is of a type it is not, so nothing follows the test",
+                "bb0: { _8 = is_type(const 1_i64, string); branch copy _8 -> [bb1, bb2]; }
+                 bb1: { _17 = narrow copy _1; _0 = copy _17; return; }
+                 bb2: { _0 = const 0_i64; return; }",
+            ),
         ] {
             assert_eq!(unproven(blocks), 0, "{why}");
         }
@@ -1707,8 +1773,8 @@ mod tests {
             ),
             (
                 "the test is for another type variable than the one bound since",
-                "bb0: { bind_type(0 as 1, copy _6); _8 = is_type(copy _6, #0); branch copy _8 -> [bb1, bb2]; }
-                 bb1: { bind_type(0 as 2, copy _6); _17 = narrow copy _6; _0 = copy _17; return; }
+                "bb0: { _18 = load_type(int); bind_type(0 as 1, copy _18); _8 = is_type(copy _6, #0); branch copy _8 -> [bb1, bb2]; }
+                 bb1: { bind_type(0 as 2, copy _18); _17 = narrow copy _6; _0 = copy _17; return; }
                  bb2: { _0 = const 0_i64; return; }",
             ),
             (
@@ -1729,6 +1795,12 @@ mod tests {
                 "the tuple's length is not tested where it is read",
                 "bb0: { _17 = len(_6); _10 = const 2_i64; _9 = int_eq copy _17, copy _10; branch copy _9 -> [bb1, bb2]; }
                  bb1: { _12 = narrow copy _6; _0 = const 1_i64; return; }
+                 bb2: { _0 = const 0_i64; return; }",
+            ),
+            (
+                "a constant is bound as another type than it is",
+                "bb0: { _10 = narrow_bind const \"a\" as string -> [bb1, bb2]; }
+                 bb1: { _0 = copy _10; return; }
                  bb2: { _0 = const 0_i64; return; }",
             ),
         ] {

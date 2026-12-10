@@ -163,6 +163,8 @@ impl Command for MirArgs {
 
 impl MirArgs {
     fn dump(&self, project_dir: Option<&Path>) -> Result<Dump> {
+        // Wrong MIR is what this is most needed for.
+        baml_env::set_unsafe_compilation();
         let (db, package) = self.load(project_dir)?;
         let diagnostics = ProjectDiagnostics::collect(&db);
         if let Err(refused) = CheckedWorld::check(&diagnostics, package) {

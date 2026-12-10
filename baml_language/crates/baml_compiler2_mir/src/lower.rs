@@ -14965,11 +14965,14 @@ impl LoweringContext<'_, '_> {
             // arm's test must be emitted (with a throw on fall-through)
             // instead of skipped: a wrongly-rejected value falling into an
             // untested final arm would silently bind at the wrong type,
-            // while the throw fails loud.
+            // while the throw fails loud. The same goes for an arm that tests
+            // a part: `[_, ..]` and `[]` together take every list, but neither
+            // test failing shows the value is not a list.
             let backstop_last_arm = arms.len().checked_sub(1).is_some_and(|last| {
-                arms[..last]
-                    .iter()
-                    .any(|arm| self.pattern_test_can_reject_covered_values(arm.pattern))
+                arms[..last].iter().any(|arm| {
+                    self.pattern_test_can_reject_covered_values(arm.pattern)
+                        || self.tests_a_part(arm.pattern)
+                })
             });
             self.lower_match_chain(
                 scrutinee_local,
@@ -15682,6 +15685,15 @@ impl LoweringContext<'_, '_> {
             self.builder.goto(success);
             return Ok(());
         }
+        // Of a union, the members that implement the interface, when it names
+        // them: a failed test then leaves exactly the others.
+        let declared = self.local_decl_ty(scrutinee);
+        let ty = match &ty {
+            RuntimeTy::Interface(..) => {
+                contract::meet(self.db, &self.hir_facts(), &declared, &ty).unwrap_or(ty)
+            }
+            _ => ty,
+        };
         if let RuntimeTy::Union(members) = ty {
             // For union A | B | C: check A → success, else check B → success,
             // else check C → success, else failure.
@@ -16211,38 +16223,80 @@ impl LoweringContext<'_, '_> {
             );
             end
         };
-        // `Array<T>.slice` takes `T`: the element type of the array the
-        // scrutinee is (the rest's own type, `T[]`, when the scrutinee is
-        // declared as something wider, a union of lists or `unknown`).
-        let element = |ty: RuntimeTy| match self
-            .unfold_index_receiver(&ty, &mut Vec::new())
+        if let RuntimeTy::List(_) = self
+            .unfold_index_receiver(&self.local_decl_ty(scrutinee), &mut Vec::new())
             .strip_null()
         {
-            RuntimeTy::List(element) => Some(Tir2Ty::from(*element)),
-            _ => None,
-        };
-        let element = element(self.local_decl_ty(scrutinee))
-            .or_else(|| element(self.local_decl_ty(rest_local)))
-            .unwrap_or(Tir2Ty::Unknown);
-        let mut args = self.emit_frame_type_arg_ops(&[element]);
-        args.extend([
-            Operand::Copy(Place::local(scrutinee)),
-            Operand::Copy(Place::local(start)),
-            Operand::Copy(Place::local(end)),
-        ]);
-        let target = self.builder.create_block();
-        let slice_fn = self.lang_class_method(baml_base::LangPackage::Baml, "Array", "slice");
-        let slice_id = self.interner.intern_func(slice_fn);
-        self.builder.call_with_type_args(
-            Operand::Constant(Constant::Function(slice_id)),
-            args,
-            1,
-            false,
-            Place::local(rest_local),
-            target,
-        );
-        self.builder.set_current_block(target);
+            let bounds = [start, end].map(|bound| Operand::Copy(Place::local(bound)));
+            self.emit_array_call("slice", scrutinee, bounds.to_vec(), rest_local)?;
+        } else {
+            self.copy_elements(scrutinee, start, end, rest_local)?;
+        }
         Ok(rest_local)
+    }
+
+    /// Makes `into` a new list of elements `start..end` of `from`, which can
+    /// be a list of more than one type. The rest of an `int[] | string[]` is
+    /// an `(int | string)[]`, which neither of the two is, so no slice of
+    /// `from` will do.
+    fn copy_elements(&mut self, from: Local, start: Local, end: Local, into: Local) -> Lowered<()> {
+        let into_ty = self.local_decl_ty(into);
+        let RuntimeTy::List(element_ty) = &into_ty else {
+            return Err(self.internal_error_here("the rest of a list pattern is not a list"));
+        };
+        let element_ty = Tir2Ty::from(&**element_ty);
+        let template = self.ty_to_template(&element_ty, &self.enclosing_generic_params());
+        let template = self.intern_template(&template);
+        self.builder
+            .assign(Place::local(into), Rvalue::Array(template, Vec::new()));
+        let [test, body, done] = [(); 3].map(|()| self.builder.create_block());
+        self.builder.goto(test);
+
+        self.builder.set_current_block(test);
+        let more = self.temp(RuntimeTy::Bool);
+        self.builder.assign(
+            Place::local(more),
+            Rvalue::BinaryOp {
+                op: BinOp::Lt,
+                kind: OperandKind::Int,
+                left: Operand::Copy(Place::local(start)),
+                right: Operand::Copy(Place::local(end)),
+            },
+        );
+        self.builder
+            .branch(Operand::Copy(Place::local(more)), body, done);
+
+        self.builder.set_current_block(body);
+        let held = self.list_element(&self.local_decl_ty(from));
+        let element = self.checked_temp(held.unwrap_or(RuntimeTy::Unknown));
+        self.assign_operand(
+            Place::local(element),
+            Operand::Copy(Place::Index {
+                base: Box::new(Place::Local(from)),
+                index: start,
+                kind: IndexKind::Array,
+            }),
+        );
+        let length = self.temp(RuntimeTy::Int);
+        self.emit_array_call(
+            "push",
+            into,
+            vec![Operand::Copy(Place::local(element))],
+            length,
+        )?;
+        let one = self.const_int_local(1);
+        self.builder.assign(
+            Place::local(start),
+            Rvalue::BinaryOp {
+                op: BinOp::Add,
+                kind: OperandKind::Int,
+                left: Operand::Copy(Place::local(start)),
+                right: Operand::Copy(Place::local(one)),
+            },
+        );
+        self.builder.goto(test);
+        self.builder.set_current_block(done);
+        Ok(())
     }
 
     /// The run-time test that a value is of type `pat_tir_ty`, as a `match`
@@ -16359,18 +16413,6 @@ impl LoweringContext<'_, '_> {
     ) -> Lowered<()> {
         self.tested_pattern_values
             .insert(self.pat_metadata_key(pat_id), part);
-        // `[let a: string, let b]` on an `int[] | string[]`: the test of `a`
-        // showed the checker what `b` is, but another task can write an
-        // element, so nothing but a test shows what was read here.
-        if self.is_irrefutable_catch_all(pat_id)
-            && self.pattern_binds_names(pat_id)
-            && let Some(ty) = self.tir_pat_type(pat_id).cloned()
-        {
-            let shown = self.runtime().convert(&ty);
-            if !self.declared_proves(part, &shown) {
-                return self.emit_type_pattern_test(part, &ty, success, failure);
-            }
-        }
         self.lower_pattern_test(part, pat_id, success, failure)
     }
 
@@ -16665,9 +16707,9 @@ impl LoweringContext<'_, '_> {
                 let claimed = self.tir_pat_type(pat_id).ok_or_else(|| {
                     self.internal_error_here("the checker recorded no type for a list pattern")
                 })?;
-                if is_union_of_list_types(claimed) {
-                    let claimed = claimed.clone();
-                    self.emit_type_pattern_test(scrutinee, &claimed, array_success, failure)?;
+                let claimed_lists = is_union_of_list_types(claimed).then(|| claimed.clone());
+                if let Some(claimed) = &claimed_lists {
+                    self.emit_type_pattern_test(scrutinee, claimed, array_success, failure)?;
                 } else {
                     self.emit_is_type_tag_branch(
                         scrutinee,
@@ -16678,6 +16720,22 @@ impl LoweringContext<'_, '_> {
                 }
 
                 self.builder.set_current_block(array_success);
+                // `[let a: string, let b]` on an `int[] | string[]` claims the
+                // `string[]`. A list's element type never changes, so past
+                // the test every element is read as a `string`.
+                let scrutinee = match &claimed_lists {
+                    Some(claimed) => {
+                        let claimed = self.runtime().convert(claimed);
+                        let Place::Local(list) = self.value_at(Place::local(scrutinee), claimed)
+                        else {
+                            unreachable!("a local in is a local out")
+                        };
+                        self.tested_pattern_values
+                            .insert(self.pat_metadata_key(pat_id), list);
+                        list
+                    }
+                    None => scrutinee,
+                };
                 // A rest sub-pattern needs a test-phase slice projection only
                 // when it is refutable (e.g. a `: T` ascription link). Plain
                 // bindings and `.._` match unconditionally; bindings get
@@ -16695,13 +16753,18 @@ impl LoweringContext<'_, '_> {
                 } else {
                     success
                 };
-                self.lower_array_pattern_length_test(
-                    scrutinee,
-                    rest.is_some(),
-                    prefix.len() + suffix.len(),
-                    after_len,
-                    failure,
-                );
+                // `[..]` takes a list of any length.
+                if rest.is_some() && element_count == 0 {
+                    self.builder.goto(after_len);
+                } else {
+                    self.lower_array_pattern_length_test(
+                        scrutinee,
+                        rest.is_some(),
+                        element_count,
+                        after_len,
+                        failure,
+                    );
+                }
                 if !has_nested_tests {
                     return Ok(());
                 }
@@ -17742,16 +17805,14 @@ pub(crate) fn lower_global_initializer_direct<'db>(
         has_trace_hook: false,
         inline_scopes: Vec::new(),
     };
-    if cfg!(debug_assertions) {
-        let callee = InlineCallee::Func(func_id);
-        optimize::verify(
-            interner,
-            crate::Subject::Function {
-                callee: &callee,
-                function: &function,
-            },
-        );
-    }
+    let callee = InlineCallee::Func(func_id);
+    optimize::verify_compiled(
+        interner,
+        crate::Subject::Function {
+            callee: &callee,
+            function: &function,
+        },
+    );
     Ok(function)
 }
 
@@ -17860,16 +17921,14 @@ pub(crate) fn lower_package_init_direct<'db>(
         has_trace_hook: false,
         inline_scopes: Vec::new(),
     };
-    if cfg!(debug_assertions) {
-        let callee = InlineCallee::Func(func_id);
-        optimize::verify(
-            interner,
-            crate::Subject::Function {
-                callee: &callee,
-                function: &function,
-            },
-        );
-    }
+    let callee = InlineCallee::Func(func_id);
+    optimize::verify_compiled(
+        interner,
+        crate::Subject::Function {
+            callee: &callee,
+            function: &function,
+        },
+    );
     Ok(function)
 }
 
@@ -18054,16 +18113,14 @@ pub(crate) fn lower_function_direct<'db>(
             };
             // A declaration written in Rust is never optimized, which is where
             // a body is verified; this is where its declaration is.
-            if cfg!(debug_assertions) {
-                let callee = InlineCallee::Func(func_id);
-                optimize::verify(
-                    interner,
-                    crate::Subject::Function {
-                        callee: &callee,
-                        function: &mir,
-                    },
-                );
-            }
+            let callee = InlineCallee::Func(func_id);
+            optimize::verify_compiled(
+                interner,
+                crate::Subject::Function {
+                    callee: &callee,
+                    function: &mir,
+                },
+            );
             Ok(mir)
         }
         FunctionBody::Missing => {

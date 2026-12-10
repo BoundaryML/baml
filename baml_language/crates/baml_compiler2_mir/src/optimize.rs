@@ -67,17 +67,13 @@ pub(crate) fn optimize_function(
         settle_type_changes(interner, body);
     }
 
-    // `cfg!`, not `#[cfg]`: the verifier stays type-checked in every
-    // profile and the call folds away in release.
-    if cfg!(debug_assertions) {
-        verify(
-            interner,
-            contract::Subject::Function {
-                callee,
-                function: func,
-            },
-        );
-    }
+    verify_compiled(
+        interner,
+        contract::Subject::Function {
+            callee,
+            function: func,
+        },
+    );
 }
 
 /// Apply the dispatch decision to every dispatch of `func`'s body, as
@@ -102,10 +98,110 @@ pub fn resolve_dispatches(
     }
 }
 
-/// Run the verifier on `subject`, in any build: panic on the first broken
-/// structural invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
-/// contract rule. Optimization runs it after every function under debug
-/// assertions; a consumer calls it to check the exact MIR it translates.
+/// [`verify`], as every compile runs it on every function it produces. MIR
+/// that breaks a rule can run as a wrong answer or a crash, so the compile
+/// stops there, unless [`baml_env::unsafe_compilation`].
+pub(crate) fn verify_compiled<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    subject: contract::Subject<'_>,
+) {
+    let verified =
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| verify(lookup, subject)));
+    let Err(panic) = verified else {
+        return;
+    };
+    let broken = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    let Some(broken) = broken else {
+        // Not a broken rule: salsa cancels a query by unwinding out of it.
+        std::panic::resume_unwind(panic)
+    };
+    #[expect(
+        clippy::print_stderr,
+        reason = "the report a compile that stops here leaves"
+    )]
+    {
+        eprintln!("{}", wrong_mir_report(lookup, subject, broken));
+    }
+    if !baml_env::unsafe_compilation() {
+        std::panic::resume_unwind(panic);
+    }
+}
+
+/// What the user, often a coding agent, is told of a rule `subject` breaks:
+/// that it is no fault of the program, how to go on, and all a report of it
+/// needs. A short warning where the compile goes on.
+fn wrong_mir_report<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    subject: contract::Subject<'_>,
+    broken: &str,
+) -> String {
+    let db = lookup.db();
+    let contract::Subject::Function { callee, function } = subject;
+    // A lambda is part of the function it is in.
+    let name = lookup.func_display_name(callee.root_func());
+    let file = lookup.inline_callee_file(callee);
+    let declared = file
+        .zip(enclosing_function(lookup, callee))
+        .map(|(file, function)| {
+            let span = baml_compiler2_hir::item_data::function_source_map(db, function).span;
+            let (start, end) = (usize::from(span.start()), usize::from(span.end()));
+            let text = file.text(db);
+            (text[..start].matches('\n').count() + 1, &text[start..end])
+        });
+    let at = match (file, declared) {
+        (Some(file), Some((line, _))) => {
+            format!(" ({}:{line})", crate::bcu::relative_source_path(db, file))
+        }
+        (Some(file), None) => format!(" ({})", crate::bcu::relative_source_path(db, file)),
+        (None, _) => String::new(),
+    };
+    if baml_env::unsafe_compilation() {
+        return format!(
+            "warning: internal compiler error in `{name}`{at}: {broken}\n  \
+             It is compiled anyway, and can return a wrong result or crash. Please report it: \
+             compile without BAML_UNSAFE_COMPILATION to see what to send.\n"
+        );
+    }
+    let source = declared.map_or("not a declared function", |(_, source)| source.trim());
+    let mir = crate::pretty::display_function(lookup, callee, function);
+    format!(
+        "error: internal compiler error in `{name}`{at}
+
+This is a bug in BAML, not in this code.
+
+To go on for now, set BAML_UNSAFE_COMPILATION=1. It makes this error a warning and runs the program anyway. `{name}` can then return a wrong result or crash, so check what it does.
+
+Please report the bug either way: open an issue at https://github.com/BoundaryML/baml/issues/new with everything below, and say what the program does with BAML_UNSAFE_COMPILATION=1. It includes source code, so take out anything private first. `baml mir --function NAME` prints the MIR of another function, if it helps.
+
+---- report ----
+BAML {version} on {os} {arch}
+Function: `{name}`{at}
+Broken rule: {broken}
+
+Source:
+```baml
+{source}
+```
+
+MIR:
+```text
+{mir}
+```
+---- end of report ----
+",
+        version = baml_bcu::COMPILER_VERSION,
+        os = std::env::consts::OS,
+        arch = std::env::consts::ARCH,
+        mir = mir.trim(),
+    )
+}
+
+/// Run the verifier on `subject`: panic on the first broken structural
+/// invariant (rules 1 to 16) or [asserted](contract::Rule::is_asserted)
+/// contract rule.
 pub fn verify<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject: contract::Subject<'_>) {
     let db = lookup.db();
     let contract::Subject::Function {
@@ -2088,13 +2184,12 @@ pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl F
 }
 
 // ============================================================================
-// Phase 4: Post-optimization MIR validation (debug only)
+// Phase 4: Post-optimization MIR validation
 // ============================================================================
 
 /// Verify MIR structural invariants after optimization.
 ///
-/// Run through [`verify`], under debug assertions or when a consumer asks.
-/// Catches invariant drift between
+/// Run through [`verify`]. Catches invariant drift between
 /// lowering, optimization, and downstream consumers. Modeled after V1's
 /// `verifier.rs`. `generics` is the enclosing function's generic frame, and
 /// `checked_self` the type checker's type for its `self` parameter, if any.

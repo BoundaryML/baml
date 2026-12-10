@@ -52,7 +52,7 @@ pub enum Rule {
     RetypingCopy,
     /// On every path to a `narrow`, the tests the value it reads has passed
     /// show that it is of the type narrowed to, and a `narrow_bind` tests for
-    /// the type it binds ([`super::narrowing`]).
+    /// the type it binds (`super::narrowing`).
     UntestedNarrow,
     /// A local's declared type is in its one spelling
     /// ([`crate::canonical_ty`]).
@@ -129,7 +129,7 @@ impl Rule {
     ///
     /// `rust-function-default` looks only at builtin function declarations,
     /// which the optimizer never sees: lowering verifies each one where it
-    /// makes it, under debug assertions, and the checker rejects such a
+    /// makes it, and the checker rejects such a
     /// default before that.
     ///
     /// `retyping-copy` and `ground-projection` are counted, not asserted:
@@ -367,13 +367,14 @@ pub(super) fn assert_rules<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), subject
     let mut checker = Checker::new(lookup, &|rule| rule.is_asserted());
     checker.subject(subject);
     if let Some(violation) = checker.violations.first() {
-        panic!(
+        // Without the panic hook: [`super::verify_compiled`] reports it.
+        std::panic::resume_unwind(Box::new(format!(
             "{} at {} of MIR function {}: {}",
             violation.rule.statement(),
             violation.site,
             subject.display_name(lookup),
             violation.detail,
-        );
+        )));
     }
 }
 

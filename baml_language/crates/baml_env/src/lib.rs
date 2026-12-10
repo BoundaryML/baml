@@ -14,6 +14,10 @@ use std::{
     env,
     ffi::OsString,
     path::{Path, PathBuf},
+    sync::{
+        LazyLock,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 // Inline because the published Rust bridge compiles this file through a symlink.
@@ -206,18 +210,35 @@ pub enum EnvError {
     NotAbsolute { name: String, value: String },
 }
 
-static HOTSWAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOTSWAP: AtomicBool = AtomicBool::new(false);
 
 /// Turn function hot swapping on for this process (BEP-087), as `baml run
 /// --hot` does. Set once, before anything compiles, so escape analysis and the
 /// engine agree for the life of the process.
 pub fn set_hotswap_enabled() {
-    HOTSWAP.store(true, std::sync::atomic::Ordering::Relaxed);
+    HOTSWAP.store(true, Ordering::Relaxed);
 }
 
 /// Whether [`set_hotswap_enabled`] was called.
 pub fn hotswap_enabled() -> bool {
-    HOTSWAP.load(std::sync::atomic::Ordering::Relaxed)
+    HOTSWAP.load(Ordering::Relaxed)
+}
+
+static UNSAFE_COMPILATION: LazyLock<AtomicBool> = LazyLock::new(|| {
+    // Any other value, a misspelled one included, keeps the check.
+    let asked = matches!(bool_var("BAML_UNSAFE_COMPILATION"), Ok(Some(true)));
+    AtomicBool::new(asked)
+});
+
+/// Go on compiling after wrong MIR is reported, as `baml mir` does to print it.
+pub fn set_unsafe_compilation() {
+    UNSAFE_COMPILATION.store(true, Ordering::Relaxed);
+}
+
+/// Whether a compile goes on after its MIR breaks a rule of the verifier:
+/// [`set_unsafe_compilation`] was called or `BAML_UNSAFE_COMPILATION` is set.
+pub fn unsafe_compilation() -> bool {
+    UNSAFE_COMPILATION.load(Ordering::Relaxed)
 }
 
 /// Parse the shared boolean spelling; `None` for any other word.

@@ -386,6 +386,22 @@ fn deep_copy_preserves_the_cycle_through_a_tuple_child() {
     );
 }
 
+/// The compiler emits no `Copy`, so no BAML program runs its handler.
+#[test]
+fn copy_pushes_the_value_at_its_depth() {
+    let (result, _) = run(
+        vec![
+            Instruction::LoadConst(0),
+            Instruction::LoadConst(1),
+            Instruction::Copy(1),
+            Instruction::Return,
+        ],
+        vec![ConstValue::Int(1), ConstValue::Int(2)],
+        Vec::new(),
+    );
+    assert_eq!(result, Ok(Value::int(1)));
+}
+
 #[test]
 fn tuple_field_instructions_disassemble_with_their_slot() {
     let (mut instructions, constants) = alloc_pair();

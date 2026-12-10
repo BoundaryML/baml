@@ -14761,11 +14761,15 @@ impl<'db> InferenceContext<'db> {
                         expected,
                         found,
                     } => {
+                        let expected = self.plain_finalized(&expected);
+                        let got = self.plain_finalized(&found);
+                        // A hole in the pattern's type, `[..let r: (_)[]]`,
+                        // was filled with what the pattern has to take.
+                        if expected == got {
+                            continue;
+                        }
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch {
-                                expected: self.plain_finalized(&expected),
-                                got: self.plain_finalized(&found),
-                            },
+                            error: TirTypeError::TypeMismatch { expected, got },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),

@@ -31,9 +31,7 @@ fn constant_fold_int_addition() {
     "#;
     insta::assert_snapshot!(unoptimized(source), @"
     function main() -> int {
-        load_const 2
-        load_const 3
-        add_int
+        load_const 5
         return
     }
     ");
@@ -54,15 +52,7 @@ fn constant_fold_int_arithmetic_chain() {
     "#;
     insta::assert_snapshot!(unoptimized(source), @"
     function main() -> int {
-        load_const 10
-        load_const 3
-        mul_int
-        load_const 100
-        load_const 50
-        sub_int
-        add_int
-        load_const 1
-        sub_int
+        load_const 79
         return
     }
     ");
@@ -86,6 +76,8 @@ fn constant_fold_float_arithmetic() {
         load_const 1.5
         load_const 2.5
         add_float
+        pop 1
+        load_const 4.0
         return
     }
     ");
@@ -108,8 +100,13 @@ fn constant_fold_string_concat() {
     function main() -> string {
         load_const "hello"
         load_const " "
+        bin_op +
+        pop 1
+        load_const "hello "
         load_const "world"
-        concat_strings 3
+        bin_op +
+        pop 1
+        load_const "hello world"
         return
     }
     "#);
@@ -130,9 +127,7 @@ fn constant_fold_int_comparison() {
     "#;
     insta::assert_snapshot!(unoptimized(source), @"
     function main() -> bool {
-        load_const 10
-        load_const 5
-        cmp_int_op >
+        load_const true
         return
     }
     ");
@@ -182,10 +177,9 @@ fn constant_fold_unary_negation() {
             -42
         }
     "#;
-    insta::assert_snapshot!(unoptimized(source), @r"
+    insta::assert_snapshot!(unoptimized(source), @"
     function main() -> int {
-        load_const 42
-        unary_op -
+        load_const -42
         return
     }
     ");
@@ -204,10 +198,9 @@ fn constant_fold_unary_not() {
             !true
         }
     "#;
-    insta::assert_snapshot!(unoptimized(source), @r"
+    insta::assert_snapshot!(unoptimized(source), @"
     function main() -> bool {
-        load_const true
-        unary_op !
+        load_const false
         return
     }
     ");
@@ -238,9 +231,7 @@ fn combined_constant_fold_and_struct() {
     "#;
     insta::assert_snapshot!(unoptimized(source), @r#"
     function main() -> Result {
-        load_const 2
-        load_const 3
-        add_int
+        load_const 5
         load_const "sum"
         init_instance user.Result .value, .label
         return
