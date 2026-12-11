@@ -9,7 +9,8 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty, TyTemplate,
+    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty,
+    TyTemplate,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -550,11 +551,21 @@ impl<'a> RuntimeTypeContext<'a> {
                     throws: cthrows,
                 },
             ) => {
+                // As in `normalize`: a required parameter is its position, whatever
+                // it is called; an optional one is its name, in any order.
+                let required = |mode: &FunctionParamMode| *mode == FunctionParamMode::Required;
+                let positional = params.iter().filter(|p| required(&p.mode));
+                let concrete_positional = cparams.iter().filter(|p| required(&p.mode));
                 params.len() == cparams.len()
-                    && params.iter().zip(cparams.iter()).all(|(p, cp)| {
-                        p.name == cp.name
-                            && p.mode == cp.mode
-                            && self.match_template(&p.ty, &cp.ty, bindings)
+                    && positional.clone().count() == concrete_positional.clone().count()
+                    && positional
+                        .zip(concrete_positional)
+                        .all(|(p, cp)| self.match_template(&p.ty, &cp.ty, bindings))
+                    && params.iter().filter(|p| !required(&p.mode)).all(|p| {
+                        cparams
+                            .iter()
+                            .find(|cp| !required(&cp.mode) && cp.name == p.name)
+                            .is_some_and(|cp| self.match_template(&p.ty, &cp.ty, bindings))
                     })
                     && self.match_template(ret, cret, bindings)
                     && self.match_template(throws, cthrows, bindings)
@@ -633,36 +644,29 @@ impl<'a> RuntimeTypeContext<'a> {
         false
     }
 
-    fn interface_requires_inner(
+    /// The interfaces `cur` lists after `requires`, with its own arguments and
+    /// associated types filled in. `self_ty` is what `Self` stands for.
+    fn direct_requires(
         self,
         cur: &Interface<TypeHead>,
-        sup: &Interface<TypeHead>,
-        fuel: u32,
-        visited: &mut Vec<Interface<TypeHead>>,
-    ) -> bool {
-        if fuel == 0 || visited.contains(cur) {
-            return false;
-        }
-        let Some(program) = self.program else {
-            return false;
-        };
-        let Some(cur_iface_ptr) = as_interface_ptr(cur.name) else {
-            return false;
+        self_ty: &RealizedTy<TypeHead>,
+    ) -> Vec<Interface<TypeHead>> {
+        let (Some(program), Some(cur_iface_ptr)) = (self.program, as_interface_ptr(cur.name))
+        else {
+            return Vec::new();
         };
         let reqs = program.interface_requires(cur_iface_ptr);
-        if reqs.is_empty() {
-            return false;
-        }
         let iface_type_args = usize::from(unsafe { *cur_iface_ptr.as_ref().type_args() });
-        if cur.generics.len() < iface_type_args {
-            return false;
+        if reqs.is_empty() || cur.generics.len() < iface_type_args {
+            return Vec::new();
         }
+        // Slots, in order: type arguments, associated types, `Self`.
         let assoc_names = program.interface_assoc_names(cur_iface_ptr);
-        let mut present = Vec::with_capacity(iface_type_args + assoc_names.len());
-        let mut env = Vec::with_capacity(iface_type_args + assoc_names.len());
+        let mut present = Vec::with_capacity(iface_type_args + assoc_names.len() + 1);
+        let mut env = Vec::with_capacity(iface_type_args + assoc_names.len() + 1);
         for a in cur.generics.iter().take(iface_type_args) {
             let Ok(r) = RealizedTy::try_from(a) else {
-                return false;
+                return Vec::new();
             };
             present.push(true);
             env.push(r);
@@ -681,42 +685,29 @@ impl<'a> RuntimeTypeContext<'a> {
                 env.push(RealizedTy::Unknown);
             }
         }
+        present.push(true);
+        env.push(self_ty.clone());
 
-        visited.push(cur.clone());
-        let eq_ctx = StructuralEquivCtx(self);
         let subst = |tmpl: &TyTemplate<TypeHead>| -> Option<Ty<TypeHead>> {
             template_slots_available(tmpl, &present)
                 .then(|| tmpl.substitute(&env, &self).ok().map(|r| Ty::from(&r)))
                 .flatten()
         };
-        let holds = reqs.iter().any(|req| {
-            let Some(req_args) = req.generics.iter().map(subst).collect::<Option<Box<[_]>>>()
-            else {
-                return false;
-            };
-            let req_assoc: Box<[(Name, Ty<TypeHead>)]> = req
-                .associated_types
-                .iter()
-                .filter_map(|(n, t)| Some((n.clone(), subst(t)?)))
-                .collect();
-            let next = Interface::new(req.name, req_args, req_assoc);
-            let satisfies = next.name == sup.name
-                && next.generics.len() == sup.generics.len()
-                && next
+        reqs.iter()
+            .filter_map(|req| {
+                let req_args = req
                     .generics
                     .iter()
-                    .zip(sup.generics.iter())
-                    .all(|(a, b)| eq_ctx.equivalent(a, b))
-                && sup.associated_types.iter().all(|(sn, st)| {
-                    next.associated_types
-                        .iter()
-                        .find(|(rn, _)| rn == sn)
-                        .is_some_and(|(_, rt)| eq_ctx.equivalent(rt, st))
-                });
-            satisfies || self.interface_requires_inner(&next, sup, fuel - 1, visited)
-        });
-        visited.pop();
-        holds
+                    .map(subst)
+                    .collect::<Option<Box<[_]>>>()?;
+                let req_assoc: Box<[(Name, Ty<TypeHead>)]> = req
+                    .associated_types
+                    .iter()
+                    .filter_map(|(n, t)| Some((n.clone(), subst(t)?)))
+                    .collect();
+                Some(Interface::new(req.name, req_args, req_assoc))
+            })
+            .collect()
     }
 
     fn tuple_compare_eligible(
@@ -783,8 +774,45 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
 
     fn interface_requires(&self, sub: &Interface<TypeHead>, sup: &Interface<TypeHead>) -> bool {
         const MAX_REQUIRES_DEPTH: u32 = 64;
-        let mut visited = Vec::new();
-        self.interface_requires_inner(sub, sup, MAX_REQUIRES_DEPTH, &mut visited)
+        let self_ty = Ty::Interface(sub.name, sub.generics.clone(), sub.associated_types.clone());
+        let Ok(self_ty) = RealizedTy::try_from(&self_ty) else {
+            return false;
+        };
+        let eq_ctx = StructuralEquivCtx(*self);
+        let satisfies = |found: &Interface<TypeHead>| {
+            found.name == sup.name
+                && found.generics.len() == sup.generics.len()
+                && found
+                    .generics
+                    .iter()
+                    .zip(sup.generics.iter())
+                    .all(|(a, b)| eq_ctx.equivalent(a, b))
+                && sup.associated_types.iter().all(|(sn, st)| {
+                    found
+                        .associated_types
+                        .iter()
+                        .find(|(rn, _)| rn == sn)
+                        .is_some_and(|(_, rt)| eq_ctx.equivalent(rt, st))
+                })
+        };
+        // Breadth first, each interface once: several paths may lead to one.
+        let mut seen = vec![sub.clone()];
+        let mut next = 0;
+        for _ in 0..MAX_REQUIRES_DEPTH {
+            let level = next..seen.len();
+            next = seen.len();
+            for i in level {
+                for found in self.direct_requires(&seen[i], &self_ty) {
+                    if satisfies(&found) {
+                        return true;
+                    }
+                    if !seen.contains(&found) {
+                        seen.push(found);
+                    }
+                }
+            }
+        }
+        false
     }
 
     fn enum_variants(&self, head: &TypeHead) -> Option<Vec<Name>> {

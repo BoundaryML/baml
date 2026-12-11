@@ -8942,6 +8942,7 @@ interface Mid requires Base {}
 interface Leaf requires Mid {}
 interface GenBase<T> { function get(self) -> T throws never }
 interface GenChild<T> requires GenBase<T> {}
+interface SelfChild requires GenBase<Self> {}
 class ImplLeaf {
     implements Base { function id(self) -> int throws never { 1 } }
     implements Mid {}
@@ -8953,22 +8954,74 @@ class ImplGenInt {
 }
 function make_leaf() -> Leaf throws never { ImplLeaf {} }
 function make_base() -> Base throws never { ImplLeaf {} }
+function keep_self_child(x: SelfChild) -> SelfChild throws never { x }
 function make_gen_child() -> GenChild<int> throws never { ImplGenInt {} }
 function main_test() -> string throws never {
     let f_leaf: unknown = make_leaf;
     let f_base: unknown = make_base;
     let f_gen: unknown = make_gen_child;
+    let f_self: unknown = keep_self_child;
     let u1 = reflect.Type.of<Leaf | Base>() == reflect.Type.of<Base>();
     let u2 = reflect.Type.of<Mid | Base>() == reflect.Type.of<Base>();
     let u3 = reflect.Type.of<Leaf | Mid>() == reflect.Type.of<Mid>();
     let u4 = reflect.Type.of<Leaf | Base>() != reflect.Type.of<Leaf>();
     let u5 = reflect.Type.of<GenChild<int> | GenBase<int>>() == reflect.Type.of<GenBase<int>>();
     let u6 = reflect.Type.of<GenChild<int> | GenBase<string>>() != reflect.Type.of<GenBase<string>>();
-    `${u1}|${u2}|${u3}|${u4}|${u5}|${u6}|${f_leaf is (() -> Base throws never)}|${f_base is (() -> Leaf throws never)}|${f_gen is (() -> GenBase<int> throws never)}|${f_gen is (() -> GenBase<string> throws never)}`
+    `${u1}|${u2}|${u3}|${u4}|${u5}|${u6}|${f_leaf is (() -> Base throws never)}|${f_base is (() -> Leaf throws never)}|${f_gen is (() -> GenBase<int> throws never)}|${f_gen is (() -> GenBase<string> throws never)}|${f_self is ((x: SelfChild) -> GenBase<SelfChild> throws never)}|${f_self is ((x: SelfChild) -> GenBase<int> throws never)}`
 }
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
-    assert_eq!(out, "true|true|true|true|true|true|true|false|true|false");
+    assert_eq!(
+        out,
+        "true|true|true|true|true|true|true|false|true|false|true|false"
+    );
+}
+
+/// Forty layers of two interfaces that each require both of the layer below:
+/// 2^40 paths lead to the bottom, through 80 interfaces.
+#[test]
+fn e2e_reflect_interface_requires_visits_each_interface_once() {
+    use std::fmt::Write as _;
+    let mut src = "interface Other {}\ninterface A0 {}\ninterface B0 {}\n".to_owned();
+    for i in 1..=40 {
+        let below = i - 1;
+        let _ = writeln!(src, "interface A{i} requires A{below}, B{below} {{}}");
+        let _ = writeln!(src, "interface B{i} requires A{below}, B{below} {{}}");
+    }
+    src.push_str(
+        r#"
+function keep(x: A40) -> A40 throws never { x }
+function main_test() -> string throws never {
+    let f: unknown = keep;
+    `${f is ((x: A40) -> B0 throws never)}|${f is ((x: A40) -> Other throws never)}`
+}
+"#,
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+/// A required parameter is matched by position, an optional one by name.
+#[test]
+fn e2e_impl_for_function_type_ignores_parameter_spelling() {
+    let src = r#"
+interface Marker {}
+class Holder<F> {}
+implements Marker for Holder<(x: int, a?: int, b?: string) -> int throws never> {}
+implements<T> Marker for Holder<(x: T, a?: T) -> T[] throws never> {}
+type Swapped = Holder<(y: int, b?: string, a?: int) -> int throws never>
+type Generic = Holder<(y: string, a?: string) -> string[] throws never>
+type Wrong = Holder<(y: int, c?: string, a?: int) -> int throws never>
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let swapped = reflect.Type.of<Swapped>().implements(marker);
+    let generic = reflect.Type.of<Generic>().implements(marker);
+    let wrong = reflect.Type.of<Wrong>().implements(marker);
+    `${swapped}|${generic}|${wrong}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true|false");
 }
 
 #[test]

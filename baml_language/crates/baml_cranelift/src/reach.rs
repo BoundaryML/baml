@@ -1226,15 +1226,21 @@ fn runtime_ty_to_type_key_scoped(
         RuntimeTy::Resource => TypeKey::Resource,
         RuntimeTy::PromptAst => TypeKey::PromptAst,
         RuntimeTy::TypeVar(param) => {
-            if let Some((_, iface)) = iface_scope
-                && let Some(idx) = iface
+            let Some((_, iface)) = iface_scope else {
+                return TypeKey::Unknown;
+            };
+            // Slots, in order: type arguments, associated types, `Self`.
+            let slot = if param.as_str() == "Self" {
+                Some(iface.args.len() + iface.assoc.len())
+            } else {
+                iface
                     .args
                     .iter()
                     .position(|(name, _)| name.as_str() == param.as_str())
-            {
-                return TypeKey::TypeArgRef(u32::try_from(idx).expect("iface arg idx fits u32"));
-            }
-            TypeKey::Unknown
+            };
+            slot.map_or(TypeKey::Unknown, |slot| {
+                TypeKey::TypeArgRef(u32::try_from(slot).expect("iface slot fits u32"))
+            })
         }
         RuntimeTy::AssociatedTypeProjection {
             base,
