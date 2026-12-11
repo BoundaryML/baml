@@ -599,3 +599,152 @@ fn constant_type(constant: &Constant) -> Option<RuntimeTy> {
         _ => return None,
     })
 }
+
+/// A jump into a block that only tests a type and branches on the answer
+/// goes straight to the branch's target when the jumping block just stored
+/// the tested local from a value whose declared type decides the test.
+///
+/// An iterator's `next` inlined into a `for` loop ends each arm with
+/// `item = widen value` and a jump to the loop's `Done` test of `item`;
+/// the element arm, whose `value` is not a `Done`, now jumps into the loop
+/// body and the `Done` arm out of the loop.
+pub(super) fn thread_decided_type_tests(body: &mut MirFunctionBody) -> bool {
+    let uses = super::count_local_uses(body);
+    let defs = super::count_local_defs(body);
+    let mut changed = false;
+    for index in 0..body.blocks.len() {
+        let Some(Terminator::Goto { target }) = body.blocks[index].terminator else {
+            continue;
+        };
+        let test_block = &body.blocks[target.0];
+        let Some(Terminator::Branch {
+            condition:
+                Operand::Copy(Place::Local(condition)) | Operand::Move(Place::Local(condition)),
+            then_block,
+            else_block,
+        }) = &test_block.terminator
+        else {
+            continue;
+        };
+        // The test, alone or followed by its negation, which the branch reads.
+        let (statement, negated) = match test_block.statements.as_slice() {
+            [statement] => (statement, None),
+            [
+                statement,
+                Statement {
+                    kind:
+                        StatementKind::Assign {
+                            destination: Place::Local(negation),
+                            value:
+                                Rvalue::UnaryOp {
+                                    op: UnaryOp::Not,
+                                    operand:
+                                        Operand::Copy(Place::Local(negated))
+                                        | Operand::Move(Place::Local(negated)),
+                                },
+                        },
+                    ..
+                },
+            ] if negation == condition => (statement, Some(*negated)),
+            _ => continue,
+        };
+        let StatementKind::Assign {
+            destination: Place::Local(flag),
+            value:
+                Rvalue::IsType {
+                    operand:
+                        Operand::Copy(Place::Local(tested)) | Operand::Move(Place::Local(tested)),
+                    test,
+                },
+        } = &statement.kind
+        else {
+            continue;
+        };
+        let read = negated.unwrap_or(*condition);
+        let written_once = |local: Local| uses[local.0] == 1 && defs[local.0] == 1;
+        if *flag != read
+            || !written_once(*flag)
+            || !written_once(*condition)
+            || test_block.landing.is_some()
+        {
+            continue;
+        }
+        let statements = &body.blocks[index].statements;
+        let Some(stored) = statements
+            .iter()
+            .rposition(|s| super::defines(&s.kind, *tested))
+        else {
+            continue;
+        };
+        // `defines` also counts writes through a projection (`tested.f = x`),
+        // which say nothing about the type of `tested` itself.
+        let StatementKind::Assign {
+            destination: Place::Local(stored_to),
+            value:
+                Rvalue::Use(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source)))
+                | Rvalue::Widen(Operand::Copy(Place::Local(source)) | Operand::Move(Place::Local(source))),
+        } = &statements[stored].kind
+        else {
+            continue;
+        };
+        if stored_to != tested {
+            continue;
+        }
+        let Some(answer) = decided_type_test(&body.locals[source.0], test) else {
+            continue;
+        };
+        let answer = answer != negated.is_some();
+        let target = if answer { *then_block } else { *else_block };
+        body.blocks[index].terminator = Some(Terminator::Goto { target });
+        changed = true;
+    }
+    changed
+}
+
+/// The answer of `test` on every value of `local`, when its declared type
+/// decides it: a value tagged `null`, `int`, `bool` or `float` is exactly a
+/// value of that type, and a heap object is none of them.
+///
+/// MIR can widen a `null` into a place declared `int`, `bool` or `float`
+/// (`retyping-copy` in the MIR contract is counted, not asserted). A test on
+/// such a place is decided only when `null` gets the same answer as the
+/// declared type: `false` for a class, an enum, or another primitive.
+fn decided_type_test(local: &LocalDecl, test: &TypeTest) -> Option<bool> {
+    if local.maybe_omitted {
+        return None;
+    }
+    let tag = |ty: &RuntimeTy| match ty {
+        RuntimeTy::Null => Some(TyTemplate::Null),
+        RuntimeTy::Int => Some(TyTemplate::Int),
+        RuntimeTy::Bool => Some(TyTemplate::Bool),
+        RuntimeTy::Float => Some(TyTemplate::Float),
+        _ => None,
+    };
+    let ty = &local.ty;
+    let object = matches!(
+        ty,
+        RuntimeTy::Class(..)
+            | RuntimeTy::Enum(_)
+            | RuntimeTy::String
+            | RuntimeTy::List(_)
+            | RuntimeTy::Map { .. }
+    );
+    match test {
+        TypeTest::Template(
+            template @ (TyTemplate::Null | TyTemplate::Int | TyTemplate::Bool | TyTemplate::Float),
+        ) => match tag(ty) {
+            Some(TyTemplate::Null) => Some(*template == TyTemplate::Null),
+            Some(tagged) => (tagged != *template && *template != TyTemplate::Null).then_some(false),
+            None => object.then_some(false),
+        },
+        TypeTest::Class { class, args } => match ty {
+            RuntimeTy::Class(declared, _) if declared == class => args.is_empty().then_some(true),
+            _ => (tag(ty).is_some() || object).then_some(false),
+        },
+        TypeTest::Enum(id) => match ty {
+            RuntimeTy::Enum(declared) => Some(declared == id),
+            _ => (tag(ty).is_some() || object).then_some(false),
+        },
+        TypeTest::Template(_) => None,
+    }
+}
