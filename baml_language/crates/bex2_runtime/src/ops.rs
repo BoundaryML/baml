@@ -2456,7 +2456,7 @@ pub(crate) unsafe fn snapshot_map_entries_rooted(
             continue;
         }
         let ok = unsafe { map_snapshot_entries_attempt(map_ptr, &mut out) };
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
         if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
@@ -2498,7 +2498,7 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
             continue;
         }
         let ok = unsafe { map_collect_seqlock_candidates(map_ptr, hash, &mut candidates) };
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
         if ok && (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
@@ -2543,8 +2543,12 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
 
         let key = worker.get_root(r_key);
         let attempt = unsafe { map_probe_seqlock_attempt(worker, map_ptr, key, hash) };
-        // Full fence ensures speculative reads complete before checking LOCKED and epoch.
-        fence(Ordering::SeqCst);
+        // The probe's loads complete before `LOCKED` and the epoch are read
+        // again. Loads only: a write the probe saw comes after the writer's
+        // `LOCKED` store and full fence (`lock_container_rooted`), so this
+        // acquire fence makes that store, or the unlock and epoch bump after
+        // it, visible to the two loads below, and the attempt is retried.
+        fence(Ordering::Acquire);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
         if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
@@ -6608,7 +6612,7 @@ pub unsafe fn map_entry_at(w: &mut OSWorker, map: Value, index: i64) -> Value {
             continue;
         }
         let attempt = unsafe { map_entry_at_seqlock_attempt(map_ptr, target) };
-        fence(Ordering::SeqCst);
+        fence(Ordering::Acquire);
         let f2 = flags_atom.load(Ordering::Acquire);
         let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
         if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
