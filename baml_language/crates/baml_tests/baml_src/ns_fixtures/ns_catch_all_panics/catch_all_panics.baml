@@ -19,13 +19,13 @@ function CatchAllPanicsWildcard(x: int) -> string {
 }
 
 // catch_all_panics with all types explicitly handled: every error type, and
-// every panic through the `baml.errors.Panic` interface (typed error arms alone
+// every panic through the `baml.panics.Panic` interface (typed error arms alone
 // would leave the panics unhandled, E0062).
 function CatchAllPanicsTyped(x: int) -> string {
     MayFailIntOrString(x) catch_all_panics (e) {
         string => "caught string",
         int => "caught int",
-        baml.errors.Panic => "caught panic"
+        baml.panics.Panic => "caught panic"
     }
 }
 

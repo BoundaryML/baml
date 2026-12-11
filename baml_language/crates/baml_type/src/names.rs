@@ -276,7 +276,7 @@ impl DeclName {
         lang.is(package, self.pkg) && self.is_root_item(name)
     }
 
-    /// Whether this is the `baml.errors.Panic` marker interface.
+    /// Whether this is the `baml.panics.Panic` marker interface.
     pub fn is_panic_interface(&self, lang: LangRoots) -> bool {
         Self::of_lang_item(lang, baml_base::PANIC_INTERFACE).as_ref() == Some(self)
     }

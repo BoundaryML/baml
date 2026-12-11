@@ -214,7 +214,7 @@ pub struct LocalClassDecl {
     pub docstring: Option<String>,
     pub stream_done: bool,
     pub redact: bool,
-    /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+    /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
     pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,

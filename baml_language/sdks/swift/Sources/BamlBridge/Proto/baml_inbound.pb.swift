@@ -724,7 +724,7 @@ nonisolated struct BamlBridge_Cffi_V1_HostCallCompletion: Sendable {
   }
 
   /// The callable threw this BAML value (any panic class instance implementing
-  /// `baml.errors.Panic` is a panic whatever the callable declares).
+  /// `baml.panics.Panic` is a panic whatever the callable declares).
   var thrown: BamlBridge_Cffi_V1_InboundValue {
     get {
       if case .thrown(let v)? = outcome {return v}
@@ -768,7 +768,7 @@ nonisolated struct BamlBridge_Cffi_V1_HostCallCompletion: Sendable {
     /// The callable returned this value.
     case returned(BamlBridge_Cffi_V1_InboundValue)
     /// The callable threw this BAML value (any panic class instance implementing
-    /// `baml.errors.Panic` is a panic whatever the callable declares).
+    /// `baml.panics.Panic` is a panic whatever the callable declares).
     case thrown(BamlBridge_Cffi_V1_InboundValue)
     /// The callable raised an exception of the host's own.
     case raised(BamlBridge_Cffi_V1_HostException)

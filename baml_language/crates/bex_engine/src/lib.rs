@@ -297,7 +297,7 @@ pub struct UnhandledSpawnError {
     /// the program.
     pub cancelled: bool,
     /// True iff the thrown value is a panic (an instance of a class declaring
-    /// in-body `implements baml.errors.Panic {}`).
+    /// in-body `implements baml.panics.Panic {}`).
     pub is_panic: bool,
 }
 

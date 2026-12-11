@@ -341,7 +341,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
-        /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+        /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
         is_panic: bool,
     },
     Enum {

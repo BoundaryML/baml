@@ -112,7 +112,7 @@ pub struct Class {
     /// instance of the class.
     pub redact: bool,
 
-    /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+    /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
     pub is_panic: bool,
 
     /// How the compiler decided an instance crosses the host boundary; a

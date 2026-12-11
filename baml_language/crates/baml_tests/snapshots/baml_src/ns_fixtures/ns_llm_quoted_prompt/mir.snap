@@ -290,7 +290,7 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: baml.errors.Panic //  __prompt_render_err
+    let _2: baml.panics.Panic //  __prompt_render_err
     let _3: baml.errors.Context
     let _4: string[] //  __tt_parts
     let _5: unknown[] //  __tt_values
@@ -306,7 +306,7 @@ fn .<lambda(QuotedPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> ai
     let _15: unknown[]
     let _16: bool
     let _17: ai.errors.PromptRenderError
-    let _18: baml.errors.Panic
+    let _18: baml.panics.Panic
     let _19: string[]
     let _20: unknown[]
 
@@ -955,7 +955,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     // Locals:
     let _0: ai.Prompt // _0 // return
     let _1: ai.OutputFormat //  __spec_output_format // param
-    let _2: baml.errors.Panic //  __prompt_render_err
+    let _2: baml.panics.Panic //  __prompt_render_err
     let _3: baml.errors.Context
     let _4: ai.internal.SpecCtx // ctx
     let _5: string[] //  __tt_parts
@@ -993,7 +993,7 @@ fn .<lambda(BacktickPrompt@spec, 0)>( __spec_output_format: ai.OutputFormat) -> 
     let _37: unknown[]
     let _38: bool
     let _39: ai.errors.PromptRenderError
-    let _40: baml.errors.Panic
+    let _40: baml.panics.Panic
     let _41: string[]
     let _42: unknown[]
 

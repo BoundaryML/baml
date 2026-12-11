@@ -11880,9 +11880,9 @@ impl<'db> InferenceContext<'db> {
         let clause_facts = facts.clone();
         // Whether an earlier arm in this clause traps every panic (via a
         // wildcard in `catch_all_panics` or a total arm matching
-        // `baml.errors.Panic`). A nested catch's own handlers may raise fresh
+        // `baml.panics.Panic`). A nested catch's own handlers may raise fresh
         // panics even when they trap every panic from their base. Without
-        // inferred panic effects, each boundary must cover `baml.errors.Panic`
+        // inferred panic effects, each boundary must cover `baml.panics.Panic`
         // itself.
         let mut traps_every_panic = false;
         let clause_binding_ty = if facts.is_empty() {
@@ -11961,13 +11961,13 @@ impl<'db> InferenceContext<'db> {
                 }
             }
             // The panic side-rule: a claim naming panic types (classes
-            // implementing `baml.errors.Panic`, `baml.errors.Panic` itself,
+            // implementing `baml.panics.Panic`, `baml.panics.Panic` itself,
             // sub-interfaces requiring it, or type parameters bounded by it)
             // is ALWAYS live - panics are catchable at runtime but never part
             // of a `throws` contract, so they fold in beside the facts without
             // consulting them.
             // A wildcard or bare bind in a clause whose wildcards trap panics
-            // traps every panic (`baml.errors.Panic`), so it is live however
+            // traps every panic (`baml.panics.Panic`), so it is live however
             // many errors earlier arms drained (until an earlier arm already
             // trapped every panic).
             let wildcard_traps_panics = takes_everything && clause.kind.wildcard_traps_panics();
@@ -12072,7 +12072,7 @@ impl<'db> InferenceContext<'db> {
     /// E0062 for a clause that must cover what reaches it: `unhandled` are
     /// the error facts its arms left, out of `received`; a clause that must
     /// also cover panics (`catch_all_panics`) requires an arm trapping
-    /// `baml.errors.Panic` (explicitly or via `_`) because `baml.errors.Panic`
+    /// `baml.panics.Panic` (explicitly or via `_`) because `baml.panics.Panic`
     /// is an open interface. Errors are spelled widened (a thrown `"oops"` is
     /// a missing `string`), as the `throws` contract reports them.
     fn judge_catch_coverage(
@@ -12118,7 +12118,7 @@ impl<'db> InferenceContext<'db> {
         });
     }
 
-    /// The `baml.errors.Panic` open marker interface type, if `baml` is installed.
+    /// The `baml.panics.Panic` open marker interface type, if `baml` is installed.
     fn panic_interface_ty(&self) -> Option<Ty> {
         let head = crate::layout::panic_interface_head(self.db)?;
         Some(Ty::intern(InferTy::Interface(
@@ -12129,8 +12129,8 @@ impl<'db> InferenceContext<'db> {
     }
 
     /// Whether an already-expanded non-union type is a panic type:
-    /// - a class declaring in-body `implements baml.errors.Panic {}`;
-    /// - `baml.errors.Panic` or an interface transitively requiring it;
+    /// - a class declaring in-body `implements baml.panics.Panic {}`;
+    /// - `baml.panics.Panic` or an interface transitively requiring it;
     /// - a type parameter bounded by a panic interface.
     fn is_panic_leaf(&self, ty: &Ty) -> bool {
         match ty.kind() {
@@ -12758,7 +12758,7 @@ impl<'db> InferenceContext<'db> {
         }
         // Panics are RAISED, not thrown: catchable at runtime, but never part
         // of a `throws` contract. Throwing any panic type (a class implementing
-        // `baml.errors.Panic`, `baml.errors.Panic` or a sub-interface requiring
+        // `baml.panics.Panic`, `baml.panics.Panic` or a sub-interface requiring
         // it, or a type parameter bounded by it) therefore contributes nothing
         // to the channel - it re-raises, exactly as `baml.sys.panic` does, and
         // a catch's wildcard arm tests for panics and lets them pass unless its
