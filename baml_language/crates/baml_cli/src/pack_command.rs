@@ -322,7 +322,7 @@ impl PackArgs {
         let options = baml_cranelift::CompileOptions {
             opt_level: crate::project_session::CLI_OPT_LEVEL,
             profile: baml_cranelift::RuntimeProfile::Release,
-            emit_clif: false,
+            emit_clif: baml_env::has_var("BAML_NATIVE_DUMP_CLIF"),
             emit_disassembly: false,
         };
         let cranelift_target = baml_cranelift::TargetTriple(target_triple.to_string());
@@ -334,6 +334,10 @@ impl PackArgs {
             &options,
         )
         .map_err(|e| anyhow!("native compilation failed: {e}"))?;
+
+        if let Some(clif) = &native_obj.clif {
+            std::fs::write(output_path.with_extension("clif"), clif)?;
+        }
 
         let std_libs = crate::native_link::resolve_std_libs(
             native_obj.needed_rust_crates.iter().map(String::as_str),

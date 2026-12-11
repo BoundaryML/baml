@@ -448,7 +448,18 @@ pub(crate) fn compile_program_with_isa_overrides(
                     }
                 };
 
-                let clif = options.emit_clif.then(|| format!("{}", ir_func.display()));
+                let clif = options.emit_clif.then(|| match &sched.job {
+                    CompileJob::MirFunc(id) => {
+                        let spec = &reach.funcs[id.as_usize()];
+                        format!(
+                            "; {} {}\n{}",
+                            spec.symbol_name,
+                            spec.display_name,
+                            ir_func.display()
+                        )
+                    }
+                    _ => format!("{}", ir_func.display()),
+                });
 
                 ctx.clear();
                 ctx.func = ir_func;
