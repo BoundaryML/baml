@@ -9465,3 +9465,43 @@ function main_test(n: int) -> string {
         assert_eq!(run("1", opt_level), run("0", opt_level));
     }
 }
+
+/// A generic interface method called in a loop. `baml_rt_virtual_resolve` writes
+/// the first type arguments into a stack buffer and the caller stores the rest;
+/// what the buffer held from the previous iteration is never read. The GC
+/// safepoint verifier used to treat the call as reading the buffer and rejected
+/// the function.
+#[test]
+fn e2e_generic_interface_method_called_in_a_loop() {
+    let src = r#"
+interface Tagger {
+    function tag<T>(self, x: T) -> string throws never {
+        `${reflect.Type.of<T>().to_string()}:${x.to_string()}`
+    }
+}
+class Plain { implements Tagger {} }
+function main_test(n: int) -> string {
+    let taggers: Tagger[] = [Plain {}];
+    let last = "";
+    let total = 0;
+    for (let i = 0; i < n; i += 1) {
+        last = taggers[0].tag(i);
+        total += last.length();
+    }
+    `${total}|${last}`
+}
+"#;
+    for gc_stress in ["0", "1"] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", "12"],
+            &[("BAML_GC_STRESS", gc_stress)],
+            CompileOptions {
+                profile: RuntimeProfile::Release,
+                ..CompileOptions::default()
+            },
+        );
+        assert_eq!(out, "62|int:11", "gc_stress={gc_stress}");
+    }
+}

@@ -386,6 +386,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &format!("{} ({})", spec.symbol_name, spec.display_name),
                             &non_safepoint_funcs,
                             &lowered.known_scalar_values,
+                            &lowered.call_output_slots,
                         )
                         .map_err(|e| CompileError::Codegen(e.to_string()))?;
                         lowered.func

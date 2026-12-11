@@ -94,6 +94,10 @@ pub(crate) struct LoweredFunction {
     /// [`crate::gc_verify::verify_gc_safepoints`].
     #[cfg(any(debug_assertions, test))]
     pub(crate) known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
+    /// Calls that only write the `ExplicitSlot` they are given, never read what
+    /// it held before, for [`crate::gc_verify::verify_gc_safepoints`].
+    #[cfg(any(debug_assertions, test))]
+    pub(crate) call_output_slots: rustc_hash::FxHashSet<(ir::Inst, ir::StackSlot)>,
 }
 
 /// Lowers one reachable MIR function (or flattened lambda) into a finalized
@@ -137,11 +141,15 @@ pub(crate) fn lower_mir_function(
         saved_handling_ctx_var: None,
         #[cfg(any(debug_assertions, test))]
         known_scalar_values: rustc_hash::FxHashSet::default(),
+        #[cfg(any(debug_assertions, test))]
+        call_output_slots: rustc_hash::FxHashSet::default(),
     };
 
     lowerer.lower_body()?;
     #[cfg(any(debug_assertions, test))]
     let known_scalar_values = lowerer.known_scalar_values;
+    #[cfg(any(debug_assertions, test))]
+    let call_output_slots = lowerer.call_output_slots;
 
     // Pre-finalize SSA alias-resolution pass: ensure every resolved `I128`
     // (`Value`) in the function is registered in `stack_map_values` so no
@@ -154,6 +162,8 @@ pub(crate) fn lower_mir_function(
         func,
         #[cfg(any(debug_assertions, test))]
         known_scalar_values,
+        #[cfg(any(debug_assertions, test))]
+        call_output_slots,
     })
 }
 
@@ -1222,6 +1232,9 @@ struct FuncLowerer<'a, 'b> {
     /// `I64` payloads produced by explicit known-scalar unboxes (`int`/`float`/`bool`).
     #[cfg(any(debug_assertions, test))]
     known_scalar_values: rustc_hash::FxHashSet<ir::Value>,
+    /// Calls that only write the `ExplicitSlot` they are given.
+    #[cfg(any(debug_assertions, test))]
+    call_output_slots: rustc_hash::FxHashSet<(ir::Inst, ir::StackSlot)>,
 }
 
 impl<'a> FuncLowerer<'a, '_> {
@@ -6424,17 +6437,18 @@ impl<'a> FuncLowerer<'a, '_> {
         let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
         let total_type_buf_slots = max_frame_type_args + eval_type_args.len();
+        let mut type_buf_slot = None;
         let (type_buf_base, cap_val, n_frame_addr) = if total_type_buf_slots == 0 {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero, zero)
         } else if max_frame_type_args == 0 {
-            let type_buf_slot = self.alloc_out_value_array_slot(eval_type_args.len());
-            let base = self.builder.ins().stack_addr(types::I64, type_buf_slot, 0);
+            let slot = *type_buf_slot.insert(self.alloc_out_value_array_slot(eval_type_args.len()));
+            let base = self.builder.ins().stack_addr(types::I64, slot, 0);
             let zero = self.builder.ins().iconst(types::I64, 0);
             (base, zero, zero)
         } else {
-            let type_buf_slot = self.alloc_out_value_array_slot(total_type_buf_slots);
-            let base = self.builder.ins().stack_addr(types::I64, type_buf_slot, 0);
+            let slot = *type_buf_slot.insert(self.alloc_out_value_array_slot(total_type_buf_slots));
+            let base = self.builder.ins().stack_addr(types::I64, slot, 0);
             let cap = self
                 .builder
                 .ins()
@@ -6461,6 +6475,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 RtArg::Raw(n_frame_addr),
             ],
         );
+        // `baml_rt_virtual_resolve` writes the first `n_frame` type arguments and
+        // reads none, and the stores below write the rest, so nothing the buffer
+        // held before this call is ever read.
+        #[cfg(any(debug_assertions, test))]
+        if let Some(slot) = type_buf_slot {
+            let call = self.builder.func.dfg.value_def(fn_ptr).unwrap_inst();
+            self.call_output_slots.insert((call, slot));
+        }
         self.emit_exception_check(unwind);
 
         let total_ntypeargs = if max_frame_type_args == 0 {

@@ -27,6 +27,9 @@
 //!      buffers) are defined by their writing call and consumed by their subsequent
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.
+//!    - A call the lowering lists in `call_output_slots` only writes that slot, so
+//!      it defines the slot even when stores fill the rest of it afterwards (the
+//!      `out_type_args` buffer of `baml_rt_virtual_resolve`).
 
 use cranelift_codegen::{
     flowgraph::ControlFlowGraph,
@@ -101,6 +104,7 @@ pub(crate) fn verify_gc_safepoints(
     func_name: &str,
     non_safepoint_funcs: &FxHashSet<u32>,
     known_scalar_values: &FxHashSet<Value>,
+    call_output_slots: &FxHashSet<(Inst, StackSlot)>,
 ) -> Result<(), GcSafepointViolation> {
     // 1. Collect all blocks and track `ExplicitSlot` address aliases + byte offsets.
     let blocks = reachable_blocks(func);
@@ -373,12 +377,14 @@ pub(crate) fn verify_gc_safepoints(
                 }
                 written_in_slots.insert(bb, cur.clone());
                 for inst in func.layout.block_insts(bb) {
-                    if let Some((slot, _off, _val)) =
-                        store_into_explicit_slot(func, inst, &slot_alias)
-                        && store_tainted_slots.contains(&slot)
-                    {
-                        cur.insert(slot);
-                    }
+                    mark_written(
+                        func,
+                        inst,
+                        &slot_alias,
+                        &store_tainted_slots,
+                        call_output_slots,
+                        &mut cur,
+                    );
                 }
                 if written_out_slots.get(&bb) != Some(&cur) {
                     written_out_slots.insert(bb, cur);
@@ -423,6 +429,7 @@ pub(crate) fn verify_gc_safepoints(
                     &tainted_vals,
                     &store_tainted_slots,
                     &call_out_slots,
+                    call_output_slots,
                     &mut cur_v,
                     &mut cur_s,
                 );
@@ -451,11 +458,14 @@ pub(crate) fn verify_gc_safepoints(
             let mut cur_w = written_in_slots.remove(&bb).unwrap_or_default();
             for &inst in &insts {
                 written_before_inst.push(cur_w.clone());
-                if let Some((slot, _off, _val)) = store_into_explicit_slot(func, inst, &slot_alias)
-                    && store_tainted_slots.contains(&slot)
-                {
-                    cur_w.insert(slot);
-                }
+                mark_written(
+                    func,
+                    inst,
+                    &slot_alias,
+                    &store_tainted_slots,
+                    call_output_slots,
+                    &mut cur_w,
+                );
             }
         }
 
@@ -483,8 +493,9 @@ pub(crate) fn verify_gc_safepoints(
                 let call_slots = explicit_slots_in_call_args(func, inst, &slot_alias);
                 let rooted_slots = func.dfg.user_stack_map_entries(inst).unwrap_or(&[]);
                 for &slot in &cur_s {
-                    let is_own_out_slot =
-                        call_out_slots.contains(&slot) && call_slots.contains(&slot);
+                    let is_own_out_slot = (call_out_slots.contains(&slot)
+                        && call_slots.contains(&slot))
+                        || call_output_slots.contains(&(inst, slot));
                     let is_gc_rooted = rooted_slots.iter().any(|e| e.slot == slot);
                     let is_unwritten_store_slot = store_tainted_slots.contains(&slot)
                         && !written_before_inst[idx].contains(&slot);
@@ -509,6 +520,7 @@ pub(crate) fn verify_gc_safepoints(
                 &tainted_vals,
                 &store_tainted_slots,
                 &call_out_slots,
+                call_output_slots,
                 &mut cur_v,
                 &mut cur_s,
             );
@@ -526,6 +538,7 @@ fn step_backward(
     tainted_vals: &FxHashSet<Value>,
     store_tainted_slots: &FxHashSet<StackSlot>,
     call_out_slots: &FxHashSet<StackSlot>,
+    call_output_slots: &FxHashSet<(Inst, StackSlot)>,
     cur_v: &mut FxHashSet<Value>,
     cur_s: &mut FxHashSet<StackSlot>,
 ) {
@@ -549,7 +562,10 @@ fn step_backward(
     }
     if is_any_call(func, inst) {
         for slot in explicit_slots_in_call_args(func, inst, slot_alias) {
-            if store_tainted_slots.contains(&slot) {
+            if call_output_slots.contains(&(inst, slot)) {
+                // The call writes `slot` and reads nothing it held before.
+                cur_s.remove(&slot);
+            } else if store_tainted_slots.contains(&slot) {
                 // Store-populated buffer is consumed (read) by this call.
                 cur_s.insert(slot);
             } else if call_out_slots.contains(&slot) {
@@ -577,6 +593,32 @@ fn step_backward(
             cur_v.insert(s);
         }
     });
+}
+
+/// Adds the store-populated `ExplicitSlot` that `inst` writes, by a store or as a
+/// call's output, to `written`.
+fn mark_written(
+    func: &Function,
+    inst: Inst,
+    slot_alias: &FxHashMap<Value, (StackSlot, i64)>,
+    store_tainted_slots: &FxHashSet<StackSlot>,
+    call_output_slots: &FxHashSet<(Inst, StackSlot)>,
+    written: &mut FxHashSet<StackSlot>,
+) {
+    if let Some((slot, _off, _val)) = store_into_explicit_slot(func, inst, slot_alias)
+        && store_tainted_slots.contains(&slot)
+    {
+        written.insert(slot);
+    }
+    if is_any_call(func, inst) {
+        written.extend(
+            explicit_slots_in_call_args(func, inst, slot_alias)
+                .into_iter()
+                .filter(|slot| {
+                    store_tainted_slots.contains(slot) && call_output_slots.contains(&(inst, *slot))
+                }),
+        );
+    }
 }
 
 fn for_each_branch_arg(func: &Function, inst: Inst, mut f: impl FnMut(Value, Value)) {
@@ -786,6 +828,7 @@ mod tests {
             "bad_stale_ptr",
             &FxHashSet::default(),
             &FxHashSet::default(),
+            &FxHashSet::default(),
         )
         .expect_err("verifier MUST reject stale raw pointer live across safepoint");
         assert!(
@@ -823,6 +866,7 @@ mod tests {
         let err = verify_gc_safepoints(
             &func,
             "bad_gc_value",
+            &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
@@ -869,6 +913,7 @@ mod tests {
             "unreachable_landing_block",
             &FxHashSet::default(),
             &FxHashSet::default(),
+            &FxHashSet::default(),
         )
         .expect("a block that cannot run is not a violation");
     }
@@ -902,6 +947,7 @@ mod tests {
         let err = verify_gc_safepoints(
             &func,
             "bad_field_ptr",
+            &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
@@ -951,6 +997,7 @@ mod tests {
             "bad_slot",
             &FxHashSet::default(),
             &FxHashSet::default(),
+            &FxHashSet::default(),
         )
         .expect_err("verifier MUST reject unrooted ExplicitSlot live across safepoint");
         assert!(err.detail.contains("ExplicitSlot"), "{err}");
@@ -993,8 +1040,14 @@ mod tests {
         }
 
         let non_safepoints: FxHashSet<u32> = [20].into_iter().collect();
-        verify_gc_safepoints(&func, "ok_fn", &non_safepoints, &known_scalars)
-            .expect("safe patterns must pass verification");
+        verify_gc_safepoints(
+            &func,
+            "ok_fn",
+            &non_safepoints,
+            &known_scalars,
+            &FxHashSet::default(),
+        )
+        .expect("safe patterns must pass verification");
     }
 
     #[test]
@@ -1045,6 +1098,7 @@ mod tests {
             "bad_loop_ptr",
             &FxHashSet::default(),
             &FxHashSet::default(),
+            &FxHashSet::default(),
         )
         .expect_err("verifier MUST reject stale raw pointer live across loop safepoint");
         assert!(
@@ -1088,6 +1142,7 @@ mod tests {
         let err = verify_gc_safepoints(
             &func,
             "bad_out_slot",
+            &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
@@ -1138,6 +1193,7 @@ mod tests {
         let err = verify_gc_safepoints(
             &func,
             "bad_phi_ptr",
+            &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
@@ -1193,8 +1249,87 @@ mod tests {
             "ok_out_slot",
             &FxHashSet::default(),
             &FxHashSet::default(),
+            &FxHashSet::default(),
         )
         .expect("loading out_slot into GC-tracked I128 before next safepoint must pass");
+    }
+
+    /// `baml_rt_virtual_resolve` in a loop: it writes the first type arguments
+    /// into a buffer, stores at an offset known only at run time write the rest,
+    /// and the call after reads them. What the buffer held from the previous
+    /// iteration is never read, so a collection elsewhere in the loop cannot leave
+    /// anything stale in it. A collection between the writes and the read can.
+    #[test]
+    fn call_that_only_writes_a_slot_defines_it() {
+        let build = |collect_before_read: bool| {
+            let mut func = Function::with_name_signature(
+                UserFuncName::user(0, 11),
+                make_sig(&[types::I128, types::I64], &[]),
+            );
+            let mut fb_ctx = FunctionBuilderContext::new();
+            let resolve_call;
+            let buf;
+            {
+                let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+                let entry = builder.create_block();
+                let head = builder.create_block();
+                let exit = builder.create_block();
+                builder.append_block_params_for_function_params(entry);
+                builder.switch_to_block(entry);
+                let type_arg = builder.block_params(entry)[0];
+                let n = builder.block_params(entry)[1];
+                builder.declare_value_needs_stack_map(type_arg);
+                buf = builder.create_sized_stack_slot(StackSlotData::new(
+                    StackSlotKind::ExplicitSlot,
+                    48,
+                    4,
+                ));
+                builder.ins().jump(head, &[]);
+
+                builder.switch_to_block(head);
+                let alloc = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
+                let _ = builder.ins().call(alloc, &[]);
+                let buf_addr = builder.ins().stack_addr(types::I64, buf, 0);
+                let resolve = import_user_fn(&mut builder, 11, make_sig(&[types::I64], &[]));
+                resolve_call = builder.ins().call(resolve, &[buf_addr]);
+                let byte_off = builder.ins().imul_imm_s(n, 16);
+                let rest = builder.ins().iadd(buf_addr, byte_off);
+                builder
+                    .ins()
+                    .store(MemFlagsData::trusted(), type_arg, rest, 0);
+                if collect_before_read {
+                    let _ = builder.ins().call(alloc, &[]);
+                }
+                let read = import_user_fn(&mut builder, 12, make_sig(&[types::I64], &[]));
+                let _ = builder.ins().call(read, &[buf_addr]);
+                builder.ins().brif(n, head, &[], exit, &[]);
+
+                builder.switch_to_block(exit);
+                builder.ins().return_(&[]);
+                builder.seal_all_blocks();
+                builder.finalize(TEST_CFG);
+            }
+            (func, (resolve_call, buf))
+        };
+        let verify = |func: &Function, outputs: &[(Inst, StackSlot)]| {
+            verify_gc_safepoints(
+                func,
+                "virtual_resolve_loop",
+                &FxHashSet::default(),
+                &FxHashSet::default(),
+                &outputs.iter().copied().collect(),
+            )
+        };
+
+        let (func, output) = build(false);
+        verify(&func, &[output]).expect("the buffer is dead before the call that writes it");
+        let err = verify(&func, &[]).expect_err("an unknown call may read the buffer");
+        assert!(err.detail.contains("ExplicitSlot"), "{err}");
+
+        let (func, output) = build(true);
+        let err = verify(&func, &[output])
+            .expect_err("verifier MUST reject a collection between the writes and the read");
+        assert!(err.detail.contains("ExplicitSlot"), "{err}");
     }
 
     /// A loop whose only safepoint is in a cold block: the value is spilled and
@@ -1254,6 +1389,7 @@ mod tests {
         verify_gc_safepoints(
             &func,
             "cold_safepoint",
+            &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
