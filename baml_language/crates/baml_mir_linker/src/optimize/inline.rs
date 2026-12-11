@@ -280,39 +280,47 @@ fn inline_body(
     lambdas: &[MirFunction],
 ) -> bool {
     let mut growth = 0usize;
-    let mut index = 0usize;
     let mut preds_cache: Option<Vec<Vec<BlockId>>> = None;
     let mut defs_cache: Option<Vec<usize>> = None;
 
-    while index < body.blocks.len() {
-        let site = BlockId(index);
+    // Spliced blocks go at the end of the body, so a sweep reaches them after
+    // the blocks that use their results. A receiver a splice makes concrete
+    // (an iterator a spliced constructor builds, called in the loop header
+    // above it) only devirtualizes on the next sweep, which then inlines it.
+    let mut spliced = true;
+    while spliced {
+        spliced = false;
+        let mut index = 0usize;
+        while index < body.blocks.len() {
+            let site = BlockId(index);
 
-        // Newly spliced blocks may expose concrete virtual dispatches;
-        // devirtualize them here so they can be inlined in the same pass.
-        if devirtualize::devirtualize_block(ctx.impl_index, body, arity, site, &mut preds_cache) {
-            defs_cache = None;
+            if devirtualize::devirtualize_block(ctx.impl_index, body, arity, site, &mut preds_cache)
+            {
+                defs_cache = None;
+            }
+
+            if let Some(callee) = callee_of(
+                ctx,
+                root_id,
+                current_callee,
+                body,
+                inline_scopes,
+                arity,
+                site,
+                lambdas,
+                &mut defs_cache,
+            ) && growth + callee.cost <= MAX_GROWTH
+                && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
+                && splice(ctx.impl_index, body, inline_scopes, site, &callee, &binding)
+            {
+                growth += callee.cost;
+                preds_cache = None;
+                defs_cache = None;
+                spliced = true;
+            }
+
+            index += 1;
         }
-
-        if let Some(callee) = callee_of(
-            ctx,
-            root_id,
-            current_callee,
-            body,
-            inline_scopes,
-            arity,
-            site,
-            lambdas,
-            &mut defs_cache,
-        ) && growth + callee.cost <= MAX_GROWTH
-            && let Some(binding) = bind_arguments(&callee, &body.blocks[index])
-            && splice(ctx.impl_index, body, inline_scopes, site, &callee, &binding)
-        {
-            growth += callee.cost;
-            preds_cache = None;
-            defs_cache = None;
-        }
-
-        index += 1;
     }
     growth > 0
 }
