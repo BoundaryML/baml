@@ -345,12 +345,12 @@ impl BexEngine {
         // The admitted entry is parked with its VM inputs rooted in the
         // entry frame. No active heap permit is held across collection.
         if idle_due || self.heap.should_gc() {
-            self.collect_garbage_with_reason(if idle_due {
+            let reason = if idle_due {
                 "idle_on_entry"
             } else {
                 "allocation_on_entry"
-            })
-            .await;
+            };
+            self.collect_garbage_with_reason(reason, None).await;
         }
     }
 
@@ -389,7 +389,8 @@ impl BexEngine {
         if !self.bex_work.due() {
             return;
         }
-        self.collect_garbage_parked("idle", guard, cycle, 0).await;
+        self.collect_garbage_parked("idle", guard, cycle, None)
+            .await;
     }
 }
 
