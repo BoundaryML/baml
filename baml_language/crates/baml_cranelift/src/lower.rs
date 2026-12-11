@@ -2900,6 +2900,28 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(done_bb);
     }
 
+    /// The payload word to write for `val` into the class field `place`, when
+    /// the field is declared exactly `int`, `float` or `bool` and `val` is that
+    /// scalar unboxed. Such a field holds a value of its declared type from
+    /// construction on, so its header word never changes, and writing the
+    /// payload alone leaves the same 16 bytes as writing the whole value. An
+    /// aligned 8-byte store is single-copy atomic, so a concurrent 16-byte
+    /// reader sees either the old value or the new one.
+    fn scalar_field_payload(&mut self, place: &Place, val: LoweredVal) -> Option<ir::Value> {
+        match (self.static_place_ty(place)?, val) {
+            (RuntimeTy::Int, LoweredVal::Int(n)) => Some(n),
+            (RuntimeTy::Float, LoweredVal::Float(f)) => Some(f),
+            (RuntimeTy::Bool, LoweredVal::Bool(b)) => {
+                if self.builder.func.dfg.value_type(b) == types::I64 {
+                    Some(b)
+                } else {
+                    Some(self.builder.ins().uextend(types::I64, b))
+                }
+            }
+            _ => None,
+        }
+    }
+
     /// Reads only the payload word of the class field `place`, for a reader
     /// that already treats the field as a known `int`, `float` or `bool`.
     /// Such a reader never looks at the header (see `unpack_known_scalar`),
@@ -3063,6 +3085,19 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Field { base, field } => {
                 let base_val = self.read_place(base, unwind)?;
                 let off = self.compute_field_byte_offset(base_val, base, *field);
+                if let Some(payload) = self.scalar_field_payload(place, val) {
+                    self.no_safepoint(|ns| {
+                        let (_, base_ptr) = ns.unpack_val(base_val);
+                        let field_addr = ns.ins().iadd(base_ptr, off);
+                        ns.ins().store(
+                            MemFlagsData::trusted(),
+                            payload,
+                            field_addr,
+                            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+                        );
+                    });
+                    return Ok(());
+                }
                 let may_be_object = matches!(val, LoweredVal::Boxed(_));
                 let val = self.box_lowered_val(val);
                 self.no_safepoint(|ns| {

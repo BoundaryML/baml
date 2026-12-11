@@ -648,9 +648,9 @@ mod tests {
 
             // Inspect emitted CLIF: shared heap fields, cells, tuple slots, and globals
             // MUST use `atomic_load.i128` / `atomic_store` (128-bit), while stack slots MUST
-            // stay plain non-atomic loads/stores. The exception is a field or tuple slot
-            // read into an `int` local: it loads only the payload word, a plain 8-byte
-            // load.
+            // stay plain non-atomic loads/stores. The exceptions are a field or tuple
+            // slot read into an `int` local and an `int` value written to an `int` class
+            // field: those load or store only the payload word, a plain 8-byte access.
             // Note: Cranelift's CLIF formatter prints `atomic_store.i128` when the value
             // operand comes from another block and elides `.i128` to `atomic_store` when
             // defined in the same block.
@@ -668,8 +668,8 @@ mod tests {
                 "expected >= 2 `atomic_load.i128` (cell, global) for {triple}, got {atomic_loads}\n{clif}"
             );
             assert!(
-                atomic_stores >= 4,
-                "expected >= 4 128-bit `atomic_store` (field, cell, tuple, global) for {triple}, got {atomic_stores}\n{clif}"
+                atomic_stores >= 3,
+                "expected >= 3 128-bit `atomic_store` (cell, tuple, global) for {triple}, got {atomic_stores}\n{clif}"
             );
 
             // Verify per-function that stack-slot out/args buffers stay plain non-atomic
@@ -778,10 +778,11 @@ mod tests {
             lse2_relaxed_loads >= 3,
             "expected >= 3 relaxed FEAT_LSE2 bare `ldp` loads on aarch64-apple-darwin, got {lse2_relaxed_loads}\n{darwin_disasm}"
         );
-        // The class field and tuple field stores write a known `int`, which has
-        // nothing to publish. The cell and global stores keep the barrier. The
-        // other bare `stp` spills a `Value` to the stack around the allocation's
-        // cold path; its address is in a register, so the `[sp` filter misses it.
+        // The cell and global stores keep the barrier. The tuple field store writes a
+        // known `int`, which has nothing to publish, so it is a bare `stp`; the `int`
+        // class field store writes only its payload word, a plain `str`. The other
+        // bare `stp` spills a `Value` to the stack around the allocation's cold
+        // path; its address is in a register, so the `[sp` filter misses it.
         let lse2_bare_stores = darwin_disasm
             .lines()
             .filter(|l| {
@@ -791,8 +792,8 @@ mod tests {
             .count();
         assert_eq!(
             (lse2_pub_stores, lse2_bare_stores),
-            (2, 3),
-            "expected 2 FEAT_LSE2 `dmb ishst ; stp` stores and 3 bare `stp` on aarch64-apple-darwin\n{darwin_disasm}"
+            (2, 2),
+            "expected 2 FEAT_LSE2 `dmb ishst ; stp` stores and 2 bare `stp` on aarch64-apple-darwin\n{darwin_disasm}"
         );
         assert!(
             !darwin_disasm.contains("dmb ish ")
@@ -892,11 +893,11 @@ mod tests {
         .expect("compile x86_64 +avx");
         let x64_avx_disasm = x64_avx.disassembly.as_deref().expect("disassembly emitted");
         let vmovdqa_count = x64_avx_disasm.matches("vmovdqa ").count();
-        // The `int` field and tuple reads into `int` locals load only the payload word
-        // with a plain 8-byte `mov`.
+        // The `int` field and tuple reads into `int` locals and the `int` class field
+        // write touch only the payload word with a plain 8-byte `mov`.
         assert!(
-            vmovdqa_count >= 6,
-            "expected >= 6 VEX `vmovdqa` instructions (2 loads + 4 stores) on x86_64 +avx, got {vmovdqa_count}\n{x64_avx_disasm}"
+            vmovdqa_count >= 5,
+            "expected >= 5 VEX `vmovdqa` instructions (2 loads + 3 stores) on x86_64 +avx, got {vmovdqa_count}\n{x64_avx_disasm}"
         );
         assert!(
             x64_avx_disasm.contains("vmovq ")
