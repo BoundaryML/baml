@@ -9009,19 +9009,24 @@ interface Marker {}
 class Holder<F> {}
 implements Marker for Holder<(x: int, a?: int, b?: string) -> int throws never> {}
 implements<T> Marker for Holder<(x: T, a?: T) -> T[] throws never> {}
+implements Marker for Holder<() -> unknown throws never> {}
 type Swapped = Holder<(y: int, b?: string, a?: int) -> int throws never>
 type Generic = Holder<(y: string, a?: string) -> string[] throws never>
 type Wrong = Holder<(y: int, c?: string, a?: int) -> int throws never>
+type Known = Holder<() -> int throws never>
+type Unknown = Holder<() -> unknown throws never>
 function main_test() -> string throws never {
     let marker = reflect.Type.of<Marker>();
     let swapped = reflect.Type.of<Swapped>().implements(marker);
     let generic = reflect.Type.of<Generic>().implements(marker);
     let wrong = reflect.Type.of<Wrong>().implements(marker);
-    `${swapped}|${generic}|${wrong}`
+    let known = reflect.Type.of<Known>().implements(marker);
+    let unknown_ = reflect.Type.of<Unknown>().implements(marker);
+    `${swapped}|${generic}|${wrong}|${known}|${unknown_}`
 }
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
-    assert_eq!(out, "true|true|false");
+    assert_eq!(out, "true|true|false|false|true");
 }
 
 #[test]
@@ -9043,6 +9048,35 @@ function main_test() -> string throws never {
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "true|true|true|false|int|string");
+}
+
+/// No member of the type is a `map<string, int>`, which is known before any of
+/// the 12! ways to pair up the arrays is tried.
+#[test]
+fn e2e_impl_for_large_union_without_a_match_ends() {
+    let src = r#"
+interface Marker {}
+class Holder<T> {}
+class C0 {}
+class C1 {}
+class C2 {}
+class C3 {}
+class C4 {}
+class C5 {}
+class C6 {}
+class C7 {}
+class C8 {}
+class C9 {}
+class C10 {}
+class C11 {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Marker for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
+type Many = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+function main_test() -> bool throws never {
+    reflect.Type.of<Many>().implements(reflect.Type.of<Marker>())
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "false");
 }
 
 #[test]

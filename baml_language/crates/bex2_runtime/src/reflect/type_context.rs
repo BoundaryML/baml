@@ -484,7 +484,6 @@ impl<'a> RuntimeTypeContext<'a> {
                     }
                 }
             }
-            (TyTemplate::Unknown, _) => true,
             (TyTemplate::Null, RealizedTy::Null)
             | (TyTemplate::Bool, RealizedTy::Bool)
             | (TyTemplate::Int, RealizedTy::Int)
@@ -613,13 +612,19 @@ impl<'a> RuntimeTypeContext<'a> {
         if patterns.len() != concretes.len() {
             return false;
         }
+        // A member without type variables can pair with only one concrete member.
+        // Settle those first, so a missing one ends the search before it tries
+        // every order of the others.
+        let is_ground = |p: &&TyTemplate<TypeHead>| RealizedTy::try_from(*p).is_ok();
+        let (mut ordered, generic): (Vec<_>, Vec<_>) = patterns.iter().partition(is_ground);
+        ordered.extend(generic);
         let mut used = vec![false; concretes.len()];
-        self.match_union_rec(patterns, concretes, &mut used, bindings)
+        self.match_union_rec(&ordered, concretes, &mut used, bindings)
     }
 
     fn match_union_rec(
         self,
-        patterns: &[TyTemplate<TypeHead>],
+        patterns: &[&TyTemplate<TypeHead>],
         concretes: &[RealizedTy<TypeHead>],
         used: &mut [bool],
         bindings: &mut [Option<RealizedTy<TypeHead>>],
