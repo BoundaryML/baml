@@ -7109,7 +7109,12 @@ impl<'a> FuncLowerer<'a, '_> {
                     .iconst(types::I64, i64::try_from(mode).unwrap());
                 Ok(self.emit_leaf_or_resumable_op(
                     leaf,
-                    &[RtArg::Val(m), RtArg::Val(k), RtArg::Raw(mode)],
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(m),
+                        RtArg::Val(k),
+                        RtArg::Raw(mode),
+                    ],
                     start,
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,

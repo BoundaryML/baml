@@ -551,7 +551,8 @@ pub(crate) unsafe fn hash_value_depth_fast(
             let cls_ref = unsafe { cls.as_ref() };
 
             if lookup_class_hook(w, cls_ref, HookKind::Hash).is_some() {
-                return Err(FastHashErr::NeedsResumable);
+                return unsafe { hooked_instance_hash(w, raw, cls_ref) }
+                    .ok_or(FastHashErr::NeedsResumable);
             }
 
             let mark = w.root_mark();
@@ -3286,7 +3287,7 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
 }
 
 // ============================================================================
-// Leaf map entry points: `int` and string keys, no safepoint
+// Leaf map entry points: `int`, string and field-hashed keys, no safepoint
 // ============================================================================
 //
 // Compiled code calls these without an anchor and falls back to the
@@ -3295,18 +3296,27 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
 // hold raw object addresses, and they change nothing before returning 0: the
 // general path then does the whole operation itself.
 
-/// A map key the leaf entry points hash and compare without a worker.
+/// A map key the leaf entry points hash and compare.
 #[derive(Clone, Copy)]
 enum LeafKey<'a> {
     Int(i64),
-    Str { payload: u64, bytes: &'a [u8] },
+    Str {
+        payload: u64,
+        bytes: &'a [u8],
+    },
+    /// An instance whose class's hash hook only hashes fields (see
+    /// [`hash_hook_fields_native`]). Only the same instance is known equal.
+    HashedFields {
+        payload: u64,
+    },
 }
 
 impl LeafKey<'_> {
     /// The key and its hash as `hash_value_fast` computes it, or `None` for a
     /// key of any other kind.
+    #[allow(clippy::inline_always)] // keeps the int/string arms in each leaf
     #[inline(always)]
-    unsafe fn of(key: Value) -> Option<(Self, u32)> {
+    unsafe fn of(w: &OSWorker, key: Value) -> Option<(Self, u32)> {
         if let Some(i) = key.as_int() {
             return Some((Self::Int(i), fold_hash_u32(splitmix64(i.cast_unsigned()))));
         }
@@ -3319,8 +3329,25 @@ impl LeafKey<'_> {
                 };
                 Some((leaf, unsafe { string_hash_u32(key) }))
             }
+            ObjectLayout::Instance => unsafe { Self::of_instance(w, key) },
             _ => None,
         }
+    }
+
+    /// [`Self::of`] for an instance: only one whose class's hash hook only
+    /// hashes fields.
+    #[inline(never)]
+    unsafe fn of_instance(w: &OSWorker, key: Value) -> Option<(Self, u32)> {
+        let raw = value_as_raw_ptr(key);
+        let inst =
+            unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+        let cls = unsafe { (*inst.as_ref().class()).as_ref() };
+        lookup_class_hook(w, cls, HookKind::Hash)?;
+        let hash = unsafe { hooked_instance_hash(w, raw, cls) }?;
+        let leaf = Self::HashedFields {
+            payload: value_raw_payload(key),
+        };
+        Some((leaf, hash))
     }
 
     /// Whether `entry` (a key stored in the map) equals this key, as
@@ -3337,6 +3364,17 @@ impl LeafKey<'_> {
                     || unsafe { read_string_bytes(entry) } == Some(bytes)),
                 _ => Err(NeedsResumable),
             },
+            // `value_eq_core` answers `true` for the same instance before it
+            // calls an `Equals.eq` hook.
+            Self::HashedFields { payload } => {
+                if unsafe { value_layout(entry) } == Some(ObjectLayout::Instance)
+                    && value_raw_payload(entry) == payload
+                {
+                    Ok(true)
+                } else {
+                    Err(NeedsResumable)
+                }
+            }
         }
     }
 }
@@ -3344,10 +3382,12 @@ impl LeafKey<'_> {
 /// `map.get(key)`, `map[key]` or `map.has(key)` (`mode`, a `MAP_READ_LEAF_*`)
 /// in one seqlock read. Writes the answer to `out` and returns 1, or returns 0
 /// when the general path must run: the map is not a map, the key is not an
-/// `int` or string, a writer holds the map or changed it during the read, an
-/// entry key of another kind shares the hash, or (`map[key]`) the key is absent.
+/// `int`, a string or a field-hashed instance, a writer holds the map or
+/// changed it during the read, an entry key the leaf cannot compare shares the
+/// hash, or (`map[key]`) the key is absent.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_read_leaf(
+    worker: *const OSWorker,
     map_hdr: usize,
     map_pay: usize,
     key_hdr: usize,
@@ -3355,11 +3395,12 @@ pub unsafe extern "C" fn baml_rt_map_read_leaf(
     mode: usize,
     out: *mut Value,
 ) -> u8 {
+    let w = unsafe { &*worker };
     let map = value_from_parts(map_hdr, map_pay);
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return 0;
     }
-    let Some((key, hash)) = (unsafe { LeafKey::of(value_from_parts(key_hdr, key_pay)) }) else {
+    let Some((key, hash)) = (unsafe { LeafKey::of(w, value_from_parts(key_hdr, key_pay)) }) else {
         return 0;
     };
     let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
@@ -3397,7 +3438,14 @@ unsafe fn map_leaf_lock_and_probe(
         unsafe { unlock_container(map) };
         return None;
     }
-    match unsafe { map_probe_locked(map, hash, |e| key.eq(e)) } {
+    match unsafe {
+        map_probe_locked(
+            map,
+            hash,
+            #[inline(always)]
+            |e| key.eq(e),
+        )
+    } {
         Ok(probe) => Some(probe),
         Err(NeedsResumable) => {
             unsafe { unlock_container(map) };
@@ -3428,7 +3476,7 @@ pub unsafe extern "C" fn baml_rt_map_set_leaf(
         return 0;
     }
     let key_val = value_from_parts(key_hdr, key_pay);
-    let Some((key, hash)) = (unsafe { LeafKey::of(key_val) }) else {
+    let Some((key, hash)) = (unsafe { LeafKey::of(w, key_val) }) else {
         return 0;
     };
     let obj = value_as_raw_ptr(map).cast::<MapObject>();
@@ -3465,7 +3513,7 @@ pub unsafe extern "C" fn baml_rt_map_remove_leaf(
     if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
         return 0;
     }
-    let Some((key, hash)) = (unsafe { LeafKey::of(value_from_parts(key_hdr, key_pay)) }) else {
+    let Some((key, hash)) = (unsafe { LeafKey::of(w, value_from_parts(key_hdr, key_pay)) }) else {
         return 0;
     };
     let obj = value_as_raw_ptr(map).cast::<MapObject>();
@@ -8378,6 +8426,56 @@ pub(crate) fn push_framed_hash_bytes(buf: &mut Vec<u8>, tag_byte: u8, bytes: &[u
     buf.push(tag_byte);
     buf.extend_from_slice(&(bytes.len() as u64).to_le_bytes());
     buf.extend_from_slice(bytes);
+}
+
+/// The map-key hash of instance `inst_raw` whose class's `Equals.hash` hook
+/// only hands `fields` (each `int` or `string`) to `_hash_structural_default`,
+/// computed without running the hook. `None` when a field holds another kind
+/// of value.
+///
+/// Equal to what `HashDriver` computes by running the hook: the hook's
+/// hasher is a fresh `baml.hash.DefaultHasher` (a `std` `DefaultHasher`),
+/// each `_hash_structural_default` call writes the bytes
+/// `push_framed_hash_bytes` frames for the field (as `hash_structural_fast`
+/// does), and the result is folded as `HashDriver` folds `_finish`. The
+/// hasher hashes the byte stream, however `write` calls split it.
+///
+/// # Safety
+/// `inst_raw` is a live `InstanceObject` with `type_args` type-argument
+/// slots and every index in `fields` in range.
+unsafe fn hash_hook_fields_native(
+    inst_raw: *mut u8,
+    type_args: usize,
+    fields: &[u32],
+) -> Option<u32> {
+    use std::hash::Hasher as _;
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let slots = unsafe { instance_slots_ptr(inst_raw) };
+    for &f in fields {
+        let v = unsafe { (*slots.add(type_args + f as usize)).get_relaxed() };
+        let (tag, int_bytes, bytes) = if let Some(i) = v.as_int() {
+            (1u8, i.to_le_bytes(), None)
+        } else {
+            (5u8, [0; 8], Some(unsafe { read_string_bytes(v) }?))
+        };
+        let bytes = bytes.unwrap_or(&int_bytes);
+        hasher.write(&[tag]);
+        hasher.write(&(bytes.len() as u64).to_le_bytes());
+        hasher.write(bytes);
+    }
+    Some(fold_hash_u32(splitmix64(hasher.finish())))
+}
+
+/// [`hash_hook_fields_native`] for instance `raw` of `cls`, a class with an
+/// `Equals.hash` hook, when the hook only hashes fields; `None` otherwise.
+unsafe fn hooked_instance_hash(
+    w: &OSWorker,
+    raw: *mut u8,
+    cls: Ref<'_, ClassObject>,
+) -> Option<u32> {
+    let prog = crate::reflect::program_of(w)?;
+    let fields = prog.hash_hook_fields(prog.class_hooks(*cls.type_tag()))?;
+    unsafe { hash_hook_fields_native(raw, usize::from(*cls.type_args()), fields) }
 }
 
 /// Returns `true` iff `val` is a `RustInstanceObject` of `baml.hash.DefaultHasher`.

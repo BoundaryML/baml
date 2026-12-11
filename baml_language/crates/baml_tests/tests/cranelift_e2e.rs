@@ -5580,6 +5580,80 @@ function main_test() -> string throws never {
     assert_eq!(out, "141|222,true,50,50,false,222,777|76,88,false,55,false");
 }
 
+/// A hash hook that only hashes `int`/`string` fields is computed without
+/// running it. Lookups must find keys that are equal by `eq` but carry
+/// different unhashed fields, and the same key objects, before and after the
+/// map grows an index.
+#[test]
+fn e2e_map_key_hash_hook_on_fields() {
+    let src = r#"
+class Key {
+    id: int,
+    name: string,
+    note: string,
+
+    implements baml.ops.Equals {
+        function eq(self, other: Self) -> bool { self.id == other.id && self.name == other.name }
+        function hash(self, state: baml.hash.Hasher) -> void {
+            self.id.hash(state);
+            self.name.hash(state);
+        }
+    }
+}
+
+function main_test() -> string throws never {
+    let m: map<Key, int> = {};
+    let i = 0;
+    while (i < 40) {
+        m[Key { id: i, name: `n${i}`, note: "insert" }] = i;
+        i += 1;
+    }
+    m[Key { id: 7, name: "n7", note: "overwrite" }] = 700;
+    let hits = 0;
+    let j = 0;
+    while (j < 40) {
+        if (m.has(Key { id: j, name: `n${j}`, note: `look${j}` })) { hits += 1; }
+        j += 1;
+    }
+    let miss = m.has(Key { id: 3, name: "n4", note: "x" });
+    let removed = m.delete(Key { id: 5, name: "n5", note: "gone" }) ?? -1;
+    let after = m.has(Key { id: 5, name: "n5", note: "insert" });
+
+    // The same key objects for every op.
+    let ks: Key[] = [];
+    let k = 0;
+    while (k < 40) {
+        ks.push(Key { id: k, name: `n${k}`, note: "same" });
+        k += 1;
+    }
+    let m2: map<Key, int> = {};
+    k = 0;
+    while (k < 40) {
+        m2[ks[k]] = k * 2;
+        k += 1;
+    }
+    m2[ks[9]] = 1000;
+    let sum = 0;
+    k = 0;
+    while (k < 40) {
+        sum += m2[ks[k]];
+        k += 1;
+    }
+    let removed2 = m2.delete(ks[3]) ?? -1;
+    let gone2 = m2.has(ks[3]);
+    `${hits},${miss},${m[Key { id: 7, name: "n7", note: "read" }]},${removed},${after},${m.length()}|${sum},${removed2},${gone2},${m2.get(ks[9]) ?? -1}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "40,false,700,5,false,39|2542,6,false,1000");
+}
+
 #[test]
 fn e2e_truthy_and_not_vm_parity() {
     let src = r#"

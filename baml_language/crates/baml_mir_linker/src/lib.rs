@@ -19,6 +19,7 @@
 //!    CFG cleanup.
 
 mod bind;
+mod hash_hook;
 mod memory;
 mod optimize;
 mod order;
@@ -32,6 +33,7 @@ mod o2_tests;
 #[cfg(test)]
 mod tests;
 
+pub use hash_hook::hash_hook_fields;
 pub use optimize::{
     inline::{MAX_CALLEE_SIZE, MAX_DEPTH, MAX_GROWTH},
     optimize, optimize_with_options,

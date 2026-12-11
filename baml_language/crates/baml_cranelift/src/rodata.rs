@@ -5,7 +5,8 @@
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, mangle_class_symbol, mangle_enum_symbol,
-    mangle_package_id, mir::TyTemplate,
+    mangle_package_id,
+    mir::{RuntimeTy, TyTemplate},
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
@@ -267,6 +268,17 @@ pub(crate) fn prepare_static_metadata(
 
                 let mut methods: Vec<(String, u32)> = Vec::new();
                 let mut cleanup: Option<u32> = None;
+                let hash_fields =
+                    class_hook_funcs
+                        .get(&tid)
+                        .and_then(|h| h.hash)
+                        .and_then(|(fid, _)| {
+                            baml_mir_linker::hash_hook_fields(&program.func(fid).1.body, |i| {
+                                cls.fields.get(i).is_some_and(|f| {
+                                    matches!(f.ty, RuntimeTy::Int | RuntimeTy::String)
+                                })
+                            })
+                        });
                 if let Some(h) = class_hook_funcs.get(&tid) {
                     let hook_entries: [(&str, Option<CraneliftFuncId>, bool); 6] = [
                         (CLASS_HOOK_FROM_JSON, h.from_json.map(|(_, id)| id), false),
@@ -338,6 +350,7 @@ pub(crate) fn prepare_static_metadata(
                     fields,
                     methods,
                     cleanup,
+                    hash_fields,
                 });
             }
             LocalTypeDecl::Enum(en) => {
