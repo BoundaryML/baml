@@ -49,10 +49,10 @@ use crate::{
         check_map_key_type_serializable, empty_value_for_ty, encode_map_key_str,
         extract_decode_error_instance, field_json_key, json_alias_head, parse_json_map_key,
         parse_json_node_depth_fast, parse_json_node_fast, put_json_tape, rank_union_candidates,
-        realize_json_ty, realize_json_ty_to_type_ptr, store_class_type_args, take_json_tape,
-        throw_json_decode_error, throw_json_parse_error, throw_json_serialization_error,
-        ty_accepts_null, ty_is_null, validate_indent, value_to_json_node_depth_fast,
-        value_to_json_node_fast, write_value_json,
+        read_baml_json_tape, realize_json_ty, realize_json_ty_to_type_ptr, store_class_type_args,
+        take_json_tape, throw_json_decode_error, throw_json_parse_error,
+        throw_json_serialization_error, ty_accepts_null, ty_is_null, validate_indent,
+        value_to_json_node_depth_fast, value_to_json_node_fast, write_value_json,
     },
     json_text::Tape,
     ops::{
@@ -5130,22 +5130,40 @@ pub unsafe extern "C" fn baml_rt_json_to_start(
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
     let owned_ty = OwnedJsonTy::from_ptr(ty);
-    let mark = w.root_mark();
-    let r_val = w.push_root(val);
-    let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
-    w.pop_roots_to(mark);
-    let node = match node_res {
-        Ok(n) => n,
-        Err(err) => {
-            throw_json_decode_error(w, &err);
-            return step.write_done(Value::NULL);
-        }
-    };
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: skip_top_custom_hook != 0,
     };
-    start_json_parse_from_node_owned(w, node, owned_ty, opts, step)
+    let mut tape = take_json_tape();
+    let mark = w.root_mark();
+    let r_val = w.push_root(val);
+    let read = unsafe { read_baml_json_tape(w, &mut tape, w.get_root(r_val)) };
+    let val = w.get_root(r_val);
+    w.pop_roots_to(mark);
+    let res = match read {
+        Err(err) => {
+            throw_json_decode_error(w, &err);
+            step.write_done(Value::NULL)
+        }
+        Ok(()) if !tape.overflowed() => start_json_parse_from_tape(w, &tape, owned_ty, opts, step),
+        Ok(()) => {
+            // The value's strings outgrew the tape's `u32` offsets: read it
+            // as a tree instead.
+            let mark = w.root_mark();
+            let r_val = w.push_root(val);
+            let node_res = unsafe { JsonNode::from_baml_json(w, w.get_root(r_val)) };
+            w.pop_roots_to(mark);
+            match node_res {
+                Ok(node) => start_json_parse_from_node_owned(w, node, owned_ty, opts, step),
+                Err(err) => {
+                    throw_json_decode_error(w, &err);
+                    step.write_done(Value::NULL)
+                }
+            }
+        }
+    };
+    put_json_tape(tape);
+    res
 }
 
 fn start_json_encode(
