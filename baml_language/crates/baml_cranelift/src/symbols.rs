@@ -1228,12 +1228,25 @@ impl CompiledSymbols {
         let strings_table_data =
             decl_bss("__baml_strings_table", static_meta_plan.long_string_count)?;
 
-        let has_rust_glue = !bep092_rust_funcs.is_empty()
+        // Rust glue links against descriptors by symbol. The standard library's
+        // glue names only its own types, and each of its packages is linked
+        // once, so only another package's glue can meet a duplicated symbol.
+        let is_ordinary = |idx: baml_mir_linker::PackageIdx| {
+            matches!(
+                program.package(idx).kind,
+                baml_mir_linker::PackageKind::Ordinary
+            )
+        };
+        let has_rust_glue = bep092_rust_funcs
+            .keys()
+            .any(|&fid| is_ordinary(program.func(fid).0))
             || reach.types.iter().any(|&tid| {
-                matches!(
-                    &program.type_def(tid).1.decl,
-                    baml_bcu::LocalTypeDecl::Class(cls) if cls.rust.is_some()
-                )
+                let (package, def) = program.type_def(tid);
+                is_ordinary(*package)
+                    && matches!(
+                        &def.decl,
+                        baml_bcu::LocalTypeDecl::Class(cls) if cls.rust.is_some()
+                    )
             });
         let mut decl_descriptor_symbols = |syms: &[String]| -> EmitResult<Vec<DataId>> {
             let mut counts: FxHashMap<&str, usize> = FxHashMap::default();

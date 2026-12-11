@@ -217,7 +217,7 @@ fn lower_package_o2_tracked(
     let local_module = lower_package_local(db, root, opt)
         .as_ref()
         .map_err(Clone::clone)?;
-    let module = inline_package(db, root, local_module, opt);
+    let module = inline_package(db, root, local_module, opt)?;
     if cfg!(debug_assertions) {
         module.validate(false).unwrap_or_else(|e| {
             panic!(
@@ -689,7 +689,7 @@ fn inline_package(
     root: SourceRoot,
     local_module: &Arc<BcuModule>,
     opt: OptLevel,
-) -> Arc<BcuModule> {
+) -> Result<Arc<BcuModule>, MirInternalError> {
     inline_package_inner(db, root, local_module, opt, None)
 }
 
@@ -700,7 +700,7 @@ pub(super) fn inline_package_with_mode(
     local_module: &Arc<BcuModule>,
     opt: OptLevel,
     force_parallel: bool,
-) -> Arc<BcuModule> {
+) -> Result<Arc<BcuModule>, MirInternalError> {
     inline_package_inner(db, root, local_module, opt, Some(force_parallel))
 }
 
@@ -710,7 +710,7 @@ fn inline_package_inner(
     local_module: &Arc<BcuModule>,
     opt: OptLevel,
     force_parallel: Option<bool>,
-) -> Arc<BcuModule> {
+) -> Result<Arc<BcuModule>, MirInternalError> {
     let declared_count = package_functions(db, root).len();
     let use_parallel = match force_parallel {
         Some(flag) => flag && declared_count > 0 && db.parallel_mir_db_handle().is_some(),
@@ -758,14 +758,27 @@ fn inline_one_func<'db>(
     }
 }
 
+/// Binds `local_module`'s dependencies so the inliner can add to them. Fails
+/// when two packages `root` reaches have the same interface, and the module
+/// names one of them by that interface's digest.
+fn resolve_for_inlining<'db>(
+    db: &'db dyn crate::Db,
+    root: SourceRoot,
+    local_module: &BcuModule,
+) -> Result<ModuleInterner<'db>, MirInternalError> {
+    ModuleInterner::from_module(db, root, local_module).map_err(|error| MirInternalError {
+        message: format!("cannot resolve the package's dependencies: {error}"),
+        span: None,
+    })
+}
+
 fn inline_package_serial<'db>(
     db: &'db dyn crate::Db,
     root: SourceRoot,
     local_module: &Arc<BcuModule>,
     opt: OptLevel,
-) -> Arc<BcuModule> {
-    let mut interner = ModuleInterner::from_module(db, root, local_module)
-        .unwrap_or_else(|e| unreachable!("a freshly lowered local BcuModule always resolves: {e}"));
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    let mut interner = resolve_for_inlining(db, root, local_module)?;
     let mut foreign_resolvers: FxHashMap<SourceRoot, (&'db BcuModule, BcuResolver<'db, 'db>)> =
         FxHashMap::default();
     let mut local_funcs = local_module.funcs.locals().to_vec();
@@ -786,10 +799,15 @@ fn inline_package_serial<'db>(
     }
 
     if !any_changed {
-        return Arc::clone(local_module);
+        return Ok(Arc::clone(local_module));
     }
 
-    finalize_inlined_module(db, local_module, interner, local_funcs)
+    Ok(finalize_inlined_module(
+        db,
+        local_module,
+        interner,
+        local_funcs,
+    ))
 }
 
 fn inline_package_parallel(
@@ -798,7 +816,9 @@ fn inline_package_parallel(
     local_module: &Arc<BcuModule>,
     declared_count: usize,
     opt: OptLevel,
-) -> Arc<BcuModule> {
+) -> Result<Arc<BcuModule>, MirInternalError> {
+    // Resolved before the workers start, so each of theirs resolves too.
+    let mut interner = resolve_for_inlining(db, root, local_module)?;
     let worker_base = InternerCheckpoint {
         deps: local_module.dependencies.len(),
         files: local_module.files.len(),
@@ -838,11 +858,7 @@ fn inline_package_parallel(
                 salsa::attach_allow_change(worker_db, || {
                     let mut worker_interner =
                         ModuleInterner::from_module(worker_db, root, local_module_ref)
-                            .unwrap_or_else(|e| {
-                                unreachable!(
-                                    "a freshly lowered local BcuModule always resolves: {e}"
-                                )
-                            });
+                            .unwrap_or_else(|e| unreachable!("this module resolved above: {e}"));
                     let cp = worker_interner.checkpoint();
                     debug_assert_eq!(cp, worker_base);
                     let mut foreign_resolvers: FxHashMap<
@@ -910,11 +926,9 @@ fn inline_package_parallel(
         .flatten()
         .any(|(_, body, _)| body.is_some());
     if !any_changed {
-        return Arc::clone(local_module);
+        return Ok(Arc::clone(local_module));
     }
 
-    let mut interner = ModuleInterner::from_module(db, root, local_module)
-        .unwrap_or_else(|e| unreachable!("a freshly lowered local BcuModule always resolves: {e}"));
     let mut updates: Vec<Option<(Option<bcu_mir::MirFunction>, ImportDelta)>> =
         (0..declared_count).map(|_| None).collect();
     for batch in worker_outputs {
@@ -944,7 +958,12 @@ fn inline_package_parallel(
     }
     local_funcs.extend(orig_locals[declared_count..].iter().cloned());
 
-    finalize_inlined_module(db, local_module, interner, local_funcs)
+    Ok(finalize_inlined_module(
+        db,
+        local_module,
+        interner,
+        local_funcs,
+    ))
 }
 
 fn finalize_inlined_module(

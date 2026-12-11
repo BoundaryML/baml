@@ -1278,7 +1278,7 @@ impl BamlClassPackage for PackageReflectImpl {
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
             diagnostics: Vec::new(),
         };

@@ -7757,10 +7757,11 @@ impl BexEngine {
                         bex_vm_types::types::ExportSurface::Compiled(blob) => {
                             bex_vm_types::RuntimeMountSurface::Compiled(blob.clone())
                         }
-                        bex_vm_types::types::ExportSurface::Projected => {
+                        bex_vm_types::types::ExportSurface::Projected { identity } => {
                             bex_vm_types::RuntimeMountSurface::Projected(Self::projected_surface(
                                 vm,
                                 ptr,
+                                *identity,
                                 &edges,
                                 package
                                     .classes
@@ -7821,9 +7822,17 @@ impl BexEngine {
     > {
         use bex_vm::reachable::Reached;
         let object = vm.get_object(declaration);
-        let (item, witnesses): (baml_type::Name, Vec<bex_vm_types::HeapPtr>) = match object {
-            Object::Class(class) => (class.path.name.clone(), class.owner.witnesses().to_vec()),
-            Object::Enum(enm) => (enm.path.name.clone(), enm.owner.witnesses().to_vec()),
+        let (item, identity, witnesses) = match object {
+            Object::Class(class) => (
+                class.path.name.clone(),
+                class.type_tag,
+                class.owner.witnesses().to_vec(),
+            ),
+            Object::Enum(enm) => (
+                enm.path.name.clone(),
+                enm.type_tag,
+                enm.owner.witnesses().to_vec(),
+            ),
             _ => unreachable!("a declaration mount is a class or an enum"),
         };
         let mut heads = Vec::new();
@@ -7862,6 +7871,7 @@ impl BexEngine {
         let surface = Self::projected_surface(
             vm,
             declaration,
+            identity,
             &edges,
             std::iter::once((
                 bex_vm_types::types::LocalName {
@@ -7884,6 +7894,7 @@ impl BexEngine {
     fn projected_surface(
         vm: &BexVm,
         own: bex_vm_types::HeapPtr,
+        identity: baml_type::typetag::TypeTag,
         edges: &IndexMap<baml_type::Name, bex_vm_types::types::Edge>,
         exports: impl Iterator<Item = (bex_vm_types::types::LocalName, bex_vm_types::HeapPtr)>,
         rules: &[bex_vm_types::HeapPtr],
@@ -7980,7 +7991,14 @@ impl BexEngine {
             wire_ty(&bex_vm_types::RuntimeTy::from(ty))
         };
 
-        let mut surface = bex_vm_types::RuntimeProjectedSurface::default();
+        let mut surface = bex_vm_types::RuntimeProjectedSurface {
+            identity,
+            classes: Vec::new(),
+            enums: Vec::new(),
+            aliases: Vec::new(),
+            reexports: Vec::new(),
+            impls: Vec::new(),
+        };
         for (name, declaration) in exports {
             if !is_own(declaration)? {
                 let kind = match vm.get_object(declaration) {

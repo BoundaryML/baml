@@ -29,6 +29,7 @@ use baml_compiler2_emit::{OptLevel, emit_package};
 use baml_db::{ProjectDatabase, testing::assert_no_diagnostic_errors};
 use baml_linker_types::CompilationUnit;
 use baml_tests::engine::TestDbExt;
+use baml_type::typetag::TypeTag;
 use bex_vm_types::{
     MountHead, RuntimeCompileRequest, RuntimeMountEdge, RuntimeMountSurface, RuntimeMountedClass,
     RuntimeMountedEnum, RuntimeMountedFieldAttrs, RuntimeMountedImpl, RuntimeMountedVariantAttrs,
@@ -335,6 +336,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
     let minted_mount = RuntimePackageMount {
         edges: indexmap::IndexMap::new(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(2),
             classes: vec![RuntimeMountedClass {
                 name: Name::new("Minted"),
                 docstring: Some("A minted class".to_string()),
@@ -357,6 +359,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
     let level_mount = RuntimePackageMount {
         edges: indexmap::IndexMap::new(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(3),
             classes: Vec::new(),
             enums: vec![RuntimeMountedEnum {
                 name: Name::new("Level"),
@@ -406,6 +409,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
         .into_iter()
         .collect(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(4),
             classes: Vec::new(),
             enums: Vec::new(),
             aliases: Vec::new(),

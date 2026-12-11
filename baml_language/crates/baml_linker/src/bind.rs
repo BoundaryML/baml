@@ -45,7 +45,11 @@ impl Linker<'_, '_> {
         let mut visited: HashSet<LinkPackageId> = HashSet::new();
         let mut queue: VecDeque<LinkPackageId> = VecDeque::new();
         visited.insert(owner);
-        for edge in &self.set.package(owner).edges {
+        let dependencies = |id: LinkPackageId| {
+            let edges = &self.set.package(id).edges;
+            edges.iter().filter(|e| e.kind == EdgeKind::Dependency)
+        };
+        for edge in dependencies(owner) {
             if visited.insert(edge.target) {
                 queue.push_back(edge.target);
             }
@@ -67,7 +71,7 @@ impl Linker<'_, '_> {
                     })
                     .or_insert(Some(id));
             }
-            for edge in &pkg.edges {
+            for edge in dependencies(id) {
                 if visited.insert(edge.target) {
                     queue.push_back(edge.target);
                 }

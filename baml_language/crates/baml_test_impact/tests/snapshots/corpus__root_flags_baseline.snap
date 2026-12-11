@@ -4610,6 +4610,8 @@ rwe g0 ns_media_union_narrowing/media_union_narrowing.baml::test:"string_or_imag
 rwe g0 ns_media_union_narrowing/media_union_narrowing.baml::test:"string_or_image_if_let_narrows"
 rwe g0 ns_media_union_narrowing/media_union_narrowing.baml::test:"string_or_image_match_is_arm_order_independent"
 rwe g0 ns_media_union_narrowing/media_union_narrowing.baml::test:"string_or_image_match_selects_by_kind"
+rwe g0 ns_mount_transitive_identity/mount_shared_view.baml::test:"a view mounted under a second alias is still the one its user compiled against"
+rwe g0 ns_mount_transitive_identity/mount_shared_view.baml::test:"another package under the view's old alias does not displace it"
 rwe g0 ns_mount_transitive_identity/mount_transitive_identity.baml::test:"the other package's same-named Err is not this one"
 rwe g0 ns_mount_transitive_identity/mount_transitive_identity.baml::test:"the real Err's field reads through two levels of consumers"
 rwe g0 ns_mounted_package_calls/mounted_package_calls.baml::test:"a recursive alias of a mounted package crosses the mount"

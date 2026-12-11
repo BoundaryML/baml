@@ -1202,7 +1202,8 @@ function fn_{n}(a: int, b: int) -> int {{
         // Verify O2 inlining: serial == parallel (byte-identical payload digest).
         if opt == OptLevel::Two {
             let local_arc = Arc::new(serial_local);
-            let serial_o2 = inline_package_with_mode(&db, app, &local_arc, opt, false);
+            let serial_o2 =
+                inline_package_with_mode(&db, app, &local_arc, opt, false).expect("inlines");
             assert!(
                 !Arc::ptr_eq(&local_arc, &serial_o2),
                 "fixture must perform O2 inlining"
@@ -1211,7 +1212,8 @@ function fn_{n}(a: int, b: int) -> int {{
             let serial_o2_digest = serial_o2.payload_digest();
 
             for run in 0..3 {
-                let parallel_o2 = inline_package_with_mode(&db, app, &local_arc, opt, true);
+                let parallel_o2 =
+                    inline_package_with_mode(&db, app, &local_arc, opt, true).expect("inlines");
                 assert_eq!(
                     parallel_o2.as_ref(),
                     serial_o2.as_ref(),
@@ -1255,8 +1257,10 @@ fn parallel_stdlib_lowering_and_inlining_match_serial_byte_for_byte() {
 
             if opt == OptLevel::Two {
                 let local_arc = Arc::new(serial_local);
-                let serial_o2 = inline_package_with_mode(&db, *root, &local_arc, opt, false);
-                let parallel_o2 = inline_package_with_mode(&db, *root, &local_arc, opt, true);
+                let serial_o2 =
+                    inline_package_with_mode(&db, *root, &local_arc, opt, false).expect("inlines");
+                let parallel_o2 =
+                    inline_package_with_mode(&db, *root, &local_arc, opt, true).expect("inlines");
                 assert_eq!(
                     parallel_o2.as_ref(),
                     serial_o2.as_ref(),
@@ -1635,6 +1639,45 @@ fn o2_inlining_across_same_relative_file_path_does_not_collide() {
     assert_eq!(resolved_files[0], Some(app_file));
     assert!(resolved_files[1..].contains(&Some(lib1_file)));
     assert!(resolved_files[1..].contains(&Some(lib2_file)));
+}
+
+#[test]
+fn o2_reports_two_packages_with_one_interface_instead_of_panicking() {
+    let (mut db, _stdlib) = BridgeTestDb::new_with_stdlib();
+    let token = "class Token { value: int }\n";
+    let left = db.add_package("/left", SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(left, "/left/leaf.baml", token);
+    let right = db.add_package("/right", SourceRootKind::Dependency, Some("leaf"), vec![]);
+    db.add_file(right, "/right/leaf.baml", token);
+    assert_eq!(interface_digest(&db, left), interface_digest(&db, right));
+    let mid = db.add_package(
+        "/mid",
+        SourceRootKind::Dependency,
+        Some("mid"),
+        vec![("left", left), ("right", right)],
+    );
+    db.add_file(
+        mid,
+        "/mid/mid.baml",
+        "function make() -> left.Token { left.Token { value: 1 } }\n",
+    );
+    let app = db.add_package(
+        "/app",
+        SourceRootKind::Workspace,
+        Some("app"),
+        vec![("mid", mid)],
+    );
+    let app_file = db.add_file(
+        app,
+        "/app/app.baml",
+        "function run() -> int { let token = mid.make(); token.value }\n",
+    );
+    assert_no_type_errors(&db, app_file);
+
+    let error = lower_package(&db, app, OptLevel::Two)
+        .as_ref()
+        .expect_err("`Token`'s package cannot be told apart from its twin");
+    assert!(error.message.contains("ambiguous"), "{}", error.message);
 }
 
 #[test]

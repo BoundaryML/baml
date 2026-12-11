@@ -1042,7 +1042,7 @@ fn verify_direct_fingerprint(
     let blob = match target {
         Object::Package(target) => match &target.surface {
             ExportSurface::Compiled(blob) => blob,
-            ExportSurface::Projected => return Ok(()),
+            ExportSurface::Projected { .. } => return Ok(()),
         },
         // An anonymous declaration is mounted as a projected root of one row.
         Object::Class(_) | Object::Enum(_) => return Ok(()),
@@ -1820,7 +1820,7 @@ function control() -> int { 1 }
                 initialized: false,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
             diagnostics: Vec::new(),
         })));
@@ -1835,7 +1835,7 @@ function control() -> int { 1 }
                 baml_artifact::payload_digest(baml_artifact::ArtifactKind::PackageInterface, blob)
                     .expect("host interface blob decodes")
             }
-            ExportSurface::Projected => [0; 32],
+            ExportSurface::Projected { .. } => [0; 32],
         };
         let emitted = EmittedPackage {
             unit: CompilationUnit {
