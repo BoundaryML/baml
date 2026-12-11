@@ -7199,6 +7199,121 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    /// `arr.push(val)`, returning the new length.
+    ///
+    /// The fast path is the runtime's (`array_push`) when the storage has
+    /// room: take the array's lock, store the element, publish the new
+    /// length and storage in one 128-bit store, release the lock. It differs
+    /// in two ways. It does not wait for a lock another thread holds; it
+    /// calls the runtime, which waits while polling for safepoints. And it has
+    /// no full fence after taking the lock: that fence orders the lock bit
+    /// before the writes for readers that test the bit (the map readers in
+    /// `ops.rs`), and nothing reads an array's lock bit. Array readers take
+    /// the 128-bit length and storage snapshot, which the publication store
+    /// orders after the element store. Taking and releasing the lock are
+    /// read-modify-writes at least as strong as the runtime's acquire and
+    /// release. No collection can run between the first load and the release
+    /// (`no_safepoint`), so the lock is never held where the collector looks
+    /// for it.
+    ///
+    /// Element writes take no lock (`emit_array_set_fast`), so one can race
+    /// with this push. Such a writer stores below the length it snapshotted.
+    /// If it saw the old length, its slot is below the one this push fills,
+    /// in the same storage: a push with room never replaces the storage. If
+    /// it saw the new length, it read the publication, which is ordered after
+    /// this push's element store, so its store lands after that one and wins,
+    /// as if it ran after the push. Every store is one 16-byte store into
+    /// live storage, so nothing is torn.
+    ///
+    /// The element store marks its card. The publication does not mark the
+    /// array's cards, unlike the runtime's: a card must be dirty when an
+    /// object on it points into the nursery, and the publication stores the
+    /// storage pointer the array already holds, so it adds no such pointer.
+    fn emit_array_push(&mut self, arr_val: GcVal, val: GcVal) -> GcVal {
+        const _: () = assert!(VALUE_SIZE == 16);
+        const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+
+        let (slow_bb, merge_bb, merge_len) = self.no_safepoint(|ns| {
+            let mem = MemFlagsData::trusted();
+            let (ah, ap) = ns.unpack_val(arr_val);
+            let is_array = ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array);
+
+            let lock_bb = ns.create_block();
+            let locked_bb = ns.create_block();
+            let store_bb = ns.create_block();
+            let full_bb = ns.create_block();
+            let slow_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            ns.set_cold_block(full_bb);
+            ns.set_cold_block(slow_bb);
+            let merge_len = ns.append_block_param(merge_bb, types::I64);
+            ns.ins().brif(is_array, lock_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(lock_bb);
+            let flags_addr = ns
+                .ins()
+                .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
+            let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
+            let before = ns
+                .ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
+            ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+
+            ns.switch_to_block(locked_bb);
+            let len_addr = ns
+                .ins()
+                .iadd_imm_s(ap, i64::try_from(ARRAY_LEN_OFFSET).unwrap());
+            let len_storage = ns
+                .ins()
+                .atomic_load(types::I128, mem.with_relaxed(true), len_addr);
+            let (len, storage) = ns.ins().isplit(len_storage);
+            let cap = ns.ins().load(
+                types::I64,
+                mem,
+                storage,
+                i32::try_from(ARRAY_STORAGE_CAPACITY_OFFSET).unwrap(),
+            );
+            let fits = ns.ins().icmp(IntCC::UnsignedLessThan, len, cap);
+            ns.ins().brif(fits, store_bb, &[], full_bb, &[]);
+
+            ns.switch_to_block(store_bb);
+            let byte_off = ns.ins().ishl_imm_u(len, 4);
+            let data = ns
+                .ins()
+                .iadd_imm_s(storage, i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap());
+            let slot = ns.ins().iadd(data, byte_off);
+            ns.store_value_atomic(slot, 0, val);
+            let new_len = ns.ins().iadd_imm_s(len, 1);
+            let published = ns.ins().iconcat(new_len, storage);
+            ns.ins()
+                .atomic_store(mem.with_relaxed(true), published, len_addr);
+            let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
+            ns.ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().jump(merge_bb, &[new_len.into()]);
+
+            // Growth allocates, which the runtime does with the lock released.
+            ns.switch_to_block(full_bb);
+            let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
+            ns.ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().jump(slow_bb, &[]);
+
+            (slow_bb, merge_bb, merge_len)
+        });
+
+        self.builder.switch_to_block(slow_bb);
+        let slow_len = self.call_rt_scalar(
+            self.symbols.runtime.array_push.call_target(),
+            &[RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(val)],
+        );
+        self.builder.ins().jump(merge_bb, &[slow_len.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        self.int_val(merge_len)
+    }
+
     /// Lowers an infallible GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
     fn lower_in_place_mut_alloc_heap_op(
         &mut self,
@@ -7211,11 +7326,7 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutAllocHeapOp::ArrayPush => {
                 let arr = self.heap_arg(name, args, 0)?;
                 let val = self.heap_arg(name, args, 1)?;
-                let new_len = self.call_rt_scalar(
-                    rt.array_push.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(val)],
-                );
-                Ok(self.int_val(new_len))
+                Ok(self.emit_array_push(arr, val))
             }
             InPlaceMutAllocHeapOp::SyncEnter => {
                 let k = self.heap_arg(name, args, 0)?;
