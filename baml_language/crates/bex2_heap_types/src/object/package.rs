@@ -1,15 +1,18 @@
 use crate::{
     ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
     RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
-    arena::ArenaOption,
-    arena::{ArenaList, ArenaMap, PackageArena},
+    arena::{ArenaList, ArenaMap, ArenaOption, PackageArena},
 };
+
+#[derive(crate::Bake)]
+#[bake(object_layout = Package)]
 #[repr(C, align(16))]
 pub struct PackageObject {
     pub(crate) header: ObjectHeader,
     pub kind: PackageKind,
     pub claimed_name: SharedStr,
     pub claimed_version: SharedStr,
+    #[bake(as = crate::OwnArena)]
     arena: ThinPtr<PackageArena>,
     /// Lifetime of `arena`
     pub dependencies: ArenaList<Edge>,
@@ -73,6 +76,7 @@ impl PackageObject {
     }
 }
 
+#[derive(crate::Bake)]
 #[repr(C)]
 pub struct LocalName {
     pub name: SharedStr,
@@ -81,7 +85,7 @@ pub struct LocalName {
 
 /// What a package is, as opposed to how another package reaches it
 /// ([`EdgeKind`]).
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, crate::Bake)]
 #[repr(C, u8)]
 pub enum PackageKind {
     /// One of the standard library's packages, and which: shipped with the
@@ -139,7 +143,7 @@ pub enum LangPackage {
 /// An entry of a package's edge table on the heap: a package, or a class or
 /// enum declaration belonging to no package (a `with_types` view's minted
 /// declaration); the object at `target` says which.
-#[derive(Clone)]
+#[derive(Clone, crate::Bake)]
 #[repr(C)]
 pub struct Edge {
     /// Usually a [`PackageObject`] but could also be an anonymous declaration

@@ -414,6 +414,11 @@ pub struct ArenaList<T> {
 }
 
 impl<T> ArenaList<T> {
+    /// Where the length is in a list, for what bakes one.
+    pub(crate) const LEN_OFFSET: usize = ::core::mem::offset_of!(Self, len);
+    /// Where the pointer is in a list, for what bakes one.
+    pub(crate) const POINTER_OFFSET: usize = ::core::mem::offset_of!(Self, ptr);
+
     /// An empty list (no pointer, length 0).
     pub const fn empty() -> Self {
         Self { len: 0, ptr: None }
@@ -535,7 +540,7 @@ impl<T> From<Option<T>> for ArenaOption<T> {
 
 /// One entry of an [`ArenaMap`]. Not a tuple, which the compiler lays out
 /// as it likes.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, crate::Bake)]
 #[repr(C)]
 pub struct MapEntry<K, V> {
     pub key: K,

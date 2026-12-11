@@ -1,8 +1,10 @@
 use crate::{
-    ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinPtr, TypeTag,
+    Bake, ObjectHeader, ObjectLayout, ObjectTail, PackageObject, SharedStr, ThinAccess, ThinPtr,
+    TypeTag,
 };
 
-#[derive(ThinAccess)]
+#[derive(ThinAccess, Bake)]
+#[bake(object_layout = Enum)]
 #[repr(C, align(16))]
 pub struct EnumObject {
     pub(crate) header: ObjectHeader,
@@ -21,6 +23,7 @@ pub struct EnumObject {
     pub variants: [ThinPtr<EnumVariantObject>],
 }
 
+#[derive(Bake)]
 #[repr(C)]
 pub struct EnumAttributes {
     /// Enum-level description.
@@ -38,6 +41,9 @@ unsafe impl ObjectTail for EnumObject {
         u64::from(prefix.count)
     }
 }
+
+#[derive(Bake)]
+#[bake(object_layout = EnumVariant)]
 #[repr(C, align(16))]
 pub struct EnumVariantObject {
     pub(crate) header: ObjectHeader,
@@ -71,6 +77,7 @@ impl EnumVariantObject {
     }
 }
 
+#[derive(Bake)]
 #[repr(C)]
 pub struct EnumVariantAttributes {
     /// Variant-level description.

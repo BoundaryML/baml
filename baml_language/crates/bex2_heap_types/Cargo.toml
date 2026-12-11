@@ -23,5 +23,6 @@ workspace = true
 baml_type = { workspace = true }
 bex2_heap_types_macros = { workspace = true }
 bitflags = { workspace = true }
+borsh = { workspace = true }
 paste = { workspace = true }
 ptr_meta = { workspace = true }

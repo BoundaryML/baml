@@ -5,6 +5,9 @@
 compile_error!("the heap layouts are for 64-bit little-endian targets");
 
 mod arena;
+mod bake;
+mod definition;
+mod fixup;
 mod object;
 mod ptr;
 mod shared_value;
@@ -12,6 +15,9 @@ mod type_tag;
 mod value;
 
 pub use arena::*;
+pub use bake::*;
+pub use definition::*;
+pub use fixup::*;
 pub use object::*;
 pub use ptr::*;
 pub use shared_value::*;

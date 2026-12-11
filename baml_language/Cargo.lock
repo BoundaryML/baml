@@ -1332,6 +1332,7 @@ dependencies = [
  "baml_type",
  "bex2_heap_types_macros",
  "bitflags 2.11.1",
+ "borsh",
  "paste",
  "ptr_meta",
 ]
