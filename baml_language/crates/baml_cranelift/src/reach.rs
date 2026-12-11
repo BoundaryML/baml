@@ -2819,6 +2819,9 @@ impl<'a> ReachState<'a> {
                 self.register_type_key(&TypeKey::Enum(*id));
             }
             TypeTest::Template(tmpl) => {
+                if let TyTemplate::Literal(Literal::String(s), _) = tmpl {
+                    self.register_string(s);
+                }
                 self.visit_ty_template(tmpl);
             }
         }
