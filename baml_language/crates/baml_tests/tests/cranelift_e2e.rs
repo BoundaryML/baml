@@ -9058,7 +9058,11 @@ fn e2e_impl_for_large_union_without_a_match_ends() {
 interface Fixed {}
 interface Generic {}
 interface TwoMaps {}
+interface BoundBefore {}
+interface BoundInside {}
+interface SameTwice {}
 class Holder<T> {}
+class Pair<A, B> {}
 class C0 {}
 class C1 {}
 class C2 {}
@@ -9074,6 +9078,12 @@ class C11 {}
 implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Fixed for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
 implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> Generic for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]>> {}
 implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U, V> TwoMaps for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]> | map<string, V[]>> {}
+implements<U, T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundBefore for Pair<U, T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundInside for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, T0>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> SameTwice for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | (U, U)> {}
+type PairWrong = Pair<int, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type PairRight = Pair<bool, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type TwoTypes = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | (int, string)>
 type OneMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
 type ListMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]>>
 type ListMapAndInt = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]> | int>
@@ -9082,11 +9092,15 @@ function main_test() -> string throws never {
     let generic = reflect.Type.of<OneMap>().implements(reflect.Type.of<Generic>());
     let two_maps = reflect.Type.of<ListMapAndInt>().implements(reflect.Type.of<TwoMaps>());
     let matches = reflect.Type.of<ListMap>().implements(reflect.Type.of<Generic>());
-    `${fixed}|${generic}|${two_maps}|${matches}`
+    let before_wrong = reflect.Type.of<PairWrong>().implements(reflect.Type.of<BoundBefore>());
+    let before_right = reflect.Type.of<PairRight>().implements(reflect.Type.of<BoundBefore>());
+    let inside = reflect.Type.of<OneMap>().implements(reflect.Type.of<BoundInside>());
+    let twice = reflect.Type.of<TwoTypes>().implements(reflect.Type.of<SameTwice>());
+    `${fixed}|${generic}|${two_maps}|${matches}|${before_wrong}|${before_right}|${inside}|${twice}`
 }
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
-    assert_eq!(out, "false|false|false|true");
+    assert_eq!(out, "false|false|false|true|false|true|false|false");
 }
 
 #[test]
