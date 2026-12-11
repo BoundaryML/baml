@@ -395,7 +395,7 @@ pub(crate) enum JsonNum<'a> {
 /// an object's `get` finds the value a repeated key ends with.
 pub(crate) trait JsonSrc<'a>: Copy {
     type Items: Iterator<Item = Self>;
-    type Entries: Iterator<Item = (&'a str, Self)>;
+    type Members: Iterator<Item = (&'a str, Self)>;
 
     fn kind(self) -> JsonKind;
     fn number(self) -> Option<JsonNum<'a>>;
@@ -403,8 +403,8 @@ pub(crate) trait JsonSrc<'a>: Copy {
     fn as_str(self) -> Option<&'a str>;
     /// An array's length and elements.
     fn items(self) -> Option<(usize, Self::Items)>;
-    /// An object's entry count and entries, in order.
-    fn entries(self) -> Option<(usize, Self::Entries)>;
+    /// An object's member count and members (key, value), in order.
+    fn members(self) -> Option<(usize, Self::Members)>;
     /// An object's value under `key`.
     fn get(self, key: &str) -> Option<Self>;
     /// Builds the dynamic `json` value (`NB-41`, `NB-24`).
@@ -451,7 +451,7 @@ pub(crate) trait JsonSrc<'a>: Copy {
 
 impl<'a> JsonSrc<'a> for &'a JsonNode {
     type Items = std::slice::Iter<'a, JsonNode>;
-    type Entries = std::iter::Map<
+    type Members = std::iter::Map<
         std::slice::Iter<'a, (String, JsonNode)>,
         fn(&'a (String, JsonNode)) -> (&'a str, &'a JsonNode),
     >;
@@ -491,7 +491,7 @@ impl<'a> JsonSrc<'a> for &'a JsonNode {
         }
     }
 
-    fn entries(self) -> Option<(usize, Self::Entries)> {
+    fn members(self) -> Option<(usize, Self::Members)> {
         match self {
             JsonNode::Object(entries) => {
                 Some((entries.len(), entries.iter().map(|(k, v)| (k.as_str(), v))))
@@ -574,7 +574,7 @@ impl<'a> TapeRef<'a> {
                     .unwrap_or_default(),
             ),
             TapeNode::Object { .. } => JsonNode::Object(
-                self.entries()
+                self.members()
                     .map(|(_, entries)| entries.map(|(k, v)| (k.to_owned(), v.to_node())).collect())
                     .unwrap_or_default(),
             ),
@@ -607,7 +607,7 @@ impl<'a> TapeRef<'a> {
                 let str_ty = w.sentinels().string_type;
                 let map = w.alloc_map_val(len as usize, str_ty, json_ty);
                 let r_map = w.push_root(map);
-                for (k, v) in TapeEntries::new(self) {
+                for (k, v) in TapeMembers::new(self) {
                     let key = w.alloc_string_val(k);
                     let r_key = w.push_root(key);
                     let val = v.to_baml_json_with_ty(w, json_ty);
@@ -662,14 +662,14 @@ impl<'a> Iterator for TapeItems<'a> {
     }
 }
 
-/// The entries of a tape object.
-pub(crate) struct TapeEntries<'a> {
+/// The members (key, value) of a tape object.
+pub(crate) struct TapeMembers<'a> {
     tape: &'a Tape,
     next: u32,
     left: u32,
 }
 
-impl<'a> TapeEntries<'a> {
+impl<'a> TapeMembers<'a> {
     fn new(object: TapeRef<'a>) -> Self {
         let left = match object.node() {
             TapeNode::Object { len, .. } => len,
@@ -683,7 +683,7 @@ impl<'a> TapeEntries<'a> {
     }
 }
 
-impl<'a> Iterator for TapeEntries<'a> {
+impl<'a> Iterator for TapeMembers<'a> {
     type Item = (&'a str, TapeRef<'a>);
 
     fn next(&mut self) -> Option<(&'a str, TapeRef<'a>)> {
@@ -705,7 +705,7 @@ impl<'a> Iterator for TapeEntries<'a> {
 
 impl<'a> JsonSrc<'a> for TapeRef<'a> {
     type Items = TapeItems<'a>;
-    type Entries = TapeEntries<'a>;
+    type Members = TapeMembers<'a>;
 
     fn kind(self) -> JsonKind {
         match self.node() {
@@ -748,16 +748,16 @@ impl<'a> JsonSrc<'a> for TapeRef<'a> {
         }
     }
 
-    fn entries(self) -> Option<(usize, TapeEntries<'a>)> {
+    fn members(self) -> Option<(usize, TapeMembers<'a>)> {
         match self.node() {
-            TapeNode::Object { len, .. } => Some((len as usize, TapeEntries::new(self))),
+            TapeNode::Object { len, .. } => Some((len as usize, TapeMembers::new(self))),
             _ => None,
         }
     }
 
     /// Objects on a tape never repeat a key, so the first match is the only one.
     fn get(self, key: &str) -> Option<Self> {
-        TapeEntries::new(self)
+        TapeMembers::new(self)
             .find(|&(k, _)| k == key)
             .map(|(_, v)| v)
     }
@@ -1411,7 +1411,7 @@ fn matched_object_keys<'a, N: JsonSrc<'a>>(
         return 0;
     }
     match ty {
-        RealizedTy::Map { .. } => node.entries().map_or(0, |(len, _)| len),
+        RealizedTy::Map { .. } => node.members().map_or(0, |(len, _)| len),
         RealizedTy::Class(head, _) => {
             let cls_ref = unsafe { head.declaration().cast::<ClassObject>().as_ref() };
             let mut count = 0usize;
@@ -1788,7 +1788,7 @@ unsafe fn decode_map_fast<'a, N: JsonSrc<'a>>(
     depth: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
-    let Some((len, entries)) = node.entries() else {
+    let Some((len, entries)) = node.members() else {
         return Err(DecodeErr::new(format!(
             "expected JSON object for map, got {}",
             node.summary()
