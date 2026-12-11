@@ -369,6 +369,18 @@ pub(crate) fn devirtualize_block(
 ) -> bool {
     let mut changed = false;
 
+    // 0. A method of a concrete class's implementation, named through the
+    // interface (`T.from_json` once `T` is known) -> the function itself, with
+    // the frame the runtime resolution would give it.
+    for stmt in &mut body.blocks[block.0].statements {
+        if let StatementKind::Assign { value, .. } = &mut stmt.kind
+            && let Some(function) = concrete_virtual_function(index, value)
+        {
+            *value = Rvalue::Use(Operand::Constant(function));
+            changed = true;
+        }
+    }
+
     // 1. Virtual field reads -> direct `Place::Field` reads via `field_links`.
     let mut stmt_idx = 0;
     while stmt_idx < body.blocks[block.0].statements.len() {
@@ -452,6 +464,42 @@ pub(crate) fn devirtualize_block(
     }
 
     changed
+}
+
+/// The function a `MakeVirtualFunction` on a fully concrete class names, when
+/// the method takes no type arguments of its own.
+fn concrete_virtual_function(index: &ImplIndex<'_>, value: &Rvalue) -> Option<Constant> {
+    let Rvalue::MakeVirtualFunction {
+        self_ty: TyTemplate::Class(class, args),
+        iface,
+        method,
+        type_args,
+    } = value
+    else {
+        return None;
+    };
+    if !type_args.is_empty() {
+        return None;
+    }
+    let class = KnownClass {
+        class: *class,
+        args: args
+            .iter()
+            .map(|arg| RealizedTy::try_from(arg.clone()).ok())
+            .collect::<Option<_>>()?,
+    };
+    let resolved = index.resolve_method(&class, iface, method)?;
+    if resolved.owner_frame.is_empty() {
+        return Some(Constant::Function(resolved.func_id));
+    }
+    Some(Constant::GenericFunction {
+        func: resolved.func_id,
+        type_args: resolved
+            .owner_frame
+            .into_iter()
+            .map(|t| RealizedTy::try_from(t).ok())
+            .collect::<Option<_>>()?,
+    })
 }
 
 /// If `block` ends in a `VirtualCall` whose receiver traces to a concrete
