@@ -1780,6 +1780,30 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         unsafe { ptr.cast::<Object>() }
     }
 
+    /// Allocates the concatenation of `parts`, which together hold `char_len`
+    /// characters, copying the text once.
+    ///
+    /// `parts` may point into the GC heap: they are read in full before the
+    /// one allocation that can collect.
+    pub fn alloc_string_parts(&mut self, parts: &[&str], char_len: usize) -> ThinPtr<Object> {
+        let byte_len = parts
+            .iter()
+            .try_fold(0usize, |total, part| total.checked_add(part.len()))
+            .expect("string length overflow");
+        if byte_len <= SmallStringObject::MAX_LEN {
+            let mut buf = [0u8; SmallStringObject::MAX_LEN];
+            let mut at = 0;
+            for part in parts {
+                buf[at..at + part.len()].copy_from_slice(part.as_bytes());
+                at += part.len();
+            }
+            // SAFETY: concatenated UTF-8 is UTF-8.
+            return self.alloc_string(unsafe { std::str::from_utf8_unchecked(&buf[..byte_len]) });
+        }
+        let ptr = self.alloc_string_from_shared(SharedStr::from_parts(parts, char_len));
+        unsafe { ptr.cast::<Object>() }
+    }
+
     /// Allocates a [`StringObject`] wrapping an existing [`SharedStr`] and
     /// registers it in `droppable_objects` + external-bytes pressure tracking.
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {

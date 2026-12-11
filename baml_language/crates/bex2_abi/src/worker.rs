@@ -854,6 +854,14 @@ impl OSWorker {
         unsafe { Value::object(TAG_OBJ_STRING, obj) }
     }
 
+    /// Allocates the concatenation of `parts`, which together hold `char_len`
+    /// characters, as a [`Value`]. See [`Mutator::alloc_string_parts`].
+    #[inline]
+    pub fn alloc_string_parts_val(&mut self, parts: &[&str], char_len: usize) -> Value {
+        let obj = self.alloc_string_parts(parts, char_len);
+        unsafe { Value::object(TAG_OBJ_STRING, obj) }
+    }
+
     /// Allocates a `StringSliceObject` referencing `[offset .. offset + byte_len]` as a [`Value`].
     #[inline]
     pub fn alloc_string_slice_val(
