@@ -194,8 +194,9 @@ impl ActiveInvocation {
             drop(vm_args);
             // Converting the arguments allocated on this thread's account.
             thread.vm.tlab.flush_alloc_debt();
+            let finalizer_id = thread.finalizer_id;
             let inactive = thread.release();
-            Box::pin(runtime.collect_before_call(&registration.work_guard)).await;
+            Box::pin(runtime.collect_before_call(&registration.work_guard, finalizer_id)).await;
             let thread = inactive.acquire().await;
             let log_capture = logger.is_enabled().then(|| LogCaptureContext {
                 boundary_id: boundary.boundary_id,

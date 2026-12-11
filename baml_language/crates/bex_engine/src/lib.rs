@@ -110,7 +110,7 @@ mod telemetry_state;
 pub mod trace_heap;
 mod trace_value_encode;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{BTreeMap, HashMap, VecDeque},
     num::NonZeroU64,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
@@ -334,11 +334,16 @@ struct RootedPendingFinalizer {
 /// what to wait for.
 struct FinalizerQueue {
     next_id: u64,
-    /// Not claimed by any drain.
-    pending: VecDeque<(u64, RootedPendingFinalizer)>,
+    /// Not claimed by any drain, oldest first. Ordered by ID rather than by
+    /// insertion, because a cancelled drain puts back what it did not start.
+    pending: BTreeMap<u64, RootedPendingFinalizer>,
     /// Claimed by a drain, and not finished.
     in_flight: rustc_hash::FxHashSet<u64>,
 }
+
+/// The reason given for `collect_garbage`, the one collection that waits for
+/// finalizers another task is running.
+const EXPLICIT_COLLECTION: &str = "explicit";
 
 /// Removes an in-flight finalizer ID and wakes waiters even on panic or
 /// cancellation of the draining future.
@@ -361,10 +366,10 @@ impl Drop for InFlightFinalizerGuard<'_> {
 }
 
 /// The finalizers one drain has claimed and not started. Dropping it, as when
-/// the draining future is cancelled, puts them back at the front of the queue.
+/// the draining future is cancelled, puts them back in the queue.
 struct ClaimedFinalizers<'a> {
     engine: &'a BexEngine,
-    items: VecDeque<(u64, RootedPendingFinalizer)>,
+    items: BTreeMap<u64, RootedPendingFinalizer>,
 }
 
 impl Drop for ClaimedFinalizers<'_> {
@@ -377,10 +382,10 @@ impl Drop for ClaimedFinalizers<'_> {
             .finalizers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while let Some((id, item)) = self.items.pop_back() {
-            state.in_flight.remove(&id);
-            state.pending.push_front((id, item));
+        for id in self.items.keys() {
+            state.in_flight.remove(id);
         }
+        state.pending.append(&mut self.items);
         drop(state);
         self.engine.finalizer_done.notify_waiters();
     }
@@ -2622,7 +2627,7 @@ impl BexEngine {
             rooted_unhandled_spawn_errors: Mutex::new(VecDeque::new()),
             finalizers: Mutex::new(FinalizerQueue {
                 next_id: 0,
-                pending: VecDeque::new(),
+                pending: BTreeMap::new(),
                 in_flight: rustc_hash::FxHashSet::default(),
             }),
             finalizer_done: tokio::sync::Notify::new(),
@@ -3249,7 +3254,7 @@ impl BexEngine {
             }
         }
 
-        self.collect_garbage_with_reason("shutdown", None).await;
+        self.collect_garbage_with_reason("shutdown", 0).await;
         #[cfg(not(target_arch = "wasm32"))]
         if let Err(error) = tokio::spawn(Arc::clone(self).finish_shutdown_native(shutdown)).await {
             tracing::error!(%error, "native shutdown task failed");
@@ -3509,7 +3514,8 @@ impl BexEngine {
     ///
     /// Statistics about the collection (live count, collected count, etc.)
     pub async fn collect_garbage(self: &Arc<Self>) -> bex_heap::GcStats {
-        self.collect_garbage_with_reason("explicit", Some(0)).await
+        self.collect_garbage_with_reason(EXPLICIT_COLLECTION, 0)
+            .await
     }
 
     /// Every unfinished task: its stack, what it waits for, and each cycle of
@@ -3607,11 +3613,11 @@ impl BexEngine {
         }))
     }
 
-    /// `wait_after` is passed to [`Self::drain_finalizers`].
+    /// `finalizer_id` is the caller's, for [`Self::drain_finalizers`].
     async fn collect_garbage_with_reason(
         self: &Arc<Self>,
         reason: &'static str,
-        wait_after: Option<u64>,
+        finalizer_id: u64,
     ) -> bex_heap::GcStats {
         let cycle = bex_heap::GcCycleProfiler::start();
         #[cfg(not(target_arch = "wasm32"))]
@@ -3623,7 +3629,7 @@ impl BexEngine {
         // Boxed so a collection's state (roots, forwarding map, statistics) is
         // not laid out inside every call's future: this is awaited from the VM
         // event loop, and a collection is rare and already allocates.
-        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle, wait_after)).await
+        Box::pin(self.collect_garbage_parked(reason, heap_guard, cycle, finalizer_id)).await
     }
 
     async fn collect_garbage_parked(
@@ -3631,7 +3637,7 @@ impl BexEngine {
         reason: &'static str,
         mut heap_guard: HeapGuard<'_>,
         mut cycle: bex_heap::GcCycleProfiler,
-        wait_after: Option<u64>,
+        finalizer_id: u64,
     ) -> bex_heap::GcStats {
         #[cfg(not(target_arch = "wasm32"))]
         let mut gc_telemetry = telemetry_state::GcTelemetry::start(self.telemetry.as_ref());
@@ -3761,7 +3767,7 @@ impl BexEngine {
             for item in pending_finalizers {
                 state.next_id += 1;
                 let id = state.next_id;
-                state.pending.push_back((id, item));
+                state.pending.insert(id, item);
             }
             state.next_id
         };
@@ -3791,7 +3797,12 @@ impl BexEngine {
         // this collection. The `heap_guard` is dropped (so `call_function`
         // can acquire a permit); the queue was rooted into handles inside the
         // pause, so a collection between here and the drain is harmless.
-        self.drain_finalizers(finalizer_target_id, wait_after).await;
+        self.drain_finalizers(
+            finalizer_target_id,
+            finalizer_id,
+            reason == EXPLICIT_COLLECTION,
+        )
+        .await;
 
         cycle.finish(&mut stats, reason, &self.heap);
         tracing::debug!(
@@ -4323,7 +4334,7 @@ impl BexEngine {
         });
         // A patch allocates a package, installed or not; with every call
         // blocked elsewhere, nothing else would notice the pressure.
-        self.maybe_collect_garbage().await;
+        self.maybe_collect_garbage(0).await;
         reported
     }
 
@@ -5755,8 +5766,10 @@ impl BexEngine {
             let checking = GcCheckGuard(&self.checking_gc);
             // We won the CAS, so we own the GC check.
             if self.heap.should_gc() {
+                let finalizer_id = permit.finalizer_id;
                 let inactive = permit.release();
-                self.collect_garbage_with_reason("automatic", None).await;
+                self.collect_garbage_with_reason("automatic", finalizer_id)
+                    .await;
                 permit = inactive.acquire().await;
             }
             drop(checking);
@@ -5774,7 +5787,7 @@ impl BexEngine {
     /// permit-released state (e.g., the engine's `Await` branch waiting on
     /// a `SetOnce`) — calling [`Self::gc_safepoint`] there would do an
     /// extra release-and-reacquire pair around the heuristic for nothing.
-    async fn maybe_collect_garbage(self: &Arc<Self>) {
+    async fn maybe_collect_garbage(self: &Arc<Self>, finalizer_id: u64) {
         let i_am_checking = self
             .checking_gc
             .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
@@ -5782,7 +5795,8 @@ impl BexEngine {
         if i_am_checking {
             let _checking = GcCheckGuard(&self.checking_gc);
             if self.heap.should_gc() {
-                self.collect_garbage_with_reason("automatic", None).await;
+                self.collect_garbage_with_reason("automatic", finalizer_id)
+                    .await;
             }
         }
         // If we are not the checker, the actual checker (some other VM) is
@@ -5805,23 +5819,24 @@ impl BexEngine {
     /// collection in another task cannot take a finalizer out of this batch: it
     /// would run it inline, and that finalizer may be waiting for that task.
     ///
-    /// Another drain may have claimed finalizers up to `target_id` too.
-    /// `wait_after` says whether to wait for those:
+    /// `finalizer_id` is 0, or for a caller inside a finalizer the last ID of
+    /// that finalizer's batch. Nothing run for this caller waits for that batch
+    /// or an older one: the batch cannot go on before the caller returns. Waits
+    /// only ever point at later batches, so they cannot form a cycle. A batch
+    /// put back by a cancelled drain can be older than the caller's, and then
+    /// takes on the caller's ID.
     ///
-    /// - `Some(id)`, for an explicit collection, waits for each one after `id`
-    ///   up to `target_id`, so `collect_garbage` returns only once every
-    ///   finalizer queued by then has run. `id` is 0, or for a caller running
-    ///   inside a finalizer the last of that finalizer's batch: the rest of
-    ///   the batch cannot start before the caller returns. Waits only ever
-    ///   point at later batches, so they cannot form a cycle.
-    /// - `None`, for a collection nobody asked for, waits for none. Such a
-    ///   collection runs in whichever task allocates or parks, and a running
-    ///   finalizer may be waiting for that task, or be the one about to start.
+    /// Another drain may have claimed finalizers up to `target_id` too. With
+    /// `wait`, for an explicit collection, this waits for those, so
+    /// `collect_garbage` returns only once every finalizer queued by then has
+    /// run. A collection nobody asked for must not wait: it runs in whichever
+    /// task allocates or parks, and a running finalizer may be waiting for that
+    /// task, or be the one about to start.
     ///
     /// A throwing `cleanup` is logged and swallowed — there is no caller to
     /// propagate to on the GC path, and a bad finalizer must not break the GC
     /// (BEP-042; matches Python's `__del__`).
-    async fn drain_finalizers(self: &Arc<Self>, target_id: u64, wait_after: Option<u64>) {
+    async fn drain_finalizers(self: &Arc<Self>, target_id: u64, finalizer_id: u64, wait: bool) {
         loop {
             // Register before inspecting queue state so a completion between
             // dropping the mutex and awaiting cannot be missed.
@@ -5829,27 +5844,26 @@ impl BexEngine {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let items: VecDeque<_> = {
+            let items = {
                 let mut state = self
                     .finalizers
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let end = state.pending.partition_point(|(id, _)| *id <= target_id);
-                let items: VecDeque<_> = state.pending.drain(..end).collect();
+                let later = state.pending.split_off(&(target_id + 1));
+                let items = std::mem::replace(&mut state.pending, later);
                 if items.is_empty()
-                    && !wait_after.is_some_and(|after| {
-                        state
+                    && !(wait
+                        && state
                             .in_flight
                             .iter()
-                            .any(|&id| id > after && id <= target_id)
-                    })
+                            .any(|&id| id > finalizer_id && id <= target_id))
                 {
                     return;
                 }
-                state.in_flight.extend(items.iter().map(|(id, _)| *id));
+                state.in_flight.extend(items.keys());
                 items
             };
-            let Some(&(last_id, _)) = items.back() else {
+            let Some((&last_id, _)) = items.last_key_value() else {
                 notified.await;
                 continue;
             };
@@ -5859,11 +5873,11 @@ impl BexEngine {
                 items,
             };
             while let Some((id, RootedPendingFinalizer { instance, cleanup })) =
-                claimed.items.pop_front()
+                claimed.items.pop_first()
             {
                 let _guard = InFlightFinalizerGuard { engine: self, id };
                 let mut ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-                ctx.finalizer_id = last_id;
+                ctx.finalizer_id = last_id.max(finalizer_id);
                 // The finalizer is called as the function it is: the collector
                 // read it off the instance's class, so no name is resolved — a
                 // class no host name reaches is finalized like any other.
@@ -6266,8 +6280,9 @@ impl BexEngine {
                 ),
             )
         });
+        let finalizer_id = thread.finalizer_id;
         let inactive = thread.release();
-        self.maybe_collect_garbage().await;
+        self.maybe_collect_garbage(finalizer_id).await;
         let mut wait = std::pin::pin!(wait);
         let done = tokio::select! {
             biased;
@@ -7633,7 +7648,7 @@ impl BexEngine {
             let finalizer_id = invocation.state.finalizer_id;
             return SysOpResult::Async(Box::pin(async move {
                 engine
-                    .collect_garbage_with_reason("explicit", Some(finalizer_id))
+                    .collect_garbage_with_reason(EXPLICIT_COLLECTION, finalizer_id)
                     .await;
                 Ok(BexExternalValue::Null.into())
             }));
@@ -8682,7 +8697,7 @@ mod concurrent_tests {
         drop(tlab);
         let checking_engine = engine.clone();
         let task = tokio::spawn(async move {
-            checking_engine.maybe_collect_garbage().await;
+            checking_engine.maybe_collect_garbage(0).await;
         });
         tokio::time::timeout(Duration::from_secs(5), async {
             while !engine.checking_gc.load(Ordering::Acquire) {
@@ -8697,7 +8712,7 @@ mod concurrent_tests {
         assert!(!engine.checking_gc.load(Ordering::Acquire));
         assert!(engine.heap.should_gc());
         drop(active);
-        tokio::time::timeout(Duration::from_secs(5), engine.maybe_collect_garbage())
+        tokio::time::timeout(Duration::from_secs(5), engine.maybe_collect_garbage(0))
             .await
             .unwrap();
         assert!(!engine.heap.should_gc());
@@ -8731,6 +8746,7 @@ class Resource {
       if (self.log.length() == 1) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(3600000));
       }
+      baml.sys.collect_garbage();
     }
   }
 }
@@ -8781,7 +8797,7 @@ function drop_two() -> int {
         let (engine, collecting) = engine_with_a_stuck_cleanup().await;
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            engine.maybe_collect_garbage(),
+            engine.maybe_collect_garbage(0),
         )
         .await
         .expect("an automatic collection waited for a cleanup another task is running");
@@ -8791,21 +8807,30 @@ function drop_two() -> int {
         collecting.abort();
     }
 
-    /// Starting a `cleanup` is a call, and a call may collect before it runs.
+    /// The first collection is cancelled, and a later `cleanup` collects and
+    /// runs what it left. Two things must not wait for a `cleanup` that cannot
+    /// go on: the collection on entry to the older `cleanup`, for that one, and
+    /// the older `cleanup`'s own `collect_garbage`, for the later one.
     #[tokio::test]
-    async fn collection_before_a_cleanup_does_not_wait_for_that_cleanup() {
+    async fn cleanup_left_by_a_cancelled_collection_runs_inside_a_later_cleanup() {
         let (engine, collecting) = engine_with_a_stuck_cleanup().await;
         collecting.abort();
         assert!(collecting.await.unwrap_err().is_cancelled());
-        // The cleanup that never started is back in the queue.
-        assert_eq!(engine.finalizers.lock().unwrap().pending.len(), 1);
+        {
+            let mut state = engine.finalizers.lock().unwrap();
+            assert!(state.pending.keys().eq(&[2]));
+            // The later cleanup, which is the caller below.
+            state.next_id = 3;
+            state.in_flight.insert(3);
+        }
         assert!(engine.heap.should_gc());
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
-            engine.drain_finalizers(2, Some(0)),
+            engine.drain_finalizers(3, 3, false),
         )
         .await
-        .expect("the collection before a cleanup waited for that cleanup");
+        .expect("the older cleanup waited for one that cannot go on");
+        assert!(engine.finalizers.lock().unwrap().pending.is_empty());
         assert!(!engine.heap.should_gc());
     }
 

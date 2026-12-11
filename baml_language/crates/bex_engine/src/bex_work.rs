@@ -324,7 +324,11 @@ impl BexEngine {
         s.worker = Some(runtime.spawn(Arc::clone(&self.bex_work).run(Arc::downgrade(self))));
     }
 
-    pub(crate) async fn collect_before_call(self: &Arc<Self>, work: &BexWorkGuard) {
+    pub(crate) async fn collect_before_call(
+        self: &Arc<Self>,
+        work: &BexWorkGuard,
+        finalizer_id: u64,
+    ) {
         let idle_due = cfg!(target_arch = "wasm32") && work.idle_due_on_entry;
         if !idle_due && !self.heap.should_gc() {
             return;
@@ -350,7 +354,7 @@ impl BexEngine {
             } else {
                 "allocation_on_entry"
             };
-            self.collect_garbage_with_reason(reason, None).await;
+            self.collect_garbage_with_reason(reason, finalizer_id).await;
         }
     }
 
@@ -389,8 +393,7 @@ impl BexEngine {
         if !self.bex_work.due() {
             return;
         }
-        self.collect_garbage_parked("idle", guard, cycle, None)
-            .await;
+        self.collect_garbage_parked("idle", guard, cycle, 0).await;
     }
 }
 
