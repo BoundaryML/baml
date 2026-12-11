@@ -25,6 +25,7 @@ mod ident;
 pub mod plan;
 mod sync;
 mod ty_render;
+pub mod umbrella;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -38,12 +39,20 @@ pub use plan::{
     TraitOwner, TraitPlan, TypePath, build_plan,
 };
 pub use sync::sync_workspace_to_disk;
+pub use umbrella::{
+    GeneratedUmbrellaCrate, UmbrellaCrateSpec, UmbrellaDep, extract_patch_sections,
+    generate_umbrella_crate, render_umbrella_crate,
+};
 
 /// How generated `Cargo.toml` manifests depend on `baml_native_rt`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RuntimeDepSpec {
     /// Local path (absolute or relative to the `baml_native/` root).
     Path(PathBuf),
+    /// Portable SDK symlink mode: [`sync_workspace_to_disk`] maintains
+    /// `generated/.sdk -> <sdk_crates_dir>` and generated manifests depend on
+    /// `../.sdk/baml_native_rt` so `Cargo.lock` stays machine-independent.
+    SdkSymlink(PathBuf),
     /// Published crates.io version requirement (e.g. `"0.1"`).
     Version(String),
 }
@@ -61,6 +70,7 @@ impl RuntimeDepSpec {
                 let escaped = effective.replace('\\', "/");
                 format!("{{ path = \"{escaped}\" }}")
             }
+            Self::SdkSymlink(_) => "{ path = \"../.sdk/baml_native_rt\" }".to_string(),
             Self::Version(ver) => format!("\"{ver}\""),
         }
     }
@@ -98,6 +108,12 @@ impl CodegenOptions {
             lang_package: None,
         }
     }
+
+    /// Creates a [`CodegenOptions`] using a portable `generated/.sdk` symlink
+    /// pointing at `sdk_crates_dir` (which contains `baml_native_rt/`).
+    pub fn with_sdk_symlink(sdk_crates_dir: PathBuf) -> Self {
+        Self::with_runtime_dep(RuntimeDepSpec::SdkSymlink(sdk_crates_dir))
+    }
 }
 
 /// Complete, deterministic in-memory output of BEP-092 workspace codegen.
@@ -107,6 +123,10 @@ impl CodegenOptions {
 pub struct GeneratedWorkspace {
     /// `Cargo.toml` at `baml_native/Cargo.toml` (written only if absent).
     pub workspace_manifest: String,
+    /// `.gitignore` at `baml_native/.gitignore` (written only if absent).
+    pub gitignore: String,
+    /// Optional target directory for the compiler-managed `generated/.sdk` symlink.
+    pub sdk_crates_dir: Option<PathBuf>,
     /// Compiler-owned files under `generated/**` (regenerated on diff; stale files pruned).
     pub generated_files: BTreeMap<PathBuf, String>,
     /// Author-owned scaffolds under `crates/**` (written only if absent; never overwritten).
@@ -199,7 +219,7 @@ pub fn emit_workspace_from_plan(
         );
         generated_files.insert(
             PathBuf::from(format!("{glue_dir}/src/lib.rs")),
-            emit_glue::emit_glue_lib_rs(crate_plan),
+            emit_glue::emit_glue_lib_rs(crate_plan, plan.is_stdlib),
         );
 
         if opts.emit_scaffolds {
@@ -210,13 +230,20 @@ pub fn emit_workspace_from_plan(
             );
             scaffold_files.insert(
                 PathBuf::from(format!("{crate_dir}/src/lib.rs")),
-                emit_scaffold::emit_scaffold_lib_rs(crate_plan),
+                emit_scaffold::emit_scaffold_lib_rs(plan, crate_plan),
             );
         }
     }
 
+    let sdk_crates_dir = match &opts.runtime_dep {
+        RuntimeDepSpec::SdkSymlink(dir) => Some(dir.clone()),
+        RuntimeDepSpec::Path(_) | RuntimeDepSpec::Version(_) => None,
+    };
+
     GeneratedWorkspace {
         workspace_manifest,
+        gitignore: "generated/\ntarget/\n".to_string(),
+        sdk_crates_dir,
         generated_files,
         scaffold_files,
     }
@@ -270,9 +297,10 @@ pub fn generate_single_crate_bundle(
             &user_root,
             true,
             true,
+            plan.is_stdlib,
         );
         let scaffold_rs =
-            emit_scaffold::emit_scaffold_lib_rs_with_roots(crate_plan, &bindings_root, true);
+            emit_scaffold::emit_scaffold_lib_rs_with_roots(&plan, crate_plan, &bindings_root, true);
         crates.insert(
             name.clone(),
             SingleCrateSources {

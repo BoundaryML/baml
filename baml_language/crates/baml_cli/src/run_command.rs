@@ -294,6 +294,25 @@ pub struct RunArgs {
     #[arg(long, help_heading = "Run output options")]
     pub include_generated: bool,
 
+    /// Compile and run natively via Cranelift (AOT) instead of the VM.
+    #[arg(long, help_heading = "Build options")]
+    pub native: bool,
+
+    /// Continue building native Rust extensions even when fresh `todo!()`
+    /// scaffolds were just written (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    pub allow_todo: bool,
+
+    /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
+    /// `--native` linking.
+    #[arg(long, value_name = "PATH", hide = true)]
+    pub runtime_lib: Option<PathBuf>,
+
+    /// Directory containing prebuilt native stdlib static archives
+    /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub std_lib_dir: Option<PathBuf>,
+
     /// The global `--project-dir`, set by [`RawCommand::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
@@ -455,6 +474,21 @@ impl RunArgs {
         // reject an explicit combination up front.
         validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
 
+        if self.native && self.hot {
+            crate::usage_bail!("`--native` and `--hot` are mutually exclusive.");
+        }
+        if !self.native {
+            if self.allow_todo {
+                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
+            }
+            if self.runtime_lib.is_some() {
+                crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+            }
+            if self.std_lib_dir.is_some() {
+                crate::usage_bail!("`--std-lib-dir` can only be used with `--native`.");
+            }
+        }
+
         if self.expression.is_some() {
             if self.list {
                 crate::usage_bail!(
@@ -463,6 +497,10 @@ impl RunArgs {
                      pick one."
                 );
             }
+        }
+
+        if self.native {
+            return self.run_native(reporter);
         }
 
         if let Some(expr_source) = &self.expression {
@@ -526,6 +564,393 @@ impl RunArgs {
             return self.run_single_target(target, reporter);
         }
         self.run_subcommand_targets(reporter)
+    }
+
+    // ========================================================================
+    // Native AOT execution (`baml run --native`)
+    // ========================================================================
+
+    fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+        if let Some(expr_source) = &self.expression {
+            self.validate_stdin_consumer(Some(expr_source), "--expression")?;
+            let expr_body = load_expression_source(expr_source)?;
+            return self.run_native_expression(&expr_body, reporter);
+        }
+
+        if self.list {
+            return self.run_native_list();
+        }
+
+        if self.target.is_none() && self.functions.is_empty() {
+            return self.run_native_default_target(reporter);
+        }
+
+        if let Some(target) = &self.target {
+            if looks_like_path(target) {
+                crate::usage_bail!(
+                    "positional `<TARGET>` is a function name, not a file path. \
+                     For a single-file source, use `--file {target}` and pass the \
+                     function via `-f <NAME>`. For example:\n\
+                     \n    `baml run --file {target} -f <NAME>`\n",
+                );
+            }
+            return self.run_native_single_target(target, reporter);
+        }
+
+        self.run_native_subcommand_targets(reporter)
+    }
+
+    fn load_linked_mir_for_native(
+        &self,
+    ) -> Result<(
+        ProjectDatabase,
+        SourceRoot,
+        baml_mir_linker::LinkedMirProgram,
+        bool,
+    )> {
+        if let Some(file) = self.file.as_deref() {
+            let standalone = load_standalone_source(file)?;
+            let mut db = standalone.db;
+            let package = standalone.package;
+            db.exclude_tests(package);
+            let linked = {
+                let diagnostics = ProjectDiagnostics::collect(&db);
+                let world = crate::check_command::checked_world(
+                    &diagnostics,
+                    package,
+                    "cannot run: compilation errors found",
+                )?;
+                world
+                    .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))?
+            };
+            return Ok((db, package, linked, standalone.needs_format_hint));
+        }
+
+        let mut session =
+            crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
+        if session.is_empty() {
+            anyhow::bail!("no `.baml` files found in {}", session.root().display());
+        }
+        let needs_format_hint = session.needs_format_hint();
+        let package = session.package;
+        session.db.exclude_tests(package);
+        let linked = {
+            let diagnostics = ProjectDiagnostics::collect(&session.db);
+            let world = crate::check_command::checked_world(
+                &diagnostics,
+                package,
+                "cannot run: compilation errors found",
+            )?;
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+        Ok((session.db, package, linked, needs_format_hint))
+    }
+
+    fn run_native_list(&self) -> Result<crate::ExitCode> {
+        let (db, package, linked, _) = self.load_linked_mir_for_native()?;
+        let scripts = if self.file.is_some() {
+            HashMap::new()
+        } else {
+            let (_toml_path, toml_content) = Self::project_toml(&db, package);
+            Self::parse_scripts(&toml_content)
+        };
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let mut functions: Vec<UserFunctionInfo> = callables
+            .iter()
+            .map(|c| native_target_to_user_function_info(&linked, c))
+            .collect();
+        functions.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+
+        let mut namespaces = HashSet::new();
+        for f in &functions {
+            if let Some((ns, _)) = f.display_name.rsplit_once('.') {
+                namespaces.insert(ns.to_string());
+            }
+        }
+
+        crate::output::write(
+            self.output_format.into(),
+            &TargetList {
+                functions,
+                scripts,
+                namespaces,
+                include_generated: self.include_generated,
+            },
+        )?;
+        Ok(crate::ExitCode::Success)
+    }
+
+    fn run_native_expression(
+        &self,
+        expr_body: &str,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        let ExpressionDb { db, package, .. } =
+            expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
+        let linked = {
+            let diagnostics = ProjectDiagnostics::collect(&db);
+            let world = crate::check_command::checked_world(
+                &diagnostics,
+                package,
+                "cannot evaluate expression: compilation errors",
+            )?;
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let entry = crate::pack_command::find_native_callable(&callables, EXPRESSION_ENTRY)?
+            .ok_or_else(|| anyhow!("synthetic expression entry `{EXPRESSION_ENTRY}` not found"))?;
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![entry.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func_index: 0,
+            display_name: entry.display_name,
+        };
+        self.compile_and_exec_native(&db, package, &linked, &roots, &pack_mode, &[], reporter)
+    }
+
+    fn run_native_default_target(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+        let print_help = || {
+            Self::print_run_help_to_stderr();
+            Ok(crate::ExitCode::Failure)
+        };
+        if self.file.is_some() {
+            return self.run_native_single_target(ENTRY_POINT, reporter);
+        }
+        if crate::project_load::resolve_project_layout(self.project_dir.as_deref())?.is_none() {
+            return print_help();
+        }
+        let (db, package, linked, needs_format_hint) = self.load_linked_mir_for_native()?;
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let (_toml_path, toml_content) = Self::project_toml(&db, package);
+        if crate::pack_command::find_native_callable(&callables, ENTRY_POINT)?.is_none()
+            && !Self::parse_scripts(&toml_content).contains_key(ENTRY_POINT)
+        {
+            return print_help();
+        }
+        self.run_native_prepared_target(
+            ENTRY_POINT,
+            db,
+            package,
+            linked,
+            needs_format_hint,
+            reporter,
+        )
+    }
+
+    fn run_native_single_target(
+        &self,
+        target: &str,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        let (db, package, linked, needs_format_hint) = self.load_linked_mir_for_native()?;
+        self.run_native_prepared_target(target, db, package, linked, needs_format_hint, reporter)
+    }
+
+    fn run_native_prepared_target(
+        &self,
+        target: &str,
+        db: ProjectDatabase,
+        package: SourceRoot,
+        linked: baml_mir_linker::LinkedMirProgram,
+        needs_format_hint: bool,
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+        let callables = crate::pack_command::collect_native_callables(&linked);
+
+        let scripts = if self.file.is_some() {
+            HashMap::new()
+        } else {
+            let (_toml_path, content) = Self::project_toml(&db, package);
+            Self::parse_scripts(&content)
+        };
+
+        let (resolved, effective_args) = if let Some(script_tokens) = scripts.get(target) {
+            let expansion = parse_script_body(script_tokens)?;
+            let func_name = expansion
+                .function
+                .or_else(|| {
+                    crate::pack_command::find_native_callable(&callables, ENTRY_POINT)
+                        .ok()
+                        .flatten()
+                        .map(|_| ENTRY_POINT.to_owned())
+                })
+                .ok_or_else(|| {
+                    anyhow!(
+                        "script `{target}` has no `--function` and the project has no \
+                         `{ENTRY_POINT}`. Add `--function <name>` to the script body."
+                    )
+                })?;
+            let found = crate::pack_command::resolve_one_native(&callables, &func_name)?;
+            let mut merged = expansion.extra_args;
+            merged.extend(self.target_args.iter().cloned());
+            (found, merged)
+        } else if let Some(found) = crate::pack_command::find_native_callable(&callables, target)? {
+            (found, self.target_args.clone())
+        } else if !target.ends_with(&format!(".{ENTRY_POINT}"))
+            && let Some(found) = crate::pack_command::find_native_callable(
+                &callables,
+                &format!("{target}.{ENTRY_POINT}"),
+            )?
+        {
+            (found, self.target_args.clone())
+        } else {
+            return Err(crate::pack_command::resolve_one_native(&callables, target).unwrap_err());
+        };
+
+        let (_, lf) = linked.func(resolved.func_id);
+        if let Some(sig) = &lf.body.signature {
+            baml_exec::validate_help_param_names(
+                &resolved.qualified_name,
+                sig.param_names.iter().map(String::as_str),
+            )?;
+        }
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![resolved.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func_index: 0,
+            display_name: resolved.display_name,
+        };
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            &effective_args,
+            reporter,
+        )
+    }
+
+    fn run_native_subcommand_targets(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+        let (db, package, linked, needs_format_hint) = self.load_linked_mir_for_native()?;
+        Self::emit_format_hint_if_needed(reporter, needs_format_hint);
+        let callables = crate::pack_command::collect_native_callables(&linked);
+
+        let mut resolved = Vec::with_capacity(self.functions.len());
+        let mut seen: HashMap<String, String> = HashMap::new();
+        for func in &self.functions {
+            let found = crate::pack_command::resolve_one_native(&callables, func)?;
+            let (_, lf) = linked.func(found.func_id);
+            if let Some(sig) = &lf.body.signature {
+                baml_exec::validate_help_param_names(
+                    &found.qualified_name,
+                    sig.param_names.iter().map(String::as_str),
+                )?;
+            }
+            if let Some(prev) =
+                seen.insert(found.subcommand_name.clone(), found.display_name.clone())
+            {
+                anyhow::bail!(
+                    "two `-f` targets share subcommand name `{}` (`{prev}` and `{}`). \
+                     Subcommand names come from the last `.`-segment of the function name; \
+                     rename one of them.",
+                    found.subcommand_name,
+                    found.display_name,
+                );
+            }
+            resolved.push(found);
+        }
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: resolved.iter().map(|r| r.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let specs = resolved
+            .iter()
+            .enumerate()
+            .map(|(idx, r)| baml_cranelift::PackTargetSpec {
+                func_index: u32::try_from(idx).expect("target count fits u32"),
+                display_name: r.display_name.clone(),
+                subcommand_name: r.subcommand_name.clone(),
+            })
+            .collect();
+        let pack_mode = baml_cranelift::PackMode::Subcommands(specs);
+        self.compile_and_exec_native(
+            &db,
+            package,
+            &linked,
+            &roots,
+            &pack_mode,
+            &self.target_args,
+            reporter,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_and_exec_native(
+        &self,
+        db: &ProjectDatabase,
+        package: SourceRoot,
+        linked: &baml_mir_linker::LinkedMirProgram,
+        roots: &baml_cranelift::CompileRoots,
+        pack_mode: &baml_cranelift::PackMode,
+        child_args: &[String],
+        reporter: &Reporter,
+    ) -> Result<crate::ExitCode> {
+        let temp_dir = tempfile::Builder::new()
+            .prefix("baml-run-native-")
+            .tempdir()
+            .context("failed to create temporary directory for native run")?;
+        let target_triple = crate::native_link::host_target_triple();
+        let bin_name = if target_triple.contains("windows-msvc") {
+            "baml_run_native.exe"
+        } else {
+            "baml_run_native"
+        };
+        let exe_path = temp_dir.path().join(bin_name);
+
+        let config = crate::native_build::NativeBuildConfig {
+            target_triple: &target_triple,
+            profile: crate::native_build::NativeBuildProfile::Dev,
+            runtime_lib: self.runtime_lib.as_deref(),
+            std_lib_dir: self.std_lib_dir.as_deref(),
+            allow_todo: self.allow_todo,
+            reporter,
+        };
+        match crate::native_build::build_native_executable(
+            db, package, linked, roots, pack_mode, &exe_path, &config,
+        )? {
+            crate::native_build::NativeBuildOutcome::Built { output_path, .. } => {
+                let status = std::process::Command::new(&output_path)
+                    .args(child_args)
+                    .stdin(std::process::Stdio::inherit())
+                    .stdout(std::process::Stdio::inherit())
+                    .stderr(std::process::Stdio::inherit())
+                    .status()
+                    .with_context(|| {
+                        format!("failed to execute native binary {}", output_path.display())
+                    })?;
+                // Drop temporary directory before returning or exiting.
+                drop(temp_dir);
+                if status.success() {
+                    return Ok(crate::ExitCode::Success);
+                }
+                match status.code() {
+                    Some(1) => Ok(crate::ExitCode::Failure),
+                    Some(2) => Ok(crate::ExitCode::Usage),
+                    Some(code) => std::process::exit(code),
+                    None => Ok(crate::ExitCode::Failure),
+                }
+            }
+            crate::native_build::NativeBuildOutcome::Scaffolded { .. } => {
+                drop(temp_dir);
+                Ok(crate::ExitCode::Usage)
+            }
+        }
     }
 
     /// Positional `<TARGET>` path: one function, no subcommand layer.
@@ -1926,6 +2351,63 @@ struct TargetList {
     include_generated: bool,
 }
 
+fn native_target_to_user_function_info(
+    linked: &baml_mir_linker::LinkedMirProgram,
+    target: &crate::pack_command::ResolvedNativeTarget,
+) -> UserFunctionInfo {
+    let (_, lf) = linked.func(target.func_id);
+    let origin = match lf.body.origin {
+        baml_bcu::mir::FunctionOrigin::UserDefined => bex_vm_types::FunctionOrigin::UserDefined,
+        baml_bcu::mir::FunctionOrigin::Companion => bex_vm_types::FunctionOrigin::Companion,
+        baml_bcu::mir::FunctionOrigin::Internal => bex_vm_types::FunctionOrigin::Internal,
+        baml_bcu::mir::FunctionOrigin::Builtin => bex_vm_types::FunctionOrigin::Builtin,
+        baml_bcu::mir::FunctionOrigin::AutoDerive => bex_vm_types::FunctionOrigin::AutoDerive,
+    };
+    let (
+        param_names,
+        param_has_default,
+        display_type_params,
+        display_param_types,
+        display_return_type,
+    ) = match &lf.body.signature {
+        Some(sig) => (
+            sig.param_names.clone(),
+            sig.param_has_default.clone(),
+            sig.display_type_params.clone(),
+            sig.display_param_types.clone(),
+            sig.display_return_type.clone(),
+        ),
+        None => (
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            Vec::new(),
+            "unknown".to_string(),
+        ),
+    };
+    let param_types = vec![bex_engine::RuntimeTy::Unknown; param_names.len()];
+    let source_file = lf
+        .file
+        .and_then(|fid| linked.files.get(fid.0 as usize))
+        .map(|f| f.path.clone())
+        .unwrap_or_default();
+    let is_llm = matches!(lf.body.body_meta, Some(baml_bcu::mir::FunctionMeta::Llm));
+    UserFunctionInfo {
+        qualified_name: target.qualified_name.clone(),
+        display_name: target.display_name.clone(),
+        origin,
+        param_names,
+        param_types,
+        param_has_default,
+        return_type: bex_engine::RuntimeTy::Unknown,
+        display_type_params,
+        display_param_types,
+        display_return_type,
+        source_file,
+        is_llm,
+    }
+}
+
 impl serde::Serialize for TargetList {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         RunArgs::build_list_json_value(
@@ -2277,6 +2759,10 @@ mod tests {
             log: LogFilter::Off,
             shutdown: crate::shutdown::ShutdownArgs::default(),
             include_generated: false,
+            native: false,
+            allow_todo: false,
+            runtime_lib: None,
+            std_lib_dir: None,
             project_dir: None,
             target_args: Vec::new(),
         }

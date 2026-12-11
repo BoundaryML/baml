@@ -1359,7 +1359,11 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn validate_rust_crate_name(&mut self, crate_name: &Name, span: TextRange) {
-        if !Self::is_valid_rust_crate_name(crate_name.as_str()) {
+        let is_stdlib =
+            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
+        if !Self::is_valid_rust_crate_name(crate_name.as_str())
+            || (!is_stdlib && crate_name.as_str() == "baml_runtime")
+        {
             self.diagnostics.push(Hir2Diagnostic::InvalidRustCrateName {
                 crate_name: crate_name.clone(),
                 span,
@@ -1885,12 +1889,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
             ast::Item::Class(class) => {
-                if class.is_rust && !is_builtin_file {
-                    self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                        feature: "rust class".to_owned(),
-                        span: class.span,
-                    });
-                }
                 for method in &class.methods {
                     self.validate_function_phase1(method, is_builtin_file);
                 }
@@ -1935,22 +1933,20 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn validate_function_phase1(&mut self, function: &ast::FunctionDef, is_builtin_file: bool) {
-        if function.metadata.explicit_trace_passthrough
-            && self.file.source_root(self.db).kind(self.db) != baml_base::SourceRootKind::Stdlib
-        {
+        let is_stdlib =
+            self.file.source_root(self.db).kind(self.db) == baml_base::SourceRootKind::Stdlib;
+        if function.metadata.explicit_trace_passthrough && !is_stdlib {
             self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
                 feature: "//baml:trace_passthrough".to_owned(),
                 span: function.span,
             });
         }
         if let Some(ast::FunctionBodyDef::Builtin(kind)) = function.body {
-            if !is_builtin_file {
-                let feature = match kind {
-                    ast::BuiltinKind::Vm | ast::BuiltinKind::Io => "rust function",
-                    ast::BuiltinKind::Intrinsic | ast::BuiltinKind::Spawn => "builtin function",
-                };
+            if !is_builtin_file
+                && matches!(kind, ast::BuiltinKind::Intrinsic | ast::BuiltinKind::Spawn)
+            {
                 self.diagnostics.push(Hir2Diagnostic::BuiltinOnlySyntax {
-                    feature: feature.to_string(),
+                    feature: "builtin function".to_string(),
                     span: function.span,
                 });
                 return;
@@ -1977,7 +1973,7 @@ impl<'db> SemanticIndexBuilder<'db> {
                 }
             }
 
-            if let Some(throws) = &function.throws {
+            if is_stdlib && let Some(throws) = &function.throws {
                 let mut invalid = Vec::new();
                 let generic_param_names: Vec<Name> = function
                     .generic_params

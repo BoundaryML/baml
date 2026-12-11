@@ -706,3 +706,66 @@ function main() -> string throws never {
         );
     }
 }
+
+// ============================================================================
+// 7. `rust class` Cannot Implement `baml.Cleanup` Directly (E0196)
+// ============================================================================
+
+#[test]
+fn rust_class_cannot_implement_cleanup_directly() {
+    // Directly implementing `baml.Cleanup` on a `rust class` is rejected with E0196.
+    let errs = error_diagnostics_for(
+        r#"
+rust class Foo {
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {}
+    }
+}
+"#,
+    );
+    assert!(
+        errs.iter()
+            .any(|d| d.id == DiagnosticId::RustClassImplementsCleanup),
+        "expected E0196 RustClassImplementsCleanup, got:\n{errs:#?}"
+    );
+    let diag = errs
+        .iter()
+        .find(|d| d.id == DiagnosticId::RustClassImplementsCleanup)
+        .expect("E0196 diagnostic present");
+    assert_eq!(diag.id.code(), "E0196");
+    assert!(
+        diag.message
+            .contains("rust class `Foo` cannot implement `baml.Cleanup`"),
+        "unexpected E0196 message: {}",
+        diag.message
+    );
+
+    // Out-of-body `implement baml.Cleanup for Foo` is already rejected with E0126.
+    assert_has_code(
+        r#"
+rust class Foo {}
+implement baml.Cleanup for Foo {
+    function cleanup(self) -> void throws never {}
+}
+"#,
+        DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
+    );
+
+    // Wrapping a `rust class` in an ordinary `class` that implements `baml.Cleanup` compiles cleanly.
+    assert_clean(
+        r#"
+rust class Foo {
+    rust function close(self) -> void throws never
+}
+
+class Wrapper {
+    inner: Foo,
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {
+            self.inner.close();
+        }
+    }
+}
+"#,
+    );
+}

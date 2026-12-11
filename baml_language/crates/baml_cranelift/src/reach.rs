@@ -365,11 +365,15 @@ pub(crate) enum Bep092ScalarKind {
 /// Resolved BEP-092 C-ABI calling convention for a reachable `rust function`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Bep092CallAbi {
-    /// Direct unboxed C call (`extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`),
-    /// with no `BamlCtx`, no `argv`/`out`, and no exception check.
+    /// Direct unboxed C call:
+    /// - `catch_unwind == false` (stdlib): `extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`,
+    ///   with no `BamlCtx`, no anchor stub, and no exception check.
+    /// - `catch_unwind == true` (non-stdlib): `extern "C" fn(ctx: *mut OSWorker, arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`,
+    ///   anchored so `catch_bare_scalar` can raise `UserPanic`, with caller checking `pending_exception`.
     BareScalar {
         params: Vec<Bep092ScalarKind>,
         ret: Bep092ScalarKind,
+        catch_unwind: bool,
     },
     /// Marshaled owned sync or `//rust:gc` sync:
     /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value, out: *mut Value)`.
@@ -424,11 +428,13 @@ pub(crate) struct ReachableSet {
     pub well_known: WellKnownTypes,
     /// Well-known `baml.ops.*` / `baml.hash.*` types discovered during reachability.
     pub ops_types: OpsTypes,
-    /// `true` iff any reachable `rust "<crate>"` function requires an async I/O stdlib crate.
+    /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O stdlib crate.
     pub needs_io_runtime: bool,
-    /// Sorted set of BEP-092 `rust "<crate>"` crate names referenced by reachable
-    /// `rust function`s (`"default"` when unspecified).
+    /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
+    /// reachable stdlib `rust function`s.
     pub needed_rust_crates: BTreeSet<String>,
+    /// Sorted list of all reachable BEP-092 `rust "<crate>"` targets (stdlib and user).
+    pub needed_rust_crate_targets: Vec<crate::NeededRustCrate>,
     /// Custom hooks (`FromJson`, `ToJson`, `Equals`, `ToString`, `cleanup`)
     /// resolved per reachable class.
     pub class_hooks: FxHashMap<TypeDefId, ClassHooks>,
@@ -1541,6 +1547,7 @@ struct ReachState<'a> {
     seeded_reflect_types: bool,
     seeded_packages: FxHashSet<baml_mir_linker::PackageIdx>,
     needed_rust_crates: BTreeSet<String>,
+    needed_rust_crate_targets: BTreeSet<crate::NeededRustCrate>,
     seeded_rust_crates: FxHashSet<(baml_mir_linker::PackageIdx, String)>,
     bep092_rust_fns: BTreeSet<FuncId>,
     seen_funcs: BTreeSet<CompiledFuncKey>,
@@ -1575,6 +1582,7 @@ impl<'a> ReachState<'a> {
             seeded_reflect_types: false,
             seeded_packages: FxHashSet::default(),
             needed_rust_crates: BTreeSet::new(),
+            needed_rust_crate_targets: BTreeSet::new(),
             seeded_rust_crates: FxHashSet::default(),
             bep092_rust_fns: BTreeSet::new(),
             seen_funcs: BTreeSet::new(),
@@ -1664,7 +1672,18 @@ impl<'a> ReachState<'a> {
                     self.seed_panics_for_native();
 
                     if let Some(crate_name) = external_crate {
-                        self.needed_rust_crates.insert(crate_name.clone());
+                        let pkg = self.program.package(*pkg_idx);
+                        let is_stdlib = matches!(pkg.kind, PackageKind::Language(_));
+                        let package_name = pkg.display_name.as_str().to_owned();
+                        if is_stdlib {
+                            self.needed_rust_crates.insert(crate_name.clone());
+                        }
+                        self.needed_rust_crate_targets
+                            .insert(crate::NeededRustCrate {
+                                is_stdlib,
+                                package_name,
+                                crate_name: crate_name.clone(),
+                            });
 
                         // Linker completeness guard: whenever any `rust function` in
                         // crate `C` is reachable, mark all classes/enums referenced by
@@ -1814,17 +1833,47 @@ impl<'a> ReachState<'a> {
 
     fn seed_rust_crate_types(&mut self, pkg_idx: baml_mir_linker::PackageIdx, crate_name: &str) {
         let pkg = self.program.package(pkg_idx);
+        let is_stdlib = matches!(pkg.kind, PackageKind::Language(_));
         let type_range = pkg.type_def_range.clone();
         let func_range = pkg.func_range.clone();
 
-        for raw in type_range {
-            let tid = TypeDefId::new(raw);
-            let (_, td) = self.program.type_def(tid);
-            if let LocalTypeDecl::Class(cls) = &td.decl
-                && let Some(rust_cls) = &cls.rust
-                && rust_cls.crate_name.as_deref().unwrap_or("default") == crate_name
-            {
-                self.enqueue_type(tid);
+        if !is_stdlib {
+            // Non-stdlib package with a reachable user Rust crate: seed static
+            // descriptors for all local `Class` and `Enum` definitions (and
+            // direct non-stdlib dependency `Class`/`Enum` definitions) so user
+            // Rust code can construct/inspect any local or dependency BAML type.
+            for raw in type_range {
+                let tid = TypeDefId::new(raw);
+                let (_, td) = self.program.type_def(tid);
+                if matches!(td.decl, LocalTypeDecl::Class(_) | LocalTypeDecl::Enum(_)) {
+                    self.enqueue_type(tid);
+                }
+            }
+            let dep_targets: Vec<baml_mir_linker::PackageIdx> =
+                pkg.edges.iter().map(|e| e.target).collect();
+            for dep_idx in dep_targets {
+                let dep_pkg = self.program.package(dep_idx);
+                if matches!(dep_pkg.kind, PackageKind::Ordinary) {
+                    let dep_type_range = dep_pkg.type_def_range.clone();
+                    for raw in dep_type_range {
+                        let tid = TypeDefId::new(raw);
+                        let (_, td) = self.program.type_def(tid);
+                        if matches!(td.decl, LocalTypeDecl::Class(_) | LocalTypeDecl::Enum(_)) {
+                            self.enqueue_type(tid);
+                        }
+                    }
+                }
+            }
+        } else {
+            for raw in type_range {
+                let tid = TypeDefId::new(raw);
+                let (_, td) = self.program.type_def(tid);
+                if let LocalTypeDecl::Class(cls) = &td.decl
+                    && let Some(rust_cls) = &cls.rust
+                    && rust_cls.crate_name.as_deref().unwrap_or("default") == crate_name
+                {
+                    self.enqueue_type(tid);
+                }
             }
         }
 
@@ -1848,6 +1897,10 @@ impl<'a> ReachState<'a> {
             if let FuncKey::Method { class, .. } = &lf.key {
                 self.enqueue_type(*class);
             }
+        }
+
+        if !is_stdlib {
+            return;
         }
 
         // Seed additional `baml.*` types that a `std_*` crate constructs dynamically
@@ -3214,9 +3267,11 @@ impl<'a> ReachState<'a> {
         }
 
         let needs_io_runtime = self
-            .needed_rust_crates
+            .needed_rust_crate_targets
             .iter()
-            .any(|c| ASYNC_IO_STD_CRATES.contains(&c.as_str()));
+            .any(|c| c.is_stdlib && ASYNC_IO_STD_CRATES.contains(&c.crate_name.as_str()));
+        let needed_rust_crate_targets: Vec<crate::NeededRustCrate> =
+            self.needed_rust_crate_targets.into_iter().collect();
 
         ReachableSet {
             funcs,
@@ -3234,6 +3289,7 @@ impl<'a> ReachState<'a> {
             ops_types,
             needs_io_runtime,
             needed_rust_crates: self.needed_rust_crates,
+            needed_rust_crate_targets,
             class_hooks: self.class_hooks,
             interface_rules,
             init_funcs,
@@ -3602,11 +3658,19 @@ fn analyze_func_local_can_throw(
                                 let (_, lf) = program.func(*fid);
                                 match &lf.body.kind {
                                     MirFunctionKind::Builtin { rust: Some(_), .. } => {
-                                        let is_bare = resolve_bep092_rust_fn_spec(program, *fid)
-                                            .is_some_and(|s| {
-                                                matches!(s.abi, Bep092CallAbi::BareScalar { .. })
-                                            });
-                                        if !is_bare {
+                                        let is_bare_infallible = resolve_bep092_rust_fn_spec(
+                                            program, *fid,
+                                        )
+                                        .is_some_and(|s| {
+                                            matches!(
+                                                s.abi,
+                                                Bep092CallAbi::BareScalar {
+                                                    catch_unwind: false,
+                                                    ..
+                                                }
+                                            )
+                                        });
+                                        if !is_bare_infallible {
                                             throws = true;
                                         }
                                     }
@@ -3670,11 +3734,11 @@ fn compute_can_throw(
 
 fn tmpl_bep092_scalar(tmpl: &TyTemplate) -> Option<Bep092ScalarKind> {
     match tmpl {
-        TyTemplate::Int | TyTemplate::Literal(Literal::Int(_), _) => Some(Bep092ScalarKind::Int),
+        TyTemplate::Int => Some(Bep092ScalarKind::Int),
         TyTemplate::Float | TyTemplate::Literal(Literal::Float(_), _) => {
             Some(Bep092ScalarKind::Float)
         }
-        TyTemplate::Bool | TyTemplate::Literal(Literal::Bool(_), _) => Some(Bep092ScalarKind::Bool),
+        TyTemplate::Bool => Some(Bep092ScalarKind::Bool),
         TyTemplate::Null => Some(Bep092ScalarKind::Null),
         TyTemplate::Union(members)
             if !members.is_empty() && members.iter().all(|m| matches!(m, TyTemplate::Null)) =>
@@ -3742,10 +3806,12 @@ pub(crate) fn resolve_bep092_rust_fn_spec(
         _ => return None,
     };
 
+    let is_stdlib = matches!(program.package(*pkg_idx).kind, PackageKind::Language(_));
     let abi = resolve_bep092_abi(
         rust_meta,
         lf.body.signature.as_ref(),
         is_enclosing_rust_class,
+        is_stdlib,
     );
     // Route hot non-blocking `std_net` TCP data-plane methods to their optimistic
     // immediate-completion fast-path shims (`0` Box, `0` Vec copy, `0` SwitchFrame
@@ -3771,6 +3837,7 @@ fn resolve_bep092_abi(
     rust_meta: &RustFnMeta,
     sig: Option<&baml_bcu::mir::RuntimeSignature>,
     is_enclosing_rust_class: bool,
+    is_stdlib: bool,
 ) -> Bep092CallAbi {
     let is_async = rust_meta.directives.has(RustDirective::Async);
     let explicit_gc = rust_meta.directives.has(RustDirective::Gc);
@@ -3780,6 +3847,11 @@ fn resolve_bep092_abi(
         return Bep092CallAbi::Async { type_arity };
     }
 
+    // Stdlib scalar sync fns use direct `BareScalar { catch_unwind: false }` (no `BamlCtx`).
+    // Non-stdlib scalar sync fns use lightweight `BareScalar { catch_unwind: true }`:
+    // `(ctx: *mut OSWorker, scalar_args...) -> scalar_ret` with `catch_bare_scalar`
+    // (`std::panic::catch_unwind` only, no `RootMarkGuard` or `RawVal` boxing) so user
+    // `panic!()` unwinds cleanly into a BAML `UserPanic` instead of aborting.
     if let Some(sig) = sig
         && !explicit_gc
         && type_arity == 0
@@ -3804,7 +3876,11 @@ fn resolve_bep092_abi(
                 }
             }
             if all_bare_params {
-                return Bep092CallAbi::BareScalar { params, ret };
+                return Bep092CallAbi::BareScalar {
+                    params,
+                    ret,
+                    catch_unwind: !is_stdlib,
+                };
             }
         }
     }
@@ -4067,5 +4143,319 @@ mod tests {
             "reflect.call_any (rust: None) must not be registered as an unimplemented native builtin"
         );
         assert!(reach_builtin.types.contains(&TypeDefId::new(0)));
+    }
+
+    #[test]
+    fn bep092_scalar_and_abi_enforce_literal_unit_and_non_stdlib_unwind_safety() {
+        use baml_base::RustDirectives;
+        use baml_bcu::mir::RuntimeSignature;
+        use baml_type::Freshness;
+
+        // `Literal::Int` and `Literal::Bool` lower to `LiteralUnit` in `baml_rust_workspace`
+        // and must NOT use `BareScalar`.
+        assert_eq!(
+            tmpl_bep092_scalar(&TyTemplate::Int),
+            Some(Bep092ScalarKind::Int)
+        );
+        assert_eq!(
+            tmpl_bep092_scalar(&TyTemplate::Bool),
+            Some(Bep092ScalarKind::Bool)
+        );
+        assert_eq!(
+            tmpl_bep092_scalar(&TyTemplate::Literal(Literal::Int(42), Freshness::Regular)),
+            None
+        );
+        assert_eq!(
+            tmpl_bep092_scalar(&TyTemplate::Literal(
+                Literal::Bool(true),
+                Freshness::Regular
+            )),
+            None
+        );
+        assert_eq!(
+            tmpl_bep092_scalar(&TyTemplate::Literal(
+                Literal::Float("1.5".to_string()),
+                Freshness::Regular
+            )),
+            Some(Bep092ScalarKind::Float)
+        );
+
+        let rust_meta = RustFnMeta {
+            crate_name: None,
+            directives: RustDirectives::NONE,
+        };
+        let scalar_sig = RuntimeSignature {
+            param_names: vec!["x".to_string()],
+            param_types: vec![TyTemplate::Int],
+            param_has_default: vec![false],
+            return_type: TyTemplate::Int,
+            throws_type: TyTemplate::Never,
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            display_param_types: vec!["int".to_string()],
+            display_return_type: "int".to_string(),
+        };
+
+        // Stdlib sync scalar fn keeps direct `BareScalar { catch_unwind: false }`.
+        assert_eq!(
+            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, true),
+            Bep092CallAbi::BareScalar {
+                params: vec![Bep092ScalarKind::Int],
+                ret: Bep092ScalarKind::Int,
+                catch_unwind: false,
+            }
+        );
+
+        // Non-stdlib sync scalar fn uses lightweight `BareScalar { catch_unwind: true }`.
+        assert_eq!(
+            resolve_bep092_abi(&rust_meta, Some(&scalar_sig), false, false),
+            Bep092CallAbi::BareScalar {
+                params: vec![Bep092ScalarKind::Int],
+                ret: Bep092ScalarKind::Int,
+                catch_unwind: true,
+            }
+        );
+    }
+
+    #[test]
+    fn user_rust_crate_targets_guard_io_runtime_and_seed_local_types() {
+        use baml_base::{ClaimedIdentity, Name, RustDirectives};
+        use baml_bcu::{
+            BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
+            PackageInterface,
+            mir::{
+                BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, MirFunction,
+                MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeSignature, RuntimeTy,
+                Terminator,
+            },
+        };
+        use baml_mir_linker::{LinkedPackage, PackageIdx};
+        use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
+
+        // User package declaring a `rust "std_fs"` function (same name as a stdlib IO
+        // crate!) plus an unreferenced local Class and Enum.
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(FuncId::new(1))),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(Local(0)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.terminator = Some(Terminator::Return);
+
+        let entry_fn = LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("entry"))),
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: vec![bb0, bb1],
+                    entry: BlockId(0),
+                    locals: vec![LocalDecl {
+                        name: None,
+                        ty: RuntimeTy::Int,
+                        span: None,
+                        scope_span: None,
+                        is_captured: false,
+                        maybe_omitted: false,
+                        checked_unknown: false,
+                    }],
+                    captures: Vec::new(),
+                }),
+                lambdas: Vec::new(),
+                synthetic: None,
+                scoped_type_params: Vec::new(),
+                layout: CallLayout::positional(0),
+                signature: None,
+                origin: FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let user_rust_fn = LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("ext_call"))),
+            file: None,
+            body: MirFunction {
+                arity: 0,
+                span: None,
+                kind: MirFunctionKind::Builtin {
+                    kind: BuiltinKind::Vm,
+                    native_key__vm_only: None,
+                    rust: Some(RustFnMeta {
+                        crate_name: Some(Name::new("std_fs")),
+                        directives: RustDirectives::NONE,
+                    }),
+                },
+                lambdas: Vec::new(),
+                synthetic: None,
+                scoped_type_params: Vec::new(),
+                layout: CallLayout::positional(0),
+                signature: Some(RuntimeSignature {
+                    param_names: Vec::new(),
+                    param_types: Vec::new(),
+                    param_has_default: Vec::new(),
+                    return_type: TyTemplate::Int,
+                    throws_type: TyTemplate::Never,
+                    docstring: None,
+                    display_type_params: Vec::new(),
+                    type_param_names: Vec::new(),
+                    generic_param_bounds: Vec::new(),
+                    display_param_types: Vec::new(),
+                    display_return_type: "int".to_string(),
+                }),
+                origin: FunctionOrigin::UserDefined,
+                body_meta: None,
+                trace_passthrough: false,
+                has_trace_hook: false,
+                inline_scopes: Vec::new(),
+            },
+        };
+
+        let local_class = LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("LocalModel"),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: Vec::new(),
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: None,
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        };
+
+        let local_enum = LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new("LocalStatus"),
+            decl: LocalTypeDecl::Enum(LocalEnumDecl {
+                variants: vec![LocalEnumVariant {
+                    name: Name::new("Ok"),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    skip: false,
+                    json_rename: None,
+                }],
+                description: None,
+                alias: None,
+                docstring: None,
+            }),
+        };
+
+        let program = LinkedMirProgram {
+            packages: vec![LinkedPackage {
+                idx: PackageIdx::new(0),
+                display_name: Name::new("my_app"),
+                kind: PackageKind::Ordinary,
+                edges: Vec::new(),
+                meta_digest: Digest::default(),
+                module_digest: Digest::default(),
+                meta: BcuMeta {
+                    claimed: ClaimedIdentity::default(),
+                    compiler_version: String::new(),
+                    dependencies: Vec::new(),
+                    rows: PackageInterface::default(),
+                },
+                file_range: 0..0,
+                type_def_range: 0..2,
+                global_range: 0..0,
+                func_range: 0..2,
+                global_init_order: Vec::new(),
+                init_func: None,
+                test_init: None,
+            }],
+            init_order: Vec::new(),
+            root_package: PackageIdx::new(0),
+            files: Vec::new(),
+            type_defs: vec![
+                (PackageIdx::new(0), local_class),
+                (PackageIdx::new(0), local_enum),
+            ],
+            globals: Vec::new(),
+            funcs: vec![
+                (PackageIdx::new(0), entry_fn),
+                (PackageIdx::new(0), user_rust_fn),
+            ],
+            impl_rules: Vec::new(),
+            well_known_types: Vec::new(),
+        };
+
+        // Compile only `entry` (not `roots.types`) to prove `seed_rust_crate_types`
+        // seeds both `LocalModel` and `LocalStatus`.
+        let roots = CompileRoots {
+            funcs: vec![FuncId::new(0)],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let reach = analyze(&program, &roots);
+
+        assert!(
+            !reach.needs_io_runtime,
+            "user crate named `std_fs` must not trigger stdlib `needs_io_runtime`"
+        );
+        assert!(
+            reach.needed_rust_crates.is_empty(),
+            "user crates must not appear in stdlib-only `needed_rust_crates`"
+        );
+        assert_eq!(
+            reach.needed_rust_crate_targets,
+            vec![crate::NeededRustCrate {
+                is_stdlib: false,
+                package_name: "my_app".to_string(),
+                crate_name: "std_fs".to_string(),
+            }]
+        );
+        assert!(reach.types.contains(&TypeDefId::new(0)));
+        assert!(reach.types.contains(&TypeDefId::new(1)));
+        assert_eq!(
+            reach.bep092_rust_fns.len(),
+            1,
+            "expected one reachable BEP-092 user rust fn"
+        );
+        assert_eq!(
+            reach.bep092_rust_fns[0].abi,
+            Bep092CallAbi::BareScalar {
+                params: Vec::new(),
+                ret: Bep092ScalarKind::Int,
+                catch_unwind: true,
+            },
+            "user sync scalar rust fn must use unwind-safe BareScalar"
+        );
+
+        let obj = crate::compile(
+            &program,
+            &roots,
+            None,
+            &crate::TargetTriple::host(),
+            &crate::CompileOptions::default(),
+        )
+        .expect("compile user rust program");
+        assert_eq!(obj.needed_user_rust_crates().len(), 1);
+        assert_eq!(obj.needed_user_rust_crates()[0].crate_name, "std_fs");
+        assert!(!obj.needs_io_runtime);
+        assert!(
+            obj.object
+                .windows(b"baml_abi_v6_4a2e8c1b".len())
+                .any(|w| w == b"baml_abi_v6_4a2e8c1b"),
+            "compiled object must reference link-time ABI guard symbol baml_abi_v6_4a2e8c1b"
+        );
     }
 }

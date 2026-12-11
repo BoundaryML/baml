@@ -437,21 +437,32 @@ impl Hir2Diagnostic {
                 "field on a rust class",
             )
             .with_phase(DiagnosticPhase::Hir),
-            Hir2Diagnostic::InvalidRustCrateName { crate_name, span } => Diagnostic::error(
-                DiagnosticId::InvalidRustCrateName,
-                format!(
-                    "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
-                     identifier matching `[a-z][a-z0-9_]*`"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "invalid rust crate name",
-            )
-            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::InvalidRustCrateName { crate_name, span } => {
+                let (message, label) = if crate_name.as_str() == "baml_runtime" {
+                    (
+                        "rust crate name `baml_runtime` is reserved for the BAML standard library"
+                            .to_string(),
+                        "reserved rust crate name",
+                    )
+                } else {
+                    (
+                        format!(
+                            "invalid rust crate name `{crate_name}`: must be a non-empty ASCII \
+                             identifier matching `[a-z][a-z0-9_]*`"
+                        ),
+                        "invalid rust crate name",
+                    )
+                };
+                Diagnostic::error(DiagnosticId::InvalidRustCrateName, message)
+                    .with_primary(
+                        Span {
+                            file_id,
+                            range: *span,
+                        },
+                        label,
+                    )
+                    .with_phase(DiagnosticPhase::Hir)
+            }
             Hir2Diagnostic::RustMethodCrateMismatch {
                 class_name,
                 method_name,

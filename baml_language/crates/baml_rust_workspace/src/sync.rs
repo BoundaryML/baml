@@ -23,7 +23,7 @@ pub fn sync_workspace_to_disk(
     let mut report = SyncReport::default();
     fs::create_dir_all(native_dir)?;
 
-    // 1. Workspace Cargo.toml (write only if absent).
+    // 1. Workspace Cargo.toml and .gitignore (write only if absent).
     let root_manifest_rel = PathBuf::from("Cargo.toml");
     let root_manifest_abs = native_dir.join(&root_manifest_rel);
     if root_manifest_abs.exists() {
@@ -33,12 +33,45 @@ pub fn sync_workspace_to_disk(
         report.scaffolded.push(root_manifest_rel);
     }
 
-    // 2. Compiler-owned `generated/**` files.
-    let expected_generated: BTreeSet<&Path> = workspace
+    let gitignore_rel = PathBuf::from(".gitignore");
+    let gitignore_abs = native_dir.join(&gitignore_rel);
+    if gitignore_abs.exists() {
+        report.unchanged.push(gitignore_rel);
+    } else {
+        fs::write(&gitignore_abs, &workspace.gitignore)?;
+        report.scaffolded.push(gitignore_rel);
+    }
+
+    // 2. Compiler-owned `generated/**` files (+ optional `generated/.sdk` symlink).
+    let mut expected_generated: BTreeSet<&Path> = workspace
         .generated_files
         .keys()
         .map(PathBuf::as_path)
         .collect();
+
+    let sdk_link_rel = PathBuf::from("generated/.sdk");
+    if let Some(sdk_target) = &workspace.sdk_crates_dir {
+        expected_generated.insert(sdk_link_rel.as_path());
+        let sdk_link_abs = native_dir.join(&sdk_link_rel);
+        if let Some(parent) = sdk_link_abs.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let already_matches =
+            fs::read_link(&sdk_link_abs).is_ok_and(|existing| existing == *sdk_target);
+        if already_matches {
+            report.unchanged.push(sdk_link_rel.clone());
+        } else {
+            if let Ok(meta) = fs::symlink_metadata(&sdk_link_abs) {
+                if meta.file_type().is_dir() && !meta.file_type().is_symlink() {
+                    fs::remove_dir_all(&sdk_link_abs)?;
+                } else {
+                    fs::remove_file(&sdk_link_abs)?;
+                }
+            }
+            create_dir_symlink(sdk_target, &sdk_link_abs)?;
+            report.written.push(sdk_link_rel.clone());
+        }
+    }
 
     for (rel, content) in &workspace.generated_files {
         let abs = native_dir.join(rel);
@@ -109,4 +142,15 @@ fn prune_stale_under(
     }
 
     Ok(has_live_children)
+}
+
+fn create_dir_symlink(target: &Path, link: &Path) -> Result<(), std::io::Error> {
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(target, link)
+    }
+    #[cfg(windows)]
+    {
+        std::os::windows::fs::symlink_dir(target, link)
+    }
 }

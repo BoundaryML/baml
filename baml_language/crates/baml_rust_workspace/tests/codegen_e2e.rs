@@ -815,9 +815,9 @@ fn multi_crate_full_matrix_generates_and_cargo_checks() {
     let glue_default = &ws.generated_files[Path::new("generated/glue_default/src/lib.rs")];
     assert!(
         glue_default.contains(
-            "pub extern \"C\" fn __baml_rust_F_17_h0000000000000000_0_3_gcd(\n    arg_0: i64,\n    arg_1: i64,\n) -> i64"
-        ),
-        "bare scalar sync fn should compile to bare C call:\n{glue_default}"
+            "pub extern \"C\" fn __baml_rust_F_17_h0000000000000000_0_3_gcd(\n    ctx: *mut BamlCtx,\n    arg_0: i64,\n    arg_1: i64,\n) -> i64"
+        ) && glue_default.contains("__glue::catch_bare_scalar("),
+        "user-crate scalar sync fn must route through catch_bare_scalar (unwind safety):\n{glue_default}"
     );
     assert!(
         !glue_default.contains("__intrinsic_ignored"),
@@ -831,7 +831,7 @@ fn multi_crate_full_matrix_generates_and_cargo_checks() {
     assert!(bindings_fast.contains("fn dist_sq(this:"));
 
     let scaffold_fast = &ws.scaffold_files[Path::new("crates/fast/src/lib.rs")];
-    assert!(scaffold_fast.contains("pub struct Natives;"));
+    assert!(scaffold_fast.contains("pub struct Functions;"));
     assert!(scaffold_fast.contains("pub struct Counter;"));
     assert!(scaffold_fast.contains("todo!(\"implement my_pkg.math.Counter.inc\")"));
 
@@ -868,7 +868,7 @@ fn sync_workspace_is_idempotent_preserves_user_edits_and_prunes_stale_crates() {
     );
     fs::write(native_dir.join("Cargo.toml"), &custom_manifest).unwrap();
     let custom_fast_lib =
-        "// author implementation\npub struct Natives;\npub mod math { pub struct Counter; }\n";
+        "// author implementation\npub struct Functions;\npub mod math { pub struct Counter; }\n";
     fs::write(native_dir.join("crates/fast/src/lib.rs"), custom_fast_lib).unwrap();
 
     // 3. Second identical sync writes 0 files and preserves author edits.
@@ -965,7 +965,14 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
     fallback_opts.implicit_gc_fallback = true;
     let ws = generate_workspace("pkg", &bcu, &[], &fallback_opts).expect("fallback succeeds");
     let bindings = &ws.generated_files[Path::new("generated/bindings_default/src/lib.rs")];
-    assert!(bindings.contains("gc: &mut crate::__rt::Gc<'s>"));
+    assert!(
+        bindings.contains("gc: &mut crate::Gc<'s>"),
+        "user-visible traits must not leak `__rt::*`:\n{bindings}"
+    );
+    assert!(
+        !bindings.contains("gc: &mut crate::__rt::"),
+        "unexpected `__rt::` in trait signature:\n{bindings}"
+    );
 }
 
 #[test]
@@ -1132,4 +1139,392 @@ fn generated_files_are_deterministic_and_snapshot_clean() {
         "glue_default_lib_rs",
         &ws1.generated_files[Path::new("generated/glue_default/src/lib.rs")]
     );
+}
+
+#[test]
+fn bep092_ergonomics_pruning_sdk_symlink_and_umbrella_cargo_checks() {
+    use baml_rust_workspace::{
+        UmbrellaCrateSpec, UmbrellaDep, extract_patch_sections, generate_umbrella_crate,
+    };
+
+    // Build a `baml` prelude meta with:
+    // - `baml.panics.DivisionByZero` (is_panic = true -> MUST be kept)
+    // - `baml.UnusedStdlibClass` (unreachable -> MUST be pruned!)
+    // - `baml.json.json` (baml.json alias -> owned `Json`)
+    let mut baml_meta = make_baml_prelude_meta();
+    let root_items = baml_meta.rows.types.entry(vec![]).or_default();
+    root_items.insert(
+        Name::new("UnusedStdlibClass"),
+        ExportedType::Class {
+            qtn: WireName::qualified(DepSlot::SELF, vec![], Name::new("UnusedStdlibClass")),
+            body: ExportedClassBody::Fields(vec![(
+                Name::new("unused_field"),
+                Ty::Int,
+                ExportedFieldAttrs::default(),
+            )]),
+            methods: Vec::new(),
+            generic_params: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            is_panic: false,
+        },
+    );
+
+    // Local types:
+    // 0: Pattern (`rust class`)
+    // 1: MatchReport { pattern: Pattern, score: int } -> generic `Owned<Arc<Pattern>>` on BOTH input & output!
+    // 2: ParseError { message: string } -> single-message error helpers (`Owned::new`, `from_display`, `Display`, `Error`)
+    // 3: Point { x: int, label: string } -> `Fields<'a>` & `SetFields<'s>`
+    // 4 (import): `baml.json.json`
+    let local_types = vec![
+        LocalTypeDef {
+            namespace: vec![],
+            name: Name::new("Pattern"),
+            decl: LocalTypeDecl::Class(make_class_decl(
+                vec![],
+                Some(RustClassMeta { crate_name: None }),
+                false,
+                0,
+            )),
+        },
+        LocalTypeDef {
+            namespace: vec![],
+            name: Name::new("MatchReport"),
+            decl: LocalTypeDecl::Class(make_class_decl(
+                vec![
+                    make_field(
+                        "pattern",
+                        TyTemplate::Class(TypeDefId::new(0), Box::new([])),
+                    ),
+                    make_field("score", TyTemplate::Int),
+                ],
+                None,
+                false,
+                0,
+            )),
+        },
+        LocalTypeDef {
+            namespace: vec![],
+            name: Name::new("ParseError"),
+            decl: LocalTypeDecl::Class(make_class_decl(
+                vec![make_field("message", TyTemplate::String)],
+                None,
+                false,
+                0,
+            )),
+        },
+        LocalTypeDef {
+            namespace: vec![],
+            name: Name::new("Point"),
+            decl: LocalTypeDecl::Class(make_class_decl(
+                vec![
+                    make_field("x", TyTemplate::Int),
+                    make_field("label", TyTemplate::String),
+                ],
+                None,
+                false,
+                0,
+            )),
+        },
+    ];
+    let imported_types = vec![TypeDefRef::new(WireName::qualified(
+        DepSlot(1),
+        vec![Name::new("json")],
+        Name::new("json"),
+    ))];
+
+    let int_or_str_opt = TyTemplate::Union(Box::new([
+        TyTemplate::Int,
+        TyTemplate::String,
+        TyTemplate::Null,
+    ]));
+
+    let funcs = vec![
+        // Concrete union `int | string | null` -> `Option<ParseTokenReturn>` + single-message error
+        make_rust_fn(
+            FuncKey::Free(WireName::qualified(
+                DepSlot::SELF,
+                vec![],
+                Name::new("parse_token"),
+            )),
+            None,
+            RustDirectives::NONE,
+            &["input"],
+            vec![TyTemplate::String],
+            int_or_str_opt,
+            TyTemplate::Class(TypeDefId::new(2), Box::new([])),
+            &[],
+        ),
+        // Owned `Json` for `baml.json` + zero-copy `SmallStr`/`BytesLease` in `OwnedAsync`
+        make_rust_fn(
+            FuncKey::Free(WireName::qualified(
+                DepSlot::SELF,
+                vec![],
+                Name::new("process_json"),
+            )),
+            None,
+            RustDirectives::NONE.with(RustDirective::Async),
+            &["tag", "payload", "doc"],
+            vec![
+                TyTemplate::String,
+                TyTemplate::Uint8Array,
+                TyTemplate::TypeAlias(TypeDefId::new(4)),
+            ],
+            TyTemplate::TypeAlias(TypeDefId::new(4)),
+            TyTemplate::Never,
+            &[],
+        ),
+        // Unified `Arc<Pattern>` on BOTH input & output (`MatchReport::Owned<Arc<Pattern>>`)
+        make_rust_fn(
+            FuncKey::Free(WireName::qualified(
+                DepSlot::SELF,
+                vec![],
+                Name::new("make_report"),
+            )),
+            None,
+            RustDirectives::NONE,
+            &["pat"],
+            vec![TyTemplate::Class(TypeDefId::new(0), Box::new([]))],
+            TyTemplate::Class(TypeDefId::new(1), Box::new([])),
+            TyTemplate::Never,
+            &[],
+        ),
+        make_rust_fn(
+            FuncKey::Free(WireName::qualified(
+                DepSlot::SELF,
+                vec![],
+                Name::new("inspect_report"),
+            )),
+            None,
+            RustDirectives::NONE,
+            &["report"],
+            vec![TyTemplate::Class(TypeDefId::new(1), Box::new([]))],
+            TyTemplate::Class(TypeDefId::new(1), Box::new([])),
+            TyTemplate::Never,
+            &[],
+        ),
+        // GC function using `Point::fields`, `Point::set_fields`, and `Pattern::{instance, borrow, share}`
+        make_rust_fn(
+            FuncKey::Free(WireName::qualified(
+                DepSlot::SELF,
+                vec![],
+                Name::new("gc_ops"),
+            )),
+            None,
+            RustDirectives::NONE.with(RustDirective::Gc),
+            &["pt", "pat"],
+            vec![
+                TyTemplate::Class(TypeDefId::new(3), Box::new([])),
+                TyTemplate::Class(TypeDefId::new(0), Box::new([])),
+            ],
+            TyTemplate::Class(TypeDefId::new(3), Box::new([])),
+            TyTemplate::Never,
+            &[],
+        ),
+    ];
+
+    let bcu = BcuModule {
+        meta_digest: Digest::default(),
+        compiler_version: "0.0.0-test".to_string(),
+        dependencies: vec![Locator::Prelude(LangPackage::Baml)],
+        files: Vec::new(),
+        file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
+        type_defs: SymbolTable::from_parts(local_types, imported_types),
+        globals: SymbolTable::new(),
+        funcs: SymbolTable::from_parts(funcs, Vec::new()),
+        impl_rules: Vec::new(),
+        global_init_order: Vec::new(),
+        init_func: None,
+        test_init: None,
+        well_known_types: Vec::new(),
+    };
+
+    // 1. Verify portable SDK symlink mode (`RuntimeDepSpec::SdkSymlink`) + idempotency + `.gitignore`.
+    let sdk_crates_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("crates dir")
+        .to_path_buf();
+    let sdk_opts = CodegenOptions::with_sdk_symlink(sdk_crates_dir.clone());
+    let sdk_ws = generate_workspace("ergo_pkg", &bcu, &[&baml_meta], &sdk_opts)
+        .expect("generate_workspace with SdkSymlink succeeds");
+    assert!(
+        sdk_ws.generated_files[Path::new("generated/common_bindings/Cargo.toml")]
+            .contains("path = \"../.sdk/baml_native_rt\"")
+    );
+    let sdk_tmp = TempDir::new().unwrap();
+    let sdk_native_dir = sdk_tmp.path().join("baml_native");
+    let sr1 = sync_workspace_to_disk(&sdk_native_dir, &sdk_ws).expect("sdk sync 1");
+    assert!(!sr1.written.is_empty());
+    assert_eq!(
+        fs::read_to_string(sdk_native_dir.join(".gitignore")).unwrap(),
+        "generated/\ntarget/\n"
+    );
+    assert_eq!(
+        fs::read_link(sdk_native_dir.join("generated/.sdk")).unwrap(),
+        sdk_crates_dir
+    );
+    let sr2 = sync_workspace_to_disk(&sdk_native_dir, &sdk_ws).expect("sdk sync 2");
+    assert!(
+        sr2.written.is_empty(),
+        "expected 0 writes on second sdk sync: {sr2:?}"
+    );
+    assert!(
+        sr2.removed.is_empty(),
+        "expected 0 removals on second sdk sync: {sr2:?}"
+    );
+
+    // 2. Generate with workspace `baml_native_rt` path and run a REAL `cargo check --offline --workspace`!
+    let opts = default_test_opts();
+    let ws = generate_workspace("ergo_pkg", &bcu, &[&baml_meta], &opts)
+        .expect("generate_workspace succeeds");
+
+    // Verify common_bindings pruning: UnusedStdlibClass is pruned, DivisionByZero is kept!
+    let common_src = &ws.generated_files[Path::new("generated/common_bindings/src/lib.rs")];
+    assert!(
+        !common_src.contains("UnusedStdlibClass"),
+        "unreachable dep type must be pruned from common_bindings"
+    );
+    assert!(common_src.contains("DivisionByZero"));
+    assert!(common_src.contains("pub enum ParseTokenReturn"));
+    assert!(common_src.contains("pub fn from_display"));
+    assert!(common_src.contains("pub struct Fields<'a>"));
+    assert!(common_src.contains("pub struct SetFields<'s>"));
+
+    // Verify feature forwarding in Cargo.toml
+    let common_toml = &ws.generated_files[Path::new("generated/common_bindings/Cargo.toml")];
+    assert!(common_toml.contains("tokio = [\"baml_native_rt/tokio\"]"));
+    assert!(common_toml.contains("serde = [\"baml_native_rt/serde\"]"));
+
+    let bindings_toml = &ws.generated_files[Path::new("generated/bindings_default/Cargo.toml")];
+    assert!(
+        bindings_toml.contains(
+            "serde = [\"baml_native_rt/serde\", \"baml_common_bindings_ergo_pkg/serde\"]"
+        )
+    );
+
+    // Verify zero `__rt::*` and zero `RustClassBacking` in scaffold!
+    let bindings_default = &ws.generated_files[Path::new("generated/bindings_default/src/lib.rs")];
+    assert!(
+        bindings_default.contains("type Pattern: crate::Pattern::Methods;"),
+        "associated rust class type must be bounded on crate::<Cls>::Methods:\n{bindings_default}"
+    );
+
+    let scaffold = &ws.scaffold_files[Path::new("crates/default/src/lib.rs")];
+    assert!(
+        !scaffold.contains("__rt::"),
+        "scaffold leaked __rt:::\n{scaffold}"
+    );
+    assert!(!scaffold.contains("RustClassBacking"));
+
+    // Sync to disk, write real impl exercising `f(g(x))` with `MatchReport::Owned<Arc<Pattern>>`,
+    // `ParseError::Owned::new/from_display`, `Option<ParseTokenReturn>`, `Json`, `StrLease`/`BytesLease`,
+    // `Point::fields`/`set_fields`, and `Pattern::{instance, borrow, share}`, then run `cargo check`!
+    let tmp = TempDir::new().unwrap();
+    let native_dir = tmp.path().join("baml_native");
+    sync_workspace_to_disk(&native_dir, &ws).expect("sync");
+
+    // Replace scaffold with real implementation testing EVERY ergonomic API!
+    let real_impl = r#"
+use std::sync::Arc;
+use baml_bindings::{
+    BytesLease, Gc, Json, MatchReport, OwnedThrow, Panic, ParseError, ParseTokenReturn,
+    Pattern as PatternMod, Point, Root, StrLease,
+};
+
+pub struct Functions;
+pub struct Pattern(pub String);
+
+impl PatternMod::Methods for Pattern {}
+
+impl baml_bindings::Functions for Functions {
+    type Pattern = Pattern;
+
+    fn parse_token(input: &str) -> Result<Option<ParseTokenReturn>, OwnedThrow<ParseError::Owned>> {
+        if input.is_empty() {
+            return Ok(None);
+        }
+        if let Ok(n) = input.parse::<i64>() {
+            return Ok(Some(ParseTokenReturn::Int(n)));
+        }
+        if input == "err" {
+            return Err(ParseError::Owned::new("bad token").into());
+        }
+        if input == "disp" {
+            let _: &dyn std::error::Error = &ParseError::Owned::from_display(404);
+            return Err(ParseError::Owned::from_display("display err").into());
+        }
+        Ok(Some(ParseTokenReturn::String(input.to_owned())))
+    }
+
+    async fn process_json(tag: StrLease, payload: BytesLease, doc: Json) -> Json {
+        let _s: &str = &tag;
+        let _b: &[u8] = &payload;
+        doc
+    }
+
+    fn make_report(pat: &Pattern) -> MatchReport::Owned<Arc<Pattern>> {
+        MatchReport::Owned {
+            pattern: Arc::new(Pattern(pat.0.clone())),
+            score: 100,
+        }
+    }
+
+    fn inspect_report(
+        report: MatchReport::Owned<Arc<Pattern>>,
+    ) -> MatchReport::Owned<Arc<Pattern>> {
+        // Proves `f(g(x))` typechecks seamlessly with unified `Arc<Pattern>`!
+        let rebuilt = Self::make_report(&report.pattern);
+        rebuilt
+    }
+
+    fn gc_ops<'s>(
+        gc: &mut Gc<'s>,
+        pt: Root<'s, Point::Instance>,
+        pat: Root<'s, PatternMod::Instance>,
+    ) -> Result<Root<'s, Point::Instance>, Panic<'s>> {
+        let f = Point::fields(gc.as_ref(&pt));
+        let x: i64 = f.x();
+        let _lbl: &str = f.label();
+        let new_lbl = gc.alloc_str("updated");
+        Point::set_fields(&pt).set_x(gc, x + 1).set_label(gc, new_lbl);
+        let p_ref: &Pattern = PatternMod::borrow(gc, &pat);
+        let _p_arc: Arc<Pattern> = PatternMod::share(gc, &pat);
+        let _inst = PatternMod::instance(gc, Pattern(p_ref.0.clone()));
+        Ok(pt)
+    }
+}
+"#;
+    fs::write(native_dir.join("crates/default/src/lib.rs"), real_impl).unwrap();
+    run_cargo_check_offline(&native_dir);
+
+    // 5. Verify umbrella crate generation + `[patch.*]` extraction!
+    let sample_manifest =
+        "[workspace]\nmembers = [\"crates/*\"]\n\n[patch.crates-io]\nfoo = { path = \"../foo\" }\n";
+    let patches = extract_patch_sections(sample_manifest).expect("patch extracted");
+    assert!(patches.contains("[patch.crates-io]"));
+    assert!(patches.contains("foo = { path = \"../foo\" }"));
+
+    let umbrella_dir = tmp.path().join("umbrella");
+    let spec = UmbrellaCrateSpec {
+        crate_name: "baml_native_umbrella".to_string(),
+        deps: vec![UmbrellaDep {
+            package_name: "baml_glue_ergo_pkg_default".to_string(),
+            path: native_dir.join("generated/glue_default"),
+        }],
+        patch_sections: Some(patches),
+    };
+    let generated_umbrella = generate_umbrella_crate(&umbrella_dir, &spec).expect("umbrella");
+    assert!(
+        generated_umbrella
+            .cargo_toml
+            .contains("crate-type = [\"staticlib\"]")
+    );
+    assert!(generated_umbrella.cargo_toml.contains("[patch.crates-io]"));
+    assert!(
+        generated_umbrella
+            .lib_rs
+            .contains("extern crate glue_0_baml_glue_ergo_pkg_default;")
+    );
+    assert!(umbrella_dir.join("Cargo.toml").exists());
+    assert!(umbrella_dir.join("src/lib.rs").exists());
 }

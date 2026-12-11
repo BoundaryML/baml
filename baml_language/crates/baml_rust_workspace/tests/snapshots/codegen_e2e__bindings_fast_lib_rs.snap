@@ -16,9 +16,15 @@ expression: "&ws1.generated_files[Path::new(\"generated/bindings_fast/src/lib.rs
 pub use ::baml_common_bindings_my_pkg::__rt;
 pub use ::baml_common_bindings_my_pkg::{
     Any, Array, ArrayBuilder, AsyncCx, AsyncGc, AsyncGcThrow, AsyncPanic, AsyncRoot,
-    AsyncThrown, AsyncType, BigInt, Bigint, Bytes, BytesLease, FromBaml, Func, Gc,
-    GcThrow, Map, MapBuilder, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking,
-    SmallStr, Str, Thrown, ToBaml, Type, ValueKind,
+    AsyncThrown, AsyncType, BigInt, Bigint, BlockingPool, BlockingTask, Bytes,
+    BytesLease, Call0Error, Call0Future, CancelFlag, FromBaml, Func, Gc, GcThrow, Json,
+    Map, MapBuilder, OwnedPanic, OwnedThrow, Panic, Ref, Root, RustClassBacking, Str,
+    StrLease, Thrown, ToBaml, Type, TypeKind, ValueKind, is_cancelled, spawn_blocking,
+    spawn_blocking_cancellable,
+};
+#[cfg(feature = "tokio")]
+pub use ::baml_common_bindings_my_pkg::{
+    TokioBridge, TokioTask, tokio_spawn, tokio_spawn_blocking,
 };
 pub use ::baml_common_bindings_my_pkg::Boxed;
 pub use ::baml_common_bindings_my_pkg::IoError;
@@ -29,7 +35,7 @@ pub use ::baml_common_bindings_my_pkg::RuntimeOnlyHandle;
 pub use ::baml_common_bindings_my_pkg::Status;
 pub mod Point {
     pub use ::baml_common_bindings_my_pkg::Point::*;
-    pub trait Rust {
+    pub trait Methods {
         fn dist_sq(this: crate::Point::Owned) -> i64;
     }
 }
@@ -43,23 +49,68 @@ pub mod baml {
     }
 }
 pub mod math {
-    pub trait Rust {
+    pub trait Functions {
         fn fast_mul(a: i64, b: i64) -> i64;
     }
     pub mod Counter {
         pub use ::baml_common_bindings_my_pkg::math::Counter::*;
-        pub trait Rust: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
+        pub trait Methods: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
             fn new(start: i64) -> Self;
             fn inc(&self, delta: i64) -> i64;
             fn load(
                 &self,
-                tag: ::std::string::String,
+                tag: crate::StrLease,
             ) -> impl ::core::future::Future<
                 Output = ::core::result::Result<
                     ::std::string::String,
                     crate::OwnedThrow<crate::IoError::Owned>,
                 >,
             > + ::core::marker::Send;
+        }
+        #[inline]
+        pub fn instance<
+            's,
+            __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+            T: self::Methods,
+        >(gc: &mut __G, value: T) -> ::baml_native_rt::Root<'s, Instance> {
+            unsafe extern "C" {
+                static __baml_class_17_h0000000000000000_1_4_math_7_Counter: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::alloc_rust_instance_unchecked(
+                    gc.as_mut(),
+                    __baml_class_17_h0000000000000000_1_4_math_7_Counter,
+                    value,
+                )
+            }
+        }
+        #[inline]
+        pub fn borrow<'a, 's, T: self::Methods>(
+            gc: &'a ::baml_native_rt::Gc<'s>,
+            root: &::baml_native_rt::Root<'s, Instance>,
+        ) -> &'a T {
+            unsafe { ::baml_native_rt::__glue::borrow_rust_root(gc, root) }
+        }
+        #[inline]
+        pub fn share<'s, T: self::Methods>(
+            gc: &::baml_native_rt::Gc<'s>,
+            root: &::baml_native_rt::Root<'s, Instance>,
+        ) -> ::std::sync::Arc<T> {
+            unsafe { ::baml_native_rt::__glue::share_rust_root(gc, root) }
+        }
+        #[inline]
+        pub fn borrow_async<'a, 's, 'gc, T: self::Methods>(
+            gc: &'a ::baml_native_rt::AsyncGc<'s, 'gc>,
+            root: &::baml_native_rt::AsyncRoot<'s, Instance>,
+        ) -> &'a T {
+            unsafe { ::baml_native_rt::__glue::borrow_rust_async(gc, root) }
+        }
+        #[inline]
+        pub fn share_async<'s, 'gc, T: self::Methods>(
+            gc: &::baml_native_rt::AsyncGc<'s, 'gc>,
+            root: &::baml_native_rt::AsyncRoot<'s, Instance>,
+        ) -> ::std::sync::Arc<T> {
+            unsafe { ::baml_native_rt::__glue::share_rust_async(gc, root) }
         }
     }
 }

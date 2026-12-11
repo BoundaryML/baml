@@ -25,23 +25,27 @@
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow};
 use baml_bcu::{FuncId, FuncKey, mir::MirFunctionKind};
-use baml_db::{ProjectDatabase, ProjectDiagnostics};
+use baml_db::{ProjectDatabase, ProjectDiagnostics, SourceRoot};
 use baml_exec::{PACK_SECTION_NAME, PackEnvelope, validate_help_param, validate_help_param_names};
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use bex_engine::BexEngine;
 use bex_vm_types::types::Program;
 use clap::Args;
+use serde::Serialize;
 use sys_native::SysOpsExt;
 
 use crate::{
+    ExitCode,
     commands::release_version,
-    output::{Command, CommandContext, Outcome},
+    native_build::{NativeBuildConfig, NativeBuildOutcome, NativeBuildProfile},
+    output::{Command, CommandContext, Outcome, Report, Style},
     project_load::{resolve_standalone_file, validate_file_project_flags, workspace_db},
     reporter::Reporter,
 };
@@ -120,14 +124,29 @@ pub struct PackArgs {
     #[arg(long, help_heading = "Build options")]
     pub native: bool,
 
+    /// Build a shared library (`.so`, `.dylib`, or `.dll`) instead of an
+    /// executable (requires `--native`, needs no `main` entrypoint).
+    #[arg(long, help_heading = "Build options")]
+    pub shared: bool,
+
+    /// Materialize `baml_native/generated/` Rust bindings and scaffolds without
+    /// invoking Cargo or linking (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    pub codegen_only: bool,
+
+    /// Continue building native Rust extensions even when fresh `todo!()`
+    /// scaffolds were just written (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    pub allow_todo: bool,
+
     /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
     /// `--native` linking.
-    #[arg(long, value_name = "PATH", help_heading = "Build options")]
+    #[arg(long, value_name = "PATH", hide = true)]
     pub runtime_lib: Option<PathBuf>,
 
     /// Directory containing prebuilt native stdlib static archives
     /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
-    #[arg(long, value_name = "DIR", help_heading = "Build options")]
+    #[arg(long, value_name = "DIR", hide = true)]
     pub std_lib_dir: Option<PathBuf>,
 
     /// The global `--project-dir`, set by [`Command::run`].
@@ -136,6 +155,37 @@ pub struct PackArgs {
 
     #[arg(short = 'e', long = "expression", value_name = "EXPR", hide = true)]
     pub expression: Option<String>,
+}
+
+/// Structured output emitted by `baml pack` under `--output-format json`.
+///
+/// In `text` mode, `pack` reports status solely via `stderr` (`Reporter`), so
+/// [`Report::text`] is a no-op.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum PackReport {
+    Silent,
+    Artifact {
+        artifact_path: PathBuf,
+        kind: &'static str,
+        target: String,
+        backend: &'static str,
+        size_bytes: u64,
+    },
+    CodegenOnly {
+        generated_dir: PathBuf,
+        scaffolded_crates: Vec<String>,
+    },
+}
+
+impl Report for PackReport {
+    fn is_silent(&self) -> bool {
+        matches!(self, Self::Silent)
+    }
+
+    fn text(&self, _out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// One resolved entry point baked into a packed binary.
@@ -148,29 +198,29 @@ struct ResolvedPackTarget {
     subcommand_name: String,
 }
 
-/// One resolved entry point for `baml pack --native`, resolved directly from
-/// [`LinkedMirProgram`] without instantiating [`BexEngine`].
+/// One resolved entry point for `baml pack --native` / `baml run --native`,
+/// resolved directly from [`LinkedMirProgram`] without instantiating [`BexEngine`].
 #[derive(Debug, Clone)]
-struct ResolvedNativeTarget {
-    func_id: FuncId,
-    qualified_name: String,
-    display_name: String,
-    subcommand_name: String,
-    is_root_pkg: bool,
+pub(crate) struct ResolvedNativeTarget {
+    pub(crate) func_id: FuncId,
+    pub(crate) qualified_name: String,
+    pub(crate) display_name: String,
+    pub(crate) subcommand_name: String,
+    pub(crate) is_root_pkg: bool,
 }
 
 impl Command for PackArgs {
-    type Output = ();
+    type Output = PackReport;
 
-    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<PackReport>> {
         let mut args = self.clone();
         args.project_dir.clone_from(&cx.project_dir);
-        args.run_with_reporter(&Reporter::new()).map(Outcome::ok)
+        args.run_with_reporter(&Reporter::new())
     }
 }
 
 impl PackArgs {
-    fn run_with_reporter(&self, reporter: &Reporter) -> Result<()> {
+    fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         self.validate_flags()?;
         if self.native {
             return self.run_native(reporter);
@@ -280,85 +330,149 @@ impl PackArgs {
             "Finished",
             format!("{} [{label}, {}]", output_path.display(), target_triple),
         );
-        Ok(())
+        let size_bytes = std::fs::metadata(&output_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: output_path,
+            kind: "executable",
+            target: target_triple.to_string(),
+            backend: "vm",
+            size_bytes,
+        }))
     }
 
     /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
-    /// link `.o` + `libbex2_runtime.a` -> standalone executable.
-    fn run_native(&self, reporter: &Reporter) -> Result<()> {
-        let (linked, needs_format_hint) = self.load_and_compile_linked_mir()?;
+    /// link `.o` + optional BEP-092 umbrella archive + `libbex2_runtime.a` ->
+    /// standalone executable.
+    fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        if self.codegen_only {
+            let (db, package, needs_format_hint) = self.load_and_check_for_native()?;
+            if needs_format_hint {
+                reporter.warning(crate::run_command::FORMAT_HINT);
+            }
+            reporter.spin("Generating", "native Rust bindings");
+            let result = crate::native_build::sync_codegen_only(&db, package)?;
+            reporter.finish("Finished", result.generated_dir.display().to_string());
+            return Ok(Outcome::ok(PackReport::CodegenOnly {
+                generated_dir: result.generated_dir,
+                scaffolded_crates: result.scaffolded_crates,
+            }));
+        }
+
+        let (db, package, linked, needs_format_hint) = self.load_and_compile_linked_mir()?;
         if needs_format_hint {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
 
-        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
-        for target in &targets {
-            let (_, lf) = linked.func(target.func_id);
-            if let Some(sig) = &lf.body.signature {
-                validate_help_param_names(
-                    &target.qualified_name,
-                    sig.param_names.iter().map(String::as_str),
-                )?;
-            }
-        }
-
-        let label = native_label_for(&targets);
-        reporter.spin("Packaging", &label);
-        let target_triple = self.resolved_target_triple()?;
+        let target_triple_owned = self.resolved_native_target_triple()?;
+        let target_triple = target_triple_owned.as_str();
         let basename = self.resolve_output_basename()?;
-        let output_path = self
-            .output
-            .clone()
-            .unwrap_or_else(|| default_output_path(&basename, target_triple));
 
-        let runtime_lib =
-            crate::native_link::resolve_runtime_lib(self.runtime_lib.as_deref(), target_triple)?;
+        let (output_kind, pack_mode, roots, label, output_path) = if self.shared {
+            let root_all = baml_cranelift::CompileRoots::root_package(&linked);
+            let (roots, label) = if self.target.is_none() && self.functions.is_empty() {
+                (root_all, basename.clone())
+            } else {
+                let (_, targets) = self.resolve_native_targets(&linked)?;
+                let label = native_label_for(&targets);
+                let roots = baml_cranelift::CompileRoots {
+                    funcs: targets.iter().map(|t| t.func_id).collect(),
+                    types: root_all.types,
+                    globals: root_all.globals,
+                };
+                (roots, label)
+            };
+            let output_path = self
+                .output
+                .clone()
+                .unwrap_or_else(|| default_shared_output_path(&basename, target_triple));
+            (
+                crate::native_link::NativeOutputKind::SharedLibrary,
+                None,
+                roots,
+                label,
+                output_path,
+            )
+        } else {
+            let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+            for target in &targets {
+                let (_, lf) = linked.func(target.func_id);
+                if let Some(sig) = &lf.body.signature {
+                    validate_help_param_names(
+                        &target.qualified_name,
+                        sig.param_names.iter().map(String::as_str),
+                    )?;
+                }
+            }
+            let label = native_label_for(&targets);
+            let output_path = self
+                .output
+                .clone()
+                .unwrap_or_else(|| default_output_path(&basename, target_triple));
+            let roots = baml_cranelift::CompileRoots {
+                funcs: targets.iter().map(|t| t.func_id).collect(),
+                types: Vec::new(),
+                globals: Vec::new(),
+            };
+            (
+                crate::native_link::NativeOutputKind::Executable,
+                Some(pack_mode),
+                roots,
+                label,
+                output_path,
+            )
+        };
 
-        let roots = baml_cranelift::CompileRoots {
-            funcs: targets.iter().map(|t| t.func_id).collect(),
-            types: Vec::new(),
-            globals: Vec::new(),
+        reporter.spin("Packaging", &label);
+
+        let config = NativeBuildConfig {
+            target_triple,
+            profile: NativeBuildProfile::Release,
+            runtime_lib: self.runtime_lib.as_deref(),
+            std_lib_dir: self.std_lib_dir.as_deref(),
+            allow_todo: self.allow_todo,
+            reporter,
         };
-        let options = baml_cranelift::CompileOptions {
-            opt_level: crate::project_session::CLI_OPT_LEVEL,
-            profile: baml_cranelift::RuntimeProfile::Release,
-            emit_clif: false,
-            emit_disassembly: false,
-        };
-        let cranelift_target = baml_cranelift::TargetTriple(target_triple.to_string());
-        let native_obj = baml_cranelift::compile(
+        match crate::native_build::build_native_artifact(
+            &db,
+            package,
             &linked,
             &roots,
-            Some(&pack_mode),
-            &cranelift_target,
-            &options,
-        )
-        .map_err(|e| anyhow!("native compilation failed: {e}"))?;
-
-        let std_libs = crate::native_link::resolve_std_libs(
-            native_obj.needed_rust_crates.iter().map(String::as_str),
-            self.std_lib_dir.as_deref(),
-            &runtime_lib,
-            target_triple,
-        )?;
-
-        crate::native_link::link_executable(
-            &native_obj,
-            &runtime_lib,
-            &std_libs,
+            pack_mode.as_ref(),
             &output_path,
-            target_triple,
-        )?;
-
-        reporter.finish(
-            "Finished",
-            format!(
-                "{} [{label}, {}, native]",
-                output_path.display(),
-                target_triple
-            ),
-        );
-        Ok(())
+            output_kind,
+            &config,
+        )? {
+            NativeBuildOutcome::Built {
+                output_path,
+                size_bytes,
+            } => {
+                let (kind, mode_tag) = if self.shared {
+                    ("shared-library", "native, shared")
+                } else {
+                    ("executable", "native")
+                };
+                reporter.finish(
+                    "Finished",
+                    format!(
+                        "{} [{label}, {}, {mode_tag}]",
+                        output_path.display(),
+                        target_triple
+                    ),
+                );
+                Ok(Outcome::ok(PackReport::Artifact {
+                    artifact_path: output_path,
+                    kind,
+                    target: target_triple.to_string(),
+                    backend: "native",
+                    size_bytes,
+                }))
+            }
+            NativeBuildOutcome::Scaffolded { .. } => {
+                Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
+            }
+        }
     }
 
     /// Validate flag combinations the clap-side `Args` derive can't catch.
@@ -375,6 +489,15 @@ impl PackArgs {
                  `--native` compiles and links a standalone executable directly \
                  without embedding a pack host binary."
             );
+        }
+        if self.shared && !self.native {
+            crate::usage_bail!("`--shared` can only be used with `--native`.");
+        }
+        if self.codegen_only && !self.native {
+            crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
+        }
+        if self.allow_todo && !self.native {
+            crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
         }
         if self.runtime_lib.is_some() && !self.native {
             crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
@@ -413,6 +536,13 @@ impl PackArgs {
         match self.target_triple.as_deref() {
             Some(target) => validate_release_target_triple(target),
             None => release_host_target_triple(),
+        }
+    }
+
+    fn resolved_native_target_triple(&self) -> Result<String> {
+        match self.target_triple.as_deref() {
+            Some(target) => Ok(validate_release_target_triple(target)?.to_string()),
+            None => Ok(crate::native_link::host_target_triple()),
         }
     }
 
@@ -489,20 +619,17 @@ impl PackArgs {
         Ok((session.db, package, program, needs_format_hint))
     }
 
-    fn load_and_compile_linked_mir(&self) -> Result<(LinkedMirProgram, bool)> {
+    fn load_and_check_for_native(&self) -> Result<(ProjectDatabase, SourceRoot, bool)> {
         if let Some(file) = self.file.as_deref() {
             let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
             db.exclude_tests(package);
             let diagnostics = ProjectDiagnostics::collect(&db);
-            let world = crate::check_command::checked_world(
+            let _ = crate::check_command::checked_world(
                 &diagnostics,
                 package,
-                "cannot pack: compilation errors found",
+                "cannot generate native bindings: compilation errors found",
             )?;
-            let linked = world
-                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            return Ok((linked, needs_format_hint));
+            return Ok((db, package, needs_format_hint));
         }
 
         let mut session =
@@ -514,15 +641,54 @@ impl PackArgs {
         let package = session.package;
         session.db.exclude_tests(package);
         let diagnostics = ProjectDiagnostics::collect(&session.db);
-        let world = crate::check_command::checked_world(
+        let _ = crate::check_command::checked_world(
             &diagnostics,
             package,
-            "cannot pack: compilation errors found",
+            "cannot generate native bindings: compilation errors found",
         )?;
-        let linked = world
-            .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        Ok((linked, needs_format_hint))
+        Ok((session.db, package, needs_format_hint))
+    }
+
+    fn load_and_compile_linked_mir(
+        &self,
+    ) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
+        if let Some(file) = self.file.as_deref() {
+            let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
+            db.exclude_tests(package);
+            let linked = {
+                let diagnostics = ProjectDiagnostics::collect(&db);
+                let world = crate::check_command::checked_world(
+                    &diagnostics,
+                    package,
+                    "cannot pack: compilation errors found",
+                )?;
+                world
+                    .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))?
+            };
+            return Ok((db, package, linked, needs_format_hint));
+        }
+
+        let mut session =
+            crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
+        if session.is_empty() {
+            anyhow::bail!("no `.baml` files found in {}", session.root().display());
+        }
+        let needs_format_hint = session.needs_format_hint();
+        let package = session.package;
+        session.db.exclude_tests(package);
+        let linked = {
+            let diagnostics = ProjectDiagnostics::collect(&session.db);
+            let world = crate::check_command::checked_world(
+                &diagnostics,
+                package,
+                "cannot pack: compilation errors found",
+            )?;
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+        Ok((session.db, package, linked, needs_format_hint))
     }
 
     /// Resolve native targets directly against [`LinkedMirProgram`], matching
@@ -739,7 +905,7 @@ fn native_label_for(targets: &[ResolvedNativeTarget]) -> String {
     }
 }
 
-fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
+pub(crate) fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
     let root = linked.package(linked.root_package);
     let mut packages = Vec::with_capacity(1 + root.edges.len());
     packages.push((root.display_name.as_str(), linked.root_package, true));
@@ -796,7 +962,7 @@ fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarg
     out
 }
 
-fn find_native_callable(
+pub(crate) fn find_native_callable(
     callables: &[ResolvedNativeTarget],
     query: &str,
 ) -> Result<Option<ResolvedNativeTarget>> {
@@ -839,7 +1005,7 @@ fn find_native_callable(
     }
 }
 
-fn resolve_one_native(
+pub(crate) fn resolve_one_native(
     callables: &[ResolvedNativeTarget],
     func: &str,
 ) -> Result<ResolvedNativeTarget> {
@@ -1000,6 +1166,26 @@ fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
     path
 }
 
+fn default_shared_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
+    if target_triple.ends_with("windows-msvc") {
+        let mut path = PathBuf::from(default_basename);
+        if path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
+            path.set_extension("dll");
+        }
+        return path;
+    }
+    let ext = if target_triple.contains("apple-darwin") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let stem = default_basename
+        .strip_prefix("lib")
+        .unwrap_or(default_basename);
+    let stem = stem.strip_suffix(&format!(".{ext}")).unwrap_or(stem);
+    PathBuf::from(format!("lib{stem}.{ext}"))
+}
+
 fn write_executable(
     host_bytes: &[u8],
     data: &[u8],
@@ -1062,6 +1248,9 @@ mod tests {
             target_triple: None,
             host_binary: None,
             native: false,
+            shared: false,
+            codegen_only: false,
+            allow_todo: false,
             runtime_lib: None,
             std_lib_dir: None,
             project_dir: None,
@@ -1782,7 +1971,7 @@ function main() -> int { add(1, 2) }
         let mut args = pack_args();
         args.native = true;
         args.file = Some(file);
-        let (linked, _) = args.load_and_compile_linked_mir().unwrap();
+        let (_, _, linked, _) = args.load_and_compile_linked_mir().unwrap();
 
         // Default to `main`.
         let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
@@ -1817,5 +2006,59 @@ function main() -> int { add(1, 2) }
         let msg = format!("{err}");
         assert!(msg.contains("Did you mean"), "{msg}");
         assert!(msg.contains("mul"), "{msg}");
+    }
+
+    #[test]
+    fn test_pack_shared_requires_native_and_parses_with_target() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: PackArgs,
+        }
+
+        let mut args = pack_args();
+        args.shared = true;
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--shared"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+
+        let parsed = Wrapper::try_parse_from([
+            "baml-pack",
+            "--native",
+            "--shared",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ])
+        .unwrap();
+        assert!(parsed.args.native);
+        assert!(parsed.args.shared);
+        assert_eq!(
+            parsed.args.target_triple.as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        parsed.args.validate_flags().unwrap();
+    }
+
+    #[test]
+    fn test_default_shared_output_path_matches_target() {
+        assert_eq!(
+            default_shared_output_path("my_pkg", "x86_64-unknown-linux-gnu"),
+            PathBuf::from("libmy_pkg.so")
+        );
+        assert_eq!(
+            default_shared_output_path("libmy_pkg", "aarch64-unknown-linux-musl"),
+            PathBuf::from("libmy_pkg.so")
+        );
+        assert_eq!(
+            default_shared_output_path("my_pkg", "aarch64-apple-darwin"),
+            PathBuf::from("libmy_pkg.dylib")
+        );
+        assert_eq!(
+            default_shared_output_path("my_pkg", "x86_64-pc-windows-msvc"),
+            PathBuf::from("my_pkg.dll")
+        );
     }
 }

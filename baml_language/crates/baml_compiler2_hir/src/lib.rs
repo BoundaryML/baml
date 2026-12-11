@@ -171,8 +171,14 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 .join(".")
         )
     };
+    let is_stdlib = package.root.kind(db) == baml_base::SourceRootKind::Stdlib;
     let (mut items, diagnostics, env_var_refs) =
-        baml_compiler2_ast::lower_tree::lower_file(&tree, Some(path.as_path()), Some(&test_owner));
+        baml_compiler2_ast::lower_tree::lower_file_with_stdlib(
+            &tree,
+            Some(path.as_path()),
+            Some(&test_owner),
+            is_stdlib,
+        );
     if package.root.exclude_tests(db) {
         // Both test forms lower into a per-file registrar and the global that
         // holds it. Remove them before

@@ -18,8 +18,8 @@ use crate::{
         TraitOwner, TraitPlan,
     },
     ty_render::{
-        RustClassRender, render_async_rooted_ty, render_owned_ty, render_rooted_ty,
-        render_to_raw_expr, render_trait_method_signature,
+        MarshalContext, RenderStyle, RustClassRender, render_async_rooted_ty, render_owned_ty,
+        render_rooted_ty, render_to_raw_expr, render_trait_method_signature, render_type_path,
     },
 };
 
@@ -90,11 +90,59 @@ pub(crate) fn emit_bindings_cargo_toml(
          edition = \"2024\"\n\
          publish = false\n\
          \n\
+         [features]\n\
+         default = []\n\
+         tokio = [\"baml_native_rt/tokio\", \"{}/tokio\"]\n\
+         serde = [\"baml_native_rt/serde\", \"{}/serde\"]\n\
+         \n\
          [dependencies]\n\
          baml_native_rt = {rt_dep}\n\
          {} = {{ path = \"../common_bindings\" }}\n",
-        crate_plan.bindings_pkg_name, plan.common_pkg_name
+        crate_plan.bindings_pkg_name,
+        plan.common_pkg_name,
+        plan.common_pkg_name,
+        plan.common_pkg_name
     )
+}
+
+/// Computes top-level names claimed by user/dep modules or types at the bindings root,
+/// so `ty_render` only falls back to `__rt::` when shadowed.
+pub(crate) fn compute_root_claimed(
+    plan: &RustWorkspacePlan,
+    crate_plan: &CratePlan,
+) -> BTreeSet<String> {
+    let mut claimed = BTreeSet::new();
+    for def in plan.common_types.values() {
+        let path = match def {
+            PlannedTypeDef::Class { path, .. }
+            | PlannedTypeDef::Enum { path, .. }
+            | PlannedTypeDef::LiteralEnum { path, .. }
+            | PlannedTypeDef::LiteralUnit { path, .. }
+            | PlannedTypeDef::ConcreteUnion { path, .. } => path,
+        };
+        if let Some(first) = path.modules.first() {
+            claimed.insert(first.clone());
+        } else {
+            claimed.insert(path.name.clone());
+        }
+    }
+    for tp in &crate_plan.traits {
+        match &tp.owner {
+            TraitOwner::Namespace(ns) => {
+                if let Some(first) = ns.first() {
+                    claimed.insert(first.clone());
+                }
+            }
+            TraitOwner::Class { path, .. } => {
+                if let Some(first) = path.modules.first() {
+                    claimed.insert(first.clone());
+                } else {
+                    claimed.insert(path.name.clone());
+                }
+            }
+        }
+    }
+    claimed
 }
 
 /// Emit `generated/bindings_<crate>/src/lib.rs`.
@@ -130,7 +178,8 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
             PlannedTypeDef::Class { path, .. }
             | PlannedTypeDef::Enum { path, .. }
             | PlannedTypeDef::LiteralEnum { path, .. }
-            | PlannedTypeDef::LiteralUnit { path, .. } => path,
+            | PlannedTypeDef::LiteralUnit { path, .. }
+            | PlannedTypeDef::ConcreteUnion { path, .. } => path,
         };
         root_node.insert_common_item(&path.modules, &path.name);
     }
@@ -151,57 +200,131 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
 
     root_node.deduplicate();
 
+    let root_claimed: BTreeSet<String> = root_node
+        .submodules
+        .keys()
+        .cloned()
+        .chain(root_node.common_direct_items.iter().cloned())
+        .collect();
+
+    let style = RenderStyle {
+        is_stdlib: plan.is_stdlib,
+        shadowed: &root_claimed,
+    };
+
     let body = render_merged_node(
+        plan,
         crate_root,
+        style,
         user_root,
         &quote! { ::#common_ident },
         &root_node,
     );
 
-    let root_claimed: BTreeSet<&str> = root_node
-        .submodules
-        .keys()
-        .map(String::as_str)
-        .chain(root_node.common_direct_items.iter().map(String::as_str))
+    let common_reexport_names: &[&str] = if plan.is_stdlib {
+        &[
+            "Any",
+            "Array",
+            "ArrayBuilder",
+            "AsyncCx",
+            "AsyncGc",
+            "AsyncGcThrow",
+            "AsyncPanic",
+            "AsyncRoot",
+            "AsyncThrown",
+            "AsyncType",
+            "BigInt",
+            "Bigint",
+            "Bytes",
+            "BytesLease",
+            "FromBaml",
+            "Func",
+            "Gc",
+            "GcThrow",
+            "Map",
+            "MapBuilder",
+            "OwnedPanic",
+            "OwnedThrow",
+            "Panic",
+            "Ref",
+            "Root",
+            "RustClassBacking",
+            "SmallStr",
+            "Str",
+            "Thrown",
+            "ToBaml",
+            "Type",
+            "ValueKind",
+        ]
+    } else {
+        &[
+            "Any",
+            "Array",
+            "ArrayBuilder",
+            "AsyncCx",
+            "AsyncGc",
+            "AsyncGcThrow",
+            "AsyncPanic",
+            "AsyncRoot",
+            "AsyncThrown",
+            "AsyncType",
+            "BigInt",
+            "Bigint",
+            "BlockingPool",
+            "BlockingTask",
+            "Bytes",
+            "BytesLease",
+            "Call0Error",
+            "Call0Future",
+            "CancelFlag",
+            "FromBaml",
+            "Func",
+            "Gc",
+            "GcThrow",
+            "Json",
+            "Map",
+            "MapBuilder",
+            "OwnedPanic",
+            "OwnedThrow",
+            "Panic",
+            "Ref",
+            "Root",
+            "RustClassBacking",
+            "Str",
+            "StrLease",
+            "Thrown",
+            "ToBaml",
+            "Type",
+            "TypeKind",
+            "ValueKind",
+            "is_cancelled",
+            "spawn_blocking",
+            "spawn_blocking_cancellable",
+        ]
+    };
+    let common_reexports: Vec<proc_macro2::Ident> = common_reexport_names
+        .iter()
+        .copied()
+        .filter(|name| !root_claimed.contains(*name))
+        .map(rust_ident)
         .collect();
-    let common_reexports: Vec<proc_macro2::Ident> = [
-        "Any",
-        "Array",
-        "ArrayBuilder",
-        "AsyncCx",
-        "AsyncGc",
-        "AsyncGcThrow",
-        "AsyncPanic",
-        "AsyncRoot",
-        "AsyncThrown",
-        "AsyncType",
-        "BigInt",
-        "Bigint",
-        "Bytes",
-        "BytesLease",
-        "FromBaml",
-        "Func",
-        "Gc",
-        "GcThrow",
-        "Map",
-        "MapBuilder",
-        "OwnedPanic",
-        "OwnedThrow",
-        "Panic",
-        "Ref",
-        "Root",
-        "RustClassBacking",
-        "SmallStr",
-        "Str",
-        "Thrown",
-        "ToBaml",
-        "Type",
-        "ValueKind",
+
+    let tokio_reexports: Vec<proc_macro2::Ident> = [
+        "TokioBridge",
+        "TokioTask",
+        "tokio_spawn",
+        "tokio_spawn_blocking",
     ]
     .into_iter()
-    .filter(|name| !root_claimed.contains(name))
+    .filter(|name| !root_claimed.contains(*name))
     .map(rust_ident)
     .collect();
+    let tokio_reexport_stmt = (!plan.is_stdlib && !tokio_reexports.is_empty()).then(|| {
+        quote! {
+            #[cfg(feature = "tokio")]
+            pub use ::#common_ident::{#(#tokio_reexports),*};
+        }
+    });
 
     let allow_attr = if allow_workspace_lints {
         quote! {
@@ -240,6 +363,7 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
         pub use ::#common_ident::__rt;
 
         pub use ::#common_ident::{#(#common_reexports),*};
+        #tokio_reexport_stmt
 
         #body
     };
@@ -251,7 +375,9 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
 }
 
 fn render_merged_node(
+    plan: &RustWorkspacePlan,
     crate_root: &TokenStream,
+    style: RenderStyle<'_>,
     user_root: Option<&TokenStream>,
     common_path: &TokenStream,
     node: &MergedNode<'_>,
@@ -270,17 +396,91 @@ fn render_merged_node(
     if let Some(tp) = node.trait_plan {
         // Emit any per-function multi-error enums next to the trait.
         for func in &tp.methods {
-            if let Some(err_enum) = render_error_enum(crate_root, func) {
+            if let Some(err_enum) = render_error_enum(crate_root, style, func) {
                 items.push(err_enum);
             }
         }
-        items.push(render_trait_def(crate_root, user_root, tp));
+        items.push(render_trait_def(crate_root, style, user_root, tp));
+
+        // Emit `T: self::Methods` helpers (`instance`, `borrow`, `share`, `borrow_async`,
+        // `share_async`) on every `rust class` owned by this crate so authors never
+        // need manual `impl RustClassBacking`.
+        if !plan.is_stdlib
+            && let TraitOwner::Class {
+                path,
+                is_rust_class: true,
+            } = &tp.owner
+            && let Some(PlannedTypeDef::Class { symbol_name, .. }) = plan.common_types.get(path)
+        {
+            let cls_sym = rust_ident(symbol_name);
+            items.push(quote! {
+                #[inline]
+                pub fn instance<
+                    's,
+                    __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>,
+                    T: self::Methods,
+                >(
+                    gc: &mut __G,
+                    value: T,
+                ) -> ::baml_native_rt::Root<'s, Instance> {
+                    unsafe extern "C" {
+                        static #cls_sym: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_rust_instance_unchecked(
+                            gc.as_mut(),
+                            #cls_sym,
+                            value,
+                        )
+                    }
+                }
+
+                #[inline]
+                pub fn borrow<'a, 's, T: self::Methods>(
+                    gc: &'a ::baml_native_rt::Gc<'s>,
+                    root: &::baml_native_rt::Root<'s, Instance>,
+                ) -> &'a T {
+                    unsafe { ::baml_native_rt::__glue::borrow_rust_root(gc, root) }
+                }
+
+                #[inline]
+                pub fn share<'s, T: self::Methods>(
+                    gc: &::baml_native_rt::Gc<'s>,
+                    root: &::baml_native_rt::Root<'s, Instance>,
+                ) -> ::std::sync::Arc<T> {
+                    unsafe { ::baml_native_rt::__glue::share_rust_root(gc, root) }
+                }
+
+                #[inline]
+                pub fn borrow_async<'a, 's, 'gc, T: self::Methods>(
+                    gc: &'a ::baml_native_rt::AsyncGc<'s, 'gc>,
+                    root: &::baml_native_rt::AsyncRoot<'s, Instance>,
+                ) -> &'a T {
+                    unsafe { ::baml_native_rt::__glue::borrow_rust_async(gc, root) }
+                }
+
+                #[inline]
+                pub fn share_async<'s, 'gc, T: self::Methods>(
+                    gc: &::baml_native_rt::AsyncGc<'s, 'gc>,
+                    root: &::baml_native_rt::AsyncRoot<'s, Instance>,
+                ) -> ::std::sync::Arc<T> {
+                    unsafe { ::baml_native_rt::__glue::share_rust_async(gc, root) }
+                }
+            });
+        }
     }
 
     for (sub_name, sub_node) in &node.submodules {
         let sub_ident = rust_ident(sub_name);
         let child_common_path = quote! { #common_path::#sub_ident };
-        let sub_body = render_merged_node(crate_root, user_root, &child_common_path, sub_node);
+        let sub_body = render_merged_node(
+            plan,
+            crate_root,
+            style,
+            user_root,
+            &child_common_path,
+            sub_node,
+        );
         items.push(quote! {
             pub mod #sub_ident {
                 #sub_body
@@ -293,6 +493,7 @@ fn render_merged_node(
 
 fn render_trait_def(
     crate_root: &TokenStream,
+    style: RenderStyle<'_>,
     user_root: Option<&TokenStream>,
     tp: &TraitPlan,
 ) -> TokenStream {
@@ -310,11 +511,18 @@ fn render_trait_def(
         None => {
             let assoc_types: Vec<TokenStream> = tp
                 .same_crate_rust_classes
-                .values()
-                .map(|assoc_name| {
+                .iter()
+                .map(|(cls_path, assoc_name)| {
                     let assoc_ident = rust_ident(assoc_name);
-                    quote! {
-                        type #assoc_ident: ::core::marker::Send + ::core::marker::Sync + 'static;
+                    if style.is_stdlib {
+                        quote! {
+                            type #assoc_ident: ::core::marker::Send + ::core::marker::Sync + 'static;
+                        }
+                    } else {
+                        let cls_mod = render_type_path(crate_root, cls_path);
+                        quote! {
+                            type #assoc_ident: #cls_mod::Methods;
+                        }
                     }
                 })
                 .collect();
@@ -329,20 +537,29 @@ fn render_trait_def(
     };
 
     let method_sigs = tp.methods.iter().map(|func| {
-        let sig = render_trait_method_signature(crate_root, rc_render, None, func, false);
+        let sig = render_trait_method_signature(crate_root, style, rc_render, None, func, false);
         quote! { #sig; }
     });
 
+    let trait_ident = if style.is_stdlib {
+        rust_ident("Rust")
+    } else {
+        match &tp.owner {
+            TraitOwner::Namespace(_) => rust_ident("Functions"),
+            TraitOwner::Class { .. } => rust_ident("Methods"),
+        }
+    };
+
     if is_rust_class {
         quote! {
-            pub trait Rust: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
+            pub trait #trait_ident: ::core::marker::Sized + ::core::marker::Send + ::core::marker::Sync + 'static {
                 #(#assoc_types)*
                 #(#method_sigs)*
             }
         }
     } else {
         quote! {
-            pub trait Rust {
+            pub trait #trait_ident {
                 #(#assoc_types)*
                 #(#method_sigs)*
             }
@@ -350,7 +567,11 @@ fn render_trait_def(
     }
 }
 
-fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<TokenStream> {
+fn render_error_enum(
+    crate_root: &TokenStream,
+    style: RenderStyle<'_>,
+    func: &PlannedRustFn,
+) -> Option<TokenStream> {
     let ThrowsPlan::Union {
         enum_name,
         variants,
@@ -370,7 +591,7 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
 
             for v in variants {
                 let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_rooted_ty(crate_root, &v.ty);
+                let v_ty = render_rooted_ty(crate_root, style, &v.ty);
                 variant_defs.push(quote! { #v_ident(#v_ty) });
                 from_impls.push(quote! {
                     impl<'s> ::core::convert::From<#v_ty> for #enum_ident<'s> {
@@ -434,7 +655,7 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
 
             for v in variants {
                 let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_async_rooted_ty(crate_root, &v.ty);
+                let v_ty = render_async_rooted_ty(crate_root, style, &v.ty);
                 variant_defs.push(quote! { #v_ident(#v_ty) });
                 from_impls.push(quote! {
                     impl<'s> ::core::convert::From<#v_ty> for #enum_ident<'s> {
@@ -506,8 +727,13 @@ fn render_error_enum(crate_root: &TokenStream, func: &PlannedRustFn) -> Option<T
 
             for v in variants {
                 let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_owned_ty(crate_root, RustClassRender::Forbidden, &v.ty);
-                let to_raw = render_to_raw_expr(&v.ty, None, &quote! { ctx }, &quote! { err });
+                let v_ty = render_owned_ty(crate_root, style, RustClassRender::Forbidden, &v.ty);
+                let to_raw = render_to_raw_expr(
+                    &v.ty,
+                    MarshalContext::PlainCommon,
+                    &quote! { ctx },
+                    &quote! { err },
+                );
                 variant_defs.push(quote! { #v_ident(#v_ty) });
                 from_impls.push(quote! {
                     impl ::core::convert::From<#v_ty> for #enum_ident {

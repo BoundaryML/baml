@@ -1,6 +1,6 @@
 //! Shared Rust type rendering from [`PlannedTy`] for all emitters.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -13,7 +13,7 @@ use crate::{
 /// How owned-mode same-crate `rust class` types are rendered in Rust signatures.
 #[derive(Clone, Copy)]
 pub(crate) enum RustClassRender<'a> {
-    /// Same-crate `rust class`es are not allowed in this context (e.g. `common_bindings`).
+    /// Same-crate `rust class`es are not allowed in this context (e.g. non-generic `common_bindings`).
     Forbidden,
     /// Single-crate mode / scaffolds: render directly under `user_root` (e.g. `crate::fs::File`).
     DirectCrate(&'a TokenStream),
@@ -23,6 +23,38 @@ pub(crate) enum RustClassRender<'a> {
         enclosing: Option<&'a TypePath>,
         assoc_names: &'a BTreeMap<TypePath, String>,
     },
+    /// Generic `C::Owned<__R0, ...>` struct definition inside `common_bindings`.
+    GenericParams(&'a BTreeMap<TypePath, proc_macro2::Ident>),
+}
+
+/// Position of an owned parameter for zero-copy borrowing / leasing rules.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ParamMode {
+    /// Top-level `OwnedSync` parameter: `&str`, `&[u8]`, `&RustClass`.
+    SyncTopLevel,
+    /// Top-level `OwnedAsync` parameter: `StrLease`, `BytesLease`, `Arc<RustClass>`.
+    AsyncTopLevel,
+    /// Nested inside `Vec`, `Option`, tuple, map, or struct: `String`, `Vec<u8>`, `Arc<RustClass>`.
+    Nested,
+}
+
+/// Rendering mode distinguishing user packages (`!is_stdlib`, full ergonomic API)
+/// from first-party stdlib packages (`is_stdlib`, preserving checked-in `std_*` shapes).
+#[derive(Clone, Copy)]
+pub(crate) struct RenderStyle<'a> {
+    pub(crate) is_stdlib: bool,
+    pub(crate) shadowed: &'a BTreeSet<String>,
+}
+
+/// Render a runtime type name under `root`, falling back to `#root::__rt::#name`
+/// for stdlib crates or when a root-level user type shadows `name`.
+pub(crate) fn rt_ty(root: &TokenStream, style: RenderStyle<'_>, name: &str) -> TokenStream {
+    let ident = rust_ident(name);
+    if style.is_stdlib || style.shadowed.contains(name) {
+        quote! { #root::__rt::#ident }
+    } else {
+        quote! { #root::#ident }
+    }
 }
 
 /// Render a [`TypePath`] under `root` (e.g. `crate` or `baml_bindings`).
@@ -52,58 +84,87 @@ fn render_rust_class_ty(rc_render: RustClassRender<'_>, path: &TypePath) -> Toke
                 quote! { Self::#assoc_ident }
             }
         }
+        RustClassRender::GenericParams(map) => {
+            let ident = map
+                .get(path)
+                .unwrap_or_else(|| panic!("missing generic param for rust class {path:?}"));
+            quote! { #ident }
+        }
     }
 }
 
-/// Render a [`PlannedTy`] in its **owned parameter** form (`is_sync_top_level` enables
-/// zero-copy `&str`, `&[u8]`, and `&RustClass` borrows; nested/async `rust class`es use `Arc<T>`).
+/// Render a [`PlannedTy`] in its **owned parameter** form.
 pub(crate) fn render_owned_param_ty(
     root: &TokenStream,
+    style: RenderStyle<'_>,
     rc_render: RustClassRender<'_>,
-    is_sync_top_level: bool,
+    mode: ParamMode,
     ty: &PlannedTy,
 ) -> TokenStream {
     match ty {
-        PlannedTy::String if is_sync_top_level => quote! { &str },
-        PlannedTy::Uint8Array if is_sync_top_level => quote! { &[u8] },
+        PlannedTy::String if mode == ParamMode::SyncTopLevel => quote! { &str },
+        PlannedTy::String if mode == ParamMode::AsyncTopLevel => rt_ty(
+            root,
+            style,
+            if style.is_stdlib {
+                "SmallStr"
+            } else {
+                "StrLease"
+            },
+        ),
+        PlannedTy::Uint8Array if mode == ParamMode::SyncTopLevel => quote! { &[u8] },
+        PlannedTy::Uint8Array if mode == ParamMode::AsyncTopLevel => {
+            rt_ty(root, style, "BytesLease")
+        }
         PlannedTy::Class {
             path,
             is_rust_class: true,
             ..
         } => {
             let cls_ty = render_rust_class_ty(rc_render, path);
-            if is_sync_top_level {
+            if mode == ParamMode::SyncTopLevel {
                 quote! { &#cls_ty }
             } else {
                 quote! { ::std::sync::Arc<#cls_ty> }
             }
         }
         PlannedTy::List(inner) => {
-            let inner_ty = render_owned_param_ty(root, rc_render, false, inner);
+            let inner_ty = render_owned_param_ty(root, style, rc_render, ParamMode::Nested, inner);
             quote! { ::std::vec::Vec<#inner_ty> }
         }
         PlannedTy::Map { key, value } => {
-            let k = render_owned_param_ty(root, rc_render, false, key);
-            let v = render_owned_param_ty(root, rc_render, false, value);
+            let k = render_owned_param_ty(root, style, rc_render, ParamMode::Nested, key);
+            let v = render_owned_param_ty(root, style, rc_render, ParamMode::Nested, value);
             quote! { ::std::vec::Vec<(#k, #v)> }
         }
         PlannedTy::Tuple(elems) => render_tuple(
             elems
                 .iter()
-                .map(|e| render_owned_param_ty(root, rc_render, false, e)),
+                .map(|e| render_owned_param_ty(root, style, rc_render, ParamMode::Nested, e)),
         ),
         PlannedTy::Option(inner) => {
-            let inner_ty = render_owned_param_ty(root, rc_render, false, inner);
+            let inner_ty = render_owned_param_ty(root, style, rc_render, ParamMode::Nested, inner);
             quote! { ::core::option::Option<#inner_ty> }
         }
-        other => render_owned_ty(root, rc_render, other),
+        other => render_owned_ty_inner(root, style, rc_render, mode == ParamMode::Nested, other),
     }
 }
 
 /// Render a [`PlannedTy`] in its **owned** form (return type & `Owned` struct fields).
 pub(crate) fn render_owned_ty(
     root: &TokenStream,
+    style: RenderStyle<'_>,
     rc_render: RustClassRender<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
+    render_owned_ty_inner(root, style, rc_render, false, ty)
+}
+
+fn render_owned_ty_inner(
+    root: &TokenStream,
+    style: RenderStyle<'_>,
+    rc_render: RustClassRender<'_>,
+    in_container: bool,
     ty: &PlannedTy,
 ) -> TokenStream {
     match ty {
@@ -114,33 +175,62 @@ pub(crate) fn render_owned_ty(
         PlannedTy::Never => quote! { ::core::convert::Infallible },
         PlannedTy::String => quote! { ::std::string::String },
         PlannedTy::Uint8Array => quote! { ::std::vec::Vec<u8> },
-        PlannedTy::Bigint => quote! { #root::__rt::BigInt },
+        PlannedTy::Bigint => rt_ty(root, style, "BigInt"),
+        PlannedTy::Json => rt_ty(root, style, "Json"),
         PlannedTy::Enum { path, .. }
         | PlannedTy::LiteralEnum(path)
-        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
+        | PlannedTy::LiteralUnit(path)
+        | PlannedTy::ConcreteUnion(path) => render_type_path(root, path),
         PlannedTy::Class {
             path,
             is_rust_class: true,
             ..
-        } => render_rust_class_ty(rc_render, path),
-        PlannedTy::Class { path, .. } => {
+        } => {
+            let cls_ty = render_rust_class_ty(rc_render, path);
+            if matches!(rc_render, RustClassRender::GenericParams(_)) {
+                cls_ty
+            } else if in_container && !style.is_stdlib {
+                quote! { ::std::sync::Arc<#cls_ty> }
+            } else {
+                cls_ty
+            }
+        }
+        PlannedTy::Class {
+            path,
+            owned_rust_class_params,
+            ..
+        } => {
             let p = render_type_path(root, path);
-            quote! { #p::Owned }
+            if owned_rust_class_params.is_empty() {
+                quote! { #p::Owned }
+            } else {
+                let args = owned_rust_class_params.iter().map(|rc_path| {
+                    let cls_ty = render_rust_class_ty(rc_render, rc_path);
+                    if matches!(rc_render, RustClassRender::GenericParams(_)) {
+                        cls_ty
+                    } else {
+                        quote! { ::std::sync::Arc<#cls_ty> }
+                    }
+                });
+                quote! { #p::Owned<#(#args),*> }
+            }
         }
         PlannedTy::List(inner) => {
-            let inner_ty = render_owned_ty(root, rc_render, inner);
+            let inner_ty = render_owned_ty_inner(root, style, rc_render, true, inner);
             quote! { ::std::vec::Vec<#inner_ty> }
         }
         PlannedTy::Map { key, value } => {
-            let k = render_owned_ty(root, rc_render, key);
-            let v = render_owned_ty(root, rc_render, value);
+            let k = render_owned_ty_inner(root, style, rc_render, true, key);
+            let v = render_owned_ty_inner(root, style, rc_render, true, value);
             quote! { ::std::vec::Vec<(#k, #v)> }
         }
-        PlannedTy::Tuple(elems) => {
-            render_tuple(elems.iter().map(|e| render_owned_ty(root, rc_render, e)))
-        }
+        PlannedTy::Tuple(elems) => render_tuple(
+            elems
+                .iter()
+                .map(|e| render_owned_ty_inner(root, style, rc_render, true, e)),
+        ),
         PlannedTy::Option(inner) => {
-            let inner_ty = render_owned_ty(root, rc_render, inner);
+            let inner_ty = render_owned_ty_inner(root, style, rc_render, true, inner);
             quote! { ::core::option::Option<#inner_ty> }
         }
         PlannedTy::TypeHandle | PlannedTy::Func { .. } | PlannedTy::Any => {
@@ -150,16 +240,20 @@ pub(crate) fn render_owned_ty(
 }
 
 /// Render a [`PlannedTy`] as a **marker** type `M` (used inside `Root<'s, M>`, `Array<M>`, etc.).
-pub(crate) fn render_marker_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream {
+pub(crate) fn render_marker_ty(
+    root: &TokenStream,
+    style: RenderStyle<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
     match ty {
         PlannedTy::Int => quote! { i64 },
         PlannedTy::Float => quote! { f64 },
         PlannedTy::Bool => quote! { bool },
         PlannedTy::Null => quote! { () },
         PlannedTy::Never => quote! { ::core::convert::Infallible },
-        PlannedTy::String => quote! { #root::__rt::Str },
-        PlannedTy::Uint8Array => quote! { #root::__rt::Bytes },
-        PlannedTy::Bigint => quote! { #root::__rt::Bigint },
+        PlannedTy::String => rt_ty(root, style, "Str"),
+        PlannedTy::Uint8Array => rt_ty(root, style, "Bytes"),
+        PlannedTy::Bigint => rt_ty(root, style, "Bigint"),
         PlannedTy::Enum { path, .. }
         | PlannedTy::LiteralEnum(path)
         | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
@@ -168,31 +262,43 @@ pub(crate) fn render_marker_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStrea
             quote! { #p::Instance }
         }
         PlannedTy::List(inner) => {
-            let m = render_marker_ty(root, inner);
-            quote! { #root::__rt::Array<#m> }
+            let arr = rt_ty(root, style, "Array");
+            let m = render_marker_ty(root, style, inner);
+            quote! { #arr<#m> }
         }
         PlannedTy::Map { key, value } => {
-            let k = render_marker_ty(root, key);
-            let v = render_marker_ty(root, value);
-            quote! { #root::__rt::Map<#k, #v> }
+            let map = rt_ty(root, style, "Map");
+            let k = render_marker_ty(root, style, key);
+            let v = render_marker_ty(root, style, value);
+            quote! { #map<#k, #v> }
         }
-        PlannedTy::Tuple(elems) => render_tuple(elems.iter().map(|e| render_marker_ty(root, e))),
+        PlannedTy::Tuple(elems) => {
+            render_tuple(elems.iter().map(|e| render_marker_ty(root, style, e)))
+        }
         PlannedTy::Option(inner) => {
-            let m = render_marker_ty(root, inner);
+            let m = render_marker_ty(root, style, inner);
             quote! { ::core::option::Option<#m> }
         }
-        PlannedTy::TypeHandle => quote! { #root::__rt::Type<'static> },
-        PlannedTy::Func { params, ret } => {
-            let args = render_tuple(params.iter().map(|p| render_marker_ty(root, p)));
-            let r = render_marker_ty(root, ret);
-            quote! { #root::__rt::Func<#args, #r> }
+        PlannedTy::TypeHandle => {
+            let ty_t = rt_ty(root, style, "Type");
+            quote! { #ty_t<'static> }
         }
-        PlannedTy::Any => quote! { #root::__rt::Any },
+        PlannedTy::Func { params, ret } => {
+            let func_t = rt_ty(root, style, "Func");
+            let args = render_tuple(params.iter().map(|p| render_marker_ty(root, style, p)));
+            let r = render_marker_ty(root, style, ret);
+            quote! { #func_t<#args, #r> }
+        }
+        PlannedTy::Json | PlannedTy::ConcreteUnion(_) | PlannedTy::Any => rt_ty(root, style, "Any"),
     }
 }
 
 /// Render a [`PlannedTy`] in its **sync rooted (`'s`)** form for sync `//rust:gc` parameters & returns.
-pub(crate) fn render_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream {
+pub(crate) fn render_rooted_ty(
+    root: &TokenStream,
+    style: RenderStyle<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
     match ty {
         PlannedTy::Int => quote! { i64 },
         PlannedTy::Float => quote! { f64 },
@@ -202,21 +308,29 @@ pub(crate) fn render_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStrea
         PlannedTy::Enum { path, .. }
         | PlannedTy::LiteralEnum(path)
         | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
-        PlannedTy::TypeHandle => quote! { #root::__rt::Type<'s> },
+        PlannedTy::TypeHandle => {
+            let ty_t = rt_ty(root, style, "Type");
+            quote! { #ty_t<'s> }
+        }
         PlannedTy::Option(inner) => {
-            let inner_rooted = render_rooted_ty(root, inner);
+            let inner_rooted = render_rooted_ty(root, style, inner);
             quote! { ::core::option::Option<#inner_rooted> }
         }
         other => {
-            let marker = render_marker_ty(root, other);
-            quote! { #root::__rt::Root<'s, #marker> }
+            let root_t = rt_ty(root, style, "Root");
+            let marker = render_marker_ty(root, style, other);
+            quote! { #root_t<'s, #marker> }
         }
     }
 }
 
 /// Render a [`PlannedTy`] in its **async rooted (`'s`)** form (`AsyncRoot`/`AsyncType`)
 /// for `//rust:gc` + `//rust:async` parameters & returns (`NB-85`).
-pub(crate) fn render_async_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> TokenStream {
+pub(crate) fn render_async_rooted_ty(
+    root: &TokenStream,
+    style: RenderStyle<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
     match ty {
         PlannedTy::Int => quote! { i64 },
         PlannedTy::Float => quote! { f64 },
@@ -226,24 +340,26 @@ pub(crate) fn render_async_rooted_ty(root: &TokenStream, ty: &PlannedTy) -> Toke
         PlannedTy::Enum { path, .. }
         | PlannedTy::LiteralEnum(path)
         | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
-        PlannedTy::TypeHandle => quote! { #root::__rt::AsyncType<'s> },
+        PlannedTy::TypeHandle => {
+            let ty_t = rt_ty(root, style, "AsyncType");
+            quote! { #ty_t<'s> }
+        }
         PlannedTy::Option(inner) => {
-            let inner_rooted = render_async_rooted_ty(root, inner);
+            let inner_rooted = render_async_rooted_ty(root, style, inner);
             quote! { ::core::option::Option<#inner_rooted> }
         }
         other => {
-            let marker = render_marker_ty(root, other);
-            quote! { #root::__rt::AsyncRoot<'s, #marker> }
+            let root_t = rt_ty(root, style, "AsyncRoot");
+            let marker = render_marker_ty(root, style, other);
+            quote! { #root_t<'s, #marker> }
         }
     }
 }
 
 /// Render the full Rust method signature (params + return type) for a [`PlannedRustFn`].
-///
-/// `error_enum_prefix` is the module path where a generated `<FnName>Error` enum lives
-/// (e.g. empty inside the trait's own module, or `baml_bindings::ns` inside a scaffold).
 pub(crate) fn render_trait_method_signature(
     root: &TokenStream,
+    style: RenderStyle<'_>,
     rc_render: RustClassRender<'_>,
     error_enum_prefix: Option<&TokenStream>,
     func: &PlannedRustFn,
@@ -265,30 +381,42 @@ pub(crate) fn render_trait_method_signature(
     }
     match func.mode {
         CallMode::GcSync => {
-            params_ts.push(quote! { gc: &mut #root::__rt::Gc<'s> });
+            let gc_t = rt_ty(root, style, "Gc");
+            params_ts.push(quote! { gc: &mut #gc_t<'s> });
         }
         CallMode::GcAsync => {
-            params_ts.push(quote! { cx: &mut #root::__rt::AsyncCx<'s> });
+            let cx_t = rt_ty(root, style, "AsyncCx");
+            params_ts.push(quote! { cx: &mut #cx_t<'s> });
         }
         CallMode::OwnedSync { .. } | CallMode::OwnedAsync => {}
     }
     if is_gc {
+        let ty_t = if is_async {
+            rt_ty(root, style, "AsyncType")
+        } else {
+            rt_ty(root, style, "Type")
+        };
         for (idx, tp) in func.type_param_names.iter().enumerate() {
             let tp_ident = rust_ident(&format!("type_param_{}_{}", idx, tp.to_ascii_lowercase()));
-            if is_async {
-                params_ts.push(quote! { #tp_ident: #root::__rt::AsyncType<'s> });
-            } else {
-                params_ts.push(quote! { #tp_ident: #root::__rt::Type<'s> });
-            }
+            params_ts.push(quote! { #tp_ident: #ty_t<'s> });
         }
     }
     for param in &func.params {
         let p_ident = rust_ident(&param.name);
         let p_ty = match func.mode {
-            CallMode::OwnedSync { .. } => render_owned_param_ty(root, rc_render, true, &param.ty),
-            CallMode::OwnedAsync => render_owned_param_ty(root, rc_render, false, &param.ty),
-            CallMode::GcSync => render_rooted_ty(root, &param.ty),
-            CallMode::GcAsync => render_async_rooted_ty(root, &param.ty),
+            CallMode::OwnedSync { .. } => {
+                render_owned_param_ty(root, style, rc_render, ParamMode::SyncTopLevel, &param.ty)
+            }
+            CallMode::OwnedAsync => {
+                let pm = if style.is_stdlib {
+                    ParamMode::Nested
+                } else {
+                    ParamMode::AsyncTopLevel
+                };
+                render_owned_param_ty(root, style, rc_render, pm, &param.ty)
+            }
+            CallMode::GcSync => render_rooted_ty(root, style, &param.ty),
+            CallMode::GcAsync => render_async_rooted_ty(root, style, &param.ty),
         };
         params_ts.push(quote! { #p_ident: #p_ty });
     }
@@ -296,11 +424,11 @@ pub(crate) fn render_trait_method_signature(
     let ok_ty = if func.returns_own_rust_class {
         quote! { Self }
     } else if func.mode == CallMode::GcAsync {
-        render_async_rooted_ty(root, &func.return_ty)
+        render_async_rooted_ty(root, style, &func.return_ty)
     } else if func.mode == CallMode::GcSync {
-        render_rooted_ty(root, &func.return_ty)
+        render_rooted_ty(root, style, &func.return_ty)
     } else {
-        render_owned_ty(root, rc_render, &func.return_ty)
+        render_owned_ty(root, style, rc_render, &func.return_ty)
     };
 
     let output_ty = match (func.mode, &func.throws) {
@@ -312,15 +440,15 @@ pub(crate) fn render_trait_method_signature(
             quote! { ::core::result::Result<#ok_ty, #root::AsyncPanic<'s>> }
         }
         (CallMode::OwnedSync { .. } | CallMode::OwnedAsync, ThrowsPlan::Single(err_ty)) => {
-            let e = render_owned_ty(root, RustClassRender::Forbidden, err_ty);
+            let e = render_owned_ty(root, style, RustClassRender::Forbidden, err_ty);
             quote! { ::core::result::Result<#ok_ty, #root::OwnedThrow<#e>> }
         }
         (CallMode::GcSync, ThrowsPlan::Single(err_ty)) => {
-            let e = render_rooted_ty(root, err_ty);
+            let e = render_rooted_ty(root, style, err_ty);
             quote! { ::core::result::Result<#ok_ty, #root::GcThrow<'s, #e>> }
         }
         (CallMode::GcAsync, ThrowsPlan::Single(err_ty)) => {
-            let e = render_async_rooted_ty(root, err_ty);
+            let e = render_async_rooted_ty(root, style, err_ty);
             quote! { ::core::result::Result<#ok_ty, #root::AsyncGcThrow<'s, #e>> }
         }
         (
@@ -370,10 +498,7 @@ fn render_tuple(mut iter: impl ExactSizeIterator<Item = TokenStream>) -> TokenSt
     }
 }
 
-/// Whether `ty` contains a `Map` (which shares Rust type `Vec<(K, V)>` with
-/// `List<(K, V)>`), a tuple of arity `> 2`, or a same-crate `rust class`,
-/// requiring explicit structural marshaling instead of bare `FromRawVal`/`ToRawVal`
-/// trait dispatch.
+/// Whether `ty` requires structural marshaling instead of bare `__FromRawVal`/`__ToRawVal`.
 pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
     match ty {
         PlannedTy::Map { .. }
@@ -381,16 +506,39 @@ pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
             is_rust_class: true,
             ..
         } => true,
+        PlannedTy::Class {
+            owned_rust_class_params,
+            ..
+        } => !owned_rust_class_params.is_empty(),
         PlannedTy::List(inner) | PlannedTy::Option(inner) => needs_custom_marshal(inner),
         PlannedTy::Tuple(elems) => elems.len() > 2 || elems.iter().any(needs_custom_marshal),
         _ => false,
     }
 }
 
+/// How same-crate `rust class` leaves are decoded/encoded inside structural marshalers.
+#[derive(Clone, Copy)]
+pub(crate) enum MarshalContext<'a> {
+    /// Normal non-generic `common_bindings` (no `rust class`es allowed).
+    PlainCommon,
+    /// Inside `Owned::__from_raw_with` / `__to_raw_with` in `common_bindings`:
+    /// delegates each `rust class` leaf to callback `f_i(ctx, val)`.
+    GenericCommon {
+        bindings_root: &'a TokenStream,
+        rc_callbacks: &'a BTreeMap<TypePath, proc_macro2::Ident>,
+    },
+    /// Inside `glue_<crate>`: concrete `user_root` and `bindings_root` are known.
+    Glue {
+        bindings_root: &'a TokenStream,
+        user_root: &'a TokenStream,
+        is_stdlib: bool,
+    },
+}
+
 /// Render an expression decoding `raw_expr: RawVal` into an owned Rust value of `ty`.
 pub(crate) fn render_from_raw_expr(
     ty: &PlannedTy,
-    user_root: Option<&TokenStream>,
+    mctx: MarshalContext<'_>,
     ctx_expr: &TokenStream,
     raw_expr: &TokenStream,
 ) -> TokenStream {
@@ -404,16 +552,66 @@ pub(crate) fn render_from_raw_expr(
             path,
             is_rust_class: true,
             ..
-        } => {
-            let root = user_root.expect("user_root required to decode same-crate rust class");
-            let cls_path = render_type_path(root, path);
-            quote! {
-                unsafe { ::baml_native_rt::__glue::share_rust_class::<#cls_path>(#raw_expr) }
+        } => match mctx {
+            MarshalContext::PlainCommon => {
+                unreachable!("rust class reached PlainCommon from_raw: {path:?}")
             }
-        }
+            MarshalContext::GenericCommon { rc_callbacks, .. } => {
+                let cb = &rc_callbacks[path];
+                quote! { #cb(#ctx_expr, #raw_expr) }
+            }
+            MarshalContext::Glue { user_root, .. } => {
+                let cls_path = render_type_path(user_root, path);
+                quote! {
+                    unsafe { ::baml_native_rt::__glue::share_rust_class::<#cls_path>(#raw_expr) }
+                }
+            }
+        },
+        PlannedTy::Class {
+            path,
+            is_rust_class: false,
+            owned_rust_class_params,
+            ..
+        } if !owned_rust_class_params.is_empty() => match mctx {
+            MarshalContext::PlainCommon => {
+                unreachable!("generic Owned class reached PlainCommon from_raw: {path:?}")
+            }
+            MarshalContext::GenericCommon {
+                bindings_root,
+                rc_callbacks,
+            } => {
+                let p = render_type_path(bindings_root, path);
+                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                    let cb = &rc_callbacks[rc];
+                    quote! { &#cb }
+                });
+                quote! {
+                    unsafe { #p::Owned::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                }
+            }
+            MarshalContext::Glue {
+                bindings_root,
+                user_root,
+                is_stdlib: _,
+            } => {
+                let p = render_type_path(bindings_root, path);
+                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                    let cls_path = render_type_path(user_root, rc);
+                    quote! {
+                        |__rc_ctx, __rc_raw| {
+                            let _ = __rc_ctx;
+                            unsafe { ::baml_native_rt::__glue::share_rust_class::<#cls_path>(__rc_raw) }
+                        }
+                    }
+                });
+                quote! {
+                    unsafe { #p::Owned::__from_raw_with(#ctx_expr, #raw_expr, #(#cb_args),*) }
+                }
+            }
+        },
         PlannedTy::Map { key, value } => {
-            let k = render_from_raw_expr(key, user_root, &c, &r);
-            let v = render_from_raw_expr(value, user_root, &c, &r);
+            let k = render_from_raw_expr(key, mctx, &c, &r);
+            let v = render_from_raw_expr(value, mctx, &c, &r);
             quote! {
                 unsafe {
                     ::baml_native_rt::__glue::take_map_with(
@@ -426,7 +624,7 @@ pub(crate) fn render_from_raw_expr(
             }
         }
         PlannedTy::List(inner) => {
-            let inner_expr = render_from_raw_expr(inner, user_root, &c, &r);
+            let inner_expr = render_from_raw_expr(inner, mctx, &c, &r);
             quote! {
                 unsafe {
                     ::baml_native_rt::__glue::take_list_with(
@@ -438,7 +636,7 @@ pub(crate) fn render_from_raw_expr(
             }
         }
         PlannedTy::Option(inner) => {
-            let inner_expr = render_from_raw_expr(inner, user_root, ctx_expr, &r);
+            let inner_expr = render_from_raw_expr(inner, mctx, ctx_expr, &r);
             quote! {
                 {
                     let __raw = #raw_expr;
@@ -454,7 +652,7 @@ pub(crate) fn render_from_raw_expr(
             if elems.is_empty() {
                 quote! { () }
             } else if elems.len() == 1 {
-                let e0 = render_from_raw_expr(&elems[0], user_root, ctx_expr, &r);
+                let e0 = render_from_raw_expr(&elems[0], mctx, ctx_expr, &r);
                 quote! {
                     {
                         let __tup = #raw_expr;
@@ -464,7 +662,7 @@ pub(crate) fn render_from_raw_expr(
                 }
             } else {
                 let items = elems.iter().enumerate().map(|(i, e)| {
-                    let e_expr = render_from_raw_expr(e, user_root, ctx_expr, &r);
+                    let e_expr = render_from_raw_expr(e, mctx, ctx_expr, &r);
                     quote! {
                         {
                             let __raw = unsafe { ::baml_native_rt::__glue::tuple_get(__tup, #i) };
@@ -573,7 +771,17 @@ pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> T
 /// Render an expression encoding `val_expr` of owned Rust type `ty` into a `RawVal`.
 pub(crate) fn render_to_raw_expr(
     ty: &PlannedTy,
-    user_root: Option<&TokenStream>,
+    mctx: MarshalContext<'_>,
+    ctx_expr: &TokenStream,
+    val_expr: &TokenStream,
+) -> TokenStream {
+    render_to_raw_expr_inner(ty, mctx, false, ctx_expr, val_expr)
+}
+
+fn render_to_raw_expr_inner(
+    ty: &PlannedTy,
+    mctx: MarshalContext<'_>,
+    in_container: bool,
     ctx_expr: &TokenStream,
     val_expr: &TokenStream,
 ) -> TokenStream {
@@ -588,29 +796,105 @@ pub(crate) fn render_to_raw_expr(
             is_rust_class: true,
             symbol_name,
             ..
-        } => {
-            let root = user_root.expect("user_root required to encode same-crate rust class");
-            let cls_path = render_type_path(root, path);
-            let cls_sym = rust_ident(symbol_name);
-            quote! {
-                {
-                    unsafe extern "C" {
-                        static #cls_sym: *const u8;
+        } => match mctx {
+            MarshalContext::PlainCommon => {
+                unreachable!("rust class reached PlainCommon to_raw: {path:?}")
+            }
+            MarshalContext::GenericCommon { rc_callbacks, .. } => {
+                let cb = &rc_callbacks[path];
+                quote! { #cb(#ctx_expr, #val_expr) }
+            }
+            MarshalContext::Glue {
+                user_root,
+                is_stdlib,
+                ..
+            } => {
+                let cls_path = render_type_path(user_root, path);
+                let cls_sym = rust_ident(symbol_name);
+                if in_container && !is_stdlib {
+                    quote! {
+                        {
+                            unsafe extern "C" {
+                                static #cls_sym: *const u8;
+                            }
+                            let __rc_val: ::std::sync::Arc<#cls_path> = #val_expr;
+                            unsafe {
+                                ::baml_native_rt::__glue::box_rust_class_arc_by_class(
+                                    #ctx_expr,
+                                    #cls_sym,
+                                    __rc_val,
+                                )
+                            }
+                        }
                     }
-                    let __rc_val: #cls_path = #val_expr;
-                    unsafe {
-                        ::baml_native_rt::__glue::box_rust_class_by_class(
-                            #ctx_expr,
-                            #cls_sym,
-                            __rc_val,
-                        )
+                } else {
+                    quote! {
+                        {
+                            unsafe extern "C" {
+                                static #cls_sym: *const u8;
+                            }
+                            let __rc_val: #cls_path = #val_expr;
+                            unsafe {
+                                ::baml_native_rt::__glue::box_rust_class_by_class(
+                                    #ctx_expr,
+                                    #cls_sym,
+                                    __rc_val,
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
+        },
+        PlannedTy::Class {
+            path,
+            is_rust_class: false,
+            owned_rust_class_params,
+            owned_rust_class_symbols,
+            ..
+        } if !owned_rust_class_params.is_empty() => match mctx {
+            MarshalContext::PlainCommon => {
+                unreachable!("generic Owned class reached PlainCommon to_raw: {path:?}")
+            }
+            MarshalContext::GenericCommon { rc_callbacks, .. } => {
+                let cb_args = owned_rust_class_params.iter().map(|rc| {
+                    let cb = &rc_callbacks[rc];
+                    quote! { &#cb }
+                });
+                quote! {
+                    unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                }
+            }
+            MarshalContext::Glue { user_root, .. } => {
+                let cb_args = owned_rust_class_params
+                    .iter()
+                    .zip(owned_rust_class_symbols.iter())
+                    .map(|(rc, sym)| {
+                        let cls_path = render_type_path(user_root, rc);
+                        let cls_sym = rust_ident(sym);
+                        quote! {
+                            |__rc_ctx, __rc_val: ::std::sync::Arc<#cls_path>| {
+                                unsafe extern "C" {
+                                    static #cls_sym: *const u8;
+                                }
+                                unsafe {
+                                    ::baml_native_rt::__glue::box_rust_class_arc_by_class(
+                                        __rc_ctx,
+                                        #cls_sym,
+                                        __rc_val,
+                                    )
+                                }
+                            }
+                        }
+                    });
+                quote! {
+                    unsafe { (#val_expr).__to_raw_with(#ctx_expr, #(#cb_args),*) }
+                }
+            }
+        },
         PlannedTy::Map { key, value } => {
-            let k = render_to_raw_expr(key, user_root, &c, &v);
-            let val = render_to_raw_expr(value, user_root, &c, &v);
+            let k = render_to_raw_expr_inner(key, mctx, true, &c, &v);
+            let val = render_to_raw_expr_inner(value, mctx, true, &c, &v);
             let k_ty = render_baml_type_expr(key, &c);
             let v_ty = render_baml_type_expr(value, &c);
             quote! {
@@ -638,7 +922,7 @@ pub(crate) fn render_to_raw_expr(
             }
         }
         PlannedTy::List(inner) => {
-            let inner_expr = render_to_raw_expr(inner, user_root, &c, &v);
+            let inner_expr = render_to_raw_expr_inner(inner, mctx, true, &c, &v);
             let inner_ty = render_baml_type_expr(inner, &c);
             quote! {
                 {
@@ -657,7 +941,7 @@ pub(crate) fn render_to_raw_expr(
             }
         }
         PlannedTy::Option(inner) => {
-            let inner_expr = render_to_raw_expr(inner, user_root, ctx_expr, &v);
+            let inner_expr = render_to_raw_expr_inner(inner, mctx, true, ctx_expr, &v);
             quote! {
                 match #val_expr {
                     ::core::option::Option::Some(__val) => #inner_expr,
@@ -695,7 +979,8 @@ pub(crate) fn render_to_raw_expr(
                 let push_stmts = elems.iter().enumerate().map(|(i, e)| {
                     let ei = &elem_idents[i];
                     let si = &slot_idents[i];
-                    let conv = render_to_raw_expr(e, user_root, &quote! { __ctx }, &quote! { #ei });
+                    let conv =
+                        render_to_raw_expr_inner(e, mctx, true, &quote! { __ctx }, &quote! { #ei });
                     quote! {
                         let __v = #conv;
                         let #si = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __v) };

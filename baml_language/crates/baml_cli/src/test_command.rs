@@ -2,6 +2,7 @@
 
 use std::{
     io::{self, Write},
+    path::{Path, PathBuf},
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -230,6 +231,25 @@ pub struct TestArgs {
     #[arg(long, hide = true)]
     fail_fast_ratio: Option<f64>,
 
+    /// Compile and run tests natively via Cranelift (AOT) instead of the VM.
+    #[arg(long, help_heading = "Build options")]
+    native: bool,
+
+    /// Continue building native Rust extensions even when fresh `todo!()`
+    /// scaffolds were just written (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    allow_todo: bool,
+
+    /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
+    /// `--native` linking.
+    #[arg(long, value_name = "PATH", hide = true)]
+    runtime_lib: Option<PathBuf>,
+
+    /// Directory containing prebuilt native stdlib static archives
+    /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
+    #[arg(long, value_name = "DIR", hide = true)]
+    std_lib_dir: Option<PathBuf>,
+
     #[command(flatten)]
     shutdown: crate::shutdown::ShutdownArgs,
 }
@@ -257,6 +277,8 @@ impl FailFast {
 
 #[derive(Debug)]
 struct TestInvocation {
+    native: bool,
+    allow_todo: bool,
     list: bool,
     /// The revision to compare with: `--since`, else `HEAD` unless `--all`
     /// or there is none.
@@ -579,6 +601,13 @@ impl TestArgs {
                 return Ok(crate::ExitCode::Failure);
             }
         };
+
+        if invocation.native {
+            drop(world);
+            drop(diagnostics);
+            return self
+                .execute_native(cx, session, invocation, impact, ranking, &reporter, report);
+        }
 
         // 3. Compile + engine + runtime
         let mut program = world
@@ -950,7 +979,24 @@ impl TestArgs {
             FailFast::Off
         });
 
+        let native = self.native || profile_args.as_ref().is_some_and(|p| p.test.native);
+        let allow_todo =
+            self.allow_todo || profile_args.as_ref().is_some_and(|p| p.test.allow_todo);
+        if !native {
+            if allow_todo {
+                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
+            }
+            if self.runtime_lib.is_some() {
+                crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+            }
+            if self.std_lib_dir.is_some() {
+                crate::usage_bail!("`--std-lib-dir` can only be used with `--native`.");
+            }
+        }
+
         let invocation = TestInvocation {
+            native,
+            allow_todo,
             // Boolean flags compose naturally. Future value-taking scalar test
             // options should use clap value-source tracking so an explicit CLI
             // value overrides the profile value.
@@ -1047,6 +1093,696 @@ impl TestArgs {
             output,
         }))
     }
+
+    #[allow(clippy::too_many_arguments, clippy::type_complexity)]
+    fn execute_native(
+        &self,
+        _cx: &CommandContext,
+        mut session: crate::project_session::ProjectSession,
+        invocation: TestInvocation,
+        impact: Option<std::thread::JoinHandle<Result<crate::since::Impact>>>,
+        ranking: Option<std::thread::JoinHandle<Result<Vec<(String, f64)>>>>,
+        reporter: &Reporter,
+        report: &mut TestReport,
+    ) -> Result<ExitCode> {
+        // 1. Collect `--since` priorities and impact selection before synthesizing
+        //    the native test driver so both are baked directly into the driver call.
+        let priorities = match ranking.map(std::thread::JoinHandle::join) {
+            None => Vec::new(),
+            Some(Ok(Ok(priorities))) => priorities,
+            Some(Ok(Err(e))) => {
+                reporter.warning(format_args!(
+                    "test prioritization failed: {e:#}; running tests in registration order"
+                ));
+                Vec::new()
+            }
+            Some(Err(_)) => {
+                warn_analysis_panicked(
+                    reporter,
+                    "test prioritization",
+                    "running tests in registration order",
+                );
+                Vec::new()
+            }
+        };
+
+        let mut fail_fast = invocation.fail_fast;
+        let impact_result = impact.and_then(|thread| match thread.join() {
+            Ok(result) => Some(result),
+            Err(_) => {
+                warn_analysis_panicked(reporter, "test impact analysis", "running every test");
+                if !invocation.fail_fast_explicit {
+                    fail_fast = FailFast::Off;
+                }
+                None
+            }
+        });
+
+        let retain_sites: Option<(Vec<String>, Option<Vec<String>>)> = match impact_result {
+            None => None,
+            Some(Err(e)) => {
+                crate::reporter::print_anyhow_error(&e);
+                return Ok(ExitCode::Failure);
+            }
+            Some(Ok(impact)) => match &impact.selection {
+                baml_test_impact::Selection::All { reasons } => {
+                    for reason in reasons {
+                        reporter.warning(format_args!(
+                            "running every test, since changes since `{}` cannot be narrowed: {reason}",
+                            impact.rev
+                        ));
+                    }
+                    if !invocation.fail_fast_explicit {
+                        fail_fast = FailFast::Off;
+                    }
+                    None
+                }
+                baml_test_impact::Selection::Some(selected) => {
+                    crate::reporter::print_note(format_args!(
+                        "Selected {} of {} test declarations affected by changes since `{}`{}{}; `baml test --all` runs every test",
+                        selected.sites.len(),
+                        selected.total,
+                        impact.rev,
+                        reason_breakdown(&selected.reasons),
+                        impact
+                            .assumptions
+                            .describe()
+                            .map_or_else(String::new, |note| format!(", {note}")),
+                    ));
+                    if let Some(warning) = avoidable_selection(selected, &impact.assumptions) {
+                        reporter.warning(warning);
+                    }
+                    Some((selected.sites.clone(), selected.known.clone()))
+                }
+            },
+        };
+
+        let max_concurrency = self.max_concurrency.map_or_else(
+            || {
+                i64::try_from(
+                    std::thread::available_parallelism().map_or(8, std::num::NonZero::get) * 2,
+                )
+                .unwrap_or(16)
+            },
+            i64::from,
+        );
+        let test_timeout_ms = self.test_timeout.0.map_or(0, |limit| {
+            i64::try_from(limit.as_millis()).unwrap_or(i64::MAX).max(1)
+        });
+
+        // 2. Synthesize pure-delimiter-framed native test driver (never uses
+        //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
+        let framing = NativeTestFraming::fresh();
+        let driver_source = render_native_test_driver(
+            &framing,
+            &invocation,
+            retain_sites
+                .as_ref()
+                .map(|(s, k)| (s.as_slice(), k.as_deref())),
+            &priorities,
+            max_concurrency,
+            test_timeout_ms,
+            fail_fast,
+        );
+        let occupied: Vec<PathBuf> = session
+            .resolved
+            .files
+            .iter()
+            .map(|(p, _)| p.clone())
+            .collect();
+        let driver_path = synthetic_test_driver_path(session.root(), &occupied);
+        session
+            .db
+            .add_or_update_file_in(session.package, &driver_path, &driver_source);
+
+        // 3. Re-check with synthetic driver and lower to linked MIR.
+        let linked = {
+            let diagnostics = baml_db::ProjectDiagnostics::collect(&session.db);
+            let world = match baml_db::CheckedWorld::check(&diagnostics, session.package) {
+                Ok(world) => world,
+                Err(refused) => {
+                    let rendered = crate::check_command::render_project_diagnostics(
+                        &session.db,
+                        refused.errors(),
+                    );
+                    eprintln!("{rendered}");
+                    return Ok(ExitCode::Failure);
+                }
+            };
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?
+        };
+
+        let callables = crate::pack_command::collect_native_callables(&linked);
+        let driver_target =
+            crate::pack_command::find_native_callable(&callables, NATIVE_TEST_DRIVER_FN)?
+                .ok_or_else(|| {
+                    anyhow!("synthetic native test driver `{NATIVE_TEST_DRIVER_FN}` not found")
+                })?;
+
+        // 4. Build native test runner executable into a tempdir (Dev profile).
+        let temp_dir = tempfile::Builder::new()
+            .prefix("baml-test-native-")
+            .tempdir()
+            .context("failed to create temporary directory for native tests")?;
+        let target_triple = crate::native_link::host_target_triple();
+        let bin_name = if target_triple.contains("windows-msvc") {
+            "baml_test_native.exe"
+        } else {
+            "baml_test_native"
+        };
+        let exe_path = temp_dir.path().join(bin_name);
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: vec![driver_target.func_id],
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        let pack_mode = baml_cranelift::PackMode::Single {
+            func_index: 0,
+            display_name: driver_target.display_name,
+        };
+        let config = crate::native_build::NativeBuildConfig {
+            target_triple: &target_triple,
+            profile: crate::native_build::NativeBuildProfile::Dev,
+            runtime_lib: self.runtime_lib.as_deref(),
+            std_lib_dir: self.std_lib_dir.as_deref(),
+            allow_todo: invocation.allow_todo,
+            reporter,
+        };
+
+        let built_path = match crate::native_build::build_native_executable(
+            &session.db,
+            session.package,
+            &linked,
+            &roots,
+            &pack_mode,
+            &exe_path,
+            &config,
+        )? {
+            crate::native_build::NativeBuildOutcome::Built { output_path, .. } => output_path,
+            crate::native_build::NativeBuildOutcome::Scaffolded { .. } => {
+                drop(temp_dir);
+                return Ok(ExitCode::Usage);
+            }
+        };
+
+        // 5. Run child test binary with captured stdout so unstructured program
+        //    prints never corrupt structured JSON/JSONL CLI output.
+        reporter.spin(
+            if invocation.list {
+                "Discovering"
+            } else {
+                "Running"
+            },
+            "tests (native)",
+        );
+        let output = std::process::Command::new(&built_path)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::inherit())
+            .output()
+            .with_context(|| {
+                format!(
+                    "failed to execute native test binary {}",
+                    built_path.display()
+                )
+            })?;
+        drop(temp_dir);
+
+        let stdout_text = String::from_utf8_lossy(&output.stdout);
+        let framed = framing.extract_payload(&stdout_text);
+        let Some(payload) = framed else {
+            let reason = if output.status.success() {
+                "native test runner exited without emitting a test report".to_string()
+            } else {
+                format!(
+                    "native test runner crashed or exited abnormally ({}) without emitting a test report",
+                    output.status
+                )
+            };
+            crate::reporter::print_error(&reason);
+            record_runner_crash(report, reason);
+            return Ok(ExitCode::Failure);
+        };
+
+        if !output.status.success() {
+            let reason = format!(
+                "native test runner exited with status {} after emitting output",
+                output.status
+            );
+            crate::reporter::print_error(&reason);
+            record_runner_crash(report, reason);
+            return Ok(ExitCode::Failure);
+        }
+
+        if invocation.list {
+            let tests = parse_native_list_payload(payload, &framing)?;
+            let status = list_tests(reporter, tests, report);
+            attach_priorities(report, &priorities);
+            return Ok(status);
+        }
+
+        let flat = parse_native_flat_report_payload(payload, &framing)?;
+        let mut summary = TestSummary::default();
+        let command_failed = consume_flat_report(flat, report, &mut summary);
+        if summary.outcome.is_empty() {
+            summary.outcome = if command_failed { "fail" } else { "pass" }.to_owned();
+        }
+        let TestSummary {
+            passed,
+            failed,
+            tolerated,
+            skipped,
+            skipped_unknown,
+            total,
+            ..
+        } = summary;
+        report.summary = Some(summary);
+        attach_priorities(report, &priorities);
+
+        if total == 0 && skipped == 0 && !skipped_unknown {
+            reporter.finish("Finished", "no tests selected");
+            return Ok(ExitCode::Success);
+        }
+
+        let line = if command_failed && tolerated > 0 {
+            format!(
+                "{passed} passed, {failed} failed, {tolerated} tolerated {}, {total} total",
+                pluralize(tolerated, "failure", "failures")
+            )
+        } else if !command_failed && tolerated > 0 {
+            format!(
+                "aggregate passed — {passed} passed, {tolerated} tolerated {}, {total} total",
+                pluralize(tolerated, "failure", "failures")
+            )
+        } else {
+            format!("{passed} passed, {failed} failed, {total} total")
+        };
+        let line = if skipped_unknown {
+            format!("{line}, skipped count unavailable")
+        } else if skipped > 0 {
+            format!("{line}, {skipped} skipped")
+        } else {
+            line
+        };
+        if command_failed {
+            crate::reporter::print_error(format_args!("test failures: {line}"));
+            Ok(ExitCode::Failure)
+        } else {
+            reporter.finish("Finished", line);
+            Ok(ExitCode::Success)
+        }
+    }
+}
+
+const NATIVE_TEST_DRIVER_FN: &str = "__baml_native_test_driver__";
+
+/// Per-run collision-free delimiter framing for the native test driver.
+#[derive(Debug, Clone)]
+struct NativeTestFraming {
+    begin_tag: String,
+    end_tag: String,
+    record_sep: String,
+    field_sep: String,
+}
+
+impl NativeTestFraming {
+    fn fresh() -> Self {
+        let nonce = uuid::Uuid::new_v4().simple().to_string();
+        Self {
+            begin_tag: format!("__BAML_NT_BEGIN_{nonce}__"),
+            end_tag: format!("__BAML_NT_END_{nonce}__"),
+            record_sep: format!("__BAML_NT_REC_{nonce}__"),
+            field_sep: format!("__BAML_NT_FLD_{nonce}__"),
+        }
+    }
+
+    fn extract_payload<'a>(&self, stdout: &'a str) -> Option<&'a str> {
+        let (_, after_begin) = stdout.split_once(&self.begin_tag)?;
+        let (payload, _) = after_begin.split_once(&self.end_tag)?;
+        Some(payload)
+    }
+}
+
+fn record_runner_crash(report: &mut TestReport, reason: String) {
+    report.summary = Some(TestSummary {
+        outcome: "fail".to_string(),
+        passed: 0,
+        failed: 1,
+        tolerated: 0,
+        skipped: 0,
+        skipped_unknown: false,
+        total: 1,
+        messages: vec![reason],
+    });
+}
+
+fn synthetic_test_driver_path(root: &Path, occupied: &[PathBuf]) -> PathBuf {
+    let mut suffix = 0usize;
+    loop {
+        let filename = match suffix {
+            0 => "__baml_native_test_driver__.baml".to_string(),
+            n => format!("__baml_native_test_driver_{n}__.baml"),
+        };
+        let candidate = root.join(filename);
+        if !occupied.iter().any(|p| p == &candidate) {
+            return candidate;
+        }
+        suffix += 1;
+    }
+}
+
+fn baml_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for ch in s.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            other => out.push(other),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn baml_string_array_literal(items: &[String]) -> String {
+    let inner = items
+        .iter()
+        .map(|s| baml_string_literal(s))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{inner}]")
+}
+
+fn baml_float_literal(value: f64) -> String {
+    let finite = if value.is_finite() { value } else { 0.0 };
+    let rendered = format!("{finite:?}");
+    if rendered.contains('.') || rendered.contains('e') || rendered.contains('E') {
+        rendered
+    } else {
+        format!("{rendered}.0")
+    }
+}
+
+fn baml_float_array_literal(values: &[f64]) -> String {
+    let inner = values
+        .iter()
+        .map(|&v| baml_float_literal(v))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{inner}]")
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_native_test_driver(
+    framing: &NativeTestFraming,
+    invocation: &TestInvocation,
+    retain_sites: Option<(&[String], Option<&[String]>)>,
+    priorities: &[(String, f64)],
+    max_concurrency: i64,
+    test_timeout_ms: i64,
+    fail_fast: FailFast,
+) -> String {
+    use std::fmt::Write as _;
+
+    let prio_names: Vec<String> = priorities.iter().map(|(id, _)| id.clone()).collect();
+    let prio_vals: Vec<f64> = priorities.iter().map(|(_, p)| *p).collect();
+
+    let mut src = String::new();
+    let _ = writeln!(src, "function {NATIVE_TEST_DRIVER_FN}() -> string {{");
+    let _ = writeln!(src, "    let reg = testing.registry();");
+
+    if let Some((sites, known)) = retain_sites {
+        let _ = writeln!(
+            src,
+            "    let __sites: string[] = {};",
+            baml_string_array_literal(sites)
+        );
+        match known {
+            Some(known_sites) => {
+                let _ = writeln!(
+                    src,
+                    "    let __known: string[]? = {};",
+                    baml_string_array_literal(known_sites)
+                );
+            }
+            None => {
+                let _ = writeln!(src, "    let __known: string[]? = null;");
+            }
+        }
+        let _ = writeln!(src, "    reg.retain_sites(__sites, __known);");
+    }
+
+    let _ = writeln!(
+        src,
+        "    let __p_inc: string[] = {};",
+        baml_string_array_literal(&invocation.profile_include)
+    );
+    let _ = writeln!(
+        src,
+        "    let __p_exc: string[] = {};",
+        baml_string_array_literal(&invocation.profile_exclude)
+    );
+    let _ = writeln!(
+        src,
+        "    let __c_inc: string[] = {};",
+        baml_string_array_literal(&invocation.cli_include)
+    );
+    let _ = writeln!(
+        src,
+        "    let __c_exc: string[] = {};",
+        baml_string_array_literal(&invocation.cli_exclude)
+    );
+    let _ = writeln!(
+        src,
+        "    let __prio_names: string[] = {};",
+        baml_string_array_literal(&prio_names)
+    );
+    let _ = writeln!(
+        src,
+        "    let __prio_vals: float[] = {};",
+        baml_float_array_literal(&prio_vals)
+    );
+    let _ = writeln!(
+        src,
+        "    let __fsep: string = {};",
+        baml_string_literal(&framing.field_sep)
+    );
+    let _ = writeln!(
+        src,
+        "    let __rsep: string = {};",
+        baml_string_literal(&framing.record_sep)
+    );
+    let _ = writeln!(src, "    let __out: string[] = [];");
+    let _ = writeln!(
+        src,
+        "    __out.push({});",
+        baml_string_literal(&framing.begin_tag)
+    );
+
+    if invocation.list {
+        let _ = writeln!(
+            src,
+            "    let __ranked = reg.list_filtered_ranked(__p_inc, __p_exc, __c_inc, __c_exc, __prio_names, __prio_vals);"
+        );
+        let _ = writeln!(src, "    let __names = __ranked.0;");
+        let _ = writeln!(src, "    let __prios = __ranked.1;");
+        let _ = writeln!(src, "    for (let __name in __names) {{");
+        let _ = writeln!(src, "        let __p_str = match (__prios.get(__name)) {{");
+        let _ = writeln!(src, "            let __v: float => `${{__v}}`,");
+        let _ = writeln!(src, "            null => \"\",");
+        let _ = writeln!(src, "        }};");
+        let _ = writeln!(
+            src,
+            "        __out.push(`L${{__fsep}}${{__name}}${{__fsep}}${{__p_str}}`);"
+        );
+        let _ = writeln!(src, "    }}");
+    } else {
+        let _ = writeln!(
+            src,
+            "    let __flat = reg.run_filtered(__p_inc, __p_exc, __c_inc, __c_exc, {max_concurrency}, {test_timeout_ms}, __prio_names, __prio_vals, {}, {});",
+            baml_string_literal(fail_fast.as_str()),
+            baml_float_literal(invocation.fail_fast_ratio),
+        );
+        let _ = writeln!(
+            src,
+            "    __out.push(`S${{__fsep}}${{__flat.outcome}}${{__fsep}}${{__flat.passed}}${{__fsep}}${{__flat.failed}}${{__fsep}}${{__flat.tolerated}}${{__fsep}}${{__flat.total}}${{__fsep}}${{__flat.skipped_names_known}}`);"
+        );
+        for (tag, names_field, ms_field) in [
+            ("P", "passed_names", "passed_ms"),
+            ("T", "tolerated_names", "tolerated_ms"),
+            ("F", "failed_names", "failed_ms"),
+        ] {
+            let _ = writeln!(src, "    let __i_{tag} = 0;");
+            let _ = writeln!(
+                src,
+                "    while (__i_{tag} < __flat.{names_field}.length()) {{"
+            );
+            let _ = writeln!(src, "        let __n = __flat.{names_field}[__i_{tag}];");
+            let _ = writeln!(
+                src,
+                "        let __ms = if (__i_{tag} < __flat.{ms_field}.length()) {{ `${{__flat.{ms_field}[__i_{tag}]}}` }} else {{ \"\" }};"
+            );
+            let _ = writeln!(
+                src,
+                "        __out.push(`{tag}${{__fsep}}${{__n}}${{__fsep}}${{__ms}}`);"
+            );
+            let _ = writeln!(src, "        __i_{tag} = __i_{tag} + 1;");
+            let _ = writeln!(src, "    }}");
+        }
+        let _ = writeln!(src, "    for (let __sk in __flat.skipped_names) {{");
+        let _ = writeln!(src, "        __out.push(`K${{__fsep}}${{__sk}}`);");
+        let _ = writeln!(src, "    }}");
+        let _ = writeln!(src, "    for (let __msg in __flat.messages) {{");
+        let _ = writeln!(src, "        __out.push(`M${{__fsep}}${{__msg}}`);");
+        let _ = writeln!(src, "    }}");
+        let _ = writeln!(
+            src,
+            "    for (let (let __pk, let __pv) in __flat.priorities.entries()) {{"
+        );
+        let _ = writeln!(
+            src,
+            "        __out.push(`R${{__fsep}}${{__pk}}${{__fsep}}${{__pv}}`);"
+        );
+        let _ = writeln!(src, "    }}");
+    }
+
+    let _ = writeln!(
+        src,
+        "    __out.push({});",
+        baml_string_literal(&framing.end_tag)
+    );
+    let _ = writeln!(src, "    __out.join(__rsep)");
+    let _ = writeln!(src, "}}");
+    src
+}
+
+fn parse_native_list_payload(
+    payload: &str,
+    framing: &NativeTestFraming,
+) -> Result<Vec<TestResult>> {
+    let mut results = Vec::new();
+    for record in payload.split(&framing.record_sep) {
+        if record.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
+        if fields.first().copied() != Some("L") || fields.len() < 3 {
+            anyhow::bail!("malformed native test list record");
+        }
+        let priority = if fields[2].is_empty() {
+            None
+        } else {
+            fields[2].parse::<f64>().ok()
+        };
+        results.push(TestResult {
+            id: fields[1].to_string(),
+            status: None,
+            duration_ms: None,
+            priority,
+        });
+    }
+    Ok(results)
+}
+
+fn parse_native_flat_report_payload(
+    payload: &str,
+    framing: &NativeTestFraming,
+) -> Result<FlatReport> {
+    let mut outcome: Option<String> = None;
+    let mut passed = 0usize;
+    let mut failed = 0usize;
+    let mut tolerated = 0usize;
+    let mut total = 0usize;
+    let mut skipped_unknown = false;
+    let mut passed_names = Vec::new();
+    let mut failed_names = Vec::new();
+    let mut tolerated_names = Vec::new();
+    let mut skipped_names = Vec::new();
+    let mut passed_ms = Vec::new();
+    let mut failed_ms = Vec::new();
+    let mut tolerated_ms = Vec::new();
+    let mut messages = Vec::new();
+    let mut priorities = std::collections::HashMap::new();
+
+    for record in payload.split(&framing.record_sep) {
+        if record.is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = record.split(&framing.field_sep).collect();
+        match fields.first().copied() {
+            Some("S") if fields.len() >= 7 => {
+                outcome = Some(fields[1].to_string());
+                passed = fields[2].parse().context("invalid passed count")?;
+                failed = fields[3].parse().context("invalid failed count")?;
+                tolerated = fields[4].parse().context("invalid tolerated count")?;
+                total = fields[5].parse().context("invalid total count")?;
+                let skipped_known = fields[6] == "true";
+                skipped_unknown = !skipped_known;
+            }
+            Some("P") if fields.len() >= 3 => {
+                passed_names.push(fields[1].to_string());
+                if !fields[2].is_empty()
+                    && let Ok(ms) = fields[2].parse::<i64>()
+                {
+                    passed_ms.push(ms);
+                }
+            }
+            Some("T") if fields.len() >= 3 => {
+                tolerated_names.push(fields[1].to_string());
+                if !fields[2].is_empty()
+                    && let Ok(ms) = fields[2].parse::<i64>()
+                {
+                    tolerated_ms.push(ms);
+                }
+            }
+            Some("F") if fields.len() >= 3 => {
+                failed_names.push(fields[1].to_string());
+                if !fields[2].is_empty()
+                    && let Ok(ms) = fields[2].parse::<i64>()
+                {
+                    failed_ms.push(ms);
+                }
+            }
+            Some("K") if fields.len() >= 2 => {
+                skipped_names.push(fields[1].to_string());
+            }
+            Some("M") if fields.len() >= 2 => {
+                messages.push(fields[1].to_string());
+            }
+            Some("R") if fields.len() >= 3 => {
+                if let Ok(v) = fields[2].parse::<f64>() {
+                    priorities.insert(fields[1].to_string(), v);
+                }
+            }
+            _ => anyhow::bail!("malformed native test report record"),
+        }
+    }
+
+    let outcome = outcome.ok_or_else(|| anyhow!("missing summary record in native test report"))?;
+    Ok(FlatReport {
+        outcome,
+        skipped_names,
+        skipped_unknown,
+        passed,
+        failed,
+        tolerated,
+        total,
+        passed_names,
+        failed_names,
+        tolerated_names,
+        passed_ms,
+        failed_ms,
+        tolerated_ms,
+        messages,
+        priorities,
+    })
 }
 
 /// Record each test's `--since` priority in the report, for tools that replay
@@ -2037,5 +2773,82 @@ args = ["--color", "never", "--log", "warn"]
             Some(crate::output::ColorChoice::Always)
         );
         assert_eq!(invocation.logs, LogFilter::Debug);
+    }
+
+    #[test]
+    fn native_test_driver_wires_since_impact_and_priorities_without_replace() {
+        let framing = NativeTestFraming::fresh();
+        let invocation = TestInvocation {
+            native: true,
+            allow_todo: false,
+            list: false,
+            since: Some("HEAD".to_string()),
+            narrow: true,
+            fail_fast: FailFast::Tiered,
+            fail_fast_explicit: false,
+            fail_fast_ratio: 0.5,
+            assumptions: baml_test_impact::Assumptions::default(),
+            no_prioritization: false,
+            profile_include: vec!["root::suite::*".to_string()],
+            profile_exclude: vec!["slow".to_string()],
+            cli_include: vec!["fast".to_string()],
+            cli_exclude: vec![],
+            output: crate::output::OutputArgs::default(),
+            logs: LogFilter::Info,
+        };
+        let sites = vec!["main.baml:10".to_string()];
+        let known = vec!["main.baml:10".to_string(), "main.baml:20".to_string()];
+        let priorities = vec![("root::suite::fast".to_string(), 0.9)];
+
+        let src = render_native_test_driver(
+            &framing,
+            &invocation,
+            Some((sites.as_slice(), Some(known.as_slice()))),
+            &priorities,
+            4,
+            30_000,
+            FailFast::Tiered,
+        );
+        assert!(src.contains("reg.retain_sites(__sites, __known)"), "{src}");
+        assert!(src.contains("\"main.baml:10\""), "{src}");
+        assert!(src.contains("\"root::suite::fast\""), "{src}");
+        assert!(src.contains("0.9"), "{src}");
+        assert!(
+            !src.contains("replace"),
+            "native test driver must never pull in std_regex via string.replace:\n{src}"
+        );
+    }
+
+    #[test]
+    fn native_test_framing_parses_report_and_ignores_unstructured_stdout() {
+        let framing = NativeTestFraming::fresh();
+        let r = &framing.record_sep;
+        let f = &framing.field_sep;
+        let stdout = format!(
+            "unstructured print: {{\"hello\": \"world\"}}\n\
+             {}{r}S{f}fail{f}1{f}1{f}0{f}2{f}true{r}P{f}root::a{f}5{r}F{f}root::b{f}12{r}M{f}line1\n\"quoted\"\tline2{r}R{f}root::b{f}0.75{r}{}",
+            framing.begin_tag, framing.end_tag
+        );
+        let payload = framing.extract_payload(&stdout).expect("framed payload");
+        let flat = parse_native_flat_report_payload(payload, &framing).unwrap();
+        assert_eq!(flat.outcome, "fail");
+        assert_eq!(flat.passed, 1);
+        assert_eq!(flat.failed, 1);
+        assert_eq!(flat.total, 2);
+        assert_eq!(flat.passed_names, vec!["root::a"]);
+        assert_eq!(flat.passed_ms, vec![5]);
+        assert_eq!(flat.failed_names, vec!["root::b"]);
+        assert_eq!(flat.failed_ms, vec![12]);
+        assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
+        assert_eq!(flat.priorities.get("root::b"), Some(&0.75));
+
+        // Missing framing reports a crash/failure (never an empty green report).
+        assert!(framing.extract_payload("panicked before report").is_none());
+        let mut crashed = TestReport::default();
+        record_runner_crash(&mut crashed, "runner crashed".to_string());
+        let summary = crashed.summary.expect("crash summary");
+        assert_eq!(summary.outcome, "fail");
+        assert_eq!(summary.failed, 1);
+        assert_eq!(summary.total, 1);
     }
 }

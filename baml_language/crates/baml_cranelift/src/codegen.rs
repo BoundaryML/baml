@@ -557,6 +557,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         functions: function_count,
         needs_io_runtime: reach.needs_io_runtime,
         needed_rust_crates: reach.needed_rust_crates,
+        needed_rust_crate_targets: reach.needed_rust_crate_targets,
         clif: clif_buf,
         disassembly: disasm_buf,
     })

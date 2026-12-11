@@ -1298,6 +1298,10 @@ pub enum TirTypeError {
         /// only declaring fields).
         in_class_only: bool,
     },
+    /// A `rust class` directly declares `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup {
+        class_name: Name,
+    },
     /// An `implements` block provides a method the interface neither requires nor
     /// declares as a default — so it overrides nothing. Impl conformance (E0115).
     UnknownInterfaceMember {
@@ -2983,6 +2987,12 @@ impl TirTypeError {
                         )
                     }
                 }
+                TirTypeError::RustClassImplementsCleanup { class_name } => write!(
+                    f,
+                    "rust class `{class_name}` cannot implement `baml.Cleanup`; use Rust `Drop` \
+                     for GC teardown and a regular `close(self)` method for `defer`, or wrap it \
+                     in an ordinary `class` for an async finalizer",
+                ),
                 TirTypeError::UnknownInterfaceMember { interface, member } => {
                     write!(
                         f,
