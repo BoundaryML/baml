@@ -9,7 +9,8 @@
 use std::borrow::Cow;
 
 use baml_type::{
-    Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty, TyTemplate,
+    FunctionParamMode, Interface, Literal, Name, ParamTy, RealizedTy, StructuralInterface, Ty,
+    TyTemplate,
     normalize::{ProjectionStep, TypeContext, WellKnownHead},
 };
 use bex2_heap_types::{
@@ -318,7 +319,7 @@ impl<'a> RuntimeTypeContext<'a> {
         let base = concrete_base(concrete_ty);
         let matches_rule = |rule: &ImplRuleObject| -> bool {
             let arity = max_slot_in_template(&rule.for_ty_pattern);
-            let mut bindings: Vec<Option<RealizedTy<TypeHead>>> = vec![None; arity];
+            let mut bindings = TemplateBindings::new(arity);
             self.match_template(&rule.for_ty_pattern, &base, &mut bindings)
         };
         let static_rules = unsafe { iface_ref.static_rules().as_slice_unchecked() };
@@ -370,7 +371,7 @@ impl<'a> RuntimeTypeContext<'a> {
                     .unwrap_or(0),
             ),
         );
-        let mut bindings: Vec<Option<RealizedTy<TypeHead>>> = vec![None; arity];
+        let mut bindings = TemplateBindings::new(arity);
 
         let base = concrete_base(concrete_ty);
         if !self.match_template(&rule.for_ty_pattern, &base, &mut bindings) {
@@ -385,7 +386,8 @@ impl<'a> RuntimeTypeContext<'a> {
             }
         }
 
-        let realized: Vec<RealizedTy<TypeHead>> = bindings.into_iter().collect::<Option<_>>()?;
+        let realized: Vec<RealizedTy<TypeHead>> =
+            bindings.slots.into_iter().collect::<Option<_>>()?;
 
         // Discharge every generic parameter bound recursively.
         for (slot_idx, bounds_list) in param_bounds.iter().enumerate() {
@@ -466,13 +468,12 @@ impl<'a> RuntimeTypeContext<'a> {
         self,
         pat: &TyTemplate<TypeHead>,
         ty: &RealizedTy<TypeHead>,
-        bindings: &mut [Option<RealizedTy<TypeHead>>],
+        bindings: &mut TemplateBindings,
     ) -> bool {
         let eq_ctx = StructuralEquivCtx(self);
         match (pat, ty) {
             (TyTemplate::TypeArgRef(slot), concrete) => {
-                let idx = *slot as usize;
-                let Some(entry) = bindings.get_mut(idx) else {
+                let Some(entry) = bindings.slots.get_mut(*slot as usize) else {
                     return false;
                 };
                 match entry {
@@ -483,7 +484,6 @@ impl<'a> RuntimeTypeContext<'a> {
                     }
                 }
             }
-            (TyTemplate::Unknown, _) => true,
             (TyTemplate::Null, RealizedTy::Null)
             | (TyTemplate::Bool, RealizedTy::Bool)
             | (TyTemplate::Int, RealizedTy::Int)
@@ -521,6 +521,57 @@ impl<'a> RuntimeTypeContext<'a> {
             (TyTemplate::Future(po, pe), RealizedTy::Future(co, ce)) => {
                 self.match_template(po, co, bindings) && self.match_template(pe, ce, bindings)
             }
+            (
+                TyTemplate::Interface(ph, pargs, passoc),
+                RealizedTy::Interface(ch, cargs, cassoc),
+            ) => {
+                ph == ch
+                    && pargs.len() == cargs.len()
+                    && pargs
+                        .iter()
+                        .zip(cargs.iter())
+                        .all(|(p, c)| self.match_template(p, c, bindings))
+                    && cassoc.iter().all(|(cn, ct)| {
+                        passoc
+                            .iter()
+                            .find(|(an, _)| an == cn)
+                            .is_some_and(|(_, at)| self.match_template(at, ct, bindings))
+                    })
+            }
+            (
+                TyTemplate::Function {
+                    params,
+                    ret,
+                    throws,
+                },
+                RealizedTy::Function {
+                    params: cparams,
+                    ret: cret,
+                    throws: cthrows,
+                },
+            ) => {
+                // As in `normalize`: a required parameter is its position, whatever
+                // it is called; an optional one is its name, in any order.
+                let required = |mode: &FunctionParamMode| *mode == FunctionParamMode::Required;
+                let positional = params.iter().filter(|p| required(&p.mode));
+                let concrete_positional = cparams.iter().filter(|p| required(&p.mode));
+                params.len() == cparams.len()
+                    && positional.clone().count() == concrete_positional.clone().count()
+                    && positional
+                        .zip(concrete_positional)
+                        .all(|(p, cp)| self.match_template(&p.ty, &cp.ty, bindings))
+                    && params.iter().filter(|p| !required(&p.mode)).all(|p| {
+                        cparams
+                            .iter()
+                            .find(|cp| !required(&cp.mode) && cp.name == p.name)
+                            .is_some_and(|cp| self.match_template(&p.ty, &cp.ty, bindings))
+                    })
+                    && self.match_template(ret, cret, bindings)
+                    && self.match_template(throws, cthrows, bindings)
+            }
+            (TyTemplate::Union(parts), RealizedTy::Union(cparts)) => {
+                self.match_union(parts, cparts, bindings)
+            }
             (TyTemplate::TypeAlias(ph), RealizedTy::TypeAlias(ch)) if ph == ch => true,
             (_, RealizedTy::TypeAlias(ch)) => {
                 if let Some(alias) = as_type_alias_ref(*ch) {
@@ -529,17 +580,10 @@ impl<'a> RuntimeTypeContext<'a> {
                     false
                 }
             }
-            (TyTemplate::TypeAlias(ph), _) => {
-                if let Some(alias) = as_type_alias_ref(*ph) {
-                    let realized_pat = TyTemplate::from(&alias.definition);
-                    self.match_template(&realized_pat, ty, bindings)
-                } else {
-                    false
-                }
-            }
             (TyTemplate::Literal(pl, _), RealizedTy::Literal(cl, _)) => pl == cl,
             _ => {
-                // Ground pattern fallback: compare structurally via `StructuralEquivCtx`.
+                // Ground pattern fallback: compare structurally via `StructuralEquivCtx`,
+                // which also ends on two recursive aliases.
                 if let Ok(ground) = RealizedTy::try_from(pat) {
                     eq_ctx.equivalent(ground.as_ty(), ty.as_ty())
                 } else {
@@ -547,6 +591,150 @@ impl<'a> RuntimeTypeContext<'a> {
                 }
             }
         }
+    }
+
+    /// Order-insensitive backtracking union match: every pattern member must pair
+    /// with a distinct concrete member with consistent type-variable bindings
+    /// (matching `bex_vm`'s `match_union`).
+    fn match_union(
+        self,
+        patterns: &[TyTemplate<TypeHead>],
+        concretes: &[RealizedTy<TypeHead>],
+        bindings: &mut TemplateBindings,
+    ) -> bool {
+        if patterns.len() != concretes.len() {
+            return false;
+        }
+        let mut used = vec![false; concretes.len()];
+        if bindings.any_union_order {
+            return can_pair_up(
+                &self.union_options(patterns, concretes, &used, bindings),
+                &used,
+            );
+        }
+        self.match_union_rec(patterns, concretes, &mut used, bindings)
+    }
+
+    fn match_union_rec(
+        self,
+        patterns: &[TyTemplate<TypeHead>],
+        concretes: &[RealizedTy<TypeHead>],
+        used: &mut [bool],
+        bindings: &mut TemplateBindings,
+    ) -> bool {
+        let Some((first, rest)) = patterns.split_first() else {
+            return true;
+        };
+        // Give up as soon as the rest cannot all be placed, rather than after
+        // trying every order of them.
+        let options = self.union_options(patterns, concretes, used, bindings);
+        if !can_pair_up(&options, used) {
+            return false;
+        }
+        for &i in &options[0] {
+            let snapshot = bindings.slots.clone();
+            if self.match_template(first, &concretes[i], bindings) {
+                used[i] = true;
+                if self.match_union_rec(rest, concretes, used, bindings) {
+                    return true;
+                }
+                used[i] = false;
+            }
+            bindings.slots = snapshot;
+        }
+        false
+    }
+
+    /// The unused concrete members each pattern could match by itself, given the
+    /// variables bound so far. Never leaves out one that the search could use.
+    fn union_options(
+        self,
+        patterns: &[TyTemplate<TypeHead>],
+        concretes: &[RealizedTy<TypeHead>],
+        used: &[bool],
+        bindings: &TemplateBindings,
+    ) -> Vec<Vec<usize>> {
+        let could_match = |pattern, concrete| {
+            let mut trial = TemplateBindings {
+                slots: bindings.slots.clone(),
+                any_union_order: true,
+            };
+            self.match_template(pattern, concrete, &mut trial)
+        };
+        patterns
+            .iter()
+            .map(|pattern| {
+                (0..concretes.len())
+                    .filter(|&i| !used[i] && could_match(pattern, &concretes[i]))
+                    .collect()
+            })
+            .collect()
+    }
+
+    /// The interfaces `cur` lists after `requires`, with its own arguments and
+    /// associated types filled in. `self_ty` is what `Self` stands for.
+    fn direct_requires(
+        self,
+        cur: &Interface<TypeHead>,
+        self_ty: &RealizedTy<TypeHead>,
+    ) -> Vec<Interface<TypeHead>> {
+        let (Some(program), Some(cur_iface_ptr)) = (self.program, as_interface_ptr(cur.name))
+        else {
+            return Vec::new();
+        };
+        let reqs = program.interface_requires(cur_iface_ptr);
+        let iface_type_args = usize::from(unsafe { *cur_iface_ptr.as_ref().type_args() });
+        if reqs.is_empty() || cur.generics.len() < iface_type_args {
+            return Vec::new();
+        }
+        // Slots, in order: type arguments, associated types, `Self`.
+        let assoc_names = program.interface_assoc_names(cur_iface_ptr);
+        let mut present = Vec::with_capacity(iface_type_args + assoc_names.len() + 1);
+        let mut env = Vec::with_capacity(iface_type_args + assoc_names.len() + 1);
+        for a in cur.generics.iter().take(iface_type_args) {
+            let Ok(r) = RealizedTy::try_from(a) else {
+                return Vec::new();
+            };
+            present.push(true);
+            env.push(r);
+        }
+        for aname in assoc_names {
+            if let Some(Ok(r)) = cur
+                .associated_types
+                .iter()
+                .find(|(n, _)| n == aname)
+                .map(|(_, t)| RealizedTy::try_from(t))
+            {
+                present.push(true);
+                env.push(r);
+            } else {
+                present.push(false);
+                env.push(RealizedTy::Unknown);
+            }
+        }
+        present.push(true);
+        env.push(self_ty.clone());
+
+        let subst = |tmpl: &TyTemplate<TypeHead>| -> Option<Ty<TypeHead>> {
+            template_slots_available(tmpl, &present)
+                .then(|| tmpl.substitute(&env, &self).ok().map(|r| Ty::from(&r)))
+                .flatten()
+        };
+        reqs.iter()
+            .filter_map(|req| {
+                let req_args = req
+                    .generics
+                    .iter()
+                    .map(subst)
+                    .collect::<Option<Box<[_]>>>()?;
+                let req_assoc: Box<[(Name, Ty<TypeHead>)]> = req
+                    .associated_types
+                    .iter()
+                    .filter_map(|(n, t)| Some((n.clone(), subst(t)?)))
+                    .collect();
+                Some(Interface::new(req.name, req_args, req_assoc))
+            })
+            .collect()
     }
 
     fn tuple_compare_eligible(
@@ -611,7 +799,46 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
         Vec::new()
     }
 
-    fn interface_requires(&self, _sub: &Interface<TypeHead>, _sup: &Interface<TypeHead>) -> bool {
+    fn interface_requires(&self, sub: &Interface<TypeHead>, sup: &Interface<TypeHead>) -> bool {
+        const MAX_REQUIRES_DEPTH: u32 = 64;
+        let self_ty = Ty::Interface(sub.name, sub.generics.clone(), sub.associated_types.clone());
+        let Ok(self_ty) = RealizedTy::try_from(&self_ty) else {
+            return false;
+        };
+        let eq_ctx = StructuralEquivCtx(*self);
+        let satisfies = |found: &Interface<TypeHead>| {
+            found.name == sup.name
+                && found.generics.len() == sup.generics.len()
+                && found
+                    .generics
+                    .iter()
+                    .zip(sup.generics.iter())
+                    .all(|(a, b)| eq_ctx.equivalent(a, b))
+                && sup.associated_types.iter().all(|(sn, st)| {
+                    found
+                        .associated_types
+                        .iter()
+                        .find(|(rn, _)| rn == sn)
+                        .is_some_and(|(_, rt)| eq_ctx.equivalent(rt, st))
+                })
+        };
+        // Breadth first, each interface once: several paths may lead to one.
+        let mut seen = vec![sub.clone()];
+        let mut next = 0;
+        for _ in 0..MAX_REQUIRES_DEPTH {
+            let level = next..seen.len();
+            next = seen.len();
+            for i in level {
+                for found in self.direct_requires(&seen[i], &self_ty) {
+                    if satisfies(&found) {
+                        return true;
+                    }
+                    if !seen.contains(&found) {
+                        seen.push(found);
+                    }
+                }
+            }
+        }
         false
     }
 
@@ -675,6 +902,54 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
             Err(_) => ProjectionStep::Opaque,
         }
     }
+}
+
+/// The type variables bound so far while matching a pattern.
+struct TemplateBindings {
+    slots: Vec<Option<RealizedTy<TypeHead>>>,
+    /// Only ask whether each union's members could be paired up, without picking
+    /// an order or binding variables from it. Picking one can rule out a match
+    /// that another order allows, so this never says no to a possible match.
+    any_union_order: bool,
+}
+
+impl TemplateBindings {
+    fn new(arity: usize) -> Self {
+        Self {
+            slots: vec![None; arity],
+            any_union_order: false,
+        }
+    }
+}
+
+/// Whether each pattern can have an unused union member of its own, where
+/// `options` lists the members each pattern could match. Asked before each step
+/// of a union match, so a dead end does not cost every order of the rest.
+fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
+    /// Gives `pattern` a member, moving the current owner elsewhere if needed.
+    fn claim(
+        pattern: usize,
+        options: &[Vec<usize>],
+        tried: &mut [bool],
+        owner: &mut [Option<usize>],
+    ) -> bool {
+        options[pattern].iter().any(|&member| {
+            if std::mem::replace(&mut tried[member], true) {
+                return false;
+            }
+            let free = match owner[member] {
+                Some(other) => claim(other, options, tried, owner),
+                None => true,
+            };
+            if free {
+                owner[member] = Some(pattern);
+            }
+            free
+        })
+    }
+
+    let mut owner = vec![None; used.len()];
+    (0..options.len()).all(|pattern| claim(pattern, options, &mut used.to_vec(), &mut owner))
 }
 
 /// Alias-expanding, nominal-opaque [`TypeContext`] for non-re-entrant structural
@@ -781,6 +1056,14 @@ fn read_dynamic_rules(iface_ptr: ThinPtr<InterfaceObject>) -> Option<Vec<ThinPtr
     let guard = iface_ref.dynamic_rules().read().ok()?;
     let table_ptr = (*guard)?;
     Some(unsafe { table_ptr.as_ref() }.rules().to_vec())
+}
+
+fn template_slots_available(ty: &TyTemplate<TypeHead>, present: &[bool]) -> bool {
+    let mut ok = true;
+    ty.for_each_type_arg_ref(&mut |slot| {
+        ok &= present.get(slot as usize).copied().unwrap_or(false);
+    });
+    ok
 }
 
 pub(crate) fn max_slot_in_template(ty: &TyTemplate<TypeHead>) -> usize {

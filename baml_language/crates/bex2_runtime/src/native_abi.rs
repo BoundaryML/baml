@@ -10,13 +10,16 @@ use std::{
     },
 };
 
+use baml_type::RealizedTy;
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, WellKnownClass, array_storage_data_ptr,
-    instance_slots_ptr, register_async_op_root_visitor, rust_instance_to_value, value_as_raw_ptr,
+    OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE, WellKnownClass,
+    array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
+    rust_instance_to_value, value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    ArrayObject, ClassObject, RustInstanceData, RustPayloadVTable, ThinPtr, Value,
+    ArrayObject, ClassObject, EnumObject, Object, RustInstanceData, RustPayloadVTable, ThinPtr,
+    TypeHead, Value,
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
@@ -205,18 +208,119 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
 }
 
 // ============================================================================
+// Runtime TypeObject Constructors (BEP-092 container element/key/value types)
+// ============================================================================
+
+/// `kind`: `0=unknown, 1=null, 2=bool, 3=int, 4=float, 5=string, 6=uint8array, 7=bigint, 8=type, 9=never`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_prim(
+    worker: *mut OSWorker,
+    kind: u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = if kind == 9 {
+        crate::reflect::alloc_type_val(w, RealizedTy::Never)
+    } else {
+        let s = w.sentinels();
+        let ptr = match kind {
+            1 => s.null_type,
+            2 => s.bool_type,
+            3 => s.int_type,
+            4 => s.float_type,
+            5 => s.string_type,
+            6 => s.uint8array_type,
+            7 => s.bigint_type,
+            8 => s.type_type,
+            _ => s.unknown_type,
+        };
+        unsafe { Value::object(TAG_OBJ_TYPE, ptr.cast::<Object>()) }
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Returns a `TypeObject` `Value` for a non-generic class (`is_enum == false`) or enum (`is_enum == true`) descriptor pointer.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_named(
+    worker: *mut OSWorker,
+    is_enum: bool,
+    desc_ptr: *const u8,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = if let Some(nn) = NonNull::new(desc_ptr.cast_mut().cast::<()>()) {
+        let ty = if is_enum {
+            let en = unsafe { ThinPtr::<EnumObject>::from_addr(nn) };
+            let head = unsafe { TypeHead::new(*en.as_ref().type_tag(), en.cast::<Object>()) };
+            RealizedTy::Enum(head)
+        } else {
+            let cls = unsafe { ThinPtr::<ClassObject>::from_addr(nn) };
+            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            RealizedTy::Class(head, Box::new([]))
+        };
+        crate::reflect::alloc_type_val(w, ty)
+    } else {
+        unsafe { Value::object(TAG_OBJ_TYPE, w.sentinels().unknown_type.cast::<Object>()) }
+    };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Returns a compound `TypeObject` `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_compound(
+    worker: *mut OSWorker,
+    kind: u8,
+    args: *const Value,
+    len: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let slice = if args.is_null() || len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(args, len) }
+    };
+    let read = |i: usize| {
+        slice
+            .get(i)
+            .and_then(|v| crate::reflect::read_type_ty(*v))
+            .unwrap_or(RealizedTy::Unknown)
+    };
+    let ty = match kind {
+        0 => RealizedTy::List(Box::new(read(0))),
+        1 => RealizedTy::optional(read(0)),
+        2 => RealizedTy::Map {
+            key: Box::new(read(0)),
+            value: Box::new(read(1)),
+        },
+        3 => RealizedTy::Tuple((0..slice.len()).map(read).collect()),
+        _ => RealizedTy::Unknown,
+    };
+    let val = crate::reflect::alloc_type_val(w, ty);
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+// ============================================================================
 // Arrays, Maps, Tuples
 // ============================================================================
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_alloc_array(
+pub unsafe extern "C" fn baml_native_rt_alloc_typed_array(
     worker: *mut OSWorker,
+    elem_ty: *const Value,
     elems: *const Value,
     len: usize,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
     let mark = w.root_mark();
+    let r_ty = (!elem_ty.is_null()).then(|| w.push_root(unsafe { *elem_ty }));
     let mut roots = Vec::with_capacity(len);
     if !elems.is_null() && len > 0 {
         let slice = unsafe { std::slice::from_raw_parts(elems, len) };
@@ -224,8 +328,10 @@ pub unsafe extern "C" fn baml_native_rt_alloc_array(
             roots.push(w.push_root(v));
         }
     }
-    let unknown_ty = w.sentinels().unknown_type;
-    let arr_val = w.alloc_array_val(len, unknown_ty);
+    let elem_ty_ptr = r_ty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or_else(|| w.sentinels().unknown_type);
+    let arr_val = w.alloc_array_val(len, elem_ty_ptr);
     let arr_obj = value_as_raw_ptr(arr_val).cast::<ArrayObject>();
     if len > 0 {
         let st_ptr = unsafe { (*arr_obj).ptr };
@@ -247,8 +353,10 @@ pub unsafe extern "C" fn baml_native_rt_alloc_array(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_alloc_map(
+pub unsafe extern "C" fn baml_native_rt_alloc_typed_map(
     worker: *mut OSWorker,
+    key_ty: *const Value,
+    val_ty: *const Value,
     keys: *const Value,
     vals: *const Value,
     len: usize,
@@ -256,6 +364,8 @@ pub unsafe extern "C" fn baml_native_rt_alloc_map(
 ) {
     let w = unsafe { &mut *worker };
     let mark = w.root_mark();
+    let r_kty = (!key_ty.is_null()).then(|| w.push_root(unsafe { *key_ty }));
+    let r_vty = (!val_ty.is_null()).then(|| w.push_root(unsafe { *val_ty }));
     let mut k_roots = Vec::with_capacity(len);
     let mut v_roots = Vec::with_capacity(len);
     if !keys.is_null() && !vals.is_null() && len > 0 {
@@ -267,7 +377,13 @@ pub unsafe extern "C" fn baml_native_rt_alloc_map(
         }
     }
     let unknown_ty = w.sentinels().unknown_type;
-    let map_val = w.alloc_map_val(len, unknown_ty, unknown_ty);
+    let k_ty_ptr = r_kty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let v_ty_ptr = r_vty
+        .and_then(|r| crate::reflect::type_val_to_ptr(w.get_root(r)))
+        .unwrap_or(unknown_ty);
+    let map_val = w.alloc_map_val(len, k_ty_ptr, v_ty_ptr);
     let r_map = w.push_root(map_val);
     for i in 0..len {
         let cur_map = w.get_root(r_map);
@@ -355,20 +471,32 @@ pub unsafe extern "C" fn baml_native_rt_map_set(
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_native_rt_alloc_tuple(
+pub unsafe extern "C" fn baml_native_rt_alloc_typed_tuple(
     worker: *mut OSWorker,
+    elem_tys: *const Value,
     elems: *const Value,
     len: usize,
     out: *mut Value,
 ) {
     let w = unsafe { &mut *worker };
-    let slice = if elems.is_null() || len == 0 {
+    let vals = if elems.is_null() || len == 0 {
         &[]
     } else {
         unsafe { std::slice::from_raw_parts(elems, len) }
     };
+    let tys = (!elem_tys.is_null() && !vals.is_empty())
+        .then(|| unsafe { std::slice::from_raw_parts(elem_tys, vals.len()) });
     let unknown_ty = w.sentinels().unknown_type;
-    let pairs: Vec<_> = slice.iter().map(|&v| (unknown_ty, v)).collect();
+    let pairs: Vec<_> = vals
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let ty_ptr = tys
+                .and_then(|ts| crate::reflect::type_val_to_ptr(ts[i]))
+                .unwrap_or(unknown_ty);
+            (ty_ptr, v)
+        })
+        .collect();
     let tup_val = w.alloc_tuple_val(&pairs);
     if !out.is_null() {
         unsafe { *out = tup_val };

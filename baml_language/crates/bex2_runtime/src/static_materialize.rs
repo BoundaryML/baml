@@ -196,6 +196,9 @@ pub struct MaterializedProgram {
     /// Sorted by `iface_ptr.addr() as usize` for O(log N) lock-free lookup of
     /// associated type names (indexed by [`AssocIndex`]).
     interface_assoc_names: Vec<(usize, Box<[baml_type::Name]>)>,
+    /// Sorted by `iface_ptr.addr() as usize` for O(log N) lock-free lookup of
+    /// direct super-interface requirements (`requires`).
+    interface_requires: Vec<(usize, Box<[TyTemplateInterface<TypeHead>]>)>,
     type_aliases: Vec<ThinPtr<TypeAliasObject>>,
     types: Vec<ThinPtr<TypeObject>>,
     /// Non-ground `TyTemplate<TypeHead>`s parallel to [`Self::types`] (`Some`
@@ -261,6 +264,21 @@ impl MaterializedProgram {
             .binary_search_by_key(&key, |(k, _)| *k)
         {
             Ok(i) => &self.interface_assoc_names[i].1,
+            Err(_) => &[],
+        }
+    }
+
+    /// Returns the direct `requires` super-interface edges of `iface`.
+    pub fn interface_requires(
+        &self,
+        iface: ThinPtr<InterfaceObject>,
+    ) -> &[TyTemplateInterface<TypeHead>] {
+        let key = iface.addr().as_ptr() as usize;
+        match self
+            .interface_requires
+            .binary_search_by_key(&key, |(k, _)| *k)
+        {
+            Ok(i) => &self.interface_requires[i].1,
             Err(_) => &[],
         }
     }
@@ -572,13 +590,21 @@ impl MaterializeCtx<'_> {
             StaticTypeDesc::AssociatedTypeProjection {
                 base,
                 iface_idx,
+                iface_args,
+                iface_assoc,
                 member,
             } => TyTemplate::AssociatedTypeProjection {
                 base: Box::new(self.build_ty_template_head(*base)),
                 interface: Box::new(TyTemplateInterface {
                     name: self.interface_head(*iface_idx),
-                    generics: Box::new([]),
-                    associated_types: Box::new([]),
+                    generics: iface_args
+                        .iter()
+                        .map(|&a| self.build_ty_template_head(a))
+                        .collect(),
+                    associated_types: iface_assoc
+                        .iter()
+                        .map(|(n, t)| (Name::new(n), self.build_ty_template_head(*t)))
+                        .collect(),
                 }),
                 member: Name::new(member),
             },
@@ -1483,6 +1509,42 @@ pub unsafe fn materialize_static_metadata(
         .collect();
     interface_assoc_names.sort_unstable_by_key(|(k, _)| *k);
 
+    let mut interface_requires: Vec<(usize, Box<[TyTemplateInterface<TypeHead>]>)> = meta
+        .interfaces
+        .iter()
+        .enumerate()
+        .filter(|(_, iface)| !iface.requires.is_empty())
+        .map(|(i, iface)| {
+            let reqs: Box<[TyTemplateInterface<TypeHead>]> = iface
+                .requires
+                .iter()
+                .map(|r| {
+                    let target_assoc = &meta.interfaces[r.iface_idx as usize].assoc_names;
+                    TyTemplateInterface {
+                        name: ctx.interface_head(r.iface_idx),
+                        generics: r
+                            .args_ty_indices
+                            .iter()
+                            .map(|&ti| ctx.build_ty_template_head(ti))
+                            .collect(),
+                        associated_types: r
+                            .assoc_bindings
+                            .iter()
+                            .filter_map(|&(ai, ti)| {
+                                Some((
+                                    Name::new(target_assoc.get(ai as usize)?.as_str()),
+                                    ctx.build_ty_template_head(ti),
+                                ))
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+            (iface_ptrs[i].addr().as_ptr() as usize, reqs)
+        })
+        .collect();
+    interface_requires.sort_unstable_by_key(|(k, _)| *k);
+
     let type_templates: Vec<Option<TyTemplate<TypeHead>>> = (0..meta.types.len())
         .map(|idx| {
             let tmpl = ctx
@@ -1504,6 +1566,7 @@ pub unsafe fn materialize_static_metadata(
         variants: variant_ptrs,
         interfaces: iface_ptrs,
         interface_assoc_names,
+        interface_requires,
         type_aliases: alias_ptrs,
         types: type_ptrs,
         type_templates,

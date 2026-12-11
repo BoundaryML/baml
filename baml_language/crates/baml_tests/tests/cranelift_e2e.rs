@@ -953,6 +953,64 @@ function main_test() -> string throws never {
     assert_eq!(out_release, expected);
 }
 
+/// Indirect calls that skip an optional argument or carry bound type arguments,
+/// with a collection on every allocation.
+#[test]
+fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
+    let src = r#"
+class Tools {
+    prefix string,
+    function greet(self, name: string, punct: string = "!") -> string throws never {
+        `${self.prefix} ${name}${punct}`
+    }
+}
+
+function greet(name: string, greeting: string = "Hello", punct: string = "!") -> string throws never {
+    `${greeting}, ${name}${punct}`
+}
+
+function tag<T>(x: T | string, punct: string = "!") -> string throws never {
+    let kind = match (x) {
+        let t: T => "T",
+        _ => "other",
+    };
+    `${kind}${punct}`
+}
+
+function main_test() -> string {
+    let acc: string[] = [];
+    let tools = Tools { prefix: "Hey" };
+    let named: (name: string, punct?: string) -> string throws never = greet;
+    let typed: (x: int | string, punct?: string) -> string throws never = tag<int>;
+    for (let i in [1, 2, 3]) {
+        acc.push(reflect.call_any<string, never>(greet, { "name": `a${i}`, "punct": "?" }));
+        acc.push(reflect.call_any<string, never>(tools.greet, { "name": `b${i}` }));
+        acc.push(named(`c${i}`));
+        acc.push(typed(i) + typed("s", punct = "."));
+        acc.push(reflect.call_any<string, never>(typed, { "x": i }));
+    }
+    acc.join("|")
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(
+        out,
+        "Hello, a1?|Hey b1!|Hello, c1!|T!other.|T!|\
+         Hello, a2?|Hey b2!|Hello, c2!|T!other.|T!|\
+         Hello, a3?|Hey b3!|Hello, c3!|T!other.|T!"
+    );
+}
+
 // ============================================================================
 // 10. Byte-for-byte determinism across two parallel compile runs
 // ============================================================================
@@ -8893,4 +8951,329 @@ function main_test() -> string {
         out,
         "true:true:true:true:true:true:true:true:true:true:true:true:true"
     );
+}
+
+#[test]
+fn e2e_native_array_return_preserves_element_type() {
+    let src = r#"
+function main_test() -> string throws never {
+    let cps = "hi".to_code_points();
+    let parts = "a,b,c".split(",");
+    let lines = "x\ny".lines();
+    `${cps is int[]}|${reflect.Type.of_value(cps).to_string()}|${parts is string[]}|${reflect.Type.of_value(parts).to_string()}|${lines is string[]}|${reflect.Type.of_value(lines).to_string()}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|int[]|true|string[]|true|string[]");
+}
+
+#[test]
+fn e2e_reflect_assoc_type_projection_preserves_generic_iface_args() {
+    let src = r#"
+interface Convert<Target> {
+    type Out
+    function convert(self, x: Target) -> Self.Out throws never
+}
+class Token {
+    implements Convert<int> {
+        type Out = string
+        function convert(self, x: int) -> string throws never { x.to_string() }
+    }
+    implements Convert<string> {
+        type Out = int
+        function convert(self, x: string) -> int throws never { x.length() }
+    }
+}
+function out_for_int<T extends Convert<int>>() -> string throws never { reflect.Type.of<T.Out>().to_string() }
+function out_for_string<T extends Convert<string>>() -> string throws never { reflect.Type.of<T.Out>().to_string() }
+function main_test() -> string throws never { `${out_for_int<Token>()}|${out_for_string<Token>()}` }
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "string|int");
+}
+
+#[test]
+fn e2e_reflect_interface_requires_transitive() {
+    let src = r#"
+interface Base { function id(self) -> int throws never }
+interface Mid requires Base {}
+interface Leaf requires Mid {}
+interface GenBase<T> { function get(self) -> T throws never }
+interface GenChild<T> requires GenBase<T> {}
+interface SelfChild requires GenBase<Self> {}
+class ImplLeaf {
+    implements Base { function id(self) -> int throws never { 1 } }
+    implements Mid {}
+    implements Leaf {}
+}
+class ImplGenInt {
+    implements GenBase<int> { function get(self) -> int throws never { 7 } }
+    implements GenChild<int> {}
+}
+function make_leaf() -> Leaf throws never { ImplLeaf {} }
+function make_base() -> Base throws never { ImplLeaf {} }
+function keep_self_child(x: SelfChild) -> SelfChild throws never { x }
+function make_gen_child() -> GenChild<int> throws never { ImplGenInt {} }
+function main_test() -> string throws never {
+    let f_leaf: unknown = make_leaf;
+    let f_base: unknown = make_base;
+    let f_gen: unknown = make_gen_child;
+    let f_self: unknown = keep_self_child;
+    let u1 = reflect.Type.of<Leaf | Base>() == reflect.Type.of<Base>();
+    let u2 = reflect.Type.of<Mid | Base>() == reflect.Type.of<Base>();
+    let u3 = reflect.Type.of<Leaf | Mid>() == reflect.Type.of<Mid>();
+    let u4 = reflect.Type.of<Leaf | Base>() != reflect.Type.of<Leaf>();
+    let u5 = reflect.Type.of<GenChild<int> | GenBase<int>>() == reflect.Type.of<GenBase<int>>();
+    let u6 = reflect.Type.of<GenChild<int> | GenBase<string>>() != reflect.Type.of<GenBase<string>>();
+    `${u1}|${u2}|${u3}|${u4}|${u5}|${u6}|${f_leaf is (() -> Base throws never)}|${f_base is (() -> Leaf throws never)}|${f_gen is (() -> GenBase<int> throws never)}|${f_gen is (() -> GenBase<string> throws never)}|${f_self is ((x: SelfChild) -> GenBase<SelfChild> throws never)}|${f_self is ((x: SelfChild) -> GenBase<int> throws never)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "true|true|true|true|true|true|true|false|true|false|true|false"
+    );
+}
+
+/// Forty layers of two interfaces that each require both of the layer below:
+/// 2^40 paths lead to the bottom, through 80 interfaces.
+#[test]
+fn e2e_reflect_interface_requires_visits_each_interface_once() {
+    use std::fmt::Write as _;
+    let mut src = "interface Other {}\ninterface A0 {}\ninterface B0 {}\n".to_owned();
+    for i in 1..=40 {
+        let below = i - 1;
+        let _ = writeln!(src, "interface A{i} requires A{below}, B{below} {{}}");
+        let _ = writeln!(src, "interface B{i} requires A{below}, B{below} {{}}");
+    }
+    src.push_str(
+        r#"
+function keep(x: A40) -> A40 throws never { x }
+function main_test() -> string throws never {
+    let f: unknown = keep;
+    `${f is ((x: A40) -> B0 throws never)}|${f is ((x: A40) -> Other throws never)}`
+}
+"#,
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+/// A required parameter is matched by position, an optional one by name.
+#[test]
+fn e2e_impl_for_function_type_ignores_parameter_spelling() {
+    let src = r#"
+interface Marker {}
+class Holder<F> {}
+implements Marker for Holder<(x: int, a?: int, b?: string) -> int throws never> {}
+implements<T> Marker for Holder<(x: T, a?: T) -> T[] throws never> {}
+implements Marker for Holder<() -> unknown throws never> {}
+type Swapped = Holder<(y: int, b?: string, a?: int) -> int throws never>
+type Generic = Holder<(y: string, a?: string) -> string[] throws never>
+type Wrong = Holder<(y: int, c?: string, a?: int) -> int throws never>
+type Known = Holder<() -> int throws never>
+type Unknown = Holder<() -> unknown throws never>
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let swapped = reflect.Type.of<Swapped>().implements(marker);
+    let generic = reflect.Type.of<Generic>().implements(marker);
+    let wrong = reflect.Type.of<Wrong>().implements(marker);
+    let known = reflect.Type.of<Known>().implements(marker);
+    let unknown_ = reflect.Type.of<Unknown>().implements(marker);
+    `${swapped}|${generic}|${wrong}|${known}|${unknown_}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true|false|false|true");
+}
+
+#[test]
+fn e2e_reflect_generic_impl_union_optional_template() {
+    let src = r#"
+interface Marker { function tag(self) -> string throws never }
+class Box<T> { item: T }
+implement<T> Marker for Box<T?> {
+    function tag(self) -> string throws never { reflect.Type.of<T>().to_string() }
+}
+function call_marker(m: Marker) -> string throws never { m.tag() }
+function main_test() -> string throws never {
+    let b: unknown = Box<int?> { item: 42 };
+    let t_opt = reflect.Type.of<Box<int?>>().implements(reflect.Type.of<Marker>());
+    let t_union = reflect.Type.of<Box<int | null>>().implements(reflect.Type.of<Marker>());
+    let t_non = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Marker>());
+    `${b is Marker}|${t_opt}|${t_union}|${t_non}|${call_marker(Box<int?> { item: 42 })}|${call_marker(Box<string?> { item: null })}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true|true|false|int|string");
+}
+
+/// The last members cannot be paired up, which must be noticed without trying
+/// all 12! ways to pair up the arrays.
+#[test]
+fn e2e_impl_for_large_union_without_a_match_ends() {
+    let src = r#"
+interface Fixed {}
+interface Generic {}
+interface TwoMaps {}
+interface BoundBefore {}
+interface BoundInside {}
+interface SameTwice {}
+class Holder<T> {}
+class Pair<A, B> {}
+class C0 {}
+class C1 {}
+class C2 {}
+class C3 {}
+class C4 {}
+class C5 {}
+class C6 {}
+class C7 {}
+class C8 {}
+class C9 {}
+class C10 {}
+class C11 {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Fixed for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> Generic for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U, V> TwoMaps for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]> | map<string, V[]>> {}
+implements<U, T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundBefore for Pair<U, T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundInside for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, T0>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> SameTwice for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | (U, U)> {}
+type PairWrong = Pair<int, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type PairRight = Pair<bool, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type TwoTypes = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | (int, string)>
+type OneMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type ListMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]>>
+type ListMapAndInt = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]> | int>
+function main_test() -> string throws never {
+    let fixed = reflect.Type.of<OneMap>().implements(reflect.Type.of<Fixed>());
+    let generic = reflect.Type.of<OneMap>().implements(reflect.Type.of<Generic>());
+    let two_maps = reflect.Type.of<ListMapAndInt>().implements(reflect.Type.of<TwoMaps>());
+    let matches = reflect.Type.of<ListMap>().implements(reflect.Type.of<Generic>());
+    let before_wrong = reflect.Type.of<PairWrong>().implements(reflect.Type.of<BoundBefore>());
+    let before_right = reflect.Type.of<PairRight>().implements(reflect.Type.of<BoundBefore>());
+    let inside = reflect.Type.of<OneMap>().implements(reflect.Type.of<BoundInside>());
+    let twice = reflect.Type.of<TwoTypes>().implements(reflect.Type.of<SameTwice>());
+    `${fixed}|${generic}|${two_maps}|${matches}|${before_wrong}|${before_right}|${inside}|${twice}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "false|false|false|true|false|true|false|false");
+}
+
+#[test]
+fn e2e_impl_for_nested_unions() {
+    let src = r#"
+interface Ordered {}
+interface Deep {}
+class Holder<T> {}
+// The list decides that `T` is `string`. Looking at the tuple alone, `T` could
+// just as well be `int`, which must not rule the tuple out.
+implements<T, U> Ordered for Holder<T[] | (T | U, T)> {}
+implements<T> Deep for Holder<((((((((((((((((((((((((T)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool> {}
+function main_test() -> string throws never {
+    let ordered = reflect.Type.of<Holder<string[] | (int | string, string)>>().implements(reflect.Type.of<Ordered>());
+    let deep = reflect.Type.of<Holder<((((((((((((((((((((((((int)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool>>().implements(reflect.Type.of<Deep>());
+    `${ordered}|${deep}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true");
+}
+
+#[test]
+fn e2e_impl_for_recursive_alias_matches_an_equal_alias() {
+    let src = r#"
+interface Marker {}
+class Holder<T> {}
+type Tree = int | Tree[]
+type SameTree = int | SameTree[]
+type OtherTree = string | OtherTree[]
+implements Marker for Holder<Tree> {}
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let same = reflect.Type.of<Holder<SameTree>>().implements(marker);
+    let other = reflect.Type.of<Holder<OtherTree>>().implements(marker);
+    `${same}|${other}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+#[test]
+fn e2e_reflect_bound_method_specialized_with_scoped_let_type() {
+    let src = r#"
+class Box<T> {
+    value: T,
+    function describe<U>(self, extra: reflect.Type) -> string throws never {
+        let type Local = extra;
+        `${reflect.Type.of<T>().to_string()}|${reflect.Type.of<U>().to_string()}|${reflect.Type.of<Local>().to_string()}`
+    }
+}
+class Plain {
+    function tag<U>(self, extra: reflect.Type) -> string throws never {
+        let type Local = extra;
+        `${reflect.Type.of<U>().to_string()}|${reflect.Type.of<Local>().to_string()}`
+    }
+}
+function main_test() -> string throws never {
+    let b = Box<int> { value: 1 };
+    let spec = b.describe<string>;
+    let p = Plain {};
+    let p_spec = p.tag<float>;
+    `${spec(reflect.Type.of<bool>())}::${p_spec(reflect.Type.of<int[]>())}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "int|string|bool::float|int[]");
+}
+
+#[test]
+fn e2e_indirect_call_value_optional_and_kwargs() {
+    let src = r#"
+function add_opt(x: int, y: int = 10) -> int throws never { x + y }
+function add_extra_opt(x: int, z: int = 100, y: int = 10) -> int throws never { x + y + z }
+function reordered_opt(x: int, b: int = 2, a: int = 3) -> int throws never { x * 100 + a * 10 + b }
+class Acc {
+    base: int,
+    function add(self, x: int, y: int = 5) -> int throws never { self.base + x + y }
+}
+function call_default(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(1) }
+function call_named(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(1, y = 2) }
+function call_swapped(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(y = 2, x = 1) }
+function call_two_opt(cb: (x: int, a?: int, b?: int) -> int throws never) -> int throws never { cb(1, b = 7, a = 4) }
+function call_narrow(cb: (x: int) -> int throws never) -> int throws never { cb(1) }
+function main_test() -> string throws never {
+    let offset = 50;
+    let clo = (x: int) -> int throws never { offset + x };
+    let bm = (Acc { base: 20 }).add;
+    `${call_default(add_opt)}|${call_named(add_opt)}|${call_swapped(add_opt)}|${call_narrow(add_opt)}|${call_default(add_extra_opt)}|${call_named(add_extra_opt)}|${call_two_opt(reordered_opt)}|${call_narrow(clo)}|${call_default(bm)}|${call_named(bm)}|${call_swapped(bm)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "11|3|3|11|111|103|147|51|26|23|23");
+}
+
+#[test]
+fn e2e_indirect_call_more_than_16_bound_type_args() {
+    let src = r#"
+function pick18<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>() -> string throws never {
+    `${reflect.Type.of<T0>().to_string()}|${reflect.Type.of<T16>().to_string()}|${reflect.Type.of<T17>().to_string()}`
+}
+class Holder {
+    function pick18<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>(self) -> string throws never {
+        `${reflect.Type.of<T16>().to_string()}|${reflect.Type.of<T17>().to_string()}`
+    }
+}
+function invoke(cb: () -> string throws never) -> string throws never { cb() }
+function main_test() -> string throws never {
+    let f = pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, float, string>;
+    let h = Holder {};
+    let bm = h.pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, string>;
+    `${invoke(f)}::${invoke(bm)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "int|float|string::bool|string");
 }
