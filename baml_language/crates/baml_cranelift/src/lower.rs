@@ -42,7 +42,8 @@ use bex2_abi::{
     PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
     RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
     TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
+    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
+    truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -4677,17 +4678,39 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         let ty_arg = match test {
             TypeTest::Class { class, args } => {
+                let head = self.emit_nominal_tag_bool(
+                    val,
+                    truncate_class_tag(TypeTag::from_raw(nominal_type_tag(*class))),
+                );
                 if args.is_empty() {
-                    RtArg::Raw(self.load_type_ptr(&TypeKey::Class(*class, Vec::new())))
-                } else {
-                    let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
-                    let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
-                    RtArg::Payload(ty_val)
+                    return Ok(head);
                 }
+                // Only an instance of the class goes on to have its type
+                // arguments evaluated and compared by the runtime, which
+                // checks the class first too.
+                let args_bb = self.builder.create_block();
+                let merge_bb = self.builder.create_block();
+                self.builder.append_block_param(merge_bb, types::I8);
+                let no = self.builder.ins().iconst(types::I8, 0);
+                self.builder
+                    .ins()
+                    .brif(head, args_bb, &[], merge_bb, &[no.into()]);
+                self.builder.switch_to_block(args_bb);
+                let tmpl = TyTemplate::Class(*class, args.clone().into_boxed_slice());
+                let ty_val = self.eval_ty_template_val(&tmpl, "TypeTest::Class")?;
+                let matched = self.call_rt_scalar(
+                    self.symbols.runtime.is_type.call_target(),
+                    &[RtArg::Mutator, RtArg::Val(val), RtArg::Payload(ty_val)],
+                );
+                self.builder.ins().jump(merge_bb, &[matched.into()]);
+                self.builder.switch_to_block(merge_bb);
+                return Ok(self.builder.block_params(merge_bb)[0]);
             }
             TypeTest::Enum(id) => {
-                let key = TypeKey::Enum(*id);
-                RtArg::Raw(self.load_type_ptr(&key))
+                return Ok(self.emit_nominal_tag_bool(
+                    val,
+                    truncate_enum_tag(TypeTag::from_raw(nominal_type_tag(*id))),
+                ));
             }
             TypeTest::Template(tmpl) => {
                 let ty_val = self.eval_ty_template_val(tmpl, "TypeTest::Template")?;
@@ -4698,6 +4721,30 @@ impl<'a> FuncLowerer<'a, '_> {
             self.symbols.runtime.is_type.call_target(),
             &[RtArg::Mutator, RtArg::Val(val), ty_arg],
         ))
+    }
+
+    /// Whether `val`'s header carries the nominal tag of the class or enum
+    /// `id`: one compare, no load. The runtime's `matches_class_head` accepts
+    /// an instance whose class is `id`'s or whose type tag is `id`'s tag, and
+    /// `matches_enum_head` the same for a variant and its enum. This is the
+    /// same answer:
+    /// - Every class, enum and variant is made with `nominal_type_tag(id)`
+    ///   (`rodata`), which is not 0, fits in 32 bits and belongs to `id`
+    ///   alone; the runtime allocators copy the class's tag into the
+    ///   instance, inline allocation writes it.
+    /// - A value's header tag of an instance or variant is set from that tag
+    ///   (`instance_value_header`, `instance_to_value`,
+    ///   `rust_instance_to_value`, `enum_variant_to_value`, the inline
+    ///   enum-variant constant); a collection rewrites only the payload.
+    /// - Every other value's tag is below `typetag::CLASS_BASE`.
+    fn emit_nominal_tag_bool(&mut self, val: GcVal, tag: TruncatedTypeTag) -> ir::Value {
+        self.no_safepoint(|ns| {
+            let (hdr, _) = ns.unpack_val(val);
+            let tid = ns
+                .ins()
+                .band_imm_u(hdr, i64::try_from(TYPE_ID_MASK).unwrap());
+            ns.ins().icmp_imm_s(IntCC::Equal, tid, i64::from(tag.raw()))
+        })
     }
 
     fn emit_len_i64(&mut self, val: GcVal) -> ir::Value {
