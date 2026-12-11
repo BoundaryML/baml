@@ -8677,6 +8677,49 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
+    /// The enum both operands of `lhs == rhs` are values of, when that enum
+    /// has no `Equals` of its own. Its structural `eq` is then the driver's
+    /// answer for two of its variants, which compares their indices: every
+    /// variant of one static enum is the object at its index, so the
+    /// indices are equal exactly when the variants are.
+    fn equality_of_one_enum(&self, lhs: AstExprId, rhs: AstExprId) -> Lowered<Option<DeclName>> {
+        let lhs_ty = self.expr_ty(lhs)?;
+        let rhs_ty = self.expr_ty(rhs)?;
+        let (RuntimeTy::Enum(name) | RuntimeTy::EnumVariant(name, _)) = &lhs_ty else {
+            return Ok(None);
+        };
+        if !runtime_ty_is_enum_only(&rhs_ty, name) {
+            return Ok(None);
+        }
+        let structural = crate::dispatch::structural_default(
+            self.db,
+            &Tir2Ty::Enum(name.clone()),
+            &self.baml_decl("ops", "Equals"),
+            &Name::new("eq"),
+        );
+        Ok(structural.map(|_| name.clone()))
+    }
+
+    /// The index of the variant `operand`, a value of `enum_ty`, holds.
+    fn enum_discriminant(&mut self, operand: Operand, enum_ty: &RuntimeTy) -> Operand {
+        let place = match operand {
+            Operand::Constant(Constant::EnumVariant { index, .. }) => {
+                return Operand::Constant(Constant::Int(i64::from(index)));
+            }
+            Operand::Copy(place) | Operand::Move(place) => place,
+            Operand::Constant(_) => {
+                let temp = self.temp(enum_ty.clone());
+                self.builder
+                    .assign(Place::local(temp), Rvalue::Use(operand));
+                Place::local(temp)
+            }
+        };
+        let index = self.temp(RuntimeTy::Int);
+        self.builder
+            .assign(Place::local(index), Rvalue::Discriminant(place));
+        Operand::Copy(Place::local(index))
+    }
+
     /// Lower `==`/`!=` through the `baml.ops.equals_equals` driver — the general
     /// case (concrete-type comparison + custom `Equals` dispatch). The driver may
     /// yield (it can call a user `eq`), so the call splits the block. `!=` negates
@@ -8713,6 +8756,7 @@ impl LoweringContext<'_, '_> {
                     &Name::new("eq"),
                 )
             });
+        let enum_name = self.equality_of_one_enum(lhs, rhs)?;
         let lhs_op = self.lower_to_operand(lhs)?;
         let rhs_op = self.lower_to_operand(rhs)?;
         let bool_ty = RuntimeTy::Bool;
@@ -8725,7 +8769,19 @@ impl LoweringContext<'_, '_> {
         } else {
             Place::local(self.checked_temp(bool_ty.clone()))
         };
-        if let Some(resolved) = resolved {
+        if let Some(enum_ty) = enum_name.map(RuntimeTy::Enum) {
+            let left = self.enum_discriminant(lhs_op, &enum_ty);
+            let right = self.enum_discriminant(rhs_op, &enum_ty);
+            self.builder.assign(
+                result.clone(),
+                Rvalue::BinaryOp {
+                    op: BinOp::Eq,
+                    kind: OperandKind::Int,
+                    left,
+                    right,
+                },
+            );
+        } else if let Some(resolved) = resolved {
             let mut args = self.emit_frame_type_arg_ops(&resolved.frame);
             args.extend([lhs_op, rhs_op]);
             self.emit_direct_call(
