@@ -20,6 +20,7 @@
 //!    - Infallible operand-prefix materialization and RPO block reordering.
 
 pub(crate) mod cleanup;
+pub(crate) mod const_globals;
 pub(crate) mod devirtualize;
 pub(crate) mod effects;
 pub(crate) mod escape_local;
@@ -103,6 +104,10 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
         ..
     } = program;
     let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_metas);
+
+    if !hotswap {
+        const_globals::fold_scalar_globals(globals.len(), funcs);
+    }
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, None);
 
