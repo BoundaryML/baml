@@ -5426,6 +5426,15 @@
 
 ;; For direct equality comparisons to zero transform the other operand into a
 ;; nonzero comparison and then invert the whole conditional to test for zero.
+;; `x == y * z` and `x != y * z` on `i64` test `x - y * z` against zero: one
+;; `msub` instead of a `mul` and a `cmp`, and a branch on it is `cbz`/`cbnz`.
+;; Cranelift's division-by-constant rules turn `x % c == 0` into this shape.
+;; Subtraction is a bijection modulo 2^64, so the two tests agree.
+(rule 10 (emit_icmp (IntCC.Equal) x (imul $I64 y z))
+  (CondResult.Zero (msub $I64 y z x) (OperandSize.Size64)))
+(rule 10 (emit_icmp (IntCC.NotEqual) x (imul $I64 y z))
+  (CondResult.NotZero (msub $I64 y z x) (OperandSize.Size64)))
+
 (rule 7 (emit_icmp (IntCC.Equal) a (u64_from_iconst 0)) (cond_result_invert (is_nonzero a)))
 (rule 8 (emit_icmp (IntCC.Equal) (u64_from_iconst 0) a) (cond_result_invert (is_nonzero a)))
 (rule 7 (emit_icmp (IntCC.NotEqual) a (u64_from_iconst 0)) (is_nonzero a))

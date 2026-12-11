@@ -134,6 +134,11 @@ workspace so upstream formatting and lints stay isolated.
   - Added `lshr_from_imm64` and `ashr_from_imm64`.
   - `put_in_reg_zext32` of a little-endian `i8`/`i16` `load` returns the loaded register as is: `ldrb`/`ldrh` already zero the upper bits.
 
+## Patch 9: AArch64 equality against a product
+
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`
+  - Added priority-10 `emit_icmp` rules: `x == y * z` and `x != y * z` on `i64` lower to `msub t, y, z, x` tested against zero (`cbz`/`cbnz` under a branch) instead of `mul` and `cmp`. The mid-end rewrites `x % c == 0` for a constant `c` into `x == (x / c) * c`, so this is the shape every such test reaches the backend in.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3
