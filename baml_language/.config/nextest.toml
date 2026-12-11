@@ -171,6 +171,26 @@ filter = 'binary(=pack_native_e2e)'
 platform = { host = 'cfg(windows)' }
 setup = 'bex2_runtime_lib_win'
 
+# `bex2_wasm` tests load the wasm runtime module (`runtime.wasm`, both
+# flavors). The script builds it with `cargo rustc` for wasm32; CI that built
+# it already can set BAML_WASM_RUNTIME_PREBUILT=1. Unix only: the script is
+# bash.
+[scripts.setup.bex2_wasm_runtime]
+command = './crates/bex2_wasm/build-runtime-all.sh'
+
+[[profile.default.scripts]]
+filter = 'package(=bex2_wasm) & kind(test)'
+platform = { host = 'cfg(unix)' }
+setup = 'bex2_wasm_runtime'
+
+# `baml pack --wasm` end-to-end tests link programs into the same runtime
+# modules, and pack each program with `--native` as well to compare the two,
+# which needs the native runtime archives.
+[[profile.default.scripts]]
+filter = 'binary(=pack_wasm_e2e)'
+platform = { host = 'cfg(unix)' }
+setup = ['bex2_wasm_runtime', 'bex2_runtime_lib_unix']
+
 # java tests need the shared Gradle home staged (and, once the Java
 # bridge lands, the native bridge library built + per-fixture Gradle
 # dependency resolution warmed). fire only when a java sdk-test is

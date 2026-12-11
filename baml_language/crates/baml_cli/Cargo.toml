@@ -34,6 +34,7 @@ baml_release = { workspace = true }
 baml_sdkgen_types = { workspace = true }
 baml_test_impact = { workspace = true }
 baml_version = { workspace = true }
+baml_wasm = { workspace = true }
 bcs_api = { workspace = true, features = [ "auth", "aws-crypto", "cloud" ] }
 bex_engine = { workspace = true }
 bex_events = { workspace = true }
@@ -54,6 +55,7 @@ anyhow = { workspace = true }
 clap = { workspace = true, features = [ "color", "env", "wrap_help" ] }
 console = { workspace = true }
 dunce = { workspace = true }
+flate2 = { workspace = true }
 gix = { workspace = true }
 hex = { workspace = true }
 indicatif = { workspace = true }

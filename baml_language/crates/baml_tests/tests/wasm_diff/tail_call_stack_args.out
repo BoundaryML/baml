@@ -1,0 +1,4 @@
+status: 0
+--- stdout
+abab 42.0 dc
+--- stderr

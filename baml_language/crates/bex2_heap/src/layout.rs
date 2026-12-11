@@ -19,8 +19,10 @@ use bex2_heap_types::{
 /// Required alignment of every heap object and [`Value`] (16 bytes).
 pub const VALUE_ALIGN: usize = 16;
 
-/// Target pointer/word width in bytes (8 bytes on 64-bit targets).
-pub const WORD_SIZE: usize = size_of::<usize>();
+/// Byte size of a pointer slot in every pinned layout. A pointer-sized field
+/// is a [`bex2_heap_types::Word64`], so this is 8 on wasm32 as well as on
+/// 64-bit targets.
+pub const WORD_SIZE: usize = 8;
 
 /// Rounds `n` up to the next multiple of [`VALUE_ALIGN`] (16), panicking on overflow.
 #[inline]

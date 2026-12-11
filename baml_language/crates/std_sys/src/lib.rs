@@ -2,10 +2,8 @@
 
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-use std::{
-    io::IsTerminal as _,
-    path::{Path, PathBuf},
-};
+#[cfg(not(target_family = "wasm"))]
+use std::path::Path;
 
 pub mod bindings;
 #[cfg(not(test))]
@@ -22,6 +20,7 @@ fn io_err(
     .into()
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn path_to_string(
     path: impl AsRef<Path>,
 ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
@@ -51,33 +50,26 @@ impl crate::bindings::sys::Rust for Natives {
     }
 
     async fn pid() -> i64 {
-        i64::from(std::process::id())
+        imp::pid()
     }
 
     async fn current_dir()
     -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        let dir = std::env::current_dir()
-            .map_err(|e| io_err(format!("Failed to get current_dir: {e}")))?;
-        path_to_string(dir)
+        imp::current_dir()
     }
 
     async fn current_exe()
     -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        let exe = std::env::current_exe()
-            .map_err(|e| io_err(format!("Failed to get current_exe: {e}")))?;
-        path_to_string(exe)
+        imp::current_exe()
     }
 
     async fn home_dir()
     -> Result<Option<String>, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
-        std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(|p| path_to_string(PathBuf::from(p)))
-            .transpose()
+        imp::home_dir()
     }
 
     async fn platform() -> String {
-        std::env::consts::OS.to_string()
+        imp::platform()
     }
 
     async fn host_target()
@@ -89,7 +81,53 @@ impl crate::bindings::sys::Rust for Natives {
         crate::bindings::sys::HostInfo::Owned,
         crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>,
     > {
-        Ok(crate::bindings::sys::HostInfo::Owned {
+        Ok(imp::host_info())
+    }
+}
+
+type IoResult<T> = Result<T, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>>;
+
+#[cfg(not(target_family = "wasm"))]
+use os as imp;
+#[cfg(target_family = "wasm")]
+use web as imp;
+
+/// Host queries answered by the operating system.
+#[cfg(not(target_family = "wasm"))]
+mod os {
+    use std::{io::IsTerminal as _, path::PathBuf};
+
+    use super::{IoResult, io_err, path_to_string};
+
+    pub(crate) fn pid() -> i64 {
+        i64::from(std::process::id())
+    }
+
+    pub(crate) fn current_dir() -> IoResult<String> {
+        let dir = std::env::current_dir()
+            .map_err(|e| io_err(format!("Failed to get current_dir: {e}")))?;
+        path_to_string(dir)
+    }
+
+    pub(crate) fn current_exe() -> IoResult<String> {
+        let exe = std::env::current_exe()
+            .map_err(|e| io_err(format!("Failed to get current_exe: {e}")))?;
+        path_to_string(exe)
+    }
+
+    pub(crate) fn home_dir() -> IoResult<Option<String>> {
+        std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(|p| path_to_string(PathBuf::from(p)))
+            .transpose()
+    }
+
+    pub(crate) fn platform() -> String {
+        std::env::consts::OS.to_string()
+    }
+
+    pub(crate) fn host_info() -> crate::bindings::sys::HostInfo::Owned {
+        crate::bindings::sys::HostInfo::Owned {
             platform: std::env::consts::OS.to_string(),
             architecture: std::env::consts::ARCH.to_string(),
             cpu_count: std::thread::available_parallelism()
@@ -97,7 +135,55 @@ impl crate::bindings::sys::Rust for Natives {
                 .and_then(|n| i64::try_from(n.get()).ok())
                 .unwrap_or(0),
             stderr_is_terminal: std::io::stderr().is_terminal(),
-        })
+        }
+    }
+}
+
+/// Host queries on wasm. There is no process: `pid` is 0, the working
+/// directory is the VFS working directory, the home directory is the host's
+/// `HOME` variable, and `current_exe` fails.
+#[cfg(any(target_family = "wasm", test))]
+mod web {
+    use baml_native_rt::host;
+
+    use super::{IoResult, io_err};
+
+    /// Value of `platform()` and `HostInfo.platform` on wasm.
+    pub(crate) const PLATFORM: &str = "wasm";
+
+    pub(crate) const fn pid() -> i64 {
+        0
+    }
+
+    #[allow(clippy::unnecessary_wraps)]
+    pub(crate) fn current_dir() -> IoResult<String> {
+        Ok(baml_native_rt::vfs::global().cwd())
+    }
+
+    pub(crate) fn current_exe() -> IoResult<String> {
+        Err(io_err(
+            "Failed to get current_exe: not available in the WebAssembly runtime",
+        ))
+    }
+
+    pub(crate) fn home_dir() -> IoResult<Option<String>> {
+        host::env_get("HOME")
+            .map_err(|e| io_err(e.to_string()))?
+            .map(|bytes| String::from_utf8(bytes).map_err(|_| io_err("Path is not valid UTF-8")))
+            .transpose()
+    }
+
+    pub(crate) fn platform() -> String {
+        PLATFORM.to_string()
+    }
+
+    pub(crate) fn host_info() -> crate::bindings::sys::HostInfo::Owned {
+        crate::bindings::sys::HostInfo::Owned {
+            platform: PLATFORM.to_string(),
+            architecture: "wasm32".to_string(),
+            cpu_count: 1,
+            stderr_is_terminal: false,
+        }
     }
 }
 
@@ -132,5 +218,29 @@ mod tests {
         assert_eq!(info.platform, std::env::consts::OS);
         assert_eq!(info.architecture, std::env::consts::ARCH);
         assert!(info.cpu_count >= 1);
+    }
+
+    #[test]
+    fn web_host_queries() {
+        use crate::web;
+
+        assert_eq!(web::pid(), 0);
+        baml_native_rt::vfs::global()
+            .create_dir_all("/work")
+            .unwrap();
+        baml_native_rt::vfs::global().set_cwd("/work").unwrap();
+        assert_eq!(web::current_dir().unwrap(), "/work");
+        assert!(web::current_exe().is_err());
+        assert_eq!(
+            web::home_dir().unwrap(),
+            std::env::var("HOME").ok(),
+            "home_dir reads HOME through the host"
+        );
+        assert_eq!(web::platform(), "wasm");
+        let info = web::host_info();
+        assert_eq!(info.platform, "wasm");
+        assert_eq!(info.architecture, "wasm32");
+        assert_eq!(info.cpu_count, 1);
+        assert!(!info.stderr_is_terminal);
     }
 }

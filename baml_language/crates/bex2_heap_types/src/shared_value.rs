@@ -696,6 +696,7 @@ mod slot {
     }
 
     /// Takes the busy flag, and returns the header the slot held.
+    #[allow(clippy::assertions_on_constants)]
     fn lock(header: &AtomicU64) -> u64 {
         loop {
             // The `or` returns the old word and sets the flag in one step, so
@@ -704,6 +705,12 @@ mod slot {
             if old & Value::BUSY_WORD == 0 {
                 return old;
             }
+            // Wasm runs one worker that never preempts inside this module, so
+            // a held flag there means a slot was left locked.
+            debug_assert!(
+                !cfg!(target_family = "wasm"),
+                "SharedValue slot found busy on a single-worker target"
+            );
             hint::spin_loop();
         }
     }

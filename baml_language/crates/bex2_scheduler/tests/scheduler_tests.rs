@@ -8,6 +8,8 @@
 //! - `AArch64` naked `enter_task`, `baml_rt_yield`, `baml_rt_sleep`, `baml_rt_io_wait`,
 //!   `wake_task_from_io`, and `TelemetryHooks`
 
+// These exercise the native stack-switching scheduler.
+#![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{
@@ -254,9 +256,9 @@ fn future_object_and_waiter_node_refcounting_await_any_no_uaf() {
     let pool = WaiterPool::new();
 
     // Allocate 2 pending FutureObjects (rooted across allocations for `BAML_GC_STRESS=1`).
-    let f1_val = worker.alloc_future_val(ptr::without_provenance_mut(101));
+    let f1_val = worker.alloc_future_val(101);
     let r_f1 = worker.push_root(f1_val);
-    let f2_val = worker.alloc_future_val(ptr::without_provenance_mut(102));
+    let f2_val = worker.alloc_future_val(102);
     let r_f2 = worker.push_root(f2_val);
     let f1 = value_as_raw_ptr(worker.get_root(r_f1)).cast::<FutureObject>();
     let f2 = value_as_raw_ptr(worker.get_root(r_f2)).cast::<FutureObject>();
@@ -562,9 +564,9 @@ fn future_id_is_invariant_across_settlement_and_gc_relocation() {
     let mut worker = OSWorker::new(Arc::clone(&rt));
     let pool = WaiterPool::new();
 
-    let f1 = worker.alloc_future_val(ptr::without_provenance_mut(0x1_0000_0001));
+    let f1 = worker.alloc_future_val(0x1_0000_0001);
     let r1 = worker.push_root(f1);
-    let f2 = worker.alloc_future_val(ptr::without_provenance_mut(0x1_0000_0002));
+    let f2 = worker.alloc_future_val(0x1_0000_0002);
     let r2 = worker.push_root(f2);
     let f1 = worker.get_root(r1);
     let f2 = worker.get_root(r2);
@@ -720,8 +722,8 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: u64,
+        _held_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         core::arch::naked_asm!(
@@ -757,8 +759,8 @@ fn gc_reclaimed_permit_wakes_parked_semaphore_waiter() {
     #[unsafe(naked)]
     unsafe extern "C" fn bridge_wait_permit(
         _worker: *mut OSWorker,
-        _held_hdr: usize,
-        _held_pay: usize,
+        _held_hdr: u64,
+        _held_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         core::arch::naked_asm!(

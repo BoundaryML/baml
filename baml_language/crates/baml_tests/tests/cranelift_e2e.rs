@@ -4,15 +4,14 @@
 //! -> link `.o` + `libbex2_runtime.a` via `cc` -> execute native binary.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
-use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
-use baml_bcu::{BcuMeta, BcuModule, FuncId, FuncKey, mir::OptLevel};
+use baml_base::{Dependency, Name, SourceRootKind};
+use baml_bcu::{BcuMeta, FuncId, FuncKey, mir::OptLevel};
 use baml_compiler_diagnostics::Severity;
-use baml_compiler2_hir::package::{edge_table, lang_roots, program_order, world_roots};
+use baml_compiler2_hir::package::{edge_table, lang_roots};
 use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
 use baml_compiler2_mir::lower_package_local;
 use baml_cranelift::{
@@ -20,252 +19,59 @@ use baml_cranelift::{
     TargetTriple,
 };
 use baml_db::{ProjectDatabase, SourceRootSpec, collect_compiler2_diagnostics};
-use baml_mir_linker::{LinkedMirProgram, MirPackageInput, PackageEdge, PackageIdx, PackageKind};
 use baml_tests::engine::TestDbExt;
 
-/// Pure POD serialized package carried across `drop(db)`.
-struct SerializedPackage {
-    kind: PackageKind,
-    name: Name,
-    edges: Vec<PackageEdge>,
-    meta_bytes: Vec<u8>,
-    bcu_bytes: Vec<u8>,
+#[path = "common/aot_link.rs"]
+mod aot_link;
+
+use aot_link::{
+    decode_and_link, find_root_func, link_baml_src_suite, link_single_package,
+    serialize_world_and_drop_db,
+};
+
+#[path = "common/wasm_exec.rs"]
+mod wasm_exec;
+
+#[path = "common/native_exec.rs"]
+mod native_exec;
+
+/// A compiled program: the native object and, with `BAML_E2E_BACKEND=wasm`,
+/// the merged wasm module that [`link_executable`] runs in its place.
+struct CompiledProgram {
+    native: NativeObject,
+    wasm: Option<Vec<u8>>,
 }
 
-/// Compiles a single-package BAML source string through the full drop-Salsa
-/// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
-fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
-    let (serialized, root_idx) = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-e2e-app"));
-        db.file("main.baml", source);
-
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
-
-        serialize_world_and_drop_db(db, app)
-    };
-    decode_and_link(serialized, root_idx, opt)
+impl std::ops::Deref for CompiledProgram {
+    type Target = NativeObject;
+    fn deref(&self) -> &NativeObject {
+        &self.native
+    }
 }
 
-/// Serializes all packages in `db` to raw `.bmeta` + `.bcu` artifact bytes and
-/// drops `db` before returning.
-fn serialize_world_and_drop_db(
-    db: ProjectDatabase,
-    app: SourceRoot,
-) -> (Vec<SerializedPackage>, PackageIdx) {
-    let mut raw_roots: Vec<SourceRoot> = Vec::new();
-    for &pkg in world_roots(&db, app) {
-        if pkg != app && pkg.files(&db).is_empty() && pkg.interface(&db).is_none() {
-            continue;
-        }
-        raw_roots.push(pkg);
-    }
-    let ordered_roots = program_order(&db, app, &raw_roots);
-    let root_to_idx: HashMap<SourceRoot, PackageIdx> = ordered_roots
-        .iter()
-        .enumerate()
-        .map(|(i, &r)| (r, PackageIdx::new(u32::try_from(i).expect("idx fits u32"))))
-        .collect();
-    let root_idx = root_to_idx[&app];
-
-    let lang = lang_roots(&db);
-    let viewpoint = Viewpoint::user_facing(&db, app);
-
-    let mut serialized = Vec::with_capacity(ordered_roots.len());
-    for &pkg in &ordered_roots {
-        let meta = export_interface(&db, pkg);
-        let module = lower_package_local(&db, pkg, OptLevel::Zero)
-            .as_ref()
-            .unwrap_or_else(|e| panic!("O0 MIR lowering failed: {e:?}"));
-
-        let meta_bytes = meta.encode_artifact().expect("encode BcuMeta");
-        let bcu_bytes = module.encode_artifact().expect("encode BcuModule");
-
-        let kind = match lang.package_of(pkg) {
-            Some(language) => PackageKind::Language(language),
-            None => PackageKind::Ordinary,
-        };
-        let name = viewpoint.display_label(pkg);
-        let mut edges = Vec::new();
-        for (edge_name, target_root) in edge_table(&db, pkg) {
-            if let Some(&target) = root_to_idx.get(target_root) {
-                edges.push(PackageEdge {
-                    name: edge_name.clone(),
-                    target,
-                });
-            }
-        }
-
-        serialized.push(SerializedPackage {
-            kind,
-            name,
-            edges,
-            meta_bytes,
-            bcu_bytes,
-        });
-    }
-
-    drop(db);
-    (serialized, root_idx)
+/// `baml_cranelift::compile`, plus the wasm build when the wasm backend is
+/// selected (see `common/wasm_exec.rs`).
+fn compile_program(
+    program: &baml_mir_linker::LinkedMirProgram,
+    roots: &CompileRoots,
+    pack: Option<&PackMode>,
+    target: &TargetTriple,
+    options: &CompileOptions,
+) -> Result<CompiledProgram, baml_cranelift::CompileError> {
+    let native = baml_cranelift::compile(program, roots, pack, target, options)?;
+    let wasm =
+        wasm_exec::enabled().then(|| wasm_exec::compile_and_link(program, roots, pack, options));
+    Ok(CompiledProgram { native, wasm })
 }
 
-/// 100% Salsa-free decoding, MIR linking, and post-link optimization.
-fn decode_and_link(
-    serialized: Vec<SerializedPackage>,
-    root_idx: PackageIdx,
-    opt: OptLevel,
-) -> LinkedMirProgram {
-    let decoded: Vec<(PackageKind, Name, Vec<PackageEdge>, BcuMeta, BcuModule)> = serialized
-        .into_iter()
-        .map(|pkg| {
-            let meta = BcuMeta::decode_artifact(&pkg.meta_bytes).expect("decode BcuMeta");
-            let module = BcuModule::decode_artifact(&pkg.bcu_bytes).expect("decode BcuModule");
-            (pkg.kind, pkg.name, pkg.edges, meta, module)
-        })
-        .collect();
-
-    let inputs: Vec<MirPackageInput<'_>> = decoded
-        .iter()
-        .map(
-            |(kind, display_name, edges, meta, module)| MirPackageInput {
-                display_name: display_name.clone(),
-                kind: *kind,
-                edges: edges.clone(),
-                meta,
-                module,
-            },
-        )
-        .collect();
-
-    let mut linked = baml_mir_linker::link(&inputs, root_idx).expect("MIR link succeeds");
-    if opt != OptLevel::Zero {
-        baml_mir_linker::optimize(&mut linked, opt);
+/// Links `native_obj` into an executable in `dir` (see
+/// `common/native_exec.rs`), or writes the wasm runner script when the wasm
+/// backend is selected; returns the executable's path.
+fn link_executable(dir: &Path, name: &str, native_obj: &CompiledProgram) -> PathBuf {
+    if let Some(module) = &native_obj.wasm {
+        return wasm_exec::write_executable(dir, name, module);
     }
-    linked
-}
-
-/// Finds the `FuncId` of a root-package free function by short name.
-fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
-    let pkg = program.package(program.root_package);
-    for raw in pkg.func_range.clone() {
-        let fid = FuncId::new(raw);
-        let (_, lf) = program.func(fid);
-        if let FuncKey::Free(wire) = &lf.key
-            && wire.namespace().is_empty()
-            && wire.name().as_str() == name
-        {
-            return fid;
-        }
-    }
-    panic!("root function `{name}` not found");
-}
-
-/// Locates `libbex2_runtime.a` built by `cargo build --profile fasttest -p bex2_runtime --features entry,checks`.
-fn runtime_archive_path() -> PathBuf {
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
-    {
-        let candidate = profile_dir.join("libbex2_runtime.a");
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    let fallback =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbex2_runtime.a");
-    assert!(
-        fallback.exists(),
-        "libbex2_runtime.a not found at {} — run `cargo build --profile fasttest -p bex2_runtime --features entry,checks` first",
-        fallback.display()
-    );
-    fallback
-}
-
-/// Locates `lib<crate_name>.a` built alongside `libbex2_runtime.a`.
-fn std_archive_path(crate_name: &str) -> PathBuf {
-    let filename = format!("lib{crate_name}.a");
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
-    {
-        let candidate = profile_dir.join(&filename);
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    let fallback =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(format!("../../target/fasttest/{filename}"));
-    assert!(
-        fallback.exists(),
-        "{filename} not found at {} — run unified `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks` first",
-        fallback.display()
-    );
-    fallback
-}
-
-/// Links `native_obj` against its required `libstd_*.a` archives and
-/// `libbex2_runtime.a` in `dir` and returns the executable path.
-fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
-    let obj_path = dir.join(format!("{name}.o"));
-    let bin_path = dir.join(name);
-    std::fs::write(&obj_path, &native_obj.object).expect("write .o file");
-
-    let rt_lib = runtime_archive_path();
-    let std_libs: Vec<PathBuf> = native_obj
-        .needed_rust_crates
-        .iter()
-        .map(|crate_name| std_archive_path(crate_name))
-        .collect();
-
-    let mut cmd = Command::new("cc");
-    cmd.arg(&obj_path);
-    #[cfg(target_os = "linux")]
-    {
-        if !std_libs.is_empty() {
-            cmd.arg("-Wl,--start-group");
-            for lib in &std_libs {
-                cmd.arg(lib);
-            }
-            cmd.arg(&rt_lib).arg("-Wl,--end-group");
-        } else {
-            cmd.arg(&rt_lib);
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        for lib in &std_libs {
-            cmd.arg(lib);
-        }
-        cmd.arg(&rt_lib);
-    }
-    cmd.arg("-o").arg(&bin_path);
-    #[cfg(target_os = "macos")]
-    if native_obj.needs_io_runtime {
-        cmd.args([
-            "-framework",
-            "Security",
-            "-framework",
-            "CoreFoundation",
-            "-framework",
-            "SystemConfiguration",
-        ]);
-    }
-    #[cfg(target_os = "linux")]
-    cmd.args(["-rdynamic", "-lpthread", "-ldl", "-lm"]);
-
-    let output = cmd.output().expect("invoke cc linker");
-    assert!(
-        output.status.success(),
-        "cc link failed for `{name}`:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    bin_path
+    native_exec::link_native_executable(dir, name, &native_obj.native)
 }
 
 fn run_binary(bin: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
@@ -298,7 +104,7 @@ fn compile_and_run_single(
         func_index: u32::try_from(func_index).expect("func_index fits u32"),
         display_name: entry_fn.to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -718,7 +524,7 @@ function main_test() -> int throws never {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "multipkg".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -793,7 +599,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
         },
     ]);
 
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -1004,10 +810,8 @@ function f3(m: Mode) -> int throws never {
         emit_disassembly: false,
     };
 
-    let obj1 =
-        baml_cranelift::compile(&program, &roots, Some(&pack), &target, &opts).expect("compile 1");
-    let obj2 =
-        baml_cranelift::compile(&program, &roots, Some(&pack), &target, &opts).expect("compile 2");
+    let obj1 = compile_program(&program, &roots, Some(&pack), &target, &opts).expect("compile 1");
+    let obj2 = compile_program(&program, &roots, Some(&pack), &target, &opts).expect("compile 2");
 
     assert!(!obj1.object.is_empty());
     assert_eq!(
@@ -1223,7 +1027,7 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
         },
     ]);
 
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -1347,7 +1151,7 @@ function main_alloc_gc() -> int throws never {
     let roots = CompileRoots::root_package(&program);
     let f_deep = find_root_func(&program, "main_deep");
     let deep_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_deep).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -1529,7 +1333,7 @@ function main_test() -> string throws never {
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -1667,7 +1471,7 @@ function main_test() -> string throws never {
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -1751,7 +1555,7 @@ function main_test() -> string throws never {
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -2184,7 +1988,7 @@ function main_test() -> string throws never {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main_test".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -2473,7 +2277,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main_test".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -2647,7 +2451,7 @@ function main_test() -> string throws never {
         func_index: u32::try_from(func_index).expect("func_index fits u32"),
         display_name: "single_worker_preempt".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -2719,7 +2523,7 @@ function main_test() -> int throws never {
 "#;
     let pure_prog = link_single_package(pure_src, OptLevel::Two);
     let pure_roots = CompileRoots::root_package(&pure_prog);
-    let pure_obj = baml_cranelift::compile(
+    let pure_obj = compile_program(
         &pure_prog,
         &pure_roots,
         None,
@@ -2757,7 +2561,7 @@ function main_test(path: string) -> string throws baml.errors.Io | baml.errors.P
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main_test".to_string(),
     };
-    let io_obj = baml_cranelift::compile(
+    let io_obj = compile_program(
         &io_prog,
         &io_roots,
         Some(&pack),
@@ -2891,7 +2695,7 @@ function main_test() -> string throws baml.errors.InvalidArgument {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main_test".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &prog,
         &roots,
         Some(&pack),
@@ -3075,7 +2879,7 @@ function main() -> string throws never {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &prog,
         &roots,
         Some(&pack),
@@ -3169,7 +2973,7 @@ function main() -> string throws never {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "main".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &prog,
         &roots,
         Some(&pack),
@@ -3741,7 +3545,7 @@ impl baml_bindings::Counter::Rust for Counter {
         func_index: u32::try_from(func_index).unwrap(),
         display_name: "run_entry".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &prog,
         &roots,
         Some(&pack),
@@ -3755,7 +3559,7 @@ impl baml_bindings::Counter::Rust for Counter {
     let bin_path = tmp.path().join("bep092_prog");
     std::fs::write(&obj_path, &obj.object).expect("write program.o");
 
-    let rt_lib = runtime_archive_path();
+    let rt_lib = native_exec::runtime_archive_path();
     let mut cc = Command::new("cc");
     cc.arg(&obj_path)
         .arg(&glue_archive)
@@ -4026,7 +3830,7 @@ function main_test() -> string throws never {
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -4386,7 +4190,7 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -4680,7 +4484,7 @@ function main_test(url: string) -> string throws never {
     let roots = CompileRoots::root_package(&program);
     let f_main = find_root_func(&program, "main_test");
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -4799,7 +4603,7 @@ function main_test() -> int throws never {
 
     let roots = CompileRoots::root_package(&program);
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -4888,7 +4692,7 @@ function main_test() -> int throws never {
 
     let roots = CompileRoots::root_package(&program);
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -4988,7 +4792,7 @@ function main_test() -> string {
     let f_main = find_root_func(&program, "main_test");
     let roots = CompileRoots::root_package(&program);
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -5206,7 +5010,7 @@ function main_test() -> string {
     let f_main = find_root_func(&program, "main_test");
     let roots = CompileRoots::root_package(&program);
     let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&PackMode::Single {
@@ -5995,6 +5799,7 @@ fn e2e_static_metadata_fidelity_from_real_baml() {
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
+    use bex2_heap_types::Word64;
     use bex2_heap_types::{Object, TypeHead, Value};
 
     let src = r#"
@@ -6136,7 +5941,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
         globals,
     };
 
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &linked,
         &roots,
         None,
@@ -6166,24 +5971,24 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     }
     let fn_ptrs = vec![dummy_fn as *const u8; fn_ptr_count];
     let tables = StaticRuntimeTables {
-        classes_ptr: ptr::null_mut(),
+        classes_ptr: Word64::new(ptr::null_mut()),
         class_count: 0,
-        enums_ptr: ptr::null_mut(),
+        enums_ptr: Word64::new(ptr::null_mut()),
         enum_count: 0,
-        variants_ptr: ptr::null_mut(),
+        variants_ptr: Word64::new(ptr::null_mut()),
         variant_count: 0,
-        interfaces_ptr: ptr::null_mut(),
+        interfaces_ptr: Word64::new(ptr::null_mut()),
         interface_count: 0,
-        types_ptr: ptr::null_mut(),
+        types_ptr: Word64::new(ptr::null_mut()),
         type_count: 0,
-        funcs_ptr: ptr::null_mut(),
+        funcs_ptr: Word64::new(ptr::null_mut()),
         func_count: 0,
-        strings_ptr: ptr::null_mut(),
+        strings_ptr: Word64::new(ptr::null_mut()),
         string_count: 0,
-        export_type_patches_ptr: ptr::null(),
+        export_type_patches_ptr: Word64::new(ptr::null()),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: ptr::null(),
-        enum_symbol_slots_ptr: ptr::null(),
+        class_symbol_slots_ptr: Word64::new(ptr::null()),
+        enum_symbol_slots_ptr: Word64::new(ptr::null()),
     };
 
     let program = unsafe {
@@ -6984,62 +6789,8 @@ function main_test() -> string throws never {
 /// `testing.registry().run_filtered(...)` runner, links a native executable,
 /// and runs it under `BAML_GC_STRESS=1`.
 fn run_baml_src_test_suite(suite_name: &str, rel_files: &[&str], excludes: &[&str]) -> String {
-    let baml_src_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("baml_src");
-    let excludes_literal: String = excludes
-        .iter()
-        .map(|pat| format!("{pat:?}"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let driver = format!(
-        r#"
-function __cranelift_run_tests() -> string {{
-    let excludes: string[] = [{excludes_literal}];
-    let report = testing.registry().run_filtered([], [], [], excludes, 1, 30000, [], [], "off", 1.0);
-    let summary = "passed=" + report.passed.to_string()
-        + " failed=" + report.failed.to_string()
-        + " total=" + report.total.to_string();
-    if (report.total == 0) {{
-        throw ("NO TESTS DISCOVERED: " + summary);
-    }}
-    if (report.failed > 0) {{
-        let details = "";
-        for (let name in report.failed_names) {{
-            details = details + "\nFAILED: " + name;
-        }}
-        for (let msg in report.messages) {{
-            details = details + "\n" + msg;
-        }}
-        throw (summary + details);
-    }}
-    summary
-}}
-"#
-    );
-
-    let (serialized, root_idx) = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-baml-suite"));
-        for &rel in rel_files {
-            let full = baml_src_root.join(rel);
-            let content = std::fs::read_to_string(&full)
-                .unwrap_or_else(|e| panic!("failed to read {}: {e}", full.display()));
-            db.file(rel, &content);
-        }
-        db.file("__cranelift_test_driver.baml", &driver);
-
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML suite `{suite_name}` should have zero compile diagnostics:\n{errors:#?}"
-        );
-        serialize_world_and_drop_db(db, app)
-    };
-
     let options = CompileOptions::default();
-    let program = decode_and_link(serialized, root_idx, options.opt_level);
+    let program = link_baml_src_suite(suite_name, rel_files, excludes, options.opt_level);
     let roots = CompileRoots::root_package(&program);
     let target_fid = find_root_func(&program, "__cranelift_run_tests");
     let func_index = roots
@@ -7051,7 +6802,7 @@ function __cranelift_run_tests() -> string {{
         func_index: u32::try_from(func_index).expect("func_index fits u32"),
         display_name: "__cranelift_run_tests".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -8026,7 +7777,7 @@ function main_test() -> string {
         func_index: u32::try_from(func_index).expect("func_index fits u32"),
         display_name: "main_test".to_string(),
     };
-    let obj = baml_cranelift::compile(
+    let obj = compile_program(
         &program,
         &roots,
         Some(&pack),
@@ -8908,5 +8659,34 @@ function main_test() -> string {
     assert_eq!(
         out,
         "true:true:true:true:true:true:true:true:true:true:true:true:true"
+    );
+}
+
+// ============================================================================
+// A native function that reports a panic with `defer_panic` (so it does not
+// unwind, which would abort a wasm module) raises the same catchable
+// `UserPanic` as a Rust panic.
+// ============================================================================
+
+#[test]
+fn e2e_deferred_native_panic_is_a_catchable_user_panic() {
+    let src = r#"
+function main_test() -> string throws never {
+    let rng = baml.random.SystemRandom.get();
+    let negative = {
+        let _ = rng.random(-1);
+        "no-panic"
+    } catch_all_panics (e) {
+        let p: baml.panics.UserPanic => `PANIC:${p.message}`,
+        _ => "PANIC:other",
+    };
+    let after = rng.random(3).length();
+    `${negative}|${after}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "PANIC:Rng.random: byte count must be non-negative, got -1|3"
     );
 }

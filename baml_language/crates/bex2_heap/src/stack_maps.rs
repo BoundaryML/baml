@@ -3,6 +3,8 @@
 
 use std::mem::{align_of, offset_of, size_of};
 
+use bex2_heap_types::Word64;
+
 /// Bit 0 of an encoded stack-map slot offset:
 /// - clear (`0`): 8-byte untagged heap pointer (`*mut usize`) at `sp + offset`
 /// - set (`1`): 16-byte [`bex2_heap_types::Value`] at `sp + (offset & !STACK_MAP_VALUE)`
@@ -22,15 +24,15 @@ pub const ROOT_IS_VALUE: usize = 1;
 #[repr(C)]
 pub struct AnchorSegment {
     /// Previous enclosing C->BAML anchor segment (null at outermost entry).
-    pub prev: *mut AnchorSegment,
+    pub prev: Word64<*mut AnchorSegment>,
     /// Frame pointer of the C->BAML entry stub bounding this segment's walk.
-    pub stop_fp: usize,
+    pub stop_fp: Word64<usize>,
     /// Saved compiled frame `sp` at the most recent runtime call in this segment.
-    pub anchor_sp: usize,
+    pub anchor_sp: Word64<usize>,
     /// Saved compiled return address `pc` at the most recent runtime call.
-    pub anchor_pc: usize,
+    pub anchor_pc: Word64<usize>,
     /// Saved compiled frame pointer `fp` at the most recent runtime call.
-    pub anchor_fp: usize,
+    pub anchor_fp: Word64<usize>,
 }
 
 pub const ANCHOR_SEGMENT_PREV_OFFSET: usize = offset_of!(AnchorSegment, prev);

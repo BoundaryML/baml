@@ -1,0 +1,1169 @@
+//! Terminators and calls: direct, tail, indirect, virtual, `reflect.call_any`,
+//! BEP-092, and unimplemented builtins.
+
+use baml_bcu::{
+    FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
+    mir::{
+        MirFunctionKind,
+        BlockId as MirBlockId, Constant, Operand as MOp, Place, SwitchKey,
+        Terminator as MirTerminator, TyTemplate,
+    },
+};
+use baml_native_plan::{
+    patterns::{TailCallFrame, is_tail_position_call},
+    reach::{
+        Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncSpec, is_reflect_call_any_func,
+        realized_ty_to_type_key, unimplemented_builtin_symbol,
+    },
+    runtime_imports::RtImport,
+};
+use baml_type::typetag;
+use bex2_abi::{
+    BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, CLOSURE_ENTRY_OFFSET,
+    INSTANCE_CLASS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, VALUE_SIZE,
+};
+use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
+use wasm_encoder::{Instruction as I, ValType};
+
+use super::{
+    func::{FnCx, R, Unwind, Val, abi_results, mem},
+    rt::A,
+    u32_of,
+    values::len32,
+};
+use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
+
+/// Capacity of the bound type-argument buffer for indirect calls.
+const MAX_CALLABLE_TYPE_ARGS: usize = 16;
+
+impl<'a> FnCx<'_, 'a> {
+    /// Runs `f` with the current unwind target replaced by `u`.
+    fn with_unwind<T>(&mut self, u: Option<Unwind>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
+        let saved = self.unwind;
+        self.unwind = u;
+        let r = f(self);
+        self.unwind = saved;
+        r
+    }
+
+    fn eff_unwind(&self, raw: Option<MirBlockId>) -> R<Option<Unwind>> {
+        Ok(self.validate_unwind(raw)?.or(self.unwind))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn lower_terminator(&mut self, bb: usize, t: &MirTerminator) -> R<()> {
+        match t {
+            MirTerminator::Goto { target } => self.jump_mir(bb, target.0),
+            MirTerminator::Branch {
+                condition,
+                then_block,
+                else_block,
+            } => {
+                let c = self.eval_bool(condition)?;
+                let tb = self.edge_target(bb, then_block.0);
+                let eb = self.edge_target(bb, else_block.0);
+                self.br(c, tb, eb);
+            }
+            MirTerminator::NarrowBind {
+                source,
+                test,
+                destination,
+                then_block,
+                else_block,
+            } => {
+                let src = self.lower_operand(source)?;
+                let m = self.type_test(src, test)?;
+                let bind = self.block();
+                let eb = self.edge_target(bb, else_block.0);
+                self.br(m, bind, eb);
+                self.switch_to(bind);
+                self.write_local(*destination, Val::Boxed(src));
+                self.jump_mir(bb, then_block.0);
+            }
+            MirTerminator::Switch {
+                discriminant,
+                arms,
+                otherwise,
+                ..
+            } => self.lower_switch(bb, discriminant, arms, otherwise.0)?,
+            MirTerminator::Return => self.emit_return(),
+            MirTerminator::Unreachable => self.term(Terminator::Unreachable),
+            MirTerminator::Throw { value } => {
+                let v = self.lower_operand(value)?;
+                let _ = self.rt_nocheck(RtImport::Throw, &[A::W, A::V(v)]);
+                self.unwind_transfer();
+            }
+            MirTerminator::Rethrow { value, context } => {
+                let v = self.lower_operand(value)?;
+                let c = self.lower_operand(context)?;
+                let _ = self.rt_nocheck(RtImport::Rethrow, &[A::W, A::V(v), A::V(c)]);
+                self.unwind_transfer();
+            }
+            MirTerminator::Call {
+                has_trace,
+                callee,
+                args,
+                ntypeargs,
+                destination,
+                target,
+                unwind,
+            } => {
+                let eu = self.eff_unwind(*unwind)?;
+                self.with_unwind(eu, |s| {
+                    let eff_len = args.len().saturating_sub(usize::from(*has_trace));
+                    let split = (*ntypeargs).min(eff_len);
+                    let ta_ops = &args[..split];
+                    let va_ops = &args[split..eff_len];
+                    let tail = eu.is_none().then_some((destination, *target));
+                    let res = match callee {
+                        MOp::Constant(Constant::GenericFunction { func, type_args }) => {
+                            let mut tv = Vec::new();
+                            if ta_ops.is_empty() && !type_args.is_empty() {
+                                for ta in type_args {
+                                    let key = realized_ty_to_type_key(s.m.program, ta);
+                                    tv.push(s.type_val(&key));
+                                }
+                            } else {
+                                for o in ta_ops {
+                                    tv.push(s.lower_operand(o)?);
+                                }
+                            }
+                            s.lower_direct_call(*func, &tv, va_ops, tail)?
+                        }
+                        MOp::Constant(Constant::Function(fid) | Constant::GlobalInitializer(fid)) => {
+                            let mut tv = Vec::new();
+                            for o in ta_ops {
+                                tv.push(s.lower_operand(o)?);
+                            }
+                            s.lower_direct_call(*fid, &tv, va_ops, tail)?
+                        }
+                        other => {
+                            let mut tv = Vec::new();
+                            for o in ta_ops {
+                                tv.push(s.lower_operand(o)?);
+                            }
+                            let cv = s.lower_operand(other)?;
+                            Some(Val::Boxed(s.lower_indirect_call(cv, &tv, va_ops)?))
+                        }
+                    };
+                    if let Some(v) = res {
+                        s.write_place_val(destination, v)?;
+                        let t = s.blocks[target.0];
+                        s.goto(t);
+                    }
+                    Ok(())
+                })?;
+            }
+            MirTerminator::CallValue {
+                has_trace,
+                layout,
+                callee,
+                args,
+                destination,
+                target,
+                unwind,
+            } => {
+                if layout.0.iter().any(Option::is_some) {
+                    return Err(self.unsupported(
+                        "Terminator::CallValue",
+                        "named/optional keyword CallLayout on indirect call not yet supported in AOT",
+                    ));
+                }
+                let eu = self.eff_unwind(*unwind)?;
+                self.with_unwind(eu, |s| {
+                    let eff_len = args.len().saturating_sub(usize::from(*has_trace));
+                    let cv = s.lower_operand(callee)?;
+                    let r = s.lower_indirect_call(cv, &[], &args[..eff_len])?;
+                    s.write_place(destination, r)?;
+                    let t = s.blocks[target.0];
+                    s.goto(t);
+                    Ok(())
+                })?;
+            }
+            MirTerminator::VirtualCall {
+                has_trace,
+                layout,
+                iface,
+                method,
+                args,
+                ntypeargs,
+                self_arg,
+                destination,
+                target,
+                unwind,
+            } => {
+                if layout.0.iter().any(Option::is_some) {
+                    return Err(self.unsupported(
+                        "Terminator::VirtualCall",
+                        "named/optional keyword CallLayout on virtual call not yet supported in AOT",
+                    ));
+                }
+                let eu = self.eff_unwind(*unwind)?;
+                self.with_unwind(eu, |s| {
+                    let eff_len = args.len().saturating_sub(usize::from(*has_trace));
+                    let split = (*ntypeargs).min(eff_len);
+                    let mut tas = Vec::new();
+                    for o in &args[..split] {
+                        tas.push(s.lower_operand(o)?);
+                    }
+                    let mut ias = Vec::new();
+                    for t in &iface.generics {
+                        ias.push(s.eval_ty_template_val(t, "Terminator::VirtualCall")?);
+                    }
+                    let mut vals = Vec::new();
+                    for o in &args[split..eff_len] {
+                        vals.push(s.lower_operand(o)?);
+                    }
+                    let midx = s.resolve_interface_method_index(iface.name, method)?;
+                    let Some(&recv) = vals.get(*self_arg) else {
+                        return Err(s.unsupported(
+                            "Terminator::VirtualCall",
+                            format!("self_arg {self_arg} out of bounds for {} args", vals.len()),
+                        ));
+                    };
+                    let cases = if *self_arg == 0 && tas.is_empty() {
+                        s.nominal_cases(iface.name, &iface.generics, method)
+                    } else {
+                        Vec::new()
+                    };
+                    let res = s.new_val();
+                    let merge = s.block();
+                    let fallback = s.block();
+                    if !cases.is_empty() {
+                        let is_inst = s.push_is_layout(recv, ObjectLayout::Instance);
+                        let chk = s.block();
+                        s.br(is_inst, chk, fallback);
+                        s.switch_to(chk);
+                        s.push_ptr(recv);
+                        s.i(I::I32Load(mem(u32_of(INSTANCE_CLASS_OFFSET), 2)));
+                        let cls = s.pop_derived();
+                        for (cid, tfid) in cases {
+                            let cp = s.class_ptr(cid)?;
+                            s.get(cls);
+                            s.get(cp);
+                            s.i(I::I32Eq);
+                            let hit = s.block();
+                            let next = s.block();
+                            s.br_stack(hit, next);
+                            s.switch_to(hit);
+                            if let Some(v) = s.lower_direct_call_values(tfid, &[], &vals, None)? {
+                                s.assign_val(res, v);
+                                s.goto(merge);
+                            }
+                            s.switch_to(next);
+                        }
+                    }
+                    s.goto(fallback);
+                    s.switch_to(fallback);
+                    let v = s.virtual_resolve_and_invoke(recv, &vals, &tas, &ias, iface.name, midx)?;
+                    s.assign_val(res, v);
+                    s.goto(merge);
+                    s.switch_to(merge);
+                    s.write_place(destination, res)?;
+                    let t = s.blocks[target.0];
+                    s.goto(t);
+                    Ok(())
+                })?;
+            }
+            MirTerminator::Spawn {
+                plan,
+                future,
+                resume,
+            } => self.lower_spawn(plan, future, *resume)?,
+            MirTerminator::Await {
+                future,
+                destination,
+                target,
+                unwind,
+            } => {
+                let eu = self.eff_unwind(*unwind)?;
+                let shielded = self.body.blocks[bb].shielded;
+                self.with_unwind(eu, |s| s.lower_await(future, destination, *target, shielded))?;
+            }
+            MirTerminator::HeapCall {
+                op,
+                type_args,
+                args,
+                destination,
+                target,
+                unwind,
+            } => {
+                let eu = self.eff_unwind(*unwind)?;
+                let shielded = self.body.blocks[bb].shielded;
+                self.with_unwind(eu, |s| {
+                    let mut tas = Vec::new();
+                    for o in type_args {
+                        tas.push(s.lower_operand(o)?);
+                    }
+                    let mut vals = Vec::new();
+                    for o in args {
+                        vals.push(s.lower_operand(o)?);
+                    }
+                    let r = s.lower_call_heap_op(*op, &tas, &vals, shielded)?;
+                    s.write_place(destination, r)?;
+                    Ok(())
+                })?;
+                self.jump_mir(bb, target.0);
+            }
+        }
+        Ok(())
+    }
+
+    fn lower_switch(
+        &mut self,
+        bb: usize,
+        disc: &MOp,
+        arms: &[(SwitchKey, MirBlockId)],
+        otherwise: usize,
+    ) -> R<()> {
+        let d = self.eval_i64(disc)?;
+        let keys: Vec<(i64, usize)> = arms
+            .iter()
+            .map(|(k, t)| {
+                let key = match k {
+                    SwitchKey::Int(n) => *n,
+                    SwitchKey::Class(tid) => {
+                        typetag::CLASS_BASE + i64::from(self.m.reloc.type_def(*tid).raw())
+                    }
+                };
+                (key, t.0)
+            })
+            .collect();
+        let dense = keys.len() >= 3 && {
+            let min = keys.iter().map(|k| k.0).min().unwrap_or(0);
+            let max = keys.iter().map(|k| k.0).max().unwrap_or(0);
+            max.checked_sub(min)
+                .and_then(|r| usize::try_from(r).ok())
+                .is_some_and(|r| r < 2 * keys.len() + 4 && r < 4096)
+        };
+        if dense {
+            let min = keys.iter().map(|k| k.0).min().unwrap_or(0);
+            let max = keys.iter().map(|k| k.0).max().unwrap_or(0);
+            let range = usize::try_from(max - min).unwrap_or(0) + 1;
+            let other = self.edge_target(bb, otherwise);
+            let mut targets = vec![None; range];
+            for &(k, t) in &keys {
+                let slot = usize::try_from(k - min).unwrap_or(0);
+                if targets[slot].is_none() {
+                    targets[slot] = Some(t);
+                }
+            }
+            let targets: Vec<_> = targets
+                .into_iter()
+                .map(|t| t.map_or(other, |t| self.edge_target(bb, t)))
+                .collect();
+            // index = (d - min) <u range ? (d - min) : range
+            let off = self.new_i64();
+            self.get(d);
+            self.i64c(min);
+            self.i(I::I64Sub);
+            self.set(off);
+            self.get(off);
+            self.i(I::I32WrapI64);
+            self.i32c(len32(range));
+            self.get(off);
+            self.i64c(i64::try_from(range).unwrap_or(i64::MAX));
+            self.i(I::I64LtU);
+            self.i(I::Select);
+            let index = self.pop_i32();
+            self.term(Terminator::Switch {
+                index,
+                targets,
+                default: other,
+            });
+            return Ok(());
+        }
+        for (k, t) in keys {
+            self.get(d);
+            self.i64c(k);
+            self.i(I::I64Eq);
+            let hit = self.edge_target(bb, t);
+            let next = self.block();
+            self.br_stack(hit, next);
+            self.switch_to(next);
+        }
+        self.jump_mir(bb, otherwise);
+        Ok(())
+    }
+
+    /// Classes for the virtual-call class-pointer fast path.
+    fn nominal_cases(
+        &self,
+        iface: TypeDefId,
+        generics: &[TyTemplate],
+        method: &str,
+    ) -> Vec<(TypeDefId, MirFuncId)> {
+        let program = self.m.program;
+        let Some(rule_indices) = self.m.reach.interface_rules.get(&iface) else {
+            return Vec::new();
+        };
+        let default_fid = match &program.type_def(iface).1.decl {
+            LocalTypeDecl::Interface(idecl) => idecl
+                .methods
+                .iter()
+                .find(|m| m.name.as_str() == method)
+                .and_then(|m| {
+                    m.default.or_else(|| {
+                        idecl.structural_default.as_ref().and_then(|(_, ms)| {
+                            ms.iter().find(|(n, _)| n == &m.name).map(|(_, f)| *f)
+                        })
+                    })
+                }),
+            _ => None,
+        };
+        let mut out: Vec<(TypeDefId, MirFuncId)> = Vec::new();
+        for &ri in rule_indices {
+            let rule = &program.impl_rules[ri].1;
+            if rule.generic_arity != 0 || rule.interface_args.as_slice() != generics {
+                continue;
+            }
+            let TyTemplate::Class(cid, _) = &rule.for_ty_pattern else {
+                continue;
+            };
+            if !self.m.statics.class_idx.contains_key(cid) {
+                continue;
+            }
+            let nongeneric = matches!(
+                &program.type_def(*cid).1.decl,
+                LocalTypeDecl::Class(cls) if cls.generic_param_count == 0
+            );
+            let unique = rule_indices
+                .iter()
+                .filter(|&&r| {
+                    let r = &program.impl_rules[r].1;
+                    matches!(&r.for_ty_pattern, TyTemplate::Class(c, _) if c == cid)
+                        && (r.generic_arity != 0 || r.interface_args.as_slice() == generics)
+                })
+                .count()
+                == 1;
+            if !nongeneric || !unique {
+                continue;
+            }
+            let target = rule
+                .methods
+                .iter()
+                .find(|(n, _)| n.as_str() == method)
+                .map(|&(_, f)| f)
+                .or(default_fid);
+            if let Some(tf) = target
+                && !out.iter().any(|(c, _)| c == cid)
+            {
+                let (_, lf) = program.func(tf);
+                let zero_arity = match &lf.body.kind {
+                    MirFunctionKind::Bytecode(_) => self
+                        .m
+                        .reach
+                        .compiled_func_id(tf)
+                        .is_some_and(|c| self.m.reach.funcs[c.as_usize()].type_arity == 0),
+                    MirFunctionKind::Builtin { .. } => lf
+                        .body
+                        .signature
+                        .as_ref()
+                        .is_none_or(|s| s.type_param_names.is_empty()),
+                };
+                if zero_arity {
+                    out.push((*cid, tf));
+                }
+            }
+        }
+        out
+    }
+
+    // ---- trampolines ----
+
+    /// Calls a trampoline (table index `fn_idx`) with an argument vector and
+    /// returns its result.
+    fn call_trampoline_raw(
+        &mut self,
+        fn_idx: LocalId,
+        argv: Operand,
+        argc: Operand,
+        ta: Operand,
+        nta: Operand,
+    ) -> R<ValueLocal> {
+        let out = self.scratch(16);
+        self.zero_frame(out, 16);
+        let ty = self.m.tramp_ty;
+        self.emit_call(
+            Callee::Indirect {
+                ty,
+                index: Operand::Local(fn_idx),
+            },
+            vec![Operand::Worker, argv, argc, Operand::FrameAddr(out), ta, nta],
+            &[],
+            Effects::ALL,
+            Some(out),
+        )?;
+        Ok(self.load_frame_val(out))
+    }
+
+    fn call_trampoline(
+        &mut self,
+        fn_idx: LocalId,
+        args: &[ValueLocal],
+        ta: Operand,
+        nta: Operand,
+    ) -> R<ValueLocal> {
+        let argv = self.val_slice(args);
+        self.call_trampoline_raw(fn_idx, argv, Operand::I32(len32(args.len())), ta, nta)
+    }
+
+    /// A trampoline call whose type arguments are the callable's bound ones
+    /// (`bound`, when nonzero) or else `fallback`.
+    fn call_trampoline_targs(
+        &mut self,
+        fn_idx: LocalId,
+        args: &[ValueLocal],
+        bound: Option<(Operand, LocalId)>,
+        fallback: &[ValueLocal],
+    ) -> R<ValueLocal> {
+        let (ta, nta) = if fallback.is_empty() {
+            match bound {
+                Some((p, n)) => (p, Operand::Local(n)),
+                None => (Operand::I32(0), Operand::I32(0)),
+            }
+        } else {
+            let fb = self.val_slice(fallback);
+            match bound {
+                Some((p, n)) => {
+                    self.push_operand(p);
+                    self.push_operand(fb);
+                    self.get(n);
+                    self.i(I::Select);
+                    let ptr = self.pop_i32();
+                    self.get(n);
+                    self.i32c(len32(fallback.len()));
+                    self.get(n);
+                    self.i(I::Select);
+                    let len = self.pop_i32();
+                    (Operand::Local(ptr), Operand::Local(len))
+                }
+                None => (fb, Operand::I32(len32(fallback.len()))),
+            }
+        };
+        self.call_trampoline(fn_idx, args, ta, nta)
+    }
+
+    /// Calls a callable value: a closure, bound method, or raw function.
+    pub(crate) fn lower_indirect_call(
+        &mut self,
+        callee: ValueLocal,
+        type_args: &[ValueLocal],
+        arg_ops: &[MOp],
+    ) -> R<ValueLocal> {
+        let mut args = Vec::new();
+        for o in arg_ops {
+            args.push(self.lower_operand(o)?);
+        }
+        let ta_base = self.scratch(u32_of(MAX_CALLABLE_TYPE_ARGS * VALUE_SIZE));
+        let res = self.new_val();
+        let layout = self.new_i32();
+        self.push_ptr(callee);
+        self.i(I::I32Load8U(mem(u32_of(OBJECT_HEADER_LAYOUT_OFFSET), 0)));
+        self.set(layout);
+        let clo = self.block();
+        let bm_chk = self.block();
+        let bm = self.block();
+        let raw = self.block();
+        let done = self.block();
+        self.get(layout);
+        self.i32c(i32::from(ObjectLayout::Closure as u8));
+        self.i(I::I32Eq);
+        self.br_stack(clo, bm_chk);
+        self.switch_to(bm_chk);
+        self.get(layout);
+        self.i32c(i32::from(ObjectLayout::BoundMethod as u8));
+        self.i(I::I32Eq);
+        self.br_stack(bm, raw);
+
+        self.switch_to(clo);
+        self.push_ptr(callee);
+        self.i(I::I32Load(mem(u32_of(CLOSURE_ENTRY_OFFSET), 2)));
+        let f = self.pop_i32();
+        let mut ca = vec![callee];
+        ca.extend_from_slice(&args);
+        let r = self.call_trampoline_targs(f, &ca, None, type_args)?;
+        self.assign_val(res, r);
+        self.goto(done);
+
+        self.switch_to(bm);
+        let cp = self.derived_ptr(callee);
+        let recv = self.load_val(cp, u32_of(BOUND_METHOD_RECEIVER_OFFSET));
+        self.push_ptr(callee);
+        self.i(I::I32Load(mem(u32_of(BOUND_METHOD_ENTRY_OFFSET), 2)));
+        let f = self.pop_i32();
+        let n = self.callable_type_args(callee, ta_base);
+        let mut ba = vec![recv];
+        ba.extend_from_slice(&args);
+        let r = self.call_trampoline_targs(f, &ba, Some((Operand::FrameAddr(ta_base), n)), type_args)?;
+        self.assign_val(res, r);
+        self.goto(done);
+
+        self.switch_to(raw);
+        self.push_ptr(callee);
+        self.i(I::I32Load(mem(u32_of(RAW_FUNCTION_ENTRY_OFFSET), 2)));
+        let f = self.pop_i32();
+        let n = self.callable_type_args(callee, ta_base);
+        let r = self.call_trampoline_targs(f, &args, Some((Operand::FrameAddr(ta_base), n)), type_args)?;
+        self.assign_val(res, r);
+        self.goto(done);
+
+        self.switch_to(done);
+        Ok(res)
+    }
+
+    fn callable_type_args(&mut self, callee: ValueLocal, ta_base: u32) -> LocalId {
+        let p = self.derived_ptr(callee);
+        self.rt_inline(
+            RtImport::CallableTypeArgs,
+            &[
+                A::P(Operand::Local(p)),
+                A::P(Operand::FrameAddr(ta_base)),
+                A::P(Operand::I32(len32(MAX_CALLABLE_TYPE_ARGS))),
+            ],
+        )[0]
+    }
+
+    /// `virtual_resolve` and a trampoline call.
+    fn virtual_resolve_and_invoke(
+        &mut self,
+        recv: ValueLocal,
+        args: &[ValueLocal],
+        type_args: &[ValueLocal],
+        iface_args: &[ValueLocal],
+        iface: TypeDefId,
+        midx: u32,
+    ) -> R<ValueLocal> {
+        let program = self.m.program;
+        let mut max_frame = 0usize;
+        if let LocalTypeDecl::Interface(idecl) = &program.type_def(iface).1.decl
+            && let Some(m) = idecl.methods.get(midx as usize)
+            && (m.default.is_some() || idecl.structural_default.is_some())
+        {
+            max_frame = max_frame.max(1 + iface_args.len());
+        }
+        if let Some(rules) = self.m.reach.interface_rules.get(&iface) {
+            for &ri in rules {
+                max_frame = max_frame.max(program.impl_rules[ri].1.generic_arity);
+            }
+        }
+        let ip = self.interface_ptr_operand(iface)?;
+        let total = max_frame + type_args.len();
+        let (buf, cap, nf_addr) = if total == 0 {
+            (Operand::I32(0), 0, Operand::I32(0))
+        } else if max_frame == 0 {
+            let b = self.scratch(u32_of(type_args.len() * VALUE_SIZE));
+            (Operand::FrameAddr(b), 0, Operand::I32(0))
+        } else {
+            let b = self.scratch(u32_of(total * VALUE_SIZE));
+            let nf = self.scratch(8);
+            self.zero_frame(nf, 8);
+            (Operand::FrameAddr(b), max_frame, Operand::FrameAddr(nf))
+        };
+        let ia = self.val_slice(iface_args);
+        let f = self.rt_check(
+            RtImport::VirtualResolve,
+            &[
+                A::W,
+                A::V(recv),
+                A::P(ip),
+                A::P(ia),
+                A::P(Operand::I32(len32(iface_args.len()))),
+                A::I32(Operand::I32(midx.cast_signed())),
+                A::P(buf),
+                A::P(Operand::I32(len32(cap))),
+                A::P(nf_addr),
+            ],
+        )?[0];
+        let Operand::FrameAddr(buf_off) = buf else {
+            return self.call_trampoline(f, args, Operand::I32(0), Operand::I32(0));
+        };
+        let nta = if max_frame == 0 {
+            for (i, &t) in type_args.iter().enumerate() {
+                self.store_frame_val(buf_off + u32_of(i * VALUE_SIZE), t);
+            }
+            Operand::I32(len32(type_args.len()))
+        } else {
+            let Operand::FrameAddr(nf) = nf_addr else {
+                unreachable!("frame type args have a count slot")
+            };
+            self.frame_addr(nf);
+            self.i(I::I32Load(mem(0, 2)));
+            let n = self.pop_i32();
+            if type_args.is_empty() {
+                Operand::Local(n)
+            } else {
+                self.frame_addr(buf_off);
+                self.get(n);
+                self.i32c(len32(VALUE_SIZE));
+                self.i(I::I32Mul);
+                self.i(I::I32Add);
+                let base = self.pop_derived();
+                for (i, &t) in type_args.iter().enumerate() {
+                    self.store_val_plain(base, u32_of(i * VALUE_SIZE), t);
+                }
+                self.get(n);
+                self.i32c(len32(type_args.len()));
+                self.i(I::I32Add);
+                Operand::Local(self.pop_i32())
+            }
+        };
+        self.call_trampoline(f, args, buf, nta)
+    }
+
+    // ---- direct calls ----
+
+    fn tail_ok(&self, callee: &CompiledFuncSpec, dest: &Place, target: MirBlockId) -> bool {
+        let frame = TailCallFrame {
+            has_unwind_handler: self.unwind.is_some(),
+            tracks_shield_state: self.shielded.is_some(),
+            saves_handling_context: self.saved_handling.is_some(),
+        };
+        is_tail_position_call(self.body, self.spec, callee, dest, target, frame)
+    }
+
+    /// Type arguments padded to the callee's arity with `unknown`.
+    fn padded_type_args(&mut self, callee: &CompiledFuncSpec, provided: &[ValueLocal]) -> R<Vec<ValueLocal>> {
+        if callee.type_arity == 0 {
+            return Ok(Vec::new());
+        }
+        if provided.len() < callee.required_incoming_type_args {
+            return Err(self.unsupported(
+                "DirectCallTypeArgs",
+                format!(
+                    "call to `{}` passed {} type argument(s), expected at least {}",
+                    callee.display_name,
+                    provided.len(),
+                    callee.required_incoming_type_args
+                ),
+            ));
+        }
+        let mut out = Vec::new();
+        let mut unknown = None;
+        for i in 0..callee.type_arity {
+            let v = match provided.get(i) {
+                Some(&v) => v,
+                None => *unknown.get_or_insert_with(|| self.unknown_type_val()),
+            };
+            out.push(v);
+        }
+        Ok(out)
+    }
+
+    /// Emits a direct call to a compiled function with the given wasm
+    /// argument operands (after `fp`). Returns `None` for a tail call.
+    fn emit_baml_call(
+        &mut self,
+        callee: &'a CompiledFuncSpec,
+        args: Vec<Operand>,
+        tail: Option<(&Place, MirBlockId)>,
+    ) -> R<Option<Val>> {
+        let f = self.m.internal[callee.id.as_usize()];
+        if tail.is_some_and(|(d, t)| self.tail_ok(callee, d, t))
+            && tail_call_stack_growth_ok(self.spec, callee)
+        {
+            // Tail recursion has no loop back edge to poll on; poll before
+            // the tail call so it cannot starve other tasks.
+            let scc = self.m.recursive_scc[self.spec.id.as_usize()];
+            if self.m.options.preemption_polls
+                && scc != u32::MAX
+                && scc == self.m.recursive_scc[callee.id.as_usize()]
+            {
+                self.emit_fuel_poll();
+            }
+            let mut ops = vec![Operand::IncomingFp];
+            ops.extend(args);
+            self.term(Terminator::TailCall {
+                callee: Callee::Direct(f),
+                args: ops,
+            });
+            return Ok(None);
+        }
+        let mut ops = vec![Operand::FrameAddr(0)];
+        ops.extend(args);
+        let results = abi_results(callee.ret_abi);
+        let effects = Effects {
+            may_collect: true,
+            may_throw: callee.can_throw,
+            may_suspend: self.m.may_suspend[callee.id.as_usize()],
+        };
+        let r = self.emit_call(Callee::Direct(f), ops, &results, effects, None)?;
+        Ok(Some(match callee.ret_abi {
+            CallValAbi::Boxed => Val::Boxed(ValueLocal {
+                header: r[0],
+                payload: r[1],
+            }),
+            CallValAbi::Int => Val::Int(r[0]),
+            CallValAbi::Float => Val::Float(r[0]),
+            CallValAbi::Bool => Val::Bool(r[0]),
+        }))
+    }
+
+    fn push_val_args(ops: &mut Vec<Operand>, v: ValueLocal) {
+        ops.push(Operand::Local(v.header));
+        ops.push(Operand::Local(v.payload));
+    }
+
+    fn lower_direct_call(
+        &mut self,
+        fid: MirFuncId,
+        type_args: &[ValueLocal],
+        arg_ops: &[MOp],
+        tail: Option<(&Place, MirBlockId)>,
+    ) -> R<Option<Val>> {
+        let (_, lf) = self.m.program.func(fid);
+        if let MirFunctionKind::Builtin { .. } = &lf.body.kind {
+            let mut vals = Vec::new();
+            for o in arg_ops {
+                vals.push(self.lower_operand(o)?);
+            }
+            return Ok(self
+                .lower_direct_call_values(fid, type_args, &vals, tail)?
+                .map(Val::Boxed));
+        }
+        let callee = self.compiled_callee(fid)?;
+        let mut evaluated = Vec::new();
+        let mut omitted = None;
+        for i in 0..callee.arity {
+            let abi = callee.param_abis[i];
+            let Some(op) = arg_ops.get(i) else {
+                if abi != CallValAbi::Boxed {
+                    return Err(self.unsupported(
+                        "Terminator::Call",
+                        format!(
+                            "omitted argument {i} for unboxed parameter of `{}`",
+                            callee.display_name
+                        ),
+                    ));
+                }
+                let o = *omitted.get_or_insert_with(|| {
+                    self.const_val(i64::from(TruncatedTypeTag::OMITTED.raw()), 0)
+                });
+                evaluated.push(Val::Boxed(o));
+                continue;
+            };
+            evaluated.push(match abi {
+                CallValAbi::Boxed => Val::Boxed(self.lower_operand(op)?),
+                CallValAbi::Int => Val::Int(self.eval_i64(op)?),
+                CallValAbi::Float => Val::Float(self.eval_f64(op)?),
+                CallValAbi::Bool => Val::Bool(self.eval_bool(op)?),
+            });
+        }
+        let mut ops = Vec::new();
+        if callee.is_closure {
+            ops.push(Operand::I32(0));
+        }
+        for t in self.padded_type_args(callee, type_args)? {
+            Self::push_val_args(&mut ops, t);
+        }
+        for v in evaluated {
+            match v {
+                Val::Boxed(b) => Self::push_val_args(&mut ops, b),
+                Val::Int(l) | Val::Float(l) | Val::Bool(l) => ops.push(Operand::Local(l)),
+            }
+        }
+        self.emit_baml_call(callee, ops, tail)
+    }
+
+    fn compiled_callee(&self, fid: MirFuncId) -> R<&'a CompiledFuncSpec> {
+        let reach = self.m.reach;
+        let cfid = reach.compiled_func_id(fid).ok_or_else(|| {
+            self.unsupported(
+                "Terminator::Call",
+                format!("callee FuncId({}) missing from reachable set", fid.raw()),
+            )
+        })?;
+        Ok(&reach.funcs[cfid.as_usize()])
+    }
+
+    /// A direct call with already-boxed arguments.
+    pub(crate) fn lower_direct_call_values(
+        &mut self,
+        fid: MirFuncId,
+        type_args: &[ValueLocal],
+        vals: &[ValueLocal],
+        tail: Option<(&Place, MirBlockId)>,
+    ) -> R<Option<ValueLocal>> {
+        let program = self.m.program;
+        let (pkg, lf) = program.func(fid);
+        match &lf.body.kind {
+            MirFunctionKind::Bytecode(_) => {
+                let callee = self.compiled_callee(fid)?;
+                let mut ops = Vec::new();
+                if callee.is_closure {
+                    ops.push(Operand::I32(0));
+                }
+                for t in self.padded_type_args(callee, type_args)? {
+                    Self::push_val_args(&mut ops, t);
+                }
+                let omitted = self.const_val(i64::from(TruncatedTypeTag::OMITTED.raw()), 0);
+                for i in 0..callee.arity {
+                    let abi = callee.param_abis[i];
+                    let Some(&v) = vals.get(i) else {
+                        if abi != CallValAbi::Boxed {
+                            return Err(self.unsupported(
+                                "Terminator::Call",
+                                format!(
+                                    "omitted argument {i} for unboxed parameter of `{}`",
+                                    callee.display_name
+                                ),
+                            ));
+                        }
+                        Self::push_val_args(&mut ops, omitted);
+                        continue;
+                    };
+                    match abi {
+                        CallValAbi::Boxed => Self::push_val_args(&mut ops, v),
+                        CallValAbi::Int => ops.push(Operand::Local(v.payload)),
+                        CallValAbi::Float => {
+                            self.get(v.payload);
+                            self.i(I::F64ReinterpretI64);
+                            ops.push(Operand::Local(self.pop_f64()));
+                        }
+                        CallValAbi::Bool => {
+                            self.get(v.payload);
+                            self.i(I::I32WrapI64);
+                            ops.push(Operand::Local(self.pop_i32()));
+                        }
+                    }
+                }
+                Ok(self.emit_baml_call(callee, ops, tail)?.map(|v| self.boxed(v)))
+            }
+            MirFunctionKind::Builtin {
+                native_key__vm_only,
+                ..
+            } => {
+                if is_reflect_call_any_func(program, *pkg, lf) {
+                    return self.lower_reflect_call_any(type_args, vals).map(Some);
+                }
+                if self.m.reach.bep092_rust_fn_map.contains_key(&fid) {
+                    return self.lower_bep092_call(fid, type_args, vals).map(Some);
+                }
+                if self.m.reach.unmapped_bep092_rust_fns.contains(&fid) {
+                    return Err(self.unsupported(
+                        "Bep092RustCall",
+                        format!(
+                            "BEP-092 rust function FuncId({}) has unsupported key `{:?}`",
+                            fid.raw(),
+                            lf.key
+                        ),
+                    ));
+                }
+                let sym = unimplemented_builtin_symbol(native_key__vm_only.as_deref());
+                if self.m.reach.try_raw_bytes_index(sym.as_bytes()).is_none() {
+                    return Err(self.unsupported(
+                        "BuiltinCall",
+                        format!(
+                            "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
+                            fid.raw(),
+                            lf.key
+                        ),
+                    ));
+                }
+                self.unimplemented_native_stdlib(sym).map(Some)
+            }
+        }
+    }
+
+    /// `baml_rt_unimplemented_native_stdlib(name)`: raises an exception.
+    pub(crate) fn unimplemented_native_stdlib(&mut self, name: &str) -> R<ValueLocal> {
+        let a = self.raw_bytes_addr(name.as_bytes())?;
+        self.rt_out_check(
+            RtImport::UnimplementedNativeStdlib,
+            &[
+                A::W,
+                A::P(Operand::I32(a.cast_signed())),
+                A::P(Operand::I32(len32(name.len()))),
+            ],
+        )
+    }
+
+    fn lower_reflect_call_any(&mut self, type_args: &[ValueLocal], args: &[ValueLocal]) -> R<ValueLocal> {
+        let (Some(&f), Some(&map)) = (args.first(), args.get(1)) else {
+            return Err(self.unsupported("reflect.call_any", "missing callee or args argument"));
+        };
+        let expected = match type_args.first() {
+            Some(&t) => t,
+            None => self.unknown_type_val(),
+        };
+        let o1 = self.scratch(16);
+        let o2 = self.scratch(16);
+        self.zero_frame(o1, 16);
+        self.zero_frame(o2, 16);
+        let tramp = self.rt_check(
+            RtImport::CallAnyPrepare,
+            &[
+                A::W,
+                A::V(f),
+                A::V(map),
+                A::P(Operand::FrameAddr(o1)),
+                A::P(Operand::FrameAddr(o2)),
+            ],
+        )?[0];
+        let args_arr = self.load_frame_val(o1);
+        let ta_arr = self.load_frame_val(o2);
+        let argc = self.scratch(8);
+        let nta = self.scratch(8);
+        let argv = self.rt_inline(
+            RtImport::ArrayRawSlice,
+            &[A::V(args_arr), A::P(Operand::FrameAddr(argc))],
+        )[0];
+        let tap = self.rt_inline(RtImport::ArrayRawSlice, &[A::V(ta_arr), A::P(Operand::FrameAddr(nta))])[0];
+        self.frame_addr(argc);
+        self.i(I::I32Load(mem(0, 2)));
+        let argc_v = self.pop_i32();
+        self.frame_addr(nta);
+        self.i(I::I32Load(mem(0, 2)));
+        let nta_v = self.pop_i32();
+        let ret = self.call_trampoline_raw(
+            tramp,
+            Operand::Local(argv),
+            Operand::Local(argc_v),
+            Operand::Local(tap),
+            Operand::Local(nta_v),
+        )?;
+        self.rt_check(RtImport::CallAnyCheckRet, &[A::W, A::V(ret), A::V(expected)])?;
+        Ok(ret)
+    }
+
+    fn lower_bep092_call(&mut self, fid: MirFuncId, type_args: &[ValueLocal], args: &[ValueLocal]) -> R<ValueLocal> {
+        let reach = self.m.reach;
+        let spec = &reach.bep092_rust_fns[reach.bep092_rust_fn_map[&fid]];
+        let Some(&import) = self.m.named_imports.get(&spec.symbol_name) else {
+            return Err(self.unsupported("Bep092RustCall", "BEP-092 import not declared"));
+        };
+        let argv_of = |s: &mut Self, type_arity: usize| -> R<Operand> {
+            if type_args.len() < type_arity {
+                return Err(s.unsupported(
+                    "Bep092TypeArgs",
+                    format!(
+                        "call to `{}` passed {} type argument(s), expected at least {type_arity}",
+                        spec.symbol_name,
+                        type_args.len()
+                    ),
+                ));
+            }
+            let mut argv = args.to_vec();
+            argv.extend_from_slice(&type_args[..type_arity]);
+            Ok(s.val_slice(&argv))
+        };
+        match &spec.abi {
+            Bep092CallAbi::BareScalar { params, ret } => {
+                let mut ops = Vec::new();
+                for (i, k) in params.iter().enumerate() {
+                    let Some(&a) = args.get(i) else {
+                        return Err(self.unsupported(
+                            "Bep092RustCall",
+                            format!("missing argument {i} for bare-scalar rust fn `{}`", spec.symbol_name),
+                        ));
+                    };
+                    self.get(a.payload);
+                    match k {
+                        Bep092ScalarKind::Int | Bep092ScalarKind::Null => ops.push(Operand::Local(self.pop_i64())),
+                        Bep092ScalarKind::Float => {
+                            self.i(I::F64ReinterpretI64);
+                            ops.push(Operand::Local(self.pop_f64()));
+                        }
+                        Bep092ScalarKind::Bool => {
+                            self.i(I::I32WrapI64);
+                            ops.push(Operand::Local(self.pop_i32()));
+                        }
+                    }
+                }
+                let rt: Vec<ValType> = match ret {
+                    Bep092ScalarKind::Int => vec![ValType::I64],
+                    Bep092ScalarKind::Float => vec![ValType::F64],
+                    Bep092ScalarKind::Bool => vec![ValType::I32],
+                    Bep092ScalarKind::Null => vec![],
+                };
+                let r = self.emit_call(Callee::Direct(import), ops, &rt, Effects::default(), None)?;
+                Ok(match ret {
+                    Bep092ScalarKind::Int => self.boxed(Val::Int(r[0])),
+                    Bep092ScalarKind::Float => self.boxed(Val::Float(r[0])),
+                    Bep092ScalarKind::Bool => self.boxed(Val::Bool(r[0])),
+                    Bep092ScalarKind::Null => self.null_val(),
+                })
+            }
+            Bep092CallAbi::MarshaledSync { type_arity } => {
+                let argv = argv_of(self, *type_arity)?;
+                let out = self.scratch(16);
+                self.zero_frame(out, 16);
+                self.emit_call(
+                    Callee::Direct(import),
+                    vec![Operand::Worker, argv, Operand::FrameAddr(out)],
+                    &[],
+                    Effects {
+                        may_collect: true,
+                        may_throw: true,
+                        may_suspend: false,
+                    },
+                    None,
+                )?;
+                Ok(self.load_frame_val(out))
+            }
+            Bep092CallAbi::Async { type_arity } => {
+                let argv = argv_of(self, *type_arity)?;
+                let op = self.emit_call(
+                    Callee::Direct(import),
+                    vec![Operand::Worker, argv],
+                    &[ValType::I32],
+                    Effects {
+                        may_collect: true,
+                        may_throw: true,
+                        may_suspend: false,
+                    },
+                    None,
+                )?[0];
+                let res = self.new_val();
+                let fast = self.block();
+                let slow = self.block();
+                let done = self.block();
+                self.br(op, slow, fast);
+                self.switch_to(fast);
+                let v = self.load_worker_val(OS_WORKER_ASYNC_FAST_RESULT_OFFSET);
+                self.assign_val(res, v);
+                let n = self.null_val();
+                self.store_worker_val(OS_WORKER_ASYNC_FAST_RESULT_OFFSET, n);
+                self.goto(done);
+                self.switch_to(slow);
+                let shielded = i32::from(self.cur_shielded);
+                let r = self.rt_check(
+                    RtImport::AsyncAwait,
+                    &[A::P(Operand::Local(op)), A::P(Operand::I32(shielded))],
+                )?;
+                self.get(r[0]);
+                self.set(res.header);
+                self.get(r[1]);
+                self.set(res.payload);
+                self.goto(done);
+                self.switch_to(done);
+                Ok(res)
+            }
+        }
+    }
+}
+
+/// Whether a `return_call` from `caller` to `callee` stays clear of a V8
+/// bug: on arm64, V8's baseline compiler (Liftoff) aborts the process
+/// (`Check failed: is_int9(x)` in `PrepareTailCall`) when a tail call needs
+/// about 33 or more stack-passed parameter slots more than the caller
+/// received. Such calls are emitted as ordinary calls.
+///
+/// The estimate is conservative in both directions: the callee's stack slots
+/// assume few argument registers, the caller's assume many.
+fn tail_call_stack_growth_ok(caller: &CompiledFuncSpec, callee: &CompiledFuncSpec) -> bool {
+    fn counts(spec: &CompiledFuncSpec) -> (usize, usize) {
+        let mut types = vec![ValType::I32];
+        for k in super::func::internal_signature(spec).0 {
+            k.push_wasm_types(&mut types);
+        }
+        let fp = types.iter().filter(|t| matches!(t, ValType::F32 | ValType::F64)).count();
+        (types.len() - fp, fp)
+    }
+    let (caller_gp, caller_fp) = counts(caller);
+    let (callee_gp, callee_fp) = counts(callee);
+    let callee_stack = callee_gp.saturating_sub(4) + callee_fp.saturating_sub(4);
+    let caller_stack = caller_gp.saturating_sub(8) + caller_fp.saturating_sub(8);
+    callee_stack <= caller_stack + 24
+}

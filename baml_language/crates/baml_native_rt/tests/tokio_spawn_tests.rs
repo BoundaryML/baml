@@ -35,8 +35,8 @@ unsafe fn call_async_await_on_worker(
     op_ptr: *mut c_void,
     shielded: bool,
 ) -> (*mut OSWorker, Value) {
-    let hdr: usize;
-    let pay: usize;
+    let hdr: u64;
+    let pay: u64;
     let out_worker: *mut OSWorker;
     unsafe {
         core::arch::asm!(
@@ -59,8 +59,8 @@ unsafe fn call_async_await_on_worker(
     op_ptr: *mut c_void,
     shielded: bool,
 ) -> (*mut OSWorker, Value) {
-    let hdr: usize;
-    let pay: usize;
+    let hdr: u64;
+    let pay: u64;
     let out_worker: *mut OSWorker;
     unsafe {
         core::arch::asm!(

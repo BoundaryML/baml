@@ -4,6 +4,8 @@
 //! vtable, cooperative `stack_limit = usize::MAX` preemption, direct-call `spawn`,
 //! stack-safe `baml_rt_async_await`, and `baml_rt_net_wait`.
 
+#[cfg(not(stackless))]
+use std::sync::atomic::AtomicUsize;
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -11,21 +13,31 @@ use std::{
     pin::Pin,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex, OnceLock, RwLock, Weak,
-        atomic::{AtomicBool, AtomicPtr, AtomicU64, AtomicUsize, Ordering, fence},
+        Arc, Mutex, RwLock,
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
     task::{Context, Poll},
+};
+#[cfg(not(stackless))]
+use std::{
+    sync::{Condvar, OnceLock, Weak, atomic::fence},
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(not(stackless))]
+use crate::pkg_init::RustTaskTrampolineFn;
+#[cfg(all(
+    not(stackless),
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
+))]
 use bex2_abi::OSWorkerHeader;
 use bex2_abi::{
-    FUTURE_PENDING, OSWorker, ProgramInitFn, RtPanic, Runtime, TrampolineFn, WellKnownClass,
-    array_storage_data_ptr, instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr,
-    value_layout,
+    FUTURE_PENDING, OSWorker, RtPanic, Runtime, WellKnownClass, array_storage_data_ptr,
+    instance_slots_ptr, lookup_class_cleanup, value_as_raw_ptr, value_layout,
 };
+#[cfg(not(stackless))]
+use bex2_abi::{ProgramInitFn, TrampolineFn};
 use bex2_heap::{OnGcCompleteHook, RootVisitor, instance_to_value};
 use bex2_heap_types::{
     ArrayObject, BigIntObject, BoundMethodObject, ClosureObject, FUTURE_CANCELLED, FUTURE_ERROR,
@@ -33,30 +45,44 @@ use bex2_heap_types::{
     RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
 };
 
-#[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+#[cfg(all(
+    not(stackless),
+    not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
+))]
 use crate::pkg_init::baml_rt_program_init_once;
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(all(
+    not(stackless),
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+))]
 use crate::pkg_init::{RootBootPayload, program_init_trampoline, root_init_and_run_entry};
+#[cfg(stackless)]
+use crate::task_stack::{
+    BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes,
+};
+#[cfg(not(stackless))]
 use crate::{
     deque::ChaseLevDeque,
+    park::{
+        OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
+        VyukovMpscQueue,
+    },
+    stack::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes},
+    switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
+    sync_primitives::Ordering as LoomOrdering,
+};
+use crate::{
     future::{
         AwaitAnyGroup, LOCAL_WAITER_CACHE_CAP, WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE,
         WaiterNode, WaiterPool, discard_unregistered_waiter,
         discard_unregistered_waiter_for_worker, future_mark_observed, future_read_settled,
         future_settle_with_release, future_status, future_try_push_waiter, value_as_future,
     },
-    park::{
-        OSWorkerParker, PushIdleOutcome, SchedulerParkState, SetPollerParkedOutcome,
-        TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget, VyukovMpscQueue,
-    },
-    pkg_init::{PackageInitTable, RustTaskTrampolineFn},
-    stack::{BexStackArenaPool, BexTaskStack, LOCAL_STACK_CACHE_CAP, task_stack_usable_bytes},
-    switch::{baml_rt_finalizer_loop_trampoline, baml_rt_task_boot_trampoline, enter_task},
+    park::{TIMER_SLOT_EXTERNAL, TimerEntry, TimerHandle, TimerHeap, TimerTarget},
+    pkg_init::PackageInitTable,
     sync::{
         AtomicLockTable, AtomicWaitTicket, CancelNode, CancelTokenInner, PermitHandle, PermitHold,
         SemaphoreCoordinator, SemaphoreInner, snapshot_array_len_and_storage,
     },
-    sync_primitives::Ordering as LoomOrdering,
     task::{
         ActiveWait, BexTask, BexTaskSlab, LOCAL_TASK_CACHE_CAP, NET_WAIT_CLOSED, NET_WAIT_READY,
         NET_WAIT_TIMED_OUT, NativeFutureHandle, NativeFutureTask, PARK_OP_ASYNC_AWAIT,
@@ -68,6 +94,7 @@ use crate::{
 };
 
 /// Monotonic nanoseconds since process timer epoch (never called when no timers are armed).
+#[cfg(not(stackless))]
 #[inline]
 pub fn monotonic_now_ns() -> u64 {
     static ORIGIN: OnceLock<Instant> = OnceLock::new();
@@ -78,19 +105,40 @@ pub fn monotonic_now_ns() -> u64 {
     }
 }
 
+/// Monotonic nanoseconds from the clock registered with
+/// [`bex2_heap::set_monotonic_clock`] (the host clock on wasm).
+#[cfg(stackless)]
+#[inline]
+pub fn monotonic_now_ns() -> u64 {
+    bex2_heap::monotonic_ns()
+}
+
+#[cfg(stackless)]
+#[path = "stackless_driver.rs"]
+mod stackless_driver;
+#[cfg(stackless)]
+pub use stackless_driver::{DriverStatus, RootTaskId, RootTaskOutcome};
+
 /// Time slice before cooperative preemption poisons `worker.header.stack_limit = usize::MAX` (10 ms).
+#[cfg(not(stackless))]
 const PREEMPT_SLICE_NS: u64 = 10_000_000;
 /// Polling cadence for the lazy cooperative-preemption watchdog thread (5 ms).
+#[cfg(not(stackless))]
 const PREEMPT_POLL_MS: u64 = 5;
 /// Maximum staleness before a busy `OSWorker` polls `IoPollerOps::poll_nonblocking` in `find_runnable` (1 ms).
+#[cfg(not(stackless))]
 const NETPOLL_WORKER_INTERVAL_NS: u64 = 1_000_000;
 /// Maximum staleness before `preempt_monitor_loop` polls `IoPollerOps::poll_nonblocking` (2 ms).
+#[cfg(not(stackless))]
 const NETPOLL_PREEMPT_MONITOR_INTERVAL_NS: u64 = 2_000_000;
 /// Bit set on `WorkerSlot::preempt_guard` when an `OSWorker` is tearing down its loop.
+#[cfg(not(stackless))]
 const PREEMPT_EXITING: usize = 1usize << (usize::BITS - 1);
 /// Default bounded timeout for draining `baml.Cleanup` finalizers on shutdown (`NB-49`).
+#[cfg(not(stackless))]
 const DEFAULT_FINALIZER_SHUTDOWN_TIMEOUT_MS: u64 = 5_000;
 
+#[cfg(not(stackless))]
 fn finalizer_shutdown_timeout() -> Duration {
     let ms = std::env::var("BAML_FINALIZER_SHUTDOWN_TIMEOUT_MS")
         .ok()
@@ -246,6 +294,32 @@ static GLOBAL_IO_POLLER_INIT_LOCK: Mutex<()> = Mutex::new(());
 
 static GLOBAL_NET_WAIT_OPS: AtomicPtr<NetWaitOps> = AtomicPtr::new(ptr::null_mut());
 static GLOBAL_NATIVE_ASYNC_OPS: AtomicPtr<NativeAsyncOps> = AtomicPtr::new(ptr::null_mut());
+
+/// Receives one line of scheduler diagnostics, without a trailing newline.
+pub type DiagnosticWriterFn = fn(line: &str);
+
+static DIAGNOSTIC_WRITER: RwLock<Option<DiagnosticWriterFn>> = RwLock::new(None);
+
+/// Routes scheduler diagnostics (an uncaught exception swallowed in a
+/// `baml.Cleanup` hook) to `writer`, or to the process's standard error with
+/// `None`, the default. `bex2_runtime` registers its output writer here, so
+/// on wasm the message reaches the embedder's stderr stream.
+pub fn set_diagnostic_writer(writer: Option<DiagnosticWriterFn>) {
+    *DIAGNOSTIC_WRITER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = writer;
+}
+
+fn write_diagnostic(line: &str) {
+    let writer = *DIAGNOSTIC_WRITER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    match writer {
+        Some(writer) => writer(line),
+        #[allow(clippy::print_stderr)]
+        None => eprintln!("{line}"),
+    }
+}
 
 /// Returns the active [`BexScheduler`] pointer if the calling OS thread is currently
 /// executing inside an `OSWorker`'s `worker_loop`.
@@ -414,25 +488,33 @@ impl Drop for WorkerSlotGuard {
 // Per-OSWorker Local Caches & Shared Slot State (128-Byte Cache-Line Isolated)
 // ============================================================================
 
+#[cfg_attr(stackless, expect(clippy::struct_field_names))]
 struct WorkerLocalCaches {
     local_free_tasks: Vec<*mut BexTask>,
     local_free_waiters: Vec<*mut WaiterNode>,
     local_free_stacks: Vec<BexTaskStack>,
+    #[cfg(not(stackless))]
     poll_tick: u64,
+    #[cfg(not(stackless))]
     rng_state: u64,
 }
 
 impl WorkerLocalCaches {
     fn new(slot: usize) -> Self {
+        #[cfg(stackless)]
+        let _ = slot;
         Self {
             local_free_tasks: Vec::with_capacity(LOCAL_TASK_CACHE_CAP),
             local_free_waiters: Vec::with_capacity(LOCAL_WAITER_CACHE_CAP),
             local_free_stacks: Vec::with_capacity(LOCAL_STACK_CACHE_CAP),
+            #[cfg(not(stackless))]
             poll_tick: 0,
+            #[cfg(not(stackless))]
             rng_state: (slot as u64 + 1).wrapping_mul(0x9E37_79B9_7F4A_7C15) | 1,
         }
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn next_rand(&mut self) -> usize {
         let mut x = self.rng_state;
@@ -452,8 +534,10 @@ impl WorkerLocalCaches {
 #[repr(C, align(128))]
 struct WorkerSlot {
     /// Single-slot LIFO fast path holding a tagged [`RunItem`] raw pointer.
+    #[cfg(not(stackless))]
     next_run_item: AtomicPtr<u8>,
     /// 256-slot single-CAS batch work-stealing deque holding tagged [`RunItem`]s.
+    #[cfg(not(stackless))]
     deque: ChaseLevDeque<u8>,
     /// Local 4-ary timer min-heap (uncontended when armed/polled by owning `OSWorker`).
     timers: Mutex<TimerHeap>,
@@ -464,8 +548,10 @@ struct WorkerSlot {
     /// Cooperative preemption flag checked in `baml_rt_safepoint_poll` / `baml_rt_safepoint_or_overflow`.
     preempt_requested: AtomicBool,
     /// Pointer to live `OSWorker.header.stack_limit` while `worker_loop` is active.
+    #[cfg(not(stackless))]
     preempt_stack_limit_ptr: AtomicPtr<AtomicUsize>,
     /// Reader refcount + `PREEMPT_EXITING` bit guarding `preempt_stack_limit_ptr` teardown.
+    #[cfg(not(stackless))]
     preempt_guard: AtomicUsize,
     /// Owner-only local caches (accessed strictly when `CURRENT_WORKER_SLOT == Some((sched, slot))`).
     local: RefCell<WorkerLocalCaches>,
@@ -480,13 +566,17 @@ unsafe impl Sync for WorkerSlot {}
 impl WorkerSlot {
     fn new(slot: usize) -> Self {
         Self {
+            #[cfg(not(stackless))]
             next_run_item: AtomicPtr::new(ptr::null_mut()),
+            #[cfg(not(stackless))]
             deque: ChaseLevDeque::new(),
             timers: Mutex::new(TimerHeap::new()),
             next_deadline_ns: AtomicU64::new(u64::MAX),
             run_start_ns: AtomicU64::new(0),
             preempt_requested: AtomicBool::new(false),
+            #[cfg(not(stackless))]
             preempt_stack_limit_ptr: AtomicPtr::new(ptr::null_mut()),
+            #[cfg(not(stackless))]
             preempt_guard: AtomicUsize::new(PREEMPT_EXITING),
             local: RefCell::new(WorkerLocalCaches::new(slot)),
         }
@@ -667,22 +757,37 @@ pub struct BexScheduler {
     pub atomic_locks: AtomicLockTable,
     pub pkg_init: PackageInitTable,
     wake_gate: Arc<SchedulerWakeGate>,
+    #[cfg(not(stackless))]
     self_weak: OnceLock<Weak<Self>>,
 
     max_workers: usize,
+    #[cfg(not(stackless))]
     max_searching: u16,
     migrate_stress: bool,
+    #[cfg(not(stackless))]
     workers_spawned: AtomicBool,
+    #[cfg(not(stackless))]
     preempt_mon_started: AtomicBool,
+    #[cfg(not(stackless))]
     bg_workers: Mutex<Vec<JoinHandle<()>>>,
+    #[cfg(not(stackless))]
     preempt_mon_handle: Mutex<Option<JoinHandle<()>>>,
 
     workers: Vec<WorkerSlot>,
+    #[cfg(not(stackless))]
     parkers: Vec<OSWorkerParker>,
+    #[cfg(not(stackless))]
     park_state: SchedulerParkState,
 
     /// Wait-free-consumer Treiber batch stack global inject queue (`RunItem`).
+    #[cfg(not(stackless))]
     global_queue: VyukovMpscQueue,
+    /// Stackless model: the single FIFO run queue the driver pops from.
+    #[cfg(stackless)]
+    run_queue: Mutex<std::collections::VecDeque<RunItem>>,
+    /// Stackless model: root tasks started by the embedder and their outcomes.
+    #[cfg(stackless)]
+    roots: Mutex<stackless_driver::RootTable>,
 
     /// Fallback indexed 4-ary timer heap for native timers armed from external threads.
     external_timers: Mutex<TimerHeap>,
@@ -696,6 +801,7 @@ pub struct BexScheduler {
     /// call; used to prevent I/O poller starvation when all `OSWorker`s are 100% CPU-busy.
     last_netpoll_ns: AtomicU64,
     /// Sole pure-compute timer sleeper parker (used when `IoPollerOps` is unregistered).
+    #[cfg(not(stackless))]
     timer_parker: OSWorkerParker,
 
     /// Optional per-scheduler `IoPollerOps` override (falls back to process-wide `GLOBAL_IO_POLLER_OPS`).
@@ -705,7 +811,9 @@ pub struct BexScheduler {
     local_net_wait_ops: AtomicPtr<NetWaitOps>,
 
     /// Preemption monitor sleep/wake signal for instant shutdown.
+    #[cfg(not(stackless))]
     preempt_mon_lock: Mutex<bool>,
+    #[cfg(not(stackless))]
     preempt_mon_cv: Condvar,
 
     root_done: AtomicBool,
@@ -729,6 +837,7 @@ unsafe impl Send for BexScheduler {}
 // SAFETY: Concurrent access is synchronized via atomics and locks.
 unsafe impl Sync for BexScheduler {}
 
+#[cfg(not(stackless))]
 fn detect_worker_count() -> usize {
     if let Ok(raw) = std::env::var("BAML_WORKERS")
         && let Ok(parsed) = raw.parse::<usize>()
@@ -741,6 +850,7 @@ fn detect_worker_count() -> usize {
         .clamp(1, 64)
 }
 
+#[cfg(not(stackless))]
 fn detect_migrate_stress() -> bool {
     std::env::var("BAML_MIGRATE_STRESS")
         .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
@@ -770,6 +880,8 @@ unsafe fn visit_scheduler_roots(context: *const c_void, visitor: &mut dyn RootVi
             .tasks
             .visit_gc_roots(&scheduler.runtime.stack_maps, visitor);
         scheduler.pkg_init.visit_gc_roots(visitor);
+        #[cfg(stackless)]
+        scheduler.visit_root_table(visitor);
     }
 }
 
@@ -828,16 +940,33 @@ impl BexScheduler {
     /// Creates a [`BexScheduler`] attached to `runtime` with worker count determined
     /// from `BAML_WORKERS` or `available_parallelism().clamp(1, 64)`.
     pub fn new(runtime: Arc<Runtime>) -> Arc<Self> {
-        Self::with_worker_count(runtime, detect_worker_count())
+        #[cfg(not(stackless))]
+        let workers = detect_worker_count();
+        // The stackless model runs every task on one worker.
+        #[cfg(stackless)]
+        let workers = 1;
+        Self::with_worker_count(runtime, workers)
     }
 
     /// Creates a [`BexScheduler`] with an explicit maximum `OSWorker` count (`1..=64`).
     pub fn with_worker_count(runtime: Arc<Runtime>, max_workers: usize) -> Arc<Self> {
+        #[cfg(not(stackless))]
         let max_workers = max_workers.clamp(1, 64);
+        // The stackless model has exactly one worker, whatever is requested.
+        #[cfg(stackless)]
+        let max_workers = {
+            let _ = max_workers;
+            1
+        };
+        #[cfg(not(stackless))]
         #[allow(clippy::cast_possible_truncation)]
         let max_searching = (max_workers / 2).max(1) as u16;
+        #[cfg(not(stackless))]
         let migrate_stress = detect_migrate_stress();
+        #[cfg(stackless)]
+        let migrate_stress = false;
         let workers = (0..max_workers).map(WorkerSlot::new).collect();
+        #[cfg(not(stackless))]
         let parkers = (0..max_workers).map(|_| OSWorkerParker::new()).collect();
         let wake_gate = SchedulerWakeGate::new_unlinked();
         let sched = Arc::new(Self {
@@ -849,28 +978,44 @@ impl BexScheduler {
             atomic_locks: AtomicLockTable::new(),
             pkg_init: PackageInitTable::new(),
             wake_gate,
+            #[cfg(not(stackless))]
             self_weak: OnceLock::new(),
             max_workers,
+            #[cfg(not(stackless))]
             max_searching,
             migrate_stress,
+            #[cfg(not(stackless))]
             workers_spawned: AtomicBool::new(max_workers <= 1),
+            #[cfg(not(stackless))]
             preempt_mon_started: AtomicBool::new(false),
+            #[cfg(not(stackless))]
             bg_workers: Mutex::new(Vec::new()),
+            #[cfg(not(stackless))]
             preempt_mon_handle: Mutex::new(None),
             workers,
+            #[cfg(not(stackless))]
             parkers,
+            #[cfg(not(stackless))]
             park_state: SchedulerParkState::new(),
+            #[cfg(not(stackless))]
             global_queue: VyukovMpscQueue::new(),
+            #[cfg(stackless)]
+            run_queue: Mutex::new(std::collections::VecDeque::new()),
+            #[cfg(stackless)]
+            roots: Mutex::new(stackless_driver::RootTable::default()),
             external_timers: Mutex::new(TimerHeap::new()),
             external_next_deadline_ns: AtomicU64::new(u64::MAX),
             next_timer_seq: AtomicU64::new(1),
             poller_claimed: AtomicBool::new(false),
             last_netpoll_ns: AtomicU64::new(0),
+            #[cfg(not(stackless))]
             timer_parker: OSWorkerParker::new(),
             local_io_poller_ops: AtomicPtr::new(ptr::null_mut()),
             local_io_poller_state: AtomicPtr::new(ptr::null_mut()),
             local_net_wait_ops: AtomicPtr::new(ptr::null_mut()),
+            #[cfg(not(stackless))]
             preempt_mon_lock: Mutex::new(false),
+            #[cfg(not(stackless))]
             preempt_mon_cv: Condvar::new(),
             root_done: AtomicBool::new(false),
             shutdown: AtomicBool::new(false),
@@ -880,6 +1025,7 @@ impl BexScheduler {
         });
 
         let raw_ptr = Arc::as_ptr(&sched).cast::<c_void>().cast_mut();
+        #[cfg(not(stackless))]
         let _ = sched.self_weak.set(Arc::downgrade(&sched));
         sched.wake_gate.bind(Arc::as_ptr(&sched));
         sched.runtime.scheduler.store(raw_ptr, Ordering::Release);
@@ -933,6 +1079,7 @@ impl BexScheduler {
     }
 
     /// Returns `true` if background `OSWorker` threads (`1..N`) have been spawned.
+    #[cfg(not(stackless))]
     #[inline]
     pub fn workers_spawned(&self) -> bool {
         self.workers_spawned.load(Ordering::Acquire)
@@ -1154,6 +1301,7 @@ impl BexScheduler {
     // Lazy Worker Spawning & Cooperative Preemption Watchdog
     // ========================================================================
 
+    #[cfg(not(stackless))]
     /// Lazily spawns background `OSWorker`s `1..max_workers` and the non-GC
     /// cooperative-preemption watchdog thread on first `spawn`.
     pub fn ensure_workers_started(&self) {
@@ -1202,6 +1350,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Lightweight non-GC watchdog thread ensuring that even when ALL `N`
     /// `OSWorker`s are simultaneously saturated by infinite CPU-bound loops,
     /// any queued task or expired timer still preempts a spinning worker within
@@ -1255,6 +1404,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Checks whether runnable work or an expired timer is waiting while any
     /// `OSWorker` has executed the same `BexTask` for `>= PREEMPT_SLICE_NS` (10 ms),
     /// and cooperatively requests preemption via `stack_limit = usize::MAX`.
@@ -1292,6 +1442,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Atomically sets `preempt_requested = true` and poisons `worker.header.stack_limit = usize::MAX`
     /// on `slot` without risking use-after-free during `OSWorker` loop exit.
     fn request_preempt_slot(&self, slot: usize) {
@@ -1374,6 +1525,7 @@ impl BexScheduler {
         requested || self.shutdown.load(Ordering::Acquire)
     }
 
+    #[cfg(not(stackless))]
     /// Requests preemption on a specific worker slot (exposed for tests).
     pub fn force_preempt_slot(&self, slot: usize) {
         if slot < self.max_workers {
@@ -1473,6 +1625,7 @@ impl BexScheduler {
     // Root Task Execution & Teardown
     // ========================================================================
 
+    #[cfg(not(stackless))]
     /// Executes a BAML [`TrampolineFn`] inside a root [`BexTask`] on an 8 MiB
     /// guard-paged [`BexTaskStack`] with optional explicit `type_args`.
     ///
@@ -1536,6 +1689,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Executes the root BAML entry function inside a root [`BexTask`] on an
     /// 8 MiB guard-paged [`BexTaskStack`].
     ///
@@ -1565,6 +1719,7 @@ impl BexScheduler {
         self.pkg_init.allocate_dynamic_package_id(has_own_init)
     }
 
+    #[cfg(not(stackless))]
     /// Executes static `baml_program_init` at most once per [`Runtime`] inside a
     /// clean zero-Rust-frame root [`BexTask`].
     pub unsafe fn run_program_init_once(
@@ -1640,6 +1795,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Executes a migration-safe Rust [`RustTaskTrampolineFn`] inside a root [`BexTask`].
     pub unsafe fn run_rust_root_task(
         self: &Arc<Self>,
@@ -1673,6 +1829,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Executes optional static `baml_program_init` followed by `trampoline` on
     /// clean zero-Rust-frame root [`BexTask`]s.
     pub unsafe fn run_root_task_with_init(
@@ -1712,6 +1869,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Cleanly stops and joins all lazily spawned background `OSWorker` threads,
     /// keeping `preempt_mon` running until AFTER every worker thread has joined so
     /// CPU-bound background workers are guaranteed to yield promptly on shutdown!
@@ -1777,10 +1935,13 @@ impl BexScheduler {
                     (*task).is_finalizer = true;
                     (*task).in_finalizer_scope = true;
                     (*task).has_started = true;
+                    #[cfg(not(stackless))]
                     (*task).init_stack(
                         stack,
                         baml_rt_finalizer_loop_trampoline as *const () as usize,
                     );
+                    #[cfg(stackless)]
+                    (*task).init_stack(stack);
                 }
                 self.finalizers.task.store(task, Ordering::Release);
                 drop(guard);
@@ -1799,6 +1960,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Drains queued finalizers up to `target_epoch` on the live scheduler, bounded by `timeout`.
     ///
     /// Returns `true` if `completed_epoch >= target_epoch`, or `false` if `timeout` elapsed.
@@ -1838,6 +2000,7 @@ impl BexScheduler {
         fq.completed_epoch() >= target_epoch
     }
 
+    #[cfg(not(stackless))]
     /// Forces a final Major GC, enqueues all remaining non-`CLEANED_UP` instances for
     /// process teardown, drains them on the live scheduler within one bounded shutdown
     /// timeout (`NB-49`), and always shuts down background workers cleanly.
@@ -1874,17 +2037,19 @@ impl BexScheduler {
     // Core Work-Stealing Loop, Adaptive Spinning & Unified Parking
     // ========================================================================
 
+    #[cfg(not(stackless))]
     fn background_worker_loop(self: &Arc<Self>, slot: usize, worker: &mut OSWorker) {
         self.worker_loop(slot, worker, false);
     }
 
+    #[cfg(not(stackless))]
     fn worker_loop(self: &Arc<Self>, slot: usize, worker: &mut OSWorker, is_main: bool) {
         let _slot_guard = WorkerSlotGuard::enter(ptr::from_ref(self), slot);
 
         // Publish `worker.header.stack_limit` for cooperative preemption poisoning.
         let ws = &self.workers[slot];
         ws.preempt_stack_limit_ptr.store(
-            ptr::from_ref(&worker.header.stack_limit).cast_mut(),
+            ptr::from_ref(&*worker.header.stack_limit).cast_mut(),
             Ordering::Release,
         );
         ws.preempt_requested.store(false, Ordering::Release);
@@ -1972,6 +2137,7 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Enqueues a runnable [`RunItem`] onto `slot`'s `next_run_item` / local deque
     /// (or global Vyukov MPSC queue when `BAML_MIGRATE_STRESS=1` or overflowing),
     /// and notifies an idle `OSWorker` via `SchedulerParkState::maybe_wake_worker`.
@@ -2008,6 +2174,7 @@ impl BexScheduler {
         self.enqueue_run_item(slot, RunItem::from_bex_task(task));
     }
 
+    #[cfg(not(stackless))]
     /// Wait-free push onto the global Vyukov MPSC queue + `maybe_wake_worker`.
     #[inline]
     pub fn push_global(&self, item: RunItem) {
@@ -2015,6 +2182,7 @@ impl BexScheduler {
         self.maybe_wake_worker();
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn push_global_batch(&self, items: &[RunItem]) {
         if items.is_empty() {
@@ -2024,6 +2192,7 @@ impl BexScheduler {
         self.maybe_wake_worker();
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn wake_poller_or_timer_sleeper(&self) {
         if let Some((ops, state)) = self.active_io_poller() {
@@ -2034,17 +2203,20 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn maybe_wake_worker(&self) {
         self.park_state
             .maybe_wake_worker(&self.parkers, || self.wake_poller_or_timer_sleeper());
     }
 
+    #[cfg(not(stackless))]
     fn wake_all_workers(&self) {
         self.park_state
             .wake_all_idle(&self.parkers, || self.wake_poller_or_timer_sleeper());
     }
 
+    #[cfg(not(stackless))]
     fn pop_global(&self, dst_deque: Option<&ChaseLevDeque<u8>>) -> Option<RunItem> {
         if !self.global_queue.has_items(Ordering::Acquire) {
             return None;
@@ -2099,6 +2271,7 @@ impl BexScheduler {
         ctx.first_item
     }
 
+    #[cfg(not(stackless))]
     /// Time-bounded non-blocking I/O poll for busy `OSWorker`s in `find_runnable`:
     /// exits in 1 atomic load when no `IoPollerOps` is registered (pure-compute) or
     /// no waiters exist, and polls at most once per `min_interval_ns` (1 ms).
@@ -2135,6 +2308,7 @@ impl BexScheduler {
         ctx.first_item
     }
 
+    #[cfg(not(stackless))]
     /// Background `preempt_monitor` non-blocking I/O poll called from `preempt_monitor_loop` when
     /// all `OSWorker`s are CPU-saturated and `>= NETPOLL_PREEMPT_MONITOR_INTERVAL_NS` (2 ms) has
     /// elapsed since the last poll. Pushes all ready items to the FIFO global queue.
@@ -2189,12 +2363,14 @@ impl BexScheduler {
         }
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn has_active_io_waiters(&self) -> bool {
         self.active_io_poller()
             .is_some_and(|(ops, state)| unsafe { (ops.has_waiters)(state) } != 0)
     }
 
+    #[cfg(not(stackless))]
     /// Finds the next runnable [`RunItem`] for `OSWorker` `slot`:
     /// 1. Time-bounded netpoll (`>= 1 ms` stale) + 1-in-61 fairness tick (`global_queue` + netpoll).
     /// 2. Local `next_run_item` slot.
@@ -2301,6 +2477,7 @@ impl BexScheduler {
         None
     }
 
+    #[cfg(not(stackless))]
     fn steal_once(&self, slot: usize) -> Option<RunItem> {
         let n = self.workers.len();
         if n <= 1 {
@@ -2345,6 +2522,7 @@ impl BexScheduler {
         None
     }
 
+    #[cfg(not(stackless))]
     fn any_queued_work(&self) -> bool {
         if self.global_queue.has_items(Ordering::SeqCst) {
             return true;
@@ -2357,6 +2535,7 @@ impl BexScheduler {
         false
     }
 
+    #[cfg(not(stackless))]
     /// Delicate Dance + Unified Parking:
     /// 1. Transitions searching -> non-searching; if LAST searching worker, performs
     ///    final recheck of global/peer queues and timers before entering idle.
@@ -2557,6 +2736,7 @@ impl BexScheduler {
         None
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn is_stopping(&self, is_main: bool) -> bool {
         if is_main {
@@ -2678,6 +2858,7 @@ impl BexScheduler {
         min_ns
     }
 
+    #[cfg(not(stackless))]
     #[inline]
     fn has_expired_timers(&self) -> bool {
         let earliest = self.min_global_timer_deadline();
@@ -2732,6 +2913,7 @@ impl BexScheduler {
         self.dispatch_expired_timers(&expired);
     }
 
+    #[cfg(not(stackless))]
     fn poll_external_timers(&self) {
         let next = self.external_next_deadline_ns.load(Ordering::Acquire);
         if next == u64::MAX {
@@ -2812,12 +2994,15 @@ impl BexScheduler {
         if became_earlier {
             // SeqCst fence pairs with `park_worker`'s `set_poller_parked()` + post-set
             // `min_global_timer_deadline()` load (Dekker barrier for earlier timer wakeup).
-            fence(Ordering::SeqCst);
-            // Kick the single polling/timer worker only if our new deadline is earlier!
-            if self.park_state.load(LoomOrdering::SeqCst).poller_parked {
-                self.wake_poller_or_timer_sleeper();
-            } else {
-                self.maybe_wake_worker();
+            #[cfg(not(stackless))]
+            {
+                fence(Ordering::SeqCst);
+                // Kick the single polling/timer worker only if our new deadline is earlier!
+                if self.park_state.load(LoomOrdering::SeqCst).poller_parked {
+                    self.wake_poller_or_timer_sleeper();
+                } else {
+                    self.maybe_wake_worker();
+                }
             }
         }
         handle
@@ -2884,8 +3069,7 @@ impl BexScheduler {
 
         // Allocate `FutureObject` (may trigger GC; caller stack is anchored & `r_entry`/`r_ty` are rooted!).
         let ty_opt = extract_type_ptr(worker.get_root(r_ty));
-        let future_val =
-            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), ty_opt);
+        let future_val = worker.alloc_future_val_typed(child_handle, ty_opt);
         let live_entry = worker.get_root(r_entry);
         worker.pop_roots_to(mark);
 
@@ -2926,7 +3110,7 @@ impl BexScheduler {
         &self,
         worker: &mut OSWorker,
         plan_val: Value,
-        packed_slots: usize,
+        packed_slots: u64,
     ) -> Value {
         self.ensure_workers_started();
         let slot = self.current_worker_slot();
@@ -2937,10 +3121,11 @@ impl BexScheduler {
             return Value::NULL;
         }
 
-        let body_slot = packed_slots & 0xFFFF;
-        let sem_slot = (packed_slots >> 16) & 0xFFFF;
-        let tok_slot = (packed_slots >> 32) & 0xFFFF;
-        let root_slot = (packed_slots >> 48) & 0xFFFF;
+        // Four 16-bit slot indices; the masks make each `as usize` lossless.
+        let body_slot = (packed_slots & 0xFFFF) as usize;
+        let sem_slot = ((packed_slots >> 16) & 0xFFFF) as usize;
+        let tok_slot = ((packed_slots >> 32) & 0xFFFF) as usize;
+        let root_slot = ((packed_slots >> 48) & 0xFFFF) as usize;
 
         // SAFETY: Verified `ObjectLayout::Instance` above.
         let slots = unsafe { instance_slots_ptr(value_as_raw_ptr(plan_val)) };
@@ -3001,8 +3186,7 @@ impl BexScheduler {
 
         // Allocate `FutureObject` (may trigger GC; `r_plan` is rooted!).
         let fut_ty = synthesize_future_ty_from_plan(worker, worker.get_root(r_plan));
-        let future_val =
-            worker.alloc_future_val_typed(ptr::without_provenance_mut(child_handle), fut_ty);
+        let future_val = worker.alloc_future_val_typed(child_handle, fut_ty);
         let live_plan = worker.get_root(r_plan);
         worker.pop_roots_to(mark);
 
@@ -3096,7 +3280,10 @@ impl BexScheduler {
                     }
                     match self.try_acquire_stack_fast(Some(slot)) {
                         Ok(stack) => {
+                            #[cfg(not(stackless))]
                             t.init_stack(stack, baml_rt_task_boot_trampoline as *const () as usize);
+                            #[cfg(stackless)]
+                            t.init_stack(stack);
                         }
                         Err(err) => {
                             let msg = worker
@@ -3120,6 +3307,29 @@ impl BexScheduler {
                         }
                     }
                 }
+                // Stackless root tasks also get their stack on first run, so
+                // roots that have not started hold no stack.
+                #[cfg(stackless)]
+                if t.is_root && t.stack.is_none() {
+                    match self.try_acquire_stack_fast(Some(slot)) {
+                        Ok(stack) => t.init_stack(stack),
+                        Err(err) => {
+                            let (exc, ctx) = worker.build_panic_with_cause(
+                                RtPanic::UserPanic(&format!(
+                                    "failed to allocate task stack: {err}"
+                                )),
+                                Value::NULL,
+                            );
+                            // SAFETY: `task` is non-moving.
+                            let t = unsafe { &mut *task };
+                            t.thrown_value = exc;
+                            t.thrown_context = ctx;
+                            t.has_exception = 1;
+                            self.complete_stackless_root(slot, task);
+                            return;
+                        }
+                    }
+                }
                 t.has_started = true;
             }
 
@@ -3137,9 +3347,9 @@ impl BexScheduler {
             t.has_switch_frame = false;
             t.switch_frame_has_result_value = false;
             t.gc_nursery_dirty.store(2, Ordering::Relaxed);
-            worker.ext.current_task = task.cast::<c_void>();
+            *worker.ext.current_task = task.cast::<c_void>();
             t.current_worker = ptr::from_mut(worker).cast::<c_void>();
-            worker.header.anchor_head = t.saved_anchor_head;
+            *worker.header.anchor_head = t.saved_anchor_head;
             worker.ext.thrown_value = t.thrown_value;
             worker.ext.thrown_context = t.thrown_context;
             worker.ext.has_exception = t.has_exception;
@@ -3154,14 +3364,33 @@ impl BexScheduler {
             t.transfer_ctx = Value::NULL;
             ws.preempt_requested.store(false, Ordering::Relaxed);
             // Record monotonic start timestamp only when watchdog is active (`preempt_mon_started`).
+            #[cfg(not(stackless))]
             if self.preempt_mon_started.load(Ordering::Relaxed) {
                 ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
             }
+            // The stackless model measures every turn against the time slice
+            // that `baml_rt_safepoint_poll` enforces.
+            #[cfg(stackless)]
+            ws.run_start_ns.store(monotonic_now_ns(), Ordering::Release);
             worker.set_task_stack_limit(t.stack_limit);
 
             // 5. Switch from `worker.scheduler_sp` to `task.sp` and run compiled BAML code!
             // SAFETY: `task.sp` points to a valid `SwitchFrame` on `task.stack`.
-            unsafe { enter_task(ptr::from_mut(worker), task) };
+            #[cfg(not(stackless))]
+            unsafe {
+                enter_task(ptr::from_mut(worker), task);
+            }
+            // Stackless: call the boot function or resume the top frame, and
+            // keep resuming frames until the task suspends or completes.
+            #[cfg(stackless)]
+            unsafe {
+                self.stackless_run_frames(worker, task);
+            }
+            // Compiled code and the parking entry points wrote the task
+            // through `worker.current_task`; take a fresh reference.
+            #[cfg(stackless)]
+            // SAFETY: `task` is non-moving and still exclusively ours.
+            let t = unsafe { &mut *task };
 
             // 6. Returned on `worker.scheduler_sp`! Clear preemption timer & save task state.
             ws.run_start_ns.store(0, Ordering::Release);
@@ -3169,8 +3398,8 @@ impl BexScheduler {
 
             let op = t.park_op;
             t.park_op = PARK_OP_NONE;
-            t.saved_anchor_head = worker.header.anchor_head;
-            worker.header.anchor_head = ptr::null_mut();
+            t.saved_anchor_head = worker.header.anchor_head.get();
+            *worker.header.anchor_head = ptr::null_mut();
             t.thrown_value = worker.ext.thrown_value;
             t.thrown_context = worker.ext.thrown_context;
             t.has_exception = worker.ext.has_exception;
@@ -3183,7 +3412,7 @@ impl BexScheduler {
             worker.ext.handling_ctx = Value::NULL;
             worker.ext.transfer_target = Value::NULL;
             worker.ext.transfer_ctx = Value::NULL;
-            worker.ext.current_task = ptr::null_mut();
+            *worker.ext.current_task = ptr::null_mut();
             t.current_worker = ptr::null_mut();
             worker.set_task_stack_limit(ptr::null_mut());
             t.gc_nursery_dirty.store(2, Ordering::Relaxed);
@@ -3194,6 +3423,7 @@ impl BexScheduler {
             // 7. Dispatch `ParkOp` on `worker.scheduler_sp` (zero Rust frames on `task.stack`).
             match self.handle_park_op(slot, worker, task, op) {
                 StepNext::ContinueSameTask => {
+                    #[cfg(not(stackless))]
                     if self.migrate_stress && self.max_workers > 1 {
                         t.set_state(TASK_RUNNABLE, Ordering::Release);
                         self.push_global(RunItem::from_bex_task(task));
@@ -3805,10 +4035,7 @@ impl BexScheduler {
             // `NB-27`: Swallow and log any uncaught exception from a `cleanup()` hook
             // so `run_finalizer_queue` never dies or poisons subsequent finalizers.
             if t.has_exception != 0 {
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!("baml: uncaught exception inside baml.Cleanup hook (swallowed)");
-                }
+                write_diagnostic("baml: uncaught exception inside baml.Cleanup hook (swallowed)");
                 t.thrown_value = Value::NULL;
                 t.thrown_context = Value::NULL;
                 t.has_exception = 0;
@@ -4038,6 +4265,11 @@ impl BexScheduler {
     fn handle_complete(&self, slot: usize, _worker: &mut OSWorker, task: *mut BexTask) {
         // SAFETY: Exclusive ownership of `task`.
         let t = unsafe { &mut *task };
+        #[cfg(stackless)]
+        if t.is_root {
+            self.complete_stackless_root(slot, task);
+            return;
+        }
         if t.is_root {
             let (sem_wakes, atomic_wakes) = self.release_task_resources(Some(slot), task);
             for (w, g) in sem_wakes {
@@ -4245,19 +4477,31 @@ impl BexScheduler {
             if len > 0 {
                 let data = unsafe { array_storage_data_ptr(storage.addr().as_ptr().cast::<u8>()) };
                 futs.reserve(len);
+                // When several inputs have already settled (their tasks all
+                // ran before this one, e.g. timers that expired together),
+                // the winner is the one that settled first, not the first in
+                // input order.
+                let mut first_settled: Option<(u64, usize)> = None;
                 for i in 0..len {
                     let elem = unsafe { (*data.add(i)).get_relaxed() };
                     if let Some(f) = value_as_future(elem) {
                         if unsafe { future_status(f) } != FUTURE_PENDING {
-                            t.park_val0 = Value::NULL;
-                            #[allow(clippy::cast_possible_wrap)]
-                            unsafe {
-                                t.set_switch_frame_result(Value::int(i as i64));
+                            let seq = unsafe { crate::future::future_settle_seq(f) };
+                            if first_settled.is_none_or(|(best, _)| seq < best) {
+                                first_settled = Some((seq, i));
                             }
-                            return StepNext::ContinueSameTask;
+                            continue;
                         }
                         futs.push((i, f));
                     }
+                }
+                if let Some((_, i)) = first_settled {
+                    t.park_val0 = Value::NULL;
+                    #[allow(clippy::cast_possible_wrap)]
+                    unsafe {
+                        t.set_switch_frame_result(Value::int(i as i64));
+                    }
+                    return StepNext::ContinueSameTask;
                 }
             }
         }
@@ -4523,8 +4767,14 @@ impl BexScheduler {
         let t = unsafe { &mut *task };
         let poll_desc = t.park_arg as *mut c_void;
         #[allow(clippy::cast_possible_truncation)]
-        let mode = (t.park_extra & 0xFFFF_FFFF) as u32;
-        let shielded = (t.park_extra >> 32) != 0 || t.shielded_depth > 0;
+        #[cfg(not(stackless))]
+        let (mode, shielded) = (
+            (t.park_extra & 0xFFFF_FFFF) as u32,
+            (t.park_extra >> 32) != 0,
+        );
+        #[cfg(stackless)]
+        let (mode, shielded) = crate::stackless::unpack_net_wait_extra(t.park_extra);
+        let shielded = shielded || t.shielded_depth > 0;
         let deadline_ns = t.park_deadline_ns;
         t.park_arg = 0;
         t.park_extra = 0;
@@ -4757,7 +5007,7 @@ impl BexScheduler {
         if future.is_null() || unsafe { future_status(future) } != FUTURE_PENDING {
             return false;
         }
-        let handle = unsafe { (*future).task.load(Ordering::Acquire) }.addr();
+        let handle = unsafe { (*future).task.load(Ordering::Acquire) };
         if handle == 0 {
             return false;
         }
@@ -4784,6 +5034,19 @@ impl Drop for BexScheduler {
         self.wake_gate.close();
 
         // Drain any remaining `NativeFutureTask`s sitting in queues so their memory never leaks.
+        #[cfg(stackless)]
+        for item in std::mem::take(
+            &mut *self
+                .run_queue
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        ) {
+            if let Some(nf) = item.as_native_future() {
+                // SAFETY: Consumes queue's reference on dropped scheduler.
+                unsafe { NativeFutureTask::release_ref(nf) };
+            }
+        }
+        #[cfg(not(stackless))]
         while let Some(item) = self.global_queue.pop_one() {
             if let Some(nf) = item.as_native_future() {
                 // SAFETY: Consumes queue's reference on dropped scheduler.
@@ -4791,6 +5054,7 @@ impl Drop for BexScheduler {
             }
         }
         for slot in 0..self.workers.len() {
+            #[cfg(not(stackless))]
             if let Some(item) = RunItem::from_raw(
                 self.workers[slot]
                     .next_run_item
@@ -4800,6 +5064,7 @@ impl Drop for BexScheduler {
                 // SAFETY: Consumes queue's reference on dropped scheduler.
                 unsafe { NativeFutureTask::release_ref(nf) };
             }
+            #[cfg(not(stackless))]
             while let Some(raw) = self.workers[slot].deque.pop_bottom() {
                 if let Some(item) = RunItem::from_raw(raw)
                     && let Some(nf) = item.as_native_future()
@@ -5286,4 +5551,25 @@ fn synthesize_future_ty_from_plan(
     let ok_ty = extract_type_ptr(unsafe { (*slots.add(0)).get_relaxed() })?;
     let err_ty = extract_type_ptr(unsafe { (*slots.add(1)).get_relaxed() })?;
     Some(worker.alloc_future_ty_from_parts(ok_ty, err_ty))
+}
+
+#[cfg(test)]
+mod diagnostic_tests {
+    use std::sync::Mutex;
+
+    static LINES: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn record(line: &str) {
+        LINES.lock().unwrap().push(line.to_owned());
+    }
+
+    #[test]
+    fn diagnostics_go_to_the_registered_writer() {
+        super::set_diagnostic_writer(Some(record));
+        super::write_diagnostic("first");
+        super::set_diagnostic_writer(None);
+        // Back on the default (standard error), the writer sees nothing.
+        super::write_diagnostic("second");
+        assert_eq!(*LINES.lock().unwrap(), ["first"]);
+    }
 }

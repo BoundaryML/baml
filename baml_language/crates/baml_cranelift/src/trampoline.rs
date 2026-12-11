@@ -10,6 +10,7 @@
 //! active BAML segment across re-entrant BAML -> Rust -> BAML callbacks
 //! without ever reading Rust frames.
 
+use baml_native_plan::runtime_imports::RtImport;
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SIZE, ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET,
@@ -1175,7 +1176,7 @@ pub(crate) fn build_program_init(
     );
 
     let init_meta_ref = symbols.decls.import_func_in_func(
-        symbols.runtime.init_static_metadata.call_target(),
+        symbols.runtime[RtImport::InitStaticMetadata].call_target(),
         &mut func,
     );
     let static_meta_gv = symbols

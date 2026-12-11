@@ -44,7 +44,7 @@ fn matches_local(local: &LocalName, ns: &str, name: &str) -> bool {
     &*local.namespace == ns && &*local.name == name
 }
 
-fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
+pub(crate) fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value {
     let pkg_cls = program_of(w)
         .and_then(|p| p.find_reflect_class("", "Package"))
         .expect("reflect.Package class missing from static metadata");
@@ -52,7 +52,7 @@ fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject>) -> Value
     alloc_instance_with_fields(w, pkg_cls, &[], &[inner])
 }
 
-fn read_package_ptr(w: &mut OSWorker, self_val: Value) -> Option<ThinPtr<PackageObject>> {
+pub(crate) fn read_package_ptr(w: &mut OSWorker, self_val: Value) -> Option<ThinPtr<PackageObject>> {
     if unsafe { value_layout(self_val) } != Some(ObjectLayout::Instance) {
         throw_user_panic(w, "reflect.Package receiver is not a Package instance");
         return None;
@@ -132,8 +132,10 @@ fn reflect_class_type_obj(w: &mut OSWorker, ns: &str, name: &str) -> Option<Thin
 // C-ABI: `Rvalue::CurrentPackage`
 // ============================================================================
 
-/// Allocates a `reflect.Package` wrapper for static package `pkg_idx`
-/// (powers `reflect.Package.current()` / `Rvalue::CurrentPackage`).
+/// Allocates a `reflect.Package` wrapper for the package with runtime id
+/// `pkg_idx` (powers `reflect.Package.current()` / `Rvalue::CurrentPackage`).
+/// In a static program the runtime id is the link index; a dynamically
+/// loaded module passes the runtime id it was compiled with.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_current_package(
     worker: *mut OSWorker,
@@ -144,7 +146,11 @@ pub unsafe extern "C" fn baml_rt_current_package(
         unsafe { *out = Value::NULL };
     }
     let w = unsafe { &mut *worker };
-    let Some(pkg_ptr) = program_of(w).and_then(|p| p.packages().get(pkg_idx).copied()) else {
+    let Some(pkg_ptr) = program_of(w).and_then(|p| {
+        u32::try_from(pkg_idx)
+            .ok()
+            .and_then(|id| p.package_by_runtime_id(id))
+    }) else {
         throw_user_panic(
             w,
             &format!("reflect.Package.current(): package index {pkg_idx} out of bounds"),

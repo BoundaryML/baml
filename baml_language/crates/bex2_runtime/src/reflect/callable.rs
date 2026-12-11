@@ -450,10 +450,10 @@ pub unsafe extern "C" fn reflect_signature(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_call_any_prepare(
     worker: *mut OSWorker,
-    f_hdr: usize,
-    f_pay: usize,
-    args_hdr: usize,
-    args_pay: usize,
+    f_hdr: u64,
+    f_pay: u64,
+    args_hdr: u64,
+    args_pay: u64,
     out_args_arr: *mut Value,
     out_ta_arr: *mut Value,
 ) -> *const u8 {
@@ -635,8 +635,8 @@ pub unsafe extern "C" fn baml_rt_call_any_prepare(
 /// for `Value::NULL`), used right before Cranelift's `call_indirect` in `reflect.call_any`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_array_raw_slice(
-    arr_hdr: usize,
-    arr_pay: usize,
+    arr_hdr: u64,
+    arr_pay: u64,
     out_len: *mut usize,
 ) -> *const Value {
     let val = value_from_parts(arr_hdr, arr_pay);
@@ -663,10 +663,10 @@ pub unsafe extern "C" fn baml_rt_array_raw_slice(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_call_any_check_ret(
     worker: *mut OSWorker,
-    ret_hdr: usize,
-    ret_pay: usize,
-    expected_hdr: usize,
-    expected_pay: usize,
+    ret_hdr: u64,
+    ret_pay: u64,
+    expected_hdr: u64,
+    expected_pay: u64,
 ) {
     let w = unsafe { &mut *worker };
     let ret_val = value_from_parts(ret_hdr, ret_pay);
@@ -781,8 +781,8 @@ pub unsafe extern "C" fn baml_rt_callable_type_args(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_func(
     worker: *mut OSWorker,
-    self_ty_hdr: usize,
-    self_ty_pay: usize,
+    self_ty_hdr: u64,
+    self_ty_pay: u64,
     iface_ptr_raw: *const std::ffi::c_void,
     iface_args_ptr: *const Value,
     n_iface_args: usize,
@@ -897,10 +897,10 @@ fn receiver_type_args(w: &OSWorker, receiver: Value) -> Vec<RealizedTy<TypeHead>
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_satisfies_bound(
     worker: *mut OSWorker,
-    ty_hdr: usize,
-    ty_pay: usize,
-    bound_hdr: usize,
-    bound_pay: usize,
+    ty_hdr: u64,
+    ty_pay: u64,
+    bound_hdr: u64,
+    bound_pay: u64,
 ) -> u8 {
     let w = unsafe { &*worker };
     let ty_val = value_from_parts(ty_hdr, ty_pay);
@@ -926,8 +926,8 @@ pub unsafe extern "C" fn baml_rt_satisfies_bound(
 pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
     worker: *mut OSWorker,
     raw_fn_ptr: *const RawFunctionObject,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     ta_ptr: *const Value,
     nta: usize,
     use_receiver_tas: u8,
@@ -995,8 +995,8 @@ pub unsafe extern "C" fn baml_rt_alloc_bound_method_typed(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
     worker: *mut OSWorker,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     iface_ptr_raw: *const std::ffi::c_void,
     iface_args_ptr: *const Value,
     n_iface_args: usize,
@@ -1094,8 +1094,8 @@ pub unsafe extern "C" fn baml_rt_make_virtual_bound_method(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_specialize_callable(
     worker: *mut OSWorker,
-    val_hdr: usize,
-    val_pay: usize,
+    val_hdr: u64,
+    val_pay: u64,
     ta_ptr: *const Value,
     nta: usize,
     out: *mut Value,

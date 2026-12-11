@@ -451,9 +451,7 @@ impl Heap {
         let start = spaces.active_nursery_start();
         let end = spaces.active_nursery_end();
 
-        let stress_gc = std::env::var("BAML_GC_STRESS")
-            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-            .unwrap_or(false);
+        let stress_gc = crate::clock::env_flag("BAML_GC_STRESS");
 
         Self {
             va,

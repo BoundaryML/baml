@@ -17,7 +17,7 @@ pub use bex2_heap::{
 use bex2_heap_types::{
     ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
     SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
-    Value, ValueHeaderFlags,
+    Value, ValueHeaderFlags, Word64,
 };
 
 // ============================================================================
@@ -85,6 +85,38 @@ pub type TrampolineFn = unsafe extern "C" fn(
     type_arg_count: usize,
 );
 
+/// A [`Value`] returned from an `extern "C"` runtime function as its two
+/// 64-bit words.
+///
+/// Compiled code receives a `Value` result as two words: in `x0`/`x1` on
+/// aarch64 and `rax`/`rdx` on x86-64 System V, and through a hidden pointer to
+/// a 16-byte result slot (the first parameter) under the wasm32 C ABI. A
+/// `#[repr(C)]` struct of two `u64` lowers to exactly that on all three, which
+/// `Value` itself (16-byte aligned) does not guarantee.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ValueParts {
+    /// The header word.
+    pub hdr: u64,
+    /// The payload word.
+    pub pay: u64,
+}
+
+impl ValueParts {
+    /// Splits `value` into its two words.
+    #[inline]
+    pub const fn from_value(value: Value) -> Self {
+        let (hdr, pay) = value_to_parts(value);
+        Self { hdr, pay }
+    }
+
+    /// Reassembles the value.
+    #[inline]
+    pub const fn to_value(self) -> Value {
+        value_from_parts(self.hdr, self.pay)
+    }
+}
+
 /// Program global initialization routine called once before invoking user entrypoints.
 pub type ProgramInitFn = unsafe extern "C" fn(worker: *mut c_void);
 
@@ -114,7 +146,7 @@ pub struct HookStepOut {
     /// GC-rooted `ArrayObject` holding live heap roots referenced by the driver state.
     pub roots: Value,
     /// Compiled [`TrampolineFn`] entry point to invoke via `call_indirect`.
-    pub fn_ptr: *const c_void,
+    pub fn_ptr: Word64<*const c_void>,
     /// Number of value arguments populated in `args` (`0..=2`).
     pub argc: u64,
     /// Inline value argument buffer passed as `args` (`&step.args[0]`) to [`TrampolineFn`].
@@ -132,7 +164,7 @@ impl HookStepOut {
     pub const ZERO: Self = Self {
         state_or_result: Value::NULL,
         roots: Value::NULL,
-        fn_ptr: ptr::null(),
+        fn_ptr: Word64::new(ptr::null()),
         argc: 0,
         args: [Value::NULL; 2],
         type_arg_count: 0,
@@ -145,7 +177,7 @@ impl HookStepOut {
     pub fn write_done(&mut self, result: Value) -> u8 {
         self.state_or_result = result;
         self.roots = Value::NULL;
-        self.fn_ptr = ptr::null();
+        self.fn_ptr = Word64::new(ptr::null());
         self.argc = 0;
         self.args = [Value::NULL; 2];
         self.type_arg_count = 0;
@@ -166,7 +198,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = Value::NULL;
         self.roots = Value::NULL;
-        self.fn_ptr = fn_ptr;
+        self.fn_ptr = Word64::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -190,7 +222,7 @@ impl HookStepOut {
     ) -> u8 {
         self.state_or_result = state;
         self.roots = roots;
-        self.fn_ptr = fn_ptr;
+        self.fn_ptr = Word64::new(fn_ptr);
         self.argc = argc as u64;
         self.args = args;
         self.type_arg_count = type_arg_count as u64;
@@ -290,18 +322,20 @@ const _: () = assert!((Value::NULL.with_panic().to_words()[0] & TYPE_ID_MASK) ==
 pub const PANIC_BIT: u64 = (ValueHeaderFlags::IS_PANIC.bits() as u64) << 56;
 const _: () = assert!(Value::NULL.with_panic().to_words()[0] == PANIC_BIT);
 
-/// Reconstructs a [`Value`] from its `(header, payload)` register pair.
+/// Reconstructs a [`Value`] from its `(header, payload)` word pair.
+///
+/// A `Value` crosses the C ABI as two `u64`s on every target: two registers on
+/// 64-bit targets and two `i64`s on wasm32.
 #[inline]
-pub const fn value_from_parts(header: usize, payload: usize) -> Value {
-    unsafe { Value::from_words([header as u64, payload as u64]) }
+pub const fn value_from_parts(header: u64, payload: u64) -> Value {
+    unsafe { Value::from_words([header, payload]) }
 }
 
-/// Splits a [`Value`] into its `(header, payload)` register pair.
+/// Splits a [`Value`] into its `(header, payload)` word pair.
 #[inline]
-#[allow(clippy::cast_possible_truncation)]
-pub const fn value_to_parts(val: Value) -> (usize, usize) {
+pub const fn value_to_parts(val: Value) -> (u64, u64) {
     let [h, p] = val.to_words();
-    (h as usize, p as usize)
+    (h, p)
 }
 
 /// Returns the raw 64-bit payload word of `val`.
@@ -508,13 +542,17 @@ pub fn string_slice_as_str(ss: &StringSliceObject) -> &str {
 // Export Table, Pack Dispatch & Unwind Table
 // ============================================================================
 
+// The tables below are written by the code generator as static data and read
+// by the runtime. Pointer fields are `Word64` and lengths are `u64`, so each
+// table has one layout on wasm32 and on 64-bit targets.
+
 /// Descriptor for a single parameter of an [`ExportedFunc`].
 #[repr(C)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportedParam {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: Word64<*const u8>,
+    pub name_len: u64,
+    pub ty: Word64<*const TypeObject>,
     /// `1` if the parameter has a default expression and accepts `Value::OMITTED`.
     pub has_default: u8,
     pub _pad: [u8; 7],
@@ -526,14 +564,14 @@ unsafe impl Sync for ExportedParam {}
 /// Descriptor for a single exported BAML function.
 #[repr(C)]
 pub struct ExportedFunc {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub doc_ptr: *const u8,
-    pub doc_len: usize,
-    pub trampoline: TrampolineFn,
-    pub params_ptr: *const ExportedParam,
-    pub param_count: usize,
-    pub return_ty: *const TypeObject,
+    pub name_ptr: Word64<*const u8>,
+    pub name_len: u64,
+    pub doc_ptr: Word64<*const u8>,
+    pub doc_len: u64,
+    pub trampoline: Word64<TrampolineFn>,
+    pub params_ptr: Word64<*const ExportedParam>,
+    pub param_count: u64,
+    pub return_ty: Word64<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -542,9 +580,9 @@ unsafe impl Sync for ExportedFunc {}
 /// Descriptor for a named exported BAML type.
 #[repr(C)]
 pub struct ExportedType {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: Word64<*const u8>,
+    pub name_len: u64,
+    pub ty: Word64<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -553,10 +591,10 @@ unsafe impl Sync for ExportedType {}
 /// Descriptor for a program global slot.
 #[repr(C)]
 pub struct ExportedGlobal {
-    pub name_ptr: *const u8,
-    pub name_len: usize,
-    pub slot_index: usize,
-    pub ty: *const TypeObject,
+    pub name_ptr: Word64<*const u8>,
+    pub name_len: u64,
+    pub slot_index: u64,
+    pub ty: Word64<*const TypeObject>,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -568,12 +606,12 @@ unsafe impl Sync for ExportedGlobal {}
 pub struct ExportTable {
     pub version: u32,
     pub _pad: u32,
-    pub funcs_ptr: *const ExportedFunc,
-    pub func_count: usize,
-    pub types_ptr: *const ExportedType,
-    pub type_count: usize,
-    pub globals_ptr: *const ExportedGlobal,
-    pub global_count: usize,
+    pub funcs_ptr: Word64<*const ExportedFunc>,
+    pub func_count: u64,
+    pub types_ptr: Word64<*const ExportedType>,
+    pub type_count: u64,
+    pub globals_ptr: Word64<*const ExportedGlobal>,
+    pub global_count: u64,
 }
 
 // SAFETY: export tables are immutable after startup initialization.
@@ -582,9 +620,9 @@ unsafe impl Sync for ExportTable {}
 /// Mapping from a CLI subcommand name to an index in [`ExportTable::funcs_ptr`].
 #[repr(C)]
 pub struct PackTarget {
-    pub subcommand_ptr: *const u8,
-    pub subcommand_len: usize,
-    pub func_index: usize,
+    pub subcommand_ptr: Word64<*const u8>,
+    pub subcommand_len: u64,
+    pub func_index: u64,
 }
 
 // SAFETY: pack dispatch tables live in read-only static memory.
@@ -597,10 +635,10 @@ pub struct PackDispatch {
     /// One of [`PACK_MODE_LIBRARY`], [`PACK_MODE_SINGLE`], or [`PACK_MODE_SUBCOMMANDS`].
     pub mode: u32,
     pub _pad: u32,
-    pub program_name_ptr: *const u8,
-    pub program_name_len: usize,
-    pub targets_ptr: *const PackTarget,
-    pub target_count: usize,
+    pub program_name_ptr: Word64<*const u8>,
+    pub program_name_len: u64,
+    pub targets_ptr: Word64<*const PackTarget>,
+    pub target_count: u64,
 }
 
 // SAFETY: pack dispatch tables live in read-only static memory.
@@ -611,16 +649,16 @@ unsafe impl Sync for PackDispatch {}
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UnwindEntry {
     /// Return address immediately following a potentially-throwing call site.
-    pub call_ret_pc: usize,
+    pub call_ret_pc: Word64<usize>,
     /// Landing-pad address inside the same function.
-    pub handler_pc: usize,
+    pub handler_pc: Word64<usize>,
 }
 
 /// Sorted call-site unwind table emitted under [`UNWIND_TABLE_SYMBOL`].
 #[repr(C)]
 pub struct UnwindTable {
-    pub entries_ptr: *const UnwindEntry,
-    pub entry_count: usize,
+    pub entries_ptr: Word64<*const UnwindEntry>,
+    pub entry_count: u64,
 }
 
 // SAFETY: unwind tables live in read-only static memory.

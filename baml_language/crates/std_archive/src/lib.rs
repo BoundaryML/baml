@@ -9,6 +9,9 @@ use std::{
     future::Future,
     io::{Cursor, Read},
     path::{Component, Path, PathBuf},
+};
+#[cfg(not(target_family = "wasm"))]
+use std::{
     pin::Pin,
     sync::{Arc, Mutex, PoisonError},
     task::{Context, Poll, Waker},
@@ -18,10 +21,28 @@ use crate::bindings::{OwnedThrow, archive::Format, errors::Io};
 
 pub struct Natives;
 
+/// Runs `work` off the scheduler thread. On wasm there are no threads, so the
+/// work runs inline and the future is ready on first poll.
+#[cfg(not(target_family = "wasm"))]
+fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> {
+    BlockingFuture::spawn(work)
+}
+
+#[cfg(target_family = "wasm")]
+fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> impl Future<Output = T> {
+    std::future::ready(work())
+}
+
+#[cfg(not(target_family = "wasm"))]
 struct BlockingFuture<T> {
     state: Arc<Mutex<(Option<T>, Option<Waker>)>>,
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T: Send + 'static> BlockingFuture<T> {
     fn spawn(work: impl FnOnce() -> T + Send + 'static) -> Self {
         let state: Arc<Mutex<(Option<T>, Option<Waker>)>> = Arc::new(Mutex::new((None, None)));
@@ -41,6 +62,7 @@ impl<T: Send + 'static> BlockingFuture<T> {
     }
 }
 
+#[cfg(not(target_family = "wasm"))]
 impl<T> Future for BlockingFuture<T> {
     type Output = T;
 
@@ -65,27 +87,9 @@ impl crate::bindings::archive::Rust for Natives {
         format: Format,
         destination: String,
     ) -> Result<(), OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || {
-            let suffix = format.as_str();
-            let dest = PathBuf::from(destination);
-            std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
-            if std::fs::symlink_metadata(&dest)
-                .map_err(|e| e.to_string())?
-                .file_type()
-                .is_symlink()
-                || std::fs::read_dir(&dest)
-                    .map_err(|e| e.to_string())?
-                    .next()
-                    .is_some()
-            {
-                return Err(
-                    "Archive destination must be an empty directory, not a symlink".to_owned(),
-                );
-            }
-            extract_archive(&data, suffix, &dest)
-        })
-        .await
-        .map_err(io_err)
+        run_blocking(move || extract_to(&data, format.as_str(), &destination))
+            .await
+            .map_err(io_err)
     }
 
     async fn read_file(
@@ -93,16 +97,39 @@ impl crate::bindings::archive::Rust for Natives {
         format: Format,
         name: String,
     ) -> Result<Vec<u8>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || read_archive_file(&data, format.as_str(), &name))
+        run_blocking(move || read_archive_file(&data, format.as_str(), &name))
             .await
             .map_err(io_err)
     }
 
     async fn entries(data: Vec<u8>, format: Format) -> Result<Vec<String>, OwnedThrow<Io::Owned>> {
-        BlockingFuture::spawn(move || archive_entries(&data, format.as_str()))
+        run_blocking(move || archive_entries(&data, format.as_str()))
             .await
             .map_err(io_err)
     }
+}
+
+// The exported `extract` writes to the operating system on native targets and
+// to the virtual file system on wasm. Native test builds compile both.
+#[cfg(target_family = "wasm")]
+use self::extract_to_vfs as extract_to;
+
+#[cfg(not(target_family = "wasm"))]
+fn extract_to(data: &[u8], suffix: &str, destination: &str) -> Result<(), String> {
+    let dest = PathBuf::from(destination);
+    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    if std::fs::symlink_metadata(&dest)
+        .map_err(|e| e.to_string())?
+        .file_type()
+        .is_symlink()
+        || std::fs::read_dir(&dest)
+            .map_err(|e| e.to_string())?
+            .next()
+            .is_some()
+    {
+        return Err("Archive destination must be an empty directory, not a symlink".to_owned());
+    }
+    extract_archive(data, suffix, &dest)
 }
 
 fn path_string(path: impl AsRef<Path>) -> Result<String, String> {
@@ -168,6 +195,7 @@ fn unique_archive_path(
     Ok(normalized)
 }
 
+#[cfg(not(target_family = "wasm"))]
 fn extract_archive(data: &[u8], format: &str, dest: &Path) -> Result<(), String> {
     let mut seen = ArchivePaths::default();
     if format == "zip" {
@@ -290,3 +318,82 @@ fn archive_entries(data: &[u8], format: &str) -> Result<Vec<String>, String> {
     }
     Ok(paths)
 }
+
+/// Extracts into the virtual file system (`baml_native_rt::vfs`), with the
+/// same checks as the operating-system version. Exported on wasm; native test
+/// builds call it directly.
+#[cfg(any(test, target_family = "wasm"))]
+fn extract_to_vfs(data: &[u8], format: &str, destination: &str) -> Result<(), String> {
+    use baml_native_rt::vfs;
+
+    let mut v = vfs::global();
+    v.create_dir_all(destination).map_err(|e| e.to_string())?;
+    if !v
+        .read_dir(destination)
+        .map_err(|e| e.to_string())?
+        .is_empty()
+    {
+        return Err("Archive destination must be an empty directory, not a symlink".to_owned());
+    }
+    let dest = v.absolute(destination).map_err(|e| e.to_string())?;
+    let join = |path: &Path| -> Result<String, String> {
+        let rel = path_string(path)?.replace('\\', "/");
+        Ok(if dest.ends_with('/') {
+            format!("{dest}{rel}")
+        } else {
+            format!("{dest}/{rel}")
+        })
+    };
+    let parent_of = |out: &str| out.rsplit_once('/').map(|(p, _)| p.to_owned());
+    let mut seen = ArchivePaths::default();
+    if format == "zip" {
+        let mut archive = zip::ZipArchive::new(Cursor::new(data)).map_err(|e| e.to_string())?;
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i).map_err(|e| e.to_string())?;
+            let path = unique_archive_path(Path::new(file.name()), file.is_dir(), &mut seen)?;
+            let out = join(&path)?;
+            if file.is_dir() {
+                v.create_dir_all(&out).map_err(|e| e.to_string())?;
+            } else if zip_is_regular(file.unix_mode()) {
+                if let Some(parent) = parent_of(&out).filter(|p| !p.is_empty()) {
+                    v.create_dir_all(&parent).map_err(|e| e.to_string())?;
+                }
+                let mut bytes = Vec::new();
+                file.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                v.write(&out, &bytes).map_err(|e| e.to_string())?;
+                if let Some(mode) = file.unix_mode() {
+                    v.set_mode(&out, mode & 0o777).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    } else {
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(Cursor::new(data)));
+        for entry in archive.entries().map_err(|e| e.to_string())? {
+            let mut entry = entry.map_err(|e| e.to_string())?;
+            let path = unique_archive_path(
+                &entry.path().map_err(|e| e.to_string())?,
+                entry.header().entry_type().is_dir(),
+                &mut seen,
+            )?;
+            let out = join(&path)?;
+            if entry.header().entry_type().is_dir() {
+                v.create_dir_all(&out).map_err(|e| e.to_string())?;
+            } else if entry.header().entry_type().is_file() {
+                if let Some(parent) = parent_of(&out).filter(|p| !p.is_empty()) {
+                    v.create_dir_all(&parent).map_err(|e| e.to_string())?;
+                }
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes).map_err(|e| e.to_string())?;
+                v.write(&out, &bytes).map_err(|e| e.to_string())?;
+                if let Ok(mode) = entry.header().mode() {
+                    v.set_mode(&out, mode & 0o777).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+#[path = "tests.rs"]
+mod tests;
