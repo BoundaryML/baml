@@ -31,7 +31,7 @@ use crate::{
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
-        trampoline_sig,
+        safepoint_poll_slow_sig, trampoline_sig,
     },
 };
 
@@ -472,6 +472,56 @@ pub(crate) fn build_anchor_stub(
         builder.finalize(frontend_config);
     }
 
+    func
+}
+
+/// Builds `__baml_safepoint_poll_slow(mutator)`: enters the requested
+/// safepoint through the anchored `safepoint_poll`, then yields when
+/// cooperative preemption was requested. The yield runs after the anchor stub
+/// has returned, so no Rust frame is on the task stack when it parks. The
+/// function is `PreserveAll`, so its callers keep their registers across it;
+/// GC values are already spilled to stack-mapped slots at the call site like at
+/// any other safepoint, and the frame walker steps over this frame through its
+/// frame record.
+pub(crate) fn build_safepoint_poll_slow(
+    symbols: &CompiledSymbols,
+    fb_ctx: &mut FunctionBuilderContext,
+    frontend_config: TargetFrontendConfig,
+) -> ir::Function {
+    let rt = &symbols.runtime;
+    let mut func = ir::Function::with_name_signature(
+        ir::UserFuncName::user(0, rt.safepoint_poll_slow.as_u32()),
+        safepoint_poll_slow_sig(),
+    );
+    let poll_ref = symbols
+        .decls
+        .import_func_in_func(rt.safepoint_poll.call_target(), &mut func);
+    let yield_ref = symbols
+        .decls
+        .import_func_in_func(rt.yield_task.call_target(), &mut func);
+    {
+        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
+        let entry = builder.create_block();
+        let yield_bb = builder.create_block();
+        let done_bb = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let mutator = builder.block_params(entry)[0];
+        let call = builder.ins().call(poll_ref, &[mutator]);
+        let should_yield = builder.inst_results(call)[0];
+        builder
+            .ins()
+            .brif(should_yield, yield_bb, &[], done_bb, &[]);
+
+        builder.switch_to_block(yield_bb);
+        builder.ins().call(yield_ref, &[]);
+        builder.ins().jump(done_bb, &[]);
+
+        builder.switch_to_block(done_bb);
+        builder.ins().return_(&[]);
+        builder.seal_all_blocks();
+        builder.finalize(frontend_config);
+    }
     func
 }
 

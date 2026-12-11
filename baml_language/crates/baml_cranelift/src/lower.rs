@@ -2052,9 +2052,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// tests the sign bit of `worker.stack_limit` (`limit < 0` signed -> cold call
     /// `baml_rt_safepoint_poll`). Poisoning `stack_limit = usize::MAX` sets bit 63
     /// without disturbing positive user-space stack limits, and `baml_rt_safepoint_poll`
-    /// never throws `StackOverflow`. If cooperative preemption was requested, the cold
-    /// block calls naked `baml_rt_yield()` directly from compiled code (zero Rust frames
-    /// on `BexTaskStack`).
+    /// never throws `StackOverflow`. The cold block calls the `PreserveAll` stub
+    /// `__baml_safepoint_poll_slow`, which also yields when cooperative preemption was
+    /// requested, so values live across the back edge keep their registers.
     fn emit_backedge_safepoint_poll(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
@@ -2077,22 +2077,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(poisoned, poll_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(poll_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_poll.call_target(),
-            &[RtArg::Mutator],
-        );
-        let do_yield = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
-        let yield_bb = self.builder.create_block();
-        self.builder.set_cold_block(yield_bb);
-        self.builder
-            .ins()
-            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime.safepoint_poll_slow, &[RtArg::Mutator]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);

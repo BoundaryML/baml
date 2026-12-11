@@ -43,6 +43,7 @@ enum CompileJob {
     ClassHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, usize),
     CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
+    SafepointPollSlow,
     CMain,
 }
 
@@ -344,6 +345,11 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
+    jobs.push(ScheduledJob {
+        cl_func_id: symbols.runtime.safepoint_poll_slow,
+        weight: 1,
+        job: CompileJob::SafepointPollSlow,
+    });
     if let Some((main_fn, _)) = symbols.c_main_fn {
         jobs.push(ScheduledJob {
             cl_func_id: main_fn,
@@ -442,6 +448,9 @@ pub(crate) fn compile_program_with_isa_overrides(
                     .map_err(CompileError::UnsupportedMir)?,
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
+                    }
+                    CompileJob::SafepointPollSlow => {
+                        trampoline::build_safepoint_poll_slow(&symbols, fb_ctx, frontend_config)
                     }
                     CompileJob::CMain => {
                         trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
