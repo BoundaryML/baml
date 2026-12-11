@@ -121,6 +121,25 @@
       (if-let amt (lshl_from_imm64 ty k))
       (add_shift ty y x amt))
 
+;; The same for a 64-bit right shift, folded as an `lsr` or `asr` operand.
+;; Only 64-bit: a narrower value's register may hold junk above its width,
+;; which a right shift would bring down.
+(rule iadd_ushr_right 7 (lower (iadd $I64 x (ushr _ y (iconst _ k))))
+      (if-let amt (lshr_from_imm64 $I64 k))
+      (add_shift $I64 x y amt))
+
+(rule iadd_ushr_left 6 (lower (iadd $I64 (ushr _ x (iconst _ k)) y))
+      (if-let amt (lshr_from_imm64 $I64 k))
+      (add_shift $I64 y x amt))
+
+(rule iadd_sshr_right 7 (lower (iadd $I64 x (sshr _ y (iconst _ k))))
+      (if-let amt (ashr_from_imm64 $I64 k))
+      (add_shift $I64 x y amt))
+
+(rule iadd_sshr_left 6 (lower (iadd $I64 (sshr _ x (iconst _ k)) y))
+      (if-let amt (ashr_from_imm64 $I64 k))
+      (add_shift $I64 y x amt))
+
 ;; Fold an `iadd` and `imul` combination into a `madd` instruction.
 (rule iadd_imul_right 7 (lower (iadd (ty_int_ref_scalar_64_extract ty) x (imul _ y z)))
       (madd ty y z x))
@@ -875,6 +894,14 @@
 (rule isub_ishl -3 (lower (isub (ty_int_ref_scalar_64_extract ty) x (ishl _ y (iconst _ k))))
       (if-let amt (lshl_from_imm64 ty k))
       (sub_shift ty x y amt))
+
+(rule isub_ushr -3 (lower (isub $I64 x (ushr _ y (iconst _ k))))
+      (if-let amt (lshr_from_imm64 $I64 k))
+      (sub_shift $I64 x y amt))
+
+(rule isub_sshr -3 (lower (isub $I64 x (sshr _ y (iconst _ k))))
+      (if-let amt (ashr_from_imm64 $I64 k))
+      (sub_shift $I64 x y amt))
 
 ;; vectors
 (rule -2 (lower (isub ty @ (multi_lane _ _) x y))

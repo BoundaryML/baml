@@ -2454,6 +2454,12 @@
 (decl pure partial ashr_from_u64 (Type u64) ShiftOpAndAmt)
 (extern constructor ashr_from_u64 ashr_from_u64)
 
+(decl pure partial lshr_from_imm64 (Type Imm64) ShiftOpAndAmt)
+(extern constructor lshr_from_imm64 lshr_from_imm64)
+
+(decl pure partial ashr_from_imm64 (Type Imm64) ShiftOpAndAmt)
+(extern constructor ashr_from_imm64 ashr_from_imm64)
+
 (spec (integral_ty ty)
       (provide (= result ty))
       (match (= (:lanes result) 1)
@@ -3992,6 +3998,10 @@
 (decl put_in_reg_zext32 (Value) Reg)
 (rule -1 (put_in_reg_zext32 val @ (value_type (fits_in_32 ty)))
       (extend val false (ty_bits ty) 32))
+
+;; `ldrb` and `ldrh` zero the rest of the register, so a narrow load needs no
+;; extension of its own.
+(rule 1 (put_in_reg_zext32 val @ (load (fits_in_16 _) (little_or_native_endian _) _ _)) val)
 
 ;; 32/64-bit passthrough.
 (rule (put_in_reg_zext32 val @ (value_type $I32)) val)

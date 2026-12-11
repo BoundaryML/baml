@@ -126,6 +126,14 @@ workspace so upstream formatting and lints stay isolated.
 - `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
   - With the setting, `sdiv.i64` and `srem.i64` lower to the bare `sdiv` (and `msub`) with no zero-divisor trap and no `INT_MIN / -1` trap; the embedder checks the divisor for zero itself, and `INT_MIN / -1` returns the hardware result (`INT_MIN`). `sdiv_safe_divisor_i64` moves to priority 3 so a constant divisor still takes its rule first.
 
+## Patch 8: AArch64 shifted operands and narrow-load extension
+
+- `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
+  - `iadd.i64` with an `ushr`/`sshr`-by-constant operand folds the shift into the add (`add x, y, z, lsr #k` / `asr #k`); `isub.i64` likewise for its right operand. Only 64-bit, since a narrower value's register may hold junk above its width.
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`, `lower/isle.rs`
+  - Added `lshr_from_imm64` and `ashr_from_imm64`.
+  - `put_in_reg_zext32` of a little-endian `i8`/`i16` `load` returns the loaded register as is: `ldrb`/`ldrh` already zero the upper bits.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

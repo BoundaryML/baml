@@ -344,6 +344,16 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         }
     }
 
+    fn lshr_from_imm64(&mut self, ty: Type, n: Imm64) -> Option<ShiftOpAndAmt> {
+        let shiftimm = ShiftOpShiftImm::maybe_from_shift(n.bits() as u64)?;
+        Some(ShiftOpAndAmt::new(ShiftOp::LSR, shiftimm.mask(ty_bits(ty) as u8)))
+    }
+
+    fn ashr_from_imm64(&mut self, ty: Type, n: Imm64) -> Option<ShiftOpAndAmt> {
+        let shiftimm = ShiftOpShiftImm::maybe_from_shift(n.bits() as u64)?;
+        Some(ShiftOpAndAmt::new(ShiftOp::ASR, shiftimm.mask(ty_bits(ty) as u8)))
+    }
+
     fn integral_ty(&mut self, ty: Type) -> Option<Type> {
         match ty {
             I8 | I16 | I32 | I64 => Some(ty),
