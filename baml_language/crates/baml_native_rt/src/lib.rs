@@ -887,6 +887,12 @@ impl<'s> Gc<'s> {
         };
         f(&mut sub)
     }
+
+    /// Returns the CLI `argv` snapshot configured on the current worker's
+    /// `Runtime` (falling back to `std::env::args()` when unset).
+    pub fn argv(&self) -> Vec<String> {
+        runtime_argv_for_ctx(self.ctx)
+    }
 }
 
 // ── Async GC Context, AsyncRoot, AsyncType, AsyncGc ──────────────────────────
@@ -1156,9 +1162,7 @@ pub struct Thrown<'s>(pub Root<'s, Any>);
 #[derive(Debug)]
 pub struct AsyncThrown<'s>(pub AsyncRoot<'s, Any>);
 
-/// Returns the process CLI `argv` snapshot configured by the BAML runtime
-/// (falling back to `std::env::args()` when no override is installed).
-pub fn runtime_argv() -> Vec<String> {
+fn runtime_argv_for_ctx(ctx: *mut BamlCtx) -> Vec<String> {
     unsafe extern "C" fn push_arg(out: *mut c_void, ptr: *const u8, len: usize) {
         let vec = unsafe { &mut *out.cast::<Vec<String>>() };
         let bytes = if ptr.is_null() || len == 0 {
@@ -1170,7 +1174,7 @@ pub fn runtime_argv() -> Vec<String> {
     }
     let mut out: Vec<String> = Vec::new();
     unsafe {
-        ffi::baml_native_rt_argv_visit((&raw mut out).cast::<c_void>(), push_arg);
+        ffi::baml_native_rt_argv_visit(ctx, (&raw mut out).cast::<c_void>(), push_arg);
     }
     out
 }
@@ -1212,7 +1216,7 @@ mod ffi {
 
     unsafe extern "C" {
         /// Link-time BEP-092 ABI fingerprint symbol (`NB-76`).
-        pub(crate) static baml_abi_v5_9f3c7a1d: u8;
+        pub(crate) static baml_abi_v6_4a2e8c1b: u8;
 
         pub(crate) fn baml_native_rt_alloc_string(
             ctx: *mut BamlCtx,
@@ -1233,6 +1237,7 @@ mod ffi {
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_argv_visit(
+            ctx: *mut BamlCtx,
             user_data: *mut c_void,
             push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
         );
@@ -1388,10 +1393,10 @@ pub mod __glue {
     const ASYNC_WAIT: u64 = 1;
     const ASYNC_THREW: u64 = 2;
 
-    /// Forces a link-time reference to `baml_abi_v5_9f3c7a1d` (`NB-76`).
+    /// Forces a link-time reference to `baml_abi_v6_4a2e8c1b` (`NB-76`).
     #[inline]
     pub fn verify_abi_link() {
-        let _ = std::hint::black_box(&raw const ffi::baml_abi_v5_9f3c7a1d);
+        let _ = std::hint::black_box(&raw const ffi::baml_abi_v6_4a2e8c1b);
     }
 
     // ── Internal Unsafe Marshaling Traits ────────────────────────────────────
