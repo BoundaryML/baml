@@ -3,6 +3,8 @@
 //! Each producer reads its own manifest table. The engine reads the explicitly
 //! permitted recording variable at startup. New artifacts bind the standard
 //! variable by default; legacy policies still permit an off-only veto.
+//! `DO_NOT_TRACK` also turns recording off while it would use the publisher's
+//! embedded credential.
 //!
 //! ```toml
 //! [pack]
@@ -564,6 +566,12 @@ impl ArtifactTelemetry {
         self.resolve_level_with(baml_env::os_var)
     }
 
+    /// The level the recording control alone selects, without the end user's
+    /// `DO_NOT_TRACK` opt-out: for a publisher registering its own build.
+    pub fn control_level(&self) -> Option<AutoTelemetryLevel> {
+        self.control_level_with(baml_env::os_var)
+    }
+
     /// The effective end-user off control, including legacy opt-out.
     /// A destination binding owns its name and cannot also control recording.
     pub fn recording_control_envvar(&self) -> Option<&str> {
@@ -590,11 +598,54 @@ impl ArtifactTelemetry {
         }
     }
 
+    /// Whether the cross-tool `DO_NOT_TRACK` opt-out stops this artifact recording.
+    ///
+    /// It applies only while recording would use the publisher's embedded
+    /// credential: that is telemetry the publisher collects about the end user.
+    /// Recording a caller sends to their own destination through named bindings
+    /// is theirs, and an artifact without an embedded credential records only
+    /// where its user points it, so neither is affected. A publisher binding
+    /// that owns the name keeps it. An unreadable value opts out, as it does
+    /// for CLI analytics: never track on a value we cannot read.
+    fn do_not_track_vetoes(&self, read: &mut dyn FnMut(&str) -> Option<OsString>) -> bool {
+        if self.embedded.is_none()
+            || self.destination_uses(DO_NOT_TRACK)
+            || self
+                .recording_level_envvar
+                .as_deref()
+                .is_some_and(|name| same_envvar(name, DO_NOT_TRACK))
+        {
+            return false;
+        }
+        let opted_out = baml_env::bool_from(DO_NOT_TRACK, read(DO_NOT_TRACK))
+            .unwrap_or(Some(true))
+            .unwrap_or(false);
+        opted_out
+            && matches!(
+                self.select_ingestion_with(read),
+                Ok(IngestionSelection::Embedded(_))
+            )
+    }
+
     /// Inject the environment for tests and hosts; no process-wide mutation is needed.
     /// Never fails, so a control cannot stop the program. Bound variables treat
     /// empty as unset and malformed values as off. Legacy unbound policies accept
     /// only a supported off alias; other values leave their stored level unchanged.
+    ///
+    /// `DO_NOT_TRACK` turns recording off while it would go to the publisher's
+    /// embedded destination, whatever the recording control says.
     pub fn resolve_level_with(
+        &self,
+        mut read: impl FnMut(&str) -> Option<OsString>,
+    ) -> Option<AutoTelemetryLevel> {
+        if self.do_not_track_vetoes(&mut read) {
+            return None;
+        }
+        self.control_level_with(read)
+    }
+
+    /// [`Self::resolve_level_with`] without the `DO_NOT_TRACK` opt-out.
+    pub fn control_level_with(
         &self,
         mut read: impl FnMut(&str) -> Option<OsString>,
     ) -> Option<AutoTelemetryLevel> {
@@ -633,6 +684,9 @@ impl ArtifactTelemetry {
             .auto_level()
     }
 }
+
+/// The cross-tool opt-out (<https://consoledonottrack.com>).
+const DO_NOT_TRACK: &str = "DO_NOT_TRACK";
 
 fn same_envvar(left: &str, right: &str) -> bool {
     if cfg!(windows) {
@@ -1051,6 +1105,10 @@ action = "warn"
             }));
             assert_eq!(
                 policy.resolve_level_with(|actual| {
+                    // An embedded destination also consults the opt-out.
+                    if actual == "DO_NOT_TRACK" {
+                        return None;
+                    }
                     assert_eq!(actual, name);
                     Some("high".into())
                 }),
@@ -1228,6 +1286,107 @@ mod ingestion_tests {
                 IngestionSelection::Embedded(policy.embedded.as_deref().unwrap())
             );
         }
+    }
+    #[test]
+    fn do_not_track_stops_recording_to_the_embedded_destination_only() {
+        let env = |pairs: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        let recording = ArtifactTelemetry {
+            recording_level_envvar: Some("BAML_TELEMETRY".into()),
+            ..Default::default()
+        };
+        let default_level = recording.recording_level.auto_level();
+        assert!(default_level.is_some());
+
+        // Publisher's embedded credential, nothing else selected.
+        let mut fixed = recording.clone();
+        fixed.embedded = Some(Box::new(embedded()));
+        for value in ["1", "true", " YES ", "on", "garbage"] {
+            let value: &'static str = value;
+            assert_eq!(
+                fixed.resolve_level_with(|name| (name == "DO_NOT_TRACK").then(|| value.into())),
+                None,
+                "{value:?}"
+            );
+        }
+        for value in ["0", "false", "no", "off", "", " "] {
+            let value: &'static str = value;
+            assert_eq!(
+                fixed.resolve_level_with(|name| (name == "DO_NOT_TRACK").then(|| value.into())),
+                default_level,
+                "{value:?}"
+            );
+        }
+        assert_eq!(fixed.resolve_level_with(|_| None), default_level);
+        // A higher level does not outrank the opt-out.
+        assert_eq!(
+            fixed.resolve_level_with(env(&[("DO_NOT_TRACK", "1"), ("BAML_TELEMETRY", "high")])),
+            None
+        );
+        // The publisher's own build registration is not the end user's to veto.
+        assert_eq!(
+            fixed.control_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            default_level
+        );
+        assert_eq!(
+            fixed.control_level_with(env(&[("DO_NOT_TRACK", "1"), ("BAML_TELEMETRY", "off")])),
+            None
+        );
+        // Legacy policies without a named control honor it as well.
+        let mut legacy = fixed.clone();
+        legacy.recording_level_envvar = None;
+        assert_eq!(
+            legacy.resolve_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            None
+        );
+
+        // A caller who selects their own destination keeps their recording.
+        let mut named = fixed.clone();
+        named.destination_overrides = DestinationOverrides::Named {
+            project: "ACME_PROJECT".into(),
+            api_key: "ACME_KEY".into(),
+        };
+        assert_eq!(
+            named.resolve_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            None
+        );
+        for selected in [
+            &[("DO_NOT_TRACK", "1"), ("ACME_KEY", "bdry_secret_customer")][..],
+            &[("DO_NOT_TRACK", "1"), ("ACME_KEY", "local")][..],
+            &[("DO_NOT_TRACK", "1"), ("ACME_PROJECT", "customer/app")][..],
+        ] {
+            let selected: &'static [(&'static str, &'static str)] = selected;
+            assert_eq!(named.resolve_level_with(env(selected)), default_level);
+        }
+
+        // No embedded credential: recording goes only where the user points it.
+        assert_eq!(
+            recording.resolve_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            default_level
+        );
+
+        // A publisher binding that owns the name keeps its meaning.
+        let mut control = fixed.clone();
+        control.recording_level_envvar = Some("DO_NOT_TRACK".into());
+        assert_eq!(
+            control.resolve_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            default_level
+        );
+        let mut destination = fixed;
+        destination.destination_overrides = DestinationOverrides::Named {
+            project: "DO_NOT_TRACK".into(),
+            api_key: "ACME_KEY".into(),
+        };
+        assert_eq!(
+            destination.resolve_level_with(env(&[("DO_NOT_TRACK", "1")])),
+            default_level
+        );
     }
     #[test]
     fn explicit_bindings_select_caller_credentials_without_reusing_embedded_key() {

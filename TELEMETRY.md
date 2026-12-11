@@ -1,6 +1,6 @@
 # Telemetry
 
-For runtime traces from CLI runs/tests, native generated SDKs and packed programs using the standard recording control, set `BAML_TELEMETRY=off` before engine startup to disable recording and cloud uploads, even when logged in or using embedded credentials. Frozen artifact detail levels retain this off-only veto. If a publisher renames the recording variable, use that effective variable instead; a destination binding that owns the name `BAML_TELEMETRY` requires a distinct publisher-provided recording control. See [runtime trace configuration](baml_language/crates/bcs_api/README.md#embedded-telemetry-in-artifacts) for precedence, aliases, caching and platform limits.
+For runtime traces from CLI runs/tests, native generated SDKs and packed programs using the standard recording control, set `BAML_TELEMETRY=off` before engine startup to disable recording and cloud uploads, even when logged in or using embedded credentials. Frozen artifact detail levels retain this off-only veto. `DO_NOT_TRACK=1` also turns recording off in a packed program or generated SDK while it would send to its publisher's embedded credential; see [How do I opt out?](#how-do-i-opt-out). If a publisher renames the recording variable, use that effective variable instead; a destination binding that owns the name `BAML_TELEMETRY` requires a distinct publisher-provided recording control. See [runtime trace configuration](baml_language/crates/bcs_api/README.md#embedded-telemetry-in-artifacts) for precedence, aliases, caching and platform limits.
 
 The BAML CLI and toolchain wrappers collect anonymous telemetry about general usage. Participation in this usage-analytics program is optional, and you may opt out if you would not like to share it.
 
@@ -53,7 +53,7 @@ as marketing.
 
 ## How do I opt out?
 
-The CLI commands and `DO_NOT_TRACK` control in this section disable CLI/wrapper usage analytics only. Source-based CLI runs and the released BAML-native wrapper honor `BAML_TELEMETRY=off` for runtime recording. New generated SDK bridges and packed binaries use that control by default; legacy unbound policies also accept its off-only veto. A renamed binding requires setting that named variable to `off`. If a destination owns the `BAML_TELEMETRY` name, it cannot also disable recording; a distinct recording control must be provided by the publisher. See the [artifact binding policy](baml_language/crates/bcs_api/README.md#embedded-telemetry-in-artifacts) and [BCS environment metadata](#bcs-environment-metadata) for the applicable configuration and limits.
+The CLI commands in this section disable CLI/wrapper usage analytics only. `DO_NOT_TRACK` disables those analytics and also the runtime recording a packed program or generated SDK would send with its publisher's embedded credential, which includes the released BAML-native wrapper's BCS recording. It leaves alone recording you direct to your own destination (your login, your API key, a publisher's named destination bindings, or local recording): that is your data, not tracking. Source-based CLI runs and the released BAML-native wrapper honor `BAML_TELEMETRY=off` for all runtime recording. New generated SDK bridges and packed binaries use that control by default; legacy unbound policies also accept its off-only veto. A renamed binding requires setting that named variable to `off`. If a destination owns the `BAML_TELEMETRY` name, it cannot also disable recording; a distinct recording control must be provided by the publisher. See the [artifact binding policy](baml_language/crates/bcs_api/README.md#embedded-telemetry-in-artifacts) and [BCS environment metadata](#bcs-environment-metadata) for the applicable configuration and limits.
 
 You may opt out by running `baml telemetry disable`:
 
@@ -76,7 +76,8 @@ baml telemetry enable
 ```
 
 You may also opt out by setting the cross-tool environment variable
-`DO_NOT_TRACK=1`.
+`DO_NOT_TRACK=1`. Unlike the commands above, it also stops a packed program
+or generated SDK recording to its publisher's embedded destination.
 
 ## Wrapper telemetry
 
@@ -94,7 +95,7 @@ The wrapper keeps its identity and preferences at `$BAML_HOME/wrapper-telemetry.
 
 Wrapper events are written locally before a toolchain handoff. If a handoff fails, the later error is sealed into a separate batch without overwriting the invocation batch. A detached helper sends them with a two-second per-request limit, retaining failed deliveries for retry, recovering abandoned live files after 30 minutes, and removing events older than 24 hours. The helper rechecks opt-out before sending. Telemetry failures are silent and do not change command output or status. `BAML_WRAPPER_TELEMETRY_HOST` can point capture delivery at an HTTPS endpoint or loopback HTTP receiver for isolated testing; it defaults to the compiled PostHog ingestion host.
 
-Release builds of the BAML-native wrapper additionally enable BCS runtime recording through an embedded public ingestion credential. BCS uses the existing packed-runtime policy: delivery runs on a background worker and shutdown waits for its normal bounded drain. The wrapper selects the existing `on_initial_telemetry_failure = "ignore"` policy. The PostHog queue retains its separate retry behavior. Set `BAML_TELEMETRY=off` to disable the BAML wrapper’s BCS recording.
+Release builds of the BAML-native wrapper additionally enable BCS runtime recording through an embedded public ingestion credential. BCS uses the existing packed-runtime policy: delivery runs on a background worker and shutdown waits for its normal bounded drain. The wrapper selects the existing `on_initial_telemetry_failure = "ignore"` policy. The PostHog queue retains its separate retry behavior. Set `BAML_TELEMETRY=off` or `DO_NOT_TRACK=1` to disable the BAML wrapper’s BCS recording. `baml telemetry disable` and the `enabled = false` preferences do not: they cover usage analytics only.
 
 The BAML-native wrapper's operational spans do not request inputs or argument-bearing returned objects. Delegated and version calls retain only child exit code/signal in baml.sys.ProcessExit; printed stdout/stderr remain inherited and uncaptured. The existing http_bodies=false policy suppresses error payloads globally, and cancellation records only status. No raw exception is copied into context to bypass this policy.
 
