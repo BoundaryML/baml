@@ -612,19 +612,13 @@ impl<'a> RuntimeTypeContext<'a> {
         if patterns.len() != concretes.len() {
             return false;
         }
-        // A member without type variables can pair with only one concrete member.
-        // Settle those first, so a missing one ends the search before it tries
-        // every order of the others.
-        let is_ground = |p: &&TyTemplate<TypeHead>| RealizedTy::try_from(*p).is_ok();
-        let (mut ordered, generic): (Vec<_>, Vec<_>) = patterns.iter().partition(is_ground);
-        ordered.extend(generic);
         let mut used = vec![false; concretes.len()];
-        self.match_union_rec(&ordered, concretes, &mut used, bindings)
+        self.match_union_rec(patterns, concretes, &mut used, bindings)
     }
 
     fn match_union_rec(
         self,
-        patterns: &[&TyTemplate<TypeHead>],
+        patterns: &[TyTemplate<TypeHead>],
         concretes: &[RealizedTy<TypeHead>],
         used: &mut [bool],
         bindings: &mut [Option<RealizedTy<TypeHead>>],
@@ -632,6 +626,9 @@ impl<'a> RuntimeTypeContext<'a> {
         let Some((first, rest)) = patterns.split_first() else {
             return true;
         };
+        if !self.can_pair_up(patterns, concretes, used, bindings) {
+            return false;
+        }
         for (i, concrete) in concretes.iter().enumerate() {
             if used[i] {
                 continue;
@@ -647,6 +644,60 @@ impl<'a> RuntimeTypeContext<'a> {
             bindings.clone_from_slice(&snapshot);
         }
         false
+    }
+
+    /// Whether each pattern could have an unused concrete member of its own,
+    /// looking at every pair by itself. Placing a member only binds more
+    /// variables, so a `false` here ends the search without trying every order.
+    fn can_pair_up(
+        self,
+        patterns: &[TyTemplate<TypeHead>],
+        concretes: &[RealizedTy<TypeHead>],
+        used: &[bool],
+        bindings: &[Option<RealizedTy<TypeHead>>],
+    ) -> bool {
+        /// Gives `pattern` a member, moving the current owner elsewhere if needed.
+        fn claim(
+            pattern: usize,
+            options: &[Vec<usize>],
+            tried: &mut [bool],
+            owner: &mut [Option<usize>],
+        ) -> bool {
+            options[pattern].iter().any(|&member| {
+                if std::mem::replace(&mut tried[member], true) {
+                    return false;
+                }
+                let free = match owner[member] {
+                    Some(other) => claim(other, options, tried, owner),
+                    None => true,
+                };
+                if free {
+                    owner[member] = Some(pattern);
+                }
+                free
+            })
+        }
+
+        let options: Vec<Vec<usize>> = patterns
+            .iter()
+            .map(|pattern| {
+                (0..concretes.len())
+                    .filter(|&i| {
+                        !used[i]
+                            && self.match_template(pattern, &concretes[i], &mut bindings.to_vec())
+                    })
+                    .collect()
+            })
+            .collect();
+        let mut owner = vec![None; concretes.len()];
+        (0..patterns.len()).all(|pattern| {
+            claim(
+                pattern,
+                &options,
+                &mut vec![false; concretes.len()],
+                &mut owner,
+            )
+        })
     }
 
     /// The interfaces `cur` lists after `requires`, with its own arguments and

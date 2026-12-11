@@ -9050,12 +9050,14 @@ function main_test() -> string throws never {
     assert_eq!(out, "true|true|true|false|int|string");
 }
 
-/// No member of the type is a `map<string, int>`, which is known before any of
-/// the 12! ways to pair up the arrays is tried.
+/// The last members cannot be paired up, which must be noticed without trying
+/// all 12! ways to pair up the arrays.
 #[test]
 fn e2e_impl_for_large_union_without_a_match_ends() {
     let src = r#"
-interface Marker {}
+interface Fixed {}
+interface Generic {}
+interface TwoMaps {}
 class Holder<T> {}
 class C0 {}
 class C1 {}
@@ -9069,14 +9071,22 @@ class C8 {}
 class C9 {}
 class C10 {}
 class C11 {}
-implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Marker for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
-type Many = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
-function main_test() -> bool throws never {
-    reflect.Type.of<Many>().implements(reflect.Type.of<Marker>())
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Fixed for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> Generic for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U, V> TwoMaps for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]> | map<string, V[]>> {}
+type OneMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type ListMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]>>
+type ListMapAndInt = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]> | int>
+function main_test() -> string throws never {
+    let fixed = reflect.Type.of<OneMap>().implements(reflect.Type.of<Fixed>());
+    let generic = reflect.Type.of<OneMap>().implements(reflect.Type.of<Generic>());
+    let two_maps = reflect.Type.of<ListMapAndInt>().implements(reflect.Type.of<TwoMaps>());
+    let matches = reflect.Type.of<ListMap>().implements(reflect.Type.of<Generic>());
+    `${fixed}|${generic}|${two_maps}|${matches}`
 }
 "#;
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
-    assert_eq!(out, "false");
+    assert_eq!(out, "false|false|false|true");
 }
 
 #[test]
