@@ -16,7 +16,7 @@ use std::{
     future::Future,
     marker::PhantomData,
     mem::ManuallyDrop,
-    ops::{Deref, DerefMut},
+    ops::{Deref, DerefMut, Range},
     pin::Pin,
     ptr,
     sync::Arc,
@@ -729,6 +729,52 @@ impl<'s> Gc<'s> {
         self.push_raw(out)
     }
 
+    /// The bytes `range` of the string `src`, sharing its text where the
+    /// runtime can rather than copying it.
+    ///
+    /// # Panics
+    /// Aborts unless `range` lies on character boundaries of `src`.
+    #[inline]
+    pub fn alloc_substr(&mut self, src: &Root<'s, Str>, range: Range<usize>) -> Root<'s, Str> {
+        let raw = self.get_root_raw(src);
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_substring(
+                self.ctx,
+                &raw const raw,
+                range.start,
+                range.end,
+                &raw mut out,
+            );
+        }
+        self.push_raw(out)
+    }
+
+    /// A `string[]` of the byte ranges `bounds` (`[start, end]` pairs) of the
+    /// string `src`, each as [`Self::alloc_substr`] makes it.
+    ///
+    /// # Panics
+    /// Aborts unless every range lies on character boundaries of `src`.
+    #[inline]
+    pub fn alloc_substrs(
+        &mut self,
+        src: &Root<'s, Str>,
+        bounds: &[[usize; 2]],
+    ) -> Root<'s, Array<Str>> {
+        let raw = self.get_root_raw(src);
+        let mut out = __glue::RawVal::NULL;
+        unsafe {
+            ffi::baml_native_rt_alloc_substrings(
+                self.ctx,
+                &raw const raw,
+                bounds.as_ptr(),
+                bounds.len(),
+                &raw mut out,
+            );
+        }
+        self.push_raw(out)
+    }
+
     #[inline]
     pub fn alloc_bytes(&mut self, bytes: &[u8]) -> Root<'s, Bytes> {
         let mut out = __glue::RawVal::NULL;
@@ -1228,6 +1274,20 @@ mod ffi {
             ctx: *mut BamlCtx,
             ptr: *const u8,
             len: usize,
+            out: *mut RawVal,
+        );
+        pub(crate) fn baml_native_rt_alloc_substring(
+            ctx: *mut BamlCtx,
+            src: *const RawVal,
+            start: usize,
+            end: usize,
+            out: *mut RawVal,
+        );
+        pub(crate) fn baml_native_rt_alloc_substrings(
+            ctx: *mut BamlCtx,
+            src: *const RawVal,
+            bounds: *const [usize; 2],
+            n: usize,
             out: *mut RawVal,
         );
         pub(crate) fn baml_native_rt_alloc_bytes(

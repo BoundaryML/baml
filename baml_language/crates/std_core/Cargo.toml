@@ -17,6 +17,8 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
+memchr = { workspace = true }
+smallvec = { workspace = true }
 std_common_bindings = { workspace = true }
 num-bigint = { workspace = true }
 

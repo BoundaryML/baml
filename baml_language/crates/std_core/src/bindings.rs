@@ -116,23 +116,72 @@ pub mod String {
     pub trait Rust {
         fn to_lower_case(this: &str) -> ::std::string::String;
         fn to_upper_case(this: &str) -> ::std::string::String;
-        fn trim(this: &str) -> ::std::string::String;
-        fn trim_start(this: &str) -> ::std::string::String;
-        fn trim_end(this: &str) -> ::std::string::String;
+        fn trim<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
+        fn trim_start<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
+        fn trim_end<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
         fn includes(this: &str, search: &str) -> bool;
         fn starts_with(this: &str, prefix: &str) -> bool;
         fn ends_with(this: &str, suffix: &str) -> bool;
-        fn split(this: &str, delimiter: &str) -> ::std::vec::Vec<::std::string::String>;
-        fn lines(this: &str) -> ::std::vec::Vec<::std::string::String>;
+        fn split<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            delimiter: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<
+                's,
+                crate::bindings::__rt::Array<crate::bindings::__rt::Str>,
+            >,
+            crate::bindings::Panic<'s>,
+        >;
+        fn lines<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<
+                's,
+                crate::bindings::__rt::Array<crate::bindings::__rt::Str>,
+            >,
+            crate::bindings::Panic<'s>,
+        >;
         fn index_of(this: &str, search: &str) -> ::core::option::Option<i64>;
         fn last_index_of(this: &str, search: &str) -> ::core::option::Option<i64>;
         fn code_point_at(this: &str, index: i64) -> ::core::option::Option<i64>;
-        fn _replace_literal(this: &str, search: &str, replacement: &str) -> ::std::string::String;
-        fn _replace_all_literal(
-            this: &str,
-            search: &str,
-            replacement: &str,
-        ) -> ::std::string::String;
+        fn _replace_literal<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            search: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            replacement: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
+        fn _replace_all_literal<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            search: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            replacement: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
         fn is_numeric(this: &str) -> bool;
         fn is_alphabetic(this: &str) -> bool;
         fn is_alphanumeric(this: &str) -> bool;
