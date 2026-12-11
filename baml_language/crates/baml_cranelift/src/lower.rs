@@ -3339,28 +3339,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 Ok(acc)
             }
-            Rvalue::Array(elem_ty, elems) => {
-                let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;
-                let mut eval_elems = Vec::with_capacity(elems.len());
-                for op in elems {
-                    eval_elems.push(self.lower_operand(op, unwind)?);
-                }
-                let cap = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let arr = self.call_rt_out(
-                    self.symbols.runtime.alloc_array.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
-                );
-                for elem in eval_elems {
-                    let _ = self.call_rt_scalar(
-                        self.symbols.runtime.array_push.call_target(),
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
-                    );
-                }
-                Ok(arr)
-            }
+            Rvalue::Array(elem_ty, elems) => self.lower_array_literal(elem_ty, elems, unwind),
             Rvalue::Map(key_ty, val_ty, entries) => {
                 let k_val = self.eval_ty_template_val(key_ty, "Rvalue::Map")?;
                 let v_val = self.eval_ty_template_val(val_ty, "Rvalue::Map")?;
@@ -3829,12 +3808,11 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn eval_dest_list_elem_type_val(
-        &mut self,
+    fn dest_list_elem_template(
+        &self,
         dest_place: Option<&Place>,
         fallback_type_arg0: bool,
-        context: &'static str,
-    ) -> Result<GcVal, UnsupportedMir> {
+    ) -> TyTemplate {
         let type_param_names = self
             .spec
             .mir_func(self.program)
@@ -3846,10 +3824,177 @@ impl<'a> FuncLowerer<'a, '_> {
         } else {
             TyTemplate::Unknown
         };
-        let tmpl = dest_place
+        dest_place
             .and_then(|p| crate::reach::dest_list_elem_template(self.body, p, type_param_names))
-            .unwrap_or(fallback);
-        self.eval_ty_template_val(&tmpl, context)
+            .unwrap_or(fallback)
+    }
+
+    /// Bump-allocates `alloc_size` bytes (at most [`LARGE_OBJECT_THRESHOLD`])
+    /// from the worker's nursery TLAB, calling `baml_rt_alloc` when the TLAB
+    /// is exhausted. Both paths return nursery memory, since the runtime
+    /// serves sizes under the threshold only from a TLAB.
+    fn emit_nursery_alloc(&mut self, alloc_size: usize) -> FreshNurseryPtr {
+        debug_assert!(alloc_size <= LARGE_OBJECT_THRESHOLD);
+        // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
+        // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
+        // (unsigned) to prevent pointer-addition overflow wrap-around.
+        let mem = MemFlagsData::trusted();
+        let m = self.mutator();
+        let cur_ptr = self.builder.ins().load(
+            types::I64,
+            mem,
+            m,
+            i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+        );
+        let limit_ptr = self.builder.ins().load(
+            types::I64,
+            mem,
+            m,
+            i32::try_from(OS_WORKER_ALLOCATION_LIMIT_OFFSET).unwrap(),
+        );
+        let alloc_sz_val = self
+            .builder
+            .ins()
+            .iconst(types::I64, i64::try_from(alloc_size).unwrap());
+        let rem = self.builder.ins().isub(limit_ptr, cur_ptr);
+        let fits = self
+            .builder
+            .ins()
+            .icmp(IntCC::UnsignedGreaterThanOrEqual, rem, alloc_sz_val);
+
+        let fast_bb = self.builder.create_block();
+        let slow_bb = self.builder.create_block();
+        let done_bb = self.builder.create_block();
+        self.builder.set_cold_block(slow_bb);
+        self.builder.append_block_param(done_bb, types::I64);
+
+        self.builder.ins().brif(fits, fast_bb, &[], slow_bb, &[]);
+
+        self.builder.switch_to_block(fast_bb);
+        let next_ptr = self.builder.ins().iadd(cur_ptr, alloc_sz_val);
+        self.builder.ins().store(
+            mem,
+            next_ptr,
+            m,
+            i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+        );
+        self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
+
+        self.builder.switch_to_block(slow_bb);
+        let slow_ptr = self.call_rt_scalar(
+            self.symbols.runtime.alloc.call_target(),
+            &[RtArg::Mutator, RtArg::Raw(alloc_sz_val)],
+        );
+        self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
+
+        self.builder.switch_to_block(done_bb);
+        FreshNurseryPtr(self.builder.block_params(done_bb)[0])
+    }
+
+    /// Builds the array literal `[elems...]` of element type `elem_tmpl`.
+    ///
+    /// The storage (capacity `elems.len()`) and the array object come from
+    /// one nursery bump, storage first, and are initialized with plain stores.
+    /// Neither needs the lock, a fence, an atomic publication or a card mark:
+    /// no other thread can reach the array until its value is stored into
+    /// shared memory, and that store is barriered and fenced like the one
+    /// that publishes a fresh class instance; no collection can run between
+    /// the bump and the last initializing store (`no_safepoint`), and the
+    /// element values exist before the bump; both objects are in the nursery,
+    /// whose cards are always dirty.
+    ///
+    /// `[]` and literals too large for the nursery take the runtime calls:
+    /// the runtime backs an empty array with a shared empty storage, which
+    /// costs nothing until the first push.
+    fn lower_array_literal(
+        &mut self,
+        elem_tmpl: &TyTemplate,
+        elems: &[Operand],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<GcVal, UnsupportedMir> {
+        let elem_ty_val = self.eval_ty_template_val(elem_tmpl, "array literal")?;
+        let mut eval_elems = Vec::with_capacity(elems.len());
+        for op in elems {
+            eval_elems.push(self.lower_operand(op, unwind)?);
+        }
+
+        let storage_size = ARRAY_STORAGE_DATA_OFFSET + eval_elems.len() * VALUE_SIZE;
+        let alloc_size = storage_size + ARRAY_SIZE;
+        if eval_elems.is_empty()
+            || alloc_size > LARGE_OBJECT_THRESHOLD
+            || self.profile == RuntimeProfile::Checked
+        {
+            let cap = self
+                .builder
+                .ins()
+                .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
+            let arr = self.call_rt_out(
+                self.symbols.runtime.alloc_array.call_target(),
+                &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
+            );
+            for elem in eval_elems {
+                let _ = self.call_rt_scalar(
+                    self.symbols.runtime.array_push.call_target(),
+                    &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
+                );
+            }
+            return Ok(arr);
+        }
+
+        // A frame's type argument may be absent (null); the runtime then
+        // records the element type as `unknown`.
+        let unknown_ty = matches!(elem_tmpl, TyTemplate::TypeArgRef(_))
+            .then(|| self.load_type_ptr(&TypeKey::Unknown));
+        let storage = self.emit_nursery_alloc(alloc_size);
+        let len = i64::try_from(eval_elems.len()).unwrap();
+        let arr_ptr = self.no_safepoint(|ns| {
+            let mem = MemFlagsData::trusted();
+            let storage_word0 = ns
+                .ins()
+                .iconst(types::I64, i64::from(ObjectLayout::ArrayStorage as u8));
+            ns.ins().store(mem, storage_word0, storage.0, 0);
+            let len_val = ns.ins().iconst(types::I64, len);
+            ns.ins().store(
+                mem,
+                len_val,
+                storage.0,
+                i32::try_from(ARRAY_STORAGE_CAPACITY_OFFSET).unwrap(),
+            );
+            for (i, &elem) in eval_elems.iter().enumerate() {
+                let off = i32::try_from(ARRAY_STORAGE_DATA_OFFSET + i * VALUE_SIZE).unwrap();
+                ns.store_fresh_nursery_slot(storage, off, elem);
+            }
+
+            let arr = FreshNurseryPtr(
+                ns.ins()
+                    .iadd_imm_s(storage.0, i64::try_from(storage_size).unwrap()),
+            );
+            let (_, ty_payload) = ns.unpack_val(elem_ty_val);
+            let ty_ptr = match unknown_ty {
+                Some(unknown) => ns.ins().select(ty_payload, ty_payload, unknown),
+                None => ty_payload,
+            };
+            let arr_word0 = ns
+                .ins()
+                .iconst(types::I64, i64::from(ObjectLayout::Array as u8));
+            ns.ins().store(mem, arr_word0, arr.0, 0);
+            ns.ins()
+                .store(mem, ty_ptr, arr.0, i32::try_from(ARRAY_TY_OFFSET).unwrap());
+            ns.ins().store(
+                mem,
+                len_val,
+                arr.0,
+                i32::try_from(ARRAY_LEN_OFFSET).unwrap(),
+            );
+            ns.ins().store(
+                mem,
+                storage.0,
+                arr.0,
+                i32::try_from(ARRAY_PTR_OFFSET).unwrap(),
+            );
+            arr.0
+        });
+        Ok(self.ptr_val(TAG_OBJ_ARRAY.raw(), arr_ptr))
     }
 
     fn lower_aggregate(
@@ -3924,61 +4069,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     );
                     InstAlloc::RuntimeAllocated { val }
                 } else {
-                    // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
-                    // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
-                    // (unsigned) to prevent pointer-addition overflow wrap-around.
+                    let FreshNurseryPtr(raw_ptr) = self.emit_nursery_alloc(alloc_size);
                     let mem = MemFlagsData::trusted();
-                    let m = self.mutator();
-                    let cur_ptr = self.builder.ins().load(
-                        types::I64,
-                        mem,
-                        m,
-                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
-                    );
-                    let limit_ptr = self.builder.ins().load(
-                        types::I64,
-                        mem,
-                        m,
-                        i32::try_from(OS_WORKER_ALLOCATION_LIMIT_OFFSET).unwrap(),
-                    );
-                    let alloc_sz_val = self
-                        .builder
-                        .ins()
-                        .iconst(types::I64, i64::try_from(alloc_size).unwrap());
-                    let rem = self.builder.ins().isub(limit_ptr, cur_ptr);
-                    let fits = self.builder.ins().icmp(
-                        IntCC::UnsignedGreaterThanOrEqual,
-                        rem,
-                        alloc_sz_val,
-                    );
-
-                    let fast_bb = self.builder.create_block();
-                    let slow_bb = self.builder.create_block();
-                    let done_bb = self.builder.create_block();
-                    self.builder.set_cold_block(slow_bb);
-                    self.builder.append_block_param(done_bb, types::I64);
-
-                    self.builder.ins().brif(fits, fast_bb, &[], slow_bb, &[]);
-
-                    self.builder.switch_to_block(fast_bb);
-                    let next_ptr = self.builder.ins().iadd(cur_ptr, alloc_sz_val);
-                    self.builder.ins().store(
-                        mem,
-                        next_ptr,
-                        m,
-                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
-                    );
-                    self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
-
-                    self.builder.switch_to_block(slow_bb);
-                    let slow_ptr = self.call_rt_scalar(
-                        self.symbols.runtime.alloc.call_target(),
-                        &[RtArg::Mutator, RtArg::Raw(alloc_sz_val)],
-                    );
-                    self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
-
-                    self.builder.switch_to_block(done_bb);
-                    let raw_ptr = self.builder.block_params(done_bb)[0];
 
                     // Initialize 32-byte `InstanceObject` prefix:
                     // +0..+2: ObjectHeader(Instance, empty)
@@ -4089,27 +4181,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 ))
             }
             AggregateKind::Array => {
-                let elem_ty_val =
-                    self.eval_dest_list_elem_type_val(dest_place, false, "AggregateKind::Array")?;
-                let mut eval_elems = Vec::with_capacity(fields.len());
-                for f in fields {
-                    eval_elems.push(self.lower_operand(f, unwind)?);
-                }
-                let cap = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let arr = self.call_rt_out(
-                    self.symbols.runtime.alloc_array.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
-                );
-                for ev in eval_elems {
-                    let _ = self.call_rt_scalar(
-                        self.symbols.runtime.array_push.call_target(),
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(ev)],
-                    );
-                }
-                Ok(arr)
+                let elem_tmpl = self.dest_list_elem_template(dest_place, false);
+                self.lower_array_literal(&elem_tmpl, fields, unwind)
             }
         }
     }
@@ -6998,11 +7071,9 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::ArrayFilled => {
                 let len = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
                 let v = self.heap_arg(name, args, 1)?;
-                let elem_ty_val = self.eval_dest_list_elem_type_val(
-                    dest_place,
-                    true,
-                    "AllocHeapOp::ArrayFilled",
-                )?;
+                let elem_tmpl = self.dest_list_elem_template(dest_place, true);
+                let elem_ty_val =
+                    self.eval_ty_template_val(&elem_tmpl, "AllocHeapOp::ArrayFilled")?;
                 Ok(self.call_rt_out(
                     self.symbols.runtime.array_filled.call_target(),
                     &[
