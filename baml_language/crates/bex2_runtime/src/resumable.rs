@@ -3680,9 +3680,14 @@ impl JsonDecodeDriver {
             });
             return;
         }
-        let borrowed_members: Vec<JsonTy<'_>> =
-            members.iter().map(OwnedJsonTy::as_borrowed).collect();
-        let order = rank_union_candidates(w, &node, &borrowed_members, &type_args, self.aliased);
+        let order = rank_union_candidates(
+            w,
+            &node,
+            &members,
+            OwnedJsonTy::as_borrowed,
+            &type_args,
+            self.aliased,
+        );
         self.frames.push(DecodeFrame::Union {
             node,
             members,
