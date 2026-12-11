@@ -13,6 +13,7 @@ use std::str::FromStr;
 
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
 use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::static_meta::instance_value_header;
 use bex2_abi::STACK_MAP_VALUE;
 use cranelift_codegen::{
     CompiledCode, Context,
@@ -31,7 +32,7 @@ use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
     lower::lower_mir_function,
     reach::{self, CompiledFuncId},
-    rodata::{self, FuncStackMaps, instance_value_header},
+    rodata::{self, FuncStackMaps},
     symbols::CompiledSymbols,
     trampoline::{self, HookSelfKind},
 };

@@ -193,7 +193,10 @@ pub unsafe extern "C" fn baml_native_rt_argv_visit(
     user_data: *mut c_void,
     push_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
 ) {
+    #[cfg(not(stackless))]
     let args = crate::cli_entry::argv_snapshot();
+    #[cfg(stackless)]
+    let args = crate::embed::argv_snapshot();
     for arg in &args {
         unsafe { push_fn(user_data, arg.as_ptr(), arg.len()) };
     }
@@ -718,7 +721,7 @@ pub unsafe extern "C" fn baml_native_rt_async_start(
     let owner_head: *mut *mut c_void = if !task.is_null() {
         unsafe { &raw mut (*task).active_async_op }
     } else {
-        &raw mut w.ext.active_async_op
+        (&raw mut w.ext.active_async_op).cast::<*mut c_void>()
     };
     let prev_op = unsafe { *owner_head };
     let op = Box::new(NativeAsyncOp {

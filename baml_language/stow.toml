@@ -194,10 +194,19 @@ reason = "Only emit, baml_db, and baml_linker may depend on baml_linker* crates 
 # crates must not depend on any `bex2_*` runtime implementation crates.
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_*"
-pattern.exclude = ["bex2_heap_types", "bex2_abi", "bex2_tokio_compat"]
+pattern.exclude = ["bex2_heap_types", "bex2_abi", "bex2_tokio_compat", "bex2_runtime"]
 allowed_crates = []
 regular_deps_only = true
 reason = "baml_* crates must not depend on bex2_* runtime implementation crates (use bex2_heap_types or bex2_abi)."
+
+# `baml_native_compile`'s optional `codegen` feature implements the runtime's
+# compiler hook (`bex2_runtime::runtime_compile::CompilerHooks`) so that a
+# wasm runtime can run `reflect.Package.compile` in-process.
+[[namespaces.dependency_rules]]
+pattern.select = "bex2_runtime"
+allowed_crates = ["baml_native_compile"]
+regular_deps_only = true
+reason = "Only baml_native_compile (codegen feature, the runtime compiler hook) may depend on bex2_runtime among baml_* crates."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_tokio_compat"
@@ -205,17 +214,20 @@ allowed_crates = ["baml_native_rt"]
 regular_deps_only = true
 reason = "Only baml_native_rt (opt-in tokio feature for user rust functions) may depend on bex2_tokio_compat."
 
+# `baml_native_plan` is the backend-independent planning crate shared by
+# `baml_cranelift` and the WebAssembly emitter `baml_wasm`; all three read the
+# runtime's ABI and static-metadata types.
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_abi"
-allowed_crates = ["baml_cranelift"]
+allowed_crates = ["baml_cranelift", "baml_native_plan", "baml_wasm"]
 regular_deps_only = true
-reason = "Only baml_cranelift may depend on bex2_abi."
+reason = "Only the AOT backends (baml_cranelift, baml_wasm) and their shared planner baml_native_plan may depend on bex2_abi."
 
 [[namespaces.dependency_rules]]
 pattern.select = "bex2_heap_types"
-allowed_crates = ["baml_cranelift", "baml_native_rt"]
+allowed_crates = ["baml_cranelift", "baml_native_plan", "baml_native_rt", "baml_wasm"]
 regular_deps_only = true
-reason = "Only baml_cranelift and baml_native_rt may depend on bex2_heap_types."
+reason = "Only the AOT backends (baml_cranelift, baml_wasm), their shared planner baml_native_plan, and baml_native_rt may depend on bex2_heap_types."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_builtins2*"
@@ -233,9 +245,12 @@ pattern = "btel_*"
 allowed_crates = ["baml_query_btel", "baml_cli", "baml_exec", "baml_pack_host"]
 reason = "baml_* crates (including baml_cranelift) must not depend on btel_* crates."
 
+# `baml_native_compile` is `reflect.Package.compile` for the AOT backends: like
+# `bex_project` for the VM, it runs the compiler (through `baml_db`) on source
+# submitted at run time, then lowers and links the result as MIR.
 [[namespaces.dependency_rules]]
 pattern = "baml_db"
-allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_test_impact", "baml_test_support"]
+allowed_crates = ["baml_cli", "baml_fmt", "baml_ide", "baml_lsp", "baml_lsp_server", "baml_compiler2_metrics", "baml_native_compile", "baml_test_impact", "baml_test_support"]
 reason = "baml_cranelift must not depend on baml_db."
 
 [[namespaces.dependency_rules]]
@@ -280,30 +295,39 @@ pattern = "baml_query_*"
 allowed_crates = ["baml_cli", "baml_query_btel"]
 reason = "baml_cranelift must not depend on baml_query_*."
 
-# `baml_cranelift` may consume pure wire crates `baml_base`, `baml_type`,
-# `baml_bcu`, and `baml_mir_linker`.
+# `baml_cranelift`, `baml_wasm` (the WebAssembly AOT backend), and their shared
+# planner `baml_native_plan` may consume pure wire crates `baml_base`,
+# `baml_type`, `baml_bcu`, and `baml_mir_linker`.
 [[namespaces.dependency_rules]]
 pattern = "baml_base"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type", "parser"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_fmt", "baml_ide", "baml_linker", "baml_linker_types", "baml_lsp", "baml_mir_linker", "baml_native_plan", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_base."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_type"
 allowed_prefixes = ["compiler", "compiler2", "builtins2", "type"]
-allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact"]
+allowed_crates = ["baml_bcu", "baml_cranelift", "baml_db", "baml_exec", "baml_ide", "baml_linker", "baml_linker_types", "baml_mir_linker", "baml_native_plan", "baml_native_rt", "baml_rust_workspace", "baml_sdkgen_types", "baml_test_impact", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_type."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_bcu"
 allowed_prefixes = ["compiler2"]
-allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_rust_workspace"]
+# `baml_native_compile` carries `.bmeta`/`.bcu` in the host image and links them.
+allowed_crates = ["baml_cli", "baml_cranelift", "baml_db", "baml_mir_linker", "baml_native_compile", "baml_native_plan", "baml_rust_workspace", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_bcu."
 
 [[namespaces.dependency_rules]]
 pattern = "baml_mir_linker"
-allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db"]
+# `baml_native_compile` links a runtime-compiled package after the host's packages.
+allowed_crates = ["baml_cli", "baml_compiler2_emit", "baml_cranelift", "baml_db", "baml_native_compile", "baml_native_plan", "baml_wasm"]
 reason = "Unlisted crates must not depend on baml_mir_linker."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_native_plan"
+# `baml_native_compile` (codegen feature) turns its id map into a relocation.
+allowed_crates = ["baml_cranelift", "baml_native_compile", "baml_wasm"]
+reason = "baml_native_plan is shared planning for the AOT backends; only baml_cranelift and baml_wasm may depend on it."
 
 
 # tools namespace configuration
@@ -340,9 +364,24 @@ approved_suffixes = ["heap_types_macros", "io_core", "async_io", "tokio_compat"]
 
 [[namespaces.dependency_rules]]
 pattern.select = "baml_*"
-pattern.exclude = ["baml_type"]
+pattern.exclude = ["baml_type", "baml_native_rt", "baml_wasm", "baml_native_plan"]
 allowed_crates = []
 reason = "bex2_* runtime crates must stay independent of baml_* compiler/IR crates (only baml_type)."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_native_rt"
+allowed_crates = ["bex2_wasm"]
+reason = "Only bex2_wasm, the wasm runtime module, links baml_native_rt (the host-call layer of the standard library crates)."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_wasm"
+allowed_crates = ["bex2_wasm"]
+reason = "Only bex2_wasm may use baml_wasm (a dev-dependency: its tests link programs into the runtime module)."
+
+[[namespaces.dependency_rules]]
+pattern = "baml_native_plan"
+allowed_crates = ["bex2_wasm"]
+reason = "Only bex2_wasm may use baml_native_plan (a dev-dependency: its tests check the module against the runtime import table)."
 
 [[namespaces.dependency_rules]]
 pattern = "bex_*"

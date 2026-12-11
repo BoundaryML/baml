@@ -34,6 +34,7 @@ pub(crate) mod native_link;
 pub(crate) mod optional_duration;
 pub(crate) mod output;
 pub(crate) mod pack_command;
+pub(crate) mod pack_wasm;
 pub(crate) mod paint;
 pub(crate) mod playground_command;
 pub(crate) mod project_load;

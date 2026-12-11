@@ -1,0 +1,48 @@
+[package]
+name = "baml_native_compile"
+version = { workspace = true }
+publish = false
+authors = { workspace = true }
+edition = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+documentation = { workspace = true }
+repository = { workspace = true }
+license = { workspace = true }
+description = "Front end and MIR link of reflect.Package.compile for the ahead-of-time backends: compiles new BAML source against a packed program's host image"
+
+[lib]
+doctest = false
+
+[lints]
+workspace = true
+
+[features]
+default = [  ]
+# Emits loadable wasm modules (`emit`) and implements the runtime's compiler
+# hook (`bex2_runtime::runtime_compile::CompilerHooks`).
+codegen = [ "dep:baml_native_plan", "dep:baml_wasm", "dep:bex2_runtime" ]
+
+[dependencies]
+baml_artifact = { workspace = true }
+baml_bcu = { workspace = true }
+baml_db = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true, optional = true }
+baml_wasm = { workspace = true, optional = true }
+bex2_runtime = { workspace = true, optional = true }
+borsh = { workspace = true }
+lz4_flex = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+bex2_abi = { workspace = true }
+wasmparser = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = true
+
+# Runs the runtime-compile path inside wasm32-unknown-unknown (see the file).
+[[example]]
+name = "wasm_smoke"
+crate-type = ["cdylib"]

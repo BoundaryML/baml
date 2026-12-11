@@ -86,6 +86,9 @@ baml_base = { path = "crates/baml_base", default-features = false }
 baml_artifact = { path = "crates/baml_artifact" }
 baml_bcu = { path = "crates/baml_bcu" }
 baml_rust_workspace = { path = "crates/baml_rust_workspace" }
+baml_native_compile = { path = "crates/baml_native_compile" }
+baml_native_plan = { path = "crates/baml_native_plan" }
+baml_wasm = { path = "crates/baml_wasm" }
 baml_native_rt = { path = "crates/baml_native_rt" }
 baml_cranelift = { path = "crates/baml_cranelift" }
 baml_mir_linker = { path = "crates/baml_mir_linker" }
@@ -147,6 +150,7 @@ bex2_netpoll = { path = "crates/bex2_netpoll" }
 bex2_runtime = { path = "crates/bex2_runtime" }
 bex2_scheduler = { path = "crates/bex2_scheduler" }
 bex2_tokio_compat = { path = "crates/bex2_tokio_compat" }
+bex2_wasm = { path = "crates/bex2_wasm" }
 std_archive = { path = "crates/std_archive" }
 std_common_bindings = { path = "crates/std_common_bindings" }
 std_core = { path = "crates/std_core" }
@@ -319,6 +323,7 @@ webpki-roots = "1.0.10"
 tungstenite = { version = "0.29.0", default-features = false, features = [ "handshake" ] }
 rusqlite = "0.37.0"
 rustc-hash = { version = "2.1" }
+rustc-demangle = "0.1"
 xxhash-rust = { version = "=0.8.15", features = [ "xxh3" ] }
 salsa = { version = "0.28.5", default-features = false, features = [
   "compact_str",
@@ -378,6 +383,9 @@ url = "2.5"
 uuid = { version = "1", features = [ "serde", "v4" ] }
 walkdir = { version = "2.4" }
 tsify = { version = "0.5", features = [ "js" ] }
+# The wasm backend's module encoder and validator (`baml_wasm`).
+wasm-encoder = { version = "0.244", default-features = false, features = [ "std" ] }
+wasmparser = { version = "0.244", default-features = false, features = [ "std", "validate", "features" ] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 gloo-timers = { version = "0.3", features = [ "futures" ] }
@@ -443,6 +451,9 @@ unexpected_cfgs = { level = "warn", check-cfg = [
   # Test-only: shrinks the inline int range of `Value` so tests box ints
   # (RUSTFLAGS="--cfg baml_narrow_inline_int").
   "cfg(baml_narrow_inline_int)",
+  # Builds the bex2 runtime crates in the stackless execution model used on
+  # wasm, so it can be tested natively (RUSTFLAGS="--cfg baml_stackless").
+  "cfg(baml_stackless)",
 ] }
 
 [workspace.lints.clippy]
@@ -578,6 +589,20 @@ inherits = "release"
 strip = false
 debug = "full"
 lto = "fat"
+
+# The wasm runtime module (`crates/bex2_wasm/build-runtime.sh`): optimized for
+# size, one codegen unit, fat LTO. wasm32 has no unwinding, so `panic = "abort"`
+# only drops the unwinding glue that `release` would keep. Symbols are not
+# stripped here: the build script keeps the `name` section out of the shipped
+# module itself, and the `--emit-relocs` variant needs the symbol table.
+[profile.wasm-runtime]
+inherits = "release"
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = false
+debug = false
 
 # The profile that 'cargo dist' will build with.
 [profile.dist]

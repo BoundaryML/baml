@@ -17,16 +17,19 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-bex2_async_io = { workspace = true, features = [ "tls", "hyper" ] }
 std_common_bindings = { workspace = true }
-bytes = { workspace = true }
 http = { workspace = true }
+serde_json = { workspace = true }
+url = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+bex2_async_io = { workspace = true, features = [ "tls", "hyper" ] }
+bytes = { workspace = true }
 http-body-util = { workspace = true }
 hyper = { workspace = true, features = [ "client", "http1", "http2" ] }
 rustls = { workspace = true, features = [ "aws_lc_rs", "std", "tls12" ] }
 rustls-native-certs = { workspace = true }
 rustls-pki-types = { workspace = true }
-url = { workspace = true }
 webpki-roots = { workspace = true }
 
 [dev-dependencies]
@@ -38,4 +41,4 @@ bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

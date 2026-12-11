@@ -3,9 +3,10 @@
 
 use std::ptr::NonNull;
 
+#[cfg(not(stackless))]
+use bex2_abi::RtPanic;
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, RtPanic, small_string_as_str, value_as_raw_ptr, value_from_parts,
-    value_layout,
+    OSWorker, OSWorkerHeader, small_string_as_str, value_as_raw_ptr, value_from_parts, value_layout,
 };
 use bex2_heap_types::{
     CalleeLayout, ClassObject, EntryPoint, ObjectLayout, RawFunctionObject, SmallStringObject,
@@ -35,9 +36,11 @@ pub unsafe extern "C" fn baml_rt_alloc(worker: *mut OSWorker, size: usize) -> *m
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_instance(
     worker: *mut OSWorker,
-    class: Option<ThinPtr<ClassObject>>,
+    class: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `ClassObject` or null.
+    let class = unsafe { ThinPtr::<ClassObject>::from_raw_addr(class) };
     let val = match class {
         Some(cls) => unsafe { (*worker).alloc_instance_val(cls) },
         None => Value::NULL,
@@ -150,9 +153,11 @@ pub unsafe fn alloc_string_slice(
 pub unsafe extern "C" fn baml_rt_alloc_array(
     worker: *mut OSWorker,
     cap: usize,
-    elem_ty: Option<ThinPtr<TypeObject>>,
+    elem_ty: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let elem_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(elem_ty) };
     let w = unsafe { &mut *worker };
     let ty = elem_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let val = w.alloc_array_val(cap, ty);
@@ -166,10 +171,14 @@ pub unsafe extern "C" fn baml_rt_alloc_array(
 pub unsafe extern "C" fn baml_rt_alloc_map(
     worker: *mut OSWorker,
     cap: usize,
-    key_ty: Option<ThinPtr<TypeObject>>,
-    val_ty: Option<ThinPtr<TypeObject>>,
+    key_ty: *const u8,
+    val_ty: *const u8,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let key_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(key_ty) };
+    // SAFETY: compiled code passes a live `TypeObject` or null.
+    let val_ty = unsafe { ThinPtr::<TypeObject>::from_raw_addr(val_ty) };
     let w = unsafe { &mut *worker };
     let kty = key_ty.unwrap_or_else(|| w.sentinels().unknown_type);
     let vty = val_ty.unwrap_or_else(|| w.sentinels().unknown_type);
@@ -225,7 +234,7 @@ pub unsafe extern "C" fn baml_rt_alloc_tuple(
 pub unsafe extern "C" fn baml_rt_alloc_closure(
     worker: *mut OSWorker,
     entry_ptr: *const u8,
-    function_ptr: Option<ThinPtr<RawFunctionObject>>,
+    function_ptr: *const u8,
     layout_raw: u64,
     type_args_ptr: *const Value,
     type_arg_count: usize,
@@ -233,6 +242,8 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
     cap_count: usize,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `RawFunctionObject` or null.
+    let function_ptr = unsafe { ThinPtr::<RawFunctionObject>::from_raw_addr(function_ptr) };
     let type_args = if type_arg_count == 0 || type_args_ptr.is_null() {
         &[]
     } else {
@@ -261,8 +272,8 @@ pub unsafe extern "C" fn baml_rt_alloc_closure(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_alloc_cell(
     worker: *mut OSWorker,
-    initial_hdr: usize,
-    initial_pay: usize,
+    initial_hdr: u64,
+    initial_pay: u64,
     out: *mut Value,
 ) {
     let val = unsafe { (*worker).alloc_cell_val(value_from_parts(initial_hdr, initial_pay)) };
@@ -276,12 +287,14 @@ pub unsafe extern "C" fn baml_rt_alloc_cell(
 pub unsafe extern "C" fn baml_rt_alloc_bound_method(
     worker: *mut OSWorker,
     entry_ptr: *const u8,
-    function_ptr: Option<ThinPtr<RawFunctionObject>>,
+    function_ptr: *const u8,
     layout_raw: u64,
-    recv_hdr: usize,
-    recv_pay: usize,
+    recv_hdr: u64,
+    recv_pay: u64,
     out: *mut Value,
 ) {
+    // SAFETY: compiled code passes a live `RawFunctionObject` or null.
+    let function_ptr = unsafe { ThinPtr::<RawFunctionObject>::from_raw_addr(function_ptr) };
     let val = match function_ptr {
         Some(func) => unsafe {
             (*worker).alloc_bound_method_val(
@@ -316,6 +329,7 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
 /// 4. Returns `1` iff cooperative preemption was requested on this `OSWorker` (so the
 ///    compiled cold prologue invokes naked `baml_rt_yield()` with zero Rust frames on
 ///    `BexTaskStack`), else `0`.
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
     // SAFETY: Caller passes the live pinned `*mut OSWorker`.
@@ -368,6 +382,7 @@ pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWor
 /// requested, restores `stack_limit` via Dekker `SeqCst` ordering, and returns `1`
 /// iff cooperative preemption was requested (so the compiled cold block invokes
 /// naked `baml_rt_yield()` with zero Rust frames on `BexTaskStack`).
+#[cfg(not(stackless))]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
     // SAFETY: Caller passes the live pinned `*mut OSWorker`.
@@ -385,4 +400,24 @@ pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHead
         return 1;
     }
     0
+}
+
+/// Stackless model: prologue slow path, called only when a new frame would
+/// start below `worker.stack_limit`. Raises `baml.panics.StackOverflow`.
+#[cfg(stackless)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
+    // SAFETY: Caller passes the live worker.
+    bex2_scheduler::stackless::safepoint_or_overflow(unsafe {
+        &mut *worker_header.cast::<OSWorker>()
+    })
+}
+
+/// Stackless model: back-edge slow path, called when `worker.fuel` runs out.
+/// Refills the fuel and returns `1` when the task should yield.
+#[cfg(stackless)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_safepoint_poll(worker_header: *mut OSWorkerHeader) -> u8 {
+    // SAFETY: Caller passes the live worker.
+    bex2_scheduler::stackless::safepoint_poll(unsafe { &mut *worker_header.cast::<OSWorker>() })
 }

@@ -17,12 +17,14 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
+std_common_bindings = { workspace = true }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 bex2_async_io = { workspace = true }
 bex2_blocking = { workspace = true }
 bex2_netpoll = { workspace = true }
-std_common_bindings = { workspace = true }
 
-[target.'cfg(unix)'.dependencies]
+[target.'cfg(all(unix, not(target_family = "wasm")))'.dependencies]
 libc = { workspace = true }
 
 [dev-dependencies]
@@ -33,4 +35,4 @@ bex2_runtime = { workspace = true }
 bex2_scheduler = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

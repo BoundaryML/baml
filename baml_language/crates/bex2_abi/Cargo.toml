@@ -28,4 +28,4 @@ bex2_heap_types = { workspace = true }
 borsh = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

@@ -4,7 +4,6 @@
 use std::{
     mem::{align_of, needs_drop, size_of},
     ptr::{self, NonNull},
-    sync::RwLock,
 };
 
 use baml_type::{
@@ -21,12 +20,13 @@ use bex2_heap::{
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, AssocBinding, AssocIndex, CalleeLayout, ClassAttributes, ClassField,
-    ClassFieldAttributes, ClassKind, ClassObject, Edge, EdgeKind, EntryPoint, EnumAttributes,
-    EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity, FunctionSignatureMeta,
-    ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject, LocalName, MethodImpl,
-    Object, ObjectLayout, PackageArena, PackageObject, RawFunctionObject, RawFunctionTypeParam,
-    RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash, StringObject,
-    ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, write_header,
+    ClassFieldAttributes, ClassKind, ClassObject, DynamicRules, Edge, EdgeKind, EntryPoint,
+    EnumAttributes, EnumObject, EnumVariantAttributes, EnumVariantObject, FunctionIdentity,
+    FunctionSignatureMeta, ImplRuleObject, InterfaceBound, InterfaceMethod, InterfaceObject,
+    LocalName, MethodImpl, Object, ObjectLayout, PackageArena, PackageObject, RawFunctionObject,
+    RawFunctionTypeParam, RawFunctionValueParam, RustPayloadKind, SharedStr, SlotIndex, StringHash,
+    StringObject, ThinPtr, TombstoneObject, TypeAliasObject, TypeHead, TypeObject, TypeTag, Word64,
+    usize_from_u64, write_header,
 };
 
 /// Well-known builtin descriptors materialized directly from `StaticProgramMetadata::well_known`.
@@ -88,7 +88,7 @@ impl ClassHooks {
     }
 
     #[inline]
-    const fn is_empty(self) -> bool {
+    pub(crate) const fn is_empty(self) -> bool {
         self.eq.is_none()
             && self.hash.is_none()
             && self.to_string.is_none()
@@ -96,7 +96,7 @@ impl ClassHooks {
             && self.from_json.is_none()
     }
 
-    fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
+    pub(crate) fn from_class(cls: bex2_heap_types::Ref<'_, ClassObject>) -> Self {
         let mut hooks = Self::default();
         let methods = unsafe { cls.methods().as_slice_unchecked() };
         for (mname, fn_ptr) in methods {
@@ -206,6 +206,12 @@ pub struct MaterializedProgram {
     functions: Vec<ThinPtr<RawFunctionObject>>,
     strings: Vec<ThinPtr<StringObject>>,
     well_known: MaterializedWellKnown,
+    /// Packages loaded at run time. Used only on the host program, the one
+    /// the runtime's `static_program` points at.
+    pub(crate) dynamic: crate::dynamic::Registry,
+    /// The package a dynamically loaded module defines, which need not be at
+    /// `root_package_idx`.
+    root_override: Option<ThinPtr<PackageObject>>,
 }
 
 impl MaterializedProgram {
@@ -221,6 +227,9 @@ impl MaterializedProgram {
 
     /// Returns the root user [`PackageObject`], if present.
     pub fn root_package(&self) -> Option<ThinPtr<PackageObject>> {
+        if let Some(pkg) = self.root_override {
+            return Some(pkg);
+        }
         self.packages.get(self.root_package_idx).copied()
     }
 
@@ -261,22 +270,49 @@ impl MaterializedProgram {
             .binary_search_by_key(&key, |(k, _)| *k)
         {
             Ok(i) => &self.interface_assoc_names[i].1,
-            Err(_) => &[],
+            Err(_) => self.dynamic.interface_assoc_names(iface).unwrap_or(&[]),
         }
     }
 
     /// Returns the non-ground `TyTemplate<TypeHead>` at `ty_idx`, if any.
+    /// Indices past this program's types are looked up in the modules
+    /// loaded at run time.
     pub fn type_template(&self, ty_idx: usize) -> Option<&TyTemplate<TypeHead>> {
+        if ty_idx >= self.type_templates.len() {
+            return self.dynamic.type_template(ty_idx);
+        }
         self.type_templates.get(ty_idx).and_then(Option::as_ref)
     }
 
-    /// Returns the static `TypeObject` at `ty_idx`, if any.
+    /// Returns the static `TypeObject` at `ty_idx`, if any. Indices past this
+    /// program's types are looked up in the modules loaded at run time.
     pub fn type_object(&self, ty_idx: usize) -> Option<ThinPtr<TypeObject>> {
-        self.types.get(ty_idx).copied()
+        match self.types.get(ty_idx) {
+            Some(ty) => Some(*ty),
+            None => self.dynamic.type_object(ty_idx),
+        }
     }
 
     pub fn packages(&self) -> &[ThinPtr<PackageObject>] {
         &self.packages
+    }
+
+    /// The package with runtime id `id`: a package of this program (whose
+    /// runtime id is its index) or one loaded at run time.
+    pub fn package_by_runtime_id(&self, id: u32) -> Option<ThinPtr<PackageObject>> {
+        self.packages
+            .get(id as usize)
+            .copied()
+            .or_else(|| self.dynamic.package(id))
+    }
+
+    /// The registry of packages loaded at run time.
+    pub fn dynamic_packages(&self) -> &crate::dynamic::Registry {
+        &self.dynamic
+    }
+
+    pub(crate) const fn set_root_package(&mut self, package: ThinPtr<PackageObject>) {
+        self.root_override = Some(package);
     }
 
     pub fn classes(&self) -> &[ThinPtr<ClassObject>] {
@@ -286,7 +322,11 @@ impl MaterializedProgram {
     /// O(1) (dense) or O(log K) (sparse) lookup of compiled C-ABI hooks for a static class tag.
     #[inline]
     pub fn class_hooks(&self, tag: TypeTag) -> ClassHooks {
-        self.class_hooks.get(tag)
+        let hooks = self.class_hooks.get(tag);
+        if hooks.is_empty() {
+            return self.dynamic.class_hooks(tag).unwrap_or(hooks);
+        }
+        hooks
     }
 
     pub fn enums(&self) -> &[ThinPtr<EnumObject>] {
@@ -320,7 +360,14 @@ impl MaterializedProgram {
     /// Releases every object and list inside the backing [`PackageArena`] and
     /// frees the arena memory.
     pub unsafe fn release(self) {
-        unsafe { PackageArena::release(self.arena) };
+        unsafe {
+            self.dynamic.release();
+            PackageArena::release(self.arena);
+        }
+    }
+
+    pub(crate) unsafe fn release_boxed(self: Box<Self>) {
+        unsafe { (*self).release() };
     }
 }
 
@@ -602,19 +649,26 @@ fn find_json_alias_and_type(meta: &StaticProgramMetadata) -> (Option<usize>, Opt
     (alias_idx, existing_type_idx)
 }
 
-fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
+fn compute_arena_bytes(meta: &StaticProgramMetadata, binding: &Binding) -> usize {
     let mut sizer = PackageArenaSizer::new();
     let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
     let needs_extra_json_type = json_alias_idx.is_some() && existing_json_type_idx.is_none();
 
     // Pass 1: Object slots (no drops yet).
-    for _ in &meta.packages {
-        sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
+    for pi in 0..meta.packages.len() {
+        if binding.packages[pi].is_none() {
+            sizer.reserve_raw(size_of::<PackageObject>(), align_of::<PackageObject>());
+        }
     }
-    for cls in &meta.classes {
-        sizer.reserve_raw(class_alloc_size(cls.fields.len()), 16);
+    for (ci, cls) in meta.classes.iter().enumerate() {
+        if binding.classes[ci].is_none() {
+            sizer.reserve_raw(class_alloc_size(cls.fields.len()), 16);
+        }
     }
-    for en in &meta.enums {
+    for (ei, en) in meta.enums.iter().enumerate() {
+        if binding.enums[ei].is_some() {
+            continue;
+        }
         sizer.reserve_raw(enum_alloc_size(en.variants.len()), 16);
         for _ in &en.variants {
             sizer.reserve_raw(
@@ -623,17 +677,23 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
             );
         }
     }
-    for iface in &meta.interfaces {
-        sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        if binding.interfaces[ii].is_none() {
+            sizer.reserve_raw(interface_alloc_size(iface.method_names.len()), 16);
+        }
     }
-    for _ in &meta.type_aliases {
-        sizer.reserve_raw(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
+    for ai in 0..meta.type_aliases.len() {
+        if binding.aliases[ai].is_none() {
+            sizer.reserve_raw(size_of::<TypeAliasObject>(), align_of::<TypeAliasObject>());
+        }
     }
-    for _ in &meta.functions {
-        sizer.reserve_raw(
-            size_of::<RawFunctionObject>(),
-            align_of::<RawFunctionObject>(),
-        );
+    for fi in 0..meta.functions.len() {
+        if binding.functions[fi].is_none() {
+            sizer.reserve_raw(
+                size_of::<RawFunctionObject>(),
+                align_of::<RawFunctionObject>(),
+            );
+        }
     }
     for _ in &meta.types {
         sizer.reserve_raw(size_of::<TypeObject>(), align_of::<TypeObject>());
@@ -646,7 +706,10 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     }
 
     // Pass 2a: Class methods maps + drop nodes.
-    for cls in &meta.classes {
+    for (ci, cls) in meta.classes.iter().enumerate() {
+        if binding.classes[ci].is_some() {
+            continue;
+        }
         sizer.reserve_map::<SharedStr, ThinPtr<RawFunctionObject>>(cls.methods.len());
         if const { needs_drop::<ClassObject>() } {
             sizer.reserve_drop();
@@ -654,7 +717,10 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     }
 
     // Pass 2b: EnumVariant + Enum drop nodes.
-    for en in &meta.enums {
+    for (ei, en) in meta.enums.iter().enumerate() {
+        if binding.enums[ei].is_some() {
+            continue;
+        }
         if const { needs_drop::<EnumVariantObject>() } {
             for _ in &en.variants {
                 sizer.reserve_drop();
@@ -667,13 +733,18 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
 
     // Pass 2b2: TypeAlias drop nodes.
     if const { needs_drop::<TypeAliasObject>() } {
-        for _ in &meta.type_aliases {
-            sizer.reserve_drop();
+        for ai in 0..meta.type_aliases.len() {
+            if binding.aliases[ai].is_none() {
+                sizer.reserve_drop();
+            }
         }
     }
 
     // Pass 2c: Function type_args, value_args, optional FunctionSignatureMeta + drop nodes.
-    for func in &meta.functions {
+    for (fi, func) in meta.functions.iter().enumerate() {
+        if binding.functions[fi].is_some() {
+            continue;
+        }
         sizer.reserve_slice::<RawFunctionTypeParam>(func.type_arg_count as usize);
         sizer.reserve_slice::<RawFunctionValueParam>(func.params.len());
         if func.ret_ty_idx.is_some() && func.throws_ty_idx.is_some() {
@@ -685,8 +756,13 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     }
 
     // Pass 2d: Interface nested lists, static_rules, and drop node.
-    for iface in &meta.interfaces {
-        for rule in &iface.impl_rules {
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        let mut new_rules = 0usize;
+        for (ri, rule) in iface.impl_rules.iter().enumerate() {
+            if !binding.new_rules[ii][ri] {
+                continue;
+            }
+            new_rules += 1;
             for bounds in &rule.generic_param_bounds {
                 for b in bounds {
                     sizer.reserve_slice::<TyTemplate<TypeHead>>(b.args_ty_indices.len());
@@ -708,7 +784,13 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
             sizer.reserve_slice::<Option<MethodImpl>>(rule.method_fn_indices.len());
             sizer.reserve_slice::<SlotIndex>(rule.field_links.len());
         }
-        sizer.reserve_slice::<ImplRuleObject>(iface.impl_rules.len());
+        if binding.interfaces[ii].is_some() {
+            if new_rules > 0 {
+                sizer.reserve_slice::<ImplRuleObject>(new_rules);
+            }
+            continue;
+        }
+        sizer.reserve_slice::<ImplRuleObject>(new_rules);
         if const { needs_drop::<InterfaceObject>() } {
             sizer.reserve_drop();
         }
@@ -740,28 +822,41 @@ fn compute_arena_bytes(meta: &StaticProgramMetadata) -> usize {
     let mut pkg_alias_counts = vec![0usize; pkg_count];
     let mut pkg_global_counts = vec![0usize; pkg_count];
 
-    for cls in &meta.classes {
-        pkg_class_counts[cls.pkg_idx as usize] += 1;
+    for (ci, cls) in meta.classes.iter().enumerate() {
+        if binding.lists_class(ci, cls.pkg_idx) {
+            pkg_class_counts[cls.pkg_idx as usize] += 1;
+        }
     }
-    for en in &meta.enums {
-        pkg_enum_counts[en.pkg_idx as usize] += 1;
+    for (ei, en) in meta.enums.iter().enumerate() {
+        if binding.lists_enum(ei, en.pkg_idx) {
+            pkg_enum_counts[en.pkg_idx as usize] += 1;
+        }
     }
-    for func in &meta.functions {
-        if func.is_free_export {
+    for (fi, func) in meta.functions.iter().enumerate() {
+        if func.is_free_export && binding.lists_function(fi, func.pkg_idx) {
             pkg_func_counts[func.pkg_idx as usize] += 1;
         }
     }
-    for iface in &meta.interfaces {
-        pkg_iface_counts[iface.pkg_idx as usize] += 1;
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        if binding.lists_interface(ii, iface.pkg_idx) {
+            pkg_iface_counts[iface.pkg_idx as usize] += 1;
+        }
     }
-    for alias in &meta.type_aliases {
-        pkg_alias_counts[alias.pkg_idx as usize] += 1;
+    for (ai, alias) in meta.type_aliases.iter().enumerate() {
+        if binding.lists_alias(ai, alias.pkg_idx) {
+            pkg_alias_counts[alias.pkg_idx as usize] += 1;
+        }
     }
     for g in &meta.globals {
-        pkg_global_counts[g.pkg_idx as usize] += 1;
+        if binding.creates_package(g.pkg_idx) {
+            pkg_global_counts[g.pkg_idx as usize] += 1;
+        }
     }
 
     for pkg_idx in 0..pkg_count {
+        if binding.packages[pkg_idx].is_some() {
+            continue;
+        }
         sizer.reserve_slice::<Edge>(pkg_count.saturating_sub(1));
         sizer.reserve_map::<LocalName, ThinPtr<ClassObject>>(pkg_class_counts[pkg_idx]);
         sizer.reserve_map::<LocalName, ThinPtr<EnumObject>>(pkg_enum_counts[pkg_idx]);
@@ -787,8 +882,90 @@ pub unsafe fn materialize_static_metadata(
 ) -> MaterializedProgram {
     let meta: StaticProgramMetadata =
         borsh::from_slice(meta_bytes).expect("failed to Borsh-decode StaticProgramMetadata");
+    let binding = Binding::none(&meta);
+    unsafe { materialize_bound(&meta, fn_ptrs, tables, &binding) }.program
+}
 
-    let data_bytes = compute_arena_bytes(&meta);
+/// Which entries of a module's metadata denote objects that already exist in
+/// the running program (merge mode, see [`crate::dynamic`]). `None` entries
+/// are created; `Some` entries are used as they are and never written.
+pub(crate) struct Binding {
+    pub(crate) packages: Vec<Option<ThinPtr<PackageObject>>>,
+    pub(crate) classes: Vec<Option<ThinPtr<ClassObject>>>,
+    pub(crate) enums: Vec<Option<ThinPtr<EnumObject>>>,
+    pub(crate) interfaces: Vec<Option<ThinPtr<InterfaceObject>>>,
+    pub(crate) aliases: Vec<Option<ThinPtr<TypeAliasObject>>>,
+    pub(crate) functions: Vec<Option<ThinPtr<RawFunctionObject>>>,
+    /// Per interface, per impl rule: whether the rule is new. The new rules of
+    /// a created interface are its static rules; those of a bound interface
+    /// are appended to its dynamic rules.
+    pub(crate) new_rules: Vec<Vec<bool>>,
+    /// Install this module's well-known descriptors (static programs only).
+    pub(crate) well_known: bool,
+}
+
+impl Binding {
+    /// Every entry is created: a static program.
+    pub(crate) fn none(meta: &StaticProgramMetadata) -> Self {
+        Self {
+            packages: vec![None; meta.packages.len()],
+            classes: vec![None; meta.classes.len()],
+            enums: vec![None; meta.enums.len()],
+            interfaces: vec![None; meta.interfaces.len()],
+            aliases: vec![None; meta.type_aliases.len()],
+            functions: vec![None; meta.functions.len()],
+            new_rules: meta
+                .interfaces
+                .iter()
+                .map(|i| vec![true; i.impl_rules.len()])
+                .collect(),
+            well_known: true,
+        }
+    }
+
+    fn creates_package(&self, pkg_idx: u32) -> bool {
+        self.packages[pkg_idx as usize].is_none()
+    }
+
+    /// Whether a created package's declaration maps list class `ci`.
+    fn lists_class(&self, ci: usize, pkg_idx: u32) -> bool {
+        self.creates_package(pkg_idx) && self.classes[ci].is_none()
+    }
+
+    fn lists_enum(&self, ei: usize, pkg_idx: u32) -> bool {
+        self.creates_package(pkg_idx) && self.enums[ei].is_none()
+    }
+
+    fn lists_function(&self, fi: usize, pkg_idx: u32) -> bool {
+        self.creates_package(pkg_idx) && self.functions[fi].is_none()
+    }
+
+    fn lists_interface(&self, ii: usize, pkg_idx: u32) -> bool {
+        self.creates_package(pkg_idx) && self.interfaces[ii].is_none()
+    }
+
+    fn lists_alias(&self, ai: usize, pkg_idx: u32) -> bool {
+        self.creates_package(pkg_idx) && self.aliases[ai].is_none()
+    }
+}
+
+/// The result of [`materialize_bound`].
+pub(crate) struct BoundMaterialization {
+    pub(crate) program: MaterializedProgram,
+    /// New impl rules of bound interfaces, to append to their dynamic rules.
+    pub(crate) appended_rules: Vec<(ThinPtr<InterfaceObject>, Vec<ThinPtr<ImplRuleObject>>)>,
+}
+
+/// Materializes `meta` with the objects `binding` names reused, and fills
+/// `tables` with the final pointer of every entry, bound or created.
+#[allow(clippy::too_many_lines)]
+pub(crate) unsafe fn materialize_bound(
+    meta: &StaticProgramMetadata,
+    fn_ptrs: &[*const u8],
+    tables: &StaticRuntimeTables,
+    binding: &Binding,
+) -> BoundMaterialization {
+    let data_bytes = compute_arena_bytes(meta, binding);
     let mut builder = PackageArenaBuilder::with_capacity(data_bytes);
     let arena_ptr = builder.arena_ptr();
 
@@ -796,18 +973,28 @@ pub unsafe fn materialize_static_metadata(
     // point directly to their final `ThinPtr`s.
     let mut pkg_slots = Vec::with_capacity(meta.packages.len());
     let mut pkg_ptrs = Vec::with_capacity(meta.packages.len());
-    for _ in &meta.packages {
+    for pi in 0..meta.packages.len() {
+        if let Some(bound) = binding.packages[pi] {
+            pkg_ptrs.push(bound);
+            pkg_slots.push(None);
+            continue;
+        }
         let slot = builder.reserve_slot::<PackageObject>();
         pkg_ptrs.push(unsafe { ThinPtr::<PackageObject>::from_addr(slot.cast()) });
-        pkg_slots.push(slot);
+        pkg_slots.push(Some(slot));
     }
 
     let mut class_slots = Vec::with_capacity(meta.classes.len());
     let mut class_ptrs = Vec::with_capacity(meta.classes.len());
-    for cls in &meta.classes {
+    for (ci, cls) in meta.classes.iter().enumerate() {
+        if let Some(bound) = binding.classes[ci] {
+            class_ptrs.push(bound);
+            class_slots.push(None);
+            continue;
+        }
         let slot = builder.reserve_unsized_slot(class_alloc_size(cls.fields.len()));
         class_ptrs.push(unsafe { ThinPtr::<ClassObject>::from_addr(slot.cast()) });
-        class_slots.push(slot);
+        class_slots.push(Some(slot));
     }
 
     let mut enum_slots = Vec::with_capacity(meta.enums.len());
@@ -816,44 +1003,70 @@ pub unsafe fn materialize_static_metadata(
     let mut variant_slots = Vec::with_capacity(total_variants);
     let mut variant_ptrs = Vec::with_capacity(total_variants);
     let mut enum_variant_ranges = Vec::with_capacity(meta.enums.len());
-    for en in &meta.enums {
+    for (ei, en) in meta.enums.iter().enumerate() {
+        let start = variant_ptrs.len();
+        if let Some(bound) = binding.enums[ei] {
+            enum_ptrs.push(bound);
+            enum_slots.push(None);
+            let existing = unsafe { bound.as_ref() }.variants();
+            for &variant in existing.iter().take(en.variants.len()) {
+                variant_ptrs.push(variant);
+                variant_slots.push(None);
+            }
+            enum_variant_ranges.push(start..variant_ptrs.len());
+            continue;
+        }
         let slot = builder.reserve_unsized_slot(enum_alloc_size(en.variants.len()));
         enum_ptrs.push(unsafe { ThinPtr::<EnumObject>::from_addr(slot.cast()) });
-        enum_slots.push(slot);
-        let start = variant_ptrs.len();
+        enum_slots.push(Some(slot));
         for _ in &en.variants {
             let vslot = builder.reserve_slot::<EnumVariantObject>();
             variant_ptrs.push(unsafe { ThinPtr::<EnumVariantObject>::from_addr(vslot.cast()) });
-            variant_slots.push(vslot);
+            variant_slots.push(Some(vslot));
         }
         enum_variant_ranges.push(start..variant_ptrs.len());
     }
 
     let mut iface_slots = Vec::with_capacity(meta.interfaces.len());
     let mut iface_ptrs = Vec::with_capacity(meta.interfaces.len());
-    for iface in &meta.interfaces {
+    for (ii, iface) in meta.interfaces.iter().enumerate() {
+        if let Some(bound) = binding.interfaces[ii] {
+            iface_ptrs.push(bound);
+            iface_slots.push(None);
+            continue;
+        }
         let slot = builder.reserve_unsized_slot(interface_alloc_size(iface.method_names.len()));
         iface_ptrs.push(unsafe { ThinPtr::<InterfaceObject>::from_addr(slot.cast()) });
-        iface_slots.push(slot);
+        iface_slots.push(Some(slot));
     }
 
     let mut alias_slots = Vec::with_capacity(meta.type_aliases.len());
     let mut alias_ptrs = Vec::with_capacity(meta.type_aliases.len());
-    for _ in &meta.type_aliases {
+    for ai in 0..meta.type_aliases.len() {
+        if let Some(bound) = binding.aliases[ai] {
+            alias_ptrs.push(bound);
+            alias_slots.push(None);
+            continue;
+        }
         let slot = builder.reserve_slot::<TypeAliasObject>();
         alias_ptrs.push(unsafe { ThinPtr::<TypeAliasObject>::from_addr(slot.cast()) });
-        alias_slots.push(slot);
+        alias_slots.push(Some(slot));
     }
 
     let mut func_slots = Vec::with_capacity(meta.functions.len());
     let mut func_ptrs = Vec::with_capacity(meta.functions.len());
-    for _ in &meta.functions {
+    for fi in 0..meta.functions.len() {
+        if let Some(bound) = binding.functions[fi] {
+            func_ptrs.push(bound);
+            func_slots.push(None);
+            continue;
+        }
         let slot = builder.reserve_slot::<RawFunctionObject>();
         func_ptrs.push(unsafe { ThinPtr::<RawFunctionObject>::from_addr(slot.cast()) });
-        func_slots.push(slot);
+        func_slots.push(Some(slot));
     }
 
-    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(&meta);
+    let (json_alias_idx, existing_json_type_idx) = find_json_alias_and_type(meta);
     let mut type_slots = Vec::with_capacity(meta.types.len());
     let mut type_ptrs = Vec::with_capacity(meta.types.len());
     for _ in &meta.types {
@@ -879,7 +1092,7 @@ pub unsafe fn materialize_static_metadata(
     }
 
     let ctx = MaterializeCtx {
-        meta: &meta,
+        meta,
         class_ptrs: &class_ptrs,
         enum_ptrs: &enum_ptrs,
         iface_ptrs: &iface_ptrs,
@@ -889,6 +1102,9 @@ pub unsafe fn materialize_static_metadata(
     // Pass 2: Initialize every object in-place and register drops.
     let mut well_known = MaterializedWellKnown::default();
     for wk in WellKnownClass::ALL {
+        if !binding.well_known {
+            break;
+        }
         let ci = meta.well_known.classes[wk.index()];
         if ci != STATIC_WELL_KNOWN_NONE {
             well_known.classes[wk.index()] = class_ptrs.get(ci as usize).copied();
@@ -905,7 +1121,9 @@ pub unsafe fn materialize_static_metadata(
 
     // 2a. Classes
     for (idx, cls) in meta.classes.iter().enumerate() {
-        let slot = class_slots[idx];
+        let Some(slot) = class_slots[idx] else {
+            continue;
+        };
         let mut kind = ClassKind::empty();
         if cls.is_rust {
             kind |= ClassKind::RUST;
@@ -973,7 +1191,9 @@ pub unsafe fn materialize_static_metadata(
 
     // 2b. Enums and EnumVariants
     for (ei, en) in meta.enums.iter().enumerate() {
-        let slot = enum_slots[ei];
+        let Some(slot) = enum_slots[ei] else {
+            continue;
+        };
         let v_range = enum_variant_ranges[ei].clone();
         let owner_ptr = enum_ptrs[ei];
         let enum_tag = TypeTag::from_raw(en.type_tag);
@@ -981,7 +1201,7 @@ pub unsafe fn materialize_static_metadata(
 
         for (local_vi, v) in en.variants.iter().enumerate() {
             let global_vi = v_range.start + local_vi;
-            let vslot = variant_slots[global_vi];
+            let vslot = variant_slots[global_vi].expect("created enum has created variants");
             unsafe {
                 vslot.write(EnumVariantObject::new(
                     v.index,
@@ -1033,7 +1253,9 @@ pub unsafe fn materialize_static_metadata(
 
     // 2b2. Recursive TypeAliases
     for (ai, alias) in meta.type_aliases.iter().enumerate() {
-        let slot = alias_slots[ai];
+        let Some(slot) = alias_slots[ai] else {
+            continue;
+        };
         let pkg_ptr = pkg_ptrs[alias.pkg_idx as usize];
         let def = ctx.build_realized_ty(alias.def_ty_idx);
         unsafe {
@@ -1052,7 +1274,9 @@ pub unsafe fn materialize_static_metadata(
 
     // 2c. Functions
     for (idx, func) in meta.functions.iter().enumerate() {
-        let slot = func_slots[idx];
+        let Some(slot) = func_slots[idx] else {
+            continue;
+        };
         let pkg_ptr = pkg_ptrs[func.pkg_idx as usize];
         let entry = resolve_entry_point(fn_ptrs, func.entry_fn_ptr_idx);
         let ns_str = SharedStr::from(func.namespace.as_deref().unwrap_or(""));
@@ -1098,14 +1322,17 @@ pub unsafe fn materialize_static_metadata(
     }
 
     // 2d. Interfaces and their static ImplRuleObjects
+    let mut appended_rules = Vec::new();
     for (ii, iface) in meta.interfaces.iter().enumerate() {
-        let slot = iface_slots[ii];
         let iface_ptr = iface_ptrs[ii];
         let iface_tag = TypeTag::from_raw(iface.type_tag);
         let pkg_ptr = pkg_ptrs[iface.pkg_idx as usize];
 
         let mut rules_vec = Vec::with_capacity(iface.impl_rules.len());
-        for rule in &iface.impl_rules {
+        for (ri, rule) in iface.impl_rules.iter().enumerate() {
+            if !binding.new_rules[ii][ri] {
+                continue;
+            }
             let owner_ptr = pkg_ptrs[rule.owner_pkg_idx as usize];
             let for_ty_pattern = ctx.build_ty_template_head(rule.for_ty_idx);
 
@@ -1177,6 +1404,18 @@ pub unsafe fn materialize_static_metadata(
                 field_links,
             ));
         }
+        let Some(slot) = iface_slots[ii] else {
+            if !rules_vec.is_empty() {
+                let list = builder.write_slice(rules_vec.into_iter());
+                let rules = unsafe { list.as_slice_unchecked() };
+                let ptrs = rules
+                    .iter()
+                    .map(|rule| unsafe { ThinPtr::from_addr(NonNull::from(rule).cast()) })
+                    .collect();
+                appended_rules.push((iface_ptr, ptrs));
+            }
+            continue;
+        };
         let static_rules = builder.write_slice(rules_vec.into_iter());
 
         let method_count =
@@ -1195,7 +1434,7 @@ pub unsafe fn materialize_static_metadata(
             (&raw mut (*prefix).namespace_path)
                 .write(iface.namespace_path.as_deref().map(SharedStr::from));
             (&raw mut (*prefix).static_rules).write(static_rules);
-            (&raw mut (*prefix).dynamic_rules).write(RwLock::new(None));
+            (&raw mut (*prefix).dynamic_rules).write(DynamicRules::new(None));
             (&raw mut (*prefix).method_count).write(method_count);
             (&raw mut (*prefix).structural_default).write(iface.structural_default);
             let methods_ptr = (&raw mut (*prefix).methods).cast::<InterfaceMethod>();
@@ -1274,6 +1513,9 @@ pub unsafe fn materialize_static_metadata(
     let mut pkg_globals: Vec<Vec<(LocalName, u32)>> = (0..pkg_count).map(|_| Vec::new()).collect();
 
     for (ci, cls) in meta.classes.iter().enumerate() {
+        if !binding.lists_class(ci, cls.pkg_idx) {
+            continue;
+        }
         pkg_classes[cls.pkg_idx as usize].push((
             LocalName {
                 name: SharedStr::from(cls.name.as_str()),
@@ -1283,6 +1525,9 @@ pub unsafe fn materialize_static_metadata(
         ));
     }
     for (ei, en) in meta.enums.iter().enumerate() {
+        if !binding.lists_enum(ei, en.pkg_idx) {
+            continue;
+        }
         pkg_enums[en.pkg_idx as usize].push((
             LocalName {
                 name: SharedStr::from(en.name.as_str()),
@@ -1292,7 +1537,7 @@ pub unsafe fn materialize_static_metadata(
         ));
     }
     for (fi, func) in meta.functions.iter().enumerate() {
-        if func.is_free_export {
+        if func.is_free_export && binding.lists_function(fi, func.pkg_idx) {
             pkg_funcs[func.pkg_idx as usize].push((
                 LocalName {
                     name: SharedStr::from(func.name.as_str()),
@@ -1303,6 +1548,9 @@ pub unsafe fn materialize_static_metadata(
         }
     }
     for (ii, iface) in meta.interfaces.iter().enumerate() {
+        if !binding.lists_interface(ii, iface.pkg_idx) {
+            continue;
+        }
         pkg_ifaces[iface.pkg_idx as usize].push((
             LocalName {
                 name: SharedStr::from(iface.name.as_str()),
@@ -1312,6 +1560,9 @@ pub unsafe fn materialize_static_metadata(
         ));
     }
     for (ai, alias) in meta.type_aliases.iter().enumerate() {
+        if !binding.lists_alias(ai, alias.pkg_idx) {
+            continue;
+        }
         pkg_aliases[alias.pkg_idx as usize].push((
             LocalName {
                 name: SharedStr::from(alias.name.as_str()),
@@ -1321,6 +1572,9 @@ pub unsafe fn materialize_static_metadata(
         ));
     }
     for g in &meta.globals {
+        if !binding.creates_package(g.pkg_idx) {
+            continue;
+        }
         pkg_globals[g.pkg_idx as usize].push((
             LocalName {
                 name: SharedStr::from(g.name.as_str()),
@@ -1331,6 +1585,9 @@ pub unsafe fn materialize_static_metadata(
     }
 
     for (pi, pkg) in meta.packages.iter().enumerate() {
+        let Some(slot) = pkg_slots[pi] else {
+            continue;
+        };
         let dep_edges: Vec<Edge> = pkg_ptrs
             .iter()
             .enumerate()
@@ -1347,7 +1604,6 @@ pub unsafe fn materialize_static_metadata(
         let ifaces_map = builder.write_map(pkg_ifaces[pi].drain(..));
         let aliases_map = builder.write_map(pkg_aliases[pi].drain(..));
         let globals_map = builder.write_map(pkg_globals[pi].drain(..));
-        let slot = pkg_slots[pi];
         unsafe {
             slot.write(PackageObject::new(
                 pkg.kind.into(),
@@ -1381,81 +1637,87 @@ pub unsafe fn materialize_static_metadata(
 
     // Pass 3: Populate writable runtime tables and apply export type patches.
     if tables.class_count > 0 {
-        assert_eq!(tables.class_count, class_ptrs.len());
-        assert!(!tables.classes_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.class_count), class_ptrs.len());
+        assert!(!tables.classes_ptr.get().is_null());
         for (i, &ptr) in class_ptrs.iter().enumerate() {
-            unsafe { tables.classes_ptr.add(i).write(Some(ptr)) };
-            if !tables.class_symbol_slots_ptr.is_null() {
-                let slot = unsafe { tables.class_symbol_slots_ptr.add(i).read() };
-                if !slot.is_null() {
-                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+            unsafe { tables.classes_ptr.get().add(i).write(Some(ptr)) };
+            if !tables.class_symbol_slots_ptr.get().is_null() {
+                let slot = unsafe { tables.class_symbol_slots_ptr.get().add(i).read() };
+                if !slot.get().is_null() {
+                    unsafe {
+                        slot.get()
+                            .write(Word64::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
+                    }
                 }
             }
         }
     }
     if tables.enum_count > 0 {
-        assert_eq!(tables.enum_count, enum_ptrs.len());
-        assert!(!tables.enums_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.enum_count), enum_ptrs.len());
+        assert!(!tables.enums_ptr.get().is_null());
         for (i, &ptr) in enum_ptrs.iter().enumerate() {
-            unsafe { tables.enums_ptr.add(i).write(Some(ptr)) };
-            if !tables.enum_symbol_slots_ptr.is_null() {
-                let slot = unsafe { tables.enum_symbol_slots_ptr.add(i).read() };
-                if !slot.is_null() {
-                    unsafe { slot.write(ptr.addr().as_ptr().cast::<u8>().cast_const()) };
+            unsafe { tables.enums_ptr.get().add(i).write(Some(ptr)) };
+            if !tables.enum_symbol_slots_ptr.get().is_null() {
+                let slot = unsafe { tables.enum_symbol_slots_ptr.get().add(i).read() };
+                if !slot.get().is_null() {
+                    unsafe {
+                        slot.get()
+                            .write(Word64::new(ptr.addr().as_ptr().cast::<u8>().cast_const()));
+                    }
                 }
             }
         }
     }
     if tables.variant_count > 0 {
-        assert_eq!(tables.variant_count, variant_ptrs.len());
-        assert!(!tables.variants_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.variant_count), variant_ptrs.len());
+        assert!(!tables.variants_ptr.get().is_null());
         for (i, &ptr) in variant_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<EnumVariantObject>().as_ptr().cast_const();
-            unsafe { tables.variants_ptr.add(i).write(raw) };
+            unsafe { tables.variants_ptr.get().add(i).write(Word64::new(raw)) };
         }
     }
     if tables.interface_count > 0 {
-        assert_eq!(tables.interface_count, iface_ptrs.len());
-        assert!(!tables.interfaces_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.interface_count), iface_ptrs.len());
+        assert!(!tables.interfaces_ptr.get().is_null());
         for (i, &ptr) in iface_ptrs.iter().enumerate() {
-            unsafe { tables.interfaces_ptr.add(i).write(Some(ptr)) };
+            unsafe { tables.interfaces_ptr.get().add(i).write(Some(ptr)) };
         }
     }
     if tables.type_count > 0 {
-        assert_eq!(tables.type_count, type_ptrs.len());
-        assert!(!tables.types_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.type_count), type_ptrs.len());
+        assert!(!tables.types_ptr.get().is_null());
         for (i, &ptr) in type_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<TypeObject>().as_ptr().cast_const();
-            unsafe { tables.types_ptr.add(i).write(raw) };
+            unsafe { tables.types_ptr.get().add(i).write(Word64::new(raw)) };
         }
     }
     if tables.func_count > 0 {
-        assert_eq!(tables.func_count, func_ptrs.len());
-        assert!(!tables.funcs_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.func_count), func_ptrs.len());
+        assert!(!tables.funcs_ptr.get().is_null());
         for (i, &ptr) in func_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<RawFunctionObject>().as_ptr().cast_const();
-            unsafe { tables.funcs_ptr.add(i).write(raw) };
+            unsafe { tables.funcs_ptr.get().add(i).write(Word64::new(raw)) };
         }
     }
     if tables.string_count > 0 {
-        assert_eq!(tables.string_count, string_ptrs.len());
-        assert!(!tables.strings_ptr.is_null());
+        assert_eq!(usize_from_u64(tables.string_count), string_ptrs.len());
+        assert!(!tables.strings_ptr.get().is_null());
         for (i, &ptr) in string_ptrs.iter().enumerate() {
             let raw = ptr.addr().cast::<StringObject>().as_ptr().cast_const();
-            unsafe { tables.strings_ptr.add(i).write(raw) };
+            unsafe { tables.strings_ptr.get().add(i).write(Word64::new(raw)) };
         }
     }
     if tables.export_type_patch_count > 0 {
-        assert!(!tables.export_type_patches_ptr.is_null());
-        for i in 0..tables.export_type_patch_count {
-            let patch = unsafe { tables.export_type_patches_ptr.add(i).read() };
-            assert!(!patch.target_slot.is_null());
+        assert!(!tables.export_type_patches_ptr.get().is_null());
+        for i in 0..usize_from_u64(tables.export_type_patch_count) {
+            let patch = unsafe { tables.export_type_patches_ptr.get().add(i).read() };
+            assert!(!patch.target_slot.get().is_null());
             let ty_raw = type_ptrs[patch.type_idx as usize]
                 .addr()
                 .cast::<TypeObject>()
                 .as_ptr()
                 .cast_const();
-            unsafe { patch.target_slot.write(ty_raw) };
+            unsafe { patch.target_slot.get().write(Word64::new(ty_raw)) };
         }
     }
 
@@ -1493,7 +1755,7 @@ pub unsafe fn materialize_static_metadata(
 
     let class_hooks = ClassHooksIndex::build(&class_ptrs);
 
-    MaterializedProgram {
+    let program = MaterializedProgram {
         arena,
         root_package_idx: meta.root_package_idx as usize,
         reflect_package,
@@ -1510,6 +1772,12 @@ pub unsafe fn materialize_static_metadata(
         functions: func_ptrs,
         strings: string_ptrs,
         well_known,
+        dynamic: crate::dynamic::Registry::default(),
+        root_override: None,
+    };
+    BoundMaterialization {
+        program,
+        appended_rules,
     }
 }
 

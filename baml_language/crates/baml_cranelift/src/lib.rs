@@ -4,62 +4,25 @@
 //!
 //! This crate is compile-only: it never spawns external linkers, never touches
 //! the filesystem, and depends strictly on `baml_base`, `baml_type`, `baml_bcu`,
-//! `baml_mir_linker`, `bex2_heap_types`, and `bex2_abi`.
+//! `baml_mir_linker`, `baml_native_plan`, `bex2_heap_types`, and `bex2_abi`.
+//!
+//! Reachability, call ABI selection, the static-metadata plan, and the runtime
+//! import table come from `baml_native_plan`, which the WebAssembly backend
+//! shares; this crate adds instruction selection, native calling conventions,
+//! anchor stubs, stack maps, and object emission.
 
 mod codegen;
 #[cfg(any(debug_assertions, test))]
 mod gc_verify;
 mod lower;
-mod reach;
 mod rodata;
 mod symbols;
 mod trampoline;
 
-use baml_bcu::{
-    FuncId, FuncKey, GlobalId, TypeDefId,
-    mir::{MirFunctionKind, OptLevel},
-};
+use baml_bcu::mir::OptLevel;
 use baml_mir_linker::LinkedMirProgram;
-
-/// Explicit compilation roots exported from the resulting native object.
-#[derive(Debug, Clone, Default)]
-pub struct CompileRoots {
-    /// Exported BAML functions (order determines `ExportTable::funcs_ptr` indices).
-    pub funcs: Vec<FuncId>,
-    /// Exported nominal type definitions (`Class`, `Enum`, `Interface`).
-    pub types: Vec<TypeDefId>,
-    /// Exported top-level program globals.
-    pub globals: Vec<GlobalId>,
-}
-
-impl CompileRoots {
-    /// Collects every user-callable free function, nominal type, and global
-    /// declared in `program.root_package`, in deterministic table order.
-    pub fn root_package(program: &LinkedMirProgram) -> Self {
-        let pkg = program.package(program.root_package);
-
-        let funcs = pkg
-            .func_range
-            .clone()
-            .map(FuncId::new)
-            .filter(|&fid| {
-                let (_, lf) = program.func(fid);
-                matches!(lf.key, FuncKey::Free(_))
-                    && lf.body.origin.is_user_callable()
-                    && matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
-            })
-            .collect();
-
-        let types = pkg.type_def_range.clone().map(TypeDefId::new).collect();
-        let globals = pkg.global_range.clone().map(GlobalId::new).collect();
-
-        Self {
-            funcs,
-            types,
-            globals,
-        }
-    }
-}
+pub use baml_native_plan::CompileRoots;
+use baml_native_plan::reach;
 
 /// CLI entrypoint dispatch configuration embedded into `baml_pack_dispatch`.
 #[derive(Debug, Clone)]
@@ -2030,8 +1993,8 @@ mod tests {
     #[test]
     fn nb43_instance_value_header_carries_nominal_tag_and_panic_bit() {
         let tid = TypeDefId::new(7);
-        let normal = rodata::instance_value_header(tid, false);
-        let panic = rodata::instance_value_header(tid, true);
+        let normal = baml_native_plan::static_meta::instance_value_header(tid, false);
+        let panic = baml_native_plan::static_meta::instance_value_header(tid, true);
         assert_eq!(normal & bex2_abi::PANIC_BIT, 0);
         assert_eq!(panic & bex2_abi::PANIC_BIT, bex2_abi::PANIC_BIT);
         assert_eq!(panic & !bex2_abi::PANIC_BIT, normal);
@@ -2478,7 +2441,7 @@ mod tests {
 
         let roots = CompileRoots::root_package(&program);
         let reach = reach::analyze(&program, &roots);
-        let plan = rodata::prepare_static_metadata(
+        let plan = baml_native_plan::static_meta::prepare_static_metadata::<cranelift_module::FuncId>(
             &program,
             &reach,
             &rustc_hash::FxHashMap::default(),

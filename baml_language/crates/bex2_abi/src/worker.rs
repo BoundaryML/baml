@@ -24,9 +24,9 @@ use bex2_heap::{
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
     ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity, Object,
-    ObjectLayout, OpaqueBexTask, PackageKind, PackageObject, RawFunctionObject,
-    RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
-    TombstoneObject, TypeObject, TypeTag, Value, write_header,
+    ObjectLayout, PackageKind, PackageObject, RawFunctionObject, RawFunctionTypeParam,
+    RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr, TombstoneObject, TypeObject,
+    TypeTag, Value, Word64, write_header,
 };
 
 use crate::{
@@ -343,6 +343,28 @@ impl Runtime {
         self.static_program.load(Ordering::Acquire)
     }
 
+    /// Grows the global slot array to at least `len` slots, keeping every
+    /// value; new slots hold `null`. Returns the new `(globals_ptr,
+    /// globals_len)`.
+    ///
+    /// # Safety
+    ///
+    /// The array is reallocated. No worker may hold the old `globals_ptr`
+    /// afterwards: the caller refreshes every worker's cached pointer
+    /// ([`OSWorker::refresh_globals`]) before any of them runs compiled code
+    /// again, and no collection may run concurrently.
+    pub unsafe fn grow_globals(&self, len: usize) -> (*mut Value, usize) {
+        // SAFETY: the caller excludes concurrent readers and the collector.
+        let slot = unsafe { &mut *self.globals.get() };
+        if slot.len() < len {
+            let mut grown = Vec::with_capacity(len);
+            grown.extend_from_slice(slot);
+            grown.resize(len, Value::NULL);
+            *slot = grown.into_boxed_slice();
+        }
+        (slot.as_mut_ptr(), slot.len())
+    }
+
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
     #[inline]
     pub fn globals_raw_parts(&self) -> (*mut Value, usize) {
@@ -510,37 +532,45 @@ impl Drop for Runtime {
 /// Compiled code and naked scheduler assembly access both [`bex2_heap::MutatorHeader`]
 /// (`+0..+48`) and these fields (`+48..`) off one pinned register (`x21` on aarch64,
 /// `r15` on `x86_64`) with zero extra indirection.
+///
+/// Pointer-sized fields are [`Word64`] and counts are `u64`, so the layout is the
+/// same on wasm32 and on 64-bit targets.
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct WorkerRuntimeHeader {
     /// Cached base pointer to the shared `Runtime` global `Value` slots (`OSWorker` offset +48).
-    pub globals_ptr: *mut Value,
+    pub globals_ptr: Word64<*mut Value>,
     /// Number of program global `Value` slots (`OSWorker` offset +56).
-    pub globals_len: usize,
+    pub globals_len: u64,
     /// Active thrown exception value (`OSWorker` offset +64; automatically GC-traced).
     pub thrown_value: Value,
     /// Optional context / stack-trace value attached to the exception (`OSWorker` offset +80; automatically GC-traced).
     pub thrown_context: Value,
-    /// Non-zero when an uncaught exception is pending (`OSWorker` offset +96).
+    /// Worker status word (`OSWorker` offset +96). Byte 0 ([`WORKER_STATUS_EXCEPTION`])
+    /// is non-zero when an uncaught exception is pending. Byte 1
+    /// ([`WORKER_STATUS_SUSPENDING`]) is non-zero while a wasm task is unwinding to the
+    /// driver to suspend; native code never sets it. Compiled code tests the whole word
+    /// with one load after a call. Use [`OSWorker::has_exception`] and
+    /// [`OSWorker::is_suspending`] to test one condition.
     pub has_exception: u64,
     /// Dense `0..N-1` worker index (`OSWorker` offset +104).
     pub worker_id: u32,
     /// Non-zero while executing inside a synchronous C->BAML callback (`OSWorker` offset +108).
     pub rust_depth: u32,
     /// Active `*mut BexTask` pointer, or null when on `scheduler_sp` / idle (`OSWorker` offset +112).
-    pub current_task: *mut c_void,
+    pub current_task: Word64<*mut c_void>,
     /// Saved OS-thread stack pointer where Rust scheduler & GC code execute (`OSWorker` offset +120).
-    pub scheduler_sp: usize,
+    pub scheduler_sp: Word64<usize>,
     /// Back-pointer to the process-wide shared `Runtime` (`OSWorker` offset +128).
-    pub runtime_ptr: *const c_void,
+    pub runtime_ptr: Word64<*const c_void>,
     /// Per-worker scheduler / debug flags (`OSWorker` offset +136).
     pub park_flags: u32,
     /// Explicit alignment padding (`OSWorker` offset +140).
     pub _pad0: u32,
     /// Per-worker optional telemetry producer pointer; null when telemetry is off (`OSWorker` offset +144).
-    pub telemetry_state: *mut c_void,
+    pub telemetry_state: Word64<*mut c_void>,
     /// Windows x64 TEB save area; null on Unix (`OSWorker` offset +152).
-    pub scheduler_teb_save: *mut c_void,
+    pub scheduler_teb_save: Word64<*mut c_void>,
     /// Innermost active `catch` handler's `baml.errors.Context` (`OSWorker` offset +160; GC-traced).
     pub handling_ctx: Value,
     /// Conversion target error recorded by `preserve_error_context` (`OSWorker` offset +176; GC-traced).
@@ -550,11 +580,26 @@ pub struct WorkerRuntimeHeader {
     /// Immediate synchronous result slot for `Bep092CallAbi::Async` fast-path completion
     /// (`OSWorker` offset +208; automatically GC-traced, cleared immediately by caller).
     pub async_fast_result: Value,
-    /// Strong handle keeping the process-wide shared [`Runtime`] alive.
-    pub runtime: Arc<Runtime>,
+    /// Strong handle keeping the process-wide shared [`Runtime`] alive (`OSWorker` offset +224).
+    pub runtime: Word64<Arc<Runtime>>,
     /// Fallback intrusive head of active BEP-092 `NativeAsyncOp`s when `current_task` is null
-    /// (standalone `OSWorker` without a `BexTask`; GC-traced in `visit_roots`).
-    pub active_async_op: *mut c_void,
+    /// (standalone `OSWorker` without a `BexTask`; GC-traced in `visit_roots`; `OSWorker` offset +232).
+    pub active_async_op: Word64<*mut c_void>,
+    /// Boxed result delivered to a resumed wasm frame, or produced by a completed one
+    /// (`OSWorker` offset +240; GC-traced). See "Suspension" in `WASM_BACKEND.md`.
+    /// Unused on native targets.
+    pub resume_value: Value,
+    /// Linear-memory frame pointer of the innermost compiled wasm frame that made a
+    /// runtime call (`OSWorker` offset +256). Compiled code stores a 32-bit address
+    /// in the low four bytes; the high four bytes stay zero. The collector walks the
+    /// running task's frames from here. Unused on native targets.
+    pub top_fp: Word64<usize>,
+    /// Preemption fuel for wasm loop back edges (`OSWorker` offset +264). Compiled
+    /// code subtracts one on each back edge and calls the preemption poll when the
+    /// result is negative; the runtime refills it. Unused on native targets.
+    pub fuel: i32,
+    /// Explicit alignment padding (`OSWorker` offset +268).
+    pub _pad1: u32,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -568,7 +613,8 @@ impl MutatorExt for WorkerRuntimeHeader {
             visitor.visit_value(&raw mut self.transfer_target, false);
             visitor.visit_value(&raw mut self.transfer_ctx, false);
             visitor.visit_value(&raw mut self.async_fast_result, false);
-            visit_active_async_op_roots(self.active_async_op, visitor);
+            visitor.visit_value(&raw mut self.resume_value, false);
+            visit_active_async_op_roots(self.active_async_op.get(), visitor);
         }
     }
 }
@@ -643,6 +689,34 @@ pub const OS_WORKER_TRANSFER_CTX_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_ctx);
 pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
+/// Offset of the strong `Arc<Runtime>` handle.
+pub const OS_WORKER_RUNTIME_ARC_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, runtime);
+pub const OS_WORKER_ACTIVE_ASYNC_OP_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, active_async_op);
+
+/// The worker status word: [`OS_WORKER_HAS_EXCEPTION_OFFSET`] under the name the wasm
+/// design uses. A `u64` whose byte 0 is the exception flag and byte 1 the suspending flag.
+pub const OS_WORKER_STATUS_OFFSET: usize = OS_WORKER_HAS_EXCEPTION_OFFSET;
+/// Byte of the status word that is non-zero while an exception is pending.
+pub const OS_WORKER_EXCEPTION_PENDING_OFFSET: usize = OS_WORKER_STATUS_OFFSET;
+/// Byte of the status word that is non-zero while a wasm task is suspending.
+pub const OS_WORKER_SUSPENDING_OFFSET: usize = OS_WORKER_STATUS_OFFSET + 1;
+/// Bit of the status word (read as a little-endian `u64`) for a pending exception.
+pub const WORKER_STATUS_EXCEPTION: u64 = 0x0000_0000_0000_0001;
+/// Mask of byte 0 of the status word (exception pending).
+pub const WORKER_STATUS_EXCEPTION_MASK: u64 = 0x0000_0000_0000_00ff;
+/// Bit of the status word (read as a little-endian `u64`) for a suspending wasm task.
+pub const WORKER_STATUS_SUSPENDING: u64 = 0x0000_0000_0000_0100;
+/// Mask of byte 1 of the status word (suspending).
+pub const WORKER_STATUS_SUSPENDING_MASK: u64 = 0x0000_0000_0000_ff00;
+
+/// Offset of the boxed resume [`Value`] (16 bytes, 16-byte aligned).
+pub const OS_WORKER_RESUME_VALUE_OFFSET: usize =
+    EXT_BASE + offset_of!(WorkerRuntimeHeader, resume_value);
+/// Offset of the top compiled frame pointer (8-byte slot; 32-bit address on wasm).
+pub const OS_WORKER_TOP_FP_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, top_fp);
+/// Offset of the `i32` preemption fuel counter.
+pub const OS_WORKER_FUEL_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, fuel);
 
 const _: () = assert!(offset_of!(Mutator<WorkerRuntimeHeader>, header) == 0);
 const _: () = assert!(size_of::<OSWorker>() == size_of::<Mutator<WorkerRuntimeHeader>>());
@@ -671,8 +745,15 @@ const _: () = assert!(OS_WORKER_HANDLING_CTX_OFFSET == 160);
 const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
 const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
+const _: () = assert!(OS_WORKER_RUNTIME_ARC_OFFSET == 224);
+const _: () = assert!(OS_WORKER_ACTIVE_ASYNC_OP_OFFSET == 232);
+const _: () = assert!(OS_WORKER_STATUS_OFFSET == 96);
+const _: () = assert!(OS_WORKER_SUSPENDING_OFFSET == 97);
+const _: () = assert!(OS_WORKER_RESUME_VALUE_OFFSET == 240);
+const _: () = assert!(OS_WORKER_TOP_FP_OFFSET == 256);
+const _: () = assert!(OS_WORKER_FUEL_OFFSET == 264);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 192);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -681,37 +762,68 @@ const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 192);
 impl OSWorker {
     /// Creates a new [`OSWorker`] attached to `runtime`.
     pub fn new(runtime: Arc<Runtime>) -> Box<Self> {
-        let (globals_ptr, globals_len) = runtime.globals_raw_parts();
-        let runtime_ptr = Arc::as_ptr(&runtime).cast::<c_void>();
-        let heap = Arc::clone(&runtime.heap);
-        let safepoint = Arc::clone(&runtime.safepoint);
-        let ext = WorkerRuntimeHeader {
-            globals_ptr,
-            globals_len,
-            thrown_value: Value::NULL,
-            thrown_context: Value::NULL,
-            has_exception: 0,
-            worker_id: 0,
-            rust_depth: 0,
-            current_task: ptr::null_mut(),
-            scheduler_sp: 0,
-            runtime_ptr,
-            park_flags: 0,
-            _pad0: 0,
-            telemetry_state: ptr::null_mut(),
-            scheduler_teb_save: ptr::null_mut(),
-            handling_ctx: Value::NULL,
-            transfer_target: Value::NULL,
-            transfer_ctx: Value::NULL,
-            async_fast_result: Value::NULL,
-            runtime,
-            active_async_op: ptr::null_mut(),
-        };
+        let (heap, safepoint, ext) = Self::parts(runtime);
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();
         // SAFETY: `OSWorker` is `#[repr(transparent)]` over `Mutator<WorkerRuntimeHeader>`,
         // so the Box allocation has identical layout and address (keeping the registered pointer valid).
         unsafe { Box::from_raw(Box::into_raw(mutator).cast::<Self>()) }
+    }
+
+    /// Builds an [`OSWorker`] attached to `runtime` in place at `slot`, for the
+    /// single worker of the stackless runtime, which lives in a `static`.
+    ///
+    /// # Safety
+    /// As for [`Mutator::init_in_place`]: `slot` must be writable, aligned, hold
+    /// no live worker, and never move afterwards.
+    pub unsafe fn init_in_place(slot: *mut Self, runtime: Arc<Runtime>) {
+        let (heap, safepoint, ext) = Self::parts(runtime);
+        let mutator = slot.cast::<Mutator<WorkerRuntimeHeader>>();
+        // SAFETY: `OSWorker` is a transparent wrapper; the caller guarantees `slot`.
+        unsafe {
+            Mutator::init_in_place(mutator, heap, safepoint, ext);
+            (*mutator).ext.worker_id = (*mutator).mutator_id();
+        }
+    }
+
+    fn parts(
+        runtime: Arc<Runtime>,
+    ) -> (
+        Arc<bex2_heap::Heap>,
+        Arc<SafepointCoordinator>,
+        WorkerRuntimeHeader,
+    ) {
+        let (globals_ptr, globals_len) = runtime.globals_raw_parts();
+        let runtime_ptr = Arc::as_ptr(&runtime).cast::<c_void>();
+        let heap = Arc::clone(&runtime.heap);
+        let safepoint = Arc::clone(&runtime.safepoint);
+        let ext = WorkerRuntimeHeader {
+            globals_ptr: Word64::new(globals_ptr),
+            globals_len: globals_len as u64,
+            thrown_value: Value::NULL,
+            thrown_context: Value::NULL,
+            has_exception: 0,
+            worker_id: 0,
+            rust_depth: 0,
+            current_task: Word64::new(ptr::null_mut()),
+            scheduler_sp: Word64::new(0),
+            runtime_ptr: Word64::new(runtime_ptr),
+            park_flags: 0,
+            _pad0: 0,
+            telemetry_state: Word64::new(ptr::null_mut()),
+            scheduler_teb_save: Word64::new(ptr::null_mut()),
+            handling_ctx: Value::NULL,
+            transfer_target: Value::NULL,
+            transfer_ctx: Value::NULL,
+            async_fast_result: Value::NULL,
+            runtime: Word64::new(runtime),
+            active_async_op: Word64::new(ptr::null_mut()),
+            resume_value: Value::NULL,
+            top_fp: Word64::new(0),
+            fuel: 0,
+            _pad1: 0,
+        };
+        (heap, safepoint, ext)
     }
 
     /// Creates a standalone single-worker [`Runtime`] + [`OSWorker`] with the default 8 MiB heap.
@@ -752,10 +864,68 @@ impl OSWorker {
         self.set_stack_limit(limit);
     }
 
-    /// Returns `true` if an uncaught exception is currently pending on this worker.
+    /// Returns `true` if an uncaught exception is currently pending on this worker
+    /// (byte 0 of the status word).
     #[inline]
     pub const fn has_exception(&self) -> bool {
-        self.0.ext.has_exception != 0
+        self.0.ext.has_exception & WORKER_STATUS_EXCEPTION_MASK != 0
+    }
+
+    /// Returns `true` if the running wasm task is unwinding to the driver to
+    /// suspend (byte 1 of the status word). Always `false` on native targets.
+    #[inline]
+    pub const fn is_suspending(&self) -> bool {
+        self.0.ext.has_exception & WORKER_STATUS_SUSPENDING_MASK != 0
+    }
+
+    /// Sets the suspending byte of the status word, leaving the exception byte alone.
+    #[inline]
+    pub fn set_suspending(&mut self) {
+        self.ext.has_exception =
+            (self.ext.has_exception & !WORKER_STATUS_SUSPENDING_MASK) | WORKER_STATUS_SUSPENDING;
+    }
+
+    /// Clears the suspending byte of the status word, leaving the exception byte alone.
+    #[inline]
+    pub fn clear_suspending(&mut self) {
+        self.ext.has_exception &= !WORKER_STATUS_SUSPENDING_MASK;
+    }
+
+    /// The linear-memory frame pointer of the innermost compiled wasm frame that
+    /// made a runtime call (`0` when no compiled frame is active).
+    #[inline]
+    pub fn top_fp(&self) -> usize {
+        self.ext.top_fp.get()
+    }
+
+    /// Sets the top compiled frame pointer.
+    #[inline]
+    pub fn set_top_fp(&mut self, fp: usize) {
+        self.ext.top_fp.set(fp);
+    }
+
+    /// The boxed value delivered to, or produced by, a resumed wasm frame.
+    #[inline]
+    pub fn resume_value(&self) -> Value {
+        self.ext.resume_value
+    }
+
+    /// Stores the boxed value for the next resumed wasm frame.
+    #[inline]
+    pub fn set_resume_value(&mut self, value: Value) {
+        self.ext.resume_value = value;
+    }
+
+    /// The remaining preemption fuel.
+    #[inline]
+    pub fn fuel(&self) -> i32 {
+        self.ext.fuel
+    }
+
+    /// Refills the preemption fuel.
+    #[inline]
+    pub fn set_fuel(&mut self, fuel: i32) {
+        self.ext.fuel = fuel;
     }
 
     /// Sets a pending exception with an attached non-null `baml.errors.Context`.
@@ -767,7 +937,8 @@ impl OSWorker {
         );
         self.ext.thrown_value = value;
         self.ext.thrown_context = context;
-        self.ext.has_exception = 1;
+        self.ext.has_exception =
+            (self.ext.has_exception & !WORKER_STATUS_EXCEPTION_MASK) | WORKER_STATUS_EXCEPTION;
     }
 
     /// Clears any pending exception on this worker.
@@ -775,14 +946,14 @@ impl OSWorker {
     pub fn clear_exception(&mut self) {
         self.ext.thrown_value = Value::NULL;
         self.ext.thrown_context = Value::NULL;
-        self.ext.has_exception = 0;
+        self.ext.has_exception &= !WORKER_STATUS_EXCEPTION_MASK;
     }
 
     /// Takes and clears any pending `(thrown_value, thrown_context)`.
     #[inline]
     pub fn take_exception(&mut self) -> Option<(Value, Value)> {
         self.0.debug_assert_owner_thread();
-        if self.ext.has_exception == 0 {
+        if !self.has_exception() {
             return None;
         }
         let val = self.ext.thrown_value;
@@ -791,11 +962,20 @@ impl OSWorker {
         Some((val, ctx))
     }
 
+    /// Reloads the cached `globals_ptr`/`globals_len` from the runtime after
+    /// [`Runtime::grow_globals`].
+    #[inline]
+    pub fn refresh_globals(&mut self) {
+        let (ptr, len) = self.ext.runtime.globals_raw_parts();
+        self.ext.globals_ptr = Word64::new(ptr);
+        self.ext.globals_len = len as u64;
+    }
+
     /// Reads program global slot `idx`.
     #[inline]
     pub fn get_global(&self, idx: usize) -> Value {
         assert!(
-            idx < self.ext.globals_len,
+            (idx as u64) < self.ext.globals_len,
             "global index {idx} out of bounds"
         );
         unsafe { *self.ext.globals_ptr.add(idx) }
@@ -805,7 +985,7 @@ impl OSWorker {
     #[inline]
     pub fn set_global(&mut self, idx: usize, val: Value) {
         assert!(
-            idx < self.ext.globals_len,
+            (idx as u64) < self.ext.globals_len,
             "global index {idx} out of bounds"
         );
         unsafe { *self.ext.globals_ptr.add(idx) = val };
@@ -900,18 +1080,14 @@ impl OSWorker {
 
     /// Allocates a `FutureObject` linked to `task`, returned as a [`Value`].
     #[inline]
-    pub fn alloc_future_val(&mut self, task: *mut OpaqueBexTask) -> Value {
+    pub fn alloc_future_val(&mut self, task: u64) -> Value {
         self.alloc_future_val_typed(task, None)
     }
 
     /// Allocates a `FutureObject` linked to `task` with realized `Future<T, E>`
     /// runtime type `ty`, returned as a [`Value`].
     #[inline]
-    pub fn alloc_future_val_typed(
-        &mut self,
-        task: *mut OpaqueBexTask,
-        ty: Option<ThinPtr<TypeObject>>,
-    ) -> Value {
+    pub fn alloc_future_val_typed(&mut self, task: u64, ty: Option<ThinPtr<TypeObject>>) -> Value {
         let fut = self.alloc_future_typed(task, ty);
         unsafe { Value::object(TAG_OBJ_FUTURE, fut.cast::<Object>()) }
     }

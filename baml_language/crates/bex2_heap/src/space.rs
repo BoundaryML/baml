@@ -221,6 +221,8 @@ impl Space {
             return;
         }
         let len = aligned_end - aligned_start;
+        #[cfg(not(any(unix, windows)))]
+        let _ = len;
 
         #[cfg(unix)]
         {

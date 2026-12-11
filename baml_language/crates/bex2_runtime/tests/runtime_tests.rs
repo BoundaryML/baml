@@ -6,6 +6,8 @@
 //! - Large `StringObject` / `StringSliceObject` + `BytesObject` operations (`eq`, `hash`, `concat`, `slice`, `json`).
 //! - `baml_rt_safepoint_or_overflow` STW safepoint & stack-overflow panic tests.
 
+// These drive the native scheduler and CLI entry point.
+#![cfg(not(stackless))]
 #![allow(unsafe_code, clippy::cast_ptr_alignment)]
 
 use std::{
@@ -36,7 +38,7 @@ use bex2_heap_types::{
     ArrayObject, CalleeLayout, CellObject, ClassObject, ClosureObject, EntryPoint, EnumObject,
     EnumVariantObject, InstanceObject, InterfaceObject, MapIndexObject, Object, ObjectHeader,
     ObjectLayout, RawFunctionObject, RustInstanceData, RustInstanceObject, RustPayloadVTable,
-    SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value,
+    SharedValue, StringObject, ThinArc, ThinPtr, TypeObject, Value, Word64,
 };
 use bex2_runtime::{
     alloc_abi::{
@@ -503,24 +505,24 @@ fn meta() -> &'static TestMeta {
             enum_sym_values.iter_mut().map(ptr::from_mut).collect();
 
         let tables = StaticRuntimeTables {
-            classes_ptr: class_slots.as_mut_ptr(),
-            class_count: class_slots.len(),
-            enums_ptr: enum_slots.as_mut_ptr(),
-            enum_count: enum_slots.len(),
-            variants_ptr: variant_slots.as_mut_ptr(),
-            variant_count: variant_slots.len(),
-            interfaces_ptr: iface_slots.as_mut_ptr(),
-            interface_count: iface_slots.len(),
-            types_ptr: type_slots.as_mut_ptr(),
-            type_count: type_slots.len(),
-            funcs_ptr: func_slots.as_mut_ptr(),
-            func_count: func_slots.len(),
-            strings_ptr: string_slots.as_mut_ptr(),
-            string_count: string_slots.len(),
-            export_type_patches_ptr: ptr::null(),
+            classes_ptr: Word64::new(class_slots.as_mut_ptr().cast()),
+            class_count: class_slots.len() as u64,
+            enums_ptr: Word64::new(enum_slots.as_mut_ptr().cast()),
+            enum_count: enum_slots.len() as u64,
+            variants_ptr: Word64::new(variant_slots.as_mut_ptr().cast()),
+            variant_count: variant_slots.len() as u64,
+            interfaces_ptr: Word64::new(iface_slots.as_mut_ptr().cast()),
+            interface_count: iface_slots.len() as u64,
+            types_ptr: Word64::new(type_slots.as_mut_ptr().cast()),
+            type_count: type_slots.len() as u64,
+            funcs_ptr: Word64::new(func_slots.as_mut_ptr().cast()),
+            func_count: func_slots.len() as u64,
+            strings_ptr: Word64::new(string_slots.as_mut_ptr().cast()),
+            string_count: string_slots.len() as u64,
+            export_type_patches_ptr: Word64::new(ptr::null()),
             export_type_patch_count: 0,
-            class_symbol_slots_ptr: class_sym_ptrs.as_ptr(),
-            enum_symbol_slots_ptr: enum_sym_ptrs.as_ptr(),
+            class_symbol_slots_ptr: Word64::new(class_sym_ptrs.as_ptr().cast()),
+            enum_symbol_slots_ptr: Word64::new(enum_sym_ptrs.as_ptr().cast()),
         };
 
         unsafe {
@@ -1677,81 +1679,81 @@ fn make_greet_tables() -> GreetTables {
     let m = meta();
     let params = Box::new([
         ExportedParam {
-            name_ptr: b"name".as_ptr(),
+            name_ptr: Word64::new(b"name".as_ptr()),
             name_len: 4,
-            ty: m.ty_string,
+            ty: Word64::new(m.ty_string),
             has_default: 0,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: b"times".as_ptr(),
+            name_ptr: Word64::new(b"times".as_ptr()),
             name_len: 5,
-            ty: m.ty_int,
+            ty: Word64::new(m.ty_int),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: b"custom".as_ptr(),
+            name_ptr: Word64::new(b"custom".as_ptr()),
             name_len: 6,
-            ty: m.ty_custom,
+            ty: Word64::new(m.ty_custom),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: b"verbose".as_ptr(),
+            name_ptr: Word64::new(b"verbose".as_ptr()),
             name_len: 7,
-            ty: m.ty_opt_bool,
+            ty: Word64::new(m.ty_opt_bool),
             has_default: 1,
             _pad: [0; 7],
         },
         ExportedParam {
-            name_ptr: b"mode".as_ptr(),
+            name_ptr: Word64::new(b"mode".as_ptr()),
             name_len: 4,
-            ty: m.ty_lit_fast,
+            ty: Word64::new(m.ty_lit_fast),
             has_default: 1,
             _pad: [0; 7],
         },
     ]);
     let funcs = Box::new([
         ExportedFunc {
-            name_ptr: b"greet".as_ptr(),
+            name_ptr: Word64::new(b"greet".as_ptr()),
             name_len: 5,
-            doc_ptr: b"Greet a user".as_ptr(),
+            doc_ptr: Word64::new(b"Greet a user".as_ptr()),
             doc_len: 12,
-            trampoline: greet_trampoline,
-            params_ptr: params.as_ptr(),
+            trampoline: Word64::new(greet_trampoline),
+            params_ptr: Word64::new(params.as_ptr()),
             param_count: 5,
-            return_ty: m.ty_string,
+            return_ty: Word64::new(m.ty_string),
         },
         ExportedFunc {
-            name_ptr: b"fail".as_ptr(),
+            name_ptr: Word64::new(b"fail".as_ptr()),
             name_len: 4,
-            doc_ptr: b"Always throws".as_ptr(),
+            doc_ptr: Word64::new(b"Always throws".as_ptr()),
             doc_len: 13,
-            trampoline: fail_with_gc_ctx_trampoline,
-            params_ptr: ptr::null(),
+            trampoline: Word64::new(fail_with_gc_ctx_trampoline),
+            params_ptr: Word64::new(ptr::null()),
             param_count: 0,
-            return_ty: m.ty_null,
+            return_ty: Word64::new(m.ty_null),
         },
     ]);
     let table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: funcs.as_ptr(),
+        funcs_ptr: Word64::new(funcs.as_ptr()),
         func_count: 2,
-        types_ptr: ptr::null(),
+        types_ptr: Word64::new(ptr::null()),
         type_count: 0,
-        globals_ptr: ptr::null(),
+        globals_ptr: Word64::new(ptr::null()),
         global_count: 0,
     };
     let bad_table = ExportTable {
         version: 999,
         _pad: 0,
-        funcs_ptr: funcs.as_ptr(),
+        funcs_ptr: Word64::new(funcs.as_ptr()),
         func_count: 2,
-        types_ptr: ptr::null(),
+        types_ptr: Word64::new(ptr::null()),
         type_count: 0,
-        globals_ptr: ptr::null(),
+        globals_ptr: Word64::new(ptr::null()),
         global_count: 0,
     };
     GreetTables {
@@ -1763,7 +1765,7 @@ fn make_greet_tables() -> GreetTables {
 }
 
 static SINGLE_TARGETS: [PackTarget; 1] = [PackTarget {
-    subcommand_ptr: b"greet".as_ptr(),
+    subcommand_ptr: Word64::new(b"greet".as_ptr()),
     subcommand_len: 5,
     func_index: 0,
 }];
@@ -1771,20 +1773,20 @@ static SINGLE_TARGETS: [PackTarget; 1] = [PackTarget {
 static SINGLE_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SINGLE,
     _pad: 0,
-    program_name_ptr: b"greeter".as_ptr(),
+    program_name_ptr: Word64::new(b"greeter".as_ptr()),
     program_name_len: 7,
-    targets_ptr: SINGLE_TARGETS.as_ptr(),
+    targets_ptr: Word64::new(SINGLE_TARGETS.as_ptr()),
     target_count: 1,
 };
 
 static SUBCMD_TARGETS: [PackTarget; 2] = [
     PackTarget {
-        subcommand_ptr: b"greet".as_ptr(),
+        subcommand_ptr: Word64::new(b"greet".as_ptr()),
         subcommand_len: 5,
         func_index: 0,
     },
     PackTarget {
-        subcommand_ptr: b"fail".as_ptr(),
+        subcommand_ptr: Word64::new(b"fail".as_ptr()),
         subcommand_len: 4,
         func_index: 1,
     },
@@ -1793,9 +1795,9 @@ static SUBCMD_TARGETS: [PackTarget; 2] = [
 static SUBCMD_DISPATCH: PackDispatch = PackDispatch {
     mode: PACK_MODE_SUBCOMMANDS,
     _pad: 0,
-    program_name_ptr: b"mycli".as_ptr(),
+    program_name_ptr: Word64::new(b"mycli".as_ptr()),
     program_name_len: 5,
-    targets_ptr: SUBCMD_TARGETS.as_ptr(),
+    targets_ptr: Word64::new(SUBCMD_TARGETS.as_ptr()),
     target_count: 2,
 };
 
@@ -2401,14 +2403,13 @@ fn atomic_value_128_no_tearing_under_multithreaded_contention() {
         // Keep the top byte zero so Value::BUSY_WORD is never set in test values.
         let hdr = tag_val & 0x00FF_FFFF_FFFF_FFFF;
         let pay = hdr.wrapping_mul(MAGIC);
-        #[allow(clippy::cast_possible_truncation)]
-        value_from_parts(hdr as usize, pay as usize)
+        value_from_parts(hdr, pay)
     };
     let check_untorn = |v: Value| {
         let (hdr, pay) = value_to_parts(v);
         assert_eq!(
-            pay as u64,
-            (hdr as u64).wrapping_mul(MAGIC),
+            pay,
+            hdr.wrapping_mul(MAGIC),
             "TORN 128-BIT VALUE READ: header={hdr:#018x}, payload={pay:#018x}"
         );
     };
@@ -3679,26 +3680,28 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         _out: *mut Value,
     ) -> *mut OSWorker {
         let w = unsafe { &mut *worker };
-        let head = w.header.anchor_head;
+        let head = w.header.anchor_head.get();
         assert!(!head.is_null(), "sentinel AnchorSegment must be installed");
         let head_ref = unsafe { &*head };
-        assert_ne!(head_ref.stop_fp, 0);
+        assert_ne!(head_ref.stop_fp.get(), 0);
         assert_eq!(
-            head_ref.anchor_fp, head_ref.stop_fp,
+            head_ref.anchor_fp.get(),
+            head_ref.stop_fp.get(),
             "sentinel AnchorSegment must be closed (anchor_fp == stop_fp)"
         );
-        let prev = head_ref.prev;
+        let prev = head_ref.prev.get();
         assert!(
             !prev.is_null(),
             "outer C->BAML AnchorSegment must be linked from sentinel.prev"
         );
         let prev_ref = unsafe { &*prev };
         assert_ne!(
-            prev_ref.anchor_fp, 0,
+            prev_ref.anchor_fp.get(),
+            0,
             "baml_rt_rust_closure_trampoline must record compiled caller anchor_fp in prev"
         );
         assert_eq!(
-            prev_ref.anchor_pc,
+            prev_ref.anchor_pc.get(),
             EXPECTED_RET_PC.load(Ordering::SeqCst),
             "prev.anchor_pc must match compiled caller return address"
         );
@@ -3716,11 +3719,11 @@ fn rust_closure_trampoline_gc_walks_compiled_caller_and_handles_root_boot() {
         out: *mut Value,
     ) -> *mut OSWorker {
         let w = unsafe { &mut *worker };
-        let head = w.header.anchor_head;
+        let head = w.header.anchor_head.get();
         assert!(!head.is_null());
         let head_ref = unsafe { &*head };
-        assert!(head_ref.prev.is_null());
-        assert_eq!(head_ref.anchor_fp, head_ref.stop_fp);
+        assert!(head_ref.prev.get().is_null());
+        assert_eq!(head_ref.anchor_fp.get(), head_ref.stop_fp.get());
         w.collect(0);
         if !out.is_null() {
             unsafe { *out = Value::int(777) };
@@ -3911,24 +3914,24 @@ fn materialize_mini_program(
         class_sym_values.iter_mut().map(ptr::from_mut).collect();
 
     let tables = StaticRuntimeTables {
-        classes_ptr: class_slots.as_mut_ptr(),
-        class_count: class_slots.len(),
-        enums_ptr: ptr::null_mut(),
+        classes_ptr: Word64::new(class_slots.as_mut_ptr().cast()),
+        class_count: class_slots.len() as u64,
+        enums_ptr: Word64::new(ptr::null_mut()),
         enum_count: 0,
-        variants_ptr: ptr::null_mut(),
+        variants_ptr: Word64::new(ptr::null_mut()),
         variant_count: 0,
-        interfaces_ptr: ptr::null_mut(),
+        interfaces_ptr: Word64::new(ptr::null_mut()),
         interface_count: 0,
-        types_ptr: type_slots.as_mut_ptr(),
-        type_count: type_slots.len(),
-        funcs_ptr: func_slots.as_mut_ptr(),
-        func_count: func_slots.len(),
-        strings_ptr: ptr::null_mut(),
+        types_ptr: Word64::new(type_slots.as_mut_ptr().cast()),
+        type_count: type_slots.len() as u64,
+        funcs_ptr: Word64::new(func_slots.as_mut_ptr().cast()),
+        func_count: func_slots.len() as u64,
+        strings_ptr: Word64::new(ptr::null_mut()),
         string_count: 0,
-        export_type_patches_ptr: ptr::null(),
+        export_type_patches_ptr: Word64::new(ptr::null()),
         export_type_patch_count: 0,
-        class_symbol_slots_ptr: class_sym_ptrs.as_ptr(),
-        enum_symbol_slots_ptr: ptr::null(),
+        class_symbol_slots_ptr: Word64::new(class_sym_ptrs.as_ptr().cast()),
+        enum_symbol_slots_ptr: Word64::new(ptr::null()),
     };
     unsafe {
         baml_rt_init_static_metadata(
@@ -4289,27 +4292,27 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     // 1. CLI return value formatting via `ToJson` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let fn_name = "main";
     let exported = [ExportedFunc {
-        name_ptr: fn_name.as_ptr(),
-        name_len: fn_name.len(),
-        doc_ptr: ptr::null(),
+        name_ptr: Word64::new(fn_name.as_ptr()),
+        name_len: fn_name.len() as u64,
+        doc_ptr: Word64::new(ptr::null()),
         doc_len: 0,
-        params_ptr: ptr::null(),
+        params_ptr: Word64::new(ptr::null()),
         param_count: 0,
-        return_ty: ty_slot,
-        trampoline: return_hooked_obj,
+        return_ty: Word64::new(ty_slot),
+        trampoline: Word64::new(return_hooked_obj),
     }];
     let export_table = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: exported.as_ptr(),
-        func_count: exported.len(),
-        types_ptr: ptr::null(),
+        funcs_ptr: Word64::new(exported.as_ptr()),
+        func_count: exported.len() as u64,
+        types_ptr: Word64::new(ptr::null()),
         type_count: 0,
-        globals_ptr: ptr::null(),
+        globals_ptr: Word64::new(ptr::null()),
         global_count: 0,
     };
     let targets = [PackTarget {
-        subcommand_ptr: ptr::null(),
+        subcommand_ptr: Word64::new(ptr::null()),
         subcommand_len: 0,
         func_index: 0,
     }];
@@ -4317,10 +4320,10 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
     let dispatch = PackDispatch {
         mode: PACK_MODE_SINGLE,
         _pad: 0,
-        program_name_ptr: prog.as_ptr(),
-        program_name_len: prog.len(),
-        targets_ptr: targets.as_ptr(),
-        target_count: targets.len(),
+        program_name_ptr: Word64::new(prog.as_ptr()),
+        program_name_len: prog.len() as u64,
+        targets_ptr: Word64::new(targets.as_ptr()),
+        target_count: targets.len() as u64,
     };
     let mut out_buf = Vec::new();
     let mut err_buf = Vec::new();
@@ -4347,23 +4350,23 @@ fn nb52_cli_entry_runs_hooks_on_clean_bex_task() {
 
     // 2. CLI uncaught exception formatting via `ToString` hook executes on a clean `BexTask` (`rust_depth == 0`).
     let exported_err = [ExportedFunc {
-        name_ptr: fn_name.as_ptr(),
-        name_len: fn_name.len(),
-        doc_ptr: ptr::null(),
+        name_ptr: Word64::new(fn_name.as_ptr()),
+        name_len: fn_name.len() as u64,
+        doc_ptr: Word64::new(ptr::null()),
         doc_len: 0,
-        params_ptr: ptr::null(),
+        params_ptr: Word64::new(ptr::null()),
         param_count: 0,
-        return_ty: ty_slot,
-        trampoline: throw_hooked_obj,
+        return_ty: Word64::new(ty_slot),
+        trampoline: Word64::new(throw_hooked_obj),
     }];
     let export_table_err = ExportTable {
         version: EXPORT_TABLE_VERSION,
         _pad: 0,
-        funcs_ptr: exported_err.as_ptr(),
-        func_count: exported_err.len(),
-        types_ptr: ptr::null(),
+        funcs_ptr: Word64::new(exported_err.as_ptr()),
+        func_count: exported_err.len() as u64,
+        types_ptr: Word64::new(ptr::null()),
         type_count: 0,
-        globals_ptr: ptr::null(),
+        globals_ptr: Word64::new(ptr::null()),
         global_count: 0,
     };
     let mut out_buf2 = Vec::new();

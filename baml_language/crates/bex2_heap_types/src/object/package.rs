@@ -22,8 +22,10 @@ pub struct PackageObject {
     pub global_consts: ArenaMap<LocalName, Value>,
     /// Static global variable slots indexing into per-`Runtime` GC-traced `Runtime::globals`.
     pub global_slots: ArenaMap<LocalName, u32>,
-    /// TODO: surface for dependent compilers
-    pub surface: Option<()>,
+    /// What a compiler needs to compile against the package: set on packages
+    /// loaded at run time, `None` on packages compiled ahead of time (whose
+    /// surface is in the host image).
+    pub surface: Option<PackageSurface>,
     /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
     pub metadata: Option<()>,
 }
@@ -44,7 +46,7 @@ impl PackageObject {
         type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
         global_consts: ArenaMap<LocalName, Value>,
         global_slots: ArenaMap<LocalName, u32>,
-        surface: Option<()>,
+        surface: Option<PackageSurface>,
         metadata: Option<()>,
     ) -> Self {
         Self {
@@ -70,6 +72,39 @@ impl PackageObject {
     /// Where the declarations of the package and their lists are.
     pub const fn arena(&self) -> ThinPtr<PackageArena> {
         self.arena
+    }
+}
+
+/// The serialized compile surface of a package loaded at run time: its
+/// interface, bytecode unit, and dependency edges, in the encoding of the
+/// compiler that produced it. The bytes are owned by the runtime's package
+/// registry and live as long as the package.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct PackageSurface {
+    ptr: core::ptr::NonNull<u8>,
+    len: usize,
+}
+
+impl PackageSurface {
+    /// Refers to `len` bytes at `ptr`.
+    ///
+    /// # Safety
+    ///
+    /// The bytes must stay valid and unchanged as long as any package holds
+    /// the surface.
+    #[expect(unsafe_code)]
+    pub const unsafe fn from_raw_parts(ptr: core::ptr::NonNull<u8>, len: usize) -> Self {
+        Self { ptr, len }
+    }
+
+    /// The surface bytes.
+    pub const fn bytes(&self) -> &[u8] {
+        // SAFETY: `from_raw_parts` guarantees the bytes.
+        #[expect(unsafe_code)]
+        unsafe {
+            core::slice::from_raw_parts(self.ptr.as_ptr(), self.len)
+        }
     }
 }
 
