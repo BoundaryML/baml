@@ -17,11 +17,22 @@ use ::baml_native_rt::{BamlCtx, __glue};
 use ::baml_native_rt::__glue::RawVal;
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_17_h0000000000000000_1_4_math_9_fast_umul(
+    ctx: *mut BamlCtx,
     arg_0: i64,
     arg_1: i64,
 ) -> i64 {
     __glue::verify_abi_link();
-    <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::fast_mul(arg_0, arg_1)
+    unsafe {
+        __glue::catch_bare_scalar(
+            ctx,
+            || {
+                <::baml_user_crate::Functions as ::baml_bindings::math::Functions>::fast_mul(
+                    arg_0,
+                    arg_1,
+                )
+            },
+        )
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_M_17_h0000000000000000_0_5_Point_8_dist_usq(
@@ -43,7 +54,7 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_0_5_Point_8_dist_usq(
                 };
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::dist_sq(
+                    <::baml_user_crate::Functions as ::baml_bindings::Point::Methods>::dist_sq(
                         val_0,
                     )
                 };
@@ -75,7 +86,7 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_3_new(
                 }
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::new(
+                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Methods>::new(
                         val_0,
                     )
                 };
@@ -112,7 +123,7 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_3_inc(
                 };
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::inc(
+                    <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Methods>::inc(
                         &*this_arc,
                         val_0,
                     )
@@ -135,16 +146,13 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_1_4_math_7_Counter_4_load(
                 let this_arc: ::std::sync::Arc<::baml_user_crate::math::Counter> = __glue::share_rust_class(
                     __glue::arg(argv, 0usize),
                 );
-                let val_0 = unsafe {
-                    ::baml_native_rt::__glue::__FromRawVal::from_raw(
-                        ctx,
-                        __glue::arg(argv, 1usize),
-                    )
-                };
+                let val_0: ::baml_native_rt::StrLease = __glue::snapshot_str_lease(
+                    __glue::arg(argv, 1usize),
+                );
                 __glue::spawn_owned_async_result(
                     ctx,
                     async move {
-                        <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Rust>::load(
+                        <::baml_user_crate::math::Counter as ::baml_bindings::math::Counter::Methods>::load(
                                 &*this_arc,
                                 val_0,
                             )

@@ -18,8 +18,9 @@ use bex2_abi::{
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    ArrayObject, ClassObject, EnumObject, Object, RustInstanceData, RustPayloadVTable, ThinPtr,
-    TypeHead, Value,
+    ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR,
+    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
+    RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
@@ -169,6 +170,150 @@ pub unsafe extern "C" fn baml_native_rt_alloc_bytes(
     if !out.is_null() {
         unsafe { *out = val };
     }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_bytes_alloc_zeroed(
+    worker: *mut OSWorker,
+    len: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let buf = vec![0u8; len];
+    let arc = ThinArc::<[u8]>::from(buf.as_slice());
+    let val = w.alloc_bytes_arc_val(arc);
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+#[inline]
+unsafe fn raw_value_layout(val: Value) -> Option<ObjectLayout> {
+    val.as_ptr()
+        .map(|p| unsafe { (*p.addr().as_ptr().cast::<ObjectHeader>()).layout })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_bytes_get(
+    worker: *mut OSWorker,
+    bytes_slot: usize,
+    idx: usize,
+    out: *mut u8,
+) -> u8 {
+    let w = unsafe { &*worker };
+    let val = w.get_root(bytes_slot);
+    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
+        return 0;
+    }
+    let obj = unsafe { &*value_as_raw_ptr(val).cast::<BytesObject>() };
+    let slice = obj.as_atomic_slice();
+    let Some(cell) = slice.get(idx) else {
+        return 0;
+    };
+    let byte = cell.load(Ordering::Acquire);
+    if !out.is_null() {
+        unsafe { *out = byte };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_bytes_set(
+    worker: *mut OSWorker,
+    bytes_slot: usize,
+    idx: usize,
+    byte: u8,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let val = w.get_root(bytes_slot);
+    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
+        return 0;
+    }
+    let obj = unsafe { crate::ops::lock_container_rooted::<BytesObject>(w, bytes_slot) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    if idx >= len {
+        unsafe { crate::ops::unlock_container(obj) };
+        return 0;
+    }
+    let mut old_arc: Option<ThinArc<[u8]>> = None;
+    let obj_ref = unsafe { &*obj };
+    if unsafe { obj_ref.is_unique_locked() } {
+        obj_ref.as_atomic_slice()[idx].store(byte, Ordering::Release);
+    } else {
+        let mut owned = crate::ops::copy_atomic_bytes(obj_ref.as_atomic_slice());
+        owned[idx] = byte;
+        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
+        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
+    }
+    unsafe { crate::ops::unlock_container(obj) };
+    if let Some(old) = old_arc {
+        w.heap().retire_cow_bytes(old);
+        if w.heap().should_collect_for_external() {
+            w.collect_minor(0);
+        } else {
+            w.poll_safepoint();
+        }
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_bytes_write_at(
+    worker: *mut OSWorker,
+    bytes_slot: usize,
+    offset: usize,
+    src_ptr: *const u8,
+    src_len: usize,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let val = w.get_root(bytes_slot);
+    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
+        return 0;
+    }
+    let src = if src_ptr.is_null() || src_len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(src_ptr, src_len) }
+    };
+    let obj = unsafe { crate::ops::lock_container_rooted::<BytesObject>(w, bytes_slot) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    let Some(end) = offset.checked_add(src.len()) else {
+        unsafe { crate::ops::unlock_container(obj) };
+        return 0;
+    };
+    if end > len {
+        unsafe { crate::ops::unlock_container(obj) };
+        return 0;
+    }
+    if src.is_empty() {
+        unsafe { crate::ops::unlock_container(obj) };
+        return 1;
+    }
+    let mut old_arc: Option<ThinArc<[u8]>> = None;
+    let obj_ref = unsafe { &*obj };
+    if unsafe { obj_ref.is_unique_locked() } {
+        let dst = &obj_ref.as_atomic_slice()[offset..end];
+        for (cell, &b) in dst.iter().zip(src.iter()) {
+            cell.store(b, Ordering::Release);
+        }
+    } else {
+        let mut owned = crate::ops::copy_atomic_bytes(obj_ref.as_atomic_slice());
+        owned[offset..end].copy_from_slice(src);
+        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
+        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
+    }
+    unsafe { crate::ops::unlock_container(obj) };
+    if let Some(old) = old_arc {
+        w.heap().retire_cow_bytes(old);
+        if w.heap().should_collect_for_external() {
+            w.collect_minor(0);
+        } else {
+            w.poll_safepoint();
+        }
+    }
+    1
 }
 
 #[unsafe(no_mangle)]
@@ -432,6 +577,85 @@ pub unsafe extern "C" fn baml_native_rt_array_push(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_set(
+    worker: *mut OSWorker,
+    arr_slot: usize,
+    idx: usize,
+    elem: *const Value,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let arr = w.get_root(arr_slot);
+    if unsafe { raw_value_layout(arr) } != Some(ObjectLayout::Array) {
+        return 0;
+    }
+    let val = if elem.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *elem }
+    };
+    let mark = w.root_mark();
+    let r_val = w.push_root(val);
+    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    if idx >= len {
+        unsafe { crate::ops::unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return 0;
+    }
+    let st = unsafe { (*obj).ptr };
+    let cur_val = w.get_root(r_val);
+    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+    unsafe {
+        w.heap().store_slot(w.no_gc(), &*data.add(idx), cur_val);
+        crate::ops::unlock_container(obj);
+    }
+    w.pop_roots_to(mark);
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_pop(
+    worker: *mut OSWorker,
+    arr_slot: usize,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let arr = w.get_root(arr_slot);
+    if unsafe { raw_value_layout(arr) } != Some(ObjectLayout::Array) {
+        return 0;
+    }
+    let obj = unsafe { crate::ops::lock_container_rooted::<ArrayObject>(w, arr_slot) };
+    #[allow(clippy::cast_possible_truncation)]
+    let len = unsafe { (*obj).len as usize };
+    if len == 0 {
+        unsafe { crate::ops::unlock_container(obj) };
+        return 0;
+    }
+    let st = unsafe { (*obj).ptr };
+    let popped = unsafe {
+        let new_len = len - 1;
+        let data = array_storage_data_ptr(st.addr().as_ptr().cast::<u8>());
+        let val = (*data.add(new_len)).get_relaxed();
+        w.heap()
+            .publish_array_len_and_storage(w.no_gc(), obj, new_len, st);
+        crate::ops::unlock_container(obj);
+        val
+    };
+    if !out.is_null() {
+        unsafe { *out = popped };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_array_clear(worker: *mut OSWorker, arr_slot: usize) {
+    let w = unsafe { &mut *worker };
+    let arr = w.get_root(arr_slot);
+    unsafe { crate::ops::array_clear(w, arr) };
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_map_new(
     worker: *mut OSWorker,
     cap: usize,
@@ -468,6 +692,97 @@ pub unsafe extern "C" fn baml_native_rt_map_set(
         unsafe { *val }
     };
     unsafe { crate::ops::map_set(w, map, k, v) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_get(
+    worker: *mut OSWorker,
+    map_slot: usize,
+    key: *const Value,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let map = w.get_root(map_slot);
+    if unsafe { raw_value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let k = if key.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *key }
+    };
+    let mark = w.root_mark();
+    let r_key = w.push_root(k);
+    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
+        w.pop_roots_to(mark);
+        return 0;
+    };
+    let found = unsafe { crate::ops::map_lookup_seqlock_fast(w, map_slot, r_key, hash) };
+    w.pop_roots_to(mark);
+    match found {
+        Ok(Some(v)) => {
+            if !out.is_null() {
+                unsafe { *out = v };
+            }
+            1
+        }
+        _ => 0,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_remove(
+    worker: *mut OSWorker,
+    map_slot: usize,
+    key: *const Value,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let map = w.get_root(map_slot);
+    if unsafe { raw_value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let k = if key.is_null() {
+        Value::NULL
+    } else {
+        unsafe { *key }
+    };
+    let mark = w.root_mark();
+    let r_key = w.push_root(k);
+    let Ok(hash) = (unsafe { crate::ops::hash_value_fast(w, w.get_root(r_key)) }) else {
+        w.pop_roots_to(mark);
+        return 0;
+    };
+    let obj = unsafe { crate::ops::lock_container_rooted::<MapObject>(w, map_slot) };
+    if unsafe { (*obj).len } == 0 {
+        unsafe { crate::ops::unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return 0;
+    }
+    let Ok(probe_res) = (unsafe { crate::ops::map_probe_locked(w, obj, w.get_root(r_key), hash) })
+    else {
+        unsafe { crate::ops::unlock_container(obj) };
+        w.pop_roots_to(mark);
+        return 0;
+    };
+    let was_present = probe_res.is_ok();
+    let removed = unsafe { crate::ops::map_finish_remove_locked(w, obj, probe_res) };
+    w.pop_roots_to(mark);
+    if was_present {
+        if !out.is_null() {
+            unsafe { *out = removed };
+        }
+        1
+    } else {
+        0
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_map_clear(worker: *mut OSWorker, map_slot: usize) {
+    let w = unsafe { &mut *worker };
+    let map = w.get_root(map_slot);
+    unsafe { crate::ops::map_clear(w, map) };
 }
 
 #[unsafe(no_mangle)]
@@ -1070,6 +1385,238 @@ pub unsafe extern "C" fn baml_native_rt_async_drop(op_ptr: *mut c_void) {
     if !op_ptr.is_null() {
         unsafe { drop(Box::from_raw(op_ptr.cast::<NativeAsyncOp>())) };
     }
+}
+
+// ============================================================================
+// GC-Rooted Runtime Type Reflection & Async `call0` Hooks
+// ============================================================================
+
+/// Discriminants matching `baml_native_rt::TypeKind`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_kind(worker: *mut OSWorker, ty_slot: usize) -> u8 {
+    use baml_type::RealizedTy;
+
+    let w = unsafe { &*worker };
+    let val = w.get_root(ty_slot);
+    let Some(ty) = crate::reflect::read_type_ty(val) else {
+        return 21; // Other
+    };
+    match crate::reflect::type_context::concrete_base(&ty).as_ref() {
+        RealizedTy::Null => 0,
+        RealizedTy::Bool => 1,
+        RealizedTy::Int => 2,
+        RealizedTy::Float => 3,
+        RealizedTy::String => 4,
+        RealizedTy::Uint8Array => 5,
+        RealizedTy::Bigint => 6,
+        RealizedTy::Class(..) => 7,
+        RealizedTy::Enum(..) => 8,
+        RealizedTy::EnumVariant(..) => 9,
+        RealizedTy::Interface(..) => 10,
+        RealizedTy::List(..) => 11,
+        RealizedTy::Map { .. } => 12,
+        RealizedTy::Tuple(..) => 13,
+        RealizedTy::Union(..) => 14,
+        RealizedTy::Function { .. } => 15,
+        RealizedTy::Future(..) => 16,
+        RealizedTy::Literal(..) => 17,
+        RealizedTy::Type => 18,
+        RealizedTy::Never => 19,
+        RealizedTy::Unknown => 20,
+        _ => 21,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_display(
+    worker: *mut OSWorker,
+    ty_slot: usize,
+    user_data: *mut c_void,
+    write_fn: unsafe extern "C" fn(*mut c_void, *const u8, usize),
+) {
+    let w = unsafe { &*worker };
+    let val = w.get_root(ty_slot);
+    let text = match crate::reflect::read_type_ty(val) {
+        Some(ty) => ty.to_string(),
+        None => "unknown".to_string(),
+    };
+    unsafe { write_fn(user_data, text.as_ptr(), text.len()) };
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_value_is_type(
+    worker: *mut OSWorker,
+    val_slot: usize,
+    ty_slot: usize,
+) -> u8 {
+    let w = unsafe { &mut *worker };
+    let val = w.get_root(val_slot);
+    let ty_val = w.get_root(ty_slot);
+    let Some(ty_ptr) = crate::reflect::type_val_to_ptr(ty_val) else {
+        return 0;
+    };
+    let ok = unsafe { crate::ops::is_type(w, val, ty_ptr.addr().as_ptr().cast::<TypeObject>()) };
+    u8::from(ok)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_array_elem(
+    worker: *mut OSWorker,
+    ty_slot: usize,
+    out_slot: *mut usize,
+) -> u8 {
+    use baml_type::RealizedTy;
+
+    let w = unsafe { &mut *worker };
+    let ty_val = w.get_root(ty_slot);
+    let Some(ty) = crate::reflect::read_type_ty(ty_val) else {
+        return 0;
+    };
+    let elem_ty = match crate::reflect::type_context::concrete_base(&ty).as_ref() {
+        RealizedTy::List(elem) => (**elem).clone(),
+        _ => return 0,
+    };
+    let elem_val = crate::reflect::alloc_type_val(w, elem_ty);
+    let slot = w.push_root(elem_val);
+    if !out_slot.is_null() {
+        unsafe { *out_slot = slot };
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_type_map_kv(
+    worker: *mut OSWorker,
+    ty_slot: usize,
+    out_k_slot: *mut usize,
+    out_v_slot: *mut usize,
+) -> u8 {
+    use baml_type::RealizedTy;
+
+    let w = unsafe { &mut *worker };
+    let ty_val = w.get_root(ty_slot);
+    let Some(ty) = crate::reflect::read_type_ty(ty_val) else {
+        return 0;
+    };
+    let (k_ty, v_ty) = match crate::reflect::type_context::concrete_base(&ty).as_ref() {
+        RealizedTy::Map { key, value } => ((**key).clone(), (**value).clone()),
+        _ => return 0,
+    };
+    let k_val = crate::reflect::alloc_type_val(w, k_ty);
+    let k_slot = w.push_root(k_val);
+    let v_val = crate::reflect::alloc_type_val(w, v_ty);
+    let v_slot = w.push_root(v_val);
+    if !out_k_slot.is_null() {
+        unsafe { *out_k_slot = k_slot };
+    }
+    if !out_v_slot.is_null() {
+        unsafe { *out_v_slot = v_slot };
+    }
+    1
+}
+
+/// Spawns a 0-arg BAML callable rooted at `func_slot` inside `op_ptr`, storing
+/// the resulting `FutureObject` in `op_ptr.roots` and writing its slot to `out_fut_slot`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_call0_start(
+    worker: *mut OSWorker,
+    op_ptr: *mut c_void,
+    func_slot: u32,
+    out_fut_slot: *mut u32,
+) -> u8 {
+    if worker.is_null() || op_ptr.is_null() {
+        return 0;
+    }
+    let w = unsafe { &mut *worker };
+    let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+    let Some(&func_val) = op.roots.get(func_slot as usize) else {
+        return 0;
+    };
+    let Some(sched) = Scheduler::from_worker(w) else {
+        return 0;
+    };
+    let sched_ptr = ptr::from_ref(sched);
+    let fut_val = unsafe { (*sched_ptr).spawn_closure_direct(w, func_val, Value::NULL) };
+    if unsafe { raw_value_layout(fut_val) } != Some(ObjectLayout::Future) {
+        return 0;
+    }
+    let slot = u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
+    op.roots.push(fut_val);
+    if !out_fut_slot.is_null() {
+        unsafe { *out_fut_slot = slot };
+    }
+    1
+}
+
+/// Polls a spawned `FutureObject` stored at `fut_slot` in `op_ptr.roots`.
+/// Returns `0` = Pending, `1` = Ready(Ok), `2` = Ready(Thrown), `3` = Cancelled.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_call_try_poll(
+    op_ptr: *mut c_void,
+    fut_slot: u32,
+    out_result_slot: *mut u32,
+) -> u8 {
+    if op_ptr.is_null() {
+        return 3;
+    }
+    let op = unsafe { &mut *op_ptr.cast::<NativeAsyncOp>() };
+    let Some(&fut_val) = op.roots.get(fut_slot as usize) else {
+        return 3;
+    };
+    if unsafe { raw_value_layout(fut_val) } != Some(ObjectLayout::Future) {
+        return 3;
+    }
+    let fut = unsafe { &*value_as_raw_ptr(fut_val).cast::<FutureObject>() };
+    let state = fut.state.load(Ordering::Acquire);
+    match state {
+        FUTURE_READY => {
+            let val = fut.value.get_relaxed();
+            let slot =
+                u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
+            op.roots.push(val);
+            if !out_result_slot.is_null() {
+                unsafe { *out_result_slot = slot };
+            }
+            1
+        }
+        FUTURE_ERROR => {
+            let val = fut.value.get_relaxed();
+            let slot =
+                u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
+            op.roots.push(val);
+            if !out_result_slot.is_null() {
+                unsafe { *out_result_slot = slot };
+            }
+            2
+        }
+        FUTURE_CANCELLED => 3,
+        _ => 0,
+    }
+}
+
+/// Cancels a spawned `FutureObject` stored at `fut_slot` in `op_ptr.roots`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_call_cancel(
+    worker: *mut OSWorker,
+    op_ptr: *mut c_void,
+    fut_slot: u32,
+) -> u8 {
+    if worker.is_null() || op_ptr.is_null() {
+        return 0;
+    }
+    let w = unsafe { &*worker };
+    let op = unsafe { &*op_ptr.cast::<NativeAsyncOp>() };
+    let Some(&fut_val) = op.roots.get(fut_slot as usize) else {
+        return 0;
+    };
+    if unsafe { raw_value_layout(fut_val) } != Some(ObjectLayout::Future) {
+        return 0;
+    }
+    let Some(sched) = Scheduler::from_worker(w) else {
+        return 0;
+    };
+    let fut = value_as_raw_ptr(fut_val).cast::<FutureObject>();
+    u8::from(unsafe { sched.cancel_future(fut) })
 }
 
 /// Raises a typed `baml.panics.UserPanic` (`"UNIMPLEMENTED_NATIVE_STDLIB: <name>"`)

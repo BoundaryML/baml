@@ -471,6 +471,8 @@ pub enum DiagnosticId {
     /// User code explicitly invoked or referenced `baml.Cleanup.cleanup` (E0195);
     /// cleanup finalizers are invoked automatically by the garbage collector.
     ExplicitCleanupCall,
+    /// A `rust class` directly declared `implements baml.Cleanup` (E0196).
+    RustClassImplementsCleanup,
 }
 
 impl DiagnosticId {
@@ -684,6 +686,7 @@ impl DiagnosticId {
             DiagnosticId::InvalidRustCrateName => "E0193",
             DiagnosticId::RustMethodCrateMismatch => "E0194",
             DiagnosticId::ExplicitCleanupCall => "E0195",
+            DiagnosticId::RustClassImplementsCleanup => "E0196",
         }
     }
 }

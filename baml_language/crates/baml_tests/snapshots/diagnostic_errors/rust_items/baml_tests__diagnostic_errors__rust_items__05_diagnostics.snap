@@ -3,25 +3,6 @@ source: crates/baml_tests/src/generated_tests.rs
 assertion_line: 25574
 ---
 === COMPILER2 DIAGNOSTICS ===
-  [hir] E0016
-
-  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
-   ╭─[rust_items.baml:8:1]
- 8 │ rust class Bare {}
-   · ─────────┬────────
-   ·          ╰── builtin-only syntax
-   ╰────
-
-  [hir] E0016
-
-  × builtin-only syntax `rust class` is only allowed in builtin stdlib files
-    ╭─[rust_items.baml:10:1]
- 10 │ ╭─▶ rust class WithFields {
- 11 │ │       n: int,
- 12 │ ├─▶ }
-    · ╰──── builtin-only syntax
-    ╰────
-
   [hir] E0189
 
   × `WithFields` is a rust class and cannot declare fields: its state is a Rust value
@@ -41,15 +22,6 @@ assertion_line: 25574
 
   [hir] E0016
 
-  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
-    ╭─[rust_items.baml:18:1]
- 18 │ rust function native_value() -> int
-    · ─────────────────┬─────────────────
-    ·                  ╰── builtin-only syntax
-    ╰────
-
-  [hir] E0016
-
   × builtin-only syntax `builtin function` is only allowed in builtin stdlib files
     ╭─[rust_items.baml:20:1]
  20 │ builtin function intrinsic_value() -> int
@@ -65,15 +37,6 @@ assertion_line: 25574
  23 │ │       1
  24 │ ├─▶ }
     · ╰──── remove this body
-    ╰────
-
-  [hir] E0016
-
-  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
-    ╭─[rust_items.baml:26:1]
- 26 │ rust function open_throws() -> int throws _
-    · ─────────────────────┬─────────────────────
-    ·                      ╰── builtin-only syntax
     ╰────
 
   [hir] E0010
@@ -118,15 +81,6 @@ assertion_line: 25574
  41 │         rust function area(self) -> float
     ·         ──┬─
     ·           ╰── give the method a body that calls a rust function declared outside the block
-    ╰────
-
-  [hir] E0016
-
-  × builtin-only syntax `rust function` is only allowed in builtin stdlib files
-    ╭─[rust_items.baml:41:9]
- 41 │         rust function area(self) -> float
-    ·         ────────────────┬────────────────
-    ·                         ╰── builtin-only syntax
     ╰────
 
   [hir] E0015

@@ -1832,52 +1832,62 @@ fn runtime_owned_target(key: &str) -> String {
 fn decode_record_to_instance<'s>(
     gc: &mut Gc<'s>,
     rd: &CsvRecord,
-    ty: Option<&TypeObject>,
+    ty: Type<'s>,
 ) -> Result<Root<'s, Any>, ErrInfo> {
-    let Some(ty_obj) = ty else {
-        return Err(ErrInfo::new(
-            ErrorKind::Options,
-            "decode target `unknown` is not a class; CSV decodes into flat classes",
-        ));
-    };
-    let RealizedTy::Class(head, type_args) = &ty_obj.ty else {
-        return Err(ErrInfo::new(
-            ErrorKind::Options,
-            format!(
-                "decode target `{}` is not a class; CSV decodes into flat classes",
-                display_type_obj(Some(ty_obj))
-            ),
-        ));
-    };
-    if decl_layout(head) != ObjectLayout::Class {
-        return Err(ErrInfo::new(
-            ErrorKind::Options,
-            format!("class `{}` not found", display_type_obj(Some(ty_obj))),
-        ));
-    }
-    // SAFETY: layout checked as `Class`.
-    let class = unsafe { head.declaration().cast::<ClassObject>() };
-    // SAFETY: `class` points to a live static `ClassObject`.
-    let cls_ref = unsafe { class.as_ref() };
-    let key = class_display_name(class);
-    if cls_ref.kind().contains(ClassKind::RUST) {
-        return Err(ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)));
-    }
-    let fields = cls_ref.fields();
-
-    let mut field_roots: Vec<Root<'s, Any>> = Vec::with_capacity(fields.len());
-
-    for (fi, fd) in fields.iter().enumerate() {
-        let fname: &str = &fd.name;
-        let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
-            Ok(ct) => ct,
-            Err(msg) => {
-                return Err(ErrInfo::new(
-                    ErrorKind::Options,
-                    format!("field `{fname}` of `{key}`: {msg}"),
-                ));
-            }
+    // Extract class pointer and classified field plans BEFORE any `gc` allocation so no
+    // `&TypeObject` borrow crosses a potential moving GC.
+    let (class, key, field_plans) = {
+        let Some(ty_obj) = (unsafe { __glue::type_object(gc, ty) }) else {
+            return Err(ErrInfo::new(
+                ErrorKind::Options,
+                "decode target `unknown` is not a class; CSV decodes into flat classes",
+            ));
         };
+        let RealizedTy::Class(head, type_args) = &ty_obj.ty else {
+            return Err(ErrInfo::new(
+                ErrorKind::Options,
+                format!(
+                    "decode target `{}` is not a class; CSV decodes into flat classes",
+                    display_type_obj(Some(ty_obj))
+                ),
+            ));
+        };
+        if decl_layout(head) != ObjectLayout::Class {
+            return Err(ErrInfo::new(
+                ErrorKind::Options,
+                format!("class `{}` not found", display_type_obj(Some(ty_obj))),
+            ));
+        }
+        // SAFETY: layout checked as `Class`.
+        let class = unsafe { head.declaration().cast::<ClassObject>() };
+        // SAFETY: `class` points to a live static `ClassObject`.
+        let cls_ref = unsafe { class.as_ref() };
+        let key = class_display_name(class);
+        if cls_ref.kind().contains(ClassKind::RUST) {
+            return Err(ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)));
+        }
+        let fields = cls_ref.fields();
+        let mut plans = Vec::with_capacity(fields.len());
+        for fd in fields {
+            let fname = fd.name.to_string();
+            let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
+                Ok(ct) => ct,
+                Err(msg) => {
+                    return Err(ErrInfo::new(
+                        ErrorKind::Options,
+                        format!("field `{fname}` of `{key}`: {msg}"),
+                    ));
+                }
+            };
+            plans.push((fname, cell_ty));
+        }
+        (class, key, plans)
+    };
+
+    let mut field_roots: Vec<Root<'s, Any>> = Vec::with_capacity(field_plans.len());
+
+    for (fi, (fname, cell_ty)) in field_plans.into_iter().enumerate() {
+        let fname = fname.as_str();
 
         let col = match &rd.header {
             Some(h) => {
@@ -1974,13 +1984,14 @@ fn decode_record_to_instance<'s>(
     Ok(unsafe { __glue::alloc_instance_with_class(gc, class, &raw_fields) })
 }
 
+#[allow(unsafe_code)]
 fn cell_to_optional<'s>(
     gc: &mut Gc<'s>,
     rd: &CsvRecord,
     col: Option<usize>,
-    ty: Option<&TypeObject>,
+    ty: Type<'s>,
 ) -> Result<Option<Root<'s, Any>>, ErrInfo> {
-    let cell_ty = match classify_cell_ty(ty) {
+    let cell_ty = match classify_cell_ty(unsafe { __glue::type_object(gc, ty) }) {
         Ok(c) => c,
         Err(msg) => return Err(ErrInfo::new(ErrorKind::Options, msg)),
     };
@@ -2581,85 +2592,78 @@ impl crate::bindings::csv::Rust for Natives {
         type_param_0_t: Type<'s>,
         r: Root<'s, Reader::Instance>,
     ) -> Result<(), GcThrow<'s, Root<'s, Error::Instance>>> {
-        let Some(ty_obj) = (unsafe { __glue::type_object(type_param_0_t) }) else {
-            return Err(throw_info(
-                gc,
-                &ErrInfo::new(
+        let header = reader_state_of(gc, &r).and_then(|st| st.0.lock().header.clone());
+
+        let validation_err: Option<ErrInfo> = (|| {
+            let Some(ty_obj) = (unsafe { __glue::type_object(gc, type_param_0_t) }) else {
+                return Some(ErrInfo::new(
                     ErrorKind::Options,
                     "rows target `unknown` is not a class; CSV decodes into flat classes",
-                ),
-            ));
-        };
+                ));
+            };
 
-        let RealizedTy::Class(head, type_args) = &ty_obj.ty else {
-            return Err(throw_info(
-                gc,
-                &ErrInfo::new(
+            let RealizedTy::Class(head, type_args) = &ty_obj.ty else {
+                return Some(ErrInfo::new(
                     ErrorKind::Options,
                     format!(
                         "rows target `{}` is not a class; CSV decodes into flat classes",
                         display_type_obj(Some(ty_obj))
                     ),
-                ),
-            ));
-        };
+                ));
+            };
 
-        if decl_layout(head) != ObjectLayout::Class {
-            return Err(throw_info(
-                gc,
-                &ErrInfo::new(
+            if decl_layout(head) != ObjectLayout::Class {
+                return Some(ErrInfo::new(
                     ErrorKind::Options,
                     format!("`{}` is not a class", display_type_obj(Some(ty_obj))),
-                ),
-            ));
-        }
+                ));
+            }
 
-        // SAFETY: layout checked as `Class`.
-        let cls = unsafe { head.declaration().cast::<ClassObject>() };
-        // SAFETY: `cls` points to a live static `ClassObject`.
-        let cls_ref = unsafe { cls.as_ref() };
-        let key = class_display_name(cls);
-        if cls_ref.kind().contains(ClassKind::RUST) {
-            return Err(throw_info(
-                gc,
-                &ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)),
-            ));
-        }
+            // SAFETY: layout checked as `Class`.
+            let cls = unsafe { head.declaration().cast::<ClassObject>() };
+            // SAFETY: `cls` points to a live static `ClassObject`.
+            let cls_ref = unsafe { cls.as_ref() };
+            let key = class_display_name(cls);
+            if cls_ref.kind().contains(ClassKind::RUST) {
+                return Some(ErrInfo::new(ErrorKind::Options, runtime_owned_target(&key)));
+            }
 
-        let header = reader_state_of(gc, &r).and_then(|st| st.0.lock().header.clone());
-
-        for fd in cls_ref.fields() {
-            let fname: &str = &fd.name;
-            let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
-                Ok(c) => c,
-                Err(msg) => {
-                    return Err(throw_info(
-                        gc,
-                        &ErrInfo::new(
+            for fd in cls_ref.fields() {
+                let fname: &str = &fd.name;
+                let cell_ty = match classify_csv_ty(CsvTy::Template(&fd.ty), type_args) {
+                    Ok(c) => c,
+                    Err(msg) => {
+                        return Some(ErrInfo::new(
                             ErrorKind::Options,
                             format!("field `{fname}` of `{key}`: {msg}"),
-                        ),
-                    ));
-                }
-            };
-            if let Some(h) = &header {
-                if h.dup.contains(fname) {
-                    let mut info = ErrInfo::new(
-                        ErrorKind::Header,
-                        format!("column `{fname}` is duplicated in the header"),
-                    );
-                    info.column = Some(fname.to_owned());
-                    return Err(throw_info(gc, &info));
-                }
-                if !cell_ty.nullable && !h.index.contains_key(fname) {
-                    let mut info = ErrInfo::new(
-                        ErrorKind::Header,
-                        format!("no column matching non-optional field `{fname}` of `{key}`"),
-                    );
-                    info.column = Some(fname.to_owned());
-                    return Err(throw_info(gc, &info));
+                        ));
+                    }
+                };
+                if let Some(h) = &header {
+                    if h.dup.contains(fname) {
+                        let mut info = ErrInfo::new(
+                            ErrorKind::Header,
+                            format!("column `{fname}` is duplicated in the header"),
+                        );
+                        info.column = Some(fname.to_owned());
+                        return Some(info);
+                    }
+                    if !cell_ty.nullable && !h.index.contains_key(fname) {
+                        let mut info = ErrInfo::new(
+                            ErrorKind::Header,
+                            format!("no column matching non-optional field `{fname}` of `{key}`"),
+                        );
+                        info.column = Some(fname.to_owned());
+                        return Some(info);
+                    }
                 }
             }
+
+            None
+        })();
+
+        if let Some(info) = validation_err {
+            return Err(throw_info(gc, &info));
         }
 
         Ok(())
@@ -2674,9 +2678,8 @@ impl crate::bindings::csv::Rust for Natives {
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
         let rd = gc.rust_arc::<crate::csv::Record>(&rec);
         let reader_st = reader_state_of(gc, &r);
-        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
 
-        match decode_record_to_instance(gc, &rd.0, ty_obj) {
+        match decode_record_to_instance(gc, &rd.0, type_param_0_t) {
             Ok(v) => Ok(v),
             Err(info) => {
                 let skip = info.kind == ErrorKind::Decode
@@ -2709,8 +2712,7 @@ impl crate::bindings::csv::Rust for Natives {
         rec: Root<'s, RecordMod::Instance>,
     ) -> Result<Root<'s, Any>, GcThrow<'s, Root<'s, Error::Instance>>> {
         let rd = gc.rust_arc::<crate::csv::Record>(&rec);
-        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
-        decode_record_to_instance(gc, &rd.0, ty_obj).map_err(|info| throw_info(gc, &info))
+        decode_record_to_instance(gc, &rd.0, type_param_0_t).map_err(|info| throw_info(gc, &info))
     }
 
     #[allow(unsafe_code)]
@@ -2743,8 +2745,7 @@ impl crate::bindings::csv::Rust for Natives {
         if col.is_none() {
             return Ok(None);
         }
-        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
-        cell_to_optional(gc, &rd.0, col, ty_obj).map_err(|info| throw_info(gc, &info))
+        cell_to_optional(gc, &rd.0, col, type_param_0_t).map_err(|info| throw_info(gc, &info))
     }
 
     #[allow(unsafe_code)]
@@ -2756,8 +2757,7 @@ impl crate::bindings::csv::Rust for Natives {
     ) -> Result<Option<Root<'s, Any>>, GcThrow<'s, Root<'s, Error::Instance>>> {
         let rd = gc.rust_arc::<crate::csv::Record>(&rec);
         let col = usize::try_from(index).ok();
-        let ty_obj = unsafe { __glue::type_object(type_param_0_t) };
-        cell_to_optional(gc, &rd.0, col, ty_obj).map_err(|info| throw_info(gc, &info))
+        cell_to_optional(gc, &rd.0, col, type_param_0_t).map_err(|info| throw_info(gc, &info))
     }
 
     #[allow(unsafe_code)]
@@ -2865,7 +2865,7 @@ impl crate::bindings::csv::Rust for Natives {
         let max = usize::try_from(max_rows).unwrap_or(0);
         let take_count = total_rows.min(max);
 
-        let class_headers: Option<Vec<String>> = unsafe { __glue::type_object(type_param_0_t) }
+        let class_headers: Option<Vec<String>> = unsafe { __glue::type_object(gc, type_param_0_t) }
             .and_then(|ty_obj| match &ty_obj.ty {
                 RealizedTy::Class(head, _) if decl_layout(head) == ObjectLayout::Class => {
                     // SAFETY: layout checked as `Class`.

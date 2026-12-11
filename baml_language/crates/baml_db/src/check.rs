@@ -1174,6 +1174,22 @@ dependency's `{partner}`)"
                     baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
                 ));
             }
+            if !out_of_body
+                && baml_compiler2_hir_ty::layout::cleanup_interface_head(db).as_ref()
+                    == Some(&source.interface.name)
+                && let Some(class) =
+                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+            {
+                let class_data = baml_compiler2_hir::item_data::class_data(db, class);
+                if class_data.rust_type.is_some() {
+                    mounted_structural.push((
+                        TirTypeError::RustClassImplementsCleanup {
+                            class_name: class_data.name.clone(),
+                        },
+                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
+                    ));
+                }
+            }
             for (error, loc) in &mounted_structural {
                 for span in impl_diagnostic_spans(loc, sm) {
                     diagnostics.push(
@@ -2401,6 +2417,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
             DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
+        TirTypeError::RustClassImplementsCleanup { .. } => DiagnosticId::RustClassImplementsCleanup,
         TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
         TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
         TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,

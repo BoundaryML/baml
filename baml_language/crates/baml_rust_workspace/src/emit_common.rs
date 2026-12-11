@@ -1,6 +1,6 @@
 //! Pass 2a: Emit `generated/common_bindings/` (`baml_common_bindings_<pkg>`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use proc_macro2::TokenStream;
 use quote::quote;
@@ -8,10 +8,10 @@ use quote::quote;
 use crate::{
     CodegenOptions,
     ident::{format_rust, rust_ident},
-    plan::{PlannedLiteral, PlannedTypeDef, RustWorkspacePlan},
+    plan::{PlannedLiteral, PlannedTy, PlannedTypeDef, RustWorkspacePlan, TypePath},
     ty_render::{
-        RustClassRender, render_from_raw_expr, render_owned_ty, render_rooted_ty,
-        render_to_raw_expr, render_type_path,
+        MarshalContext, RenderStyle, RustClassRender, render_from_raw_expr, render_marker_ty,
+        render_owned_ty, render_rooted_ty, render_to_raw_expr, render_type_path,
     },
 };
 
@@ -44,6 +44,11 @@ pub(crate) fn emit_common_cargo_toml(plan: &RustWorkspacePlan, opts: &CodegenOpt
          version = \"0.0.0\"\n\
          edition = \"2024\"\n\
          publish = false\n\
+         \n\
+         [features]\n\
+         default = []\n\
+         tokio = [\"baml_native_rt/tokio\"]\n\
+         serde = [\"baml_native_rt/serde\"]\n\
          \n\
          [dependencies]\n\
          baml_native_rt = {rt_dep}\n",
@@ -216,6 +221,18 @@ fn emit_panic_enums(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> Token
         }
     };
 
+    let owned_panic_err_impls = (!plan.is_stdlib).then(|| {
+        quote! {
+            impl ::core::fmt::Display for OwnedPanic {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    ::core::fmt::Debug::fmt(self, f)
+                }
+            }
+
+            impl ::std::error::Error for OwnedPanic {}
+        }
+    });
+
     quote! {
         #sync_panic
         #async_panic
@@ -225,13 +242,15 @@ fn emit_panic_enums(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> Token
             #(#owned_variants,)*
         }
 
+        #owned_panic_err_impls
+
         #owned_impl
     }
 }
 
 fn emit_throw_from_impls(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> Vec<TokenStream> {
     let mut from_impls: Vec<TokenStream> = Vec::new();
-    for prim_ty in [
+    let mut prim_tys = vec![
         quote! { i64 },
         quote! { f64 },
         quote! { bool },
@@ -239,7 +258,11 @@ fn emit_throw_from_impls(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> 
         quote! { ::std::string::String },
         quote! { ::std::vec::Vec<u8> },
         quote! { ::baml_native_rt::BigInt },
-    ] {
+    ];
+    if !plan.is_stdlib {
+        prim_tys.push(quote! { ::baml_native_rt::Json });
+    }
+    for prim_ty in prim_tys {
         from_impls.push(quote! {
             impl ::core::convert::From<#prim_ty> for OwnedThrow<#prim_ty> {
                 fn from(err: #prim_ty) -> Self {
@@ -286,10 +309,13 @@ fn emit_throw_from_impls(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> 
     for def in plan.common_types.values() {
         match def {
             PlannedTypeDef::Class {
-                path, owned_fields, ..
+                path,
+                owned_fields,
+                owned_rust_class_params,
+                ..
             } => {
                 let p = render_type_path(crate_root, path);
-                if owned_fields.is_some() {
+                if owned_fields.is_some() && owned_rust_class_params.is_empty() {
                     from_impls.push(quote! {
                         impl ::core::convert::From<#p::Owned> for OwnedThrow<#p::Owned> {
                             fn from(err: #p::Owned) -> Self {
@@ -337,6 +363,16 @@ fn emit_throw_from_impls(crate_root: &TokenStream, plan: &RustWorkspacePlan) -> 
                     }
                 });
             }
+            PlannedTypeDef::ConcreteUnion { path, .. } => {
+                let p = render_type_path(crate_root, path);
+                from_impls.push(quote! {
+                    impl ::core::convert::From<#p> for OwnedThrow<#p> {
+                        fn from(err: #p) -> Self {
+                            Self::Error(err)
+                        }
+                    }
+                });
+            }
         }
     }
     from_impls
@@ -351,58 +387,140 @@ fn emit_common_lib_rs_inner(plan: &RustWorkspacePlan, allow_workspace_lints: boo
             PlannedTypeDef::Class { path, .. }
             | PlannedTypeDef::Enum { path, .. }
             | PlannedTypeDef::LiteralEnum { path, .. }
-            | PlannedTypeDef::LiteralUnit { path, .. } => &path.modules,
+            | PlannedTypeDef::LiteralUnit { path, .. }
+            | PlannedTypeDef::ConcreteUnion { path, .. } => &path.modules,
         };
         root_node.insert(modules, def);
     }
 
-    let module_items = render_common_node(&crate_root, &root_node);
-    let panic_enums = emit_panic_enums(&crate_root, plan);
-    let from_impls = emit_throw_from_impls(&crate_root, plan);
-
-    let root_claimed: std::collections::BTreeSet<&str> = root_node
+    let root_claimed: BTreeSet<String> = root_node
         .submodules
         .keys()
-        .map(String::as_str)
+        .cloned()
         .chain(root_node.types.iter().map(|t| match t {
             PlannedTypeDef::Class { path, .. }
             | PlannedTypeDef::Enum { path, .. }
             | PlannedTypeDef::LiteralEnum { path, .. }
-            | PlannedTypeDef::LiteralUnit { path, .. } => path.name.as_str(),
+            | PlannedTypeDef::LiteralUnit { path, .. }
+            | PlannedTypeDef::ConcreteUnion { path, .. } => path.name.clone(),
         }))
         .collect();
-    let rt_reexports: Vec<proc_macro2::Ident> = [
-        "Any",
-        "Array",
-        "ArrayBuilder",
-        "AsyncCx",
-        "AsyncGc",
-        "AsyncRoot",
-        "AsyncThrown",
-        "AsyncType",
-        "BigInt",
-        "Bigint",
-        "Bytes",
-        "BytesLease",
-        "FromBaml",
-        "Func",
-        "Gc",
-        "Map",
-        "MapBuilder",
-        "Ref",
-        "Root",
-        "RustClassBacking",
-        "SmallStr",
-        "Str",
-        "Thrown",
-        "ToBaml",
-        "Type",
-        "ValueKind",
+
+    let style = RenderStyle {
+        is_stdlib: plan.is_stdlib,
+        shadowed: &root_claimed,
+    };
+    let module_items = render_common_node(&crate_root, plan, style, &root_node);
+    let panic_enums = emit_panic_enums(&crate_root, plan);
+    let from_impls = emit_throw_from_impls(&crate_root, plan);
+
+    let rt_names: &[&str] = if plan.is_stdlib {
+        &[
+            "Any",
+            "Array",
+            "ArrayBuilder",
+            "AsyncCx",
+            "AsyncGc",
+            "AsyncRoot",
+            "AsyncThrown",
+            "AsyncType",
+            "BigInt",
+            "Bigint",
+            "Bytes",
+            "BytesLease",
+            "FromBaml",
+            "Func",
+            "Gc",
+            "Map",
+            "MapBuilder",
+            "Ref",
+            "Root",
+            "RustClassBacking",
+            "SmallStr",
+            "Str",
+            "Thrown",
+            "ToBaml",
+            "Type",
+            "ValueKind",
+        ]
+    } else {
+        &[
+            "Any",
+            "Array",
+            "ArrayBuilder",
+            "AsyncCx",
+            "AsyncGc",
+            "AsyncRoot",
+            "AsyncThrown",
+            "AsyncType",
+            "BigInt",
+            "Bigint",
+            "BlockingPool",
+            "BlockingTask",
+            "Bytes",
+            "BytesLease",
+            "Call0Error",
+            "Call0Future",
+            "CancelFlag",
+            "FromBaml",
+            "Func",
+            "Gc",
+            "Json",
+            "Map",
+            "MapBuilder",
+            "Ref",
+            "Root",
+            "RustClassBacking",
+            "Str",
+            "StrLease",
+            "Thrown",
+            "ToBaml",
+            "Type",
+            "TypeKind",
+            "ValueKind",
+            "is_cancelled",
+            "spawn_blocking",
+            "spawn_blocking_cancellable",
+        ]
+    };
+    let rt_reexports: Vec<proc_macro2::Ident> = rt_names
+        .iter()
+        .copied()
+        .filter(|name| !root_claimed.contains(*name))
+        .map(rust_ident)
+        .collect();
+
+    let tokio_reexports: Vec<proc_macro2::Ident> = [
+        "TokioBridge",
+        "TokioTask",
+        "tokio_spawn",
+        "tokio_spawn_blocking",
     ]
     .into_iter()
-    .filter(|name| !root_claimed.contains(name))
+    .filter(|name| !root_claimed.contains(*name))
     .map(rust_ident)
     .collect();
+    let tokio_reexport_stmt = (!plan.is_stdlib && !tokio_reexports.is_empty()).then(|| {
+        quote! {
+            #[cfg(feature = "tokio")]
+            pub use ::baml_native_rt::{#(#tokio_reexports),*};
+        }
+    });
+
+    let owned_throw_err_impls = (!plan.is_stdlib).then(|| {
+        quote! {
+            impl<E: ::core::fmt::Display> ::core::fmt::Display for OwnedThrow<E> {
+                fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                    match self {
+                        Self::Error(err) => ::core::fmt::Display::fmt(err, f),
+                        Self::Panic(panic) => ::core::fmt::Display::fmt(panic, f),
+                    }
+                }
+            }
+
+            impl<E: ::std::error::Error + 'static> ::std::error::Error for OwnedThrow<E> {}
+        }
+    });
 
     let allow_attr = if allow_workspace_lints {
         quote! {
@@ -441,6 +559,7 @@ fn emit_common_lib_rs_inner(plan: &RustWorkspacePlan, allow_workspace_lints: boo
         pub use ::baml_native_rt as __rt;
 
         pub use ::baml_native_rt::{#(#rt_reexports),*};
+        #tokio_reexport_stmt
 
         #panic_enums
 
@@ -449,6 +568,8 @@ fn emit_common_lib_rs_inner(plan: &RustWorkspacePlan, allow_workspace_lints: boo
             Error(E),
             Panic(OwnedPanic),
         }
+
+        #owned_throw_err_impls
 
         impl<E> ::core::convert::From<OwnedPanic> for OwnedThrow<E> {
             fn from(panic: OwnedPanic) -> Self {
@@ -548,6 +669,7 @@ fn render_literal_enum(
     enum_ident: &proc_macro2::Ident,
     runtime_name: &str,
     variants: &[(String, PlannedLiteral)],
+    emit_serde: bool,
 ) -> TokenStream {
     let var_idents: Vec<proc_macro2::Ident> = variants.iter().map(|(v, _)| rust_ident(v)).collect();
     let all_str = variants
@@ -668,8 +790,19 @@ fn render_literal_enum(
             quote! { Self::#vi => #expr }
         });
 
+    let serde_attrs = emit_serde.then(|| {
+        quote! {
+            #[cfg_attr(
+                feature = "serde",
+                derive(::baml_native_rt::serde::Serialize, ::baml_native_rt::serde::Deserialize)
+            )]
+            #[cfg_attr(feature = "serde", serde(crate = "::baml_native_rt::serde"))]
+        }
+    });
+
     quote! {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        #serde_attrs
         pub enum #enum_ident {
             #(#var_idents,)*
         }
@@ -746,6 +879,7 @@ fn render_literal_unit(
     struct_ident: &proc_macro2::Ident,
     runtime_name: &str,
     value: &PlannedLiteral,
+    emit_serde: bool,
 ) -> TokenStream {
     let (const_def, check_stmt) = match value {
         PlannedLiteral::Str(s) => (
@@ -772,8 +906,19 @@ fn render_literal_unit(
     };
     let to_expr = render_literal_to_raw(value);
 
+    let serde_attrs = emit_serde.then(|| {
+        quote! {
+            #[cfg_attr(
+                feature = "serde",
+                derive(::baml_native_rt::serde::Serialize, ::baml_native_rt::serde::Deserialize)
+            )]
+            #[cfg_attr(feature = "serde", serde(crate = "::baml_native_rt::serde"))]
+        }
+    });
+
     quote! {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+        #serde_attrs
         pub struct #struct_ident;
 
         impl #struct_ident {
@@ -845,7 +990,273 @@ fn render_literal_unit(
     }
 }
 
-fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> TokenStream {
+fn render_field_ref_ty(
+    crate_root: &TokenStream,
+    style: RenderStyle<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
+    match ty {
+        PlannedTy::Int => quote! { i64 },
+        PlannedTy::Float => quote! { f64 },
+        PlannedTy::Bool => quote! { bool },
+        PlannedTy::Null => quote! { () },
+        PlannedTy::Never => quote! { ::core::convert::Infallible },
+        PlannedTy::String => quote! { &'a str },
+        PlannedTy::Uint8Array => quote! { ::baml_native_rt::BytesLease },
+        PlannedTy::Enum { path: p, .. } | PlannedTy::LiteralEnum(p) | PlannedTy::LiteralUnit(p) => {
+            render_type_path(crate_root, p)
+        }
+        PlannedTy::Option(inner) => {
+            let inner_ty = render_field_ref_ty(crate_root, style, inner);
+            quote! { ::core::option::Option<#inner_ty> }
+        }
+        other => {
+            let marker = render_marker_ty(crate_root, style, other);
+            quote! { ::baml_native_rt::Ref<'a, #marker> }
+        }
+    }
+}
+
+fn render_field_ref_read(ty: &PlannedTy, raw_expr: &TokenStream) -> TokenStream {
+    match ty {
+        PlannedTy::Int
+        | PlannedTy::Float
+        | PlannedTy::Bool
+        | PlannedTy::Null
+        | PlannedTy::Never
+        | PlannedTy::Enum { .. }
+        | PlannedTy::LiteralEnum(_)
+        | PlannedTy::LiteralUnit(_) => {
+            quote! { unsafe { ::baml_native_rt::__glue::__FromRawVal::from_raw(::core::ptr::null_mut(), #raw_expr) } }
+        }
+        PlannedTy::String => {
+            quote! { unsafe { ::baml_native_rt::__glue::borrow_str(#raw_expr) } }
+        }
+        PlannedTy::Uint8Array => {
+            quote! { unsafe { ::baml_native_rt::__glue::borrow_bytes(#raw_expr) } }
+        }
+        PlannedTy::Option(inner) => {
+            let inner_read = render_field_ref_read(inner, &quote! { __raw });
+            quote! {
+                {
+                    let __raw = #raw_expr;
+                    if __raw.is_null() {
+                        ::core::option::Option::None
+                    } else {
+                        ::core::option::Option::Some(#inner_read)
+                    }
+                }
+            }
+        }
+        _ => {
+            quote! { unsafe { ::baml_native_rt::__glue::ref_from_raw(#raw_expr) } }
+        }
+    }
+}
+
+fn render_concrete_union(
+    crate_root: &TokenStream,
+    plan: &RustWorkspacePlan,
+    style: RenderStyle<'_>,
+    enum_ident: &proc_macro2::Ident,
+    runtime_name: &str,
+    variants: &[(String, PlannedTy)],
+) -> TokenStream {
+    let mut var_defs = Vec::with_capacity(variants.len());
+    let mut from_impls = Vec::with_capacity(variants.len());
+    let mut decode_checks = Vec::with_capacity(variants.len());
+    let mut encode_arms = Vec::with_capacity(variants.len());
+
+    for (vname, vty) in variants {
+        let vi = rust_ident(vname);
+        let ty_ts = render_owned_ty(crate_root, style, RustClassRender::Forbidden, vty);
+        var_defs.push(quote! { #vi(#ty_ts) });
+        from_impls.push(quote! {
+            impl ::core::convert::From<#ty_ts> for #enum_ident {
+                #[inline]
+                fn from(v: #ty_ts) -> Self {
+                    Self::#vi(v)
+                }
+            }
+        });
+        let dec = render_from_raw_expr(
+            vty,
+            MarshalContext::PlainCommon,
+            &quote! { ctx },
+            &quote! { raw },
+        );
+        let check = match vty {
+            PlannedTy::Int => quote! {
+                if let ::core::option::Option::Some(v) = raw.as_int() {
+                    return Self::#vi(v);
+                }
+            },
+            PlannedTy::Float => quote! {
+                if let ::core::option::Option::Some(v) = raw.as_float() {
+                    return Self::#vi(v);
+                }
+            },
+            PlannedTy::Bool => quote! {
+                if let ::core::option::Option::Some(v) = raw.as_boolean() {
+                    return Self::#vi(v);
+                }
+            },
+            PlannedTy::String => quote! {
+                if let ::core::option::Option::Some(s) = unsafe { ::baml_native_rt::__glue::try_borrow_str(raw) } {
+                    return Self::#vi(::std::borrow::ToOwned::to_owned(s));
+                }
+            },
+            PlannedTy::Uint8Array => quote! {
+                if ::baml_native_rt::__glue::value_layout(raw)
+                    == ::core::option::Option::Some(::baml_native_rt::__glue::ObjectLayout::Bytes)
+                {
+                    return Self::#vi(#dec);
+                }
+            },
+            PlannedTy::Bigint => quote! {
+                if ::baml_native_rt::__glue::value_layout(raw)
+                    == ::core::option::Option::Some(::baml_native_rt::__glue::ObjectLayout::BigInt)
+                {
+                    return Self::#vi(#dec);
+                }
+            },
+            PlannedTy::List(_) => quote! {
+                if ::baml_native_rt::__glue::value_layout(raw)
+                    == ::core::option::Option::Some(::baml_native_rt::__glue::ObjectLayout::Array)
+                {
+                    return Self::#vi(#dec);
+                }
+            },
+            PlannedTy::Map { .. } => quote! {
+                if ::baml_native_rt::__glue::value_layout(raw)
+                    == ::core::option::Option::Some(::baml_native_rt::__glue::ObjectLayout::Map)
+                {
+                    return Self::#vi(#dec);
+                }
+            },
+            PlannedTy::Tuple(elems) => {
+                let n = elems.len();
+                quote! {
+                    if ::baml_native_rt::__glue::value_layout(raw)
+                        == ::core::option::Option::Some(::baml_native_rt::__glue::ObjectLayout::Tuple)
+                        && unsafe { ::baml_native_rt::__glue::tuple_len(raw) } == #n
+                    {
+                        return Self::#vi(#dec);
+                    }
+                }
+            }
+            PlannedTy::Class { symbol_name, .. } => {
+                let sym = rust_ident(symbol_name);
+                quote! {
+                    {
+                        unsafe extern "C" {
+                            static #sym: *const u8;
+                        }
+                        if unsafe { ::baml_native_rt::__glue::is_instance_of_class(raw, #sym) } {
+                            return Self::#vi(#dec);
+                        }
+                    }
+                }
+            }
+            PlannedTy::Enum { path: ep, .. } => {
+                let sym_name = plan
+                    .common_types
+                    .get(ep)
+                    .and_then(|d| match d {
+                        PlannedTypeDef::Enum { symbol_name, .. } => Some(symbol_name.as_str()),
+                        _ => None,
+                    })
+                    .unwrap_or_else(|| panic!("missing enum def for {ep:?}"));
+                let sym = rust_ident(sym_name);
+                quote! {
+                    {
+                        unsafe extern "C" {
+                            static #sym: *const u8;
+                        }
+                        if unsafe { ::baml_native_rt::__glue::is_enum_of(raw, #sym) } {
+                            return Self::#vi(#dec);
+                        }
+                    }
+                }
+            }
+            other => unreachable!("unsupported ConcreteUnion variant: {other:?}"),
+        };
+        decode_checks.push(check);
+
+        let enc = render_to_raw_expr(
+            vty,
+            MarshalContext::PlainCommon,
+            &quote! { ctx },
+            &quote! { v },
+        );
+        encode_arms.push(quote! { Self::#vi(v) => #enc });
+    }
+
+    quote! {
+        #[derive(Debug, Clone)]
+        #[cfg_attr(
+            feature = "serde",
+            derive(::baml_native_rt::serde::Serialize, ::baml_native_rt::serde::Deserialize)
+        )]
+        #[cfg_attr(feature = "serde", serde(crate = "::baml_native_rt::serde", untagged))]
+        pub enum #enum_ident {
+            #(#var_defs,)*
+        }
+
+        #(#from_impls)*
+
+        impl ::baml_native_rt::__glue::__BamlOwned for #enum_ident {
+            type Marker = ::baml_native_rt::Any;
+        }
+        impl ::baml_native_rt::__glue::__BamlFromOwned for #enum_ident {
+            type Marker = ::baml_native_rt::Any;
+        }
+
+        unsafe impl ::baml_native_rt::__glue::__FromRawVal for #enum_ident {
+            unsafe fn from_raw(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+                raw: ::baml_native_rt::__glue::RawVal,
+            ) -> Self {
+                let _ = ctx;
+                #(#decode_checks)*
+                panic!("unexpected runtime value for union {}", #runtime_name);
+            }
+        }
+
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__ToRawVal<__C> for #enum_ident
+        {
+            #[inline]
+            unsafe fn to_raw(self, ctx: *mut __C) -> ::baml_native_rt::__glue::RawVal {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                let _ = ctx;
+                match self {
+                    #(#encode_arms,)*
+                }
+            }
+        }
+
+        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for #enum_ident
+        {
+            #[inline]
+            unsafe fn into_thrown_raw(
+                self,
+                ctx: *mut __C,
+            ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                (unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }, false)
+            }
+        }
+    }
+}
+
+fn render_common_node(
+    crate_root: &TokenStream,
+    plan: &RustWorkspacePlan,
+    style: RenderStyle<'_>,
+    node: &CommonModuleNode<'_>,
+) -> TokenStream {
     let mut items: Vec<TokenStream> = Vec::new();
 
     for def in &node.types {
@@ -855,41 +1266,242 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                 symbol_name,
                 is_rust_class,
                 owned_fields,
+                owned_rust_class_params,
                 alloc_fields,
                 ..
             } => {
                 let mod_ident = rust_ident(&path.name);
                 let cls_sym = rust_ident(symbol_name);
                 let owned_struct = owned_fields.as_ref().map(|fields| {
-                    let field_defs = fields.iter().map(|(fname, fty)| {
-                        let f_ident = rust_ident(fname);
-                        let f_ty = render_owned_ty(crate_root, RustClassRender::Forbidden, fty);
-                        quote! { pub #f_ident: #f_ty }
-                    });
-                    let from_fields = fields.iter().enumerate().map(|(idx, (fname, fty))| {
-                        let f_ident = rust_ident(fname);
-                        let f_expr = render_from_raw_expr(
-                            fty,
-                            None,
-                            &quote! { ctx },
-                            &quote! { unsafe { ::baml_native_rt::__glue::instance_get_field(raw, #idx) } },
-                        );
-                        quote! { #f_ident: #f_expr }
-                    });
-                    let to_raw_body = if fields.is_empty() {
-                        quote! {
-                            unsafe extern "C" {
-                                static #cls_sym: *const u8;
+                    if owned_rust_class_params.is_empty() {
+                        let field_defs = fields.iter().map(|(fname, fty)| {
+                            let f_ident = rust_ident(fname);
+                            let f_ty = render_owned_ty(
+                                crate_root,
+                                style,
+                                RustClassRender::Forbidden,
+                                fty,
+                            );
+                            quote! { pub #f_ident: #f_ty }
+                        });
+                        let from_fields = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                            let f_ident = rust_ident(fname);
+                            let f_expr = render_from_raw_expr(
+                                fty,
+                                MarshalContext::PlainCommon,
+                                &quote! { ctx },
+                                &quote! { unsafe { ::baml_native_rt::__glue::instance_get_field(raw, #idx) } },
+                            );
+                            quote! { #f_ident: #f_expr }
+                        });
+                        let to_raw_body = if fields.is_empty() {
+                            quote! {
+                                unsafe extern "C" {
+                                    static #cls_sym: *const u8;
+                                }
+                                unsafe {
+                                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                                        ctx,
+                                        #cls_sym,
+                                        &[],
+                                    )
+                                }
                             }
-                            unsafe {
-                                ::baml_native_rt::__glue::alloc_instance_by_class(
-                                    ctx,
-                                    #cls_sym,
-                                    &[],
-                                )
+                        } else {
+                            let slot_idents: Vec<proc_macro2::Ident> = (0..fields.len())
+                                .map(|idx| rust_ident(&format!("__s{idx}")))
+                                .collect();
+                            let push_stmts = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                                let f_ident = rust_ident(fname);
+                                let s_ident = &slot_idents[idx];
+                                let val_expr = render_to_raw_expr(
+                                    fty,
+                                    MarshalContext::PlainCommon,
+                                    &quote! { ctx },
+                                    &quote! { self.#f_ident },
+                                );
+                                quote! {
+                                    let __v = #val_expr;
+                                    let #s_ident = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
+                                }
+                            });
+                            let read_exprs = slot_idents.iter().map(|s_ident| {
+                                quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, #s_ident) } }
+                            });
+                            quote! {
+                                unsafe extern "C" {
+                                    static #cls_sym: *const u8;
+                                }
+                                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                                #(#push_stmts)*
+                                let __fields = [#(#read_exprs),*];
+                                unsafe {
+                                    ::baml_native_rt::__glue::alloc_instance_by_class(
+                                        ctx,
+                                        #cls_sym,
+                                        &__fields,
+                                    )
+                                }
+                            }
+                        };
+                        let is_single_message_err = fields.len() == 1
+                            && fields[0].0 == "message"
+                            && matches!(fields[0].1, PlannedTy::String);
+                        let single_msg_helpers =
+                            (!plan.is_stdlib && is_single_message_err).then(|| {
+                                quote! {
+                                    impl Owned {
+                                        #[inline]
+                                        pub fn new(message: impl ::core::convert::Into<::std::string::String>) -> Self {
+                                            Self {
+                                                message: message.into(),
+                                            }
+                                        }
+
+                                        #[inline]
+                                        pub fn from_display(err: impl ::core::fmt::Display) -> Self {
+                                            Self {
+                                                message: ::std::string::ToString::to_string(&err),
+                                            }
+                                        }
+                                    }
+
+                                    impl ::core::fmt::Display for Owned {
+                                        fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+                                            ::core::fmt::Display::fmt(&self.message, f)
+                                        }
+                                    }
+
+                                    impl ::std::error::Error for Owned {}
+                                }
+                            });
+                        let serde_attrs = (!plan.is_stdlib).then(|| {
+                            quote! {
+                                #[cfg_attr(
+                                    feature = "serde",
+                                    derive(::baml_native_rt::serde::Serialize, ::baml_native_rt::serde::Deserialize)
+                                )]
+                                #[cfg_attr(feature = "serde", serde(crate = "::baml_native_rt::serde"))]
+                            }
+                        });
+                        quote! {
+                            #[derive(Debug, Clone)]
+                            #serde_attrs
+                            pub struct Owned {
+                                #(#field_defs,)*
+                            }
+
+                            #single_msg_helpers
+
+                            impl ::baml_native_rt::__glue::__BamlOwned for Owned {
+                                type Marker = Instance;
+                            }
+                            impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
+                                type Marker = Instance;
+                            }
+
+                            unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
+                                unsafe fn from_raw(
+                                    ctx: *mut ::baml_native_rt::BamlCtx,
+                                    raw: ::baml_native_rt::__glue::RawVal,
+                                ) -> Self {
+                                    let _ = (ctx, raw);
+                                    Self {
+                                        #(#from_fields,)*
+                                    }
+                                }
+                            }
+
+                            unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+                                ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
+                            {
+                                #[inline]
+                                unsafe fn to_raw(
+                                    self,
+                                    ctx: *mut __C,
+                                ) -> ::baml_native_rt::__glue::RawVal {
+                                    let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                                    #to_raw_body
+                                }
+
+                                #[inline]
+                                unsafe fn baml_type(
+                                    ctx: *mut ::baml_native_rt::BamlCtx,
+                                ) -> ::baml_native_rt::__glue::RawVal {
+                                    unsafe extern "C" {
+                                        static #cls_sym: *const u8;
+                                    }
+                                    unsafe { ::baml_native_rt::__glue::type_class(ctx, #cls_sym) }
+                                }
+                            }
+
+                            unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
+                                ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
+                            {
+                                #[inline]
+                                unsafe fn into_thrown_raw(
+                                    self,
+                                    ctx: *mut __C,
+                                ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                                    let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
+                                    (unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }, false)
+                                }
                             }
                         }
                     } else {
+                        // Generic `Owned<__R0, ...>` for plain classes containing same-crate `rust class` fields.
+                        let gp_idents: Vec<proc_macro2::Ident> = (0..owned_rust_class_params.len())
+                            .map(|i| rust_ident(&format!("__R{i}")))
+                            .collect();
+                        let cb_idents: Vec<proc_macro2::Ident> = (0..owned_rust_class_params.len())
+                            .map(|i| rust_ident(&format!("__f{i}")))
+                            .collect();
+                        let gp_map: BTreeMap<TypePath, proc_macro2::Ident> =
+                            owned_rust_class_params
+                                .iter()
+                                .cloned()
+                                .zip(gp_idents.iter().cloned())
+                                .collect();
+                        let cb_map: BTreeMap<TypePath, proc_macro2::Ident> =
+                            owned_rust_class_params
+                                .iter()
+                                .cloned()
+                                .zip(cb_idents.iter().cloned())
+                                .collect();
+                        let mctx = MarshalContext::GenericCommon {
+                            bindings_root: crate_root,
+                            rc_callbacks: &cb_map,
+                        };
+                        let field_defs = fields.iter().map(|(fname, fty)| {
+                            let f_ident = rust_ident(fname);
+                            let f_ty = render_owned_ty(
+                                crate_root,
+                                style,
+                                RustClassRender::GenericParams(&gp_map),
+                                fty,
+                            );
+                            quote! { pub #f_ident: #f_ty }
+                        });
+                        let from_cb_params = gp_idents.iter().zip(cb_idents.iter()).map(|(gp, cb)| {
+                            quote! {
+                                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, ::baml_native_rt::__glue::RawVal) -> #gp
+                            }
+                        });
+                        let to_cb_params = gp_idents.iter().zip(cb_idents.iter()).map(|(gp, cb)| {
+                            quote! {
+                                #cb: impl ::core::ops::Fn(*mut ::baml_native_rt::BamlCtx, #gp) -> ::baml_native_rt::__glue::RawVal
+                            }
+                        });
+                        let from_fields = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                            let f_ident = rust_ident(fname);
+                            let f_expr = render_from_raw_expr(
+                                fty,
+                                mctx,
+                                &quote! { ctx },
+                                &quote! { unsafe { ::baml_native_rt::__glue::instance_get_field(raw, #idx) } },
+                            );
+                            quote! { #f_ident: #f_expr }
+                        });
                         let slot_idents: Vec<proc_macro2::Ident> = (0..fields.len())
                             .map(|idx| rust_ident(&format!("__s{idx}")))
                             .collect();
@@ -898,7 +1510,7 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                             let s_ident = &slot_idents[idx];
                             let val_expr = render_to_raw_expr(
                                 fty,
-                                None,
+                                mctx,
                                 &quote! { ctx },
                                 &quote! { self.#f_ident },
                             );
@@ -911,79 +1523,44 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                             quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, #s_ident) } }
                         });
                         quote! {
-                            unsafe extern "C" {
-                                static #cls_sym: *const u8;
+                            #[derive(Debug, Clone)]
+                            pub struct Owned<#(#gp_idents),*> {
+                                #(#field_defs,)*
                             }
-                            let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
-                            #(#push_stmts)*
-                            let __fields = [#(#read_exprs),*];
-                            unsafe {
-                                ::baml_native_rt::__glue::alloc_instance_by_class(
-                                    ctx,
-                                    #cls_sym,
-                                    &__fields,
-                                )
-                            }
-                        }
-                    };
-                    quote! {
-                        #[derive(Debug, Clone)]
-                        pub struct Owned {
-                            #(#field_defs,)*
-                        }
 
-                        impl ::baml_native_rt::__glue::__BamlOwned for Owned {
-                            type Marker = Instance;
-                        }
-                        impl ::baml_native_rt::__glue::__BamlFromOwned for Owned {
-                            type Marker = Instance;
-                        }
-
-                        unsafe impl ::baml_native_rt::__glue::__FromRawVal for Owned {
-                            unsafe fn from_raw(
-                                ctx: *mut ::baml_native_rt::BamlCtx,
-                                raw: ::baml_native_rt::__glue::RawVal,
-                            ) -> Self {
-                                let _ = (ctx, raw);
-                                Self {
-                                    #(#from_fields,)*
+                            impl<#(#gp_idents),*> Owned<#(#gp_idents),*> {
+                                #[doc(hidden)]
+                                pub unsafe fn __from_raw_with(
+                                    ctx: *mut ::baml_native_rt::BamlCtx,
+                                    raw: ::baml_native_rt::__glue::RawVal,
+                                    #(#from_cb_params,)*
+                                ) -> Self {
+                                    let _ = (ctx, raw);
+                                    Self {
+                                        #(#from_fields,)*
+                                    }
                                 }
-                            }
-                        }
 
-                        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-                            ::baml_native_rt::__glue::__ToRawVal<__C> for Owned
-                        {
-                            #[inline]
-                            unsafe fn to_raw(
-                                self,
-                                ctx: *mut __C,
-                            ) -> ::baml_native_rt::__glue::RawVal {
-                                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                                #to_raw_body
-                            }
-
-                            #[inline]
-                            unsafe fn baml_type(
-                                ctx: *mut ::baml_native_rt::BamlCtx,
-                            ) -> ::baml_native_rt::__glue::RawVal {
-                                unsafe extern "C" {
-                                    static #cls_sym: *const u8;
+                                #[doc(hidden)]
+                                pub unsafe fn __to_raw_with(
+                                    self,
+                                    ctx: *mut ::baml_native_rt::BamlCtx,
+                                    #(#to_cb_params,)*
+                                ) -> ::baml_native_rt::__glue::RawVal {
+                                    unsafe extern "C" {
+                                        static #cls_sym: *const u8;
+                                    }
+                                    let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                                    #(#push_stmts)*
+                                    let __fields = [#(#read_exprs),*];
+                                    unsafe {
+                                        ::baml_native_rt::__glue::alloc_instance_by_class(
+                                            ctx,
+                                            #cls_sym,
+                                            &__fields,
+                                        )
+                                    }
                                 }
-                                unsafe { ::baml_native_rt::__glue::type_class(ctx, #cls_sym) }
-                            }
-                        }
-
-                        unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
-                            ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
-                        {
-                            #[inline]
-                            unsafe fn into_thrown_raw(
-                                self,
-                                ctx: *mut __C,
-                            ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                                let ctx = <__C as ::baml_native_rt::__glue::__BamlCtxMarker>::as_baml_ctx_ptr(ctx);
-                                (unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self, ctx) }, false)
                             }
                         }
                     }
@@ -1009,10 +1586,10 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                 let alloc_helper = alloc_fields.as_ref().map(|fields| {
                     let param_defs = fields.iter().map(|(fname, fty)| {
                         let f_ident = rust_ident(fname);
-                        let f_ty = render_rooted_ty(crate_root, fty);
+                        let f_ty = render_rooted_ty(crate_root, style, fty);
                         quote! { #f_ident: #f_ty }
                     });
-                    if fields.is_empty() {
+                    let alloc_fn = if fields.is_empty() {
                         quote! {
                             #[inline]
                             pub fn alloc<'s, __G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
@@ -1031,8 +1608,6 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                             }
                         }
                     } else {
-                        // NB-84/NB-88: root every converted field BEFORE converting the next
-                        // so a GC triggered by converting a later field cannot invalidate an earlier one!
                         let slot_idents: Vec<proc_macro2::Ident> = (0..fields.len())
                             .map(|idx| rust_ident(&format!("__s{idx}")))
                             .collect();
@@ -1076,6 +1651,97 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                                     ::baml_native_rt::__glue::push_typed_root_unchecked(__gc, __out)
                                 }
                             }
+                        }
+                    };
+
+                    if plan.is_stdlib {
+                        return alloc_fn;
+                    }
+
+                    // Typed `Fields<'a>` getters and `SetFields<'s>` setters on ordinary BAML classes.
+                    let has_new_field = fields.iter().any(|(n, _)| n == "new");
+                    let has_as_ref_field = fields.iter().any(|(n, _)| n == "as_ref");
+                    let fields_new_fn = (!has_new_field).then(|| {
+                        quote! {
+                            #[inline]
+                            pub const fn new(val: ::baml_native_rt::Ref<'a, Instance>) -> Self {
+                                Self(val)
+                            }
+                        }
+                    });
+                    let fields_as_ref_fn = (!has_as_ref_field).then(|| {
+                        quote! {
+                            #[inline]
+                            pub const fn as_ref(self) -> ::baml_native_rt::Ref<'a, Instance> {
+                                self.0
+                            }
+                        }
+                    });
+                    let getter_fns = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                        let f_ident = rust_ident(fname);
+                        let ret_ty = render_field_ref_ty(crate_root, style, fty);
+                        let read_expr = render_field_ref_read(
+                            fty,
+                            &quote! { unsafe { ::baml_native_rt::__glue::instance_get_field(::baml_native_rt::__glue::ref_raw(self.0), #idx) } },
+                        );
+                        quote! {
+                            #[inline]
+                            pub fn #f_ident(self) -> #ret_ty {
+                                #read_expr
+                            }
+                        }
+                    });
+                    let setter_fns = fields.iter().enumerate().map(|(idx, (fname, fty))| {
+                        let set_ident = rust_ident(&format!("set_{fname}"));
+                        let val_ty = render_rooted_ty(crate_root, style, fty);
+                        quote! {
+                            #[inline]
+                            pub fn #set_ident<__G: ::core::convert::AsMut<::baml_native_rt::Gc<'s>>>(
+                                &self,
+                                __gc: &mut __G,
+                                __val: #val_ty,
+                            ) -> &Self {
+                                let __gc = __gc.as_mut();
+                                let __ctx = unsafe { ::baml_native_rt::__glue::gc_ctx_ptr(__gc) };
+                                let __raw = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx) };
+                                unsafe { ::baml_native_rt::__glue::set_instance_field_slot(__gc, self.slot, #idx, __raw) };
+                                self
+                            }
+                        }
+                    });
+
+                    quote! {
+                        #alloc_fn
+
+                        #[derive(Clone, Copy)]
+                        pub struct Fields<'a>(::baml_native_rt::Ref<'a, Instance>);
+
+                        #[inline]
+                        pub const fn fields<'a>(val: ::baml_native_rt::Ref<'a, Instance>) -> Fields<'a> {
+                            Fields(val)
+                        }
+
+                        impl<'a> Fields<'a> {
+                            #fields_new_fn
+                            #fields_as_ref_fn
+                            #(#getter_fns)*
+                        }
+
+                        pub struct SetFields<'s> {
+                            slot: usize,
+                            _marker: ::core::marker::PhantomData<(*mut (), &'s ())>,
+                        }
+
+                        #[inline]
+                        pub fn set_fields<'s>(inst: &::baml_native_rt::Root<'s, Instance>) -> SetFields<'s> {
+                            SetFields {
+                                slot: unsafe { ::baml_native_rt::__glue::root_slot(inst) },
+                                _marker: ::core::marker::PhantomData,
+                            }
+                        }
+
+                        impl<'s> SetFields<'s> {
+                            #(#setter_fns)*
                         }
                     }
                 });
@@ -1155,8 +1821,18 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                         }
                     }
                 };
+                let serde_attrs = (!plan.is_stdlib).then(|| {
+                    quote! {
+                        #[cfg_attr(
+                            feature = "serde",
+                            derive(::baml_native_rt::serde::Serialize, ::baml_native_rt::serde::Deserialize)
+                        )]
+                        #[cfg_attr(feature = "serde", serde(crate = "::baml_native_rt::serde"))]
+                    }
+                });
                 items.push(quote! {
                     #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+                    #serde_attrs
                     #repr_attr
                     pub enum #enum_ident {
                         #(#var_idents,)*
@@ -1242,7 +1918,12 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                 variants,
             } => {
                 let enum_ident = rust_ident(&path.name);
-                items.push(render_literal_enum(&enum_ident, runtime_name, variants));
+                items.push(render_literal_enum(
+                    &enum_ident,
+                    runtime_name,
+                    variants,
+                    !plan.is_stdlib,
+                ));
             }
             PlannedTypeDef::LiteralUnit {
                 path,
@@ -1250,14 +1931,34 @@ fn render_common_node(crate_root: &TokenStream, node: &CommonModuleNode<'_>) -> 
                 value,
             } => {
                 let struct_ident = rust_ident(&path.name);
-                items.push(render_literal_unit(&struct_ident, runtime_name, value));
+                items.push(render_literal_unit(
+                    &struct_ident,
+                    runtime_name,
+                    value,
+                    !plan.is_stdlib,
+                ));
+            }
+            PlannedTypeDef::ConcreteUnion {
+                path,
+                runtime_name,
+                variants,
+            } => {
+                let enum_ident = rust_ident(&path.name);
+                items.push(render_concrete_union(
+                    crate_root,
+                    plan,
+                    style,
+                    &enum_ident,
+                    runtime_name,
+                    variants,
+                ));
             }
         }
     }
 
     for (sub_name, sub_node) in &node.submodules {
         let sub_ident = rust_ident(sub_name);
-        let sub_body = render_common_node(crate_root, sub_node);
+        let sub_body = render_common_node(crate_root, plan, style, sub_node);
         items.push(quote! {
             pub mod #sub_ident {
                 #sub_body

@@ -22,7 +22,10 @@ use crate::{
         CallMode, CratePlan, PlannedRustFn, PlannedTy, RustWorkspacePlan, ThrowsPlan, TraitOwner,
         TraitPlan,
     },
-    ty_render::{needs_custom_marshal, render_from_raw_expr, render_to_raw_expr, render_type_path},
+    ty_render::{
+        MarshalContext, needs_custom_marshal, render_from_raw_expr, render_to_raw_expr,
+        render_type_path,
+    },
 };
 
 /// Emit `generated/glue_<crate>/Cargo.toml`.
@@ -56,13 +59,14 @@ pub(crate) fn emit_glue_cargo_toml(
 }
 
 /// Emit `generated/glue_<crate>/src/lib.rs`.
-pub(crate) fn emit_glue_lib_rs(crate_plan: &CratePlan) -> String {
+pub(crate) fn emit_glue_lib_rs(crate_plan: &CratePlan, is_stdlib: bool) -> String {
     emit_glue_lib_rs_with_roots(
         crate_plan,
         &quote! { ::baml_bindings },
         &quote! { ::baml_user_crate },
         false,
         false,
+        is_stdlib,
     )
 }
 
@@ -74,6 +78,7 @@ pub(crate) fn emit_glue_lib_rs_with_roots(
     user_root: &TokenStream,
     allow_workspace_lints: bool,
     emit_backing_impls: bool,
+    is_stdlib: bool,
 ) -> String {
     let mut backing_impls: Vec<TokenStream> = Vec::new();
     if emit_backing_impls {
@@ -91,7 +96,7 @@ pub(crate) fn emit_glue_lib_rs_with_roots(
     let mut shims: Vec<TokenStream> = Vec::new();
     for tp in &crate_plan.traits {
         for func in &tp.methods {
-            shims.push(emit_shim(tp, func, bindings_root, user_root));
+            shims.push(emit_shim(tp, func, bindings_root, user_root, is_stdlib));
         }
     }
 
@@ -147,16 +152,21 @@ fn emit_shim(
     func: &PlannedRustFn,
     bindings_root: &TokenStream,
     user_root: &TokenStream,
+    is_stdlib: bool,
 ) -> TokenStream {
     let sym_ident = rust_ident(&func.symbol_name);
     let method_ident = rust_ident(&func.name);
+
+    let natives_ident = rust_ident(if is_stdlib { "Natives" } else { "Functions" });
+    let ns_trait_ident = rust_ident(if is_stdlib { "Rust" } else { "Functions" });
+    let cls_trait_ident = rust_ident(if is_stdlib { "Rust" } else { "Methods" });
 
     let (impl_type_path, trait_path) = match &tp.owner {
         TraitOwner::Namespace(ns) => {
             let mods = ns.iter().map(|m| rust_ident(m));
             (
-                quote! { #user_root::Natives },
-                quote! { #bindings_root #(::#mods)* ::Rust },
+                quote! { #user_root::#natives_ident },
+                quote! { #bindings_root #(::#mods)* ::#ns_trait_ident },
             )
         }
         TraitOwner::Class {
@@ -169,11 +179,11 @@ fn emit_shim(
                 let mods2 = path.modules.iter().map(|m| rust_ident(m));
                 quote! { #user_root #(::#mods2)* ::#cls_ident }
             } else {
-                quote! { #user_root::Natives }
+                quote! { #user_root::#natives_ident }
             };
             (
                 impl_ty,
-                quote! { #bindings_root #(::#mods)* ::#cls_ident::Rust },
+                quote! { #bindings_root #(::#mods)* ::#cls_ident::#cls_trait_ident },
             )
         }
     };
@@ -184,6 +194,9 @@ fn emit_shim(
         CallMode::OwnedSync { bare_scalar: true } => {
             let mut ffi_params = Vec::new();
             let mut call_args = Vec::new();
+            if !is_stdlib {
+                ffi_params.push(quote! { ctx: *mut BamlCtx });
+            }
             for (idx, p) in func.params.iter().enumerate() {
                 let p_ident = rust_ident(&format!("arg_{idx}"));
                 let ffi_ty = ffi_scalar_ty(&p.ty);
@@ -196,11 +209,25 @@ fn emit_shim(
                 let ret_ty = ffi_scalar_ty(&func.return_ty);
                 quote! { -> #ret_ty }
             };
-            quote! {
-                #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(#(#ffi_params),*) #ret_sig {
-                    __glue::verify_abi_link();
-                    #qualified_call_target(#(#call_args),*)
+            if is_stdlib {
+                quote! {
+                    #[unsafe(no_mangle)]
+                    pub extern "C" fn #sym_ident(#(#ffi_params),*) #ret_sig {
+                        __glue::verify_abi_link();
+                        #qualified_call_target(#(#call_args),*)
+                    }
+                }
+            } else {
+                quote! {
+                    #[unsafe(no_mangle)]
+                    pub extern "C" fn #sym_ident(#(#ffi_params),*) #ret_sig {
+                        __glue::verify_abi_link();
+                        unsafe {
+                            __glue::catch_bare_scalar(ctx, || {
+                                #qualified_call_target(#(#call_args),*)
+                            })
+                        }
+                    }
                 }
             }
         }
@@ -223,10 +250,17 @@ fn emit_shim(
                 let raw_expr = quote! { __glue::arg(argv, #slot) };
                 match &p.ty {
                     PlannedTy::String => {
-                        prep_stmts.push(quote! {
-                            let #val_ident: ::baml_native_rt::SmallStr =
-                                __glue::snapshot_small_str(#raw_expr);
-                        });
+                        if is_stdlib {
+                            prep_stmts.push(quote! {
+                                let #val_ident: ::baml_native_rt::SmallStr =
+                                    __glue::snapshot_small_str(#raw_expr);
+                            });
+                        } else {
+                            prep_stmts.push(quote! {
+                                let #val_ident: ::baml_native_rt::StrLease =
+                                    __glue::snapshot_str_lease(#raw_expr);
+                            });
+                        }
                         call_args.push(quote! { &*#val_ident });
                     }
                     PlannedTy::Uint8Array => {
@@ -249,12 +283,12 @@ fn emit_shim(
                         call_args.push(quote! { &*#val_ident });
                     }
                     _ => {
-                        let dec = render_from_raw_expr(
-                            &p.ty,
-                            Some(user_root),
-                            &quote! { ctx },
-                            &raw_expr,
-                        );
+                        let mctx = MarshalContext::Glue {
+                            bindings_root,
+                            user_root,
+                            is_stdlib,
+                        };
+                        let dec = render_from_raw_expr(&p.ty, mctx, &quote! { ctx }, &raw_expr);
                         prep_stmts.push(quote! {
                             let #val_ident = #dec;
                         });
@@ -272,6 +306,11 @@ fn emit_shim(
             };
 
             let is_throwing = !matches!(func.throws, ThrowsPlan::Never);
+            let mctx = MarshalContext::Glue {
+                bindings_root,
+                user_root,
+                is_stdlib,
+            };
             let ret_stmt = match (func.returns_own_rust_class, is_throwing) {
                 (true, false) => {
                     let cls_sym = rust_ident(
@@ -305,7 +344,7 @@ fn emit_shim(
                     if needs_custom_marshal(&func.return_ty) {
                         let enc = render_to_raw_expr(
                             &func.return_ty,
-                            Some(user_root),
+                            mctx,
                             &quote! { ctx },
                             &quote! { res },
                         );
@@ -325,7 +364,7 @@ fn emit_shim(
                     if needs_custom_marshal(&func.return_ty) {
                         let enc = render_to_raw_expr(
                             &func.return_ty,
-                            Some(user_root),
+                            mctx,
                             &quote! { __ctx },
                             &quote! { __val },
                         );
@@ -363,6 +402,11 @@ fn emit_shim(
             let mut prep_stmts = Vec::new();
             let mut call_args = Vec::new();
             let mut slot = 0usize;
+            let mctx = MarshalContext::Glue {
+                bindings_root,
+                user_root,
+                is_stdlib,
+            };
 
             if func.is_rust_class_self_method {
                 prep_stmts.push(quote! {
@@ -376,10 +420,26 @@ fn emit_shim(
             for (idx, p) in func.params.iter().enumerate() {
                 let val_ident = rust_ident(&format!("val_{idx}"));
                 let raw_expr = quote! { __glue::arg(argv, #slot) };
-                let dec = render_from_raw_expr(&p.ty, Some(user_root), &quote! { ctx }, &raw_expr);
-                prep_stmts.push(quote! {
-                    let #val_ident = #dec;
-                });
+                match &p.ty {
+                    PlannedTy::String if !is_stdlib => {
+                        prep_stmts.push(quote! {
+                            let #val_ident: ::baml_native_rt::StrLease =
+                                __glue::snapshot_str_lease(#raw_expr);
+                        });
+                    }
+                    PlannedTy::Uint8Array if !is_stdlib => {
+                        prep_stmts.push(quote! {
+                            let #val_ident: ::baml_native_rt::BytesLease =
+                                __glue::borrow_bytes(#raw_expr);
+                        });
+                    }
+                    _ => {
+                        let dec = render_from_raw_expr(&p.ty, mctx, &quote! { ctx }, &raw_expr);
+                        prep_stmts.push(quote! {
+                            let #val_ident = #dec;
+                        });
+                    }
+                }
                 call_args.push(quote! { #val_ident });
                 slot += 1;
             }
@@ -420,7 +480,7 @@ fn emit_shim(
                     if needs_custom_marshal(&func.return_ty) {
                         let enc = render_to_raw_expr(
                             &func.return_ty,
-                            Some(user_root),
+                            mctx,
                             &quote! { __ctx },
                             &quote! { __val },
                         );
@@ -445,7 +505,7 @@ fn emit_shim(
                     if needs_custom_marshal(&func.return_ty) {
                         let enc = render_to_raw_expr(
                             &func.return_ty,
-                            Some(user_root),
+                            mctx,
                             &quote! { __ctx },
                             &quote! { __val },
                         );

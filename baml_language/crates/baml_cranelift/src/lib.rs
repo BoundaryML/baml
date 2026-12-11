@@ -112,6 +112,17 @@ pub struct CompileOptions {
     pub emit_disassembly: bool,
 }
 
+/// A reachable BEP-092 `rust "<crate>"` target required to link a compiled object.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct NeededRustCrate {
+    /// `true` when declared in a language/stdlib package (`PackageKind::Language(_)`).
+    pub is_stdlib: bool,
+    /// Display name of the declaring BAML package.
+    pub package_name: String,
+    /// Effective Rust crate name (`"default"` when omitted on the declaration).
+    pub crate_name: String,
+}
+
 /// In-memory relocatable native object file produced by [`compile`].
 #[derive(Debug, Clone)]
 pub struct NativeObject {
@@ -124,16 +135,29 @@ pub struct NativeObject {
     pub target: TargetTriple,
     /// Total number of compiled functions emitted (BAML functions + lambdas + stubs).
     pub functions: usize,
-    /// `true` iff any reachable `rust "<crate>"` function requires an async I/O
+    /// `true` iff any reachable stdlib `rust "<crate>"` function requires an async I/O
     /// stdlib crate (`std_fs`, `std_net`, `std_process`, `std_http`, or `std_ws`).
     pub needs_io_runtime: bool,
-    /// Sorted set of BEP-092 `rust "<crate>"` crate names referenced by reachable
-    /// `rust function`s (`"default"` when unspecified).
+    /// Sorted set of stdlib BEP-092 `rust "<crate>"` crate names referenced by
+    /// reachable stdlib `rust function`s.
     pub needed_rust_crates: std::collections::BTreeSet<String>,
+    /// Sorted list of all reachable BEP-092 `rust "<crate>"` targets (stdlib and user)
+    /// carrying package provenance.
+    pub needed_rust_crate_targets: Vec<NeededRustCrate>,
     /// Optional concatenated CLIF IR dump when [`CompileOptions::emit_clif`] is set.
     pub clif: Option<String>,
     /// Optional concatenated disassembly when [`CompileOptions::emit_disassembly`] is set.
     pub disassembly: Option<String>,
+}
+
+impl NativeObject {
+    /// Returns all reachable non-stdlib (user/dependency) BEP-092 Rust crate targets.
+    pub fn needed_user_rust_crates(&self) -> Vec<&NeededRustCrate> {
+        self.needed_rust_crate_targets
+            .iter()
+            .filter(|c| !c.is_stdlib)
+            .collect()
+    }
 }
 
 /// Diagnostic payload for an unsupported MIR construct encountered during lowering.
@@ -2723,6 +2747,96 @@ mod tests {
                         err.to_string()
                             .contains("duplicate native descriptor symbol")
                     );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn elf_pic_objects_have_no_non_pic_relocations_or_readonly_relocs() {
+        use cranelift_object::object::{
+            self, Object, ObjectSection, RelocationFlags, SectionFlags,
+        };
+
+        let program = atomic_slots_program();
+        let roots = CompileRoots::root_package(&program);
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: false,
+        };
+        let pack = PackMode::Single {
+            func_index: 0,
+            display_name: "exercise_atomics".to_string(),
+        };
+
+        let emit_dir = std::env::var_os("BAML_SPIKE_EMIT_DIR").map(std::path::PathBuf::from);
+
+        for triple in [
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+            "x86_64-unknown-linux-gnu",
+            "aarch64-unknown-linux-gnu",
+            "x86_64-apple-darwin",
+        ] {
+            for (mode_name, pack_opt) in [("lib", None), ("exe", Some(&pack))] {
+                let native = compile(
+                    &program,
+                    &roots,
+                    pack_opt,
+                    &TargetTriple(triple.to_string()),
+                    &opts,
+                )
+                .unwrap_or_else(|e| panic!("compile {triple} ({mode_name}) failed: {e}"));
+
+                if let Some(dir) = &emit_dir {
+                    std::fs::create_dir_all(dir).expect("create emit dir");
+                    std::fs::write(
+                        dir.join(format!("cranelift_{triple}_{mode_name}.o")),
+                        &native.object,
+                    )
+                    .expect("write .o");
+                }
+
+                if triple.contains("linux") {
+                    let parsed = object::File::parse(&*native.object).expect("parse ELF");
+                    for section in parsed.sections() {
+                        let name = section.name().unwrap_or("<unnamed>");
+                        let is_writable = match section.flags() {
+                            SectionFlags::Elf { sh_flags, .. } => {
+                                (sh_flags & object::elf::SHF_WRITE) != object::elf::SectionFlags(0)
+                            }
+                            _ => false,
+                        };
+                        let is_exec = match section.flags() {
+                            SectionFlags::Elf { sh_flags, .. } => {
+                                (sh_flags & object::elf::SHF_EXECINSTR)
+                                    != object::elf::SectionFlags(0)
+                            }
+                            _ => false,
+                        };
+                        for (_off, reloc) in section.relocations() {
+                            if let RelocationFlags::Elf { r_type } = reloc.flags() {
+                                // Check for non-PIC relocations in .text (e.g. R_X86_64_32, R_X86_64_32S).
+                                if triple.starts_with("x86_64-") && is_exec {
+                                    assert!(
+                                        r_type != object::elf::R_X86_64_32
+                                            && r_type != object::elf::R_X86_64_32S,
+                                        "non-PIC x86_64 relocation r_type={r_type} in executable section {name} for {triple} ({mode_name})"
+                                    );
+                                }
+                                // Check for absolute pointer relocations in non-writable sections (TEXTREL in -shared!).
+                                if !is_writable && !is_exec && name.starts_with(".rodata") {
+                                    assert!(
+                                        r_type != object::elf::R_X86_64_64
+                                            && r_type != object::elf::R_AARCH64_ABS64,
+                                        "absolute relocation r_type={r_type} inside read-only section `{name}` for {triple} ({mode_name}) — breaks ld.lld -shared -z text!"
+                                    );
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

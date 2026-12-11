@@ -96,6 +96,14 @@ Shutdown options:
 
           [default: 15s]
 
+Build options:
+      --native
+          Compile and run natively via Cranelift (AOT) instead of the VM
+
+      --allow-todo
+          Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
+          written (requires `--native`)
+
 Global options:
       --project-dir <PATH>
           Discover the BAML project from this path

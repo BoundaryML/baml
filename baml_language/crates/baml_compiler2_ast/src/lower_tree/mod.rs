@@ -25,7 +25,7 @@ pub mod templates;
 pub mod types;
 
 pub use body::lower_body;
-pub use items::{TestDecl, lower_file, test_decls};
+pub use items::{TestDecl, lower_file, lower_file_with_stdlib, test_decls};
 
 /// A read-only view of the tree being lowered: the lookups every lowering
 /// function needs, named for what they return.
