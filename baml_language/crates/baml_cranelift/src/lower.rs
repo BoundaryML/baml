@@ -2424,6 +2424,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
                 Ok(self.read_local_i64(*l))
             }
+            Operand::Copy(place) | Operand::Move(place) if matches!(place, Place::Field { .. }) => {
+                self.read_field_payload(place, types::I64, unwind)
+            }
             _ => {
                 let v = self.lower_operand(op, unwind)?;
                 Ok(self.unpack_known_scalar(v))
@@ -2440,6 +2443,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Operand::Constant(Constant::Float(f)) => Ok(self.builder.ins().f64const(*f)),
             Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
                 Ok(self.read_local_f64(*l))
+            }
+            Operand::Copy(place) | Operand::Move(place) if matches!(place, Place::Field { .. }) => {
+                self.read_field_payload(place, types::F64, unwind)
             }
             _ => {
                 let v = self.lower_operand(op, unwind)?;
@@ -2884,6 +2890,36 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(done_bb);
     }
 
+    /// Reads only the payload word of the class field `place`, for a reader
+    /// that already treats the field as a known `int`, `float` or `bool`.
+    /// Such a reader never looks at the header (see `unpack_known_scalar`),
+    /// and an aligned 8-byte load is single-copy atomic, so this yields the
+    /// same payload the 16-byte load would: the payload of some value a writer
+    /// stored, never a torn one. The loaded word is a scalar, not a heap
+    /// pointer, so nothing here is live across a safepoint.
+    fn read_field_payload(
+        &mut self,
+        place: &Place,
+        ty: ir::Type,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<ir::Value, UnsupportedMir> {
+        let Place::Field { base, field } = place else {
+            unreachable!("read_field_payload takes a field place");
+        };
+        let base_val = self.read_place(base, unwind)?;
+        let off = self.compute_field_byte_offset(base_val, base, *field);
+        Ok(self.no_safepoint(|ns| {
+            let (_, base_ptr) = ns.unpack_val(base_val);
+            let field_addr = ns.ins().iadd(base_ptr, off);
+            ns.ins().load(
+                ty,
+                MemFlagsData::trusted(),
+                field_addr,
+                i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+            )
+        }))
+    }
+
     /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
     /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
     /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load,
@@ -3065,6 +3101,32 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         match rvalue {
+            Rvalue::Use(op @ (Operand::Copy(place) | Operand::Move(place)))
+                if matches!(place, Place::Field { .. }) =>
+            {
+                let dest_local = match dest_place {
+                    Some(Place::Local(l)) => Some(self.local_vars[l.0]),
+                    _ => None,
+                };
+                match dest_local {
+                    Some(LocalVar::Int(_)) => Ok(LoweredVal::Int(self.read_field_payload(
+                        place,
+                        types::I64,
+                        unwind,
+                    )?)),
+                    Some(LocalVar::Bool(_)) => Ok(LoweredVal::Bool(self.read_field_payload(
+                        place,
+                        types::I64,
+                        unwind,
+                    )?)),
+                    Some(LocalVar::Float(_)) => Ok(LoweredVal::Float(self.read_field_payload(
+                        place,
+                        types::F64,
+                        unwind,
+                    )?)),
+                    _ => self.lower_operand_val(op, unwind),
+                }
+            }
             Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
                 self.lower_operand_val(op, unwind)
             }
