@@ -145,31 +145,58 @@ impl Deref for SharedStr {
     }
 }
 
-impl From<&str> for SharedStr {
+impl SharedStr {
+    /// The concatenation of `parts`, which together hold `char_len`
+    /// characters. The text is copied once, and nothing is counted.
     #[expect(unsafe_code)]
-    fn from(text: &str) -> Self {
-        let char_len = text.chars().count() as u64;
+    pub fn from_parts(parts: &[&str], char_len: usize) -> Self {
+        let byte_len = parts
+            .iter()
+            .try_fold(0usize, |total, part| total.checked_add(part.len()))
+            .expect("string length overflow");
+        debug_assert_eq!(
+            char_len,
+            parts.iter().map(|part| part.chars().count()).sum::<usize>(),
+            "the character count of the parts"
+        );
         // What `repr(C)` gives a `SharedStrInner`: the count of characters,
         // the text after it, then padding up to the alignment of the count.
         let (layout, _) = Layout::new::<u64>()
-            .extend(Layout::for_value(text))
+            .extend(Layout::array::<u8>(byte_len).expect("string length overflow"))
             .expect("an allocation is at most `isize::MAX` bytes");
-        // SAFETY: the layout is that of a `SharedStrInner` whose text is as
-        // long as `text`, and both of its fields are written.
+        // SAFETY: the layout is that of a `SharedStrInner` whose text is
+        // `byte_len` bytes long, both of its fields are written, and the parts
+        // fill exactly `byte_len` bytes. Concatenated UTF-8 is UTF-8.
         Self(unsafe {
             ThinArc::new_with(
-                text.len(),
+                byte_len,
                 layout.pad_to_align(),
                 |uninit: *mut SharedStrInner| {
-                    (&raw mut (*uninit).char_len).write(char_len);
-                    ptr::copy_nonoverlapping(
-                        text.as_ptr(),
-                        (&raw mut (*uninit).text).cast::<u8>(),
-                        text.len(),
-                    );
+                    (&raw mut (*uninit).char_len).write(char_len as u64);
+                    let mut dst = (&raw mut (*uninit).text).cast::<u8>();
+                    for part in parts {
+                        ptr::copy_nonoverlapping(part.as_ptr(), dst, part.len());
+                        dst = dst.add(part.len());
+                    }
                 },
             )
         })
+    }
+}
+
+impl From<&str> for SharedStr {
+    fn from(text: &str) -> Self {
+        Self::from_parts(&[text], count_chars(text))
+    }
+}
+
+/// The number of characters in `text`. ASCII text, the common case, is
+/// checked a word at a time and counts as its length.
+pub fn count_chars(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.chars().count()
     }
 }
 

@@ -67,6 +67,7 @@ pub(crate) struct RuntimeFuncs {
     pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
+    pub string_concat_n: RuntimeCallSpec,
     pub string_len: RuntimeCallSpec,
     pub string_byte_len: RuntimeCallSpec,
     pub string_slice: RuntimeCallSpec,
@@ -375,6 +376,7 @@ impl RuntimeFuncs {
             )?,
 
             string_concat: decl("baml_rt_string_concat", &[p, p, p, p, p, p], None, true)?,
+            string_concat_n: decl("baml_rt_string_concat_n", &[p, p, p, p], None, true)?,
             string_len: decl("baml_rt_string_len", &[p, p], Some(p), false)?,
             string_byte_len: decl("baml_rt_string_byte_len", &[p, p], Some(p), false)?,
             string_slice: decl("baml_rt_string_slice", &[p, p, p, p, p, p], None, true)?,
@@ -707,6 +709,7 @@ impl RuntimeFuncs {
             &self.safepoint_poll,
             &self.driver_resume,
             &self.string_concat,
+            &self.string_concat_n,
             &self.string_len,
             &self.string_byte_len,
             &self.string_slice,

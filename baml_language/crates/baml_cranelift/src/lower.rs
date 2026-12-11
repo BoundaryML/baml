@@ -3171,14 +3171,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 for op in operands {
                     vals.push(self.lower_operand(op, unwind)?);
                 }
-                let mut acc = vals[0];
-                for &rhs in &vals[1..] {
-                    acc = self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
-                        &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
-                    );
-                }
-                Ok(acc)
+                // One call copies every part once into the result.
+                Ok(self.call_rt_out(
+                    self.symbols.runtime.string_concat_n.call_target(),
+                    &[RtArg::Mutator, RtArg::ValSliceWithLen(&vals)],
+                ))
             }
             Rvalue::Array(elem_ty, elems) => {
                 let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;
