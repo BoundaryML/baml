@@ -1214,9 +1214,15 @@
             (result Reg (a64_sdiv ty valid_x32 y32)))
         result))
 
+;; With `sdiv_unchecked`, the embedder has already checked the divisor for
+;; zero and `INT_MIN / -1` keeps the hardware result (`INT_MIN`), so the
+;; division is the bare instruction.
+(rule sdiv_unchecked_64 2 (lower (and (use_sdiv_unchecked) (sdiv $I64 x y)))
+      (a64_sdiv $I64 (put_in_reg x) (put_in_reg y)))
+
 ;; Special case for `sdiv` where no checks are needed due to division by a
 ;; constant meaning the checks are always passed.
-(rule sdiv_safe_divisor_i64 2 (lower (sdiv $I64 x (iconst _ imm)))
+(rule sdiv_safe_divisor_i64 3 (lower (sdiv $I64 x (iconst _ imm)))
       (if-let y (safe_divisor_from_imm64 $I64 imm))
       (a64_sdiv $I64 (put_in_reg_sext64 x) (imm $I64 (ImmExtend.Sign) y)))
 
@@ -1255,6 +1261,15 @@
             (y64 Reg (put_nonzero_in_reg y (ExtType.Unsigned) ty))
             (div Reg (a64_udiv ty x64 y64))
             (result Reg (msub ty div y64 x64)))
+        result))
+
+;; With `sdiv_unchecked`, the embedder has already checked the divisor for
+;; zero (`INT_MIN % -1` is 0 with the hardware `sdiv` and `msub`).
+(rule srem_unchecked_64 1 (lower (and (use_sdiv_unchecked) (srem $I64 x y)))
+      (let ((x64 Reg (put_in_reg x))
+            (y64 Reg (put_in_reg y))
+            (div Reg (a64_sdiv $I64 x64 y64))
+            (result Reg (msub $I64 div y64 x64)))
         result))
 
 (rule srem_64 (lower (srem $I64 x y))

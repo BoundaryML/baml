@@ -117,6 +117,15 @@ workspace so upstream formatting and lints stay isolated.
 - `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
   - `brif (icmp slt x, 0)` on `i64` lowers to `tbnz x, #63` and `brif (icmp sge x, 0)` to `tbz x, #63`.
 
+## Patch 7: AArch64 `sdiv_unchecked`
+
+- `vendor/cranelift-codegen-meta/src/isa/arm64.rs`
+  - Added boolean ISA setting `sdiv_unchecked` (default `false`).
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`, `lower/isle.rs`
+  - Added the `use_sdiv_unchecked` extractor.
+- `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
+  - With the setting, `sdiv.i64` and `srem.i64` lower to the bare `sdiv` (and `msub`) with no zero-divisor trap and no `INT_MIN / -1` trap; the embedder checks the divisor for zero itself, and `INT_MIN / -1` returns the hardware result (`INT_MIN`). `sdiv_safe_divisor_i64` moves to priority 3 so a constant divisor still takes its rule first.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

@@ -2207,6 +2207,9 @@
 (decl use_lse2 () Inst)
 (extern extractor use_lse2 use_lse2)
 
+(decl use_sdiv_unchecked () Inst)
+(extern extractor use_sdiv_unchecked use_sdiv_unchecked)
+
 (decl pure mem_flags_relaxed (MemFlagsData) bool)
 (extern constructor mem_flags_relaxed mem_flags_relaxed)
 

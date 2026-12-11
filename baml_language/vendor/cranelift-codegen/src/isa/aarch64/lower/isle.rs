@@ -187,6 +187,14 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         }
     }
 
+    fn use_sdiv_unchecked(&mut self, _: Inst) -> Option<()> {
+        if self.backend.isa_flags.sdiv_unchecked() {
+            Some(())
+        } else {
+            None
+        }
+    }
+
     fn mem_flags_relaxed(&mut self, flags: MemFlagsData) -> bool {
         flags.relaxed()
     }
