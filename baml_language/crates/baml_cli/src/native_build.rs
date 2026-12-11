@@ -752,7 +752,14 @@ fn resolve_patch_dep_path(dep_val: &mut toml::Value, manifest_dir: Option<&Path>
                 .unwrap_or(joined)
         }
     });
-    *raw_path = abs.to_string_lossy().replace('\\', "/");
+    #[cfg(windows)]
+    {
+        *raw_path = abs.to_string_lossy().replace('\\', "/");
+    }
+    #[cfg(not(windows))]
+    {
+        *raw_path = abs.to_string_lossy().into_owned();
+    }
 }
 
 fn merge_patch_sections(entries: &[(&str, Option<&Path>, String)]) -> Result<Option<String>> {
@@ -1339,10 +1346,11 @@ mod tests {
         .unwrap()
         .unwrap();
 
-        let expected_foo = fs::canonicalize(&shared_foo)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/");
+        let expected_foo_path = fs::canonicalize(&shared_foo).unwrap();
+        #[cfg(windows)]
+        let expected_foo = expected_foo_path.to_string_lossy().replace('\\', "/");
+        #[cfg(not(windows))]
+        let expected_foo = expected_foo_path.to_string_lossy().into_owned();
         assert!(merged.contains(&expected_foo), "{merged}");
         assert!(
             merged.contains("https://example.com/bar.git"),
