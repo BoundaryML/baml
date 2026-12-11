@@ -491,20 +491,77 @@ impl<T> ArenaList<T> {
     }
 }
 
+/// A value that may be absent, laid out the same by every compiler: a byte
+/// that says whether it is there, then the value. An `Option` has no such
+/// guarantee unless the value has a spare bit pattern the language promises.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(C, u8)]
+pub enum ArenaOption<T> {
+    #[default]
+    None,
+    Some(T),
+}
+
+impl<T> ArenaOption<T> {
+    pub const fn as_option(&self) -> Option<&T> {
+        match self {
+            Self::None => None,
+            Self::Some(value) => Some(value),
+        }
+    }
+
+    pub const fn is_some(&self) -> bool {
+        matches!(self, Self::Some(_))
+    }
+}
+
+impl<T: Copy> ArenaOption<T> {
+    pub const fn get(self) -> Option<T> {
+        match self {
+            Self::None => None,
+            Self::Some(value) => Some(value),
+        }
+    }
+}
+
+impl<T> From<Option<T>> for ArenaOption<T> {
+    fn from(option: Option<T>) -> Self {
+        match option {
+            None => Self::None,
+            Some(value) => Self::Some(value),
+        }
+    }
+}
+
+/// One entry of an [`ArenaMap`]. Not a tuple, which the compiler lays out
+/// as it likes.
+#[derive(Clone, Copy, Debug)]
+#[repr(C)]
+pub struct MapEntry<K, V> {
+    pub key: K,
+    pub value: V,
+}
+
+impl<K, V> From<(K, V)> for MapEntry<K, V> {
+    fn from((key, value): (K, V)) -> Self {
+        Self { key, value }
+    }
+}
+
 // TODO: this is a terrible `O(n)` implementation that should be fixed
 #[repr(transparent)]
-pub struct ArenaMap<K, V>(ArenaList<(K, V)>);
+pub struct ArenaMap<K, V>(ArenaList<MapEntry<K, V>>);
 
 impl<K, V> ArenaMap<K, V> {
     pub const fn empty() -> Self {
         Self(ArenaList::empty())
     }
 
-    pub const fn from_list(list: ArenaList<(K, V)>) -> Self {
+    pub const fn from_list(list: ArenaList<MapEntry<K, V>>) -> Self {
         Self(list)
     }
 
-    pub const fn as_list(&self) -> &ArenaList<(K, V)> {
+    pub const fn as_list(&self) -> &ArenaList<MapEntry<K, V>> {
         &self.0
     }
 
@@ -516,7 +573,7 @@ impl<K, V> ArenaMap<K, V> {
         self.0.is_empty()
     }
 
-    pub fn entries<'a>(&'a self, arena: &'a PackageArena) -> Option<&'a [(K, V)]> {
+    pub fn entries<'a>(&'a self, arena: &'a PackageArena) -> Option<&'a [MapEntry<K, V>]> {
         arena.list_to_ref(&self.0)
     }
 
@@ -527,7 +584,7 @@ impl<K, V> ArenaMap<K, V> {
     /// The backing [`PackageArena`] must remain live and immutable for the
     /// lifetime of the returned reference.
     #[expect(unsafe_code)]
-    pub const unsafe fn as_slice_unchecked(&self) -> &[(K, V)] {
+    pub const unsafe fn as_slice_unchecked(&self) -> &[MapEntry<K, V>] {
         // SAFETY: caller's contract.
         unsafe { self.0.as_slice_unchecked() }
     }

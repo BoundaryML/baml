@@ -1142,7 +1142,8 @@ impl Heap {
                 {
                     continue;
                 }
-                if let Some(cleanup_idx) = unsafe { *inst.as_ref().class().as_ref().cleanup() } {
+                if let Some(cleanup_idx) = unsafe { inst.as_ref().class().as_ref().cleanup().get() }
+                {
                     self.finalizer_queue.push_locked(&mut fq, inst, cleanup_idx);
                 }
             }

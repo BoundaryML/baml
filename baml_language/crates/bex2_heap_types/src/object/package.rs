@@ -1,9 +1,9 @@
 use crate::{
     ClassObject, EnumObject, ImplRuleObject, InterfaceObject, Object, ObjectHeader, ObjectLayout,
     RawFunctionObject, SharedStr, ThinPtr, TypeAliasObject, Value,
+    arena::ArenaOption,
     arena::{ArenaList, ArenaMap, PackageArena},
 };
-
 #[repr(C, align(16))]
 pub struct PackageObject {
     pub(crate) header: ObjectHeader,
@@ -23,9 +23,9 @@ pub struct PackageObject {
     /// Static global variable slots indexing into per-`Runtime` GC-traced `Runtime::globals`.
     pub global_slots: ArenaMap<LocalName, u32>,
     /// TODO: surface for dependent compilers
-    pub surface: Option<()>,
+    pub surface: ArenaOption<()>,
     /// TODO: telemetry metadata BEP-085 look at `bex_vm_types`
-    pub metadata: Option<()>,
+    pub metadata: ArenaOption<()>,
 }
 
 impl PackageObject {
@@ -44,8 +44,8 @@ impl PackageObject {
         type_aliases: ArenaMap<LocalName, ThinPtr<TypeAliasObject>>,
         global_consts: ArenaMap<LocalName, Value>,
         global_slots: ArenaMap<LocalName, u32>,
-        surface: Option<()>,
-        metadata: Option<()>,
+        surface: ArenaOption<()>,
+        metadata: ArenaOption<()>,
     ) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Package),

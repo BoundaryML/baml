@@ -23,7 +23,7 @@ use bex2_heap::{
     rust_instance_to_value,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
+    ArenaList, ArenaMap, ArenaOption, CalleeLayout, CellObject, ClassAttributes, ClassField,
     ClassFieldAttributes, ClassKind, ClassObject, EntryPoint, EnumObject, FunctionIdentity, Object,
     ObjectLayout, OpaqueBexTask, PackageKind, PackageObject, RawFunctionObject,
     RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
@@ -42,6 +42,18 @@ use crate::{
 /// Allocates a minimal 0-field `ClassKind::RUST` sentinel [`ClassObject`] inside
 /// a dedicated [`bex2_heap_types::PackageArena`] registered on `heap`, used for
 /// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
+// BUG: this class should not exist. Every `InstanceObject` and
+// `RustInstanceObject` has a real class; this one stands in for "no class",
+// under the name of a directive that was deleted. It is given to: the driver
+// state of a resumable operation (`bex2_runtime::resumable`); a raw
+// semaphore permit and an atomic block's ticket (`alloc_rust_handle(None,
+// ..)` and `alloc_rust_arc(None, ..)` in `bex2_scheduler`); and any Rust
+// instance made with a null class, which `bex2_runtime::native_abi` and
+// the scheduler's other allocations are handed when compiled code passes
+// none (`optional_class_ptr` in `baml_cranelift`). Each needs a class of
+// its own (the permit probably the class the guarded permits already
+// have), a null class should be refused, and `alloc_rust_handle` and
+// `alloc_rust_arc` should then take a class and not an `Option`.
 fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(0);
     let mut sizer = PackageArenaSizer::new();
@@ -63,7 +75,7 @@ fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
         (&raw mut (*prefix).namespace_path).write(None);
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -117,7 +129,7 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
         (&raw mut (*prefix).package).write(None);
         (&raw mut (*prefix).namespace_path).write(Some(SharedStr::from(ns)));
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
+        (&raw mut (*prefix).cleanup).write(ArenaOption::None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -389,8 +401,8 @@ impl Runtime {
             ArenaMap::empty(),
             ArenaMap::empty(),
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let type_args = builder.write_slice((0..type_arg_count).map(|_| RawFunctionTypeParam {
             name: SharedStr::from("T"),

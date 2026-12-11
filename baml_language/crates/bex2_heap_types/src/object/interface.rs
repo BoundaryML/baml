@@ -1,10 +1,12 @@
-use std::{num::NonZeroU32, sync::RwLock};
+use std::num::NonZeroU32;
 
 use baml_type::{StructuralInterface, TyTemplate};
 
 use crate::{
     ObjectHeader, ObjectLayout, ObjectTail, PackageObject, RawFunctionObject, SharedStr,
-    ThinAccess, ThinPtr, TypeHead, TypeTag, arena::ArenaList,
+    ThinAccess, ThinPtr, TypeHead, TypeTag,
+    arena::{ArenaList, ArenaOption},
+    ptr::AtomicOptionThinPtr,
 };
 
 /// A call of an interface method is resolved here, not on the class of the
@@ -29,12 +31,12 @@ pub struct InterfaceObject {
     /// For `pkg.path1.path2.MyInterface` this is `"path1.path2"`
     pub namespace_path: Option<SharedStr>,
     pub static_rules: ArenaList<ImplRuleObject>,
-    pub dynamic_rules: RwLock<Option<ThinPtr<ImplRuleTableObject>>>,
+    pub dynamic_rules: AtomicOptionThinPtr<ImplRuleTableObject>,
     pub method_count: u32,
     /// Language structural default kind (`ToString`, `ToJson`, `FromJson`, `Equals`,
-    /// `Hash`, `Compare`), if this interface provides a runtime structural fallback.
-    /// Occupies the existing 4-byte padding hole after `method_count` (0 bytes added).
-    pub structural_default: Option<StructuralInterface>,
+    /// `Compare`), if this interface provides a runtime structural fallback.
+    /// Fits in the padding after `method_count` (0 bytes added).
+    pub structural_default: ArenaOption<StructuralInterface>,
     /// Length is `method_count`, in declaration order. A method index is a
     /// position here.
     pub methods: [InterfaceMethod],
@@ -109,7 +111,7 @@ pub struct ImplRuleObject {
     pub interface_assoc: ArenaList<AssocBinding<TyTemplate<TypeHead>>>,
     /// Indexed by the method index of the interface. `None` adopts the
     /// `default_fn` of the interface.
-    pub methods: ArenaList<Option<MethodImpl>>,
+    pub methods: ArenaList<ArenaOption<MethodImpl>>,
     /// Interface field index to the slot of the implementor.
     pub field_links: ArenaList<SlotIndex>,
 }
@@ -124,7 +126,7 @@ impl ImplRuleObject {
         generic_param_bounds: ArenaList<ArenaList<InterfaceBound>>,
         interface_args: ArenaList<TyTemplate<TypeHead>>,
         interface_assoc: ArenaList<AssocBinding<TyTemplate<TypeHead>>>,
-        methods: ArenaList<Option<MethodImpl>>,
+        methods: ArenaList<ArenaOption<MethodImpl>>,
         field_links: ArenaList<SlotIndex>,
     ) -> Self {
         Self {
@@ -142,6 +144,7 @@ impl ImplRuleObject {
     }
 }
 
+#[repr(C)]
 pub struct MethodImpl {
     pub function: ThinPtr<RawFunctionObject>,
     /// The type arguments the method was compiled against, over the type
@@ -166,12 +169,14 @@ unsafe impl ObjectTail for ImplRuleTableObject {
 }
 
 /// An associated type pinned to a type.
+#[repr(C)]
 pub struct AssocBinding<T> {
     pub member: AssocIndex,
     pub ty: T,
 }
 
 /// An interface at given arguments, with the associated types it pins.
+#[repr(C)]
 pub struct InterfaceBound<T = TyTemplate<TypeHead>> {
     pub interface: ThinPtr<InterfaceObject>,
     pub args: ArenaList<T>,

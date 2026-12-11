@@ -15,9 +15,9 @@ pub use bex2_heap::{
     truncate_class_tag, truncate_enum_tag,
 };
 use bex2_heap_types::{
-    ClassObject, EnumVariantObject, InstanceObject, Object, ObjectLayout, Ref, RustInstanceObject,
-    SmallStringObject, StringObject, StringSliceObject, ThinPtr, TruncatedTypeTag, TypeObject,
-    Value, ValueHeader, ValueHeaderFlags, ValuePayload,
+    ClassObject, EnumVariantObject, InstanceObject, MapEntry, Object, ObjectLayout, Ref,
+    RustInstanceObject, SmallStringObject, StringObject, StringSliceObject, ThinPtr,
+    TruncatedTypeTag, TypeObject, Value, ValueHeader, ValueHeaderFlags, ValuePayload,
 };
 
 // ============================================================================
@@ -239,7 +239,11 @@ pub const CLASS_HOOK_CLEANUP: &str = "$hook.cleanup";
 #[inline]
 pub unsafe fn lookup_class_hook_ptr(cls: Ref<'_, ClassObject>, name: &str) -> Option<*const u8> {
     let methods = unsafe { cls.methods().as_slice_unchecked() };
-    for (mname, fn_ptr) in methods {
+    for MapEntry {
+        key: mname,
+        value: fn_ptr,
+    } in methods
+    {
         if &**mname == name {
             return Some(unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() });
         }
@@ -254,7 +258,7 @@ pub unsafe fn lookup_class_cleanup(
     method_idx: u32,
 ) -> Option<CleanupFn> {
     let methods = unsafe { cls.methods().as_slice_unchecked() };
-    let (_, fn_ptr) = methods.get(method_idx as usize)?;
+    let fn_ptr = &methods.get(method_idx as usize)?.value;
     let p = unsafe { fn_ptr.as_ref().entry.as_ptr().as_ptr().cast_const() };
     Some(unsafe { core::mem::transmute::<*const u8, CleanupFn>(p) })
 }

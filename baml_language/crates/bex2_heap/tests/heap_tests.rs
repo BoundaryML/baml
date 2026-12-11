@@ -22,10 +22,10 @@ use bex2_heap::{
     read_string_object_str, read_string_str, rust_instance_to_value,
 };
 use bex2_heap_types::{
-    ArenaList, ArenaMap, ArrayObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
-    CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
-    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapObject,
-    Object, ObjectLayout, OpaqueBexTask, PackageArena, PackageKind, PackageObject,
+    ArenaList, ArenaMap, ArenaOption, ArrayObject, BigIntObject, BoundMethodObject, BytesObject,
+    CalleeLayout, CellObject, ClassAttributes, ClassKind, ClassObject, ClosureObject, EntryPoint,
+    FunctionIdentity, FutureObject, HostClosureObject, InstanceObject, LocalName, MapEntry,
+    MapObject, Object, ObjectLayout, OpaqueBexTask, PackageArena, PackageKind, PackageObject,
     RawFunctionObject, RawFunctionTypeParam, RealizedFunctionObject, RustInstanceData,
     RustInstanceObject, RustPayloadKind, RustPayloadVTable, SharedStr, SmallStringObject,
     StringObject, StringSliceObject, TAG_TRUNC_CLASS, ThinArc, ThinPtr, TombstoneObject,
@@ -72,7 +72,7 @@ fn build_test_class_in_arena(
         (&raw mut (*prefix).namespace_path).write(None);
         (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(cleanup);
+        (&raw mut (*prefix).cleanup).write(cleanup.into());
         (&raw mut (*prefix).attrs).write(ClassAttributes {
             description: None,
             alias: None,
@@ -142,8 +142,8 @@ fn build_test_function_in_arena(
         ArenaMap::empty(),
         ArenaMap::empty(),
         ArenaMap::empty(),
-        None,
-        None,
+        ArenaOption::None,
+        ArenaOption::None,
     ));
 
     let type_params = builder.write_slice((0..type_param_count).map(|i| RawFunctionTypeParam {
@@ -1273,7 +1273,7 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
         // plus an `ArenaDrop::list` sentinel to verify `Heap::drop` releases the arena!
         let mut sizer = PackageArenaSizer::new();
         sizer.alloc_slice::<ArenaDropCounter>(2);
-        sizer.alloc_slice::<(LocalName, Value)>(2);
+        sizer.alloc_slice::<MapEntry<LocalName, Value>>(2);
         sizer.alloc_value::<PackageObject>();
         let mut builder = PackageArenaBuilder::new(sizer.capacity());
         let arena_ptr = builder.arena_ptr();
@@ -1313,8 +1313,8 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             ArenaMap::empty(),
             global_consts,
             ArenaMap::empty(),
-            None,
-            None,
+            ArenaOption::None,
+            ArenaOption::None,
         ));
         let arena = builder.finish();
         unsafe { mutator.heap().register_owned_arena(arena, Some(pkg)) };
@@ -1336,10 +1336,10 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             let pkg_ref = pkg.as_ref();
             let entries = pkg_ref.global_consts.entries(arena_ref).unwrap();
             if s_nursery {
-                assert_ne!(entries[0].1.as_ptr().unwrap().addr(), old_s_addr);
+                assert_ne!(entries[0].value.as_ptr().unwrap().addr(), old_s_addr);
             }
             if arr_nursery {
-                assert_ne!(entries[1].1.as_ptr().unwrap().addr(), old_arr_addr);
+                assert_ne!(entries[1].value.as_ptr().unwrap().addr(), old_arr_addr);
             }
         }
 
@@ -1352,8 +1352,8 @@ fn package_arena_global_consts_are_gc_roots_and_owned_arena_releases_on_heap_dro
             let entries = pkg_ref.global_consts.entries(arena_ref).unwrap();
             assert_eq!(entries.len(), 2);
 
-            let new_s_val = entries[0].1;
-            let new_arr_val = entries[1].1;
+            let new_s_val = entries[0].value;
+            let new_arr_val = entries[1].value;
             assert_eq!(
                 read_string_str(new_s_val),
                 Some("arena-rooted-global-string-over-29-bytes")

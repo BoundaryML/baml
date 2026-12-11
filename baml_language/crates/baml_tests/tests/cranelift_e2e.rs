@@ -6223,7 +6223,7 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     assert_eq!(eq_head.head_display_name(), "baml.ops.Equals");
     assert_eq!(
         *eq_iface.structural_default(),
-        Some(StructuralInterface::Equals)
+        Some(StructuralInterface::Equals).into()
     );
 
     // 3. Recursive type alias `Tree` materialized as `TypeAliasObject`.
@@ -6343,24 +6343,30 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
     let root_pkg_obj = unsafe { program.packages()[decoded.root_package_idx as usize].as_ref() };
     let free_fns = unsafe { root_pkg_obj.free_functions.as_slice_unchecked() };
     assert!(
-        free_fns
-            .iter()
-            .any(|(n, _)| &*n.name == "phantom" && n.namespace.is_empty()),
+        free_fns.iter().any(
+            |bex2_heap_types::MapEntry { key: n, .. }| &*n.name == "phantom"
+                && n.namespace.is_empty()
+        ),
         "root free_functions should contain bare LocalName(\"\", \"phantom\")"
     );
     assert!(
-        free_fns
-            .iter()
-            .any(|(n, _)| &*n.name == "ns_helper" && &*n.namespace == "sub"),
+        free_fns.iter().any(
+            |bex2_heap_types::MapEntry { key: n, .. }| &*n.name == "ns_helper"
+                && &*n.namespace == "sub"
+        ),
         "root free_functions should contain LocalName(\"sub\", \"ns_helper\") without double namespace"
     );
     assert!(
-        !free_fns.iter().any(|(n, _)| n.name.contains("$init")),
+        !free_fns
+            .iter()
+            .any(|bex2_heap_types::MapEntry { key: n, .. }| n.name.contains("$init")),
         "root free_functions must exclude internal/$init functions"
     );
     let global_slots = unsafe { root_pkg_obj.global_slots.as_slice_unchecked() };
     assert!(
-        global_slots.iter().any(|(n, _)| &*n.name == "GLOBAL_NUM"),
+        global_slots
+            .iter()
+            .any(|bex2_heap_types::MapEntry { key: n, .. }| &*n.name == "GLOBAL_NUM"),
         "root global_slots should contain GLOBAL_NUM"
     );
 

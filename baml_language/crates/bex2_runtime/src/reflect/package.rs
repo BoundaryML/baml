@@ -8,7 +8,7 @@ use bex2_abi::{
     OSWorker, TAG_OBJ_FUNCTION, TAG_OBJ_GENERIC, instance_slots_ptr, value_as_raw_ptr, value_layout,
 };
 use bex2_heap_types::{
-    LocalName, Object, ObjectLayout, PackageObject, ThinPtr, TypeHead, TypeObject, Value,
+    LocalName, MapEntry, Object, ObjectLayout, PackageObject, ThinPtr, TypeHead, TypeObject, Value,
 };
 
 use super::{
@@ -211,8 +211,8 @@ pub unsafe extern "C" fn reflect_package_find_class(
     let classes = unsafe { pkg.classes.as_slice_unchecked() };
     let found = classes
         .iter()
-        .find(|(local, _)| matches_local(local, ns, bare))
-        .map(|(_, cls_ptr)| *cls_ptr);
+        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
+        .map(|MapEntry { value: cls_ptr, .. }| *cls_ptr);
 
     let res = if let Some(cls_ptr) = found {
         let cls_ref = unsafe { cls_ptr.as_ref() };
@@ -258,8 +258,8 @@ pub unsafe extern "C" fn reflect_package_find_enum(
     let enums = unsafe { pkg.enums.as_slice_unchecked() };
     let found = enums
         .iter()
-        .find(|(local, _)| matches_local(local, ns, bare))
-        .map(|(_, en_ptr)| *en_ptr);
+        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
+        .map(|MapEntry { value: en_ptr, .. }| *en_ptr);
 
     let res = if let Some(en_ptr) = found {
         let en_ref = unsafe { en_ptr.as_ref() };
@@ -305,8 +305,8 @@ pub unsafe extern "C" fn reflect_package_find_interface(
     let ifaces = unsafe { pkg.interfaces.as_slice_unchecked() };
     let found = ifaces
         .iter()
-        .find(|(local, _)| matches_local(local, ns, bare))
-        .map(|(_, if_ptr)| *if_ptr);
+        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
+        .map(|MapEntry { value: if_ptr, .. }| *if_ptr);
 
     let res = if let Some(if_ptr) = found {
         let if_ref = unsafe { if_ptr.as_ref() };
@@ -352,9 +352,9 @@ pub unsafe extern "C" fn reflect_package_find_function(
     let (ns, bare) = parse_local_name(&name_str);
     let pkg = unsafe { pkg_ptr.as_ref() };
     let funcs = unsafe { pkg.free_functions.as_slice_unchecked() };
-    let Some((_, fn_ptr)) = funcs
+    let Some(MapEntry { value: fn_ptr, .. }) = funcs
         .iter()
-        .find(|(local, _)| matches_local(local, ns, bare))
+        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
     else {
         if !out.is_null() {
             unsafe { *out = Value::NULL };
@@ -441,11 +441,16 @@ pub unsafe extern "C" fn reflect_package_classes(
     let pkg = unsafe { pkg_ptr.as_ref() };
     let entries: Vec<(String, TypeHead)> = unsafe { pkg.classes.as_slice_unchecked() }
         .iter()
-        .map(|(local, cls_ptr)| {
-            let cls_ref = unsafe { cls_ptr.as_ref() };
-            let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
-            (format_local_name(local), head)
-        })
+        .map(
+            |MapEntry {
+                 key: local,
+                 value: cls_ptr,
+             }| {
+                let cls_ref = unsafe { cls_ptr.as_ref() };
+                let head = unsafe { TypeHead::new(*cls_ref.type_tag(), cls_ptr.cast::<Object>()) };
+                (format_local_name(local), head)
+            },
+        )
         .collect();
 
     let mark = w.root_mark();
@@ -490,11 +495,16 @@ pub unsafe extern "C" fn reflect_package_enums(
     let pkg = unsafe { pkg_ptr.as_ref() };
     let entries: Vec<(String, TypeHead)> = unsafe { pkg.enums.as_slice_unchecked() }
         .iter()
-        .map(|(local, en_ptr)| {
-            let en_ref = unsafe { en_ptr.as_ref() };
-            let head = unsafe { TypeHead::new(*en_ref.type_tag(), en_ptr.cast::<Object>()) };
-            (format_local_name(local), head)
-        })
+        .map(
+            |MapEntry {
+                 key: local,
+                 value: en_ptr,
+             }| {
+                let en_ref = unsafe { en_ptr.as_ref() };
+                let head = unsafe { TypeHead::new(*en_ref.type_tag(), en_ptr.cast::<Object>()) };
+                (format_local_name(local), head)
+            },
+        )
         .collect();
 
     let mark = w.root_mark();
@@ -539,11 +549,16 @@ pub unsafe extern "C" fn reflect_package_interfaces(
     let pkg = unsafe { pkg_ptr.as_ref() };
     let entries: Vec<(String, TypeHead)> = unsafe { pkg.interfaces.as_slice_unchecked() }
         .iter()
-        .map(|(local, if_ptr)| {
-            let if_ref = unsafe { if_ptr.as_ref() };
-            let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
-            (format_local_name(local), head)
-        })
+        .map(
+            |MapEntry {
+                 key: local,
+                 value: if_ptr,
+             }| {
+                let if_ref = unsafe { if_ptr.as_ref() };
+                let head = unsafe { TypeHead::new(*if_ref.type_tag(), if_ptr.cast::<Object>()) };
+                (format_local_name(local), head)
+            },
+        )
         .collect();
 
     let mark = w.root_mark();
@@ -589,11 +604,17 @@ pub unsafe extern "C" fn reflect_package_functions(
     let entries: Vec<(String, RealizedTy<TypeHead>)> =
         unsafe { pkg.free_functions.as_slice_unchecked() }
             .iter()
-            .filter_map(|(local, fn_ptr)| {
-                let fn_val = unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
-                let fn_ty = callable_realized_ty(w, fn_val)?;
-                Some((format_local_name(local), fn_ty))
-            })
+            .filter_map(
+                |MapEntry {
+                     key: local,
+                     value: fn_ptr,
+                 }| {
+                    let fn_val =
+                        unsafe { Value::object(TAG_OBJ_FUNCTION, fn_ptr.cast::<Object>()) };
+                    let fn_ty = callable_realized_ty(w, fn_val)?;
+                    Some((format_local_name(local), fn_ty))
+                },
+            )
             .collect();
 
     let mark = w.root_mark();
@@ -638,7 +659,12 @@ pub unsafe extern "C" fn reflect_package_globals(
     let pkg = unsafe { pkg_ptr.as_ref() };
     let entries: Vec<(String, u32)> = unsafe { pkg.global_slots.as_slice_unchecked() }
         .iter()
-        .map(|(local, slot)| (format_local_name(local), *slot))
+        .map(
+            |MapEntry {
+                 key: local,
+                 value: slot,
+             }| (format_local_name(local), *slot),
+        )
         .collect();
 
     let mark = w.root_mark();
@@ -680,9 +706,9 @@ fn find_global_impl(
     let (ns, bare) = parse_local_name(&name_str);
     let pkg = unsafe { pkg_ptr.as_ref() };
     let slots = unsafe { pkg.global_slots.as_slice_unchecked() };
-    let Some((_, slot)) = slots
+    let Some(MapEntry { value: slot, .. }) = slots
         .iter()
-        .find(|(local, _)| matches_local(local, ns, bare))
+        .find(|MapEntry { key: local, .. }| matches_local(local, ns, bare))
     else {
         if throw_on_missing {
             throw_not_found(w, &format!("no global named {name_str} in this package"));

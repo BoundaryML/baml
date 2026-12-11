@@ -20,6 +20,51 @@ impl<T: ?Sized> Clone for ThinPtr<T> {
     }
 }
 impl<T: ?Sized> Copy for ThinPtr<T> {}
+
+/// An `Option<ThinPtr<T>>` that any thread replaces whole: what an arena
+/// holds of something that is made after the arena is. Unlike a
+/// [`ThinPtr`], it may be absent; all zeroes is `None`.
+#[repr(transparent)]
+pub struct AtomicOptionThinPtr<T: ?Sized> {
+    address: atomic::AtomicPtr<()>,
+    points_at: PhantomData<ThinPtr<T>>,
+}
+
+impl<T: ?Sized> AtomicOptionThinPtr<T> {
+    /// Pointing at nothing.
+    pub const fn none() -> Self {
+        Self {
+            address: atomic::AtomicPtr::new(ptr::null_mut()),
+            points_at: PhantomData,
+        }
+    }
+
+    /// What it points at now.
+    pub fn load(&self) -> Option<ThinPtr<T>> {
+        let address = self.address.load(Ordering::Acquire);
+        NonNull::new(address).map(|address| ThinPtr(address.cast()))
+    }
+
+    /// Replaces `current` with `new`, or gives back what is there if it is
+    /// not `current`.
+    pub fn replace(
+        &self,
+        current: Option<ThinPtr<T>>,
+        new: ThinPtr<T>,
+    ) -> Result<(), Option<ThinPtr<T>>> {
+        let current = current.map_or(ptr::null_mut(), |pointer| pointer.addr().as_ptr());
+        self.address
+            .compare_exchange(
+                current,
+                new.addr().as_ptr(),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            )
+            .map(drop)
+            .map_err(|found| NonNull::new(found).map(|address| ThinPtr(address.cast())))
+    }
+}
+
 impl<T: ?Sized> PartialEq for ThinPtr<T> {
     /// Whether the two point at the same place.
     fn eq(&self, other: &Self) -> bool {

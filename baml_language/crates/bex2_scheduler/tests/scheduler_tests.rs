@@ -68,7 +68,7 @@ impl TestClassBox {
             (&raw mut (*prefix).package).write(None);
             (&raw mut (*prefix).namespace_path).write(None);
             (&raw mut (*prefix).methods).write(ArenaMap::empty());
-            (&raw mut (*prefix).cleanup).write(None);
+            (&raw mut (*prefix).cleanup).write(bex2_heap_types::ArenaOption::None);
             (&raw mut (*prefix).attrs).write(ClassAttributes {
                 description: None,
                 alias: None,

@@ -38,7 +38,6 @@ unsafe impl ObjectTail for EnumObject {
         u64::from(prefix.count)
     }
 }
-
 #[repr(C, align(16))]
 pub struct EnumVariantObject {
     pub(crate) header: ObjectHeader,
