@@ -76,16 +76,18 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     let _22: int[]
     let _23: int
     let _24: int
-    let _25: bool
-    let _26: int
+    let _25: int
+    let _26: bool
     let _27: int
-    let _28: int[]
-    let _29: baml.iter.Done
-    let _30: int // item
-    let _31: int[]
-    let _32: int
+    let _28: int
+    let _29: int[]
+    let _30: baml.iter.Done
+    let _31: int // item
+    let _32: int[]
     let _33: int
     let _34: int
+    let _35: int
+    let _36: int
 
     bb0: {
         _4 = const false;
@@ -94,12 +96,12 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     }
 
     bb1 [inlined baml.<(#0[] as baml.iter.Iterable)>.iter > baml.iter.ArrayIterator.new]: {
-        _34 = const 0_i64;
+        _36 = const 0_i64;
         goto -> bb2;
     }
 
     bb2 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _17 = copy _34;
+        _17 = copy _36;
         _19 = copy _1;
         _18 = len(_19);
         goto -> bb3;
@@ -112,17 +114,18 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
 
     bb4 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
         _22 = copy _1;
-        _23 = copy _34;
+        _23 = copy _36;
         _21 = copy _22[_23];
-        _34 = int_add copy _34, const 1_i64;
-        _24 = copy _21;
-        _6 = widen copy _24;
+        _24 = copy _36;
+        _36 = int_add copy _24, const 1_i64;
+        _25 = copy _21;
+        _6 = widen copy _25; // int -> int | baml.iter.Done
         goto -> bb6;
     }
 
     bb5 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
         _20 = baml.iter.Done {  };
-        _6 = widen copy _20;
+        _6 = widen copy _20; // baml.iter.Done -> int | baml.iter.Done
         goto -> bb6;
     }
 
@@ -132,7 +135,7 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     }
 
     bb7: {
-        _8 = narrow copy _6;
+        _8 = narrow copy _6; // int | baml.iter.Done -> int
         _9 = copy _8;
         _11 = copy _9;
         _10 = int_gt copy _11, const 0_i64;
@@ -170,30 +173,31 @@ fn user.fixtures.short_circuit_locals.conditional_short_circuit_in_loop(items: i
     }
 
     bb14 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _26 = copy _34;
-        _28 = copy _1;
-        _27 = len(_28);
+        _27 = copy _36;
+        _29 = copy _1;
+        _28 = len(_29);
         goto -> bb15;
     }
 
     bb15 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _25 = int_ge copy _26, copy _27;
-        branch copy _25 -> [bb17, bb16];
+        _26 = int_ge copy _27, copy _28;
+        branch copy _26 -> [bb17, bb16];
     }
 
     bb16 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _31 = copy _1;
-        _32 = copy _34;
-        _30 = copy _31[_32];
-        _34 = int_add copy _34, const 1_i64;
-        _33 = copy _30;
-        _6 = widen copy _33;
+        _32 = copy _1;
+        _33 = copy _36;
+        _31 = copy _32[_33];
+        _34 = copy _36;
+        _36 = int_add copy _34, const 1_i64;
+        _35 = copy _31;
+        _6 = widen copy _35; // int -> int | baml.iter.Done
         goto -> bb18;
     }
 
     bb17 [inlined baml.<(baml.iter.ArrayIterator<#0> as baml.iter.Iterator)>.next]: {
-        _29 = baml.iter.Done {  };
-        _6 = widen copy _29;
+        _30 = baml.iter.Done {  };
+        _6 = widen copy _30; // baml.iter.Done -> int | baml.iter.Done
         goto -> bb18;
     }
 
@@ -302,27 +306,27 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
         _2 = copy _3;
         _32 = copy _1;
         _33 = copy _2;
-        _5 = widen copy _32;
-        _6 = widen copy _33;
+        _5 = widen copy _32; // int[] -> null | int[]
+        _6 = widen copy _33; // map<string, int> -> null | map<string, int>
         _12 = copy _5;
         _13 = is_type(copy _12, null);
         branch copy _13 -> [bb5, bb3];
     }
 
     bb3: {
-        _14 = copy _5;
-        _15 = narrow copy _14;
+        _14 = copy _12;
+        _15 = narrow copy _14; // null | int[] -> int[]
         _11 = len(_15);
         goto -> bb4;
     }
 
     bb4: {
-        _10 = widen copy _11;
+        _10 = widen copy _11; // int -> int | null
         goto -> bb6;
     }
 
     bb5: {
-        _10 = widen const null;
+        _10 = widen const null; // null -> int | null
         goto -> bb6;
     }
 
@@ -332,7 +336,7 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb7: {
-        _17 = narrow copy _10;
+        _17 = narrow copy _10; // int | null -> int
         _9 = copy _17;
         goto -> bb9;
     }
@@ -351,19 +355,19 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb10: {
-        _25 = copy _6;
-        _26 = narrow copy _25;
+        _25 = copy _23;
+        _26 = narrow copy _25; // null | map<string, int> -> map<string, int>
         _22 = len(_26);
         goto -> bb11;
     }
 
     bb11: {
-        _21 = widen copy _22;
+        _21 = widen copy _22; // int -> int | null
         goto -> bb13;
     }
 
     bb12: {
-        _21 = widen const null;
+        _21 = widen const null; // null -> int | null
         goto -> bb13;
     }
 
@@ -373,7 +377,7 @@ fn user.fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> bool
     }
 
     bb14: {
-        _28 = narrow copy _21;
+        _28 = narrow copy _21; // int | null -> int
         _20 = copy _28;
         goto -> bb16;
     }
