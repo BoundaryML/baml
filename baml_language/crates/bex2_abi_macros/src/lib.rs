@@ -3,11 +3,11 @@
 
 use proc_macro::TokenStream;
 use proc_macro2::{Punct, Spacing, TokenStream as TokenStream2};
-use quote::{format_ident, quote};
+use quote::{ToTokens, format_ident, quote};
 use syn::{
     Attribute, Error, FnArg, ForeignItem, ForeignItemFn, Ident, ItemForeignMod, Pat, Result,
-    ReturnType, Token, Type, parenthesized, parse_macro_input, punctuated::Punctuated,
-    spanned::Spanned,
+    ReturnType, Token, Type, ext::IdentExt, parenthesized, parse_macro_input,
+    punctuated::Punctuated, spanned::Spanned,
 };
 
 /// Turns a block of C function declarations into the tables of the runtime
@@ -24,7 +24,9 @@ use syn::{
 /// `#[declared_if(condition)]` makes the backend declare a function only when
 /// that field of `RuntimeConditions` is set.
 ///
-/// A function `baml_rt_name` becomes the field `name` of both tables.
+/// A function `baml_rt_name` becomes the field `name` of both tables. The
+/// functions are taken in the order of their names, whatever order they are
+/// declared in, so moving a declaration changes nothing.
 #[proc_macro_attribute]
 pub fn runtime_functions(arguments: TokenStream, item: TokenStream) -> TokenStream {
     if !arguments.is_empty() {
@@ -94,14 +96,26 @@ impl RuntimeFunction {
                 "an attribute on the block would be dropped",
             ));
         }
-        block
+        let mut functions = block
             .items
             .into_iter()
             .map(|item| match item {
                 ForeignItem::Fn(function) => Self::parse(function),
                 other => Err(Error::new(other.span(), "only functions are declared here")),
             })
-            .collect()
+            .collect::<Result<Vec<_>>>()?;
+        // A function's number is its place in this order.
+        functions.sort_by_cached_key(|function| function.name.to_string());
+        match functions
+            .windows(2)
+            .find(|pair| pair[0].name == pair[1].name)
+        {
+            Some(pair) => Err(Error::new(
+                pair[1].name.span(),
+                "this runtime function is declared twice",
+            )),
+            None => Ok(functions),
+        }
     }
 
     fn parse(function: ForeignItemFn) -> Result<Self> {
@@ -192,6 +206,41 @@ impl RuntimeFunction {
             call,
             condition,
         })
+    }
+}
+
+impl RuntimeFunction {
+    /// How the declaration spells its types, with no spaces: what a change
+    /// to the declaration changes, whatever the formatting.
+    fn signature(&self) -> String {
+        let spelled = |ty: &Type| {
+            let mut spelling = ty.to_token_stream().to_string();
+            spelling.retain(|character| !character.is_whitespace());
+            spelling
+        };
+        let list = |types: &mut dyn Iterator<Item = &Type>| {
+            types.map(spelled).collect::<Vec<_>>().join(",")
+        };
+        format!(
+            "({})->({})",
+            list(&mut self.parameters.iter().map(|parameter| &parameter.ty)),
+            list(&mut self.call.received().into_iter()),
+        )
+    }
+
+    /// What `RuntimeFunctionId` calls it: the field's name in the case of
+    /// a variant.
+    fn variant(&self) -> Ident {
+        let field = self.field.unraw().to_string();
+        let name: String = field
+            .split('_')
+            .flat_map(|word| {
+                let mut letters = word.chars();
+                let first = letters.next().map(|first| first.to_ascii_uppercase());
+                first.into_iter().chain(letters)
+            })
+            .collect();
+        Ident::new(&name, self.field.span())
     }
 }
 
@@ -290,23 +339,25 @@ fn expand(functions: &[RuntimeFunction]) -> TokenStream2 {
         }
     });
     let field_names = functions.iter().map(|function| function.field.to_string());
-    let declarations = functions.iter().map(|function| {
-        let field = &function.field;
+    let descriptors = functions.iter().map(|function| {
         let name = function.name.to_string();
+        let signature = function.signature();
         let parameters = function.parameters.iter().map(|parameter| &parameter.ty);
         let received = function.call.received();
         let class = function.call.class();
-        let declared = quote! {
-            declare({
-                const FUNCTION: RuntimeFunction = RuntimeFunction {
-                    name: #name,
-                    parameters: &[#(<#parameters as AbiType>::CLASS),*],
-                    returns: &[#(<#received as AbiType>::CLASS),*],
-                    class: RuntimeFunctionClass::#class,
-                };
-                &FUNCTION
-            })?
-        };
+        quote! {
+            RuntimeFunction {
+                name: #name,
+                signature: #signature,
+                parameters: &[#(AbiValue::of::<#parameters>()),*],
+                returns: &[#(AbiValue::of::<#received>()),*],
+                class: RuntimeFunctionClass::#class,
+            }
+        }
+    });
+    let declarations = functions.iter().enumerate().map(|(index, function)| {
+        let field = &function.field;
+        let declared = quote! { declare(&RuntimeFunction::ALL[#index])? };
         match &function.condition {
             None => quote! { #field: #declared },
             Some(condition) => quote! {
@@ -333,9 +384,38 @@ fn expand(functions: &[RuntimeFunction]) -> TokenStream2 {
         let RuntimeFunction { field, name, .. } = function;
         quote! { #field: #name }
     });
+    let variants: Vec<_> = functions.iter().map(RuntimeFunction::variant).collect();
+    let id_variants = functions.iter().zip(&variants).map(|(function, variant)| {
+        let docs = &function.docs;
+        quote! { #(#docs)* #variant }
+    });
+    let addresses = functions.iter().zip(&variants).map(|(function, variant)| {
+        let field = &function.field;
+        quote! { RuntimeFunctionId::#variant => self.#field as usize }
+    });
     let dollar = Punct::new('$', Spacing::Alone);
 
     quote! {
+        impl RuntimeFunction {
+            /// Every runtime function compiled code calls, in the order of
+            /// their names, which is the order of [`RuntimeFunctionId`].
+            pub const ALL: &'static [RuntimeFunction] = &[#(#descriptors),*];
+        }
+
+        /// One of the runtime's own functions that compiled code calls. In
+        /// the order of the functions' names, whatever order they are
+        /// declared in.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+        #[repr(u16)]
+        pub enum RuntimeFunctionId {
+            #(#id_variants,)*
+        }
+
+        impl RuntimeFunctionId {
+            /// Every id, in order.
+            pub const ALL: &'static [Self] = &[#(Self::#variants),*];
+        }
+
         /// One `T` for each runtime function compiled code calls. A
         /// conditional function has one only if it was declared.
         #[derive(Debug, Clone)]
@@ -344,11 +424,11 @@ fn expand(functions: &[RuntimeFunction]) -> TokenStream2 {
         }
 
         impl<T> RuntimeFunctions<T> {
-            /// Every field's name, in the order of the list.
+            /// Every field's name, in the order of [`RuntimeFunction::ALL`].
             pub const FIELD_NAMES: &'static [&'static str] = &[#(#field_names),*];
 
             /// Calls `declare` for each function whose condition holds, in
-            /// the order of the list.
+            /// the order of [`RuntimeFunction::ALL`].
             pub fn declare<E>(
                 conditions: RuntimeConditions,
                 mut declare: impl FnMut(&'static RuntimeFunction) -> Result<T, E>,
@@ -358,23 +438,32 @@ fn expand(functions: &[RuntimeFunction]) -> TokenStream2 {
                 })
             }
 
-            /// What was declared, in the order of the list.
+            /// What was declared, in the order of [`RuntimeFunction::ALL`].
             pub fn iter(&self) -> impl Iterator<Item = &T> {
                 [#(#declared),*].into_iter().flatten()
             }
         }
 
-        /// The runtime's function for each entry of the list, typed as the
-        /// list says. The runtime makes one with
+        /// The runtime's function for each declaration, typed as declared.
+        /// The runtime makes one with
         /// `bex2_abi::runtime_function_pointers!()`.
         #[derive(Clone, Copy)]
         pub struct RuntimeFunctionPointers {
             #(#pointer_fields,)*
         }
 
-        /// A `RuntimeFunctionPointers` of the functions the list names,
-        /// which have to be in scope where this is used. It compiles only
-        /// if each has the signature listed.
+        impl RuntimeFunctionPointers {
+            /// Where the function `id` is.
+            pub fn address(&self, id: RuntimeFunctionId) -> usize {
+                match id {
+                    #(#addresses,)*
+                }
+            }
+        }
+
+        /// A `RuntimeFunctionPointers` of the functions declared, which
+        /// have to be in scope where this is used. It compiles only if each
+        /// has the signature declared.
         #[macro_export]
         macro_rules! runtime_function_pointers {
             () => {

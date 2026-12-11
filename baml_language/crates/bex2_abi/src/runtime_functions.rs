@@ -14,7 +14,10 @@
 //! a runtime function is its definition in the runtime and one declaration
 //! here.
 //!
-//! A function `baml_rt_name` is the field `name` of both.
+//! A function `baml_rt_name` is the field `name` of both. The order of the
+//! declarations means nothing: the functions are taken in the order of their
+//! names, and a function's place in that order is its
+//! [`RuntimeFunctionId`].
 
 use core::ffi::c_void;
 
@@ -999,16 +1002,47 @@ unsafe extern "C" {
     fn baml_rt_async_await(op_ptr: usize, shielded_flag: usize);
 }
 
-/// One function of the list, as the backend declares it.
+/// One declared function, as the backend declares it.
 #[derive(Debug, Clone, Copy)]
 pub struct RuntimeFunction {
     /// The symbol compiled code imports.
     pub name: &'static str,
-    pub parameters: &'static [AbiClass],
+    /// How the declaration spells what it takes and what compiled code
+    /// receives, which is part of the [`RuntimeAbi`](crate::RuntimeAbi).
+    pub signature: &'static str,
+    pub parameters: &'static [AbiValue],
     /// What compiled code receives: what the function returns, or what the
     /// task is resumed with.
-    pub returns: &'static [AbiClass],
+    pub returns: &'static [AbiValue],
     pub class: RuntimeFunctionClass,
+}
+
+/// How one argument or return value crosses the C calling convention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AbiValue {
+    pub class: AbiClass,
+    pub size: usize,
+    pub align: usize,
+}
+
+impl AbiValue {
+    pub const fn of<T: AbiType>() -> Self {
+        // A type of another size is not passed as its class says, whatever
+        // its `AbiType` claims.
+        assert!(
+            size_of::<T>()
+                == match T::CLASS {
+                    AbiClass::I64 | AbiClass::F64 => 8,
+                    AbiClass::I32 => 4,
+                    AbiClass::I8 => 1,
+                }
+        );
+        Self {
+            class: T::CLASS,
+            size: size_of::<T>(),
+            align: align_of::<T>(),
+        }
+    }
 }
 
 /// What calling a runtime function can do to the task that calls it, which

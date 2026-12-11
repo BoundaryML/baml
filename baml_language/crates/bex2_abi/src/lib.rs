@@ -8,11 +8,14 @@ pub mod abi;
 pub mod exceptions;
 pub mod layout;
 pub mod runtime_functions;
+pub mod runtime_symbols;
 pub mod static_meta;
 pub mod worker;
 
 pub use abi::*;
 pub use exceptions::*;
 pub use layout::*;
+pub use runtime_functions::RuntimeFunctionId;
+pub use runtime_symbols::*;
 pub use static_meta::*;
 pub use worker::*;

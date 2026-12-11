@@ -6,7 +6,9 @@ use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
-    runtime_functions::{AbiClass, RuntimeConditions, RuntimeFunctionClass, RuntimeFunctions},
+    runtime_functions::{
+        AbiClass, AbiValue, RuntimeConditions, RuntimeFunctionClass, RuntimeFunctions,
+    },
 };
 use bex2_heap_types::SmallStringObject;
 use cranelift_codegen::{
@@ -77,17 +79,17 @@ const fn clif_type(class: AbiClass) -> ir::Type {
 pub(crate) type RuntimeFuncs = RuntimeFunctions<RuntimeCallSpec>;
 
 /// Declares the runtime functions and their anchor stubs in `module`, in the
-/// order they are listed.
+/// order of their names.
 fn declare_runtime_functions<M: Module>(
     module: &mut M,
     c_conv: CallConv,
     conditions: RuntimeConditions,
 ) -> EmitResult<RuntimeFuncs> {
     RuntimeFuncs::declare(conditions, |function| {
-        let abi_params = |classes: &[AbiClass]| {
-            classes
+        let abi_params = |values: &[AbiValue]| {
+            values
                 .iter()
-                .map(|&class| c_abi_param(clif_type(class)))
+                .map(|value| c_abi_param(clif_type(value.class)))
                 .collect()
         };
         let sig = Signature {
@@ -113,7 +115,7 @@ fn declare_runtime_functions<M: Module>(
 }
 
 /// The runtime functions compiled code calls through an anchor stub, in
-/// declaration order.
+/// the order of their names.
 fn anchor_specs(runtime: &RuntimeFuncs) -> Vec<&RuntimeCallSpec> {
     runtime
         .iter()
