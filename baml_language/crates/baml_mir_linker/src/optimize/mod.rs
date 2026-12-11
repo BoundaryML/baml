@@ -27,6 +27,7 @@ pub(crate) mod inline;
 pub(crate) mod loops;
 pub(crate) mod redundancy;
 pub(crate) mod scalar_replace;
+pub(crate) mod type_tests;
 pub(crate) mod values;
 
 use std::cmp::Ordering;
@@ -185,6 +186,11 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
 fn optimize_function_o1(type_defs: &[(PackageIdx, LocalTypeDef)], func: &mut MirFunction) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         refine_finalizable_flags(type_defs, body);
+        let frame = func
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| &s.type_param_names[..]);
+        type_tests::decide_by_declared_type(body, frame);
         optimize_body_o1(body, func.arity);
     }
     for lambda in &mut func.lambdas {
@@ -226,6 +232,11 @@ fn optimize_function_o2(
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         refine_finalizable_flags(type_env.type_defs, body);
+        let frame = func
+            .signature
+            .as_ref()
+            .map_or(&[][..], |s| &s.type_param_names[..]);
+        type_tests::decide_by_declared_type(body, frame);
         optimize_body_o2(type_env, escape_env, body, func.arity);
     }
     for lambda in &mut func.lambdas {
