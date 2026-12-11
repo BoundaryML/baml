@@ -710,8 +710,9 @@ fn read_toolchain_channel(dir: &Path) -> Option<String> {
 }
 
 /// Extract and merge `[patch.*]` sections from all synced `baml_native/Cargo.toml`
-/// manifests, returning a clear error if two packages patch the same crate with
-/// conflicting specifications.
+/// manifests, resolving relative `path` patches against each source manifest's
+/// directory and returning a clear error if two packages patch the same crate
+/// with conflicting specifications.
 fn collect_and_merge_patches(manifests: &[(String, PathBuf)]) -> Result<Option<String>> {
     let mut entries = Vec::new();
     for (pkg_name, manifest_path) in manifests {
@@ -721,13 +722,40 @@ fn collect_and_merge_patches(manifests: &[(String, PathBuf)]) -> Result<Option<S
         let text = fs::read_to_string(manifest_path)
             .with_context(|| format!("failed to read {}", manifest_path.display()))?;
         if let Some(patch_toml) = extract_patch_sections(&text) {
-            entries.push((pkg_name.as_str(), patch_toml));
+            entries.push((pkg_name.as_str(), manifest_path.parent(), patch_toml));
         }
     }
     merge_patch_sections(&entries)
 }
 
-fn merge_patch_sections(entries: &[(&str, String)]) -> Result<Option<String>> {
+fn resolve_patch_dep_path(dep_val: &mut toml::Value, manifest_dir: Option<&Path>) {
+    let Some(dir) = manifest_dir else {
+        return;
+    };
+    let Some(table) = dep_val.as_table_mut() else {
+        return;
+    };
+    let Some(toml::Value::String(raw_path)) = table.get_mut("path") else {
+        return;
+    };
+    let path = Path::new(raw_path.as_str());
+    if !path.is_relative() {
+        return;
+    }
+    let joined = dir.join(path);
+    let abs = fs::canonicalize(&joined).unwrap_or_else(|_| {
+        if joined.is_absolute() {
+            joined
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&joined))
+                .unwrap_or(joined)
+        }
+    });
+    *raw_path = abs.to_string_lossy().replace('\\', "/");
+}
+
+fn merge_patch_sections(entries: &[(&str, Option<&Path>, String)]) -> Result<Option<String>> {
     if entries.is_empty() {
         return Ok(None);
     }
@@ -735,7 +763,7 @@ fn merge_patch_sections(entries: &[(&str, String)]) -> Result<Option<String>> {
     // Map: source_name -> dep_name -> (owning_pkg_name, toml::Value)
     let mut merged: BTreeMap<String, BTreeMap<String, (String, toml::Value)>> = BTreeMap::new();
 
-    for (pkg_name, patch_toml) in entries {
+    for (pkg_name, manifest_dir, patch_toml) in entries {
         let parsed: toml::Table = toml::from_str(patch_toml).with_context(|| {
             format!("failed to parse `[patch.*]` section in package `{pkg_name}`")
         })?;
@@ -750,16 +778,17 @@ fn merge_patch_sections(entries: &[(&str, String)]) -> Result<Option<String>> {
             };
             let source_entry = merged.entry(source.clone()).or_default();
             for (dep_name, dep_val) in deps {
+                let mut resolved_val = dep_val.clone();
+                resolve_patch_dep_path(&mut resolved_val, *manifest_dir);
                 if let Some((prev_pkg, prev_val)) = source_entry.get(dep_name) {
-                    if prev_val != dep_val {
+                    if *prev_val != resolved_val {
                         anyhow::bail!(
                             "conflicting `[patch.{source}].{dep_name}` between packages \
                              `{prev_pkg}` and `{pkg_name}`"
                         );
                     }
                 } else {
-                    source_entry
-                        .insert(dep_name.clone(), ((*pkg_name).to_string(), dep_val.clone()));
+                    source_entry.insert(dep_name.clone(), ((*pkg_name).to_string(), resolved_val));
                 }
             }
         }
@@ -1249,10 +1278,12 @@ mod tests {
     fn merge_patch_sections_merges_disjoint_and_rejects_conflicts() {
         let a = (
             "pkg_a",
+            None,
             "[patch.crates-io]\nfoo = { path = \"/tmp/foo\" }\n".to_string(),
         );
         let b = (
             "pkg_b",
+            None,
             "[patch.crates-io]\nbar = { path = \"/tmp/bar\" }\n".to_string(),
         );
         let merged = merge_patch_sections(&[a.clone(), b]).unwrap().unwrap();
@@ -1260,7 +1291,7 @@ mod tests {
         assert!(merged.contains("bar"), "{merged}");
 
         // Identical patches across packages merge cleanly.
-        let same = merge_patch_sections(&[a.clone(), ("pkg_c", a.1.clone())])
+        let same = merge_patch_sections(&[a.clone(), ("pkg_c", None, a.2.clone())])
             .unwrap()
             .unwrap();
         assert!(same.contains("foo"), "{same}");
@@ -1268,6 +1299,7 @@ mod tests {
         // Conflicting patches for the same crate error clearly.
         let conflict = (
             "pkg_d",
+            None,
             "[patch.crates-io]\nfoo = { path = \"/tmp/other_foo\" }\n".to_string(),
         );
         let err = merge_patch_sections(&[a, conflict]).unwrap_err();
@@ -1275,6 +1307,51 @@ mod tests {
         assert!(msg.contains("conflicting"), "{msg}");
         assert!(msg.contains("pkg_a"), "{msg}");
         assert!(msg.contains("pkg_d"), "{msg}");
+    }
+
+    #[test]
+    fn collect_and_merge_patches_resolves_relative_paths_and_preserves_git_patches() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared_foo = tmp.path().join("shared_foo");
+        fs::create_dir_all(&shared_foo).unwrap();
+        let pkg_a_dir = tmp.path().join("pkg_a/baml_native");
+        let pkg_b_dir = tmp.path().join("sub/pkg_b/baml_native");
+        fs::create_dir_all(&pkg_a_dir).unwrap();
+        fs::create_dir_all(&pkg_b_dir).unwrap();
+
+        let manifest_a = pkg_a_dir.join("Cargo.toml");
+        let manifest_b = pkg_b_dir.join("Cargo.toml");
+        fs::write(
+            &manifest_a,
+            "[workspace]\nmembers = []\n\n[patch.crates-io]\nfoo = { path = \"../../shared_foo\" }\nbar = { git = \"https://example.com/bar.git\", branch = \"main\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            &manifest_b,
+            "[workspace]\nmembers = []\n\n[patch.crates-io]\nfoo = { path = \"../../../shared_foo\" }\n",
+        )
+        .unwrap();
+
+        let merged = collect_and_merge_patches(&[
+            ("pkg_a".to_string(), manifest_a),
+            ("pkg_b".to_string(), manifest_b),
+        ])
+        .unwrap()
+        .unwrap();
+
+        let expected_foo = fs::canonicalize(&shared_foo)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        assert!(merged.contains(&expected_foo), "{merged}");
+        assert!(
+            merged.contains("https://example.com/bar.git"),
+            "non-path patch must be preserved: {merged}"
+        );
+        assert!(
+            !merged.contains("../../shared_foo"),
+            "relative patch path must be resolved: {merged}"
+        );
     }
 
     #[test]
