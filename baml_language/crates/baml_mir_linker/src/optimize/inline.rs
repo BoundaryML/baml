@@ -132,7 +132,11 @@ pub(crate) fn inline_funcs(
         .enumerate()
         .filter_map(|(idx, (pkg_idx, lf))| {
             let func_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
-            if meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
+            // What a declared hook does is in the body, which `body_cost` reads.
+            if lf.body.trace_passthrough
+                || lf.body.body_meta.is_some()
+                || matches!(lf.key, FuncKey::PackageInit)
+            {
                 return None;
             }
             // With hot swapping on, a save can replace any ordinary (user)
@@ -935,6 +939,7 @@ fn body_cost(
         }
         for stmt in &block.statements {
             match &stmt.kind {
+                kind if kind.is_hidden_trace_hook() => {}
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
                     if matches!(
@@ -995,7 +1000,7 @@ fn body_cost(
                 )
             });
         if !takes_only {
-            let moves = block
+            let free = block
                 .statements
                 .iter()
                 .filter(|stmt| {
@@ -1005,10 +1010,10 @@ fn body_cost(
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
                             ..
                         }
-                    )
+                    ) || stmt.kind.is_hidden_trace_hook()
                 })
                 .count();
-            cost += block.statements.len() - moves + 1;
+            cost += block.statements.len() - free + 1;
         }
     }
 
@@ -1215,6 +1220,9 @@ fn splice(
             Some(inner) => InlineScopeId::new(nested_scope_offset + inner.0),
             None => scope_id,
         });
+        block
+            .statements
+            .retain(|stmt| !stmt.kind.is_hidden_trace_hook());
 
         for stmt in &mut block.statements {
             if let StatementKind::Assign { value, .. } = &mut stmt.kind {

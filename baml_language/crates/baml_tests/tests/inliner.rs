@@ -264,6 +264,66 @@ function main() -> int { target(1) }
     );
 }
 
+#[tokio::test]
+async fn a_hidden_function_is_copied_without_its_hook() {
+    // The hook acts on the running frame: left in the copy, it would take
+    // `main` out of the trace.
+    let source = r#"
+/// baml:$trace=trace.hidden
+function target(x: int) -> int { x + 1 }
+function main() -> int { target(41) }
+"#;
+    let (mir, calls) = lowered(source, "main", OptLevel::Two);
+    assert_eq!(calls, 0, "{mir}");
+    assert!(mir.contains("[inlined user.target]"), "{mir}");
+    assert!(!mir.contains("trace_hook"), "{mir}");
+    assert_eq!(run(source).await, Ok(BexExternalValue::Int(42)));
+}
+
+#[tokio::test]
+async fn a_for_loop_over_an_array_calls_nothing() {
+    // `total` sees the element pushed while it iterates.
+    let source = r#"
+function total(items: int[]) -> int {
+  let sum = 0
+  for (let item in items) {
+    if (item == 2) { items.push(30) }
+    sum += item
+  }
+  sum
+}
+function main() -> int { total([1, 2, 3]) * 100 + total([]) }
+"#;
+    let (mir, _) = lowered(source, "total", OptLevel::Two);
+    assert!(!mir.contains(" call "), "{mir}");
+    assert!(!mir.contains("virtual_call"), "{mir}");
+    assert_eq!(run(source).await, Ok(BexExternalValue::Int(3600)));
+
+    // The linker inlines for itself.
+    let db = database(&[("test.baml", source)]);
+    let program = baml_db::CheckedWorld::collect(&db, db.workspace_root().unwrap())
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("the program compiles");
+    let index = baml_tests::engine::function_index(&program, "user.total").unwrap();
+    let Some(bex_vm_types::Object::Function(total)) = program.objects.get(index) else {
+        panic!("expected function");
+    };
+    use bex_vm_types::bytecode::Instruction;
+    assert!(
+        !total
+            .bytecode
+            .instructions
+            .iter()
+            .any(|instruction| matches!(
+                instruction,
+                Instruction::VirtualCall { .. } | Instruction::TraceHookHidden
+            )),
+        "{:?}",
+        total.bytecode.instructions
+    );
+}
+
 #[test]
 fn a_call_with_a_trace_attachment_stays_a_call() {
     assert_not_inlined(
