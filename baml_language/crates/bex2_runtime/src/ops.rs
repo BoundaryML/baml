@@ -1882,13 +1882,20 @@ pub unsafe fn array_slice(w: &mut OSWorker, arr: Value, start: i64, end: i64) ->
         let actual_len = cur_len.saturating_sub(s).min(slice_len);
         let dst_st = unsafe { (*dst_arr).ptr };
         if actual_len > 0 {
-            let no_gc = w.no_gc();
+            // `out` is unpublished: no other thread can read its storage until
+            // the value is stored somewhere, so the copy is plain stores, and
+            // the publication store below orders them before the length.
+            // Storage outside the nursery (a large slice) has clean cards, so
+            // the copied range is dirtied once.
             unsafe {
                 let src = array_storage_data_ptr(src_st.addr().as_ptr().cast::<u8>()).add(s);
                 let dst = array_storage_data_ptr(dst_st.addr().as_ptr().cast::<u8>());
                 for i in 0..actual_len {
+                    (*dst.add(i)).as_ptr().write((*src.add(i)).get_relaxed());
+                }
+                if !w.heap().in_nursery(dst as usize) {
                     w.heap()
-                        .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        .dirty_card_range(dst as usize, actual_len * size_of::<Value>());
                 }
                 publish_array_len_and_storage(w, dst_arr, actual_len, dst_st);
             }
