@@ -9277,3 +9277,191 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+// ============================================================================
+// Array element writes take no lock: they may be lost to a concurrent `push`,
+// `insert`, `remove_at`, `pop` or `sort`, but a reader never sees a torn value
+// or a partly built object. Every `Node` is made with `w == v + 1`.
+// ============================================================================
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_array_element_writes_race_with_reshaping() {
+    let src = r#"
+class Node { v: int, w: int, pad: string }
+
+function write(a: Node[], seed: int, rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) {
+        let n = a.length();
+        if (n > 4) { a[(seed + i) % 4] = Node { v: i, w: i + 1, pad: `${seed}` }; }
+    }
+    rounds
+}
+function check(a: Node[], rounds: int) -> int {
+    let bad = 0;
+    for (let i = 0; i < rounds; i += 1) {
+        let n = a[i % 4];
+        if (n.w != n.v + 1) { bad += 1; }
+        if (n.pad.length() != 1) { bad += 1; }
+    }
+    bad
+}
+function reshape(a: Node[], rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) {
+        a.push(Node { v: i, w: i + 1, pad: "p" });
+        if (i % 7 == 0) { a.insert(Node { v: i, w: i + 1, pad: "q" }, 1); }
+        if (i % 5 == 0) { a.remove_at(2); }
+        if (a.length() > 600) { while (a.length() > 8) { a.pop(); } }
+    }
+    rounds
+}
+function ints(a: int[], rounds: int) -> int { for (let i = 0; i < rounds; i += 1) { a[i % 8] = i; } rounds }
+function grow_ints(a: int[], rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) { a.push(i); if (a.length() > 300) { while (a.length() > 16) { a.pop(); } a.sort(); } }
+    rounds
+}
+function bad_ints(a: int[], top: int) -> int { let bad = 0; for (let i = 0; i < a.length(); i += 1) { if (a[i] < 0 || a[i] > top) { bad += 1; } } bad }
+
+function main_test(rounds: int) -> int {
+    let a: Node[] = [];
+    for (let i = 0; i < 8; i += 1) { a.push(Node { v: i, w: i + 1, pad: "0" }); }
+    let b: int[] = baml.Array.filled(16, 0);
+    let w1 = spawn { write(a, 1, rounds) }; let w2 = spawn { write(a, 2, rounds) }; let w3 = spawn { write(a, 3, rounds) };
+    let r1 = spawn { check(a, rounds) }; let r2 = spawn { check(a, rounds) };
+    let s1 = spawn { reshape(a, rounds) };
+    let i1 = spawn { ints(b, rounds) }; let i2 = spawn { ints(b, rounds) }; let g1 = spawn { grow_ints(b, rounds) };
+    await w1; await w2; await w3; await s1; await i1; await i2; await g1;
+    (await r1) + (await r2) + check(a, 8) + bad_ints(b, rounds)
+}
+"#;
+    for (rounds, gc_stress) in [("200000", "0"), ("300", "1")] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--rounds", rounds],
+            &[("BAML_WORKERS", "8"), ("BAML_GC_STRESS", gc_stress)],
+            CompileOptions::default(),
+        );
+        assert_eq!(out, "0", "rounds={rounds} gc_stress={gc_stress}");
+    }
+}
+
+// ============================================================================
+// The object allocator's slow path is a cold block, and under stress every
+// allocation takes it and moves every live object. Values that stay in registers
+// on the fast path must come back from there with their new addresses: through
+// nested loops, branches that skip the allocation, values that swap names, and
+// a throw.
+// ============================================================================
+
+/// `l.push` cannot throw, so nothing reaches the landing block for this `defer`.
+/// The GC safepoint verifier used to check that block anyway and reject the
+/// function.
+#[test]
+fn e2e_defer_that_awaits_after_code_that_cannot_throw() {
+    let src = r#"
+function deferred(l: string[]) -> int {
+    defer { let x = await (spawn { 5 }); l.push(`deferred ${x}`); }
+    l.push("body");
+    1
+}
+function main_test() -> string {
+    let l: string[] = [];
+    let r = deferred(l);
+    `${r} ${l.join(",")}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            profile: RuntimeProfile::Release,
+            ..CompileOptions::default()
+        },
+    );
+    assert!(out.contains("1 body,deferred 5"), "{out:?}");
+}
+
+#[test]
+fn e2e_objects_moved_on_cold_paths_are_reloaded() {
+    let src = r#"
+class Node { v: int, next: Node? }
+
+function only_some_paths(a: Node, b: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    let last = a;
+    for (let i = 0; i < n; i += 1) {
+        if (i % 3 == 0) { last = Node { v: i, next: last.next }; }
+        xs[i % 4] = last.v;
+        sum += a.v + b.v + xs[i % 4];
+    }
+    sum + last.v
+}
+function nested(outer: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let mid = Node { v: i, next: outer };
+        for (let j = 0; j < n; j += 1) {
+            if (j % 2 == 1) { mid = Node { v: mid.v + 1, next: mid.next }; }
+            xs[j % 4] = mid.v;
+            sum += outer.v + xs[j % 4];
+        }
+        sum += mid.v;
+    }
+    sum
+}
+function swapped(x: Node, y: Node, n: int) -> int {
+    let a = x;
+    let b = y;
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let t = a;
+        a = b;
+        b = t;
+        let fresh = Node { v: i, next: a };
+        sum = sum * 3 % 1000003 + a.v * 2 + b.v + fresh.v;
+        let next = fresh.next;
+        if (next != null) { sum += next.v; }
+    }
+    sum
+}
+function list(n: int) -> int {
+    let head: Node? = null;
+    for (let i = 0; i < n; i += 1) { head = Node { v: i, next: head }; }
+    let sum = 0;
+    while (head != null) { sum += head.v; head = head.next; }
+    sum
+}
+function thrown(a: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let made = Node { v: i, next: a };
+        sum += { xs[i % 6] } catch (e) { baml.panics.IndexOutOfBounds => made.v + a.v };
+    }
+    sum
+}
+function main_test(n: int) -> string {
+    let a = Node { v: 5, next: null };
+    let b = Node { v: 11, next: a };
+    `${only_some_paths(a, b, [0, 0, 0, 0], n)}|${nested(a, [0, 0, 0, 0], n)}|${swapped(a, b, n)}|${list(n)}|${thrown(b, [1, 2, 3, 4], n)}`
+}
+"#;
+    let run = |gc_stress, opt_level| {
+        compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", "90"],
+            &[("BAML_GC_STRESS", gc_stress)],
+            CompileOptions {
+                opt_level,
+                profile: RuntimeProfile::Release,
+                ..CompileOptions::default()
+            },
+        )
+    };
+    for opt_level in [OptLevel::Zero, OptLevel::Two] {
+        assert_eq!(run("1", opt_level), run("0", opt_level));
+    }
+}

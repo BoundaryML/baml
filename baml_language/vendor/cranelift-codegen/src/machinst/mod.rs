@@ -87,6 +87,10 @@ const BIT_VOLATILE: u16 = 1 << 4;
 /// barriers on hardware supporting single-copy 128-bit atomics).
 const BIT_RELAXED: u16 = 1 << 5;
 
+/// A relaxed store of a value that points to nothing, so there are no earlier
+/// writes for it to publish.
+const BIT_NOPUBLISH: u16 = 1 << 6;
+
 /// Trap code, if any, for this memory operation.
 const MASK_TRAP_CODE: u16 = ((1 << TRAP_CODE_BITS) - 1) << TRAP_CODE_OFFSET;
 const TRAP_CODE_BITS: u16 = 8;
@@ -111,7 +115,7 @@ pub struct MachMemFlags {
     // - Bit 3: big-endian
     // - Bit 4: volatile
     // - Bit 5: relaxed
-    // - Bit 6: unused
+    // - Bit 6: nopublish
     // - Bits 7..14: trap code
     // - Bit 15: can_move
     bits: u16,
@@ -233,6 +237,16 @@ impl MachMemFlags {
         self.with_bit(BIT_RELAXED, enabled)
     }
 
+    /// Test if the `nopublish` flag is set.
+    pub const fn nopublish(self) -> bool {
+        self.read_bit(BIT_NOPUBLISH)
+    }
+
+    /// Set or clear the `nopublish` flag, returning new flags.
+    pub const fn with_nopublish(self, enabled: bool) -> Self {
+        self.with_bit(BIT_NOPUBLISH, enabled)
+    }
+
     /// Get the trap code to report if this memory access traps.
     pub const fn trap_code(self) -> Option<TrapCode> {
         let byte = ((self.bits & MASK_TRAP_CODE) >> TRAP_CODE_OFFSET) as u8;
@@ -275,6 +289,9 @@ impl fmt::Display for MachMemFlags {
         }
         if self.relaxed() {
             write!(f, " relaxed")?;
+        }
+        if self.nopublish() {
+            write!(f, " nopublish")?;
         }
         if self.read_bit(BIT_BIG_ENDIAN) {
             write!(f, " big")?;
