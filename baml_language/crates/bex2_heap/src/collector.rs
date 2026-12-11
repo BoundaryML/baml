@@ -28,8 +28,9 @@ use bex2_heap_types::{
     ClassObject, ClosureObject, EnumVariantObject, FutureObject, HostClosureObject,
     ImplRuleTableObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
     ObjectHeader, ObjectHeaderFlags, ObjectLayout, PackageArena, RealizedFunctionObject,
-    RustInstanceData, RustInstanceObject, SmallStringObject, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value, write_header,
+    RustInstanceData, RustInstanceObject, SharedStr, SmallStringObject, StringObject,
+    StringSliceObject, ThinArc, ThinPtr, TombstoneObject, TupleObject, TypeObject, Value,
+    write_header,
 };
 
 #[cfg(feature = "gc_verifier")]
@@ -163,9 +164,10 @@ const _: () = {
 /// allowing the dead object's Nursery slot, Immix block, or LOS extent to be
 /// reclaimed immediately during STW.
 #[allow(dead_code)]
-enum DeferredDrop {
-    String(StringObject),
-    StringSlice(StringSliceObject),
+pub(crate) enum DeferredDrop {
+    /// The text of a dead `String` or `StringSlice`, the only part of either
+    /// that owns anything.
+    Text(SharedStr),
     Bytes(BytesObject),
     BytesArc(ThinArc<[u8]>),
     Type(TypeObject),
@@ -205,12 +207,12 @@ unsafe fn extract_deferred_drop(obj: ThinPtr<Object>) -> Option<DeferredDrop> {
         ObjectLayout::String => {
             let v = unsafe { ptr::read(raw.cast::<StringObject>()) };
             unsafe { write_freed_tombstone(raw) };
-            v.text.is_some().then_some(DeferredDrop::String(v))
+            v.text.map(DeferredDrop::Text)
         }
         ObjectLayout::StringSlice => {
             let v = unsafe { ptr::read(raw.cast::<StringSliceObject>()) };
             unsafe { write_freed_tombstone(raw) };
-            v.text.is_some().then_some(DeferredDrop::StringSlice(v))
+            v.text.map(DeferredDrop::Text)
         }
         ObjectLayout::Bytes => {
             let v = unsafe { ptr::read(raw.cast::<BytesObject>()) };
@@ -291,9 +293,12 @@ impl PendingEntombs {
         self.drops.is_empty()
     }
 
-    /// Drops every extracted dead resource outside the STW pause.
-    pub fn entomb_all(self, _heap: &Heap) {
-        drop(self.drops);
+    /// Drops every extracted dead resource outside the STW pause, and keeps
+    /// the emptied buffer for the next collection to fill.
+    pub fn entomb_all(self, heap: &Heap) {
+        let mut drops = self.drops;
+        drops.clear();
+        heap.return_deferred_drop_buffer(drops);
     }
 }
 
@@ -1376,7 +1381,7 @@ fn collect_minor_stw(
     // 5. Sweep ONLY `young_droppables` + `mutator.local_droppables` (`old_droppables` untouched!).
     // Extract dead Rust ownership directly into `DeferredDrop` during STW (zero `Drop` runs here!)
     // so `from_slot` can be recycled and poisoned immediately with zero STW blocking.
-    let mut deferred_drops = Vec::new();
+    let mut deferred_drops = heap.take_deferred_drop_buffer();
     let mut promoted_ext_bytes = 0usize;
     let mut promoted_owned = 0usize;
     {
@@ -1816,7 +1821,7 @@ fn collect_major_stw(
     // so every Nursery slot, Immix block, and LOS extent can be classified and reclaimed immediately.
     let mut live_ext_bytes = 0usize;
     let mut live_owned = 0usize;
-    let mut deferred_drops = Vec::new();
+    let mut deferred_drops = heap.take_deferred_drop_buffer();
     {
         let mut young_drops = heap.young_droppables.lock().unwrap();
         let mut old_drops = heap.old_droppables.lock().unwrap();
