@@ -9,7 +9,7 @@ class WrapperUpdater {
                     Update BAML with your package manager.
                     Homebrew: brew upgrade baml
                     WinGet: winget upgrade --id BoundaryML.BAML
-                    Arch Linux: sudo pacman -Syu baml
+                    Arch Linux (AUR): paru -Syu or yay -Syu
                     To check language toolchain updates, run: baml toolchain status
                 `,
             );

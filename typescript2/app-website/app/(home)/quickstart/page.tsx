@@ -46,7 +46,10 @@ const STEPS: Step[] = [
         cmd: 'curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s',
         note: 'macOS or Linux, with the install script',
       },
-      { cmd: 'yay -S baml-bin', note: 'Arch Linux' },
+      {
+        cmd: 'yay -S baml-bin',
+        note: 'Arch Linux, from the AUR (or paru -S baml-bin)',
+      },
       {
         cmd: 'irm https://pkg.boundaryml.com/install.ps1 | iex',
         note: 'Windows, in PowerShell',
