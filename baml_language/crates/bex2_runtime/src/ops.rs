@@ -5087,6 +5087,25 @@ pub unsafe extern "C" fn baml_rt_string_concat(
     }
 }
 
+/// Concatenates the `len` strings at `vals` left to right into `out`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_string_concat_n(
+    worker: *mut OSWorker,
+    vals: *const Value,
+    len: usize,
+    out: *mut Value,
+) {
+    let vals = if len == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(vals, len) }
+    };
+    let val = unsafe { string_concat_n(&mut *worker, vals) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
 /// Returns the UTF-8 character count of a BAML string.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_string_len(val_hdr: usize, val_pay: usize) -> i64 {
