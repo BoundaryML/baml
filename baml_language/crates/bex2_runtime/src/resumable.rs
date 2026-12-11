@@ -4436,6 +4436,31 @@ pub unsafe extern "C" fn baml_rt_value_eq_start(
     )
 }
 
+/// Allocates the decimal text of `i`, the text `i.to_string()` renders, with
+/// no intermediate heap string. An int never has a `to_string` hook.
+fn alloc_int_string(w: &mut OSWorker, i: i64) -> Value {
+    // `i64::MIN` is the longest: a sign and 19 digits.
+    let mut buf = [0u8; 20];
+    let mut at = buf.len();
+    let mut n = i.unsigned_abs();
+    loop {
+        at -= 1;
+        #[allow(clippy::cast_possible_truncation)]
+        let digit = (n % 10) as u8;
+        buf[at] = b'0' + digit;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    if i < 0 {
+        at -= 1;
+        buf[at] = b'-';
+    }
+    // SAFETY: ASCII digits and `-` are UTF-8.
+    w.alloc_string_val(unsafe { std::str::from_utf8_unchecked(&buf[at..]) })
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_value_to_string_start(
     worker: *mut OSWorker,
@@ -4446,6 +4471,9 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
+    if let Some(i) = val.as_int() {
+        return step.write_done(alloc_int_string(w, i));
+    }
     let mark = w.root_mark();
     let r_val = w.push_root(val);
     if let Ok(s) = unsafe { format_value_fast(w, val, false) } {
@@ -4495,6 +4523,9 @@ pub unsafe extern "C" fn baml_rt_value_to_string_default_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let val = value_from_parts(val_hdr, val_pay);
+    if let Some(i) = val.as_int() {
+        return step.write_done(alloc_int_string(w, i));
+    }
     let mark = w.root_mark();
     let r_val = w.push_root(val);
     if let Ok(s) = unsafe { format_value_fast(w, val, true) } {
