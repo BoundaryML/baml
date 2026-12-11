@@ -32,8 +32,10 @@ bex2_heap = { workspace = true }
 bex2_heap_types = { workspace = true }
 bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
 borsh = { workspace = true }
+itoa = { workspace = true }
 num-bigint = { workspace = true }
 serde_json = { workspace = true, features = [ "arbitrary_precision", "preserve_order" ] }
+zmij = { workspace = true }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

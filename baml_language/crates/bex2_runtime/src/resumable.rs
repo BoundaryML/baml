@@ -51,7 +51,7 @@ use crate::{
         parse_json_node_depth_fast, parse_json_node_fast, rank_union_candidates, realize_json_ty,
         realize_json_ty_to_type_ptr, store_class_type_args, throw_json_decode_error,
         throw_json_parse_error, throw_json_serialization_error, ty_accepts_null, ty_is_null,
-        validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast,
+        validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast, write_value_json,
     },
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
@@ -5129,6 +5129,13 @@ fn start_json_encode(
 ) -> u8 {
     let mark = w.root_mark();
     let r_val = w.push_root(val);
+    if let EncodeOutput::Text(indent) = &output
+        && let Ok(text) = unsafe { write_value_json(w, r_val, indent.as_bytes(), opts) }
+    {
+        w.pop_roots_to(mark);
+        return step.write_done(text);
+    }
+    let val = w.get_root(r_val);
     match unsafe { value_to_json_node_fast(w, val, opts) } {
         Ok(node) => {
             w.pop_roots_to(mark);

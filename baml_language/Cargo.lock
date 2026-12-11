@@ -1376,9 +1376,11 @@ dependencies = [
  "bex2_heap_types",
  "bex2_scheduler",
  "borsh",
+ "itoa",
  "libc",
  "num-bigint",
  "serde_json",
+ "zmij",
 ]
 
 [[package]]

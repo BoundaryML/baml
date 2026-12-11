@@ -419,12 +419,39 @@ fn write_json_newline(out: &mut Vec<u8>, indent: &[u8], level: usize) {
     }
 }
 
+/// Whether any of the eight bytes in `word` is `"`, `\`, or below `0x20`: the
+/// bytes JSON text must escape. Exact as a whole-word test (each `has_*` below
+/// only misflags bytes above a byte it flags correctly).
+#[inline]
+const fn word_needs_escape(word: u64) -> bool {
+    const ONES: u64 = 0x0101_0101_0101_0101;
+    const HIGH: u64 = 0x8080_8080_8080_8080;
+    let below_space = word.wrapping_sub(ONES * 0x20) & !word;
+    let quote = word ^ (ONES * 0x22); // `"`
+    let backslash = word ^ (ONES * 0x5c); // `\`
+    let has_quote = quote.wrapping_sub(ONES) & !quote;
+    let has_backslash = backslash.wrapping_sub(ONES) & !backslash;
+    (below_space | has_quote | has_backslash) & HIGH != 0
+}
+
 fn write_json_escaped(out: &mut Vec<u8>, text: &str) {
     const HEX: &[u8; 16] = b"0123456789abcdef";
+    out.reserve(text.len() + 2);
     out.push(b'"');
     let bytes = text.as_bytes();
     let mut start = 0;
-    for (i, &byte) in bytes.iter().enumerate() {
+    let mut i = 0;
+    while i < bytes.len() {
+        if let Some(chunk) = bytes.get(i..i + 8) {
+            let word = u64::from_le_bytes(chunk.try_into().unwrap_or([0; 8]));
+            if !word_needs_escape(word) {
+                i += 8;
+                continue;
+            }
+        }
+        let at = i;
+        let byte = bytes[at];
+        i += 1;
         let short = match byte {
             b'"' => b'"',
             b'\\' => b'\\',
@@ -436,7 +463,7 @@ fn write_json_escaped(out: &mut Vec<u8>, text: &str) {
             0x00..=0x1f => b'u',
             _ => continue,
         };
-        out.extend_from_slice(&bytes[start..i]);
+        out.extend_from_slice(&bytes[start..at]);
         out.push(b'\\');
         out.push(short);
         if short == b'u' {
@@ -447,7 +474,7 @@ fn write_json_escaped(out: &mut Vec<u8>, text: &str) {
                 HEX[(byte & 0x0f) as usize],
             ]);
         }
-        start = i + 1;
+        start = i;
     }
     out.extend_from_slice(&bytes[start..]);
     out.push(b'"');
@@ -2127,6 +2154,349 @@ pub unsafe fn stringify_json_value_structural(
         Err(FastSerializeErr::Serialize(e)) => Err(e.into_display_string()),
         Err(FastSerializeErr::NeedsResumable) => {
             Err("custom ToJson hook requires resumable dispatch".to_string())
+        }
+    }
+}
+
+// ============================================================================
+// Direct Text Writer (BAML `Value` -> JSON text)
+// ============================================================================
+
+/// The value has no fast text form: a custom `ToJson` hook, a value with no
+/// JSON form, or a non-finite float. The caller writes it by the
+/// `JsonNode` path, which reports the error or starts the hook driver.
+pub(crate) struct WriteBail;
+
+thread_local! {
+    /// Reused output buffer for [`write_value_json`], so a `stringify` call
+    /// does not grow a fresh `Vec` from empty.
+    static JSON_TEXT_BUF: std::cell::Cell<Vec<u8>> = const { std::cell::Cell::new(Vec::new()) };
+}
+
+/// Largest buffer kept for the next call; a bigger one is freed.
+const JSON_TEXT_BUF_KEEP: usize = 1 << 20;
+
+/// Writes `val` as JSON text in one walk and allocates the result string.
+///
+/// Produces exactly the text `value_to_json_node_fast` followed by
+/// `JsonNode::write_json_text` produces: the same walk (cell unwrapping,
+/// array and map snapshots, field order, `@skip`, `omit_nulls`, renames),
+/// the same number formatting (`itoa`, `zmij` as `serde_json` uses), the same
+/// escapes. Every case where that path fails or needs a hook is a
+/// [`WriteBail`] here instead, and the caller reruns that path for it.
+///
+/// `r_val` roots the value; containers and map entries are rooted while
+/// their children are written, exactly as in the `JsonNode` walk, because
+/// map snapshots can reach a safepoint.
+pub(crate) unsafe fn write_value_json(
+    w: &mut OSWorker,
+    r_val: usize,
+    indent: &[u8],
+    opts: JsonWriteOpts,
+) -> Result<Value, WriteBail> {
+    let mut out = JSON_TEXT_BUF.with(std::cell::Cell::take);
+    out.clear();
+    let mut active = Vec::new();
+    let val = w.get_root(r_val);
+    let res = unsafe {
+        JsonTextWriter {
+            out: &mut out,
+            indent,
+        }
+        .value(w, val, &mut active, 0, 0, opts)
+    };
+    let text = res.map(|()| {
+        // SAFETY: every byte written is ASCII punctuation, ASCII number text,
+        // the indent (validated to spaces, tabs and line breaks), or a run of
+        // a `&str` split only at ASCII bytes, so `out` is UTF-8.
+        let s = unsafe { std::str::from_utf8_unchecked(&out) };
+        w.alloc_string_val(s)
+    });
+    if out.capacity() <= JSON_TEXT_BUF_KEEP {
+        JSON_TEXT_BUF.with(|b| b.set(out));
+    }
+    text
+}
+
+struct JsonTextWriter<'o, 'i> {
+    out: &'o mut Vec<u8>,
+    indent: &'i [u8],
+}
+
+impl JsonTextWriter<'_, '_> {
+    fn newline(&mut self, level: usize) {
+        if !self.indent.is_empty() {
+            write_json_newline(self.out, self.indent, level);
+        }
+    }
+
+    fn colon(&mut self) {
+        self.out
+            .extend_from_slice(if self.indent.is_empty() { b":" } else { b": " });
+    }
+
+    /// Mirrors `value_to_json_node_depth_fast` arm for arm.
+    unsafe fn value(
+        &mut self,
+        w: &mut OSWorker,
+        val: Value,
+        active: &mut Vec<usize>,
+        depth: usize,
+        level: usize,
+        opts: JsonWriteOpts,
+    ) -> Result<(), WriteBail> {
+        if depth >= MAX_RECURSION_DEPTH {
+            return Err(WriteBail);
+        }
+        let val = unwrap_cells(val).unwrap_or(val);
+        if val.is_null() {
+            self.out.extend_from_slice(b"null");
+            return Ok(());
+        }
+        if let Some(b) = val.as_boolean() {
+            self.out
+                .extend_from_slice(if b { b"true" } else { b"false" });
+            return Ok(());
+        }
+        if let Some(i) = val.as_int() {
+            self.out
+                .extend_from_slice(itoa::Buffer::new().format(i).as_bytes());
+            return Ok(());
+        }
+        if let Some(f) = val.as_float() {
+            if !f.is_finite() {
+                return Err(WriteBail);
+            }
+            self.out
+                .extend_from_slice(zmij::Buffer::new().format_finite(f).as_bytes());
+            return Ok(());
+        }
+        let Some(layout) = (unsafe { value_layout(val) }) else {
+            return Err(WriteBail);
+        };
+        let child_opts = JsonWriteOpts {
+            aliased: opts.aliased,
+            omit_nulls: opts.omit_nulls,
+            skip_top_custom_hook: false,
+        };
+        match layout {
+            ObjectLayout::BigInt => {
+                let text = unsafe { bigint_to_num(val) }.to_string();
+                self.out.extend_from_slice(text.as_bytes());
+                Ok(())
+            }
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
+                write_json_escaped(self.out, unsafe { read_str(val).unwrap_or("") });
+                Ok(())
+            }
+            ObjectLayout::EnumVariant => {
+                let ev = unsafe { &*value_as_raw_ptr(val).cast::<EnumVariantObject>() };
+                if opts.aliased && ev.attrs.skip {
+                    return Err(WriteBail);
+                }
+                write_json_escaped(self.out, enum_variant_json_key(ev, opts.aliased));
+                Ok(())
+            }
+            ObjectLayout::Array => {
+                let raw = value_as_raw_ptr(val);
+                if active
+                    .iter()
+                    .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+                {
+                    return Err(WriteBail);
+                }
+                let mark = w.root_mark();
+                let r_arr = w.push_root(val);
+                active.push(r_arr);
+                self.out.push(b'[');
+                let mut i = 0usize;
+                let res = loop {
+                    let cur_arr = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+                    let (cur_len, st) = unsafe { snapshot_array_len_and_storage(cur_arr) };
+                    if i >= cur_len {
+                        break Ok(());
+                    }
+                    let data = unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
+                    let elem = unsafe { (*data.add(i)).get_relaxed() };
+                    if i > 0 {
+                        self.out.push(b',');
+                    }
+                    self.newline(level + 1);
+                    if let Err(e) =
+                        unsafe { self.value(w, elem, active, depth + 1, level + 1, child_opts) }
+                    {
+                        break Err(e);
+                    }
+                    i += 1;
+                };
+                active.pop();
+                w.pop_roots_to(mark);
+                res?;
+                if i > 0 {
+                    self.newline(level);
+                }
+                self.out.push(b']');
+                Ok(())
+            }
+            ObjectLayout::Tuple => {
+                let raw = value_as_raw_ptr(val);
+                if active
+                    .iter()
+                    .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+                {
+                    return Err(WriteBail);
+                }
+                let mark = w.root_mark();
+                let r_tup = w.push_root(val);
+                active.push(r_tup);
+                let tup = unsafe {
+                    ThinPtr::<TupleObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let len = unsafe { *tup.as_ref().len() } as usize;
+                self.out.push(b'[');
+                let mut res = Ok(());
+                for i in 0..len {
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_tup));
+                    let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
+                    if i > 0 {
+                        self.out.push(b',');
+                    }
+                    self.newline(level + 1);
+                    res = unsafe { self.value(w, elem, active, depth + 1, level + 1, child_opts) };
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                active.pop();
+                w.pop_roots_to(mark);
+                res?;
+                if len > 0 {
+                    self.newline(level);
+                }
+                self.out.push(b']');
+                Ok(())
+            }
+            ObjectLayout::Map => {
+                let raw = value_as_raw_ptr(val);
+                if active
+                    .iter()
+                    .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+                {
+                    return Err(WriteBail);
+                }
+                if check_map_key_type_serializable(w, raw.cast::<MapObject>()).is_err() {
+                    return Err(WriteBail);
+                }
+                let mark = w.root_mark();
+                let r_map = w.push_root(val);
+                active.push(r_map);
+                let snapshot = unsafe { snapshot_map_entries_rooted(w, r_map) };
+                let first_entry_root = w.root_mark();
+                for &(k, v, _) in &snapshot {
+                    w.push_root(k);
+                    w.push_root(v);
+                }
+                self.out.push(b'{');
+                let mut res = Ok(());
+                for n in 0..snapshot.len() {
+                    let key = w.get_root(first_entry_root + 2 * n);
+                    if n > 0 {
+                        self.out.push(b',');
+                    }
+                    self.newline(level + 1);
+                    if let Some(s) = unsafe { read_str(key) } {
+                        write_json_escaped(self.out, s);
+                    } else if unsafe { value_layout(key) } == Some(ObjectLayout::EnumVariant) {
+                        let ev = unsafe { &*value_as_raw_ptr(key).cast::<EnumVariantObject>() };
+                        if opts.aliased && ev.attrs.skip {
+                            res = Err(WriteBail);
+                            break;
+                        }
+                        write_json_escaped(self.out, enum_variant_json_key(ev, opts.aliased));
+                    } else {
+                        res = Err(WriteBail);
+                        break;
+                    }
+                    self.colon();
+                    let entry_val = w.get_root(first_entry_root + 2 * n + 1);
+                    res = unsafe {
+                        self.value(w, entry_val, active, depth + 1, level + 1, child_opts)
+                    };
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                active.pop();
+                w.pop_roots_to(mark);
+                res?;
+                if !snapshot.is_empty() {
+                    self.newline(level);
+                }
+                self.out.push(b'}');
+                Ok(())
+            }
+            ObjectLayout::Instance => {
+                let raw = value_as_raw_ptr(val);
+                if active
+                    .iter()
+                    .any(|&r| value_as_raw_ptr(w.get_root(r)) == raw)
+                {
+                    return Err(WriteBail);
+                }
+                let inst = unsafe {
+                    ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let class = unsafe { *inst.as_ref().class() };
+                let cls_ref = unsafe { class.as_ref() };
+                if (!opts.skip_top_custom_hook
+                    && lookup_class_hook(w, cls_ref, HookKind::ToJson).is_some())
+                    || cls_ref.kind().contains(ClassKind::RUST)
+                {
+                    return Err(WriteBail);
+                }
+                let mark = w.root_mark();
+                let r_inst = w.push_root(val);
+                active.push(r_inst);
+                let type_args = usize::from(*cls_ref.type_args());
+                let fields = cls_ref.fields();
+                self.out.push(b'{');
+                let mut written = 0usize;
+                let mut res = Ok(());
+                for (i, field) in fields.iter().enumerate() {
+                    if opts.aliased && field.attrs.skip {
+                        continue;
+                    }
+                    let cur_raw = value_as_raw_ptr(w.get_root(r_inst));
+                    let raw_fv =
+                        unsafe { (*instance_slots_ptr(cur_raw).add(type_args + i)).get_relaxed() };
+                    let field_val = unwrap_cells(raw_fv).unwrap_or(raw_fv);
+                    if (opts.omit_nulls || field.attrs.json_omit_null) && field_val.is_null() {
+                        continue;
+                    }
+                    if written > 0 {
+                        self.out.push(b',');
+                    }
+                    written += 1;
+                    self.newline(level + 1);
+                    write_json_escaped(self.out, field_json_key(field, opts.aliased));
+                    self.colon();
+                    res = unsafe {
+                        self.value(w, field_val, active, depth + 1, level + 1, child_opts)
+                    };
+                    if res.is_err() {
+                        break;
+                    }
+                }
+                active.pop();
+                w.pop_roots_to(mark);
+                res?;
+                if written > 0 {
+                    self.newline(level);
+                }
+                self.out.push(b'}');
+                Ok(())
+            }
+            _ => Err(WriteBail),
         }
     }
 }
