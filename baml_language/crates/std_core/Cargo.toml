@@ -17,10 +17,10 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-memchr = { workspace = true }
-smallvec = { workspace = true }
 std_common_bindings = { workspace = true }
+memchr = { workspace = true }
 num-bigint = { workspace = true }
+smallvec = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = false

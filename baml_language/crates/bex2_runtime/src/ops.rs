@@ -1042,7 +1042,7 @@ unsafe fn alloc_string_range(
 }
 
 /// Allocates the bytes `start..end` of the string `val`, sharing its text
-/// where it can (see [`alloc_string_range`]). A non-string is `""`.
+/// where it can (see `alloc_string_range`). A non-string is `""`.
 ///
 /// # Panics
 /// When `start..end` is not a range of `val` on character boundaries.
