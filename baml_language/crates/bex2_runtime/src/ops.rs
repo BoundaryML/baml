@@ -801,10 +801,21 @@ pub(crate) const fn splitmix64(mut x: u64) -> u64 {
     x ^ (x >> 31)
 }
 
-/// Concatenates two BAML strings into a newly allocated `SmallStringObject` (<= 29B)
-/// or `StringObject` (> 29B).
+/// Concatenates two BAML strings. A non-string counts as empty. When one side
+/// is an empty string the result is the other string itself (strings are
+/// immutable); otherwise both are copied once into one new string.
 pub unsafe fn string_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
-    unsafe { string_concat_n(w, &[a, b]) }
+    let a_str = unsafe { read_str_and_char_len(a) };
+    let b_str = unsafe { read_str_and_char_len(b) };
+    match (a_str, b_str) {
+        (Some(_), Some(("", _))) => a,
+        (Some(("", _)), Some(_)) => b,
+        _ => {
+            let (sa, na) = a_str.unwrap_or(("", 0));
+            let (sb, nb) = b_str.unwrap_or(("", 0));
+            w.alloc_string_parts_val(&[sa, sb], na + nb)
+        }
+    }
 }
 
 /// Concatenates BAML strings left to right, copying each part once into one
