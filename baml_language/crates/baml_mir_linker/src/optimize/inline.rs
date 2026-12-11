@@ -747,7 +747,7 @@ fn bind_type_between(
         matches!(
             &stmt.kind,
             StatementKind::Intrinsic {
-                op: IntrinsicOp::BindType(slot),
+                op: IntrinsicOp::BindType { slot, .. },
                 ..
             } if slots.contains(slot)
         )

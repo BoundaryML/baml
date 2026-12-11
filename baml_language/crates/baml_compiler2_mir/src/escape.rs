@@ -1789,7 +1789,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                         self.leak(arg);
                     }
                 }
-                IntrinsicOp::BindType(_) | IntrinsicOp::BuiltinTraceHook(_) => {}
+                IntrinsicOp::BindType { .. } | IntrinsicOp::BuiltinTraceHook(_) => {}
             },
             StatementKind::VirtualFieldStore {
                 receiver, value, ..

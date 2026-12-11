@@ -811,6 +811,25 @@ pub fn interface_field_names<'db>(
     }
 }
 
+/// The declared type of the interface's field `index` (in
+/// [`interface_field_names`] order), over the interface's own frame.
+pub fn interface_field_ty<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+    index: usize,
+) -> Option<Ty> {
+    match interface {
+        DeclRef::Source(interface) => crate::interfaces::resolve_interface_fields(db, interface)
+            .fields
+            .get(index)
+            .map(|(_, ty)| ty.clone()),
+        DeclRef::External(interface) => extern_interface_row(db, interface)
+            .fields
+            .get(index)
+            .map(|(_, ty, ..)| ty.clone()),
+    }
+}
+
 /// An interface's generic frame and its declared associated-type members —
 /// what an implementation needs to bake every declared member, pinned by
 /// the block or completed from the default at the implementor.

@@ -109,6 +109,29 @@ function f(xs: (int | string)[]) -> int {
     );
 }
 
+/// The same for an element type the caller picks: coverage counts the fixed
+/// elements alone, so an accepted `int[]` would stand for every `T[]`, and a
+/// `string` would be read as an `int`.
+#[test]
+fn rest_binding_ascription_must_take_every_instantiation() {
+    let mut db = make_db();
+    let file = db.file(
+        "test.baml",
+        r#"
+function f<T>(xs: T[]) -> int {
+    match (xs) {
+        [..let r: int[]] => r.length(),
+    }
+}
+"#,
+    );
+    let output = render_tir(&db, file);
+    assert!(
+        output.contains("expected T[], got int[]"),
+        "an ascription that only some `T[]` satisfy must be rejected, got:\n{output}"
+    );
+}
+
 // ============================================================================
 // Or-patterns: rest bindings participate in the same-names rule
 // ============================================================================

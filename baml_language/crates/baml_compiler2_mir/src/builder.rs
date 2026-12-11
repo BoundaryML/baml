@@ -793,6 +793,7 @@ impl MirBuilder {
             }),
             lambdas: vec![],
             synthetic,
+            scoped_type_params: Vec::new(),
             layout,
             signature: None,
             origin: FunctionOrigin::default(),

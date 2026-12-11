@@ -35,13 +35,10 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     pop 1
     load_type int
     alloc_array 0
-    store_var items
-    load_var _3
-    store_var tags
-    load_var items
+    store_var_load_var _12
     is_null
     pop_jump_if_true L0
-    load_var items
+    load_var _12
     container_len_local
     store_var _10
     jump L1
@@ -63,10 +60,11 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     store_var _9
 
   L3:
-    load_var tags
+    load_var _3
+    store_var_load_var _23
     is_null
     pop_jump_if_true L4
-    load_var tags
+    load_var _23
     container_len_local
     store_var _21
     jump L5
@@ -88,7 +86,7 @@ function fixtures.short_circuit_locals.coalesced_lengths_compared_apart() -> boo
     store_var _20
 
   L7:
-    jump_if_local_const_cmp 4 == 0 L8
+    jump_if_local_const_cmp 2 == 0 L8
     load_const false
     jump L9
 

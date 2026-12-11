@@ -164,6 +164,7 @@ fn make_rust_fn(
             },
             lambdas: Vec::new(),
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: CallLayout::default(),
             signature: Some(RuntimeSignature {
                 param_names: param_names.iter().map(|s| (*s).to_string()).collect(),
@@ -722,6 +723,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
                 },
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::default(),
                 signature: None,
                 origin: FunctionOrigin::default(),

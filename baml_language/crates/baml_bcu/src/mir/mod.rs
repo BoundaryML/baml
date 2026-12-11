@@ -359,6 +359,10 @@ pub struct MirFunction {
     /// For a child function stored inside `lambdas`, its `(kind, ordinal)`
     /// within its enclosing parent (`None` for top-level module functions).
     pub synthetic: Option<(SyntheticKind, u32)>,
+    /// For a child function, the index of the type parameter of each
+    /// `let type T = ..` in scope where it was made, in slot order. They hold
+    /// the slots of its frame after the enclosing function's own.
+    pub scoped_type_params: Vec<u32>,
     /// The value slots the function reads, one per declared parameter.
     pub layout: CallLayout,
     /// Runtime signature metadata, populated for all local functions and
@@ -580,8 +584,11 @@ pub enum BuiltinTraceHook {
 pub enum IntrinsicOp {
     /// `log.info`, `log.debug`, `log.warn`, `log.error` — emit a `$baml_log` event.
     Log(LogLevel),
-    /// Bind an exact runtime type value into this bytecode frame's type slot.
-    BindType(u32),
+    /// `let type T = ..`: bind an exact runtime type value into this bytecode
+    /// frame's type slot `slot`, which holds `T` from here until it is bound
+    /// again. `param` is the index of `T`'s type parameter, which tells it
+    /// from any other a type of the body names.
+    BindType { slot: u32, param: u32 },
     /// Resolve a declaration hook and begin the target after it returns.
     ApplyTraceHook,
     /// Apply a standard mode hook directly, without a callable or Options value.
@@ -604,7 +611,7 @@ impl IntrinsicOp {
                 param("data", RuntimeTy::Unknown),
                 param("event_name", RuntimeTy::optional(RuntimeTy::String)),
             ],
-            IntrinsicOp::BindType(_) => vec![param("type", RuntimeTy::Type)],
+            IntrinsicOp::BindType { .. } => vec![param("type", RuntimeTy::Type)],
             IntrinsicOp::ApplyTraceHook => vec![param("hook_result", RuntimeTy::Unknown)],
             IntrinsicOp::BuiltinTraceHook(_) => Vec::new(),
         }
@@ -867,8 +874,6 @@ pub enum IndexKind {
     Array,
     /// Map indexing: `map[key]`.
     Map,
-    /// Tuple indexing.
-    Tuple,
 }
 
 /// Identity of a heap cell holding a captured variable: either a local's cell
@@ -925,7 +930,8 @@ pub enum Place {
     /// A local variable: `_1`. For a captured local, its cell pointer.
     Local(Local),
 
-    /// Field access: `_1.field_idx`.
+    /// A class field, or a slot of a tuple: `_1.field_idx`. The base is
+    /// declared that class or tuple.
     Field { base: Box<Place>, field: usize },
 
     /// Indexing: `_1[_2]`.

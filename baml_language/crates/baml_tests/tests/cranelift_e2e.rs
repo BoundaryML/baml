@@ -7173,6 +7173,52 @@ fn e2e_baml_suite_tuples_reflection() {
 }
 
 #[test]
+fn e2e_baml_suite_tuples() {
+    let summary = run_baml_src_test_suite(
+        "ns_tuples",
+        &[
+            "ns_tuples/tuples.baml",
+            "ns_tuples/patterns.baml",
+            "ns_tuples/recursive_aliases.baml",
+            "ns_tuples/element_tests.baml",
+        ],
+        // `baml.sap` is not supported in native builds yet.
+        &["*tuple_sap_parse*"],
+    );
+    eprintln!("ns_tuples: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_list_map_spread() {
+    let summary = run_baml_src_test_suite(
+        "ns_list_map_spread",
+        &["ns_list_map_spread/list_map_spread.baml"],
+        &[],
+    );
+    eprintln!("ns_list_map_spread: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_optional_chain_once() {
+    let summary = run_baml_src_test_suite(
+        "ns_optional_chain_once",
+        &["ns_optional_chain_once/once.baml"],
+        &[],
+    );
+    eprintln!("ns_optional_chain_once: {summary}");
+}
+
+#[test]
+fn e2e_baml_suite_match_guard_writes() {
+    let summary = run_baml_src_test_suite(
+        "ns_match_guard_writes",
+        &["ns_match_guard_writes/guard_writes.baml"],
+        &[],
+    );
+    eprintln!("ns_match_guard_writes: {summary}");
+}
+
+#[test]
 fn e2e_baml_suite_type_reflection() {
     let summary = run_baml_src_test_suite(
         "ns_type_reflection",

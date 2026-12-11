@@ -248,7 +248,7 @@ pub(crate) fn statement_clobbers(model: ClobberModel, kind: &StatementKind) -> R
                 out.order = true;
                 out.heap = true;
             }
-            IntrinsicOp::BindType(slot) => {
+            IntrinsicOp::BindType { slot, .. } => {
                 out.type_slots.insert(*slot);
             }
         },

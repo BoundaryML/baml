@@ -120,7 +120,7 @@ impl<'db> InferenceContext<'db> {
                 });
             }
         }
-        let scrut_binding = self.narrowable_binding(body, scrutinee);
+        let mut scrut_binding = self.narrowable_binding(body, scrutinee);
         let branch_expectation = expected.adjust_for_branches(&mut self.table);
 
         // Arm execution can change outer locals. Do not restore an entry
@@ -176,6 +176,13 @@ impl<'db> InferenceContext<'db> {
             all_diverge = all_diverge.and(self.diverges());
             self.flow = saved_flow;
             arm_tys.push(arm_ty);
+            // A later arm runs after this guard. Where the guard writes the
+            // variable, what an arm matches is no longer what it holds.
+            if let (Some(binding), Some(guard)) = (scrut_binding, arm.guard)
+                && self.assigned_bindings(body, guard).contains(&binding)
+            {
+                scrut_binding = None;
+            }
             if arm.guard.is_none() {
                 if outcome.consumes_matched {
                     residual = self.subtract_narrow(&residual, &outcome.matched_ty);
@@ -1838,7 +1845,21 @@ impl<'db> InferenceContext<'db> {
             // suppressed - one rejection at the outermost link.
             let rest_ty = Ty::list(element.clone());
             if shape_ok {
-                self.lower_pattern(body, rest_pat, &rest_ty);
+                let outcome = self.lower_pattern(body, rest_pat, &rest_ty);
+                // Coverage counts only the fixed elements, so a rest has to
+                // take any middle: `[..let r: int[]]` on a `T[]` would stand
+                // for every list. A disjoint type is reported already.
+                if !outcome.covers_type
+                    && let Some(found) = outcome.recorded_ty
+                    && !rest_ty.has_error()
+                    && !self.provably_disjoint(&rest_ty, &found)
+                {
+                    self.report(super::PendingDiag::PatternScrutMismatch {
+                        pat: rest_pat,
+                        expected: rest_ty,
+                        found,
+                    });
+                }
             } else {
                 self.with_suppressed(Suppress::RestReject, |this| {
                     this.lower_pattern(body, rest_pat, &rest_ty)

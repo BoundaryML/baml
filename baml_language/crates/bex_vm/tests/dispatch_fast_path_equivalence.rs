@@ -21,6 +21,7 @@ use std::sync::{Arc, atomic::AtomicBool};
 
 use baml_test_support::compile_source;
 use bex_vm::{BexVm, VmExecState};
+use bex_vm_types::Program;
 use btel_types::context::{Context, ContextPatch, ContextValue};
 
 const PROGRAMS: &[(&str, &str)] = &[
@@ -248,16 +249,15 @@ const INTERVALS: &[Option<u64>] = &[None, Some(1), Some(3), Some(64)];
 /// Run `main` to completion, returning its result (or the error's text) and
 /// how many times it yielded.
 fn run(
-    source: &str,
+    program: &Program,
     fast_path: bool,
     telemetry: bool,
     context: bool,
     interval: Option<u64>,
 ) -> (Result<i64, String>, usize) {
-    let program = compile_source(source);
     let entry = program.rendered_callables()["user.main"].object.raw();
     let flag = Arc::new(AtomicBool::new(interval.is_some()));
-    let mut vm = BexVm::from_program(program, Arc::clone(&flag)).expect("valid program");
+    let mut vm = BexVm::from_program(program.clone(), Arc::clone(&flag)).expect("valid program");
     vm.dispatch_fast_path = fast_path;
     if !telemetry {
         vm.disable_telemetry();
@@ -298,7 +298,8 @@ fn run(
 #[test]
 fn fast_path_matches_full_dispatch() {
     for (name, source) in PROGRAMS {
-        let expected = run(source, false, true, false, None).0;
+        let program = compile_source(source);
+        let expected = run(&program, false, true, false, None).0;
         assert!(expected.is_ok(), "{name}: {expected:?}");
         for telemetry in [true, false] {
             for context in [true, false] {
@@ -306,8 +307,8 @@ fn fast_path_matches_full_dispatch() {
                 // early-yield boundaries are those with one.
                 let intervals = if context { INTERVALS } else { &INTERVALS[..2] };
                 for &interval in intervals {
-                    let full = run(source, false, telemetry, context, interval);
-                    let fast = run(source, true, telemetry, context, interval);
+                    let full = run(&program, false, telemetry, context, interval);
+                    let fast = run(&program, true, telemetry, context, interval);
                     assert_eq!(
                         fast, full,
                         "{name}, telemetry {telemetry}, context {context}, early-yield \

@@ -1187,7 +1187,7 @@ fn bind_type_between(
         matches!(
             &statement.kind,
             StatementKind::Intrinsic {
-                op: crate::IntrinsicOp::BindType(slot),
+                op: crate::IntrinsicOp::BindType { slot, .. },
                 ..
             } if slots.contains(slot)
         )

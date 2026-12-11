@@ -255,8 +255,11 @@ pub(crate) trait EmitTarget {
         body: &MirFunctionBody,
         base: &Place,
         field_idx: usize,
-        const_index: &dyn Fn(Local) -> Option<i64>,
     ) -> Option<String>;
+
+    /// Whether `place` is declared a tuple, so that a `Place::Field` on it
+    /// reads a tuple slot and not a field of an instance.
+    fn place_is_tuple(&self, body: &MirFunctionBody, place: &Place) -> bool;
 
     /// Resolve a MIR switch key into a bytecode [`SwitchKey`].
     fn resolve_switch_key(&mut self, key: MirSwitchKey) -> SwitchKey;
@@ -526,23 +529,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
         let idx = self.mint_object(Object::String(value.into()));
         self.string_objects.insert(value.to_owned(), idx);
         idx
-    }
-
-    fn constant_index(&self, index: Local) -> Option<i64> {
-        let index = self.analysis.resolve_copy_source(index);
-        if let Some(baml_compiler2_mir::RuntimeTy::Literal(baml_type::Literal::Int(value), _)) =
-            self.body.locals.get(index.0).map(|decl| &decl.ty)
-        {
-            return Some(*value);
-        }
-        let du = self.analysis.def_use.get(&index)?;
-        if du.all_defs.len() != 1 {
-            return None;
-        }
-        match &du.def.as_ref()?.rvalue {
-            Rvalue::Use(Operand::Constant(Constant::Int(value))) => Some(*value),
-            _ => None,
-        }
     }
 
     fn local_reads_spawn_captured_local(&self, local: Local, seen: &mut HashSet<Local>) -> bool {
@@ -1600,10 +1586,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                     }
                 }
 
-                if self.emit_copy_aware_field_store(destination, value) {
-                    return;
-                }
-
                 // For field/index stores, push the base object first, then emit the value
                 // This sets up the stack correctly for StoreField/StoreArrayElement
                 if unwrap_infallible(pull_semantics::walk_projection_store(
@@ -1702,7 +1684,7 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                         self.emit_operand_pull(&args[0]);
                         self.emit(Instruction::EndTraceHook);
                     }
-                    IntrinsicOp::BindType(slot) => {
+                    IntrinsicOp::BindType { slot, .. } => {
                         let [value] = args.as_slice() else {
                             unreachable!("`BindType` carries exactly one operand")
                         };
@@ -1947,7 +1929,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 continue;
             };
 
-            if self.place_mentions_stack_carried_local(base) {
+            // A tuple is not an instance to spread from: its slots are loaded
+            // one by one.
+            if self.place_mentions_stack_carried_local(base)
+                || self.target.place_is_tuple(self.body, base)
+            {
                 let name = self.class_field_name(class, field_idx);
                 self.emit_operand_pull(&fields[field_idx]);
                 unwrap_infallible(self.init_field(field_idx, &name));
@@ -1983,46 +1969,6 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
             self.emit_init_spread(copies, &display_fields);
         }
 
-        true
-    }
-
-    /// Emit `base.field = base.field <op> rhs` as:
-    ///
-    /// `base; copy 0; load_field; rhs; op; store_field`
-    ///
-    /// The generic projection-store path evaluates the destination receiver and
-    /// then independently pulls the full rvalue, which re-emits the receiver for
-    /// lowered compound assignments. Keeping the receiver on the stack and
-    /// duplicating it avoids that second receiver evaluation without changing
-    /// the VM's existing `StoreField` stack contract.
-    fn emit_copy_aware_field_store(&mut self, destination: &Place, value: &Rvalue) -> bool {
-        let Place::Field { base, field } = destination else {
-            return false;
-        };
-
-        let Rvalue::BinaryOp {
-            op,
-            kind,
-            left,
-            right,
-        } = value
-        else {
-            return false;
-        };
-
-        match left {
-            Operand::Copy(place) | Operand::Move(place) if place == destination => {}
-            _ => return false,
-        }
-
-        let name = self.resolve_field_name(base, *field);
-        unwrap_infallible(pull_semantics::walk_place_pull(self, base));
-        self.emit(Instruction::Copy(0));
-        unwrap_infallible(self.load_field(*field, &name, base));
-        self.emit_operand_pull(right);
-        let instruction = self.binary_instruction(*op, *kind, left, right);
-        self.emit(instruction);
-        unwrap_infallible(self.store_field_value(*field, &name, base));
         true
     }
 
@@ -2827,7 +2773,17 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
     // Terminator Emission
     // ========================================================================
 
-    fn emit_narrow_bind(&mut self, test: &TypeTest, destination: Local) {
+    /// `in_place`: the value tested is `destination`'s own, so there is
+    /// nothing to write.
+    fn emit_narrow_bind(&mut self, test: &TypeTest, destination: Local, in_place: bool) {
+        if matches!(test, TypeTest::Template(TyTemplate::Unknown)) {
+            // Every value is an `unknown`: bind it, and the test is `true`.
+            self.emit(Instruction::StoreVar(self.local_slots[&destination]));
+            let always = self.add_constant(ConstValue::Bool(true));
+            let inst = self.emit(Instruction::LoadConst(always));
+            self.set_operand(inst, OperandMeta::Const("true".to_string()));
+            return;
+        }
         unwrap_infallible(PullSink::is_type(self, test));
         let last = self
             .bytecode
@@ -2840,6 +2796,11 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 ty,
                 destination: self.local_slots[&destination],
             };
+        } else {
+            assert!(
+                in_place,
+                "a `narrow_bind` into another local needs a test that is one `is_type`: {test:?}"
+            );
         }
     }
 
@@ -2868,7 +2829,12 @@ impl<'ctx, 'obj, T: EmitTarget> StackifyCodegen<'ctx, 'obj, T> {
                 else_block,
             } => {
                 self.emit_operand_pull(source);
-                self.emit_narrow_bind(test, *destination);
+                let in_place = matches!(
+                    source,
+                    Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))
+                        if local == destination
+                );
+                self.emit_narrow_bind(test, *destination, in_place);
                 self.emit_branch(*then_block, *else_block);
             }
 
@@ -3859,6 +3825,10 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
     }
 
     fn load_field(&mut self, field: usize, name: &str, base: &Place) -> Result<(), Self::Error> {
+        if self.target.place_is_tuple(self.body, base) {
+            self.emit(Instruction::LoadTupleField(field));
+            return Ok(());
+        }
         let thread_local = self.thread_local(base);
         // `LoadVar(slot); LoadField(field)` becomes `LoadVarField(slot,
         // field)`, which takes the field load's span. A field load raises
@@ -3889,20 +3859,8 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
         Ok(())
     }
 
-    fn load_index(
-        &mut self,
-        kind: IndexKind,
-        base: &Place,
-        index: Local,
-    ) -> Result<(), Self::Error> {
+    fn load_index(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error> {
         match kind {
-            IndexKind::Tuple => {
-                let slot = self
-                    .constant_index(index)
-                    .and_then(|index| usize::try_from(index).ok())
-                    .expect("tuple projection has a constant slot");
-                self.emit(Instruction::LoadTupleField(slot));
-            }
             IndexKind::Array if self.thread_local(base) => {
                 self.emit(Instruction::LoadArrayElementLocal);
             }
@@ -4207,9 +4165,7 @@ impl<T: EmitTarget> PullSink for StackifyCodegen<'_, '_, T> {
 
     fn resolve_field_name(&self, base: &Place, field_idx: usize) -> String {
         self.target
-            .resolve_place_field_name(self.body, base, field_idx, &|index| {
-                self.constant_index(index)
-            })
+            .resolve_place_field_name(self.body, base, field_idx)
             .unwrap_or_else(|| format!("{field_idx}"))
     }
 
@@ -4256,9 +4212,6 @@ impl<T: EmitTarget> StackEffectSink for StackifyCodegen<'_, '_, T> {
             }
             IndexKind::Array => self.emit(Instruction::StoreArrayElement),
             IndexKind::Map => self.emit(Instruction::StoreMapElement),
-            IndexKind::Tuple => {
-                unreachable!("tuple slots are immutable: the checker rejects a store to one")
-            }
         };
         Ok(())
     }
@@ -4266,36 +4219,6 @@ impl<T: EmitTarget> StackEffectSink for StackifyCodegen<'_, '_, T> {
     fn pop_values(&mut self, n: usize) -> Result<(), Self::Error> {
         self.emit(Instruction::Pop(n));
         Ok(())
-    }
-}
-
-pub(crate) fn tuple_slot_type<N: Clone + PartialEq>(
-    base: &baml_type::RuntimeTy<N>,
-    index: Option<i64>,
-) -> Option<baml_type::RuntimeTy<N>> {
-    match base {
-        baml_type::RuntimeTy::Tuple(elements) => match index {
-            Some(index) => elements.get(usize::try_from(index).ok()?).cloned(),
-            None => {
-                let (first, rest) = elements.split_first()?;
-                rest.iter().all(|e| e == first).then(|| first.clone())
-            }
-        },
-        baml_type::RuntimeTy::Union(members) => {
-            let mut slots: Vec<baml_type::RuntimeTy<N>> = Vec::new();
-            for member in members {
-                let slot = tuple_slot_type(member, index)?;
-                if !slots.contains(&slot) {
-                    slots.push(slot);
-                }
-            }
-            match slots.len() {
-                0 => None,
-                1 => slots.pop(),
-                _ => Some(baml_type::RuntimeTy::Union(slots.into())),
-            }
-        }
-        _ => None,
     }
 }
 
@@ -4457,12 +4380,7 @@ impl<'db: 'ctx, 'ctx> PackageEmitTarget<'db, 'ctx, '_, '_> {
             .map(|(name, _)| name.clone())
     }
 
-    fn resolve_place_type(
-        &self,
-        body: &MirFunctionBody,
-        place: &Place,
-        const_index: &dyn Fn(Local) -> Option<i64>,
-    ) -> Option<DeclRuntimeTy> {
+    fn resolve_place_type(&self, body: &MirFunctionBody, place: &Place) -> Option<DeclRuntimeTy> {
         match place {
             Place::Local(local) | Place::Deref(CellId::Local(local)) => body
                 .locals
@@ -4476,27 +4394,18 @@ impl<'db: 'ctx, 'ctx> PackageEmitTarget<'db, 'ctx, '_, '_> {
                 })
             }
             Place::Field { base, field } => {
-                let base_ty = self.resolve_place_type(body, base, const_index)?;
+                let base_ty = self.resolve_place_type(body, base)?;
                 match &base_ty {
                     DeclRuntimeTy::Class(tn, _) => self
                         .class_fields_for(self.refs.class_ref(tn)?)?
                         .get(*field)
                         .map(|(_, field_type)| field_type.clone()),
+                    DeclRuntimeTy::Tuple(slots) => slots.get(*field).cloned(),
                     _ => None,
                 }
             }
-            Place::Index {
-                base,
-                index,
-                kind: IndexKind::Tuple,
-            } => {
-                let base_ty = self
-                    .resolve_place_type(body, base, const_index)?
-                    .strip_null();
-                tuple_slot_type(&base_ty, const_index(*index))
-            }
             Place::Index { base, .. } => {
-                let base_ty = self.resolve_place_type(body, base, const_index)?;
+                let base_ty = self.resolve_place_type(body, base)?;
                 match base_ty {
                     DeclRuntimeTy::List(inner) => Some(*inner),
                     DeclRuntimeTy::Map { value, .. } => Some(*value),
@@ -4635,13 +4544,19 @@ impl EmitTarget for PackageEmitTarget<'_, '_, '_, '_> {
         body: &MirFunctionBody,
         base: &Place,
         field_idx: usize,
-        const_index: &dyn Fn(Local) -> Option<i64>,
     ) -> Option<String> {
-        let class = match self.resolve_place_type(body, base, const_index) {
+        let class = match self.resolve_place_type(body, base) {
             Some(DeclRuntimeTy::Class(tn, _)) => self.refs.class_ref(&tn),
             _ => None,
         }?;
         self.lookup_class_field_name(class, field_idx)
+    }
+
+    fn place_is_tuple(&self, body: &MirFunctionBody, place: &Place) -> bool {
+        matches!(
+            self.resolve_place_type(body, place),
+            Some(DeclRuntimeTy::Tuple(_))
+        )
     }
 
     fn resolve_switch_key(&mut self, key: MirSwitchKey) -> SwitchKey {
@@ -4949,47 +4864,5 @@ mod tests {
             switch_discriminant_pulls(&arms(&[10, 2000, 300_000, 40_000_000]), false),
             1
         );
-    }
-
-    #[test]
-    fn tuple_slot_type_selects_and_joins_slots() {
-        use baml_compiler2_mir::RuntimeTy;
-
-        use super::tuple_slot_type;
-        let pair = |a: RuntimeTy, b: RuntimeTy| RuntimeTy::Tuple(vec![a, b].into());
-
-        let direct = pair(RuntimeTy::int(), RuntimeTy::string());
-        assert_eq!(tuple_slot_type(&direct, Some(0)), Some(RuntimeTy::int()));
-        assert_eq!(tuple_slot_type(&direct, Some(1)), Some(RuntimeTy::string()));
-        assert_eq!(tuple_slot_type(&direct, Some(2)), None);
-        assert_eq!(tuple_slot_type(&direct, Some(-1)), None);
-        assert_eq!(tuple_slot_type(&direct, None), None);
-        assert_eq!(
-            tuple_slot_type(&pair(RuntimeTy::int(), RuntimeTy::int()), None),
-            Some(RuntimeTy::int())
-        );
-
-        let agreeing = RuntimeTy::union([
-            direct.clone(),
-            RuntimeTy::Tuple(vec![RuntimeTy::int()].into()),
-        ]);
-        assert_eq!(tuple_slot_type(&agreeing, Some(0)), Some(RuntimeTy::int()));
-        assert_eq!(tuple_slot_type(&agreeing, Some(1)), None);
-
-        let differing = RuntimeTy::union([direct, pair(RuntimeTy::float(), RuntimeTy::string())]);
-        assert_eq!(
-            tuple_slot_type(&differing, Some(0)),
-            Some(RuntimeTy::union([RuntimeTy::int(), RuntimeTy::float()]))
-        );
-        assert_eq!(
-            tuple_slot_type(&differing, Some(1)),
-            Some(RuntimeTy::string())
-        );
-
-        let mixed = RuntimeTy::union([
-            pair(RuntimeTy::int(), RuntimeTy::int()),
-            RuntimeTy::string(),
-        ]);
-        assert_eq!(tuple_slot_type(&mixed, Some(0)), None);
     }
 }

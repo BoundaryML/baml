@@ -5,27 +5,25 @@ fn user.f(xs: int[]) -> int {
     // Locals:
     let _0: int // _0 // return
     let _1: int[] // xs // param
-    let _2: bool
-    let _3: int
-    let _4: bool
+    let _2: int
+    let _3: bool
+    let _4: int
     let _5: int
-    let _6: int
-    let _7: int // a
-    let _8: int[]
-    let _9: int
-    let _10: int[] // r
+    let _6: int // a
+    let _7: int[]
+    let _8: int
+    let _9: int[] // r
+    let _10: int
     let _11: int
-    let _12: int
 
     bb0: {
-        _2 = is_type_tag(copy _1, LIST);
-        branch copy _2 -> [bb1, bb2];
+        goto -> bb1;
     }
 
     bb1: {
-        _3 = len(_1);
-        _4 = int_ge copy _3, const 1_i64;
-        branch copy _4 -> [bb3, bb2];
+        _2 = len(_1);
+        _3 = int_ge copy _2, const 1_i64;
+        branch copy _3 -> [bb3, bb2];
     }
 
     bb2: {
@@ -34,27 +32,31 @@ fn user.f(xs: int[]) -> int {
     }
 
     bb3: {
-        _5 = const 0_i64;
-        _6 = copy _1[_5];
-        _7 = copy _6;
-        _9 = len(_1);
+        _4 = const 0_i64;
+        _5 = copy _1[_4];
         goto -> bb4;
     }
 
-    bb4 [inlined baml.Array.slice]: {
-        _8 = heap.array_slice(copy _1, const 1_i64, copy _9);
+    bb4: {
+        _6 = copy _5;
+        _8 = len(_1);
         goto -> bb5;
     }
 
-    bb5: {
-        _10 = copy _8;
-        _11 = len(_10);
+    bb5 [inlined baml.Array.slice]: {
+        _7 = heap.array_slice(copy _1, const 1_i64, copy _8);
         goto -> bb6;
     }
 
     bb6: {
-        _12 = copy _7;
-        _0 = int_add copy _11, copy _12;
+        _9 = copy _7;
+        _10 = len(_9);
+        goto -> bb7;
+    }
+
+    bb7: {
+        _11 = copy _6;
+        _0 = int_add copy _10, copy _11;
         return;
     }
 }

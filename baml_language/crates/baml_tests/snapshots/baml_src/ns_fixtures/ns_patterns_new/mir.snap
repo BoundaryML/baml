@@ -6,19 +6,17 @@ fn user.fixtures.patterns_new.or_with_repeated_typed_binding(v: int | string) ->
     // Locals:
     let _0: int // _0 // return
     let _1: int | string // v // param
-    let _2: int | string
+    let _2: int
     let _3: int // x
-    let _4: int | string
+    let _4: int
     let _5: int // x
 
     bb0: {
-        _2 = copy _1;
-        _2 = narrow_bind copy _2 as Int -> [bb4, bb1];
+        _2 = narrow_bind copy _1 as Int -> [bb4, bb1]; // int | string -> int
     }
 
     bb1: {
-        _4 = copy _1;
-        _4 = narrow_bind copy _4 as Int -> [bb3, bb2];
+        _4 = narrow_bind copy _1 as Int -> [bb3, bb2]; // int | string -> int
     }
 
     bb2: {
@@ -27,13 +25,13 @@ fn user.fixtures.patterns_new.or_with_repeated_typed_binding(v: int | string) ->
     }
 
     bb3: {
-        _5 = narrow copy _4;
+        _5 = copy _4;
         _0 = copy _5;
         return;
     }
 
     bb4: {
-        _3 = narrow copy _2;
+        _3 = copy _2;
         _0 = copy _3;
         return;
     }
@@ -43,12 +41,11 @@ fn user.fixtures.patterns_new.chain_narrow_then_wildcard(v: int | string | bool)
     // Locals:
     let _0: int // _0 // return
     let _1: int | string | bool // v // param
-    let _2: int | string | bool
+    let _2: int
     let _3: int // n
 
     bb0: {
-        _2 = copy _1;
-        _2 = narrow_bind copy _2 as Int -> [bb2, bb1];
+        _2 = narrow_bind copy _1 as Int -> [bb2, bb1]; // int | string | bool -> int
     }
 
     bb1: {
@@ -57,7 +54,7 @@ fn user.fixtures.patterns_new.chain_narrow_then_wildcard(v: int | string | bool)
     }
 
     bb2: {
-        _3 = narrow copy _2;
+        _3 = copy _2;
         _0 = copy _3;
         return;
     }

@@ -14,10 +14,9 @@ use baml_bcu::{
     BcuSpan, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl,
     LocalTypeDecl, TypeDefId,
     mir::{
-        BuiltinKind, ImplKey, IndexKind, InlineCallee, InlineScope, Local, MirFunction,
-        MirFunctionBody, MirFunctionKind, Place, RealizedTy, RuntimeInterface,
-        RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, SwitchKey as MirSwitchKey,
-        SyntheticKind, TyTemplate,
+        BuiltinKind, ImplKey, InlineCallee, InlineScope, MirFunction, MirFunctionBody,
+        MirFunctionKind, Place, RealizedTy, RuntimeInterface, RuntimeInterfaceBound,
+        RuntimeSignature, RuntimeTy, SwitchKey as MirSwitchKey, SyntheticKind, TyTemplate,
     },
 };
 use baml_compiler2_mir::escape::{self, EscapeOracle};
@@ -44,7 +43,7 @@ use rayon::prelude::*;
 use crate::{
     GenericFunctionInterner, LambdaCaptureInfo, LoweringError, OptLevel, builtin_emit_function,
     collect_lambda_capture_infos,
-    emit::{EmitBuffers, EmitTarget, InlineFrameInfo, compile_mir_function_with, tuple_slot_type},
+    emit::{EmitBuffers, EmitTarget, InlineFrameInfo, compile_mir_function_with},
 };
 
 /// Emit a runnable [`bex_vm_types::Program`] directly from a linked (and
@@ -838,12 +837,7 @@ struct LinkedEmitTarget<'a> {
 }
 
 impl LinkedEmitTarget<'_> {
-    fn resolve_place_type(
-        &self,
-        body: &MirFunctionBody,
-        place: &Place,
-        const_index: &dyn Fn(Local) -> Option<i64>,
-    ) -> Option<RuntimeTy> {
+    fn resolve_place_type(&self, body: &MirFunctionBody, place: &Place) -> Option<RuntimeTy> {
         match place {
             Place::Local(local) | Place::Deref(baml_bcu::mir::CellId::Local(local)) => {
                 body.locals.get(local.0).map(|decl| decl.ty.clone())
@@ -853,7 +847,7 @@ impl LinkedEmitTarget<'_> {
                 .get(*idx)
                 .map(|ty| ty.clone().unwrap_or(RuntimeTy::Unknown)),
             Place::Field { base, field } => {
-                let base_ty = self.resolve_place_type(body, base, const_index)?;
+                let base_ty = self.resolve_place_type(body, base)?;
                 match base_ty {
                     RuntimeTy::Class(td_id, _) => {
                         let (_, td) = self.linked.type_def(td_id);
@@ -864,21 +858,12 @@ impl LinkedEmitTarget<'_> {
                             _ => None,
                         }
                     }
+                    RuntimeTy::Tuple(slots) => slots.get(*field).cloned(),
                     _ => None,
                 }
             }
-            Place::Index {
-                base,
-                index,
-                kind: IndexKind::Tuple,
-            } => {
-                let base_ty = self
-                    .resolve_place_type(body, base, const_index)?
-                    .strip_null();
-                tuple_slot_type(&base_ty, const_index(*index))
-            }
             Place::Index { base, .. } => {
-                let base_ty = self.resolve_place_type(body, base, const_index)?;
+                let base_ty = self.resolve_place_type(body, base)?;
                 match base_ty {
                     RuntimeTy::List(inner) => Some(*inner),
                     RuntimeTy::Map { value, .. } => Some(*value),
@@ -992,12 +977,18 @@ impl EmitTarget for LinkedEmitTarget<'_> {
         body: &MirFunctionBody,
         base: &Place,
         field_idx: usize,
-        const_index: &dyn Fn(Local) -> Option<i64>,
     ) -> Option<String> {
-        let RuntimeTy::Class(td_id, _) = self.resolve_place_type(body, base, const_index)? else {
+        let RuntimeTy::Class(td_id, _) = self.resolve_place_type(body, base)? else {
             return None;
         };
         self.class_field_name(td_id, field_idx)
+    }
+
+    fn place_is_tuple(&self, body: &MirFunctionBody, place: &Place) -> bool {
+        matches!(
+            self.resolve_place_type(body, place),
+            Some(RuntimeTy::Tuple(_))
+        )
     }
 
     fn resolve_switch_key(&mut self, key: MirSwitchKey) -> SwitchKey {

@@ -7,37 +7,36 @@ fn user.f(t: reflect.Type, value: unknown) -> unknown {
     let _1: reflect.Type // t // param
     let _2: unknown // value // param
     let _3: null | T
-    let _4: unknown // checked unknown
+    let _4: T
     let _5: T // x
     let _6: T
     let _7: T
     let _8: reflect.Type
 
     bb0: {
-        bind_type(0, copy _1);
-        _4 = copy _2;
-        _4 = narrow_bind copy _4 as TypeArgRef(0) -> [bb2, bb1];
+        bind_type(0 as 0, copy _1);
+        _4 = narrow_bind copy _2 as TypeArgRef(0) -> [bb2, bb1]; // unknown -> T
     }
 
     bb1: {
-        _3 = widen const null;
+        _3 = widen const null; // null -> null | T
         goto -> bb4;
     }
 
     bb2: {
-        _5 = narrow copy _4;
+        _5 = copy _4;
         _7 = copy _5;
         _8 = load_type(#0);
         _6 = call const fn app.accept<copy _8>(copy _7) -> [bb3];
     }
 
     bb3: {
-        _3 = widen copy _6;
+        _3 = widen copy _6; // T -> null | T
         goto -> bb4;
     }
 
     bb4: {
-        _0 = widen copy _3;
+        _0 = widen copy _3; // null | T -> unknown
         return;
     }
 }

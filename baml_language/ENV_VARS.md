@@ -6,7 +6,7 @@
 - `DEV_BAML_<COMPONENT>_*` for dev-only knobs. Users never need these.
 - Standard vars (`NO_COLOR`, `DO_NOT_TRACK`, `AWS_*`) keep their own names.
 - Prefer a CLI flag. Add an env var only if it has to be set before user code runs (bridge loading), or tools that spawn the CLI need it.
-- Booleans: `1/true/yes/on` or `0/false/no/off`. Empty means unset. A bad value is an error.
+- Booleans: `1/true/yes/on` or `0/false/no/off`, in any case, with spaces around them ignored. Empty means unset. A bad value is an error.
 - Order: flag, then env, then project config, then default.
 
 ## Where state lives
@@ -45,6 +45,7 @@ Windows keeps an empty `login/cache/<endpoint-hash>.lock` beside each credential
 | `BOUNDARY_PROJECT` | Cloud target as `org_handle/project_name`. Overrides `[boundary].project`; `baml cloud --project` takes precedence. |
 | `BAML_CLI_ALLOW_DIRECT` | Hides the "don't run baml-cli directly" warning. The wrapper sets it. |
 | `BAML_AWS_CREDENTIAL_PROCESS` | Allow running an AWS profile's `credential_process`. Off by default because it runs a program. |
+| `BAML_UNSAFE_COMPILATION` | Boolean, off by default. On, it makes an internal compiler error about wrong MIR a warning, and runs the program anyway. The function it names can return a wrong result or crash. Unlike the other booleans, a bad value leaves it off. |
 | `BAML_GC_GROWTH` | How much the heap may grow between collections, as a multiple of the data that survived the last one: `0.25` to `1000`, at most two decimals. Default `4`. See [Memory](#memory). |
 | `BAML_GC_MIN_GROWTH` | The least the heap may grow between collections, and before the first: a size such as `4MiB` (`B`, `KiB`, `MiB`, `GiB`; a bare number is bytes), at least `1MiB`. Default `8MiB`. See [Memory](#memory). |
 

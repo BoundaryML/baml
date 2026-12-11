@@ -25,10 +25,10 @@ use std::fmt::{self, Write};
 use baml_compiler2_hir_ty::render::Viewpoint;
 
 use crate::{
-    AggregateKind, BasicBlock, BcuLookup, BuiltinKind, Constant, InlineCallee, InlineScope,
-    IntrinsicOp, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
-    Operand, ResolvedFunc, RuntimeTy, Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind,
-    Terminator, TyTemplate, TyTemplateInterface, TypeDefId,
+    AggregateKind, BasicBlock, BcuLookup, BuiltinKind, Constant, DeclRuntimeTy, InlineCallee,
+    InlineScope, IntrinsicOp, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody,
+    MirFunctionKind, Operand, Place, ResolvedFunc, RuntimeTy, Rvalue, Statement, StatementKind,
+    SwitchKey, SyntheticKind, Terminator, TyTemplate, TyTemplateInterface, TypeDefId,
 };
 
 /// MIR's heads are module-local [`TypeDefId`]s; a dump resolves them to
@@ -230,7 +230,7 @@ fn write_body<'db>(
     writeln!(f)?;
 
     for (i, block) in body.blocks.iter().enumerate() {
-        write_block(f, lookup, inline_scopes, block)?;
+        write_block(f, lookup, body, inline_scopes, block)?;
         if i + 1 < body.blocks.len() {
             writeln!(f)?;
         }
@@ -252,9 +252,38 @@ fn write_local_decl_inline<'db>(
     }
 }
 
+/// The types a value changes between, after the instruction that changes it:
+/// `// unknown -> int`. A side no declaration types is `?`.
+fn write_type_change<'db>(
+    f: &mut impl Write,
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
+    source: &Operand,
+    destination: &Place,
+) -> fmt::Result {
+    let declared = body.declared();
+    let viewpoint = Viewpoint::canonical(lookup.db());
+    let name = |ty: Option<DeclRuntimeTy>| {
+        ty.map_or_else(
+            || "?".to_string(),
+            |ty| {
+                ty.map_heads(&mut |decl| viewpoint.wire_head(decl))
+                    .to_string()
+            },
+        )
+    };
+    write!(
+        f,
+        " // {} -> {}",
+        name(crate::dispatch::operand_ty(lookup, declared, source)),
+        name(crate::dispatch::place_ty(lookup, declared, destination)),
+    )
+}
+
 fn write_block<'db>(
     f: &mut impl Write,
     lookup: &(impl BcuLookup<'db> + ?Sized),
+    body: &MirFunctionBody,
     inline_scopes: &[InlineScope],
     block: &BasicBlock,
 ) -> fmt::Result {
@@ -291,12 +320,27 @@ fn write_block<'db>(
     for stmt in &block.statements {
         write!(f, "        ")?;
         write_statement(f, lookup, stmt)?;
+        if let StatementKind::Assign {
+            destination,
+            value: Rvalue::Narrow(source) | Rvalue::Widen(source),
+        } = &stmt.kind
+        {
+            write_type_change(f, lookup, body, source, destination)?;
+        }
         writeln!(f)?;
     }
 
     if let Some(term) = &block.terminator {
         write!(f, "        ")?;
         write_terminator(f, lookup, term)?;
+        if let Terminator::NarrowBind {
+            source,
+            destination,
+            ..
+        } = term
+        {
+            write_type_change(f, lookup, body, source, &Place::Local(*destination))?;
+        }
         writeln!(f)?;
     } else {
         writeln!(f, "        // unterminated")?;
@@ -367,8 +411,10 @@ fn write_statement<'db>(
                 IntrinsicOp::Log(LogLevel::Debug) => "log_debug",
                 IntrinsicOp::Log(LogLevel::Warn) => "log_warn",
                 IntrinsicOp::Log(LogLevel::Error) => "log_error",
-                IntrinsicOp::BindType(slot) => {
-                    write!(f, "bind_type({slot}")?;
+                IntrinsicOp::BindType { slot, param } => {
+                    // The statement that binds it numbers a scoped parameter.
+                    let param = param & !baml_type::SCOPED_PARAM_BIT;
+                    write!(f, "bind_type({slot} as {param}")?;
                     for arg in args {
                         write!(f, ", ")?;
                         write_operand(f, lookup, arg)?;

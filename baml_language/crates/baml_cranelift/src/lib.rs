@@ -198,9 +198,9 @@ mod tests {
         BcuMeta, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc,
         LocalGlobal, LocalTypeDecl, LocalTypeDef, PackageInterface, TypeDefId,
         mir::{
-            AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, IndexKind,
-            Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind,
-            Place, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
+            AggregateKind, BasicBlock, BinOp, BlockId, BoundFrame, CellId, Constant, Local,
+            LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
+            RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
         },
     };
     use baml_mir_linker::{LinkedMirProgram, LinkedPackage, PackageIdx, PackageKind};
@@ -243,6 +243,7 @@ mod tests {
                 kind: MirFunctionKind::Bytecode(body),
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(0),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::UserDefined,
@@ -361,7 +362,7 @@ mod tests {
     /// Builds a MIR program exercising ALL shared mutable `Value` slot kinds:
     /// - class instance field read & write (`Place::Field`)
     /// - captured cell deref read & write (`Place::Deref`)
-    /// - tuple dynamic index read & write (`Place::Index(IndexKind::Tuple)`)
+    /// - tuple slot read & write (`Place::Field`)
     /// - global slot read & write (`StatementKind::StoreGlobal`, `Constant::GlobalItem`)
     fn atomic_slots_program() -> LinkedMirProgram {
         let class_id = TypeDefId::new(0);
@@ -440,7 +441,7 @@ mod tests {
                 destination: Place::Local(Local(6)),
                 value: Rvalue::Use(Operand::Copy(Place::Deref(CellId::Local(Local(2))))),
             },
-            // 3. Allocate tuple (stack buffer uses plain stores), then atomic index write & read.
+            // 3. Allocate tuple (stack buffer uses plain stores), then atomic slot write & read.
             StatementKind::Assign {
                 destination: Place::Local(Local(3)),
                 value: Rvalue::Aggregate {
@@ -454,23 +455,17 @@ mod tests {
                 },
             },
             StatementKind::Assign {
-                destination: Place::Local(Local(4)),
-                value: Rvalue::Use(Operand::Constant(Constant::Int(1))),
-            },
-            StatementKind::Assign {
-                destination: Place::Index {
+                destination: Place::Field {
                     base: Box::new(Place::Local(Local(3))),
-                    index: Local(4),
-                    kind: IndexKind::Tuple,
+                    field: 1,
                 },
                 value: Rvalue::Use(Operand::Constant(Constant::Int(33))),
             },
             StatementKind::Assign {
                 destination: Place::Local(Local(7)),
-                value: Rvalue::Use(Operand::Copy(Place::Index {
+                value: Rvalue::Use(Operand::Copy(Place::Field {
                     base: Box::new(Place::Local(Local(3))),
-                    index: Local(4),
-                    kind: IndexKind::Tuple,
+                    field: 1,
                 })),
             },
             // 4. Atomic global store & load.
@@ -533,6 +528,7 @@ mod tests {
                 kind: MirFunctionKind::Bytecode(body),
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(0),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::UserDefined,
@@ -1277,6 +1273,7 @@ mod tests {
             }),
             lambdas: Vec::new(),
             synthetic: None,
+            scoped_type_params: Vec::new(),
             layout: CallLayout::positional(0),
             signature: None,
             origin: baml_bcu::mir::FunctionOrigin::UserDefined,
@@ -1317,6 +1314,7 @@ mod tests {
                 }),
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(1),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::UserDefined,
@@ -1464,6 +1462,7 @@ mod tests {
                 }),
                 lambdas: vec![lambda_fn],
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(0),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::UserDefined,
@@ -2182,6 +2181,7 @@ mod tests {
                 },
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(0),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::Builtin,
@@ -2307,6 +2307,7 @@ mod tests {
                 }),
                 lambdas: Vec::new(),
                 synthetic: None,
+                scoped_type_params: Vec::new(),
                 layout: CallLayout::positional(1),
                 signature: None,
                 origin: baml_bcu::mir::FunctionOrigin::UserDefined,

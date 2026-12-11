@@ -1,5 +1,5 @@
 use bex_vm_types::{
-    BexStr, EntryId, MapReadGuard, MapWriteGuard, Object, RootHaver, RootVisitor, Value,
+    BexStr, EntryId, MapReadGuard, MapWriteGuard, Object, RealizedTy, RootHaver, RootVisitor, Value,
 };
 
 use super::{BamlClassMap, Continuation, MapView, NativeCallResult, PackageBamlImpl};
@@ -269,11 +269,22 @@ impl Continuation for MapDriver {
 }
 
 impl BamlClassMap for PackageBamlImpl {
-    /// `[key0, value0, key1, value1, ...]`. The glue hands this one view of
-    /// the map, read under its lock, so every key is beside the value it had
-    /// in that state: the one snapshot a map spread copies from.
-    fn _entries(map: MapView<'_>) -> Vec<Value> {
-        map.iter().flat_map(|(key, value)| [*key, *value]).collect()
+    /// `([key0, key1, ...], [value0, value1, ...])`, read in one hold of the
+    /// map's lock, so every key is at the index of the value it had in that
+    /// state: the one snapshot a map spread copies from.
+    fn _entries(vm: &mut BexVm, map: &Value) -> Result<bex_vm_types::Tuple, VmRustFnError> {
+        let Object::Map(object) = vm.get_object(map.as_object_ptr().unwrap()) else {
+            unreachable!("map receiver was validated")
+        };
+        let (key_ty, value_ty) = ((*object.key_ty).clone(), (*object.value_ty).clone());
+        let (keys, values) = read_entries(vm, *map)
+            .iter()
+            .map(|(key, value)| (*key, *value))
+            .unzip();
+        let slots = [&key_ty, &value_ty].map(|ty| RealizedTy::List(Box::new(ty.clone())));
+        let keys = Value::object(vm.tlab.alloc_array(key_ty, keys));
+        let values = Value::object(vm.tlab.alloc_array(value_ty, values));
+        Ok(bex_vm_types::Tuple::new(slots, [keys, values]).expect("a key list and a value list"))
     }
 
     fn _entry_at(map: MapView<'_>, index: i64) -> Option<bex_vm_types::Tuple> {

@@ -2312,7 +2312,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             );
                         }
                     }
-                    baml_bcu::mir::IntrinsicOp::BindType(slot) => {
+                    baml_bcu::mir::IntrinsicOp::BindType { slot, .. } => {
                         let Some(first) = args.first() else {
                             return Err(self.unsupported(
                                 "IntrinsicOp::BindType",
@@ -2779,22 +2779,6 @@ impl<'a> FuncLowerer<'a, '_> {
                             unwind,
                         ))
                     }
-                    IndexKind::Tuple => {
-                        let idx_i64 = self.read_local_i64(*index);
-                        self.emit_tuple_bounds_check(base_val, idx_i64, unwind);
-                        Ok(self.no_safepoint(|ns| {
-                            let (_, base_ptr) = ns.unpack_val(base_val);
-                            let byte_off = ns
-                                .ins()
-                                .imul_imm_s(idx_i64, i64::try_from(TUPLE_SLOT_SIZE).unwrap());
-                            let elem_off = ns.ins().iadd_imm_s(
-                                byte_off,
-                                i64::try_from(TUPLE_DATA_OFFSET + TUPLE_SLOT_VALUE_OFFSET).unwrap(),
-                            );
-                            let addr = ns.ins().iadd(base_ptr, elem_off);
-                            ns.load_value_atomic(addr, 0)
-                        }))
-                    }
                 }
             }
         }
@@ -3016,23 +3000,6 @@ impl<'a> FuncLowerer<'a, '_> {
                             ],
                             unwind,
                         );
-                        Ok(())
-                    }
-                    IndexKind::Tuple => {
-                        let idx_i64 = self.read_local_i64(*index);
-                        self.emit_tuple_bounds_check(base_val, idx_i64, unwind);
-                        self.no_safepoint(|ns| {
-                            let (_, base_ptr) = ns.unpack_val(base_val);
-                            let byte_off = ns
-                                .ins()
-                                .imul_imm_s(idx_i64, i64::try_from(TUPLE_SLOT_SIZE).unwrap());
-                            let elem_off = ns.ins().iadd_imm_s(
-                                byte_off,
-                                i64::try_from(TUPLE_DATA_OFFSET + TUPLE_SLOT_VALUE_OFFSET).unwrap(),
-                            );
-                            let addr = ns.ins().iadd(base_ptr, elem_off);
-                            ns.store_value_atomic(addr, 0, val);
-                        });
                         Ok(())
                     }
                 }
@@ -4498,35 +4465,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(LoweredVal::Int(self.builder.ins().popcnt(p)))
             }
         }
-    }
-
-    fn emit_tuple_bounds_check(
-        &mut self,
-        base_val: GcVal,
-        idx_i64: ir::Value,
-        unwind: Option<ValidUnwindTarget>,
-    ) {
-        let (ok_bb, oob_bb, len) = self.no_safepoint(|ns| {
-            let (_, base_ptr) = ns.unpack_val(base_val);
-            let len32 = ns.ins().load(
-                types::I32,
-                MemFlagsData::trusted(),
-                base_ptr,
-                i32::try_from(TUPLE_LEN_OFFSET).unwrap(),
-            );
-            let len = ns.ins().uextend(types::I64, len32);
-            let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len);
-            let ok_bb = ns.create_block();
-            let oob_bb = ns.create_block();
-            ns.set_cold_block(oob_bb);
-            ns.ins().brif(in_bounds, ok_bb, &[], oob_bb, &[]);
-            (ok_bb, oob_bb, len)
-        });
-
-        self.builder.switch_to_block(oob_bb);
-        self.emit_trap(RtTrap::IndexOutOfBounds, idx_i64, len, unwind);
-
-        self.builder.switch_to_block(ok_bb);
     }
 
     fn emit_trap(

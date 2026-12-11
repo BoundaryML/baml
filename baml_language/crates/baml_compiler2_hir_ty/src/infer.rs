@@ -1561,7 +1561,8 @@ pub struct InferenceResult<'db, T = baml_type::Ty> {
     /// for each optional link (`a?.b`, `a?.[i]`, `f?.(..)`, `a?.m(..)`'s
     /// callee) the type of the value it reads past the test, and for
     /// `a ?? b` the type of `a` without `null`. MIR declares the local the
-    /// value moves into after the test with it.
+    /// value moves into after the test with it. A variable `x` in `x += v`
+    /// has the type it is read at here, which a test may have narrowed.
     pub present_types: FxHashMap<ExprId, T>,
     /// The owner's own parameter that every `unknown` in its INFERRED
     /// effect traces to: each contribution carrying `unknown` is a call
@@ -4779,6 +4780,11 @@ impl<'db> InferenceContext<'db> {
                     self.result.present_types.insert(target, present.clone());
                     present
                 } else {
+                    // The place is recorded at its declared type, the one it
+                    // is written at; MIR reads it at this one.
+                    if binding.is_some() {
+                        self.result.present_types.insert(target, lhs.clone());
+                    }
                     lhs
                 };
                 let rhs = self.infer_expr(body, value, &Expectation::None);
@@ -14755,11 +14761,15 @@ impl<'db> InferenceContext<'db> {
                         expected,
                         found,
                     } => {
+                        let expected = self.plain_finalized(&expected);
+                        let got = self.plain_finalized(&found);
+                        // A hole in the pattern's type, `[..let r: (_)[]]`,
+                        // was filled with what the pattern has to take.
+                        if expected == got {
+                            continue;
+                        }
                         diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch {
-                                expected: self.plain_finalized(&expected),
-                                got: self.plain_finalized(&found),
-                            },
+                            error: TirTypeError::TypeMismatch { expected, got },
                             severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary: DiagnosticLocation::Pat(pat),
                             related: Vec::new(),

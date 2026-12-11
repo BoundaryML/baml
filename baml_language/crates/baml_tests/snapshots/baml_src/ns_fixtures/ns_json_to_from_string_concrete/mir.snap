@@ -13,7 +13,7 @@ fn user.fixtures.json_to_from_string_concrete.serialize_user(u: user.fixtures.js
     let _6: int
 
     bb0: {
-        _2 = widen copy _1;
+        _2 = widen copy _1; // user.fixtures.json_to_from_string_concrete.User -> unknown
         goto -> bb1;
     }
 
@@ -23,7 +23,7 @@ fn user.fixtures.json_to_from_string_concrete.serialize_user(u: user.fixtures.js
     }
 
     bb2 [inlined baml.json.stringify]: {
-        _4 = widen const 0_i64;
+        _4 = widen const 0_i64; // int -> int | string
         goto -> bb3;
     }
 

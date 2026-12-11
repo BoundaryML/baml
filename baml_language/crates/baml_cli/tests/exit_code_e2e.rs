@@ -160,6 +160,62 @@ fn check_compilation_error_returns_nonzero_exit_code() {
 
 /// Compilation errors must result in a non-zero exit code for `baml generate`.
 /// This is critical for CI/CD pipelines that use exit codes to gate deployments.
+/// Wrong MIR stops the compile. `BAML_UNSAFE_COMPILATION` runs it anyway.
+#[test]
+fn wrong_mir_stops_the_compile_unless_told_otherwise() {
+    let tmp = tempfile::tempdir().unwrap();
+    create_project(
+        tmp.path(),
+        r"
+//baml:trust_me_bro
+function untested(x: int | string) -> int throws never {
+    `
+        bb0: {
+            _0 = narrow copy _1;
+            return;
+        }
+    `
+}
+
+function main() -> int {
+    untested(7)
+}
+",
+    );
+    let source = Path::new("baml_src").join("main.baml");
+    let function = format!("`user.untested` ({}:3)", source.display());
+    let built = common::baml_cli();
+    let run = |args: &[&str], unsafe_compilation| {
+        let env = [("BAML_UNSAFE_COMPILATION", unsafe_compilation)];
+        let output = run_baml_cli_with_env(&built, tmp.path(), args, &env);
+        let [stdout, stderr] =
+            [output.stdout, output.stderr].map(|out| String::from_utf8(out).unwrap());
+        assert!(stderr.contains(&function), "{stderr}");
+        assert!(!stderr.contains("panicked"), "{stderr}");
+        (output.status.success(), stdout, stderr)
+    };
+    // The report holds the source and the MIR, and names the way around.
+    let (passed, printed, report) = run(&["run", "main"], "0");
+    assert_eq!((passed, printed.as_str()), (false, ""));
+    for part in [
+        "error: internal compiler error",
+        "BAML_UNSAFE_COMPILATION=1",
+        "function untested(x: int | string)",
+        "_0 = narrow copy _1; // int | string -> int",
+    ] {
+        assert!(report.contains(part), "no {part:?} in {report}");
+    }
+    let (passed, printed, warning) = run(&["run", "main"], "1");
+    assert_eq!((passed, printed.as_str()), (true, "7\n"));
+    assert!(
+        warning.contains("warning: internal compiler error"),
+        "{warning}"
+    );
+    // `baml mir` prints wrong MIR too.
+    let (_, printed, _) = run(&["mir", "--function", "user.untested"], "0");
+    assert!(printed.contains("_0 = narrow copy _1;"), "{printed}");
+}
+
 #[test]
 fn generate_compilation_error_returns_nonzero_exit_code() {
     let built = &common::baml_cli();

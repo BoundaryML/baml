@@ -96,6 +96,7 @@ fn mir_func(arity: usize, body: MirFunctionBody) -> MirFunction {
         kind: MirFunctionKind::Bytecode(body),
         lambdas: Vec::new(),
         synthetic: None,
+        scoped_type_params: Vec::new(),
         layout: CallLayout::positional(arity),
         signature: None,
         origin: FunctionOrigin::UserDefined,
