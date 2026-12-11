@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Compiler tour</title>
+    <meta name="claude:search" content="An interactive docs-style guide to how the BAML compiler turns source code into a running program: lexing, parsing, types, MIR, linking, the Cranelift native backend, the runtime, and a WebAssembly backend. Readers step through animated diagrams, edit an expression and watch it lowered to each representation, and answer quizzes that are marked on the page. Clean documentation layout with a sidebar of modules, light and dark themes. Also a compiler course or compiler internals tutorial." />
+    <link rel="stylesheet" href="styles.css" />
+    <script>
+      // Set the theme before first paint.
+      try {
+        const t = JSON.parse(localStorage.getItem("compiler-tour") || "{}").theme;
+        if (t) document.documentElement.dataset.theme = t;
+      } catch {}
+    </script>
+  </head>
+  <body>
+    <header class="top">
+      <button class="icon-btn menu-btn" id="menu-btn" aria-label="Open navigation">☰</button>
+      <a class="brand" href="#"><span class="brand-mark">▲</span> Compiler tour</a>
+      <div class="top-progress" title="Pages completed">
+        <div class="bar"><div class="bar-fill" id="bar-fill"></div></div>
+        <span id="progress-text">0 / 0</span>
+      </div>
+      <div class="top-right">
+        <span class="rank" id="rank"></span>
+        <span class="xp" id="xp">0 XP</span>
+        <span class="grader" id="grader" title="Checking for the local grading server">grader: …</span>
+        <button class="icon-btn" id="theme-btn" aria-label="Switch between light and dark">◐</button>
+      </div>
+    </header>
+    <div class="shell">
+      <nav class="side" id="side" aria-label="Modules"></nav>
+      <main class="main" id="main" tabindex="-1"></main>
+      <aside class="toc" id="toc" aria-label="On this page"></aside>
+    </div>
+    <script type="module" src="js/app.js"></script>
+  </body>
+</html>
