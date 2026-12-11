@@ -774,9 +774,10 @@ mod tests {
             lse2_relaxed_loads >= 4,
             "expected >= 4 relaxed FEAT_LSE2 bare `ldp` loads on aarch64-apple-darwin, got {lse2_relaxed_loads}\n{darwin_disasm}"
         );
-        // The field store writes a known `int`, which has nothing to publish. The cell,
-        // tuple and global stores keep the barrier. The other bare `stp` is the
-        // trampoline writing its result slot.
+        // The class field and tuple field stores write a known `int`, which has
+        // nothing to publish. The cell and global stores keep the barrier. The
+        // other bare `stp` spills a `Value` to the stack around the allocation's
+        // cold path; its address is in a register, so the `[sp` filter misses it.
         let lse2_bare_stores = darwin_disasm
             .lines()
             .filter(|l| {
@@ -786,8 +787,8 @@ mod tests {
             .count();
         assert_eq!(
             (lse2_pub_stores, lse2_bare_stores),
-            (3, 2),
-            "expected 3 FEAT_LSE2 `dmb ishst ; stp` stores and 2 bare `stp` on aarch64-apple-darwin\n{darwin_disasm}"
+            (2, 3),
+            "expected 2 FEAT_LSE2 `dmb ishst ; stp` stores and 3 bare `stp` on aarch64-apple-darwin\n{darwin_disasm}"
         );
         assert!(
             !darwin_disasm.contains("dmb ish ")
@@ -838,8 +839,8 @@ mod tests {
             "expected >= 4 encoded bare `ldp rt1, rt2, [rn]` loads (no dmb ish/ishld) in Mach-O bytes, found {encoded_lse2_relaxed_loads}"
         );
         assert!(
-            encoded_lse2_pub_stores >= 3,
-            "expected >= 3 encoded `dmb ishst ; stp rt1, rt2, [rn]` stores (no trailing dmb ish) in Mach-O bytes, found {encoded_lse2_pub_stores}"
+            encoded_lse2_pub_stores >= 2,
+            "expected >= 2 encoded `dmb ishst ; stp rt1, rt2, [rn]` stores (no trailing dmb ish) in Mach-O bytes, found {encoded_lse2_pub_stores}"
         );
 
         // 2. Portable AArch64 Linux (`aarch64-unknown-linux-gnu` without `has_lse2`):

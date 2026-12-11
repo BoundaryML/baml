@@ -28,10 +28,12 @@
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.
 
-use cranelift_codegen::flowgraph::ControlFlowGraph;
-use cranelift_codegen::ir::{
-    self, Block, ExternalName, Function, Inst, InstructionData, Opcode, StackSlot, StackSlotKind,
-    Value, types,
+use cranelift_codegen::{
+    flowgraph::ControlFlowGraph,
+    ir::{
+        self, Block, ExternalName, Function, Inst, InstructionData, Opcode, StackSlot,
+        StackSlotKind, Value, types,
+    },
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
