@@ -267,10 +267,6 @@ class BothInherentAndFinalizer {
     }
 }
 
-function dispose_generic<T extends baml.Cleanup>(x: T) -> void throws never {
-    x.cleanup();
-}
-
 function abandon_non_finalizers(log: string[]) -> void throws never {
     let _b = BareCleanup { log: log };
     let _c = CustomImpl { log: log };
@@ -287,12 +283,13 @@ function main() -> string throws never {
     let r2 = m.cleanup(false);
 
     // 2. Bare `function cleanup(self) -> void` without `implements baml.Cleanup`
-    //    has NO run-once latch.
+    //    has NO run-once latch and is still callable.
     let bare = BareCleanup { log: [] };
     bare.cleanup();
     bare.cleanup();
 
-    // 3. Unrelated interface with `cleanup(self)` has NO run-once latch.
+    // 3. Unrelated interface with `cleanup(self)` has NO run-once latch and is
+    //    still callable.
     let custom = CustomImpl { log: [] };
     custom.cleanup();
     custom.cleanup();
@@ -303,12 +300,10 @@ function main() -> string throws never {
     baml.sys.collect_garbage();
 
     // 5. Class with BOTH inherent `cleanup(self, force)` and `implements baml.Cleanup`:
-    //    inherent runs every time, generic `baml.Cleanup` runs once, GC finalizes once.
+    //    inherent runs every time, and GC runs the `baml.Cleanup` finalizer once.
     let both = BothInherentAndFinalizer { log: [] };
     both.cleanup(true);
     both.cleanup(false);
-    dispose_generic(both);
-    dispose_generic(both);
 
     let gc_both: string[] = [];
     abandon_both(gc_both);
@@ -323,18 +318,85 @@ function main() -> string throws never {
     assert_eq!(
         out.result,
         Ok(BexExternalValue::String(
-            "forced:1|soft:2|bare=2|custom=2|gc_non=0|both=inherent:force,inherent:soft,finalizer|gc_both=finalizer"
+            "forced:1|soft:2|bare=2|custom=2|gc_non=0|both=inherent:force,inherent:soft|gc_both=finalizer"
                 .into()
         ))
     );
 }
 
 // ============================================================================
-// 4. Explicit, `defer`, Generic Bound, Dynamic Interface, Generic Class & GC
+// 4. Explicit `baml.Cleanup.cleanup` Ban (E0195) & GC Lifecycle
 // ============================================================================
 
+#[test]
+fn explicit_cleanup_calls_and_method_values_are_compile_errors() {
+    // Every dispatch form for `baml.Cleanup.cleanup` must emit E0195 — and no
+    // unrelated errors. Inherent `Both.cleanup(true)` must remain allowed.
+    let source = r#"
+interface Tag {}
+class Item { implements Tag {} }
+class R {
+    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
+}
+class Holder { r: R }
+class Both {
+    function cleanup(self, force: bool) -> void {}
+    implements baml.Cleanup { function cleanup(self) -> void throws never {} }
+}
+class SelfCleanup {
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never { self.cleanup(); }
+    }
+}
+class Box<T extends Tag> {
+    items: T[],
+    implements baml.Cleanup {
+        function cleanup(self) -> void throws never {}
+    }
+}
+
+function f_direct(r: R) -> void { r.cleanup(); }
+function f_optional(r: R?) -> void { r?.cleanup(); }
+function f_defer(r: R) -> void { defer { r.cleanup(); } }
+function f_bound_val(r: R) -> () -> void throws never { r.cleanup }
+function f_nested_bound_val(h: Holder) -> () -> void throws never { h.r.cleanup }
+function f_ufcs_call(r: R) -> void { R.cleanup(r); }
+function f_ufcs_val() -> (R) -> void throws never { R.cleanup }
+function f_iface_call(r: R) -> void { baml.Cleanup.cleanup(r); }
+function f_iface_val() -> (R) -> void throws never { baml.Cleanup.cleanup }
+function f_qual_call(r: R) -> void { (R as baml.Cleanup).cleanup(r); }
+function f_qual_val() -> (R) -> void throws never { (R as baml.Cleanup).cleanup }
+function f_generic_call<T extends baml.Cleanup>(x: T) -> void throws never { x.cleanup(); }
+function f_generic_val<T extends baml.Cleanup>(x: T) -> () -> void throws never { x.cleanup }
+function f_dyn_call(x: baml.Cleanup) -> void throws never { x.cleanup(); }
+function f_dyn_val(x: baml.Cleanup) -> () -> void throws never { x.cleanup }
+function f_both_qual(b: Both) -> void {
+    b.cleanup(true);
+    (Both as baml.Cleanup).cleanup(b);
+}
+function f_infer_var_generic() -> void {
+    let b = Box { items: [] };
+    b.cleanup();
+    b.items.push(Item {});
+}
+"#;
+
+    let diags = error_diagnostics_for(source);
+    assert!(
+        diags
+            .iter()
+            .all(|d| d.id == DiagnosticId::ExplicitCleanupCall),
+        "expected only E0195 ExplicitCleanupCall diagnostics, got:\n{diags:#?}"
+    );
+    assert_eq!(
+        diags.len(),
+        18,
+        "expected 18 E0195 ExplicitCleanupCall diagnostics (1 per banned form), got:\n{diags:#?}"
+    );
+}
+
 #[tokio::test]
-async fn cleanup_lifecycle_generic_bound_dynamic_dispatch_and_gc() {
+async fn cleanup_lifecycle_concrete_generic_and_gc() {
     let source = r#"
 class FileRes {
     log: string[],
@@ -358,38 +420,12 @@ class GenericRes<T> {
     }
 }
 
-function dispose<T extends baml.Cleanup>(x: T) -> void throws never {
-    x.cleanup();
-}
-
-function dispose_dyn(x: baml.Cleanup) -> void throws never {
-    x.cleanup();
-}
-
 function abandon_all(log: string[]) -> void throws never {
     let _f = FileRes { log: log, name: "gc_file" };
     let _g = GenericRes<int> { log: log, value: 42 };
 }
 
 function main() -> string throws never {
-    // Explicit + generic + dynamic + defer all share one per-instance latch.
-    let log1: string[] = [];
-    let f = FileRes { log: log1, name: "a" };
-    {
-        defer { f.cleanup(); }
-        dispose(f);
-        dispose_dyn(f);
-        f.cleanup();
-    };
-
-    // Defer triggers first, then subsequent generic call is a no-op.
-    let log2: string[] = [];
-    let g = GenericRes<string> { log: log2, value: "hi" };
-    {
-        defer { dispose(g); }
-    };
-    g.cleanup();
-
     // GC finalization runs once for concrete and generic classes.
     let gc_log: string[] = [];
     abandon_all(gc_log);
@@ -398,7 +434,7 @@ function main() -> string throws never {
     let has_gc_file = gc_log.includes("closed:gc_file");
     let has_gc_gen = gc_log.includes("generic:42");
 
-    `${log1.join(",")}|${log2.join(",")}|gc_len=${gc_log.length()}|f=${has_gc_file}|g=${has_gc_gen}`
+    `gc_len=${gc_log.length()}|f=${has_gc_file}|g=${has_gc_gen}`
 }
 "#;
     assert_clean(source);
@@ -406,9 +442,7 @@ function main() -> string throws never {
     let out = run_compiled(program, "main", IndexMap::new(), false).await;
     assert_eq!(
         out.result,
-        Ok(BexExternalValue::String(
-            "closed:a|generic:hi|gc_len=2|f=true|g=true".into()
-        ))
+        Ok(BexExternalValue::String("gc_len=2|f=true|g=true".into()))
     );
 }
 
@@ -595,6 +629,12 @@ class BadAppCleanup {
         function cleanup(self, force: bool) -> string throws never { "nope" }
     }
 }
+
+function bad_cross_pkg_cleanup(r: lib.LibResource) -> void throws never {
+    r.cleanup();
+    let _f = r.cleanup;
+    lib.LibResource.cleanup(r);
+}
 "#,
         );
         let diags = collect_diagnostics(&db);
@@ -610,11 +650,18 @@ class BadAppCleanup {
                 .any(|d| d.id == DiagnosticId::InterfaceMethodSignatureMismatch),
             "expected E0120 for invalid baml.Cleanup signature, got:\n{diags:#?}"
         );
+        let explicit_calls = diags
+            .iter()
+            .filter(|d| d.id == DiagnosticId::ExplicitCleanupCall)
+            .count();
+        assert_eq!(
+            explicit_calls, 3,
+            "expected 3 E0195 ExplicitCleanupCall diagnostics for cross-package calls/values, got:\n{diags:#?}"
+        );
     }
 
     // 3. Downstream `app` mounts `lib` strictly via `.bmeta` + served package:
-    //    explicit call, double-call latch, defer, generic bound, reflection,
-    //    and GC finalization all work across the package boundary.
+    //    GC finalization and reflection work across the package boundary.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-cleanup-app-ok"));
@@ -622,27 +669,15 @@ class BadAppCleanup {
         db.file(
             "main.baml",
             r#"
-function close_any<T extends baml.Cleanup>(x: T) -> void throws never {
-    x.cleanup();
-}
-
 function abandon_lib(log: string[]) -> void throws never {
     let _r = lib.make_resource(log, "gc");
 }
 
 function main() -> string throws never {
-    // Explicit + generic + defer on imported class share one run-once latch.
-    let explicit_log: string[] = [];
-    let r = lib.make_resource(explicit_log, "exp");
-    {
-        defer { r.cleanup(); }
-        close_any(r);
-        r.cleanup();
-    };
-
     // GC finalization on imported class.
     let gc_log: string[] = [];
     abandon_lib(gc_log);
+    baml.sys.collect_garbage();
     baml.sys.collect_garbage();
 
     // Reflection across package boundary.
@@ -650,7 +685,7 @@ function main() -> string throws never {
     let res_impl = reflect.Type.of<lib.LibResource>().implements(cleanup_ty);
     let plain_impl = reflect.Type.of<lib.LibPlain>().implements(cleanup_ty);
 
-    `${explicit_log.join(",")}|${gc_log.join(",")}|${res_impl}:${plain_impl}`
+    `${gc_log.join(",")}|${res_impl}:${plain_impl}`
 }
 "#,
         );
@@ -667,7 +702,7 @@ function main() -> string throws never {
         let out = run_compiled(program, "main", IndexMap::new(), false).await;
         assert_eq!(
             out.result,
-            Ok(BexExternalValue::String("lib:exp|lib:gc|true:false".into()))
+            Ok(BexExternalValue::String("lib:gc|true:false".into()))
         );
     }
 }

@@ -772,8 +772,8 @@ async fn subprocess_cleanup_and_gc_preserve_running_child() {
                         stdin = "ignore", stdout = "ignore", stderr = "ignore");
                     let started = baml.time.Instant.now();
                     if (explicit) {
-                        child.cleanup();
-                        child.cleanup();
+                        child.close();
+                        child.close();
                     }
                     started.elapsed().to_milliseconds() < 1000n
                 }
@@ -888,7 +888,7 @@ async fn subprocess_cleanup_preserves_owned_pipe_operations() {
             let child = baml.sys.subprocess("sh", args = ["-c", "sleep 0.2; printf completed"], stdout = "pipe");
             let pipe = child.stdout ?? baml.sys.panic("stdout missing");
             let read = spawn { pipe.bytes().to_string() };
-            child.cleanup();
+            child.close();
             await read
         }
     "#
@@ -947,7 +947,7 @@ async fn subprocess_wait_reports_child_exit_before_inherited_stdin_closes() {
                 input = "x".repeat(200000), stdout = "ignore", stderr = "ignore");
             let started = baml.time.Instant.now();
             let status = child.wait();
-            child.cleanup();
+            child.close();
             status.exit_code == 7 && started.elapsed().to_milliseconds() < 1000n
         }
     "#

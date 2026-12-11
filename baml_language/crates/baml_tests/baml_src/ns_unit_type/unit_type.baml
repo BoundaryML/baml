@@ -202,11 +202,16 @@ class UnitNullCleanup {
     }
 }
 
+function abandon_unit_null_cleanup(log: string[]) -> void {
+    let _r = UnitNullCleanup { log };
+}
+
 test "cleanup declared with a null return is the finalizer and runs once" {
-    let r = UnitNullCleanup { log: [] };
-    r.cleanup();
-    r.cleanup();
-    assert.equal(r.log, ["cleaned"])
+    let log: string[] = [];
+    abandon_unit_null_cleanup(log);
+    baml.sys.collect_garbage();
+    baml.sys.collect_garbage();
+    assert.equal(log, ["cleaned"])
 }
 
 type UnitFinalizerReturn = void;
@@ -221,11 +226,16 @@ class UnitAliasCleanup {
     }
 }
 
+function abandon_unit_alias_cleanup(log: string[]) -> void {
+    let _r = UnitAliasCleanup { log };
+}
+
 test "cleanup declared with an alias of the unit type is the finalizer too" {
-    let r = UnitAliasCleanup { log: [] };
-    r.cleanup();
-    r.cleanup();
-    assert.equal(r.log, ["cleaned"])
+    let log: string[] = [];
+    abandon_unit_alias_cleanup(log);
+    baml.sys.collect_garbage();
+    baml.sys.collect_garbage();
+    assert.equal(log, ["cleaned"])
 }
 
 // ---- a join of nothing but unit values is itself unit ---------------------------------

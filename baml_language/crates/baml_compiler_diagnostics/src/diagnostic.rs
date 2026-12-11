@@ -468,6 +468,9 @@ pub enum DiagnosticId {
     /// A `self` method on a `rust class` explicitly specifies a different rust
     /// crate than the enclosing `rust class` (E0194).
     RustMethodCrateMismatch,
+    /// User code explicitly invoked or referenced `baml.Cleanup.cleanup` (E0195);
+    /// cleanup finalizers are invoked automatically by the garbage collector.
+    ExplicitCleanupCall,
 }
 
 impl DiagnosticId {
@@ -680,6 +683,7 @@ impl DiagnosticId {
             DiagnosticId::RustNameReserved => "E0192",
             DiagnosticId::InvalidRustCrateName => "E0193",
             DiagnosticId::RustMethodCrateMismatch => "E0194",
+            DiagnosticId::ExplicitCleanupCall => "E0195",
         }
     }
 }

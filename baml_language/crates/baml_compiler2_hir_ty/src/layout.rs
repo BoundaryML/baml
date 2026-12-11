@@ -23,10 +23,10 @@ use baml_compiler2_hir::{
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
-    AliasRef, ClassRef, ClassRowBody, EnumRef, InterfaceRef, extern_alias_loc, extern_alias_row,
-    extern_class_loc, extern_class_row, extern_enum_row, extern_interface_loc,
-    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
-    mounted_interface_loc,
+    AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
+    extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row, extern_impl_row,
+    extern_interface_loc, extern_interface_row, mounted_alias_loc, mounted_class_loc,
+    mounted_enum_loc, mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -470,6 +470,38 @@ pub fn is_cleanup_finalizer<'db>(
         return false;
     };
     class_cleanup_method(db, class) == Some(function)
+}
+
+/// Whether `interface` is `baml.Cleanup`.
+pub fn interface_is_cleanup<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> bool {
+    cleanup_interface_head(db).is_some_and(|head| interface_head(db, interface) == head)
+}
+
+/// Whether `impl_block` implements `baml.Cleanup` (source or external `.bmeta`).
+pub fn impl_is_cleanup<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRef<'db>) -> bool {
+    let Some(cleanup_head) = cleanup_interface_head(db) else {
+        return false;
+    };
+    match impl_block {
+        DeclRef::Source(impl_loc) => {
+            let file = impl_loc.file(db);
+            let pkg = baml_compiler2_hir::file_package::file_package(db, file);
+            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
+            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
+            crate::interfaces::resolve_ref_to_interface_name(
+                db,
+                &block.type_refs,
+                block.interface_target,
+                pkg_items,
+                &pkg.namespace_path,
+            )
+            .is_some_and(|target| target == cleanup_head)
+        }
+        DeclRef::External(ext_impl) => extern_impl_row(db, ext_impl).interface.name == cleanup_head,
+    }
 }
 
 /// Whether the class named `head` is a panic class.

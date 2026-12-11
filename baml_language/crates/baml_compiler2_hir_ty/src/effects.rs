@@ -1538,18 +1538,42 @@ impl<'db> Walker<'_, 'db> {
                     }
                     Expr::Call { callee, args, .. } | Expr::OptionalCall { callee, args } => {
                         let peeled = self.peel(*callee);
-                        if matches!(
-                            self.inference.callee_resolution(peeled),
+                        match self.inference.callee_resolution(peeled) {
                             Some(MemberResolution::Method {
                                 receiver: Receiver::Bound,
                                 ..
-                            })
-                        ) {
-                            if let Some(recv) = self.receiver_expr(peeled) {
-                                children.push(BodyNode::Expr(recv));
+                            }) => {
+                                if let Some(recv) = self.receiver_expr(peeled) {
+                                    children.push(BodyNode::Expr(recv));
+                                }
                             }
-                        } else if !matches!(self.body.exprs[peeled], Expr::Path(_)) {
-                            children.push(BodyNode::Expr(peeled));
+                            Some(
+                                MemberResolution::Free { .. }
+                                | MemberResolution::Method {
+                                    receiver: Receiver::Unbound,
+                                    ..
+                                }
+                                | MemberResolution::Variant { .. },
+                            ) => {}
+                            Some(
+                                MemberResolution::Field { .. }
+                                | MemberResolution::InterfaceVirtualField { .. },
+                            ) => {
+                                children.push(BodyNode::Expr(peeled));
+                            }
+                            None => {
+                                // Skip bare single-segment local callable references (`f(x)`)
+                                // so calling a callback parameter (e.g. `out.push(f(items[i]))`
+                                // in pure-BAML `Array.map`) does not union the callback binding
+                                // with its return-value container. Walk computed callees
+                                // (`get(xs)()`) and multi-segment field chains (`box.get()`).
+                                if !matches!(
+                                    &self.body.exprs[peeled],
+                                    Expr::Path(parts) if parts.len() == 1
+                                ) {
+                                    children.push(BodyNode::Expr(peeled));
+                                }
+                            }
                         }
                         for arg in args {
                             children.push(BodyNode::Expr(arg.expr));

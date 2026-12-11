@@ -2146,3 +2146,60 @@ fn a_dangling_re_export_is_refused() {
         "the re-export `view.choose` names `app.choose`, which its package does not export as that kind"
     );
 }
+
+#[test]
+fn generic_throws_type_var_is_preserved_in_bmeta_and_runtime_signature() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/generic-throws-bmeta"));
+    let source = r#"
+function fail<T>(x: T) -> int throws T { throw x }
+function fail_or_int<T>(x: T, flag: bool) -> int throws int | T {
+    if (flag) { throw 1 }
+    throw x
+}
+function apply(f: () -> int) -> int { f() }
+"#;
+    db.file("main.baml", source);
+    assert_no_diagnostic_errors(&db);
+
+    let root = db.workspace_root().expect("workspace root");
+    let iface = package_interface(&db, root);
+    let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
+
+    let fail_facts = iface.throw_sets.transitive_for(&Name::new("fail")).unwrap();
+    assert_eq!(
+        fail_facts.iter().cloned().collect::<Vec<_>>(),
+        vec![t_var.clone()]
+    );
+
+    let union_facts = iface
+        .throw_sets
+        .transitive_for(&Name::new("fail_or_int"))
+        .unwrap();
+    assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
+
+    // Synthetic callback effect params still drop from `runtime_throw_facts`.
+    assert!(
+        iface
+            .throw_sets
+            .transitive_for(&Name::new("apply"))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Round-trip through `.bmeta` (`BcuMeta`).
+    let bytes = export_interface(&db, root).encode_artifact().unwrap();
+    let imported = import_interface(&db, root, &BcuMeta::decode_artifact(&bytes).unwrap()).unwrap();
+    assert_eq!(
+        imported.throw_sets.transitive_for(&Name::new("fail")),
+        Some(fail_facts)
+    );
+
+    // MIR / VM emission preserves `TyTemplate::TypeArgRef(0)`.
+    let program = baml_tests::engine::compile_source(source);
+    let fail_idx = baml_tests::engine::function_index(&program, "user.fail").unwrap();
+    let Some(bex_vm_types::Object::Function(fail_fn)) = program.objects.get(fail_idx) else {
+        panic!("expected Function object for user.fail");
+    };
+    assert_eq!(fail_fn.throws_type, baml_type::TyTemplate::TypeArgRef(0));
+}

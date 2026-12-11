@@ -1260,8 +1260,12 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
             let timer: baml.future.Future<RunReport, never> = spawn {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(timeout_ms));
                 // Read before the race cancels the body: where it is stuck,
-                // and every task it is waiting on.
-                let report = baml.future._task_report(work._id());
+                // and every task it is waiting on. Guard with `catch_all_panics`
+                // so native/non-host runtimes that panic with `HostUnavailable`
+                // still surface the timeout message.
+                let report = baml.future._task_report(work._id()) catch_all_panics (_) {
+                    _ => "",
+                };
                 let stuck = if (report == "") { "" } else { "\n" + report };
                 RunReport {
                     outcome: "fail",

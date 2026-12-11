@@ -887,7 +887,7 @@ fn pack_child_survives_cleanup_and_runtime_shutdown() {
             let child = baml.sys.subprocess("sh",
                 args = ["-c", "sleep 5; printf completed > \"$1\"", "sh", marker],
                 stdin = "ignore", stdout = "ignore", stderr = "ignore");
-            child.cleanup();
+            child.close();
             baml.sys.collect_garbage();
         }
         "#,

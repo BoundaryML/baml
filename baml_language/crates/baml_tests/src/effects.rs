@@ -298,6 +298,63 @@ function after_swap() -> string {
     }
 
     #[test]
+    fn field_and_computed_callable_callees_preserve_alias_flow() {
+        let source = r#"
+type FnList = (() -> string throws never)[];
+class Box {
+    items: FnList,
+    get: () -> FnList throws never,
+}
+class Outer { inner: Box }
+function make_getter(xs: FnList) -> () -> FnList throws never { () -> { xs } }
+function via_field_call() -> string {
+    let xs: FnList = [() -> { "ok" }];
+    let b = Box { items: xs, get: () -> { xs } };
+    let alias = (b.get)();
+    alias.push(() -> { baml.io.println("boom"); "" });
+    xs[0]()
+}
+function via_nested_field_call() -> string {
+    let xs: FnList = [() -> { "ok" }];
+    let o = Outer { inner: Box { items: xs, get: () -> { xs } } };
+    let alias = (o.inner.get)();
+    alias.push(() -> { baml.fs.read("p") catch (e) { _ => "" } });
+    xs[0]()
+}
+function via_computed_callee() -> string {
+    let xs: FnList = [() -> { "ok" }];
+    let alias = make_getter(xs)();
+    alias.push(() -> { baml.io.println("boom"); "" });
+    xs[0]()
+}
+function pure_array_map_does_not_alias_callback_with_elements() -> int[] {
+    let fns: FnList = [() -> { baml.io.println("unused"); "" }];
+    fns.map((f) -> { 42 })
+}
+"#;
+        let mut db = crate::compiler2_tir::support::make_db();
+        let file = db.file("test.baml", source);
+        baml_db::testing::assert_no_diagnostic_errors(&db);
+        for (name, want) in [
+            ("via_field_call", &["Console", "Indirect", "RustIo"][..]),
+            (
+                "via_nested_field_call",
+                &["FsRead", "Indirect", "RustIo"][..],
+            ),
+            (
+                "via_computed_callee",
+                &["Console", "Indirect", "RustIo"][..],
+            ),
+            (
+                "pure_array_map_does_not_alias_callback_with_elements",
+                &[][..],
+            ),
+        ] {
+            assert_eq!(effects_of(&db, file, name), want, "effects of `{name}`");
+        }
+    }
+
+    #[test]
     fn a_returned_function_costs_what_the_callee_returns() {
         check(
             r#"
