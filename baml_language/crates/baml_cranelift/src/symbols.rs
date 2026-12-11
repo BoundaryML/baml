@@ -68,6 +68,10 @@ pub(crate) struct RuntimeFuncs {
     /// requested: it calls `safepoint_poll` and yields if asked to. Because it
     /// clobbers no register, a loop's values stay in registers across it.
     pub safepoint_poll_slow: CraneliftFuncId,
+    /// Local `PreserveAll` stub that function prologues call when the stack
+    /// limit check trips: it calls `safepoint_or_overflow` and yields if asked
+    /// to, so arguments stay in their registers across it.
+    pub safepoint_or_overflow_slow: CraneliftFuncId,
     pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
@@ -268,7 +272,12 @@ impl RuntimeFuncs {
         let safepoint_poll_slow = module.declare_function(
             "__baml_safepoint_poll_slow",
             Linkage::Local,
-            &safepoint_poll_slow_sig(),
+            &safepoint_slow_sig(),
+        )?;
+        let safepoint_or_overflow_slow = module.declare_function(
+            "__baml_safepoint_or_overflow_slow",
+            Linkage::Local,
+            &safepoint_slow_sig(),
         )?;
 
         // Naked `return_to_scheduler` stubs: NEVER wrapped in anchor stubs so
@@ -378,6 +387,7 @@ impl RuntimeFuncs {
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
             safepoint_poll_slow,
+            safepoint_or_overflow_slow,
             driver_resume: decl(
                 "baml_rt_driver_resume",
                 &[p, p, p, p, p, p, p, p],
@@ -1052,8 +1062,9 @@ pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
     sig
 }
 
-/// `fn(mutator)` with every register preserved, for [`RuntimeFuncs::safepoint_poll_slow`].
-pub(crate) fn safepoint_poll_slow_sig() -> Signature {
+/// `fn(mutator)` with every register preserved, for
+/// [`RuntimeFuncs::safepoint_poll_slow`] and [`RuntimeFuncs::safepoint_or_overflow_slow`].
+pub(crate) fn safepoint_slow_sig() -> Signature {
     let mut sig = Signature::new(CallConv::PreserveAll);
     sig.params.push(c_abi_param(types::I64));
     sig

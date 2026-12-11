@@ -2003,7 +2003,9 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Combined function-prologue stack-limit & Stop-The-World safepoint check:
-    /// `if fp < worker.stack_limit` (unsigned) -> cold call `baml_rt_safepoint_or_overflow`.
+    /// `if fp < worker.stack_limit` (unsigned) -> cold call of the `PreserveAll` stub
+    /// `__baml_safepoint_or_overflow_slow`, which calls `baml_rt_safepoint_or_overflow`
+    /// and yields when asked to, so the arguments keep their registers across it.
     ///
     /// Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
     /// `fp < stack_limit` is false. Poisoning `stack_limit = usize::MAX` triggers
@@ -2026,23 +2028,11 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(tripped, slow_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(slow_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_or_overflow.call_target(),
+        self.call_rt_void(
+            self.symbols.runtime.safepoint_or_overflow_slow,
             &[RtArg::Mutator],
         );
         self.emit_exception_check(None);
-        let do_yield = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
-        let yield_bb = self.builder.create_block();
-        self.builder.set_cold_block(yield_bb);
-        self.builder
-            .ins()
-            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);

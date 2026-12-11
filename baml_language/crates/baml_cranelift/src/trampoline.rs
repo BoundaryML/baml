@@ -31,7 +31,7 @@ use crate::{
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
-        safepoint_poll_slow_sig, trampoline_sig,
+        safepoint_slow_sig, trampoline_sig,
     },
 };
 
@@ -475,27 +475,30 @@ pub(crate) fn build_anchor_stub(
     func
 }
 
-/// Builds `__baml_safepoint_poll_slow(mutator)`: enters the requested
-/// safepoint through the anchored `safepoint_poll`, then yields when
-/// cooperative preemption was requested. The yield runs after the anchor stub
-/// has returned, so no Rust frame is on the task stack when it parks. The
-/// function is `PreserveAll`, so its callers keep their registers across it;
-/// GC values are already spilled to stack-mapped slots at the call site like at
+/// Builds a `PreserveAll` safepoint stub `stub(mutator)`: enters the
+/// requested safepoint through the anchored `target` (`safepoint_poll` or
+/// `safepoint_or_overflow`), then yields when `target` returns nonzero. The
+/// yield runs after the anchor stub has returned, so no Rust frame is on the
+/// task stack when it parks. Callers keep their registers across the stub; GC
+/// values are already spilled to stack-mapped slots at the call site like at
 /// any other safepoint, and the frame walker steps over this frame through its
-/// frame record.
-pub(crate) fn build_safepoint_poll_slow(
+/// frame record. A stack overflow raised by `target` is left pending for the
+/// caller's exception check.
+pub(crate) fn build_safepoint_slow(
     symbols: &CompiledSymbols,
+    stub: CraneliftFuncId,
+    target: &RuntimeCallSpec,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
     let rt = &symbols.runtime;
     let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, rt.safepoint_poll_slow.as_u32()),
-        safepoint_poll_slow_sig(),
+        ir::UserFuncName::user(0, stub.as_u32()),
+        safepoint_slow_sig(),
     );
     let poll_ref = symbols
         .decls
-        .import_func_in_func(rt.safepoint_poll.call_target(), &mut func);
+        .import_func_in_func(target.call_target(), &mut func);
     let yield_ref = symbols
         .decls
         .import_func_in_func(rt.yield_task.call_target(), &mut func);

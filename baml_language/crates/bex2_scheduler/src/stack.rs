@@ -6,7 +6,7 @@
 //! `64 MiB` virtual arenas (`256 × 256 KiB` stacks = **1 single OS VMA** per
 //! 256 concurrent `BexTask`s). Stack overflow safety relies on Cranelift's
 //! existing prologue `fp < worker.stack_limit` software check with
-//! [`RUNTIME_STACK_RESERVE`] (`32 KiB`), while all heavy Rust `Future` polling
+//! [`RUNTIME_STACK_RESERVE`] (`33 KiB`), while all heavy Rust `Future` polling
 //! runs on `OSWorker.scheduler_sp` (8 MiB OS thread stack).
 //!
 //! - Per-`OSWorker` LIFO stack cache ([`LOCAL_STACK_CACHE_CAP`] = 32): zero
@@ -33,8 +33,18 @@ use std::{
 use bex2_heap::os_page_size;
 
 /// Stack reserve below `stack_limit` for leaf/runtime calls on `BexTaskStack`
-/// before switching to `OSWorker.scheduler_sp` (32 KiB).
-pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
+/// before switching to `OSWorker.scheduler_sp`: 32 KiB for the runtime, plus
+/// [`SAFEPOINT_STUB_FRAME_BYTES`] for the compiled safepoint stub that calls it.
+pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024 + SAFEPOINT_STUB_FRAME_BYTES;
+
+/// Upper bound on the frame of a compiled `PreserveAll` safepoint stub
+/// (`__baml_safepoint_poll_slow`, `__baml_safepoint_or_overflow_slow`), which
+/// sits between compiled code and the runtime call when a poll or the
+/// prologue stack check trips. It saves each register it clobbers once and
+/// keeps nothing else: at most 31 general registers, 32 vector registers and
+/// the frame record, `31 * 8 + 32 * 16 + 16 = 776` bytes on `AArch64` and less
+/// on x86-64.
+pub const SAFEPOINT_STUB_FRAME_BYTES: usize = 1024;
 
 /// Default usable virtual size for spawned `BexTask` stacks (256 KiB).
 pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
