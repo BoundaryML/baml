@@ -1525,6 +1525,13 @@ impl EqDriver {
                         if c_ll != Some(ObjectLayout::Cell) && c_rl != Some(ObjectLayout::Cell) {
                             break;
                         }
+                        // The same object on both sides is equal, even inside a cycle.
+                        if cur_l.is_object()
+                            && cur_r.is_object()
+                            && value_raw_payload(cur_l) == value_raw_payload(cur_r)
+                        {
+                            break;
+                        }
                         let key = (
                             if cur_l.is_object() {
                                 value_raw_payload(cur_l)

@@ -6860,6 +6860,33 @@ struct DeepCopyState {
     cloned_identity_roots: Vec<usize>,
 }
 
+/// Object addresses [`key_reaches_cloned_identity`] compares against, shared by
+/// every map of one [`deep_copy`] and rebuilt when a GC may have moved objects.
+#[derive(Default)]
+struct ClonedIdentityIndex {
+    /// Heap epoch the sets were built at; `None` before the first build.
+    epoch: Option<u64>,
+    /// The cloned identity-hashed `RustInstance`s.
+    cloned: std::collections::HashSet<u64>,
+    /// Objects already known not to reach any of them.
+    clean: std::collections::HashSet<u64>,
+}
+
+impl ClonedIdentityIndex {
+    fn ensure_fresh(&mut self, w: &OSWorker, cloned_identity_roots: &[usize]) {
+        let epoch = Some(w.heap().gc_epoch());
+        if self.epoch == epoch {
+            return;
+        }
+        self.cloned = cloned_identity_roots
+            .iter()
+            .map(|&r| value_raw_payload(w.get_root(r)))
+            .collect();
+        self.clean.clear();
+        self.epoch = epoch;
+    }
+}
+
 /// Deep-copies `val`, cloning nested `Array`, `Map`, `Instance`, `Tuple`, and
 /// `Bytes` objects iteratively (O(1) Rust stack, safe at depth 10,000+) while
 /// preserving sharing, cycles, generational write barriers, and GC soundness.
@@ -6877,8 +6904,10 @@ pub unsafe fn deep_copy(w: &mut OSWorker, val: Value) -> Value {
     if !state.cloned_identity_roots.is_empty() && !state.copied_maps.is_empty() {
         // Rehash copied maps in reverse pre-order (inner before outer) now that all
         // composite keys are populated, touching only keys that reach a cloned identity.
+        let mut identities = ClonedIdentityIndex::default();
         for &r_map in state.copied_maps.iter().rev() {
-            if !unsafe { deep_copy_rehash_map(w, r_map, &state.cloned_identity_roots) } {
+            let roots = &state.cloned_identity_roots;
+            if !unsafe { deep_copy_rehash_map(w, r_map, roots, &mut identities) } {
                 w.pop_roots_to(mark);
                 return Value::NULL;
             }
@@ -7169,14 +7198,13 @@ unsafe fn deep_copy_drain(w: &mut OSWorker, state: &mut DeepCopyState) {
 }
 
 /// Returns `true` iff the freshly copied object graph rooted at `root` can
-/// structurally hash any cloned identity-hashed `RustInstance` in `cloned_payloads`.
+/// structurally hash any cloned identity-hashed `RustInstance` in `identities`.
 /// Stops at `Instance`s with custom `Hash` hooks (whose fields are not structural hash
 /// inputs), visits each unique object at most once, and performs zero GC allocations.
 fn key_reaches_cloned_identity(
     w: &OSWorker,
     root: Value,
-    cloned_payloads: &std::collections::HashSet<u64>,
-    clean: &mut std::collections::HashSet<u64>,
+    identities: &mut ClonedIdentityIndex,
 ) -> bool {
     if !root.is_object() {
         return false;
@@ -7189,10 +7217,10 @@ fn key_reaches_cloned_identity(
             continue;
         }
         let pay = value_raw_payload(v);
-        if cloned_payloads.contains(&pay) {
+        if identities.cloned.contains(&pay) {
             return true;
         }
-        if clean.contains(&pay) || !visited.insert(pay) {
+        if identities.clean.contains(&pay) || !visited.insert(pay) {
             continue;
         }
         match unsafe { value_layout(v) } {
@@ -7245,7 +7273,7 @@ fn key_reaches_cloned_identity(
             _ => {}
         }
     }
-    clean.extend(visited);
+    identities.clean.extend(visited);
     false
 }
 
@@ -7256,6 +7284,7 @@ unsafe fn deep_copy_rehash_map(
     w: &mut OSWorker,
     r_map: usize,
     cloned_identity_roots: &[usize],
+    identities: &mut ClonedIdentityIndex,
 ) -> bool {
     let mark = w.root_mark();
     let raw_pairs = unsafe { snapshot_map_entries_rooted(w, r_map) };
@@ -7264,15 +7293,12 @@ unsafe fn deep_copy_rehash_map(
     }
 
     // Zero-GC reachability pass: skip unaffected keys (e.g. shared-child DAGs) entirely.
-    let cloned_payloads: std::collections::HashSet<u64> = cloned_identity_roots
-        .iter()
-        .map(|&r| value_raw_payload(w.get_root(r)))
-        .collect();
-    let mut clean = std::collections::HashSet::new();
+    // Taking the snapshot above can collect, so the addresses are checked here.
+    identities.ensure_fresh(w, cloned_identity_roots);
     let mut affected = Vec::with_capacity(raw_pairs.len());
     let mut any_affected = false;
     for &(k, _, _) in &raw_pairs {
-        let hit = key_reaches_cloned_identity(w, k, &cloned_payloads, &mut clean);
+        let hit = key_reaches_cloned_identity(w, k, identities);
         any_affected |= hit;
         affected.push(hit);
     }

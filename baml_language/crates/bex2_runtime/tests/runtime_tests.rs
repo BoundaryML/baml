@@ -5082,6 +5082,15 @@ fn eq_driver_dag_memo_sync_4096_fallback_and_hook_map_len_mutation() {
         w.heap().store_slot(w.no_gc(), &cell_obj.value, cv);
     }
     assert!(!unsafe { value_eq(&mut w, cv, Value::int(1)) });
+
+    // 5. Two different Cells that lead into one self-referencing Cell are equal.
+    let cv = w.get_root(r_cell);
+    let left = w.alloc_cell_val(cv);
+    let r_left = w.push_root(left);
+    let cv = w.get_root(r_cell);
+    let right = w.alloc_cell_val(cv);
+    let left = w.get_root(r_left);
+    assert!(unsafe { value_eq(&mut w, left, right) });
 }
 
 #[test]
