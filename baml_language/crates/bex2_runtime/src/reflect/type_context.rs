@@ -320,7 +320,11 @@ impl<'a> RuntimeTypeContext<'a> {
         let matches_rule = |rule: &ImplRuleObject| -> bool {
             let arity = max_slot_in_template(&rule.for_ty_pattern);
             let mut bindings: Vec<Option<RealizedTy<TypeHead>>> = vec![None; arity];
-            self.match_template(&rule.for_ty_pattern, &base, &mut bindings)
+            self.match_template(
+                &rule.for_ty_pattern,
+                &base,
+                &mut TemplateBindings::Slots(&mut bindings),
+            )
         };
         let static_rules = unsafe { iface_ref.static_rules().as_slice_unchecked() };
         for rule in static_rules {
@@ -374,14 +378,18 @@ impl<'a> RuntimeTypeContext<'a> {
         let mut bindings: Vec<Option<RealizedTy<TypeHead>>> = vec![None; arity];
 
         let base = concrete_base(concrete_ty);
-        if !self.match_template(&rule.for_ty_pattern, &base, &mut bindings) {
+        if !self.match_template(
+            &rule.for_ty_pattern,
+            &base,
+            &mut TemplateBindings::Slots(&mut bindings),
+        ) {
             return None;
         }
         if rule_iface_args.len() != requested_args.len() {
             return None;
         }
         for (pat, arg) in rule_iface_args.iter().zip(requested_args.iter()) {
-            if !self.match_template(pat, arg, &mut bindings) {
+            if !self.match_template(pat, arg, &mut TemplateBindings::Slots(&mut bindings)) {
                 return None;
             }
         }
@@ -467,13 +475,15 @@ impl<'a> RuntimeTypeContext<'a> {
         self,
         pat: &TyTemplate<TypeHead>,
         ty: &RealizedTy<TypeHead>,
-        bindings: &mut [Option<RealizedTy<TypeHead>>],
+        bindings: &mut TemplateBindings<'_>,
     ) -> bool {
         let eq_ctx = StructuralEquivCtx(self);
         match (pat, ty) {
             (TyTemplate::TypeArgRef(slot), concrete) => {
-                let idx = *slot as usize;
-                let Some(entry) = bindings.get_mut(idx) else {
+                let TemplateBindings::Slots(slots) = bindings else {
+                    return true;
+                };
+                let Some(entry) = slots.get_mut(*slot as usize) else {
                     return false;
                 };
                 match entry {
@@ -580,17 +590,10 @@ impl<'a> RuntimeTypeContext<'a> {
                     false
                 }
             }
-            (TyTemplate::TypeAlias(ph), _) => {
-                if let Some(alias) = as_type_alias_ref(*ph) {
-                    let realized_pat = TyTemplate::from(&alias.definition);
-                    self.match_template(&realized_pat, ty, bindings)
-                } else {
-                    false
-                }
-            }
             (TyTemplate::Literal(pl, _), RealizedTy::Literal(cl, _)) => pl == cl,
             _ => {
-                // Ground pattern fallback: compare structurally via `StructuralEquivCtx`.
+                // Ground pattern fallback: compare structurally via `StructuralEquivCtx`,
+                // which also ends on two recursive aliases.
                 if let Ok(ground) = RealizedTy::try_from(pat) {
                     eq_ctx.equivalent(ground.as_ty(), ty.as_ty())
                 } else {
@@ -607,36 +610,60 @@ impl<'a> RuntimeTypeContext<'a> {
         self,
         patterns: &[TyTemplate<TypeHead>],
         concretes: &[RealizedTy<TypeHead>],
-        bindings: &mut [Option<RealizedTy<TypeHead>>],
+        bindings: &mut TemplateBindings<'_>,
     ) -> bool {
         if patterns.len() != concretes.len() {
             return false;
         }
+        // The concrete members each pattern could match if every type variable
+        // could be anything. Real bindings only rule out more.
+        let options: Vec<Vec<usize>> = patterns
+            .iter()
+            .map(|pattern| {
+                (0..concretes.len())
+                    .filter(|&i| {
+                        self.match_template(pattern, &concretes[i], &mut TemplateBindings::Any)
+                    })
+                    .collect()
+            })
+            .collect();
         let mut used = vec![false; concretes.len()];
-        self.match_union_rec(patterns, concretes, &mut used, bindings)
+        match bindings {
+            TemplateBindings::Any => can_pair_up(&options, &used),
+            TemplateBindings::Slots(slots) => {
+                self.match_union_rec(patterns, &options, concretes, &mut used, slots)
+            }
+        }
     }
 
     fn match_union_rec(
         self,
         patterns: &[TyTemplate<TypeHead>],
+        options: &[Vec<usize>],
         concretes: &[RealizedTy<TypeHead>],
         used: &mut [bool],
         bindings: &mut [Option<RealizedTy<TypeHead>>],
     ) -> bool {
-        let Some((first, rest)) = patterns.split_first() else {
+        let (Some((first, rest)), Some((first_options, rest_options))) =
+            (patterns.split_first(), options.split_first())
+        else {
             return true;
         };
-        if !self.can_pair_up(patterns, concretes, used, bindings) {
+        if !can_pair_up(options, used) {
             return false;
         }
-        for (i, concrete) in concretes.iter().enumerate() {
+        for &i in first_options {
             if used[i] {
                 continue;
             }
             let snapshot = bindings.to_vec();
-            if self.match_template(first, concrete, bindings) {
+            if self.match_template(
+                first,
+                &concretes[i],
+                &mut TemplateBindings::Slots(&mut *bindings),
+            ) {
                 used[i] = true;
-                if self.match_union_rec(rest, concretes, used, bindings) {
+                if self.match_union_rec(rest, rest_options, concretes, used, bindings) {
                     return true;
                 }
                 used[i] = false;
@@ -644,60 +671,6 @@ impl<'a> RuntimeTypeContext<'a> {
             bindings.clone_from_slice(&snapshot);
         }
         false
-    }
-
-    /// Whether each pattern could have an unused concrete member of its own,
-    /// looking at every pair by itself. Placing a member only binds more
-    /// variables, so a `false` here ends the search without trying every order.
-    fn can_pair_up(
-        self,
-        patterns: &[TyTemplate<TypeHead>],
-        concretes: &[RealizedTy<TypeHead>],
-        used: &[bool],
-        bindings: &[Option<RealizedTy<TypeHead>>],
-    ) -> bool {
-        /// Gives `pattern` a member, moving the current owner elsewhere if needed.
-        fn claim(
-            pattern: usize,
-            options: &[Vec<usize>],
-            tried: &mut [bool],
-            owner: &mut [Option<usize>],
-        ) -> bool {
-            options[pattern].iter().any(|&member| {
-                if std::mem::replace(&mut tried[member], true) {
-                    return false;
-                }
-                let free = match owner[member] {
-                    Some(other) => claim(other, options, tried, owner),
-                    None => true,
-                };
-                if free {
-                    owner[member] = Some(pattern);
-                }
-                free
-            })
-        }
-
-        let options: Vec<Vec<usize>> = patterns
-            .iter()
-            .map(|pattern| {
-                (0..concretes.len())
-                    .filter(|&i| {
-                        !used[i]
-                            && self.match_template(pattern, &concretes[i], &mut bindings.to_vec())
-                    })
-                    .collect()
-            })
-            .collect();
-        let mut owner = vec![None; concretes.len()];
-        (0..patterns.len()).all(|pattern| {
-            claim(
-                pattern,
-                &options,
-                &mut vec![false; concretes.len()],
-                &mut owner,
-            )
-        })
     }
 
     /// The interfaces `cur` lists after `requires`, with its own arguments and
@@ -931,6 +904,44 @@ impl TypeContext<TypeHead> for RuntimeTypeContext<'_> {
             Err(_) => ProjectionStep::Opaque,
         }
     }
+}
+
+/// What a type variable in a pattern may match.
+enum TemplateBindings<'a> {
+    /// Anything, each time. Answers whether the shapes could match at all.
+    Any,
+    /// One type per variable, kept from its first match.
+    Slots(&'a mut [Option<RealizedTy<TypeHead>>]),
+}
+
+/// Whether each pattern can have an unused union member of its own, where
+/// `options` lists the members each pattern could match. Asked before each step
+/// of a union match, so a dead end does not cost every order of the rest.
+fn can_pair_up(options: &[Vec<usize>], used: &[bool]) -> bool {
+    /// Gives `pattern` a member, moving the current owner elsewhere if needed.
+    fn claim(
+        pattern: usize,
+        options: &[Vec<usize>],
+        tried: &mut [bool],
+        owner: &mut [Option<usize>],
+    ) -> bool {
+        options[pattern].iter().any(|&member| {
+            if std::mem::replace(&mut tried[member], true) {
+                return false;
+            }
+            let free = match owner[member] {
+                Some(other) => claim(other, options, tried, owner),
+                None => true,
+            };
+            if free {
+                owner[member] = Some(pattern);
+            }
+            free
+        })
+    }
+
+    let mut owner = vec![None; used.len()];
+    (0..options.len()).all(|pattern| claim(pattern, options, &mut used.to_vec(), &mut owner))
 }
 
 /// Alias-expanding, nominal-opaque [`TypeContext`] for non-re-entrant structural

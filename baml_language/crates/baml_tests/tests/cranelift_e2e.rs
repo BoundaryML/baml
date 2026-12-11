@@ -9090,6 +9090,46 @@ function main_test() -> string throws never {
 }
 
 #[test]
+fn e2e_impl_for_nested_unions() {
+    let src = r#"
+interface Ordered {}
+interface Deep {}
+class Holder<T> {}
+// The list decides that `T` is `string`. Looking at the tuple alone, `T` could
+// just as well be `int`, which must not rule the tuple out.
+implements<T, U> Ordered for Holder<T[] | (T | U, T)> {}
+implements<T> Deep for Holder<((((((((((((((((((((((((T)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool> {}
+function main_test() -> string throws never {
+    let ordered = reflect.Type.of<Holder<string[] | (int | string, string)>>().implements(reflect.Type.of<Ordered>());
+    let deep = reflect.Type.of<Holder<((((((((((((((((((((((((int)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool>>().implements(reflect.Type.of<Deep>());
+    `${ordered}|${deep}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true");
+}
+
+#[test]
+fn e2e_impl_for_recursive_alias_matches_an_equal_alias() {
+    let src = r#"
+interface Marker {}
+class Holder<T> {}
+type Tree = int | Tree[]
+type SameTree = int | SameTree[]
+type OtherTree = string | OtherTree[]
+implements Marker for Holder<Tree> {}
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let same = reflect.Type.of<Holder<SameTree>>().implements(marker);
+    let other = reflect.Type.of<Holder<OtherTree>>().implements(marker);
+    `${same}|${other}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+#[test]
 fn e2e_reflect_bound_method_specialized_with_scoped_let_type() {
     let src = r#"
 class Box<T> {
