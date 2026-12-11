@@ -105,6 +105,18 @@ workspace so upstream formatting and lints stay isolated.
   - Under debug assertions, the pass reruns its liveness analysis on the result
     and panics if any stack-map value is still live across a safepoint.
 
+## Patch 6: AArch64 pinned-register addressing and sign-bit branches
+
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`
+  - Added a priority-9 `amode_no_more_iconst` rule: a load or store whose address is `get_pinned_reg` plus a scaled 12-bit offset uses the pinned register (`x21`) as its base directly, instead of copying it into a fresh register first. It applies only when the register still holds the value read (`pinned_reg_holds`).
+  - Declared the `pinned_reg` and `pinned_reg_holds` constructors.
+- `vendor/cranelift-codegen/src/isa/aarch64/lower/isle.rs`
+  - Implemented `pinned_reg` (`regs::pinned_reg()`) and `pinned_reg_holds`: the `get_pinned_reg` is in the same block as the instruction being lowered, within 32 instructions, with no call (a callee may move the task to another worker) and no `set_pinned_reg` in between.
+- `vendor/cranelift-codegen/src/machinst/lower.rs`
+  - Added `Lower::cur_inst()`.
+- `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
+  - `brif (icmp slt x, 0)` on `i64` lowers to `tbnz x, #63` and `brif (icmp sge x, 0)` to `tbz x, #63`.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3
