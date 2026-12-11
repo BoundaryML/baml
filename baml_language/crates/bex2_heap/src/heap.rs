@@ -26,6 +26,7 @@ use bex2_heap_types::{
 
 use crate::{
     card_table::{CARD_DIRTY, CardTable},
+    collector::DeferredDrop,
     immix::ImmixSpace,
     large_object_space::{LARGE_OBJECT_THRESHOLD, LargeObjectSpace},
     layout::{VALUE_ALIGN, checked_align_up_16},
@@ -365,6 +366,10 @@ pub struct Heap {
     /// Replaced copy-on-write `BytesObject` backing arcs deferred until the next STW pause
     /// so lock-free `as_atomic_slice()` readers cannot UAF.
     pub(crate) retired_cow_bytes: Mutex<Vec<ThinArc<[u8]>>>,
+    /// The emptied buffer of the last collection's dead resources, kept so
+    /// the next collection reuses its capacity instead of growing a new one
+    /// (one entry per dead string, so tens of MiB under string churn).
+    spare_deferred_drops: Mutex<Vec<DeferredDrop>>,
     /// Number of `RustInstanceObject`s allocated since the last GC (Minor or Major).
     pub(crate) owned_since_gc: AtomicUsize,
     /// Number of `RustInstanceObject`s promoted to Old-Gen or allocated in LOS since the last Major GC.
@@ -469,6 +474,7 @@ impl Heap {
             old_droppables: Mutex::new(Vec::new()),
             large_object_droppables: Mutex::new(Vec::new()),
             retired_cow_bytes: Mutex::new(Vec::new()),
+            spare_deferred_drops: Mutex::new(Vec::new()),
             owned_since_gc: AtomicUsize::new(0),
             old_owned_since_major: AtomicUsize::new(0),
             owned_live_after_gc: AtomicUsize::new(0),
@@ -1075,6 +1081,29 @@ impl Heap {
     }
 
     #[inline]
+    /// An empty buffer for a collection's dead resources, with the capacity
+    /// the last one reached. Never waits: a mutator still emptying the spare
+    /// leaves this collection a new buffer.
+    pub(crate) fn take_deferred_drop_buffer(&self) -> Vec<DeferredDrop> {
+        self.spare_deferred_drops
+            .try_lock()
+            .map(|mut spare| std::mem::take(&mut *spare))
+            .unwrap_or_default()
+    }
+
+    /// Keeps the emptied `buffer` for the next collection, unless the spare
+    /// already holds a larger one.
+    pub(crate) fn return_deferred_drop_buffer(&self, buffer: Vec<DeferredDrop>) {
+        debug_assert!(buffer.is_empty());
+        let mut spare = self
+            .spare_deferred_drops
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if buffer.capacity() > spare.capacity() {
+            *spare = buffer;
+        }
+    }
+
     pub(crate) fn record_external_bytes(&self, byte_len: usize) {
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
