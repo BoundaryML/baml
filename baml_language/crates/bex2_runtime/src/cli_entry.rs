@@ -672,15 +672,16 @@ unsafe fn parse_cli_scalar_or_json_ty(
                 if member.is_null() {
                     continue;
                 }
-                let member_obj = TypeObject::new(None, member.clone());
+                // Interned, so every type object a value can name lives until the
+                // heap drops (`WorkerRuntimeHeader::type_template_cache` relies on it).
+                let member_obj = worker
+                    .alloc_type(None, member.clone())
+                    .addr()
+                    .as_ptr()
+                    .cast::<TypeObject>()
+                    .cast_const();
                 if let Ok(v) = unsafe {
-                    parse_cli_scalar_or_json_ty(
-                        scheduler,
-                        worker,
-                        raw,
-                        member,
-                        &raw const member_obj,
-                    )
+                    parse_cli_scalar_or_json_ty(scheduler, worker, raw, member, member_obj)
                 } {
                     return Ok(v);
                 }

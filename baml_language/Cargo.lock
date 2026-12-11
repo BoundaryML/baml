@@ -1283,6 +1283,7 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "borsh",
+ "rustc-hash 2.1.2",
 ]
 
 [[package]]

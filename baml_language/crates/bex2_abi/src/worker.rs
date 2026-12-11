@@ -28,6 +28,7 @@ use bex2_heap_types::{
     RawFunctionTypeParam, RustInstanceData, RustPayloadKind, SharedStr, ThinArc, ThinPtr,
     TombstoneObject, TypeObject, TypeTag, Value, write_header,
 };
+use rustc_hash::FxHashMap;
 
 use crate::{
     abi::{
@@ -586,6 +587,13 @@ pub struct WorkerRuntimeHeader {
     /// loads every argument before it can allocate, suspend, or make another call. Living
     /// outside the GC heap, it may hold `Value::OMITTED`.
     pub call_args: Vec<Value>,
+    /// What `baml_rt_eval_type_template` returned, by the program's address, the template's
+    /// index in it and the address of each frame type argument it read.
+    ///
+    /// Not GC-traced: a [`TypeObject`] is not a GC object. Every one lives, unmoved and
+    /// unchanged, until the heap drops (interned, in a package arena, or a sentinel), and the
+    /// heap outlives this worker, so an address names one type for as long as the entry lives.
+    pub type_template_cache: FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -703,7 +711,7 @@ const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
 const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 256);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -738,6 +746,7 @@ impl OSWorker {
             runtime,
             active_async_op: ptr::null_mut(),
             call_args: Vec::new(),
+            type_template_cache: FxHashMap::default(),
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();
