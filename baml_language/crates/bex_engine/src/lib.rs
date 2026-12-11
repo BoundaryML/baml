@@ -334,7 +334,9 @@ struct RootedPendingFinalizer {
 /// what to wait for.
 struct FinalizerQueue {
     next_id: u64,
+    /// Not claimed by any drain.
     pending: VecDeque<(u64, RootedPendingFinalizer)>,
+    /// Claimed by a drain, and not finished.
     in_flight: rustc_hash::FxHashSet<u64>,
 }
 
@@ -353,6 +355,32 @@ impl Drop for InFlightFinalizerGuard<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         state.in_flight.remove(&self.id);
+        drop(state);
+        self.engine.finalizer_done.notify_waiters();
+    }
+}
+
+/// The finalizers one drain has claimed and not started. Dropping it, as when
+/// the draining future is cancelled, puts them back at the front of the queue.
+struct ClaimedFinalizers<'a> {
+    engine: &'a BexEngine,
+    items: VecDeque<(u64, RootedPendingFinalizer)>,
+}
+
+impl Drop for ClaimedFinalizers<'_> {
+    fn drop(&mut self) {
+        if self.items.is_empty() {
+            return;
+        }
+        let mut state = self
+            .engine
+            .finalizers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while let Some((id, item)) = self.items.pop_back() {
+            state.in_flight.remove(&id);
+            state.pending.push_front((id, item));
+        }
         drop(state);
         self.engine.finalizer_done.notify_waiters();
     }
@@ -5773,13 +5801,19 @@ impl BexEngine {
     /// `cleanup` runs as an ordinary function call on the real instance (passed
     /// by handle, never copied), so it sets the instance's run-once latch.
     ///
-    /// Finalizers are popped one at a time, so a concurrent drain may be
-    /// running some of them. `wait_after` says whether to wait for those:
+    /// A drain claims everything it will run before it runs any of it, so a
+    /// collection in another task cannot take a finalizer out of this batch: it
+    /// would run it inline, and that finalizer may be waiting for that task.
+    ///
+    /// Another drain may have claimed finalizers up to `target_id` too.
+    /// `wait_after` says whether to wait for those:
     ///
     /// - `Some(id)`, for an explicit collection, waits for each one after `id`
     ///   up to `target_id`, so `collect_garbage` returns only once every
-    ///   finalizer queued by then has run. `id` is the finalizer the caller
-    ///   runs inside, or 0: it and older ones may be waiting for the caller.
+    ///   finalizer queued by then has run. `id` is 0, or for a caller running
+    ///   inside a finalizer the last of that finalizer's batch: the rest of
+    ///   the batch cannot start before the caller returns. Waits only ever
+    ///   point at later batches, so they cannot form a cycle.
     /// - `None`, for a collection nobody asked for, waits for none. Such a
     ///   collection runs in whichever task allocates or parks, and a running
     ///   finalizer may be waiting for that task, or be the one about to start.
@@ -5788,12 +5822,6 @@ impl BexEngine {
     /// propagate to on the GC path, and a bad finalizer must not break the GC
     /// (BEP-042; matches Python's `__del__`).
     async fn drain_finalizers(self: &Arc<Self>, target_id: u64, wait_after: Option<u64>) {
-        enum DrainAction {
-            Run(u64, RootedPendingFinalizer),
-            Wait,
-            Done,
-        }
-
         loop {
             // Register before inspecting queue state so a completion between
             // dropping the mutex and awaiting cannot be missed.
@@ -5801,58 +5829,57 @@ impl BexEngine {
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            let action = {
+            let items: VecDeque<_> = {
                 let mut state = self
                     .finalizers
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if state
-                    .pending
-                    .front()
-                    .is_some_and(|(id, _)| *id <= target_id)
+                let end = state.pending.partition_point(|(id, _)| *id <= target_id);
+                let items: VecDeque<_> = state.pending.drain(..end).collect();
+                if items.is_empty()
+                    && !wait_after.is_some_and(|after| {
+                        state
+                            .in_flight
+                            .iter()
+                            .any(|&id| id > after && id <= target_id)
+                    })
                 {
-                    let (id, item) = state.pending.pop_front().expect("checked non-empty");
-                    state.in_flight.insert(id);
-                    DrainAction::Run(id, item)
-                } else if wait_after.is_some_and(|after| {
-                    state
-                        .in_flight
-                        .iter()
-                        .any(|&id| id > after && id <= target_id)
-                }) {
-                    DrainAction::Wait
-                } else {
-                    DrainAction::Done
+                    return;
                 }
+                state.in_flight.extend(items.iter().map(|(id, _)| *id));
+                items
+            };
+            let Some(&(last_id, _)) = items.back() else {
+                notified.await;
+                continue;
             };
 
-            match action {
-                DrainAction::Run(id, RootedPendingFinalizer { instance, cleanup }) => {
-                    let _guard = InFlightFinalizerGuard { engine: self, id };
-                    let mut ctx =
-                        FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
-                    ctx.finalizer_id = id;
-                    // The finalizer is called as the function it is: the collector
-                    // read it off the instance's class, so no name is resolved — a
-                    // class no host name reaches is finalized like any other.
-                    // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
-                    // allocate and trigger another collection, which re-enters this
-                    // drain — boxing erases the otherwise-infinite future size.
-                    let call = Box::pin(self.call_callable_for_runtime(
-                        cleanup,
-                        vec![sys_types::OpValue::External(BexExternalValue::Handle(
-                            instance,
-                        ))],
-                        ctx,
-                    ));
-                    if let Err(e) = call.await {
-                        tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
-                    }
+            let mut claimed = ClaimedFinalizers {
+                engine: self,
+                items,
+            };
+            while let Some((id, RootedPendingFinalizer { instance, cleanup })) =
+                claimed.items.pop_front()
+            {
+                let _guard = InFlightFinalizerGuard { engine: self, id };
+                let mut ctx = FunctionCallContextBuilder::new(sys_types::CallId::next()).build();
+                ctx.finalizer_id = last_id;
+                // The finalizer is called as the function it is: the collector
+                // read it off the instance's class, so no name is resolved — a
+                // class no host name reaches is finalized like any other.
+                // `Box::pin` breaks the async-recursion cycle: a `cleanup` body can
+                // allocate and trigger another collection, which re-enters this
+                // drain — boxing erases the otherwise-infinite future size.
+                let call = Box::pin(self.call_callable_for_runtime(
+                    cleanup,
+                    vec![sys_types::OpValue::External(BexExternalValue::Handle(
+                        instance,
+                    ))],
+                    ctx,
+                ));
+                if let Err(e) = call.await {
+                    tracing::warn!("BEP-042 cleanup finalizer failed: {e}");
                 }
-                DrainAction::Wait => {
-                    notified.await;
-                }
-                DrainAction::Done => return,
             }
         }
     }
@@ -8679,7 +8706,7 @@ mod concurrent_tests {
     }
 
     /// An engine after one collection of two dropped resources: the first
-    /// `cleanup` is running and does not end, the second is still queued.
+    /// `cleanup` is running and does not end, the second waits its turn.
     /// Enough is then allocated that an automatic collection is due. Returns
     /// the engine and the collecting task.
     async fn engine_with_a_stuck_cleanup() -> (
@@ -8740,7 +8767,6 @@ function drop_two() -> int {
         })
         .await
         .expect("the first cleanup starts");
-        assert_eq!(engine.finalizers.lock().unwrap().pending.len(), 1);
         let mut tlab = bex_heap::Tlab::new_empty(engine.heap.clone());
         while !engine.heap.should_gc() {
             tlab.alloc_string("inline");
@@ -8748,9 +8774,10 @@ function drop_two() -> int {
         (engine, collecting)
     }
 
-    /// The task that collects may be the one the running `cleanup` waits for.
+    /// The task that collects may be the one either `cleanup` waits for, so it
+    /// neither waits for the first nor takes the second to run it itself.
     #[tokio::test]
-    async fn automatic_collection_does_not_wait_for_a_running_cleanup() {
+    async fn automatic_collection_leaves_another_collections_cleanups_alone() {
         let (engine, collecting) = engine_with_a_stuck_cleanup().await;
         tokio::time::timeout(
             std::time::Duration::from_secs(5),
@@ -8759,6 +8786,7 @@ function drop_two() -> int {
         .await
         .expect("an automatic collection waited for a cleanup another task is running");
         assert!(!engine.heap.should_gc());
+        assert_eq!(engine.finalizers.lock().unwrap().in_flight.len(), 2);
         assert!(!collecting.is_finished());
         collecting.abort();
     }
@@ -8769,6 +8797,8 @@ function drop_two() -> int {
         let (engine, collecting) = engine_with_a_stuck_cleanup().await;
         collecting.abort();
         assert!(collecting.await.unwrap_err().is_cancelled());
+        // The cleanup that never started is back in the queue.
+        assert_eq!(engine.finalizers.lock().unwrap().pending.len(), 1);
         assert!(engine.heap.should_gc());
         tokio::time::timeout(
             std::time::Duration::from_secs(5),

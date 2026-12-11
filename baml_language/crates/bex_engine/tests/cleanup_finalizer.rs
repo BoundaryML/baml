@@ -281,6 +281,8 @@ function abandon_outer(log: string[]) -> void throws never {
 }
 function run() -> string[] {
   let log: string[] = [];
+  // Two in one collection: neither may wait for the other.
+  abandon_outer(log);
   abandon_outer(log);
   baml.sys.collect_garbage();
   log
@@ -303,6 +305,6 @@ function run() -> string[] {
     .unwrap();
     assert_eq!(
         expect_strings(&out),
-        vec!["outer_start", "inner", "outer_end"]
+        ["outer_start", "inner", "outer_end"].repeat(2)
     );
 }

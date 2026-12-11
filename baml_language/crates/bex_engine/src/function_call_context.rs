@@ -122,7 +122,8 @@ pub struct FunctionCallContext {
     pub trace_options: Option<bex_vm_types::trace::TraceOptionsData>,
     pub trace_reservation: Option<std::sync::Arc<bex_vm_types::trace::ReservedSpanData>>,
     pub host_environment: u64,
-    /// Non-zero when invoked by `BexEngine::drain_finalizers` for finalizer `id`.
+    /// Non-zero when invoked by `BexEngine::drain_finalizers`: the ID of the
+    /// last finalizer in the batch this one belongs to.
     pub(crate) finalizer_id: u64,
     // A relative timeout is consumed at the first runtime binding boundary.
     // All subsequent preparation/execution paths carry only `deadline`.
