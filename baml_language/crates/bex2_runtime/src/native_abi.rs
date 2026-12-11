@@ -754,8 +754,7 @@ pub unsafe extern "C" fn baml_native_rt_map_remove(
         return 0;
     };
     let obj = unsafe { crate::ops::lock_container_rooted::<MapObject>(w, map_slot) };
-    let entries_ptr = unsafe { (*obj).entries };
-    if unsafe { (*obj).len } == 0 || unsafe { *entries_ptr.as_ref().capacity() } == 0 {
+    if unsafe { (*obj).len } == 0 {
         unsafe { crate::ops::unlock_container(obj) };
         w.pop_roots_to(mark);
         return 0;

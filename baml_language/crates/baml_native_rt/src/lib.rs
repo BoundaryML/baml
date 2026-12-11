@@ -2336,7 +2336,7 @@ pub mod __glue {
     /// SYNC: must match `bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET` (verified in `bex2_runtime/tests/runtime_tests.rs`).
     pub const CARD_TABLE_BIAS_OFFSET: usize = 32;
 
-    pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, ObjectLayout, dirty_card_atomic};
+    pub use bex2_heap_types::{CARD_DIRTY, CARD_SHIFT, dirty_card_atomic};
 
     macro_rules! tail_offset_of {
         ($ty:ty, $field:ident) => {{
@@ -2353,6 +2353,8 @@ pub mod __glue {
             }
         }};
     }
+
+    pub use bex2_heap_types::ObjectLayout;
 
     pub(crate) const ARRAY_STORAGE_DATA_OFFSET: usize = ArrayStorageObject::DATA_OFFSET;
     pub(crate) const MAP_ENTRIES_RECORDS_OFFSET: usize = tail_offset_of!(MapEntriesObject, records);
