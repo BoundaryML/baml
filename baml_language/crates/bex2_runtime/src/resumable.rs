@@ -69,7 +69,7 @@ use crate::{
         push_framed_hash_bytes, read_inst_slot, read_str, resolve_custom_interface_method,
         resolve_virtual_trampoline, snapshot_array_len_and_storage, snapshot_map_entries_rooted,
         splitmix64, unlock_container, unwrap_cells, value_eq_depth_fast, value_eq_fast,
-        write_default_hasher_via_class,
+        value_eq_no_gc, write_default_hasher_via_class,
     },
 };
 
@@ -2071,9 +2071,9 @@ impl MapOpDriver {
                                 return DriverStep::Done(Value::NULL);
                             }
                             let cur_key = pool.get(w, self.r_key);
-                            if let Ok(probe_res) =
-                                unsafe { map_probe_locked(w, obj, cur_key, hash) }
-                            {
+                            if let Ok(probe_res) = unsafe {
+                                map_probe_locked(obj, hash, |e| value_eq_no_gc(w, e, cur_key))
+                            } {
                                 if let Some(done) =
                                     self.apply_mut_locked(w, pool, tr_map, obj, hash, probe_res)
                                 {
@@ -2307,14 +2307,13 @@ impl MapOpDriver {
         };
         match res {
             Ok(v) => Some(v),
-            Err(Some(next_cap)) => {
+            Err(next_cap) => {
                 if !unsafe { map_rehash_locked(w, tr_map, obj, next_cap) } {
                     Some(Value::NULL)
                 } else {
                     None
                 }
             }
-            Err(None) => Some(Value::NULL),
         }
     }
 }

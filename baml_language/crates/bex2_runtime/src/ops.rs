@@ -2062,14 +2062,14 @@ pub unsafe fn array_concat(w: &mut OSWorker, a: Value, b: Value) -> Value {
 ///   returns `Ok(Ok((entry_index, None)))` if found, or `Ok(Err(None))` if absent.
 /// - When `index` is `Some`, probes `MapIndexObject::slots` and returns
 ///   `Ok(Ok((entry_index, Some(bucket_index))))` if found, or `Ok(Err(Some(first_insert_bucket)))`.
-/// - Returns `Err(NeedsResumable)` if key equality requires a custom `Equals` hook,
-///   a nested `Map` comparison, or recursion deeper than [`MAX_RECURSION_DEPTH`].
+/// - `key_eq(entry_key)` decides whether a hash-matching entry holds the key;
+///   its `Err(NeedsResumable)` (a custom `Equals` hook, a nested `Map`
+///   comparison, or recursion deeper than [`MAX_RECURSION_DEPTH`]) is returned.
 #[allow(clippy::type_complexity)]
 pub(crate) unsafe fn map_probe_locked(
-    w: &OSWorker,
     map: *mut MapObject,
-    key: Value,
     hash: u32,
+    mut key_eq: impl FnMut(Value) -> Result<bool, NeedsResumable>,
 ) -> Result<Result<(usize, Option<usize>), Option<usize>>, NeedsResumable> {
     let entries_ptr = unsafe { (*map).entries };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
@@ -2086,7 +2086,7 @@ pub(crate) unsafe fn map_probe_locked(
                 unsafe { (&*hashes.add(i).cast::<AtomicU32>()).load(Ordering::Relaxed) };
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
-                if unsafe { value_eq_no_gc(w, rec.key.get_relaxed(), key) }? {
+                if key_eq(rec.key.get_relaxed())? {
                     return Ok(Ok((i, None)));
                 }
             }
@@ -2121,7 +2121,7 @@ pub(crate) unsafe fn map_probe_locked(
                 };
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
-                    if unsafe { value_eq_no_gc(w, rec.key.get_relaxed(), key) }? {
+                    if key_eq(rec.key.get_relaxed())? {
                         return Ok(Ok((entry_idx, Some(bucket))));
                     }
                 }
@@ -2144,11 +2144,11 @@ enum MapProbeOutcome {
 /// All loads are atomic relaxed and bounds/invariant-checked because a concurrent
 /// writer may be mutating the map; the caller validates `(flags & LOCKED) == 0`
 /// and `epoch1 == epoch2` after a fence before trusting the result.
+#[inline]
 unsafe fn map_probe_seqlock_attempt(
-    w: &OSWorker,
     map: *const MapObject,
-    key: Value,
     hash: u32,
+    mut key_eq: impl FnMut(Value) -> Result<bool, NeedsResumable>,
 ) -> MapProbeOutcome {
     let len = unsafe { (&*(&raw const (*map).len).cast::<AtomicU32>()).load(Ordering::Relaxed) };
     let used = unsafe { (&*(&raw const (*map).used).cast::<AtomicU32>()).load(Ordering::Relaxed) }
@@ -2184,7 +2184,7 @@ unsafe fn map_probe_seqlock_attempt(
             if entry_hash == hash {
                 let rec = unsafe { &*records.add(i) };
                 let entry_key = rec.key.get_relaxed();
-                match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                match key_eq(entry_key) {
                     Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                     Ok(false) => {}
                     Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2228,7 +2228,7 @@ unsafe fn map_probe_seqlock_attempt(
                 if entry_hash == hash {
                     let rec = unsafe { &*records.add(entry_idx) };
                     let entry_key = rec.key.get_relaxed();
-                    match unsafe { value_eq_no_gc(w, entry_key, key) } {
+                    match key_eq(entry_key) {
                         Ok(true) => return MapProbeOutcome::Found(rec.value.get_relaxed()),
                         Ok(false) => {}
                         Err(NeedsResumable) => return MapProbeOutcome::NeedsResumable,
@@ -2515,6 +2515,31 @@ pub(crate) unsafe fn map_collect_seqlock_candidates_rooted(
     }
 }
 
+/// One epoch seqlock read of `map`: `None` when a writer holds `LOCKED` or
+/// changed the map during the probe, else the validated probe outcome.
+#[inline]
+unsafe fn map_seqlock_read_once(
+    map_ptr: *const MapObject,
+    hash: u32,
+    key_eq: impl FnMut(Value) -> Result<bool, NeedsResumable>,
+) -> Option<MapProbeOutcome> {
+    let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1).cast_mut()) };
+    let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
+    if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
+        return None;
+    }
+    let attempt = unsafe { map_probe_seqlock_attempt(map_ptr, hash, key_eq) };
+    // The probe's loads complete before `LOCKED` and the epoch are read
+    // again. Loads only: a write the probe saw comes after the writer's
+    // `LOCKED` store and full fence (`lock_container_rooted`), so this
+    // acquire fence makes that store, or the unlock and epoch bump after
+    // it, visible to the two loads below, and the attempt is retried.
+    fence(Ordering::Acquire);
+    let f2 = flags_atom.load(Ordering::Acquire);
+    let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
+    ((f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2).then_some(attempt)
+}
+
 /// Epoch seqlock map lookup for non-hooked keys: zero atomic writes on uncontended reads,
 /// safepoint-aware backoff on writer contention. Returns `Err(NeedsResumable)` if key
 /// comparison requires a custom `Equals` hook, nested `Map` comparison, or deep recursion.
@@ -2527,39 +2552,14 @@ pub(crate) unsafe fn map_lookup_seqlock_fast(
     let mut spins: u32 = 0;
     loop {
         let map_ptr = value_as_raw_ptr(worker.get_root(r_map)).cast::<MapObject>();
-        let flags_atom = unsafe { AtomicU8::from_ptr(map_ptr.cast::<u8>().add(1)) };
-        let e1 = unsafe { (*map_ptr).epoch.load(Ordering::Acquire) };
-        if (flags_atom.load(Ordering::Acquire) & ObjectHeaderFlags::LOCKED.bits()) != 0 {
-            spins = spins.wrapping_add(1);
-            if spins < 16 {
-                std::hint::spin_loop();
-            } else {
-                worker.poll_safepoint();
-                std::thread::yield_now();
-                spins = 0;
-            }
-            continue;
-        }
-
         let key = worker.get_root(r_key);
-        let attempt = unsafe { map_probe_seqlock_attempt(worker, map_ptr, key, hash) };
-        // The probe's loads complete before `LOCKED` and the epoch are read
-        // again. Loads only: a write the probe saw comes after the writer's
-        // `LOCKED` store and full fence (`lock_container_rooted`), so this
-        // acquire fence makes that store, or the unlock and epoch bump after
-        // it, visible to the two loads below, and the attempt is retried.
-        fence(Ordering::Acquire);
-        let f2 = flags_atom.load(Ordering::Acquire);
-        let e2 = unsafe { (*map_ptr).epoch.load(Ordering::Relaxed) };
-        if (f2 & ObjectHeaderFlags::LOCKED.bits()) == 0 && e1 == e2 {
-            match attempt {
-                MapProbeOutcome::Found(val) => return Ok(Some(val)),
-                MapProbeOutcome::NotFound => return Ok(None),
-                MapProbeOutcome::NeedsResumable => return Err(NeedsResumable),
-                MapProbeOutcome::Retry => {}
-            }
+        let w = &*worker;
+        match unsafe { map_seqlock_read_once(map_ptr, hash, |e| value_eq_no_gc(w, e, key)) } {
+            Some(MapProbeOutcome::Found(val)) => return Ok(Some(val)),
+            Some(MapProbeOutcome::NotFound) => return Ok(None),
+            Some(MapProbeOutcome::NeedsResumable) => return Err(NeedsResumable),
+            Some(MapProbeOutcome::Retry) | None => {}
         }
-
         spins = spins.wrapping_add(1);
         if spins < 16 {
             std::hint::spin_loop();
@@ -2949,20 +2949,22 @@ pub(crate) unsafe fn map_rehash_locked(
 }
 
 /// Inserts a new `(key, val, hash)` entry into locked `obj` at `bucket_opt`.
-/// Always unlocks `obj`. Returns `Ok(())` on success, `Err(Some(next_cap))` when a
-/// rehash is required first, or `Err(None)` on capacity overflow panic.
+/// Returns `Ok(())` after unlocking `obj`, or `Err(next_cap)` with `obj` still
+/// locked and unchanged when a rehash is required first. Never allocates,
+/// polls a safepoint or throws.
 pub(crate) unsafe fn map_insert_new_locked(
-    w: &mut OSWorker,
+    w: &OSWorker,
     obj: *mut MapObject,
     cur_key: Value,
     cur_val: Value,
     hash: u32,
     bucket_opt: Option<usize>,
-) -> Result<(), Option<usize>> {
+) -> Result<(), usize> {
     let entries_ptr = unsafe { (*obj).entries };
     #[allow(clippy::cast_possible_truncation)]
     let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let used = unsafe { (*obj).used } as usize;
+    let used_u32 = unsafe { (*obj).used };
+    let used = used_u32 as usize;
     let live = unsafe { (*obj).len } as usize;
     let index_opt = unsafe { (*obj).index };
     #[allow(clippy::cast_possible_truncation)]
@@ -2979,16 +2981,9 @@ pub(crate) unsafe fn map_insert_new_locked(
         } else {
             cap.max(4)
         };
-        return Err(Some(next_cap));
+        return Err(next_cap);
     }
 
-    let Ok(used_u32) = u32::try_from(used) else {
-        unsafe { unlock_container(obj) };
-        w.throw_panic(RtPanic::AllocFailure(
-            "MapCapacityExceeded: map entry index exceeds u32",
-        ));
-        return Err(None);
-    };
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     let no_gc = w.no_gc();
     unsafe {
@@ -3012,18 +3007,17 @@ pub(crate) unsafe fn map_insert_new_locked(
 }
 
 /// Applies a `set` (`NB-34`: returning the previous `Value` or `Value::NULL`) on locked `obj`.
-/// Returns `Ok(prev)`, `Err(Some(next_cap))` when caller should call `map_rehash_locked` and
-/// retry, or `Err(None)` on panic. Always unlocks `obj` on `Ok` or `Err(None)` (caller passes
-/// `obj` directly to `map_rehash_locked` on `Err(Some(next_cap))`).
+/// Returns `Ok(prev)` after unlocking `obj`, or `Err(next_cap)` with `obj` still locked
+/// and unchanged when the caller should call `map_rehash_locked` and retry.
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn map_finish_set_locked(
-    w: &mut OSWorker,
+    w: &OSWorker,
     obj: *mut MapObject,
     cur_key: Value,
     cur_val: Value,
     hash: u32,
     probe_res: Result<(usize, Option<usize>), Option<usize>>,
-) -> Result<Value, Option<usize>> {
+) -> Result<Value, usize> {
     match probe_res {
         Ok((existing_idx, _bucket)) => {
             let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
@@ -3084,13 +3078,13 @@ pub(crate) unsafe fn map_finish_remove_locked(
 /// Applies `get_or_insert` on locked `obj`. Same unlock contract as [`map_finish_set_locked`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) unsafe fn map_finish_get_or_insert_locked(
-    w: &mut OSWorker,
+    w: &OSWorker,
     obj: *mut MapObject,
     cur_key: Value,
     cur_default: Value,
     hash: u32,
     probe_res: Result<(usize, Option<usize>), Option<usize>>,
-) -> Result<Value, Option<usize>> {
+) -> Result<Value, usize> {
     match probe_res {
         Ok((existing_idx, _bucket)) => {
             let entries_raw = unsafe { (*obj).entries }.addr().as_ptr().cast::<u8>();
@@ -3141,8 +3135,8 @@ unsafe fn map_insert_unique_with_hash(
         let cur_k = w.get_root(r_key);
         let cur_v = w.get_root(r_val);
         match unsafe { map_insert_new_locked(w, obj, cur_k, cur_v, hash, bucket_opt) } {
-            Ok(()) | Err(None) => return,
-            Err(Some(next_cap)) => {
+            Ok(()) => return,
+            Err(next_cap) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     return;
                 }
@@ -3191,29 +3185,26 @@ pub(crate) unsafe fn map_set_fast(
             continue;
         }
         let cur_key = w.get_root(r_key);
-        let probe_res = match unsafe { map_probe_locked(w, obj, cur_key, hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
+        let probe_res =
+            match unsafe { map_probe_locked(obj, hash, |e| value_eq_no_gc(w, e, cur_key)) } {
+                Ok(res) => res,
+                Err(NeedsResumable) => {
+                    unsafe { unlock_container(obj) };
+                    w.pop_roots_to(mark);
+                    return Err(NeedsResumable);
+                }
+            };
         let cur_val = w.get_root(r_val);
         match unsafe { map_finish_set_locked(w, obj, cur_key, cur_val, hash, probe_res) } {
             Ok(prev) => {
                 w.pop_roots_to(mark);
                 return Ok(prev);
             }
-            Err(Some(next_cap)) => {
+            Err(next_cap) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
                     return Ok(Value::NULL);
                 }
-            }
-            Err(None) => {
-                w.pop_roots_to(mark);
-                return Ok(Value::NULL);
             }
         }
     }
@@ -3266,14 +3257,16 @@ pub(crate) unsafe fn map_remove_fast(
         unsafe { unlock_container(obj) };
         Value::NULL
     } else {
-        let probe_res = match unsafe { map_probe_locked(w, obj, w.get_root(r_key), hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
+        let cur_key = w.get_root(r_key);
+        let probe_res =
+            match unsafe { map_probe_locked(obj, hash, |e| value_eq_no_gc(w, e, cur_key)) } {
+                Ok(res) => res,
+                Err(NeedsResumable) => {
+                    unsafe { unlock_container(obj) };
+                    w.pop_roots_to(mark);
+                    return Err(NeedsResumable);
+                }
+            };
         unsafe { map_finish_remove_locked(w, obj, probe_res) }
     };
     w.pop_roots_to(mark);
@@ -3290,6 +3283,197 @@ pub unsafe fn map_remove(w: &mut OSWorker, map: Value, key: Value) -> Value {
         Value::NULL,
         |w, m, k, _| unsafe { map_remove_fast(w, m, k) },
     )
+}
+
+// ============================================================================
+// Leaf map entry points: `int` and string keys, no safepoint
+// ============================================================================
+//
+// Compiled code calls these without an anchor and falls back to the
+// `baml_rt_map_*_start` entry point when one returns 0. They never allocate,
+// poll a safepoint, throw or call BAML, so no collection can run while they
+// hold raw object addresses, and they change nothing before returning 0: the
+// general path then does the whole operation itself.
+
+/// A map key the leaf entry points hash and compare without a worker.
+#[derive(Clone, Copy)]
+enum LeafKey<'a> {
+    Int(i64),
+    Str { payload: u64, bytes: &'a [u8] },
+}
+
+impl LeafKey<'_> {
+    /// The key and its hash as `hash_value_fast` computes it, or `None` for a
+    /// key of any other kind.
+    #[inline(always)]
+    unsafe fn of(key: Value) -> Option<(Self, u32)> {
+        if let Some(i) = key.as_int() {
+            return Some((Self::Int(i), fold_hash_u32(splitmix64(i.cast_unsigned()))));
+        }
+        match unsafe { value_layout(key) }? {
+            ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice => {
+                let bytes = unsafe { read_string_bytes(key) }?;
+                let leaf = Self::Str {
+                    payload: value_raw_payload(key),
+                    bytes,
+                };
+                Some((leaf, unsafe { string_hash_u32(key) }))
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether `entry` (a key stored in the map) equals this key, as
+    /// `value_eq_core` decides it for two keys of the same kind. An entry of
+    /// another kind answers `Err(NeedsResumable)` and the general path decides.
+    #[inline]
+    unsafe fn eq(self, entry: Value) -> Result<bool, NeedsResumable> {
+        match self {
+            Self::Int(i) => entry.as_int().map(|e| e == i).ok_or(NeedsResumable),
+            Self::Str { payload, bytes } => match unsafe { value_layout(entry) } {
+                Some(
+                    ObjectLayout::SmallString | ObjectLayout::String | ObjectLayout::StringSlice,
+                ) => Ok(value_raw_payload(entry) == payload
+                    || unsafe { read_string_bytes(entry) } == Some(bytes)),
+                _ => Err(NeedsResumable),
+            },
+        }
+    }
+}
+
+/// `map.get(key)`, `map[key]` or `map.has(key)` (`mode`, a `MAP_READ_LEAF_*`)
+/// in one seqlock read. Writes the answer to `out` and returns 1, or returns 0
+/// when the general path must run: the map is not a map, the key is not an
+/// `int` or string, a writer holds the map or changed it during the read, an
+/// entry key of another kind shares the hash, or (`map[key]`) the key is absent.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_read_leaf(
+    map_hdr: usize,
+    map_pay: usize,
+    key_hdr: usize,
+    key_pay: usize,
+    mode: usize,
+    out: *mut Value,
+) -> u8 {
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let Some((key, hash)) = (unsafe { LeafKey::of(value_from_parts(key_hdr, key_pay)) }) else {
+        return 0;
+    };
+    let map_ptr = value_as_raw_ptr(map).cast::<MapObject>();
+    let res = match unsafe { map_seqlock_read_once(map_ptr, hash, |e| key.eq(e)) } {
+        Some(MapProbeOutcome::Found(val)) => match mode {
+            bex2_abi::MAP_READ_LEAF_HAS => Value::boolean(true),
+            _ => val,
+        },
+        Some(MapProbeOutcome::NotFound) => match mode {
+            bex2_abi::MAP_READ_LEAF_GET => Value::NULL,
+            bex2_abi::MAP_READ_LEAF_HAS => Value::boolean(false),
+            _ => return 0,
+        },
+        _ => return 0,
+    };
+    unsafe { out.write(res) };
+    1
+}
+
+/// Locks `map` for a leaf write: the probe result for `key` with `map` locked,
+/// or `None` with `map` unlocked and unchanged.
+#[allow(clippy::type_complexity)]
+#[inline]
+unsafe fn map_leaf_lock_and_probe(
+    map: *mut MapObject,
+    key: LeafKey<'_>,
+    hash: u32,
+) -> Option<Result<(usize, Option<usize>), Option<usize>>> {
+    if !unsafe { try_lock_object(map.cast::<u8>()) } {
+        return None;
+    }
+    // As in `lock_container_rooted`: the `LOCKED` store before every mutation.
+    fence(Ordering::SeqCst);
+    if unsafe { map_capacity_locked(map) } == 0 {
+        unsafe { unlock_container(map) };
+        return None;
+    }
+    match unsafe { map_probe_locked(map, hash, |e| key.eq(e)) } {
+        Ok(probe) => Some(probe),
+        Err(NeedsResumable) => {
+            unsafe { unlock_container(map) };
+            None
+        }
+    }
+}
+
+/// `map[key] = val` without waiting for the lock or growing the map. Writes
+/// the previous value (or `null`) to `out` and returns 1, or returns 0 with
+/// the map unchanged when the general path must run: as for
+/// [`baml_rt_map_read_leaf`], or another writer holds the map, or it is empty
+/// or needs a rehash.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_set_leaf(
+    worker: *const OSWorker,
+    map_hdr: usize,
+    map_pay: usize,
+    key_hdr: usize,
+    key_pay: usize,
+    val_hdr: usize,
+    val_pay: usize,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &*worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let key_val = value_from_parts(key_hdr, key_pay);
+    let Some((key, hash)) = (unsafe { LeafKey::of(key_val) }) else {
+        return 0;
+    };
+    let obj = value_as_raw_ptr(map).cast::<MapObject>();
+    let Some(probe) = (unsafe { map_leaf_lock_and_probe(obj, key, hash) }) else {
+        return 0;
+    };
+    let val = value_from_parts(val_hdr, val_pay);
+    match unsafe { map_finish_set_locked(w, obj, key_val, val, hash, probe) } {
+        Ok(prev) => {
+            unsafe { out.write(prev) };
+            1
+        }
+        Err(_) => {
+            unsafe { unlock_container(obj) };
+            0
+        }
+    }
+}
+
+/// `map.remove(key)` without waiting for the lock. Writes the removed value
+/// (or `null`) to `out` and returns 1, or returns 0 with the map unchanged
+/// when the general path must run (as for [`baml_rt_map_set_leaf`]).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_map_remove_leaf(
+    worker: *const OSWorker,
+    map_hdr: usize,
+    map_pay: usize,
+    key_hdr: usize,
+    key_pay: usize,
+    out: *mut Value,
+) -> u8 {
+    let w = unsafe { &*worker };
+    let map = value_from_parts(map_hdr, map_pay);
+    if unsafe { value_layout(map) } != Some(ObjectLayout::Map) {
+        return 0;
+    }
+    let Some((key, hash)) = (unsafe { LeafKey::of(value_from_parts(key_hdr, key_pay)) }) else {
+        return 0;
+    };
+    let obj = value_as_raw_ptr(map).cast::<MapObject>();
+    let Some(probe) = (unsafe { map_leaf_lock_and_probe(obj, key, hash) }) else {
+        return 0;
+    };
+    unsafe { out.write(map_finish_remove_locked(w, obj, probe)) };
+    1
 }
 
 /// Returns an `ArrayObject` containing all live keys in insertion order.
@@ -3541,7 +3725,11 @@ const FAST_EQ_MAX_STEPS: usize = 4096;
 /// Non-GC structural equality for map probes; bails with [`NeedsResumable`] on
 /// custom `Equals` hooks, nested `Map` keys, or recursion deeper than [`MAX_RECURSION_DEPTH`].
 #[inline]
-unsafe fn value_eq_no_gc(w: &OSWorker, lhs: Value, rhs: Value) -> Result<bool, NeedsResumable> {
+pub(crate) unsafe fn value_eq_no_gc(
+    w: &OSWorker,
+    lhs: Value,
+    rhs: Value,
+) -> Result<bool, NeedsResumable> {
     let mut active = Vec::new();
     let mut mode = MapEqMode::BailOnMap {
         w,
@@ -6679,14 +6867,15 @@ pub(crate) unsafe fn map_get_or_insert_fast(
             continue;
         }
         let cur_key = w.get_root(r_key);
-        let probe_res = match unsafe { map_probe_locked(w, obj, cur_key, hash) } {
-            Ok(res) => res,
-            Err(NeedsResumable) => {
-                unsafe { unlock_container(obj) };
-                w.pop_roots_to(mark);
-                return Err(NeedsResumable);
-            }
-        };
+        let probe_res =
+            match unsafe { map_probe_locked(obj, hash, |e| value_eq_no_gc(w, e, cur_key)) } {
+                Ok(res) => res,
+                Err(NeedsResumable) => {
+                    unsafe { unlock_container(obj) };
+                    w.pop_roots_to(mark);
+                    return Err(NeedsResumable);
+                }
+            };
         let cur_default = w.get_root(r_default);
         match unsafe {
             map_finish_get_or_insert_locked(w, obj, cur_key, cur_default, hash, probe_res)
@@ -6695,15 +6884,11 @@ pub(crate) unsafe fn map_get_or_insert_fast(
                 w.pop_roots_to(mark);
                 return Ok(val);
             }
-            Err(Some(next_cap)) => {
+            Err(next_cap) => {
                 if !unsafe { map_rehash_locked(w, r_map, obj, next_cap) } {
                     w.pop_roots_to(mark);
                     return Ok(Value::NULL);
                 }
-            }
-            Err(None) => {
-                w.pop_roots_to(mark);
-                return Ok(Value::NULL);
             }
         }
     }
