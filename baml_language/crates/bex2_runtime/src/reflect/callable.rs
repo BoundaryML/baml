@@ -922,7 +922,8 @@ pub unsafe extern "C" fn baml_rt_call_value_prepare(
 
 /// Returns the bound type arguments of a `RealizedFunctionObject` or `BoundMethodObject` as
 /// a slice of type `Value`s for a trampoline (length 0 for any other callee). Never allocates
-/// on the GC heap; see [`write_call_args`] for how long the slice stays valid.
+/// on the GC heap. The slice is valid until this worker prepares its next indirect call or
+/// collects.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_callable_type_args(
     worker: *mut OSWorker,
