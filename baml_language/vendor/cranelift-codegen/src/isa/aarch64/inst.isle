@@ -5389,6 +5389,14 @@
     (cmp (operand_size ty) rn rm)
     (cond_code cc)))
 
+;; A 64-bit comparison of the frame pointer reads `fp` directly instead of first
+;; copying it into a fresh register. `fp` is never allocated, so it holds the
+;; frame pointer throughout the function body.
+(rule 9 (emit_icmp cc (get_frame_pointer $I64) rm @ (value_type $I64))
+  (CondResult.Cond
+    (cmp (OperandSize.Size64) (fp_reg) rm)
+    (cond_code cc)))
+
 ;; 8/16-bit case with an unsigned immediate
 (rule 3 (emit_icmp cc rn @ (value_type (fits_in_16 ty)) (imm12_from_value rm))
   (if (unsigned_cond_code cc))
