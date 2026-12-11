@@ -48,11 +48,26 @@ test "cells_param_read_then_call_writes" {
     assert.equal(cells_param_read_then_call_writes(1), 1)
 }
 
+class CellsRead {
+    done: bool
+}
+
+function cells_wait_for_read(read: CellsRead) -> void {
+    while (!read.done) {
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(1n));
+    }
+}
+
 // The write comes from a spawned task; the read must not move past the await.
+// The task can run at any point after `spawn`, so it waits for the read. The
+// parent reports the read with a field store and not a call: a call would
+// also keep the read in place, and then the await would not be tested.
 function cells_read_then_spawn_writes() -> int {
     let x = 1;
-    let f = spawn { x = 5; 0 };
+    let read = CellsRead { done: false };
+    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
     let before = x;
+    read.done = true;
     let _ = await f;
     before
 }
@@ -89,23 +104,24 @@ test "cells_read_into_array_then_spawn_writes" {
 }
 
 class CellsSeen {
-    v int
+    v: int
 }
 
-// Control: a spawned body does not run before the parent's next statement, so
-// a read stored into a heap field between the spawn and the await sees the
-// old value. Separates the codegen rule above from scheduling.
-function cells_spawn_starts_at_first_yield() -> int {
+// Nor is a field: loading it after the await must give the value stored
+// before, not read the cell again.
+function cells_read_into_field_then_spawn_writes() -> int {
     let seen = CellsSeen { v: 0 };
     let x = 1;
-    let f = spawn { x = 5; 0 };
+    let read = CellsRead { done: false };
+    let f = spawn { cells_wait_for_read(read); x = 5; 0 };
     seen.v = x;
+    read.done = true;
     let _ = await f;
     seen.v
 }
 
-test "cells_spawn_starts_at_first_yield" {
-    assert.equal(cells_spawn_starts_at_first_yield(), 1)
+test "cells_read_into_field_then_spawn_writes" {
+    assert.equal(cells_read_into_field_then_spawn_writes(), 1)
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
