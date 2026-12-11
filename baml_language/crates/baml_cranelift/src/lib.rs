@@ -2658,5 +2658,73 @@ mod tests {
         let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
             .expect("identical meta_digest pure-BAML packages compile without DuplicateDefinition");
         assert!(!compiled_same.object.is_empty());
+
+        // Rust code in a third package that depends on neither copy does not
+        // care that there are two. One that depends on both could not tell
+        // them apart.
+        let rust_pkg = PackageIdx::new(3);
+        program.packages.push(LinkedPackage {
+            idx: rust_pkg,
+            display_name: Name::new("rusty"),
+            kind: PackageKind::Ordinary,
+            meta_digest: [0x33; 32],
+            type_def_range: 5..6,
+            ..program.packages[1].clone()
+        });
+        let mut rust_class = make_class("Handle");
+        let LocalTypeDecl::Class(cls) = &mut rust_class.decl else {
+            unreachable!();
+        };
+        cls.rust = Some(baml_bcu::RustClassMeta { crate_name: None });
+        program.type_defs.push((rust_pkg, rust_class));
+        let MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind else {
+            unreachable!();
+        };
+        let handle = TypeDefId::new(5);
+        let local_idx = body.locals.len();
+        body.locals.push(LocalDecl {
+            ty: RuntimeTy::Class(handle, Box::new([])),
+            ..local0
+        });
+        body.blocks[0].statements.insert(
+            0,
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(local_idx)),
+                    value: Rvalue::Aggregate {
+                        kind: AggregateKind::Class {
+                            class: handle,
+                            type_arg_templates: vec![],
+                            finalizable: false,
+                        },
+                        fields: vec![],
+                    },
+                },
+                span: None,
+            },
+        );
+        let edge = |target| baml_mir_linker::PackageEdge {
+            name: Name::new(format!("dep{target}")),
+            target: PackageIdx::new(target),
+        };
+        for (edges, ok) in [
+            (vec![], true),
+            (vec![edge(1)], true),
+            (vec![edge(0), edge(1)], false),
+        ] {
+            let count = edges.len();
+            program.packages[3].edges = edges;
+            let result = compile(&program, &roots, None, &TargetTriple::host(), &opts);
+            match result {
+                Ok(_) => assert!(ok, "Rust code that sees both copies must be rejected"),
+                Err(err) => {
+                    assert!(!ok, "{count} edges: {err}");
+                    assert!(
+                        err.to_string()
+                            .contains("duplicate native descriptor symbol")
+                    );
+                }
+            }
+        }
     }
 }
