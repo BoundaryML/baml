@@ -89,12 +89,14 @@ impl BamlClassString for PackageBamlImpl {
         string.byte_len() as i64
     }
 
-    fn to_lower_case(string: &BexStr) -> BexStr {
-        BexStr::from(string.as_str().to_lowercase())
+    fn to_lower_case(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(string.as_str().to_lowercase()))
     }
 
-    fn to_upper_case(string: &BexStr) -> BexStr {
-        BexStr::from(string.as_str().to_uppercase())
+    fn to_upper_case(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(string.as_str().to_uppercase()))
     }
 
     // Zero-copy: returns a Slice into the original string when whitespace is trimmed.

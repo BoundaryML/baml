@@ -386,13 +386,12 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_to_ulower_ucase(
     __glue::verify_abi_link();
     unsafe {
         __glue::catch_sync(ctx, out, || {
-            let val_0: ::baml_native_rt::SmallStr =
-                __glue::snapshot_small_str(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::Natives as crate::bindings::String::Rust>::to_lower_case(&*val_0)
-            };
-            __glue::write_owned(ctx, out, res);
+            let mut gc = __glue::enter_gc(ctx);
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+            let res =
+                <crate::Natives as crate::bindings::String::Rust>::to_lower_case(&mut gc, val_0);
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
         });
     }
 }
@@ -405,13 +404,12 @@ pub extern "C" fn __baml_rust_M_4_baml_0_6_String_15_to_uupper_ucase(
     __glue::verify_abi_link();
     unsafe {
         __glue::catch_sync(ctx, out, || {
-            let val_0: ::baml_native_rt::SmallStr =
-                __glue::snapshot_small_str(__glue::arg(argv, 0usize));
-            let res = {
-                let _native = __glue::NativeGuard::enter(ctx);
-                <crate::Natives as crate::bindings::String::Rust>::to_upper_case(&*val_0)
-            };
-            __glue::write_owned(ctx, out, res);
+            let mut gc = __glue::enter_gc(ctx);
+            let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
+            let res =
+                <crate::Natives as crate::bindings::String::Rust>::to_upper_case(&mut gc, val_0);
+            __glue::finish_gc_sync(ctx, out, res);
+            drop(gc);
         });
     }
 }

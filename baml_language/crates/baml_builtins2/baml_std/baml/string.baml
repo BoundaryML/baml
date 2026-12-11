@@ -114,6 +114,7 @@ class String {
     /// "HELLO WORLD".to_lower_case()  // "hello world"
     /// "ὈΔΥΣΣΕΎΣ".to_lower_case()     // "ὀδυσσεύς" (final Σ lowercases to ς, not σ)
     /// ```
+    //rust:gc
     rust "std_core" function to_lower_case(self) -> string throws never
 
     /// Returns the uppercase equivalent of this string.
@@ -131,6 +132,7 @@ class String {
     /// "hello".to_upper_case()   // "HELLO"
     /// "tschüß".to_upper_case()  // "TSCHÜSS" (ß expands to SS)
     /// ```
+    //rust:gc
     rust "std_core" function to_upper_case(self) -> string throws never
 
     /// Returns the string with leading and trailing whitespace removed.

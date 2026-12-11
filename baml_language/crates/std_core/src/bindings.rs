@@ -114,8 +114,20 @@ pub mod Int {
 pub mod String {
     pub use ::std_common_bindings::String::*;
     pub trait Rust {
-        fn to_lower_case(this: &str) -> ::std::string::String;
-        fn to_upper_case(this: &str) -> ::std::string::String;
+        fn to_lower_case<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
+        fn to_upper_case<'s>(
+            gc: &mut crate::bindings::__rt::Gc<'s>,
+            this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+        ) -> ::core::result::Result<
+            crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,
+            crate::bindings::Panic<'s>,
+        >;
         fn trim<'s>(
             gc: &mut crate::bindings::__rt::Gc<'s>,
             this: crate::bindings::__rt::Root<'s, crate::bindings::__rt::Str>,

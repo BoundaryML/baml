@@ -578,12 +578,30 @@ fn replace_literal<'s>(
 }
 
 impl crate::bindings::String::Rust for Natives {
-    fn to_lower_case(this: &str) -> String {
-        this.to_lowercase()
+    fn to_lower_case<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        let text = gc.str(&this);
+        if !text.is_ascii() {
+            let lower = text.to_lowercase();
+            return Ok(gc.alloc_str(&lower));
+        }
+        if !text.bytes().any(|b| b.is_ascii_uppercase()) {
+            return Ok(this);
+        }
+        let lower = text.to_ascii_lowercase();
+        Ok(gc.alloc_str(&lower))
     }
 
-    fn to_upper_case(this: &str) -> String {
-        this.to_uppercase()
+    fn to_upper_case<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
+        let text = gc.str(&this);
+        if !text.is_ascii() {
+            let upper = text.to_uppercase();
+            return Ok(gc.alloc_str(&upper));
+        }
+        if !text.bytes().any(|b| b.is_ascii_lowercase()) {
+            return Ok(this);
+        }
+        let upper = text.to_ascii_uppercase();
+        Ok(gc.alloc_str(&upper))
     }
 
     fn trim<'s>(gc: &mut Gc<'s>, this: Root<'s, Str>) -> Result<Root<'s, Str>, Panic<'s>> {
@@ -723,35 +741,35 @@ impl crate::bindings::String::Rust for Natives {
     }
 
     fn is_ascii_numeric(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_digit())
+        this.bytes().all(|b| b.is_ascii_digit())
     }
 
     fn is_ascii_alphabetic(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_alphabetic())
+        this.bytes().all(|b| b.is_ascii_alphabetic())
     }
 
     fn is_ascii_alphanumeric(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_alphanumeric())
+        this.bytes().all(|b| b.is_ascii_alphanumeric())
     }
 
     fn is_ascii_uppercase(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_uppercase())
+        this.bytes().all(|b| b.is_ascii_uppercase())
     }
 
     fn is_ascii_lowercase(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_lowercase())
+        this.bytes().all(|b| b.is_ascii_lowercase())
     }
 
     fn is_ascii_whitespace(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_whitespace())
+        this.bytes().all(|b| b.is_ascii_whitespace())
     }
 
     fn is_ascii_control(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_control())
+        this.bytes().all(|b| b.is_ascii_control())
     }
 
     fn is_ascii_graphic(this: &str) -> bool {
-        this.chars().all(|c| c.is_ascii_graphic())
+        this.bytes().all(|b| b.is_ascii_graphic())
     }
 
     fn is_ascii_hex(this: &str) -> bool {
@@ -995,7 +1013,6 @@ mod tests {
 
     #[test]
     fn string_bytes_int_float_basics() {
-        assert_eq!(<Natives as StringRust>::to_lower_case("HeLLo"), "hello");
         assert_eq!(<Natives as StringRust>::index_of("héllo", "l"), Some(2));
         assert_eq!(<Natives as StringRust>::code_point_at("abc", -1), Some(99));
         assert_eq!(
