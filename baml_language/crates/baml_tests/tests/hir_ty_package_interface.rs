@@ -216,11 +216,13 @@ fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
 }
 
 /// The name a dependency-table entry is spelled by in these forges: its
-/// edge, or a language package's fixed name.
+/// direct edge, a language package's fixed name, or a digest-based spelling
+/// for transitive dependencies.
 fn locator_spelling(locator: &Locator) -> Name {
     match locator {
         Locator::Prelude(language) => Name::new(language.manifest_name()),
-        Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => edge.clone(),
+        Locator::Direct { edge, .. } => edge.clone(),
+        Locator::Transitive { digest } => Name::new(baml_bcu::mangle_package_id(None, digest)),
     }
 }
 
@@ -235,7 +237,7 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
             }
             let index = table
                 .iter()
-                .position(|locator| locator_spelling(locator) == *name.package())
+                .position(|locator| &locator_spelling(locator) == name.package())
                 .unwrap_or_else(|| {
                     let language =
                         baml_base::LangPackage::from_manifest_name(name.package().as_str())
@@ -2003,28 +2005,28 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     );
     assert_no_diagnostic_errors(&db);
 
-    // On the wire the consumer LOCATES the declaration's package by the edge
-    // path through the view — a transitive slot via the view's own `app`
-    // edge — never by a spelling of its own or of the program's.
+    // On the wire the consumer identifies the transitive declaration's package
+    // purely by its content digest (`Locator::Transitive { digest }`), never by
+    // a spelling or intermediate route.
     let wire = export_interface(&db, workspace);
-    let view_slot = DepSlot::of_dependency_index(
-        wire.dependencies
-            .iter()
-            .position(|locator| {
-                matches!(locator, Locator::Direct { edge, .. } if edge.as_str() == "view")
-            })
-            .expect("the view is a direct entry"),
+    let lib_digest = baml_artifact::payload_digest(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &library_blob(),
+    )
+    .expect("library blob digest");
+    assert!(
+        wire.dependencies.iter().any(
+            |locator| matches!(locator, Locator::Direct { edge, .. } if edge.as_str() == "view")
+        ),
+        "the view is a direct entry"
     );
     let lib_slot = DepSlot::of_dependency_index(
         wire.dependencies
             .iter()
             .position(|locator| {
-                matches!(
-                    locator,
-                    Locator::Transitive { via, edge } if *via == view_slot && edge.as_str() == "app"
-                )
+                matches!(locator, Locator::Transitive { digest } if *digest == lib_digest)
             })
-            .expect("the library is located through the view's `app` edge"),
+            .expect("the library is identified by its transitive content digest"),
     );
     let entry_head = WireName::qualified(lib_slot, Vec::new(), Name::new("Entry"));
     for function in ["f", "g"] {

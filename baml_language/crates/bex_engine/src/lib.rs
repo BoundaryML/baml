@@ -159,9 +159,15 @@ pub use tokio_util::sync::CancellationToken;
 /// A runtime compile request beside the dependency packages it pins (see
 /// [`bex_vm::PinnedArtifact`]): minted under the heap permit, carried across
 /// the compile task, and stored with the artifact.
+type RuntimeMountMap =
+    IndexMap<bex_vm_types::RuntimePackageIdentity, bex_vm_types::RuntimePackageMount>;
+type RuntimeMountHandles =
+    IndexMap<bex_vm_types::RuntimePackageIdentity, bex_external_types::Handle>;
+
 struct PendingRuntimeCompile {
     request: bex_vm_types::RuntimeCompileRequest,
     pins: IndexMap<String, bex_external_types::Handle>,
+    mount_handles: RuntimeMountHandles,
 }
 
 /// Compiler implementation injected by an assembly crate above the runtime.
@@ -4273,11 +4279,11 @@ impl BexEngine {
         let _serial = self.hotswap_lock.lock().await;
         let thread = self.new_admin_thread().await;
         let root = thread.vm.hotswap_root();
-        let request = {
+        let (request, mount_handles) = {
             let aliased = thread.vm.hotswap_dependencies(root);
-            let packages = Self::mounts_reached(&thread.vm, &aliased)
+            let (packages, mount_handles) = Self::mounts_reached(&thread.vm, &aliased)
                 .map_err(|error| HotswapError::Compile(error.to_string()))?;
-            bex_vm_types::RuntimeCompileRequest {
+            let request = bex_vm_types::RuntimeCompileRequest {
                 files,
                 packages,
                 aliases: aliased
@@ -4290,7 +4296,8 @@ impl BexEngine {
                     })
                     .collect(),
                 record_build: None,
-            }
+            };
+            (request, mount_handles)
         };
         // Compile without the heap permit, as `Package.compile` does.
         let inactive = thread.release();
@@ -4316,7 +4323,7 @@ impl BexEngine {
             Err(_) => return Err(HotswapError::Compile("the compiler panicked".to_string())),
         };
         let installed = self
-            .hotswap_install(thread, &artifact, baseline, &fingerprints)
+            .hotswap_install(thread, &artifact, &mount_handles, baseline, &fingerprints)
             .await;
         // Every patch swaps all that differs from the build; report this one.
         // Recorded before the collection below, which a caller may cancel.
@@ -4345,12 +4352,25 @@ impl BexEngine {
         self: &Arc<Self>,
         mut thread: ActiveHeapPermit<BexThread>,
         artifact: &bex_vm::RuntimeCompileArtifact,
+        mount_handles: &IndexMap<bex_vm_types::RuntimePackageIdentity, bex_external_types::Handle>,
         baseline: &bex_vm_types::DeclFingerprints,
         fingerprints: &bex_vm_types::DeclFingerprints,
     ) -> Result<Vec<String>, HotswapError> {
         // Pointers may have moved while the permit was released.
         let root = thread.vm.hotswap_root();
         let aliased = thread.vm.hotswap_dependencies(root);
+        let mount_digests: Vec<_> = {
+            use bex_external_types::WeakHeapRef as _;
+            artifact
+                .mount_digests
+                .iter()
+                .filter_map(|(digest, identity)| {
+                    let handle = mount_handles.get(identity)?;
+                    let ptr = thread.vm.heap.resolve_handle_ptr(handle.slab_key())?;
+                    Some((*digest, ptr))
+                })
+                .collect()
+        };
         let applied = self
             .hotswap_applied
             .lock()
@@ -4358,7 +4378,15 @@ impl BexEngine {
             .clone();
         let initializers = thread
             .vm
-            .hotswap_prepare_patch(root, artifact, baseline, &applied, fingerprints, &aliased)
+            .hotswap_prepare_patch(
+                root,
+                artifact,
+                baseline,
+                &applied,
+                fingerprints,
+                &aliased,
+                &mount_digests,
+            )
             .map_err(HotswapError::Rejected)?;
         // Changed clients build once, before anything is installed, with this
         // VM seeing the patched call graph.
@@ -7704,17 +7732,16 @@ impl BexEngine {
     fn mounts_reached(
         vm: &BexVm,
         aliased: &IndexMap<String, bex_vm_types::HeapPtr>,
-    ) -> Result<
-        IndexMap<bex_vm_types::RuntimePackageIdentity, bex_vm_types::RuntimePackageMount>,
-        EngineError,
-    > {
+    ) -> Result<(RuntimeMountMap, RuntimeMountHandles), EngineError> {
         let mut packages = IndexMap::new();
+        let mut mount_handles = IndexMap::new();
         let mut pending: Vec<bex_vm_types::HeapPtr> = aliased.values().rev().copied().collect();
         while let Some(ptr) = pending.pop() {
             let identity = bex_vm_types::RuntimePackageIdentity::of(ptr);
             if packages.contains_key(&identity) {
                 continue;
             }
+            mount_handles.insert(identity, vm.heap.create_handle(ptr));
             let (edges, surface) = match vm.get_object(ptr) {
                 Object::Package(package) => {
                     let edges: IndexMap<_, _> = package
@@ -7730,10 +7757,11 @@ impl BexEngine {
                         bex_vm_types::types::ExportSurface::Compiled(blob) => {
                             bex_vm_types::RuntimeMountSurface::Compiled(blob.clone())
                         }
-                        bex_vm_types::types::ExportSurface::Projected => {
+                        bex_vm_types::types::ExportSurface::Projected { identity } => {
                             bex_vm_types::RuntimeMountSurface::Projected(Self::projected_surface(
                                 vm,
                                 ptr,
+                                *identity,
                                 &edges,
                                 package
                                     .classes
@@ -7776,7 +7804,7 @@ impl BexEngine {
                 },
             );
         }
-        Ok(packages)
+        Ok((packages, mount_handles))
     }
 
     /// An anonymous declaration as a mount of its own: a root of one row,
@@ -7794,9 +7822,17 @@ impl BexEngine {
     > {
         use bex_vm::reachable::Reached;
         let object = vm.get_object(declaration);
-        let (item, witnesses): (baml_type::Name, Vec<bex_vm_types::HeapPtr>) = match object {
-            Object::Class(class) => (class.path.name.clone(), class.owner.witnesses().to_vec()),
-            Object::Enum(enm) => (enm.path.name.clone(), enm.owner.witnesses().to_vec()),
+        let (item, identity, witnesses) = match object {
+            Object::Class(class) => (
+                class.path.name.clone(),
+                class.type_tag,
+                class.owner.witnesses().to_vec(),
+            ),
+            Object::Enum(enm) => (
+                enm.path.name.clone(),
+                enm.type_tag,
+                enm.owner.witnesses().to_vec(),
+            ),
             _ => unreachable!("a declaration mount is a class or an enum"),
         };
         let mut heads = Vec::new();
@@ -7835,6 +7871,7 @@ impl BexEngine {
         let surface = Self::projected_surface(
             vm,
             declaration,
+            identity,
             &edges,
             std::iter::once((
                 bex_vm_types::types::LocalName {
@@ -7857,6 +7894,7 @@ impl BexEngine {
     fn projected_surface(
         vm: &BexVm,
         own: bex_vm_types::HeapPtr,
+        identity: baml_type::typetag::TypeTag,
         edges: &IndexMap<baml_type::Name, bex_vm_types::types::Edge>,
         exports: impl Iterator<Item = (bex_vm_types::types::LocalName, bex_vm_types::HeapPtr)>,
         rules: &[bex_vm_types::HeapPtr],
@@ -7953,7 +7991,14 @@ impl BexEngine {
             wire_ty(&bex_vm_types::RuntimeTy::from(ty))
         };
 
-        let mut surface = bex_vm_types::RuntimeProjectedSurface::default();
+        let mut surface = bex_vm_types::RuntimeProjectedSurface {
+            identity,
+            classes: Vec::new(),
+            enums: Vec::new(),
+            aliases: Vec::new(),
+            reexports: Vec::new(),
+            impls: Vec::new(),
+        };
         for (name, declaration) in exports {
             if !is_own(declaration)? {
                 let kind = match vm.get_object(declaration) {
@@ -8162,7 +8207,7 @@ impl BexEngine {
             // this object.
             pins.insert(alias.to_string(), vm.heap.create_handle(package_ptr));
         }
-        let packages = Self::mounts_reached(vm, &aliased)?;
+        let (packages, mount_handles) = Self::mounts_reached(vm, &aliased)?;
         Ok(PendingRuntimeCompile {
             request: bex_vm_types::RuntimeCompileRequest {
                 files,
@@ -8179,6 +8224,7 @@ impl BexEngine {
                 record_build: None,
             },
             pins,
+            mount_handles,
         })
     }
 
@@ -8355,7 +8401,11 @@ impl BexEngine {
         }
 
         #[cfg_attr(target_arch = "wasm32", expect(unused_mut))]
-        let PendingRuntimeCompile { mut request, pins } = pending;
+        let PendingRuntimeCompile {
+            mut request,
+            pins,
+            mut mount_handles,
+        } = pending;
         let compiler = self.runtime_compiler.clone();
         // A package compiled while builds register with BCS is a build
         // of its own (BEP-088): the compile describes it, and it registers
@@ -8409,15 +8459,27 @@ impl BexEngine {
                 }
             }
             match compiled {
-                Ok(artifact) => Ok(sys_types::OpValue::RustInstance {
-                    class: bex_vm::lang_items::REFLECT_COMPILE_ARTIFACT,
-                    payload: bex_vm_types::RustPayload::Foreign(Arc::new(
-                        bex_vm::RuntimeCompileArtifactSlot::new(bex_vm::PinnedArtifact {
-                            artifact,
-                            pins,
-                        }),
-                    )),
-                }),
+                Ok(artifact) => {
+                    let mount_pins = artifact
+                        .mount_digests
+                        .iter()
+                        .filter_map(|&(digest, identity)| {
+                            mount_handles
+                                .swap_remove(&identity)
+                                .map(|handle| (digest, handle))
+                        })
+                        .collect();
+                    Ok(sys_types::OpValue::RustInstance {
+                        class: bex_vm::lang_items::REFLECT_COMPILE_ARTIFACT,
+                        payload: bex_vm_types::RustPayload::Foreign(Arc::new(
+                            bex_vm::RuntimeCompileArtifactSlot::new(bex_vm::PinnedArtifact {
+                                artifact,
+                                pins,
+                                mount_pins,
+                            }),
+                        )),
+                    })
+                }
                 Err(diagnostics) => {
                     let message = diagnostics
                         .iter()

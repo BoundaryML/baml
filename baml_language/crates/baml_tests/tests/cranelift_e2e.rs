@@ -3205,7 +3205,6 @@ fn e2e_bep092_rust_workspace_real_abi() {
     use baml_rust_workspace::{
         CodegenOptions, RuntimeDepSpec, generate_workspace, sync_workspace_to_disk,
     };
-    use baml_type::wire::Locator;
 
     let src = r#"
 enum Mode {
@@ -3383,30 +3382,15 @@ function run_entry() -> string throws never {
             .as_ref()
             .expect("lower native_pkg BCU")
             .clone();
-        let lang_map = lang_roots(&db);
-        let mut slot_roots = Vec::with_capacity(root_bcu.dependencies.len() + 1);
-        slot_roots.push(native_pkg);
-        let mut dep_metas = Vec::with_capacity(root_bcu.dependencies.len());
-        for loc in &root_bcu.dependencies {
-            let dep_root = match loc {
-                Locator::Prelude(lp) => lang_map.get(*lp).expect("prelude root"),
-                Locator::Direct { edge, .. } => edge_table(&db, native_pkg)
-                    .iter()
-                    .find(|(e, _)| e == edge)
-                    .map(|(_, r)| *r)
-                    .expect("direct edge"),
-                Locator::Transitive { via, edge } => {
-                    let via_root = slot_roots[via.0 as usize];
-                    edge_table(&db, via_root)
-                        .iter()
-                        .find(|(e, _)| e == edge)
-                        .map(|(_, r)| *r)
-                        .expect("transitive edge")
-                }
-            };
-            slot_roots.push(dep_root);
-            dep_metas.push(export_interface(&db, dep_root));
-        }
+        let resolver =
+            baml_compiler2_mir::BcuResolver::new(&db, native_pkg, &root_bcu).expect("BcuResolver");
+        let dep_metas: Vec<BcuMeta> = (0..root_bcu.dependencies.len())
+            .map(|idx| {
+                let slot = baml_type::wire::DepSlot::of_dependency_index(idx);
+                let dep_root = resolver.resolve_slot(slot).expect("resolved dep slot");
+                export_interface(&db, dep_root)
+            })
+            .collect();
 
         let pkg_name = Viewpoint::user_facing(&db, workspace)
             .display_label(native_pkg)

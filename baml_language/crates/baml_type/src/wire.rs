@@ -5,12 +5,13 @@
 //! that reach it, and two consumers may reach one package under different
 //! names. So an artifact never names a foreign declaration by a spelling a
 //! reader would have to look up; it names the declaration's package by a SLOT
-//! in its own [`Locator`] table, and each locator is a path over edge tables
-//! from the artifact's own package — a direct dependency by the edge the
-//! artifact's package reaches it under, a transitive one by an edge of an
-//! earlier slot. A reader binds the slots by walking its own edges, never by a
-//! name lookup across its closure, and the digests bind what the compile
-//! assumed (rustc's `crate_deps` table: the name locates, the hash binds).
+//! in its own [`Locator`] table:
+//! - a direct dependency by the edge the artifact's package reaches it under
+//!   plus the interface digest the compile assumed (`Direct { edge, digest }`),
+//! - a language prelude package by toolchain identity (`Prelude(LangPackage)`),
+//! - a transitive dependency purely by its content digest
+//!   (`Transitive { digest }`), independent of which intermediate route
+//!   discovered it so diamond dependencies unify cleanly on one hash.
 
 use baml_base::Name;
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -52,11 +53,10 @@ impl DepSlot {
 }
 
 /// One entry of an artifact's dependency table: how the artifact's own
-/// package reaches the package bound to the slot, and what binds it there.
+/// package binds the package assigned to the slot.
 ///
-/// One entry per package ROOT — a package reached under two names is one
-/// entry, located by the first edge found. The table is topologically
-/// ordered: a transitive entry's `via` always names an earlier slot.
+/// One entry per package ROOT — a package reached through multiple paths in a
+/// diamond dependency is one content-addressed entry.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum Locator {
     /// A direct dependency: `edge` in the artifact's own edge table, bound
@@ -68,30 +68,33 @@ pub enum Locator {
     /// that kind, not located through any edge table. It has no payload by
     /// design: the toolchain pairing is the build fingerprint's.
     Prelude(baml_base::LangPackage),
-    /// A transitive root: `edge` in the edge table of the package bound to
-    /// `via`. It carries no digest of its own — the parent's covers it.
-    Transitive { via: DepSlot, edge: Name },
+    /// A transitive dependency, identified purely by the SHA-256 content
+    /// `digest` of its interface payload (`BcuMeta::payload_digest`).
+    ///
+    /// Carrying only `digest` (no discovery route) makes transitive dependency
+    /// identity invariant across diamond graphs (`A -> {B, C} -> D`) and
+    /// intermediate edge renames.
+    Transitive { digest: Digest },
 }
 
 impl Locator {
-    /// The edge name that locates the package, in the edge table of
-    /// [`Self::via`]. `None` for a prelude entry, which no edge locates.
+    /// The edge name in the artifact's own edge table for a direct dependency,
+    /// or `None` for a prelude or content-addressed transitive entry.
     #[must_use]
     pub fn edge(&self) -> Option<&Name> {
         match self {
-            Self::Direct { edge, .. } | Self::Transitive { edge, .. } => Some(edge),
-            Self::Prelude(_) => None,
+            Self::Direct { edge, .. } => Some(edge),
+            Self::Prelude(_) | Self::Transitive { .. } => None,
         }
     }
 
-    /// Whose edge table [`Self::edge`] is read from: the artifact's own for a
-    /// direct entry, an earlier slot's for a transitive one. A prelude entry
-    /// is bound by identity; its answer is the artifact's own slot.
+    /// The interface payload digest binding this dependency, or `None` for a
+    /// language prelude entry (bound by toolchain identity).
     #[must_use]
-    pub fn via(&self) -> DepSlot {
+    pub fn digest(&self) -> Option<Digest> {
         match self {
-            Self::Direct { .. } | Self::Prelude(_) => DepSlot::SELF,
-            Self::Transitive { via, .. } => *via,
+            Self::Direct { digest, .. } | Self::Transitive { digest } => Some(*digest),
+            Self::Prelude(_) => None,
         }
     }
 }

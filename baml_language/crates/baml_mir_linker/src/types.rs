@@ -165,7 +165,7 @@ pub enum MirLinkError {
     },
 
     #[error(
-        "package `{package}` direct dependency `{edge}` digest mismatch (expected {expected:02x?}, actual {actual:02x?})"
+        "package `{package}` dependency `{edge}` digest mismatch (expected {expected:02x?}, actual {actual:02x?})"
     )]
     DependencyDigestMismatch {
         package: Name,
@@ -183,8 +183,23 @@ pub enum MirLinkError {
         language: LangPackage,
     },
 
-    #[error("package `{package}` dependency slot {slot} references invalid via slot {via}")]
-    InvalidLocatorOrder { package: Name, slot: u32, via: u32 },
+    #[error(
+        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} not found in reachable dependency closure"
+    )]
+    MissingTransitiveDependency {
+        package: Name,
+        slot: u32,
+        digest: Digest,
+    },
+
+    #[error(
+        "package `{package}` transitive dependency slot {slot} with digest {digest:02x?} is ambiguous across multiple reachable packages"
+    )]
+    AmbiguousTransitiveDependency {
+        package: Name,
+        slot: u32,
+        digest: Digest,
+    },
 
     #[error("package initialization cycle involving {packages:?}")]
     InitCycle { packages: Vec<Name> },

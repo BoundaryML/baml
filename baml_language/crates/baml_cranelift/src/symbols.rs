@@ -1,7 +1,8 @@
 //! Pre-declared Cranelift function/data symbols, runtime helper imports,
 //! anchor stubs, and read-only declaration snapshots for parallel codegen.
 
-use baml_bcu::{FuncId, TypeDefId};
+use baml_bcu::{FuncId, LocalTypeDecl, TypeDefId};
+use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
@@ -13,7 +14,7 @@ use cranelift_codegen::{
     isa::CallConv,
 };
 use cranelift_module::{DataId, FuncId as CraneliftFuncId, Linkage, Module};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     CompileError,
@@ -1064,6 +1065,35 @@ fn rt_main_sig(c_conv: CallConv) -> Signature {
     sig
 }
 
+/// Packages whose class and enum descriptors Rust glue may link against by
+/// symbol: each ordinary package with reachable Rust code, and everything it
+/// depends on, since bindings name only the package's own and imported types.
+///
+/// The standard library's glue is left out. It names only its own types, and
+/// each of its packages is linked once, so it never meets a duplicate.
+fn packages_named_by_rust_glue(
+    program: &LinkedMirProgram,
+    reach: &ReachableSet,
+    bep092_rust_funcs: &FxHashMap<FuncId, RuntimeCallSpec>,
+) -> FxHashSet<PackageIdx> {
+    let rust_funcs = bep092_rust_funcs.keys().map(|&fid| program.func(fid).0);
+    let rust_classes = reach.types.iter().filter_map(|&tid| {
+        let (package, def) = program.type_def(tid);
+        matches!(&def.decl, LocalTypeDecl::Class(cls) if cls.rust.is_some()).then_some(*package)
+    });
+    let mut pending: Vec<PackageIdx> = rust_funcs
+        .chain(rust_classes)
+        .filter(|&idx| matches!(program.package(idx).kind, PackageKind::Ordinary))
+        .collect();
+    let mut named = FxHashSet::default();
+    while let Some(idx) = pending.pop() {
+        if named.insert(idx) {
+            pending.extend(program.package(idx).edges.iter().map(|edge| edge.target));
+        }
+    }
+    named
+}
+
 impl CompiledSymbols {
     /// Pre-declares all functions and static data symbols in deterministic order.
     pub(crate) fn declare<M: Module>(
@@ -1228,20 +1258,50 @@ impl CompiledSymbols {
         let strings_table_data =
             decl_bss("__baml_strings_table", static_meta_plan.long_string_count)?;
 
-        let mut class_symbol_data = Vec::with_capacity(static_meta_plan.class_symbols.len());
-        for sym in &static_meta_plan.class_symbols {
-            class_symbol_data.push(module.declare_data(sym, Linkage::Export, true, false)?);
-        }
+        let glue_packages = packages_named_by_rust_glue(program, reach, &bep092_rust_funcs);
+        let mut decl_descriptor_symbols =
+            |syms: &[String], slots: &FxHashMap<TypeDefId, u32>| -> EmitResult<Vec<DataId>> {
+                let mut named_by_glue = vec![false; syms.len()];
+                for (&tid, &slot) in slots {
+                    named_by_glue[slot as usize] = glue_packages.contains(&program.type_def(tid).0);
+                }
+                let mut counts: FxHashMap<&str, (usize, usize)> = FxHashMap::default();
+                for (sym, &named) in syms.iter().zip(&named_by_glue) {
+                    let (total, glue) = counts.entry(sym.as_str()).or_default();
+                    *total += 1;
+                    *glue += usize::from(named);
+                }
+                let mut out = Vec::with_capacity(syms.len());
+                for (i, sym) in syms.iter().enumerate() {
+                    let (total, glue) = counts[sym.as_str()];
+                    if glue > 1 {
+                        return Err(CompileError::Module(format!(
+                            "duplicate native descriptor symbol `{sym}` across distinct packages \
+                             with identical metadata digest"
+                        )));
+                    }
+                    let did = if total == 1 || named_by_glue[i] {
+                        module.declare_data(sym, Linkage::Export, true, false)?
+                    } else {
+                        // No Rust glue names this copy, so it only needs a slot
+                        // of its own, without `DuplicateDefinition`.
+                        let local_sym = format!("{sym}__dup{i}");
+                        module.declare_data(&local_sym, Linkage::Local, true, false)?
+                    };
+                    out.push(did);
+                }
+                Ok(out)
+            };
+
+        let class_symbol_data =
+            decl_descriptor_symbols(&static_meta_plan.class_symbols, &static_meta_plan.class_idx)?;
+        let enum_symbol_data =
+            decl_descriptor_symbols(&static_meta_plan.enum_symbols, &static_meta_plan.enum_idx)?;
         let class_symbol_slots_data = if class_symbol_data.is_empty() {
             None
         } else {
             Some(module.declare_data("__baml_class_symbol_slots", Linkage::Local, false, false)?)
         };
-
-        let mut enum_symbol_data = Vec::with_capacity(static_meta_plan.enum_symbols.len());
-        for sym in &static_meta_plan.enum_symbols {
-            enum_symbol_data.push(module.declare_data(sym, Linkage::Export, true, false)?);
-        }
         let enum_symbol_slots_data = if enum_symbol_data.is_empty() {
             None
         } else {

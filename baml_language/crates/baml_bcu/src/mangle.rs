@@ -27,6 +27,32 @@
 
 use std::fmt::Write as _;
 
+use baml_base::LangPackage;
+use baml_type::wire::Digest;
+
+/// Canonical package identifier segment passed to [`mangle_class_symbol`],
+/// [`mangle_enum_symbol`], [`mangle_rust_free_fn`], and [`mangle_rust_method`].
+///
+/// - Built-in language prelude packages (`baml`, `ai`, `reflect`, `testing`)
+///   are unique per toolchain and have pre-generated stdlib Rust glue/bindings
+///   keyed by their manifest name (`"baml"`, `"ai"`, …).
+/// - Ordinary packages have no globally unique display name (two packages in
+///   one link graph may share `"utils"` or `"app"`), so they are keyed by a
+///   deterministic 16-hex-char prefix of their `.bmeta` content digest
+///   (`h<16-hex>`), permanently eliminating duplicate-`display_name` collisions
+///   and remaining invariant across dependency aliases.
+pub fn mangle_package_id(lang: Option<LangPackage>, meta_digest: &Digest) -> String {
+    if let Some(lp) = lang {
+        return lp.manifest_name().to_owned();
+    }
+    let mut out = String::with_capacity(1 + 16);
+    out.push('h');
+    for byte in &meta_digest[..8] {
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
 /// Escape a single identifier segment injectively into `[A-Za-z0-9_]`.
 fn escape_segment(input: &str) -> String {
     let mut out = String::with_capacity(input.len());

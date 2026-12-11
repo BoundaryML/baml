@@ -460,7 +460,16 @@ fn projected_interface(
         });
     }
     Ok(BcuMeta {
-        claimed: baml_base::ClaimedIdentity::default(),
+        // Two runtime objects of one shape (two `reflect.Class.new("Token", {})`)
+        // are two mounts, so the claim carries the object's own identity. The
+        // name this request mounts it under must stay out: a package compiled
+        // against it recorded this digest, and may be mounted again beside it
+        // under any alias.
+        claimed: baml_base::ClaimedIdentity {
+            registry: Some("__runtime_mount".to_owned()),
+            name: Some(surface.identity.as_i64().to_string()),
+            ..baml_base::ClaimedIdentity::default()
+        },
         compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: slots.locators(),
         rows: interface,
@@ -852,9 +861,14 @@ impl RuntimeCompiler for ProjectRuntimeCompiler {
             }),
             _ => None,
         };
+        let mount_digests = mount_roots
+            .iter()
+            .map(|(&identity, &root)| (interface_digest(&db, root), identity))
+            .collect();
         Ok(RuntimeCompileArtifact {
             emitted,
             interface_blob,
+            mount_digests,
             diagnostics,
             build,
         })

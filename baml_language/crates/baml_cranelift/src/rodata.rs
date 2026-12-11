@@ -5,9 +5,9 @@
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, mangle_class_symbol, mangle_enum_symbol,
-    mir::TyTemplate,
+    mangle_package_id, mir::TyTemplate,
 };
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
     CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
@@ -163,6 +163,19 @@ fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
     }
 }
 
+/// Canonical mangled package identifier for a linked package.
+///
+/// Language prelude packages keep their manifest name so pre-generated `std_*`
+/// glue links unchanged; ordinary packages use their `.bmeta` content digest
+/// prefix (`h<16-hex>`), matching `baml_rust_workspace`.
+pub(crate) fn package_symbol_id(pkg: &baml_mir_linker::LinkedPackage) -> String {
+    let lang = match pkg.kind {
+        PackageKind::Language(lp) => Some(lp),
+        PackageKind::Ordinary => None,
+    };
+    mangle_package_id(lang, &pkg.meta_digest)
+}
+
 /// Builds and Borsh-serializes [`StaticProgramMetadata`], assigning every
 /// class, enum, variant, interface, type, function, and long string its
 /// deterministic slot index in `__baml_*_table`.
@@ -214,14 +227,14 @@ pub(crate) fn prepare_static_metadata(
 
     for &tid in &reach.types {
         let (pkg_idx, td) = program.type_def(tid);
-        let pkg_name = program.package(*pkg_idx).display_name.as_str();
+        let pkg_sym_id = package_symbol_id(program.package(*pkg_idx));
         let ns_strs: Vec<&str> = td.namespace.iter().map(baml_base::Name::as_str).collect();
         let namespace_path = format_namespace_path(&td.namespace);
         match &td.decl {
             LocalTypeDecl::Class(cls) => {
                 let ci = u32::try_from(classes.len()).expect("class count fits u32");
                 class_idx.insert(tid, ci);
-                class_symbols.push(mangle_class_symbol(pkg_name, &ns_strs, td.name.as_str()));
+                class_symbols.push(mangle_class_symbol(&pkg_sym_id, &ns_strs, td.name.as_str()));
 
                 let fields: Vec<StaticFieldDesc> = cls
                     .fields
@@ -329,7 +342,7 @@ pub(crate) fn prepare_static_metadata(
             LocalTypeDecl::Enum(en) => {
                 let ei = u32::try_from(enums.len()).expect("enum count fits u32");
                 enum_idx.insert(tid, ei);
-                enum_symbols.push(mangle_enum_symbol(pkg_name, &ns_strs, td.name.as_str()));
+                enum_symbols.push(mangle_enum_symbol(&pkg_sym_id, &ns_strs, td.name.as_str()));
 
                 let mut variants = Vec::with_capacity(en.variants.len());
                 for (v_idx, var) in en.variants.iter().enumerate() {
