@@ -1704,11 +1704,11 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 let _done = StopOnDrop(done_bg);
                 let (mut s, _) = proxy_listener.accept().await.unwrap();
                 let _ = read_headers(&mut s).await;
-                bex2_async_io::sleep(Duration::from_millis(70)).await;
+                bex2_async_io::sleep(Duration::from_millis(700)).await;
                 let _ = s
                     .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
                     .await;
-                bex2_async_io::sleep(Duration::from_millis(200)).await;
+                bex2_async_io::sleep(Duration::from_millis(1200)).await;
                 let _ = s.shutdown(Shutdown::Both);
             });
 
@@ -1719,7 +1719,7 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 vec![],
                 None,
                 None,
-                Some(Duration::from_millis(100)),
+                Some(Duration::from_secs(1)),
                 RequestTransportOptions {
                     proxy_matcher: ProxyMatcher::builder()
                         .https(format!("http://{proxy_addr}"))
@@ -1745,8 +1745,9 @@ XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
                 ..
             })
         ));
+        // A limit per step would end 1 second after the proxy answers, at 1.7.
         assert!(
-            elapsed < Duration::from_millis(160),
+            elapsed < Duration::from_millis(1600),
             "shared connect deadline exceeded: {elapsed:?}"
         );
     }
