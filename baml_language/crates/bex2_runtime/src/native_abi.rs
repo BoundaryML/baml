@@ -274,6 +274,9 @@ pub unsafe extern "C" fn baml_native_rt_alloc_map(
         let k = w.get_root(k_roots[i]);
         let v = w.get_root(v_roots[i]);
         unsafe { crate::ops::map_set(w, cur_map, k, v) };
+        if w.has_exception() {
+            break;
+        }
     }
     let final_map = w.get_root(r_map);
     w.pop_roots_to(mark);
@@ -334,6 +337,9 @@ pub unsafe extern "C" fn baml_native_rt_map_set(
     val: *const Value,
 ) {
     let w = unsafe { &mut *worker };
+    if w.has_exception() {
+        return;
+    }
     let map = w.get_root(map_slot);
     let k = if key.is_null() {
         Value::NULL

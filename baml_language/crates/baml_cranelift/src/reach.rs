@@ -3389,7 +3389,11 @@ fn rvalue_can_throw(rvalue: &Rvalue) -> bool {
         | Rvalue::MakeVirtualFunction { .. }
         | Rvalue::CurrentPackage => true,
 
-        Rvalue::Heap { args, .. } => args.iter().any(operand_has_index),
+        // `deep_copy` panics when a copied map key cannot be rehashed.
+        Rvalue::Heap { op, args } => {
+            matches!(op, InlineHeapOp::Alloc(AllocHeapOp::DeepCopy))
+                || args.iter().any(operand_has_index)
+        }
     }
 }
 
