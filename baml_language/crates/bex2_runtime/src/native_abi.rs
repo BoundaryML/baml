@@ -145,8 +145,56 @@ pub unsafe extern "C" fn baml_native_rt_alloc_string(
     } else {
         unsafe { std::slice::from_raw_parts(ptr, len) }
     };
-    let s = std::str::from_utf8(bytes).unwrap_or("");
-    let val = w.alloc_string_val(s);
+    // One pass proves ASCII text valid and counts its characters.
+    let (s, char_len) = if bytes.is_ascii() {
+        // SAFETY: ASCII is UTF-8.
+        (unsafe { std::str::from_utf8_unchecked(bytes) }, bytes.len())
+    } else {
+        let s = std::str::from_utf8(bytes).unwrap_or("");
+        (s, s.chars().count())
+    };
+    let val = w.alloc_string_parts_val(&[s], char_len);
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Writes the bytes `start..end` of the string at `src` to `out`, sharing its
+/// text where the runtime can. Aborts unless `start..end` lies on character
+/// boundaries of the string.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_alloc_substring(
+    worker: *mut OSWorker,
+    src: *const Value,
+    start: usize,
+    end: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let val = unsafe { crate::ops::alloc_substring(w, *src, start, end) };
+    if !out.is_null() {
+        unsafe { *out = val };
+    }
+}
+
+/// Writes a `string[]` of `n` byte ranges of the string at `src` to `out`.
+/// `bounds` holds `n` `(start, end)` pairs, each as
+/// [`baml_native_rt_alloc_substring`] takes them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_native_rt_alloc_substrings(
+    worker: *mut OSWorker,
+    src: *const Value,
+    bounds: *const [usize; 2],
+    n: usize,
+    out: *mut Value,
+) {
+    let w = unsafe { &mut *worker };
+    let bounds = if n == 0 {
+        &[]
+    } else {
+        unsafe { std::slice::from_raw_parts(bounds, n) }
+    };
+    let val = unsafe { crate::ops::alloc_substrings(w, *src, bounds) };
     if !out.is_null() {
         unsafe { *out = val };
     }

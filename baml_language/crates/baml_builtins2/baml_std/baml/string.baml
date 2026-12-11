@@ -114,6 +114,7 @@ class String {
     /// "HELLO WORLD".to_lower_case()  // "hello world"
     /// "ὈΔΥΣΣΕΎΣ".to_lower_case()     // "ὀδυσσεύς" (final Σ lowercases to ς, not σ)
     /// ```
+    //rust:gc
     rust "std_core" function to_lower_case(self) -> string throws never
 
     /// Returns the uppercase equivalent of this string.
@@ -131,6 +132,7 @@ class String {
     /// "hello".to_upper_case()   // "HELLO"
     /// "tschüß".to_upper_case()  // "TSCHÜSS" (ß expands to SS)
     /// ```
+    //rust:gc
     rust "std_core" function to_upper_case(self) -> string throws never
 
     /// Returns the string with leading and trailing whitespace removed.
@@ -148,6 +150,7 @@ class String {
     /// "\n\thi\n".trim()  // "hi"
     /// "hi".trim()        // "hi"
     /// ```
+    //rust:gc
     rust "std_core" function trim(self) -> string throws never
 
     /// Returns the string with leading whitespace removed; trailing whitespace is
@@ -162,6 +165,7 @@ class String {
     /// "  hi  ".trim_start()  // "hi  "
     /// "\nhi".trim_start()    // "hi"
     /// ```
+    //rust:gc
     rust "std_core" function trim_start(self) -> string throws never
 
     /// Returns the string with trailing whitespace removed; leading whitespace is
@@ -176,6 +180,7 @@ class String {
     /// "  hi  ".trim_end()  // "  hi"
     /// "hi\n".trim_end()    // "hi"
     /// ```
+    //rust:gc
     rust "std_core" function trim_end(self) -> string throws never
 
     /// Returns true if `search` occurs anywhere in the string.
@@ -233,6 +238,7 @@ class String {
     /// "hello".split("")      // ["h", "e", "l", "l", "o"]
     /// "no match".split(",")  // ["no match"]
     /// ```
+    //rust:gc
     rust "std_core" function split(self, delimiter: string) -> string[] throws never
 
     /// Returns each Unicode code point as a one-character string.
@@ -274,6 +280,7 @@ class String {
     /// "".lines()           // []
     /// "\n".lines()         // [""]
     /// ```
+    //rust:gc
     rust "std_core" function lines(self) -> string[] throws never
 
     /// Returns the characters in `[start, end)`.
@@ -483,11 +490,13 @@ class String {
 
     /// (internal) `replace` restricted to a literal search and a literal replacement.
     /// Called from `baml.regex._replace`, which owns the dispatch.
+    //rust:gc
     rust "std_core" function _replace_literal(self, search: string, replacement: string) -> string
         throws never
 
     /// (internal) `replace_all` restricted to a literal search and a literal replacement.
     /// Called from `baml.regex._replace`, which owns the dispatch.
+    //rust:gc
     rust "std_core" function _replace_all_literal(
         self,
         search: string,

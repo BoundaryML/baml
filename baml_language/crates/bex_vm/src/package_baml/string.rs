@@ -3,6 +3,7 @@ use bex_vm_types::types::Value;
 
 use super::{BamlClassString, PackageBamlImpl};
 use crate::{
+    BexVm,
     array_index::{resolve_index, resolve_slice_bound},
     errors::{VmBamlError, VmRustFnError},
 };
@@ -88,31 +89,36 @@ impl BamlClassString for PackageBamlImpl {
         string.byte_len() as i64
     }
 
-    fn to_lower_case(string: &BexStr) -> BexStr {
-        BexStr::from(string.as_str().to_lowercase())
+    fn to_lower_case(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(string.as_str().to_lowercase()))
     }
 
-    fn to_upper_case(string: &BexStr) -> BexStr {
-        BexStr::from(string.as_str().to_uppercase())
+    fn to_upper_case(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(string.as_str().to_uppercase()))
     }
 
     // Zero-copy: returns a Slice into the original string when whitespace is trimmed.
-    fn trim(string: &BexStr) -> BexStr {
+    fn trim(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
         let s = string.as_str();
         let start = trim_start_offset(s);
-        trimmed(string, start, trim_end_offset(s, start))
+        Ok(trimmed(string, start, trim_end_offset(s, start)))
     }
 
-    fn trim_start(string: &BexStr) -> BexStr {
-        trimmed(
+    fn trim_start(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(trimmed(
             string,
             trim_start_offset(string.as_str()),
             string.byte_len(),
-        )
+        ))
     }
 
-    fn trim_end(string: &BexStr) -> BexStr {
-        trimmed(string, 0, trim_end_offset(string.as_str(), 0))
+    fn trim_end(vm: &mut BexVm, string: &Value) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(trimmed(string, 0, trim_end_offset(string.as_str(), 0)))
     }
 
     fn includes(string: &BexStr, search: &BexStr) -> bool {
@@ -128,11 +134,16 @@ impl BamlClassString for PackageBamlImpl {
     }
 
     // Zero-copy: each segment is a zero-copy substring Slice into the original.
-    fn split(string: &BexStr, delimiter: &BexStr) -> Vec<BexStr> {
+    fn split(
+        vm: &mut BexVm,
+        string: &Value,
+        delimiter: &BexStr,
+    ) -> Result<Vec<BexStr>, VmRustFnError> {
+        let string = vm.as_string(string)?;
         let bytes = string.as_bytes();
         // A valid UTF-8 delimiter only matches at char boundaries, so the
         // byte searches below split exactly where `str::split` would.
-        match *delimiter.as_bytes() {
+        Ok(match *delimiter.as_bytes() {
             [] => char_substrings(string),
             // One byte (ASCII, so `" "`, `","`, `"\n"`): sized up front.
             [byte] => {
@@ -146,22 +157,23 @@ impl BamlClassString for PackageBamlImpl {
                 split_at_matches(string, matches, needle.len(), &mut parts);
                 parts
             }
-        }
+        })
     }
 
     fn chars(string: &BexStr) -> Vec<BexStr> {
         char_substrings(string)
     }
 
-    fn lines(string: &BexStr) -> Vec<BexStr> {
+    fn lines(vm: &mut BexVm, string: &Value) -> Result<Vec<BexStr>, VmRustFnError> {
+        let string = vm.as_string(string)?;
         let s = string.as_str();
         let base = s.as_ptr() as usize;
-        s.lines()
+        Ok(s.lines()
             .map(|line| {
                 let start = line.as_ptr() as usize - base;
                 string.byte_slice(start..start + line.len())
             })
-            .collect()
+            .collect())
     }
 
     fn slice(string: &BexStr, start: i64, end: i64) -> BexStr {
@@ -173,12 +185,18 @@ impl BamlClassString for PackageBamlImpl {
         string.char_slice(start..end)
     }
 
-    fn _replace_literal(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
-        BexStr::from(
-            string
-                .as_str()
-                .replacen(search.as_str(), replacement.as_str(), 1),
-        )
+    fn _replace_literal(
+        vm: &mut BexVm,
+        string: &Value,
+        search: &BexStr,
+        replacement: &BexStr,
+    ) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(string.as_str().replacen(
+            search.as_str(),
+            replacement.as_str(),
+            1,
+        )))
     }
 
     #[expect(clippy::cast_possible_wrap)]
@@ -202,12 +220,18 @@ impl BamlClassString for PackageBamlImpl {
             .map(|c| i64::from(u32::from(c)))
     }
 
-    fn _replace_all_literal(string: &BexStr, search: &BexStr, replacement: &BexStr) -> BexStr {
-        BexStr::from(
+    fn _replace_all_literal(
+        vm: &mut BexVm,
+        string: &Value,
+        search: &BexStr,
+        replacement: &BexStr,
+    ) -> Result<BexStr, VmRustFnError> {
+        let string = vm.as_string(string)?;
+        Ok(BexStr::from(
             string
                 .as_str()
                 .replace(search.as_str(), replacement.as_str()),
-        )
+        ))
     }
 
     // ── Unicode-aware predicates ──────────────────────────────────────────────
@@ -384,20 +408,25 @@ mod tests {
 
     #[test]
     fn trims_like_str() {
+        let mut vm = crate::vm::tests::test_vm(Vec::new());
         for input in trim_inputs() {
-            let string = BexStr::from(input.as_str());
+            let string = vm.alloc_joined_string(BexStr::from(input.as_str()));
             assert_eq!(
-                PackageBamlImpl::trim(&string).as_str(),
+                PackageBamlImpl::trim(&mut vm, &string).unwrap().as_str(),
                 input.trim(),
                 "{input:?}"
             );
             assert_eq!(
-                PackageBamlImpl::trim_start(&string).as_str(),
+                PackageBamlImpl::trim_start(&mut vm, &string)
+                    .unwrap()
+                    .as_str(),
                 input.trim_start(),
                 "{input:?}"
             );
             assert_eq!(
-                PackageBamlImpl::trim_end(&string).as_str(),
+                PackageBamlImpl::trim_end(&mut vm, &string)
+                    .unwrap()
+                    .as_str(),
                 input.trim_end(),
                 "{input:?}"
             );
@@ -419,10 +448,12 @@ mod tests {
             "aaa",
             long.as_str(),
         ];
+        let mut vm = crate::vm::tests::test_vm(Vec::new());
         for text in texts {
             for delimiter in [",", " ", "o", "a", "aa", "é", "😀", ", ", "the"] {
-                let string = BexStr::from(text);
-                let parts = PackageBamlImpl::split(&string, &BexStr::from(delimiter));
+                let string = vm.alloc_joined_string(BexStr::from(text));
+                let parts =
+                    PackageBamlImpl::split(&mut vm, &string, &BexStr::from(delimiter)).unwrap();
                 let parts: Vec<&str> = parts.iter().map(BexStr::as_str).collect();
                 let expected: Vec<&str> = text.split(delimiter).collect();
                 assert_eq!(parts, expected, "{text:?}.split({delimiter:?})");
