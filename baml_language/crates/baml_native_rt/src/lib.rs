@@ -2511,6 +2511,13 @@ pub mod __glue {
         out
     }
 
+    /// An element of a list being built: an immediate, or the root slot of
+    /// an object.
+    enum ListElem {
+        Immediate(RawVal),
+        Rooted(usize),
+    }
+
     pub unsafe fn alloc_list_typed_with<T>(
         ctx: *mut BamlCtx,
         elem_ty: RawVal,
@@ -2519,18 +2526,30 @@ pub mod __glue {
     ) -> RawVal {
         let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
         let ty_slot = unsafe { ffi::baml_native_rt_push_root(ctx, &raw const elem_ty) };
-        let mut slots = Vec::with_capacity(items.len());
+        // A later `f` may collect and move the objects made so far, so each
+        // object is rooted until the array holds it. Immediates (null, bool,
+        // int, float) do not move and stay as they are.
+        let mut elems = Vec::with_capacity(items.len());
         for item in items {
             let v = f(ctx, item);
-            slots.push(unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v) });
+            elems.push(if v.is_object() {
+                ListElem::Rooted(unsafe { ffi::baml_native_rt_push_root(ctx, &raw const v) })
+            } else {
+                ListElem::Immediate(v)
+            });
         }
         let mut live_ty = RawVal::NULL;
         unsafe { ffi::baml_native_rt_get_root(ctx, ty_slot, &raw mut live_ty) };
-        let mut raws = Vec::with_capacity(slots.len());
-        for slot in slots {
-            let mut v = RawVal::NULL;
-            unsafe { ffi::baml_native_rt_get_root(ctx, slot, &raw mut v) };
-            raws.push(v);
+        let mut raws = Vec::with_capacity(elems.len());
+        for elem in elems {
+            raws.push(match elem {
+                ListElem::Immediate(v) => v,
+                ListElem::Rooted(slot) => {
+                    let mut v = RawVal::NULL;
+                    unsafe { ffi::baml_native_rt_get_root(ctx, slot, &raw mut v) };
+                    v
+                }
+            });
         }
         let mut out = RawVal::NULL;
         unsafe {
