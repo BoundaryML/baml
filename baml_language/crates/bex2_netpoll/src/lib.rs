@@ -106,7 +106,7 @@ pub struct NetWaitOps {
         unsafe extern "C" fn(poll_desc: *mut c_void, mode: u32, task: *mut c_void, task_gen: u32),
 }
 
-#[cfg(all(not(baml_loom), not(feature = "standalone")))]
+#[cfg(not(baml_loom))]
 unsafe extern "C" {
     fn baml_rt_io_poller_get_or_init(
         init_fn: unsafe extern "C" fn() -> *mut c_void,
@@ -483,33 +483,21 @@ impl BexNetPoller {
     /// registering its [`IoPollerOps`] + [`NetWaitOps`] vtables with `bex2_scheduler`
     /// through `bex2_runtime`'s process-wide `extern "C"` hooks.
     pub fn global() -> &'static Self {
-        #[cfg(not(feature = "standalone"))]
-        {
-            unsafe extern "C" fn init_global() -> *mut c_void {
-                let poller = Box::new(
-                    BexNetPoller::new().expect("failed to initialize global BexNetPoller"),
-                );
-                let ptr = Box::into_raw(poller).cast::<c_void>();
-                // SAFETY: `GLOBAL_NET_WAIT_OPS` is `'static`.
-                unsafe { baml_rt_register_net_wait_ops(&raw const GLOBAL_NET_WAIT_OPS) };
-                ptr
-            }
+        unsafe extern "C" fn init_global() -> *mut c_void {
+            let poller =
+                Box::new(BexNetPoller::new().expect("failed to initialize global BexNetPoller"));
+            let ptr = Box::into_raw(poller).cast::<c_void>();
+            // SAFETY: `GLOBAL_NET_WAIT_OPS` is `'static`.
+            unsafe { baml_rt_register_net_wait_ops(&raw const GLOBAL_NET_WAIT_OPS) };
+            ptr
+        }
 
-            // SAFETY: `init_global` returns a leaked `'static` `BexNetPoller` pointer and
-            // `GLOBAL_IO_POLLER_OPS` is `'static`.
-            let raw = unsafe {
-                baml_rt_io_poller_get_or_init(init_global, &raw const GLOBAL_IO_POLLER_OPS)
-            };
-            // SAFETY: `baml_rt_io_poller_get_or_init` always returns the valid singleton pointer.
-            unsafe { &*raw.cast::<Self>() }
-        }
-        #[cfg(feature = "standalone")]
-        {
-            static LOCAL: std::sync::OnceLock<BexNetPoller> = std::sync::OnceLock::new();
-            LOCAL.get_or_init(|| {
-                BexNetPoller::new().expect("failed to initialize standalone BexNetPoller")
-            })
-        }
+        // SAFETY: `init_global` returns a leaked `'static` `BexNetPoller` pointer and
+        // `GLOBAL_IO_POLLER_OPS` is `'static`.
+        let raw =
+            unsafe { baml_rt_io_poller_get_or_init(init_global, &raw const GLOBAL_IO_POLLER_OPS) };
+        // SAFETY: `baml_rt_io_poller_get_or_init` always returns the valid singleton pointer.
+        unsafe { &*raw.cast::<Self>() }
     }
 
     /// Returns the static [`IoPollerOps`] vtable for wiring a [`BexNetPoller`] into `BexScheduler`.
