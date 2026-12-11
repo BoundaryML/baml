@@ -953,6 +953,64 @@ function main_test() -> string throws never {
     assert_eq!(out_release, expected);
 }
 
+/// Indirect calls that skip an optional argument or carry bound type arguments,
+/// with a collection on every allocation.
+#[test]
+fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
+    let src = r#"
+class Tools {
+    prefix string,
+    function greet(self, name: string, punct: string = "!") -> string throws never {
+        `${self.prefix} ${name}${punct}`
+    }
+}
+
+function greet(name: string, greeting: string = "Hello", punct: string = "!") -> string throws never {
+    `${greeting}, ${name}${punct}`
+}
+
+function tag<T>(x: T | string, punct: string = "!") -> string throws never {
+    let kind = match (x) {
+        let t: T => "T",
+        _ => "other",
+    };
+    `${kind}${punct}`
+}
+
+function main_test() -> string {
+    let acc: string[] = [];
+    let tools = Tools { prefix: "Hey" };
+    let named: (name: string, punct?: string) -> string throws never = greet;
+    let typed: (x: int | string, punct?: string) -> string throws never = tag<int>;
+    for (let i in [1, 2, 3]) {
+        acc.push(reflect.call_any<string, never>(greet, { "name": `a${i}`, "punct": "?" }));
+        acc.push(reflect.call_any<string, never>(tools.greet, { "name": `b${i}` }));
+        acc.push(named(`c${i}`));
+        acc.push(typed(i) + typed("s", punct = "."));
+        acc.push(reflect.call_any<string, never>(typed, { "x": i }));
+    }
+    acc.join("|")
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(
+        out,
+        "Hello, a1?|Hey b1!|Hello, c1!|T!other.|T!|\
+         Hello, a2?|Hey b2!|Hello, c2!|T!other.|T!|\
+         Hello, a3?|Hey b3!|Hello, c3!|T!other.|T!"
+    );
+}
+
 // ============================================================================
 // 10. Byte-for-byte determinism across two parallel compile runs
 // ============================================================================

@@ -580,6 +580,12 @@ pub struct WorkerRuntimeHeader {
     /// Fallback intrusive head of active BEP-092 `NativeAsyncOp`s when `current_task` is null
     /// (standalone `OSWorker` without a `BexTask`; GC-traced in `visit_roots`).
     pub active_async_op: *mut c_void,
+    /// Arguments and type arguments of the indirect call this worker is about to make.
+    ///
+    /// Not GC-traced: compiled code passes pointers into it straight to a trampoline, which
+    /// loads every argument before it can allocate, suspend, or make another call. Living
+    /// outside the GC heap, it may hold `Value::OMITTED`.
+    pub call_args: Vec<Value>,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -697,7 +703,7 @@ const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
 const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 192);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -731,6 +737,7 @@ impl OSWorker {
             async_fast_result: Value::NULL,
             runtime,
             active_async_op: ptr::null_mut(),
+            call_args: Vec::new(),
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();
