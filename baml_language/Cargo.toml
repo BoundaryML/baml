@@ -43,6 +43,7 @@ exclude = [
   "vendor/quanta",
   "vendor/cranelift-codegen",
   "vendor/cranelift-codegen-meta",
+  "vendor/cranelift-frontend",
   # Live system-test harnesses are intentionally outside the workspace. They
   # enable native-only tokio/reqwest features such as `fs` and `rt-multi-thread`;
   # keeping them out prevents workspace wasm builds from inheriting those
@@ -621,3 +622,4 @@ inherits = "release"
 [patch.crates-io]
 cranelift-codegen = { path = "vendor/cranelift-codegen" }
 cranelift-codegen-meta = { path = "vendor/cranelift-codegen-meta" }
+cranelift-frontend = { path = "vendor/cranelift-frontend" }
