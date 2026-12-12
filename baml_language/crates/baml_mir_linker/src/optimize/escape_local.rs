@@ -15,8 +15,8 @@ use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
         AggregateKind, BuiltinKind, CellId, Constant, HeapEscapeEffect, HeapEscapeReturn,
-        IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-        StatementKind, Terminator,
+        IndexKind, IntrinsicOp, Local, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy,
+        Rvalue, StatementKind, Terminator,
     },
 };
 use baml_type::Literal;
@@ -90,6 +90,95 @@ impl EscapeProgramMeta {
             equals_driver: self.equals_driver,
             builtin_effects: &self.builtin_effects,
         }
+    }
+}
+
+/// Which arrays of a body compiled code may index through a remembered
+/// `(len, storage)` pair: the ones only the running task can reach.
+///
+/// Nothing else in the program can resize an array no other task can reach, so
+/// its length and storage change only where the task itself changes them (a
+/// resize in this body or in a callee) or where a collection moves the storage.
+/// A backend that forgets the pair at those two places reads exactly what a
+/// fresh read of the array would give.
+pub struct TaskLocalArrays {
+    meta: EscapeProgramMeta,
+}
+
+impl TaskLocalArrays {
+    pub fn new(program: &LinkedMirProgram) -> Self {
+        Self {
+            meta: EscapeProgramMeta::extract(program),
+        }
+    }
+
+    /// For each local of `body`: whether it is declared a `T[]`, every object
+    /// it holds while the function runs is reachable by the running task only,
+    /// and some statement indexes it or a copy of it.
+    pub fn indexed_locals(
+        &self,
+        program: &LinkedMirProgram,
+        body: &MirFunctionBody,
+        arity: usize,
+    ) -> Vec<bool> {
+        let mut indexed = vec![false; body.locals.len()];
+        let mut mark = |place: &Place| {
+            let mut place = place;
+            while let Place::Field { base, .. } | Place::Index { base, .. } = place {
+                if let (
+                    Place::Index {
+                        kind: IndexKind::Array,
+                        ..
+                    },
+                    Place::Local(local),
+                ) = (place, base.as_ref())
+                {
+                    indexed[local.0] = true;
+                }
+                place = base.as_ref();
+            }
+        };
+        for block in &body.blocks {
+            for statement in &block.statements {
+                if let StatementKind::Assign { destination, value } = &statement.kind {
+                    mark(destination);
+                    crate::memory::walk_rvalue_places(value, &mut mark);
+                }
+            }
+        }
+        if !indexed.contains(&true) {
+            return indexed;
+        }
+        // An index expression reads its array into a temporary first
+        // (`_9 = copy _2; _9[_10]`), so the local that holds the array for
+        // the whole loop is the one copied from.
+        let mut grew = true;
+        while grew {
+            grew = false;
+            for block in &body.blocks {
+                for statement in &block.statements {
+                    if let StatementKind::Assign {
+                        destination: Place::Local(copy),
+                        value: Rvalue::Use(Operand::Copy(Place::Local(source))),
+                    } = &statement.kind
+                        && indexed[copy.0]
+                        && !indexed[source.0]
+                    {
+                        indexed[source.0] = true;
+                        grew = true;
+                    }
+                }
+            }
+        }
+
+        let facts = analyze_local(&self.meta.env(&program.type_defs), body, arity);
+        for (index, decl) in body.locals.iter().enumerate() {
+            indexed[index] = indexed[index]
+                && !decl.is_captured
+                && matches!(decl.ty, RuntimeTy::List(_))
+                && facts.object_is_thread_local(&Place::Local(Local(index)));
+        }
+        indexed
     }
 }
 
