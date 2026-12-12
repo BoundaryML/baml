@@ -36,6 +36,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> (BuiltinKind, &'st
         InlineHeapOp::Alloc(sub) => match sub {
             AllocHeapOp::StringChars => (BuiltinKind::Vm, "baml.String.chars"),
             AllocHeapOp::StringSlice => (BuiltinKind::Vm, "baml.String.slice"),
+            AllocHeapOp::StringReplaceAll => (BuiltinKind::Vm, "baml.String._replace_all_literal"),
             AllocHeapOp::StringToUtf8 => (BuiltinKind::Vm, "baml.String.to_utf8"),
             AllocHeapOp::ArrayConcat => (BuiltinKind::Vm, "baml.Array.concat"),
             AllocHeapOp::ArrayReverse => (BuiltinKind::Vm, "baml.Array.reverse"),
