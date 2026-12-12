@@ -3305,6 +3305,7 @@ enum LeafKey<'a> {
 impl LeafKey<'_> {
     /// The key and its hash as `hash_value_fast` computes it, or `None` for a
     /// key of any other kind.
+    #[allow(clippy::inline_always)] // keeps the int/string arms in each leaf
     #[inline(always)]
     unsafe fn of(key: Value) -> Option<(Self, u32)> {
         if let Some(i) = key.as_int() {
