@@ -5,6 +5,7 @@ import { pre, two, kv, ptr, mem, gens, qrow } from "./kit.js";
 import { FRAMES_MIR } from "./frames-mir.js";
 import { FRAMES_RUNTIME } from "./frames-runtime.js";
 import { FRAMES_FRONT } from "./frames-front.js";
+import { FRAMES_WIDE } from "./frames-wide.js";
 
 // Hand-placed architecture diagram: who builds which part of a native binary, and when.
 const B = (x, y, w, t, sub, tone = "") => `<g class="box ${tone}"><rect x="${x}" y="${y}" width="${w}" height="56" rx="8"/><text x="${x + w / 2}" y="${y + 24}" class="bt">${esc(t)}</text><text x="${x + w / 2}" y="${y + 42}" class="bs">${esc(sub)}</text></g>`;
@@ -245,4 +246,4 @@ export const CLASSIFY = {
   },
 };
 
-Object.assign(FRAMES, FRAMES_MIR, FRAMES_RUNTIME, FRAMES_FRONT);
+Object.assign(FRAMES, FRAMES_MIR, FRAMES_RUNTIME, FRAMES_FRONT, FRAMES_WIDE);
