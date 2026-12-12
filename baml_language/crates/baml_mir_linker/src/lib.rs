@@ -22,6 +22,8 @@ mod bind;
 mod optimize;
 mod order;
 mod relocate;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod types;
 mod validate;
 
