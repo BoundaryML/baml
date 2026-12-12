@@ -277,6 +277,108 @@ fn run_binary(bin: &Path, args: &[&str], envs: &[(&str, &str)]) -> Output {
     cmd.output().expect("execute compiled binary")
 }
 
+/// `O0` with the checked (slow-path allocation) runtime profile.
+const O0_CHECKED: CompileOptions = options(OptLevel::Zero, RuntimeProfile::Checked, false);
+/// `O2` with the release runtime profile.
+const O2: CompileOptions = options(OptLevel::Two, RuntimeProfile::Release, false);
+/// `O2` with the checked (slow-path allocation) runtime profile.
+const O2_CHECKED: CompileOptions = options(OptLevel::Two, RuntimeProfile::Checked, false);
+/// [`O2`] plus CLIF text.
+const O2_CLIF: CompileOptions = options(OptLevel::Two, RuntimeProfile::Release, true);
+/// [`O2_CHECKED`] plus CLIF text.
+const O2_CHECKED_CLIF: CompileOptions = options(OptLevel::Two, RuntimeProfile::Checked, true);
+
+const fn options(opt_level: OptLevel, profile: RuntimeProfile, emit_clif: bool) -> CompileOptions {
+    CompileOptions {
+        opt_level,
+        profile,
+        emit_clif,
+        emit_disassembly: false,
+    }
+}
+
+/// Packs root function `entry_fn` alone, as `display_name`.
+fn single(program: &LinkedMirProgram, entry_fn: &str, display_name: &str) -> PackMode {
+    PackMode::Single {
+        func_index: root_index(program, entry_fn),
+        display_name: display_name.to_string(),
+    }
+}
+
+/// Packs root functions `(entry_fn, name)` as subcommands `name`.
+fn subcommands(program: &LinkedMirProgram, commands: &[(&str, &str)]) -> PackMode {
+    PackMode::Subcommands(
+        commands
+            .iter()
+            .map(|&(entry_fn, name)| PackTargetSpec {
+                func_index: root_index(program, entry_fn),
+                display_name: name.to_string(),
+                subcommand_name: name.to_string(),
+            })
+            .collect(),
+    )
+}
+
+/// The index of root function `entry_fn` among the root package's roots.
+fn root_index(program: &LinkedMirProgram, entry_fn: &str) -> u32 {
+    let fid = find_root_func(program, entry_fn);
+    let index = CompileRoots::root_package(program)
+        .funcs
+        .iter()
+        .position(|&f| f == fid)
+        .unwrap_or_else(|| panic!("`{entry_fn}` in roots"));
+    u32::try_from(index).expect("func_index fits u32")
+}
+
+/// Compiles the root package of `program` for the host, packed as `pack`.
+fn compile_root(
+    program: &LinkedMirProgram,
+    pack: Option<&PackMode>,
+    options: &CompileOptions,
+) -> NativeObject {
+    let roots = CompileRoots::root_package(program);
+    baml_cranelift::compile(program, &roots, pack, &TargetTriple::host(), options)
+        .unwrap_or_else(|e| panic!("baml_cranelift::compile failed: {e:?}"))
+}
+
+/// A native executable linked in its own temporary directory.
+struct Exe {
+    dir: tempfile::TempDir,
+    bin: PathBuf,
+}
+
+impl Exe {
+    /// Links `obj` as executable `name`.
+    fn link(name: &str, obj: &NativeObject) -> Self {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let bin = link_executable(dir.path(), name, obj);
+        Self { dir, bin }
+    }
+
+    /// The temporary directory holding the executable.
+    fn dir(&self) -> &Path {
+        self.dir.path()
+    }
+
+    fn run(&self, args: &[&str], envs: &[(&str, &str)]) -> Output {
+        run_binary(&self.bin, args, envs)
+    }
+
+    /// Runs the executable, asserts it exits 0 and returns its trimmed stdout.
+    fn run_ok(&self, args: &[&str], envs: &[(&str, &str)]) -> String {
+        let out = self.run(args, envs);
+        assert!(
+            out.status.success(),
+            "binary `{}` failed with status {:?}\nstdout: {}\nstderr: {}",
+            self.bin.display(),
+            out.status,
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stdout).trim().to_string()
+    }
+}
+
 /// Compiles `source` with `entry_fn` as a single packed executable, runs it,
 /// and returns trimmed stdout (asserting exit status 0).
 fn compile_and_run_single(
@@ -287,37 +389,26 @@ fn compile_and_run_single(
     options: CompileOptions,
 ) -> String {
     let program = link_single_package(source, options.opt_level);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, entry_fn);
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("entry_fn in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).expect("func_index fits u32"),
-        display_name: entry_fn.to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&program, entry_fn, entry_fn)),
         &options,
-    )
-    .expect("baml_cranelift::compile succeeds");
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), entry_fn, &obj);
-    let out = run_binary(&bin, args, envs);
-    assert!(
-        out.status.success(),
-        "binary `{entry_fn}` failed with status {:?}\nstdout: {}\nstderr: {}",
-        out.status,
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
     );
-    String::from_utf8_lossy(&out.stdout).trim().to_string()
+    Exe::link(entry_fn, &obj).run_ok(args, envs)
+}
+
+/// One `#[test]` per BAML test-suite run: `test_name: "suite", [files], [excludes];`
+/// (see [`run_baml_src_test_suite`]).
+macro_rules! baml_src_suites {
+    ($($test:ident: $suite:literal, [$($file:literal),* $(,)?], [$($exclude:literal),* $(,)?];)*) => {
+        $(
+            #[test]
+            fn $test() {
+                let summary = run_baml_src_test_suite($suite, &[$($file),*], &[$($exclude),*]);
+                eprintln!("{}: {summary}", $suite);
+            }
+        )*
+    };
 }
 
 // ============================================================================
@@ -514,16 +605,7 @@ function main_test() -> string throws never {
     `${a1}|${a2}|${msum}|${bres}`
 }
 "#;
-    let out = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            ..CompileOptions::default()
-        },
-    );
+    let out = compile_and_run_single(src, "main_test", &[], &[], O2);
     // a1=15, a2=22, mapped=[3,5,7,9,11] sum=35, bound(7)=42
     assert_eq!(out, "15|22|35|42");
 }
@@ -711,28 +793,14 @@ function main_test() -> int throws never {
 
     // 100% Salsa-free from here!
     let program = decode_and_link(serialized, root_idx, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "main_test");
-    let func_index = roots.funcs.iter().position(|&f| f == target_fid).unwrap();
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "multipkg".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile multipkg");
+        Some(&single(&program, "main_test", "multipkg")),
+        &O2,
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "multipkg", &obj);
-    let out = run_binary(&bin, &[], &[]);
+    let exe = Exe::link("multipkg", &obj);
+    let out = exe.run(&[], &[]);
     assert!(
         out.status.success(),
         "stderr: {}",
@@ -772,44 +840,13 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let greet_fid = find_root_func(&program, "greet");
-    let measure_fid = find_root_func(&program, "measure");
-    let greet_idx =
-        u32::try_from(roots.funcs.iter().position(|&f| f == greet_fid).unwrap()).unwrap();
-    let measure_idx =
-        u32::try_from(roots.funcs.iter().position(|&f| f == measure_fid).unwrap()).unwrap();
+    let pack = subcommands(&program, &[("greet", "greet"), ("measure", "measure")]);
+    let obj = compile_root(&program, Some(&pack), &O2);
 
-    let pack = PackMode::Subcommands(vec![
-        PackTargetSpec {
-            func_index: greet_idx,
-            display_name: "greet".to_string(),
-            subcommand_name: "greet".to_string(),
-        },
-        PackTargetSpec {
-            func_index: measure_idx,
-            display_name: "measure".to_string(),
-            subcommand_name: "measure".to_string(),
-        },
-    ]);
-
-    let obj = baml_cranelift::compile(
-        &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile subcommands");
-
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "cli_app", &obj);
+    let exe = Exe::link("cli_app", &obj);
 
     // (a) Default parameters omitted + --flag value.
-    let out1 = run_binary(&bin, &["greet", "--name", "Ada"], &[]);
+    let out1 = exe.run(&["greet", "--name", "Ada"], &[]);
     assert!(
         out1.status.success(),
         "stderr: {}",
@@ -818,8 +855,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     assert_eq!(String::from_utf8_lossy(&out1.stdout).trim(), "Adax2.");
 
     // (b) Explicit flags including bare bool flag `--excited`.
-    let out2 = run_binary(
-        &bin,
+    let out2 = exe.run(
         &["greet", "--name", "Bob", "--times", "5", "--excited"],
         &[],
     );
@@ -831,8 +867,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
     assert_eq!(String::from_utf8_lossy(&out2.stdout).trim(), "Bobx5!");
 
     // (c) `--json-args` JSON object payload.
-    let out3 = run_binary(
-        &bin,
+    let out3 = exe.run(
         &[
             "greet",
             "--json-args",
@@ -849,11 +884,7 @@ function measure(t: Temp, scale: int = 1) -> float throws never {
 
     // (d) Custom `implements baml.FromJson` hook invoked during CLI arg parsing!
     // Input `{"c": 25.0}` -> FromJson adds +100.0 -> celsius = 125.0 -> * 2 = 250.0.
-    let out4 = run_binary(
-        &bin,
-        &["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"],
-        &[],
-    );
+    let out4 = exe.run(&["measure", "--t", r#"{"c": 25.0}"#, "--scale", "2"], &[]);
     assert!(
         out4.status.success(),
         "custom FromJson failed:\nstdout: {}\nstderr: {}",
@@ -924,25 +955,11 @@ function main_test() -> string throws never {
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O2_CHECKED,
     );
 
     // Also verify Release profile under `BAML_GC_STRESS=1`.
-    let out_release = compile_and_run_single(
-        src,
-        "main_test",
-        &[],
-        &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Release,
-            ..CompileOptions::default()
-        },
-    );
+    let out_release = compile_and_run_single(src, "main_test", &[], &[("BAML_GC_STRESS", "1")], O2);
 
     // kept i = 0, 30, 60, 90, 120 (count = 5)
     // for each i: kn.id + kn.items[0] + kn.items[3] = i + i + (i + 3) = 3*i + 3
@@ -997,11 +1014,7 @@ function main_test() -> string {
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O2_CHECKED,
     );
     assert_eq!(
         out,
@@ -1055,12 +1068,7 @@ function f3(m: Mode) -> int throws never {
         display_name: "det".to_string(),
     };
     let target = TargetTriple::host();
-    let opts = CompileOptions {
-        opt_level: OptLevel::Two,
-        profile: RuntimeProfile::Release,
-        emit_clif: false,
-        emit_disassembly: false,
-    };
+    let opts = O2;
 
     let obj1 =
         baml_cranelift::compile(&program, &roots, Some(&pack), &target, &opts).expect("compile 1");
@@ -1135,11 +1143,7 @@ function outer_caller(rounds: int) -> string throws never {
             "outer_caller",
             &["--rounds", "10"],
             &[("BAML_GC_STRESS", "1")],
-            CompileOptions {
-                opt_level: OptLevel::Two,
-                profile,
-                ..CompileOptions::default()
-            },
+            CompileOptions { profile, ..O2 },
         );
         assert_eq!(
             out, "outer_survivor|outer_survivor|22|2|Heavy(0:cb0:cb0_24)|Heavy(9:cb9:cb9_33)",
@@ -1198,11 +1202,7 @@ function main_test() -> string throws baml.json.DecodeError | baml.json.ParseErr
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O2_CHECKED,
     );
     assert_eq!(out, r#"41|10|{"inner":{"n":41},"extra":10}"#);
 }
@@ -1257,48 +1257,21 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_ok = find_root_func(&program, "shift_and_fmod_test");
-    let f_div = find_root_func(&program, "trigger_div_by_zero");
-    let f_sh = find_root_func(&program, "trigger_neg_shift");
-
-    let idx_of = |fid| u32::try_from(roots.funcs.iter().position(|&f| f == fid).unwrap()).unwrap();
-    let pack = PackMode::Subcommands(vec![
-        PackTargetSpec {
-            func_index: idx_of(f_ok),
-            display_name: "ok".to_string(),
-            subcommand_name: "ok".to_string(),
-        },
-        PackTargetSpec {
-            func_index: idx_of(f_div),
-            display_name: "div".to_string(),
-            subcommand_name: "div".to_string(),
-        },
-        PackTargetSpec {
-            func_index: idx_of(f_sh),
-            display_name: "sh".to_string(),
-            subcommand_name: "sh".to_string(),
-        },
-    ]);
-
-    let obj = baml_cranelift::compile(
+    let pack = subcommands(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile edge cases");
+        &[
+            ("shift_and_fmod_test", "ok"),
+            ("trigger_div_by_zero", "div"),
+            ("trigger_neg_shift", "sh"),
+        ],
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "edge_cases", &obj);
+    let obj = compile_root(&program, Some(&pack), &O2);
+
+    let exe = Exe::link("edge_cases", &obj);
 
     // (a) Shifts >= 64 + float `% Inf`.
-    let out_ok = run_binary(
-        &bin,
+    let out_ok = exe.run(
         &[
             "ok",
             "--neg_one",
@@ -1321,7 +1294,7 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
     );
 
     // (b) Division-by-zero panic carries a non-empty descriptive message.
-    let out_div = run_binary(&bin, &["div", "--n", "10", "--d", "0"], &[]);
+    let out_div = exe.run(&["div", "--n", "10", "--d", "0"], &[]);
     assert!(!out_div.status.success(), "div by zero must fail");
     let div_err = String::from_utf8_lossy(&out_div.stderr);
     assert!(
@@ -1330,7 +1303,7 @@ function trigger_neg_shift(x: int, s: int) -> int throws never {
     );
 
     // (c) Negative shift count raises a non-empty NegativeBitShift panic.
-    let out_sh = run_binary(&bin, &["sh", "--x", "1", "--s", "-1"], &[]);
+    let out_sh = exe.run(&["sh", "--x", "1", "--s", "-1"], &[]);
     assert!(!out_sh.status.success(), "negative shift must fail");
     let sh_err = String::from_utf8_lossy(&out_sh.stderr);
     assert!(
@@ -1402,25 +1375,11 @@ function main_alloc_gc() -> int throws never {
 
     // 1. Deep tail recursion (200,000 frames) at O2 + verify CLIF emits `return_call`.
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_deep = find_root_func(&program, "main_deep");
-    let deep_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_deep).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: deep_idx,
-            display_name: "main_deep".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Release,
-            emit_clif: true,
-            emit_disassembly: false,
-        },
-    )
-    .expect("compile tail-call deep recursion");
+        Some(&single(&program, "main_deep", "main_deep")),
+        &O2_CLIF,
+    );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     assert!(
@@ -1428,9 +1387,8 @@ function main_alloc_gc() -> int throws never {
         "expected Cranelift `return_call` in CLIF for tail-recursive functions"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "tail_deep", &obj);
-    let out = run_binary(&bin, &[], &[]);
+    let exe = Exe::link("tail_deep", &obj);
+    let out = exe.run(&[], &[]);
     assert!(
         out.status.success(),
         "tail_deep failed: {}",
@@ -1451,11 +1409,7 @@ function main_alloc_gc() -> int throws never {
         "main_alloc_gc",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O2_CHECKED,
     );
     assert_eq!(gc_out, "1425");
 }
@@ -1560,11 +1514,7 @@ function main_test() -> string throws never {
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Zero,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O0_CHECKED,
     );
     assert_eq!(out_o0_stress, expected);
 
@@ -1574,35 +1524,17 @@ function main_test() -> string throws never {
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O2_CHECKED,
     );
     assert_eq!(out_stress, expected);
 
     // Also run under Release profile + inspect CLIF to confirm `tail` call conv and unboxed scalar signatures.
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Release,
-            emit_clif: true,
-            emit_disassembly: false,
-        },
-    )
-    .expect("compile unboxed direct calls");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CLIF,
+    );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     // Confirm `tail` calling convention and unboxed scalar signatures vs boxed defaulted/union params.
@@ -1623,9 +1555,8 @@ function main_test() -> string throws never {
         "expected `(i64, i64) -> i64 tail` (boxed union param) for `with_union` in CLIF"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "unboxed_release", &obj);
-    let out = run_binary(&bin, &[], &[]);
+    let exe = Exe::link("unboxed_release", &obj);
+    let out = exe.run(&[], &[]);
     assert!(
         out.status.success(),
         "unboxed_release failed: {}",
@@ -1711,36 +1642,18 @@ function main_test() -> string throws never {
         "main_test",
         &[],
         &[("BAML_GC_STRESS", "1")],
-        CompileOptions {
-            opt_level: OptLevel::Zero,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
+        O0_CHECKED,
     );
     assert_eq!(out_o0, expected);
 
     // Run at O2 + Checked profile + GC stress AND verify CLIF emits `return_call`
     // for the >6-slot self-recursive function.
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            emit_clif: true,
-            emit_disassembly: false,
-        },
-    )
-    .expect("compile stack-arg tail call test");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED_CLIF,
+    );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     assert!(
@@ -1748,9 +1661,8 @@ function main_test() -> string throws never {
         "expected self-recursive `return_call` in CLIF for stack-arg function"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "stack_arg_tail", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("stack_arg_tail", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "stack_arg_tail failed: {}",
@@ -1806,25 +1718,11 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            emit_clif: true,
-            emit_disassembly: false,
-        },
-    )
-    .expect("compile Equals hook test");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED_CLIF,
+    );
 
     let clif = obj.clif.as_deref().expect("CLIF emitted");
     // `CustomKey.eq` keeps boxed class params (4 x i64) and unboxes `bool` return (`-> i8 tail`).
@@ -1833,9 +1731,8 @@ function main_test() -> string throws never {
         "expected `(i64, i64, i64, i64) -> i8 tail` signature for `CustomKey.eq` in CLIF"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "equals_hook", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("equals_hook", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "equals_hook failed: {}",
@@ -2231,34 +2128,15 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "main_test");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main_test".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&program, "main_test", "main_test")),
         &CompileOptions::default(),
-    )
-    .expect("compile sleep timers");
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "sleep_timers", &obj);
+    );
+    let exe = Exe::link("sleep_timers", &obj);
 
     let t0 = std::time::Instant::now();
-    let out = run_binary(
-        &bin,
-        &[],
-        &[("BAML_WORKERS", "4"), ("BAML_TELEMETRY", "off")],
-    );
+    let out = exe.run(&[], &[("BAML_WORKERS", "4"), ("BAML_TELEMETRY", "off")]);
     let elapsed = t0.elapsed();
     assert!(
         out.status.success(),
@@ -2520,33 +2398,17 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "main_test");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main_test".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&program, "main_test", "main_test")),
         &CompileOptions::default(),
-    )
-    .expect("compile 10k stress");
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "stress_10k", &obj);
+    let exe = Exe::link("stress_10k", &obj);
 
     // 1. Full 10,000 spawn/await tasks across 8 workers (20 waves x 500 = 10,000 tasks).
     let expected_10k = (20i64 * (500 * 499 / 2)).to_string();
-    let out_norm = run_binary(
-        &bin,
+    let out_norm = exe.run(
         &["--waves", "20", "--per_wave", "500"],
         &[("BAML_WORKERS", "8"), ("BAML_TELEMETRY", "off")],
     );
@@ -2562,8 +2424,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
     );
 
     // 2. Same 10,000 tasks under `BAML_MIGRATE_STRESS=1` across 4 workers!
-    let out_mig = run_binary(
-        &bin,
+    let out_mig = exe.run(
         &["--waves", "20", "--per_wave", "500"],
         &[
             ("BAML_WORKERS", "4"),
@@ -2584,8 +2445,7 @@ function main_test(waves: int, per_wave: int) -> int throws never {
 
     // 3. Aggressive `BAML_GC_STRESS=1` + `BAML_MIGRATE_STRESS=1` combined (GC on every alloc!).
     let expected_gc = (4i64 * (40 * 39 / 2)).to_string();
-    let out_gc = run_binary(
-        &bin,
+    let out_gc = exe.run(
         &["--waves", "4", "--per_wave", "40"],
         &[
             ("BAML_WORKERS", "4"),
@@ -2694,30 +2554,15 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::default());
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "main_test");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).expect("func_index fits u32"),
-        display_name: "single_worker_preempt".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&program, "main_test", "single_worker_preempt")),
         &CompileOptions::default(),
-    )
-    .expect("compile single_worker_preempt");
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "single_worker_preempt", &obj);
+    );
+    let exe = Exe::link("single_worker_preempt", &obj);
 
     let t0 = std::time::Instant::now();
-    let mut child = std::process::Command::new(&bin)
+    let mut child = std::process::Command::new(&exe.bin)
         .env("BAML_WORKERS", "1")
         .env("BAML_TELEMETRY", "off")
         .stdout(std::process::Stdio::piped())
@@ -2776,15 +2621,7 @@ function main_test() -> int throws never {
 }
 "#;
     let pure_prog = link_single_package(pure_src, OptLevel::Two);
-    let pure_roots = CompileRoots::root_package(&pure_prog);
-    let pure_obj = baml_cranelift::compile(
-        &pure_prog,
-        &pure_roots,
-        None,
-        &TargetTriple::host(),
-        &CompileOptions::default(),
-    )
-    .expect("compile pure spawn+sleep");
+    let pure_obj = compile_root(&pure_prog, None, &CompileOptions::default());
     assert!(
         !pure_obj.needs_io_runtime,
         "pure compute + spawn + sleep must set needs_io_runtime == false"
@@ -2804,36 +2641,20 @@ function main_test(path: string) -> string throws baml.errors.Io | baml.errors.P
 }
 "#;
     let io_prog = link_single_package(io_src, OptLevel::Two);
-    let io_roots = CompileRoots::root_package(&io_prog);
-    let target_fid = find_root_func(&io_prog, "main_test");
-    let func_index = io_roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main_test".to_string(),
-    };
-    let io_obj = baml_cranelift::compile(
+    let io_obj = compile_root(
         &io_prog,
-        &io_roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&io_prog, "main_test", "main_test")),
         &CompileOptions::default(),
-    )
-    .expect("compile async I/O program");
+    );
     assert!(
         io_obj.needs_io_runtime,
         "program calling baml.fs/baml.sys.shell must set needs_io_runtime == true"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "io_test", &io_obj);
-    let scratch_file = tmp.path().join("sample.txt");
+    let exe = Exe::link("io_test", &io_obj);
+    let scratch_file = exe.dir().join("sample.txt");
 
-    let out = run_binary(
-        &bin,
+    let out = exe.run(
         &["--path", scratch_file.to_str().unwrap()],
         &[("BAML_WORKERS", "4"), ("BAML_GC_STRESS", "1")],
     );
@@ -2938,30 +2759,15 @@ function main_test() -> string throws baml.errors.InvalidArgument {
 }
 "#;
     let prog = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&prog);
-    let target_fid = find_root_func(&prog, "main_test");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main_test".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &prog,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&prog, "main_test", "main_test")),
         &CompileOptions::default(),
-    )
-    .expect("compile correctness regression fixture");
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "correctness_fixes_test", &obj);
+    let exe = Exe::link("correctness_fixes_test", &obj);
 
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "correctness_fixes_test failed:\nstdout: {}\nstderr: {}",
@@ -3122,30 +2928,15 @@ function main() -> string throws never {
 }
 "#;
     let prog = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&prog);
-    let target_fid = find_root_func(&prog, "main");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &prog,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&prog, "main", "main")),
         &CompileOptions::default(),
-    )
-    .expect("compile user panic parity fixture");
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "user_panic_parity_test", &obj);
+    let exe = Exe::link("user_panic_parity_test", &obj);
 
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "user_panic_parity_test failed:\nstdout: {}\nstderr: {}",
@@ -3216,30 +3007,15 @@ function main() -> string throws never {
 }
 "#;
     let prog = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&prog);
-    let target_fid = find_root_func(&prog, "main");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "main".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &prog,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&prog, "main", "main")),
         &CompileOptions::default(),
-    )
-    .expect("compile cleanup + pure-BAML array callbacks fixture");
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "cleanup_and_array_cb_test", &obj);
+    let exe = Exe::link("cleanup_and_array_cb_test", &obj);
 
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "cleanup_and_array_cb_test failed:\nstdout: {}\nstderr: {}",
@@ -3772,25 +3548,11 @@ impl baml_bindings::Counter::Rust for Counter {
 
     // 5. Link MIR + compile BAML -> `program.o` via `baml_cranelift`.
     let prog = decode_and_link(serialized, root_idx, OptLevel::Two);
-    let roots = CompileRoots::root_package(&prog);
-    let target_fid = find_root_func(&prog, "run_entry");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("run_entry in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).unwrap(),
-        display_name: "run_entry".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &prog,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&prog, "run_entry", "run_entry")),
         &CompileOptions::default(),
-    )
-    .expect("baml_cranelift::compile succeeds for BEP-092 program");
+    );
 
     // 6. Link `program.o` + `libbep092_glue_bundle.a` + `libbex2_runtime.a` with `cc` and execute!
     let obj_path = tmp.path().join("bep092_prog.o");
@@ -4065,33 +3827,19 @@ function main_test() -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile stdlib core parity test");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
     assert!(
         !obj.needs_io_runtime,
         "non-I/O stdlib namespaces must NOT require Tokio / async I/O stdlib crates"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "stdlib_core_parity", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("stdlib_core_parity", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "stdlib_core_parity failed:\nstdout: {}\nstderr: {}",
@@ -4425,24 +4173,11 @@ function main_test(glob_dir: string, zip_file: string, tgz_file: string, out_dir
 "##;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile stdlib data/glob/archive parity test");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
     // `test_glob_archive` reads the sample archive files via `baml.fs.open`,
     // which links `std_fs`.
@@ -4719,33 +4454,19 @@ function main_test(url: string) -> string throws never {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let roots = CompileRoots::root_package(&program);
-    let f_main = find_root_func(&program, "main_test");
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile ws e2e test");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
     assert!(
         obj.needs_io_runtime,
         "baml.ws must set needs_io_runtime = true"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "stdlib_ws_echo", &obj);
-    let out = run_binary(&bin, &["--url", &url], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("stdlib_ws_echo", &obj);
+    let out = exe.run(&["--url", &url], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "stdlib_ws_echo failed:\nstdout: {}\nstderr: {}",
@@ -4838,28 +4559,14 @@ function main_test() -> int throws never {
         has_inlined_string_len,
         "expected inlined `Rvalue::Heap(InlineHeapOp::Pure(PureHeapOp::StringLen))` in `main_test` at OptLevel::Two"
     );
-
-    let roots = CompileRoots::root_package(&program);
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile e2e_trust_me_bro");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "trust_me_bro", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("trust_me_bro", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "trust_me_bro failed:\nstdout: {}\nstderr: {}",
@@ -4891,7 +4598,6 @@ function main_test() -> int throws never {
 
     let program = link_single_package(src, OptLevel::Two);
     let f_measure = find_root_func(&program, "measure");
-    let f_main = find_root_func(&program, "main_test");
 
     // Verify stdlib `baml.String.length`, `baml.String.byte_length`, and
     // `baml.Array.at` (`PureHeapOp::ArrayAt`) all inline straight into
@@ -4927,28 +4633,14 @@ function main_test() -> int throws never {
             && has_op(InlineHeapOp::Pure(PureHeapOp::ArrayAt)),
         "expected inlined `PureHeapOp::StringLen`, `PureHeapOp::StringByteLen`, and `PureHeapOp::ArrayAt` in `measure`"
     );
-
-    let roots = CompileRoots::root_package(&program);
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile e2e_stdlib_heap_op_inlines_at_o2");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "stdlib_heap_op_inline", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("stdlib_heap_op_inline", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "stdlib_heap_op_inline failed:\nstdout: {}\nstderr: {}",
@@ -5027,33 +4719,19 @@ function main_test() -> string {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let f_main = find_root_func(&program, "main_test");
-    let roots = CompileRoots::root_package(&program);
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile e2e_scalar_unary_ops_and_union_operators");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
     assert!(
         !obj.needs_io_runtime,
         "scalar UnaryOps, union/user operators, baml.sys.argv, baml.json.parse, and Bigint.to_int must stay Tokio-free"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "scalar_unary_union_ops", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("scalar_unary_union_ops", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "scalar_unary_union_ops failed:\nstdout: {}\nstderr: {}",
@@ -5245,33 +4923,19 @@ function main_test() -> string {
 "#;
 
     let program = link_single_package(src, OptLevel::Two);
-    let f_main = find_root_func(&program, "main_test");
-    let roots = CompileRoots::root_package(&program);
-    let main_idx = u32::try_from(roots.funcs.iter().position(|&f| f == f_main).unwrap()).unwrap();
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&PackMode::Single {
-            func_index: main_idx,
-            display_name: "main_test".to_string(),
-        }),
-        &TargetTriple::host(),
-        &CompileOptions {
-            opt_level: OptLevel::Two,
-            profile: RuntimeProfile::Checked,
-            ..CompileOptions::default()
-        },
-    )
-    .expect("compile e2e_remaining_five_heap_ops");
+        Some(&single(&program, "main_test", "main_test")),
+        &O2_CHECKED,
+    );
 
     assert!(
         !obj.needs_io_runtime,
         "all 5 remaining non-host HeapOps and DefaultHasher must stay 100% Tokio-free"
     );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "remaining_five_heap_ops", &obj);
-    let out = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link("remaining_five_heap_ops", &obj);
+    let out = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         out.status.success(),
         "remaining_five_heap_ops failed:\nstdout: {}\nstderr: {}",
@@ -7082,29 +6746,18 @@ function __cranelift_run_tests() -> string {{
 
     let options = CompileOptions::default();
     let program = decode_and_link(serialized, root_idx, options.opt_level);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "__cranelift_run_tests");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("__cranelift_run_tests in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).expect("func_index fits u32"),
-        display_name: "__cranelift_run_tests".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(
+            &program,
+            "__cranelift_run_tests",
+            "__cranelift_run_tests",
+        )),
         &options,
-    )
-    .unwrap_or_else(|e| panic!("baml_cranelift::compile failed for `{suite_name}`: {e:?}"));
+    );
 
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), suite_name, &obj);
-    let output = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    let exe = Exe::link(suite_name, &obj);
+    let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     #[cfg(unix)]
     let sig_info = {
         use std::os::unix::process::ExitStatusExt;
@@ -7123,159 +6776,85 @@ function __cranelift_run_tests() -> string {{
     String::from_utf8_lossy(&output.stdout).trim().to_string()
 }
 
-#[test]
-fn e2e_baml_suite_reflect_type_of() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_type_of",
-        &["ns_reflect_type_of/reflect_type_of.baml"],
-        &[],
-    );
-    eprintln!("ns_reflect_type_of: {summary}");
-}
+baml_src_suites! {
+    e2e_baml_suite_reflect_type_of: "ns_reflect_type_of",
+        ["ns_reflect_type_of/reflect_type_of.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_reflect_type_of_generic() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_type_of_generic",
-        &["ns_reflect_type_of_generic/reflect_type_of_generic.baml"],
-        &[],
-    );
-    eprintln!("ns_reflect_type_of_generic: {summary}");
-}
+    e2e_baml_suite_reflect_type_of_generic: "ns_reflect_type_of_generic",
+        ["ns_reflect_type_of_generic/reflect_type_of_generic.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_type_kinds() {
-    let summary = run_baml_src_test_suite(
-        "ns_type_kinds",
-        &["ns_type_kinds/type_kinds.baml"],
+    e2e_baml_suite_type_kinds: "ns_type_kinds",
+        ["ns_type_kinds/type_kinds.baml"],
         // Dynamic reflection tests (`Enum.new`, `Class.new`, `Package.compile`) are deferred.
-        &[
+        [
             "*runtime_package_*",
             "*enum_rebuilt_from_reflected_rows_keeps_skip*",
             "*nested_views_of_a_runtime_type_keep_its_definitions*",
             "*map_key_type_view_keeps_runtime_definitions*",
-        ],
-    );
-    eprintln!("ns_type_kinds: {summary}");
-}
+        ];
 
-#[test]
-fn e2e_baml_suite_reflect_type_method() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_type_method",
-        &[
+    e2e_baml_suite_reflect_type_method: "ns_reflect_type_method",
+        [
             "ns_reflect_type_method/reflect_type_method.baml",
             "ns_reflect_type_method/ns_models/models.baml",
         ],
         // Dynamic `Class.builder` test is deferred.
-        &["*class.Builder.type()*"],
-    );
-    eprintln!("ns_reflect_type_method: {summary}");
-}
+        ["*class.Builder.type()*"];
 
-#[test]
-fn e2e_baml_suite_reflect_instantiate() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_instantiate",
-        &["ns_reflect_instantiate/reflect_instantiate.baml"],
+    e2e_baml_suite_reflect_instantiate: "ns_reflect_instantiate",
+        ["ns_reflect_instantiate/reflect_instantiate.baml"],
         // Dynamic `Class.new` / `Enum.new` tests are deferred.
-        &[
+        [
             "*instantiate builds a class created at runtime*",
             "*value_of works on an enum created at runtime*",
-        ],
-    );
-    eprintln!("ns_reflect_instantiate: {summary}");
-}
+        ];
 
-#[test]
-fn e2e_baml_suite_reflect_shadowing() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_shadowing",
-        &["ns_reflect_shadowing/main.baml"],
-        &[],
-    );
-    eprintln!("ns_reflect_shadowing: {summary}");
-}
+    e2e_baml_suite_reflect_shadowing: "ns_reflect_shadowing",
+        ["ns_reflect_shadowing/main.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_tuples_reflection() {
-    let summary = run_baml_src_test_suite(
-        "ns_tuples_reflection",
-        &["ns_tuples/reflection.baml"],
+    e2e_baml_suite_tuples_reflection: "ns_tuples_reflection",
+        ["ns_tuples/reflection.baml"],
         // Dynamic `Class.new` / `Interface.implementation` tests are deferred.
-        &[
+        [
             "*tuple_to_baml_spells_nested_runtime_classes*",
             "*witness_*",
             "*non_equivalent_same_name_classes_in_tuple_slots_fail_before_render*",
             "*equivalent_same_name_classes_behind_tuple_fields_still_render*",
             "*open_interface_in_a_tuple_slot_is_rejected*",
-        ],
-    );
-    eprintln!("ns_tuples_reflection: {summary}");
-}
+        ];
 
-#[test]
-fn e2e_baml_suite_tuples() {
-    let summary = run_baml_src_test_suite(
-        "ns_tuples",
-        &[
+    e2e_baml_suite_tuples: "ns_tuples",
+        [
             "ns_tuples/tuples.baml",
             "ns_tuples/patterns.baml",
             "ns_tuples/recursive_aliases.baml",
             "ns_tuples/element_tests.baml",
         ],
         // `baml.sap` is not supported in native builds yet.
-        &["*tuple_sap_parse*"],
-    );
-    eprintln!("ns_tuples: {summary}");
-}
+        ["*tuple_sap_parse*"];
 
-#[test]
-fn e2e_baml_suite_list_map_spread() {
-    let summary = run_baml_src_test_suite(
-        "ns_list_map_spread",
-        &["ns_list_map_spread/list_map_spread.baml"],
-        &[],
-    );
-    eprintln!("ns_list_map_spread: {summary}");
-}
+    e2e_baml_suite_list_map_spread: "ns_list_map_spread",
+        ["ns_list_map_spread/list_map_spread.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_optional_chain_once() {
-    let summary = run_baml_src_test_suite(
-        "ns_optional_chain_once",
-        &["ns_optional_chain_once/once.baml"],
-        &[],
-    );
-    eprintln!("ns_optional_chain_once: {summary}");
-}
+    e2e_baml_suite_optional_chain_once: "ns_optional_chain_once",
+        ["ns_optional_chain_once/once.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_match_guard_writes() {
-    let summary = run_baml_src_test_suite(
-        "ns_match_guard_writes",
-        &["ns_match_guard_writes/guard_writes.baml"],
-        &[],
-    );
-    eprintln!("ns_match_guard_writes: {summary}");
-}
+    e2e_baml_suite_match_guard_writes: "ns_match_guard_writes",
+        ["ns_match_guard_writes/guard_writes.baml"],
+        [];
 
-#[test]
-fn e2e_baml_suite_type_reflection() {
-    let summary = run_baml_src_test_suite(
-        "ns_type_reflection",
-        &["ns_type_reflection/type_reflection.baml"],
+    e2e_baml_suite_type_reflection: "ns_type_reflection",
+        ["ns_type_reflection/type_reflection.baml"],
         // These 4 tests call `ai.internal.get_return_type` (LLM package, not `reflect.*`).
-        &["*eq_type_values_*", "*neq_type_values_*"],
-    );
-    eprintln!("ns_type_reflection: {summary}");
-}
+        ["*eq_type_values_*", "*neq_type_values_*"];
 
-#[test]
-fn e2e_baml_suite_reflect_call_any_and_signature() {
-    let summary = run_baml_src_test_suite(
-        "ns_reflect_call_any_phase1",
-        &[
+    e2e_baml_suite_reflect_call_any_and_signature: "ns_reflect_call_any_phase1",
+        [
             "ns_reflect_call_any_phase1/ns_call_any_absent_optional_fires_callee_default/call_any_absent_optional_fires_callee_default.baml",
             "ns_reflect_call_any_phase1/ns_call_any_accepts_a_value_of_a_literal_type/call_any_accepts_a_value_of_a_literal_type.baml",
             "ns_reflect_call_any_phase1/ns_call_any_accepts_a_variant_of_its_variant_type/call_any_accepts_a_variant_of_its_variant_type.baml",
@@ -7306,12 +6885,10 @@ fn e2e_baml_suite_reflect_call_any_and_signature() {
             "ns_reflect_call_any_phase1/ns_signature_reports_types_and_param_split/signature_reports_types_and_param_split.baml",
         ],
         // These 2 tests invoke `@render_prompt` (LLM `ai` package prompt renderer, not `reflect.*`).
-        &[
+        [
             "*call_any_still_invokes_a_non_generic_companion*",
             "*get_function_still_extracts_a_non_generic_companion*",
-        ],
-    );
-    eprintln!("ns_reflect_call_any_phase1: {summary}");
+        ];
 }
 
 #[test]
@@ -7445,227 +7022,108 @@ function main_test() -> string {
 // Broad Type-System & Reflection Native AOT Suites (via `testing.registry()`)
 // ============================================================================
 
-#[test]
-fn e2e_baml_typesys_class_type_args_at_runtime() {
-    let summary = run_baml_src_test_suite(
-        "ns_class_type_args_at_runtime",
-        &["ns_class_type_args_at_runtime/class_type_args_at_runtime.baml"],
-        &[],
-    );
-    eprintln!("ns_class_type_args_at_runtime: {summary}");
-}
+baml_src_suites! {
+    e2e_baml_typesys_class_type_args_at_runtime: "ns_class_type_args_at_runtime",
+        ["ns_class_type_args_at_runtime/class_type_args_at_runtime.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_generic_match_rigid() {
-    let summary = run_baml_src_test_suite(
-        "ns_generic_match_rigid",
-        &["ns_generic_match_rigid/generic_match_rigid.baml"],
-        &[],
-    );
-    eprintln!("ns_generic_match_rigid: {summary}");
-}
+    e2e_baml_typesys_generic_match_rigid: "ns_generic_match_rigid",
+        ["ns_generic_match_rigid/generic_match_rigid.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_generic_match_subtype() {
-    let summary = run_baml_src_test_suite(
-        "ns_generic_match_subtype",
-        &["ns_generic_match_subtype/generic_match_subtype.baml"],
-        &[],
-    );
-    eprintln!("ns_generic_match_subtype: {summary}");
-}
+    e2e_baml_typesys_generic_match_subtype: "ns_generic_match_subtype",
+        ["ns_generic_match_subtype/generic_match_subtype.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_generic_match_typevar() {
-    let summary = run_baml_src_test_suite(
-        "ns_generic_match_typevar",
-        &["ns_generic_match_typevar/generic_match_typevar.baml"],
-        &[],
-    );
-    eprintln!("ns_generic_match_typevar: {summary}");
-}
+    e2e_baml_typesys_generic_match_typevar: "ns_generic_match_typevar",
+        ["ns_generic_match_typevar/generic_match_typevar.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_literal_pattern_membership() {
-    let summary = run_baml_src_test_suite(
-        "ns_literal_pattern_membership",
-        &["ns_literal_pattern_membership/literal_pattern_membership.baml"],
-        &[],
-    );
-    eprintln!("ns_literal_pattern_membership: {summary}");
-}
+    e2e_baml_typesys_literal_pattern_membership: "ns_literal_pattern_membership",
+        ["ns_literal_pattern_membership/literal_pattern_membership.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_match_container_types() {
-    let summary = run_baml_src_test_suite(
-        "ns_match_container_types",
-        &["ns_match_container_types/match_container_types.baml"],
-        &[],
-    );
-    eprintln!("ns_match_container_types: {summary}");
-}
+    e2e_baml_typesys_match_container_types: "ns_match_container_types",
+        ["ns_match_container_types/match_container_types.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_match_enum_types() {
-    let summary = run_baml_src_test_suite(
-        "ns_match_enum_types",
-        &["ns_match_enum_types/match_enum_types.baml"],
-        &[],
-    );
-    eprintln!("ns_match_enum_types: {summary}");
-}
+    e2e_baml_typesys_match_enum_types: "ns_match_enum_types",
+        ["ns_match_enum_types/match_enum_types.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_match_types() {
-    let summary =
-        run_baml_src_test_suite("ns_match_types", &["ns_match_types/match_types.baml"], &[]);
-    eprintln!("ns_match_types: {summary}");
-}
+    e2e_baml_typesys_match_types: "ns_match_types",
+        ["ns_match_types/match_types.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_match_union_typevar() {
-    let summary = run_baml_src_test_suite(
-        "ns_match_union_typevar",
-        &["ns_match_union_typevar/match_union_typevar.baml"],
-        &[],
-    );
-    eprintln!("ns_match_union_typevar: {summary}");
-}
+    e2e_baml_typesys_match_union_typevar: "ns_match_union_typevar",
+        ["ns_match_union_typevar/match_union_typevar.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_recursive_alias_membership() {
-    let summary = run_baml_src_test_suite(
-        "ns_recursive_alias_membership",
-        &["ns_recursive_alias_membership/recursive_alias_membership.baml"],
-        &[],
-    );
-    eprintln!("ns_recursive_alias_membership: {summary}");
-}
+    e2e_baml_typesys_recursive_alias_membership: "ns_recursive_alias_membership",
+        ["ns_recursive_alias_membership/recursive_alias_membership.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_scoped_type_bindings() {
-    let summary = run_baml_src_test_suite(
-        "ns_scoped_type_bindings",
-        &[
+    e2e_baml_typesys_scoped_type_bindings: "ns_scoped_type_bindings",
+        [
             "ns_scoped_type_bindings/ns_unreflect_call/unreflect_call.baml",
             "ns_scoped_type_bindings/ns_unreflect_word/unreflect_word.baml",
             "ns_scoped_type_bindings/scoped_type_bindings.baml",
         ],
         // Dynamic `reflect.Class._new` test is deferred.
-        &["*an agent spec takes a scoped runtime type*"],
-    );
-    eprintln!("ns_scoped_type_bindings: {summary}");
-}
+        ["*an agent spec takes a scoped runtime type*"];
 
-#[test]
-fn e2e_baml_typesys_type_value_narrowing() {
-    let summary = run_baml_src_test_suite(
-        "ns_type_value_narrowing",
-        &["ns_type_value_narrowing/type_value_narrowing.baml"],
-        &[],
-    );
-    eprintln!("ns_type_value_narrowing: {summary}");
-}
+    e2e_baml_typesys_type_value_narrowing: "ns_type_value_narrowing",
+        ["ns_type_value_narrowing/type_value_narrowing.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_unit_type() {
-    let summary = run_baml_src_test_suite(
-        "ns_unit_type",
-        &["ns_unit_type/unit_type.baml"],
+    e2e_baml_typesys_unit_type: "ns_unit_type",
+        ["ns_unit_type/unit_type.baml"],
         // 1 dynamic `Package.compile` test (deferred) + 2 explicit `r.cleanup(); r.cleanup()`
         // tests tracking pre-existing AOT `baml.Cleanup` idempotency bug (runs 3x under GC stress).
-        &[
+        [
             "*a compiled package's tests are members of their declared type*",
             "*cleanup declared with a null return is the finalizer and runs once*",
             "*cleanup declared with an alias of the unit type is the finalizer too*",
-        ],
-    );
-    eprintln!("ns_unit_type: {summary}");
-}
+        ];
 
-#[test]
-fn e2e_baml_typesys_function_union_members() {
-    let summary = run_baml_src_test_suite(
-        "ns_function_union_members",
-        &["ns_function_union_members/function_union_members.baml"],
-        &[],
-    );
-    eprintln!("ns_function_union_members: {summary}");
-}
+    e2e_baml_typesys_function_union_members: "ns_function_union_members",
+        ["ns_function_union_members/function_union_members.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_future_types() {
-    let summary = run_baml_src_test_suite(
-        "ns_future_types",
-        &["ns_future_types/future_types.baml"],
-        &[],
-    );
-    eprintln!("ns_future_types: {summary}");
-}
+    e2e_baml_typesys_future_types: "ns_future_types",
+        ["ns_future_types/future_types.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_interfaces_associated_types() {
-    let summary = run_baml_src_test_suite(
-        "ns_interfaces_associated_types",
-        &["ns_interfaces_associated_types/interfaces_associated_types.baml"],
-        &[],
-    );
-    eprintln!("ns_interfaces_associated_types: {summary}");
-}
+    e2e_baml_typesys_interfaces_associated_types: "ns_interfaces_associated_types",
+        ["ns_interfaces_associated_types/interfaces_associated_types.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_interfaces_class_generics() {
-    let summary = run_baml_src_test_suite(
-        "ns_interfaces_class_generics",
-        &["ns_interfaces_class_generics/interfaces_class_generics.baml"],
-        &[],
-    );
-    eprintln!("ns_interfaces_class_generics: {summary}");
-}
+    e2e_baml_typesys_interfaces_class_generics: "ns_interfaces_class_generics",
+        ["ns_interfaces_class_generics/interfaces_class_generics.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_bound_method_assignment() {
-    let summary = run_baml_src_test_suite(
-        "ns_bound_method_assignment",
-        &["ns_bound_method_assignment/main.baml"],
-        &[],
-    );
-    eprintln!("ns_bound_method_assignment: {summary}");
-}
+    e2e_baml_typesys_bound_method_assignment: "ns_bound_method_assignment",
+        ["ns_bound_method_assignment/main.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_generic_function_values() {
-    let summary = run_baml_src_test_suite(
-        "ns_generic_function_values",
-        &["ns_generic_function_values/generic_function_values.baml"],
-        &[],
-    );
-    eprintln!("ns_generic_function_values: {summary}");
-}
+    e2e_baml_typesys_generic_function_values: "ns_generic_function_values",
+        ["ns_generic_function_values/generic_function_values.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_let_type_bounds() {
-    let summary = run_baml_src_test_suite(
-        "ns_let_type_bounds",
-        &["ns_let_type_bounds/let_type_bounds.baml"],
-        &[
+    e2e_baml_typesys_let_type_bounds: "ns_let_type_bounds",
+        ["ns_let_type_bounds/let_type_bounds.baml"],
+        [
             // Dynamic `reflect.Class.new` (deferred Step 4)
             "a runtime class extracts through a bounded generic function",
-        ],
-    );
-    eprintln!("ns_let_type_bounds: {summary}");
-}
+        ];
 
-#[test]
-fn e2e_baml_typesys_kind_views_as_types() {
-    let summary = run_baml_src_test_suite(
-        "ns_kind_views_as_types",
-        &[
+    e2e_baml_typesys_kind_views_as_types: "ns_kind_views_as_types",
+        [
             "ns_kind_views_as_types/implements_any_type.baml",
             "ns_kind_views_as_types/kind_views_as_types.baml",
             "ns_kind_views_as_types/user_type_views.baml",
         ],
-        &[
+        [
             // Dynamic `reflect.Class.new` / `reflect.Enum.new` / `reflect.Class.builder` / `reflect.Package.compile` (deferred Step 4)
             "a class kind and an array of it are field types",
             "a builder field and a pending union take kinds",
@@ -7675,9 +7133,7 @@ fn e2e_baml_typesys_kind_views_as_types() {
             "a builder field and a pending union take user views",
             "with_types mounts a user view",
             "a user view of int behaves like reflect.Type.of<int>()",
-        ],
-    );
-    eprintln!("ns_kind_views_as_types: {summary}");
+        ];
 }
 
 // ============================================================================
@@ -8057,28 +7513,13 @@ function main_test() -> string {
 
     let options = CompileOptions::default();
     let program = decode_and_link(serialized, root_idx, options.opt_level);
-    let roots = CompileRoots::root_package(&program);
-    let target_fid = find_root_func(&program, "main_test");
-    let func_index = roots
-        .funcs
-        .iter()
-        .position(|&f| f == target_fid)
-        .expect("main_test in roots");
-    let pack = PackMode::Single {
-        func_index: u32::try_from(func_index).expect("func_index fits u32"),
-        display_name: "main_test".to_string(),
-    };
-    let obj = baml_cranelift::compile(
+    let obj = compile_root(
         &program,
-        &roots,
-        Some(&pack),
-        &TargetTriple::host(),
+        Some(&single(&program, "main_test", "main_test")),
         &options,
-    )
-    .expect("compile multi-package reflect test");
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let bin = link_executable(tmp.path(), "reflect_multipkg", &obj);
-    let output = run_binary(&bin, &[], &[("BAML_GC_STRESS", "1")]);
+    );
+    let exe = Exe::link("reflect_multipkg", &obj);
+    let output = exe.run(&[], &[("BAML_GC_STRESS", "1")]);
     assert!(
         output.status.success(),
         "reflect_multipkg failed:\nstdout:\n{}\nstderr:\n{}",
@@ -8095,44 +7536,22 @@ function main_test() -> string {
 // Additional Static Type-System Suites (Aliases, Intersections, Inferred Generics)
 // ============================================================================
 
-#[test]
-fn e2e_baml_typesys_alias_bounds() {
-    let summary = run_baml_src_test_suite(
-        "ns_alias_bounds",
-        &["ns_alias_bounds/alias_bounds.baml"],
-        &[],
-    );
-    eprintln!("ns_alias_bounds: {summary}");
-}
+baml_src_suites! {
+    e2e_baml_typesys_alias_bounds: "ns_alias_bounds",
+        ["ns_alias_bounds/alias_bounds.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_intersection_bounds() {
-    let summary = run_baml_src_test_suite(
-        "ns_intersection_bounds",
-        &["ns_intersection_bounds/intersection_bounds.baml"],
-        &[],
-    );
-    eprintln!("ns_intersection_bounds: {summary}");
-}
+    e2e_baml_typesys_intersection_bounds: "ns_intersection_bounds",
+        ["ns_intersection_bounds/intersection_bounds.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_inferred_generic_type_args() {
-    let summary = run_baml_src_test_suite(
-        "ns_inferred_generic_type_args",
-        &["ns_inferred_generic_type_args/inferred_generic_type_args.baml"],
-        &[],
-    );
-    eprintln!("ns_inferred_generic_type_args: {summary}");
-}
+    e2e_baml_typesys_inferred_generic_type_args: "ns_inferred_generic_type_args",
+        ["ns_inferred_generic_type_args/inferred_generic_type_args.baml"],
+        [];
 
-#[test]
-fn e2e_baml_typesys_optional_chain_type_args() {
-    let summary = run_baml_src_test_suite(
-        "ns_optional_chain_type_args",
-        &["ns_optional_chain_type_args/optional_chain_type_args.baml"],
-        &[],
-    );
-    eprintln!("ns_optional_chain_type_args: {summary}");
+    e2e_baml_typesys_optional_chain_type_args: "ns_optional_chain_type_args",
+        ["ns_optional_chain_type_args/optional_chain_type_args.baml"],
+        [];
 }
 
 // ============================================================================
@@ -8584,17 +8003,14 @@ function main_test() -> string {
 // Universal `baml.ops.Equals` (with `hash`) & Unbounded `map<K, V>` Suites
 // ============================================================================
 
-#[test]
-fn e2e_baml_hash_runtime() {
-    let summary =
-        run_baml_src_test_suite("ns_hash_runtime", &["ns_hash_runtime/hashing.baml"], &[]);
-    eprintln!("ns_hash_runtime: {summary}");
-}
+baml_src_suites! {
+    e2e_baml_hash_runtime: "ns_hash_runtime",
+        ["ns_hash_runtime/hashing.baml"],
+        [];
 
-#[test]
-fn e2e_baml_map_hash() {
-    let summary = run_baml_src_test_suite("ns_map_hash", &["ns_map_hash/map_hash.baml"], &[]);
-    eprintln!("ns_map_hash: {summary}");
+    e2e_baml_map_hash: "ns_map_hash",
+        ["ns_map_hash/map_hash.baml"],
+        [];
 }
 
 #[test]
