@@ -41,8 +41,3 @@ wasmparser = { workspace = true }
 
 [package.metadata.ci]
 wasm_support = true
-
-# Runs the runtime-compile path inside wasm32-unknown-unknown (see the file).
-[[example]]
-name = "wasm_smoke"
-crate-type = [ "cdylib" ]
