@@ -83,6 +83,20 @@ pub(crate) fn imm(x: impl TryInto<i64, Error: std::fmt::Debug>) -> i64 {
     x.try_into().unwrap()
 }
 
+/// An `ExplicitSlot` of `bytes` bytes aligned to `1 << align_shift`.
+pub(crate) fn explicit_slot(
+    b: &mut FunctionBuilder<'_>,
+    bytes: usize,
+    align_shift: u8,
+) -> ir::StackSlot {
+    let bytes = u32::try_from(bytes).expect("stack buffer fits u32");
+    b.create_sized_stack_slot(StackSlotData::new(
+        StackSlotKind::ExplicitSlot,
+        bytes,
+        align_shift,
+    ))
+}
+
 /// Where a heap op checks for a pending exception relative to boxing its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExcCheck {
@@ -390,9 +404,9 @@ mod gc_guard {
         HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
         HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC, LoweredVal, MemFlagsData,
         OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout,
-        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, StackSlotData, StackSlotKind,
-        TYPE_ID_MASK, TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
-        Variable, imm, ir, off, trampoline_sig, types,
+        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK, TruncatedTypeTag,
+        VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir, off,
+        trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -463,8 +477,7 @@ mod gc_guard {
 
     /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
     fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
-        let bytes = u32::try_from(count.max(1) * VALUE_SIZE).expect("stack buffer fits u32");
-        builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 4))
+        super::explicit_slot(builder, count.max(1) * VALUE_SIZE, 4)
     }
 
     /// A `Value` slot for a call's `out` pointer, zeroed because a helper that
@@ -671,11 +684,7 @@ mod gc_guard {
                 }
                 RtRet::Resumable => Called::Val(LoweredVal::Boxed(self.resumable_loop(fref, args))),
                 RtRet::Prepared => {
-                    let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                        StackSlotKind::ExplicitSlot,
-                        u32::try_from(PREPARED_CALL_ARGS_SIZE).unwrap(),
-                        3,
-                    ));
+                    let slot = super::explicit_slot(self.builder, PREPARED_CALL_ARGS_SIZE, 3);
                     let mut raw = expand_rt_args(self.builder, args);
                     raw.push(self.builder.ins().stack_addr(types::I64, slot, 0));
                     let call = self.builder.ins().call(fref, &raw);
@@ -736,11 +745,7 @@ mod gc_guard {
             let sig = self.trampoline_sig_ref();
             let b = &mut *self.builder;
             let mem = MemFlagsData::trusted();
-            let step_slot = b.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                u32::try_from(HOOK_STEP_OUT_SIZE).unwrap(),
-                4,
-            ));
+            let step_slot = super::explicit_slot(b, HOOK_STEP_OUT_SIZE, 4);
             let hook_out_slot = value_array_slot(b, 1);
             let step_addr = b.ins().stack_addr(types::I64, step_slot, 0);
             let hook_out_addr = b.ins().stack_addr(types::I64, hook_out_slot, 0);
@@ -5579,11 +5584,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, imm(max_frame_type_args));
-            let n_frame_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                u32::try_from(WORD_SIZE).unwrap(),
-                3,
-            ));
+            let n_frame_slot = explicit_slot(self.builder, WORD_SIZE, 3);
             let n_frame_ptr = self.builder.ins().stack_addr(types::I64, n_frame_slot, 0);
             (base, cap, n_frame_ptr)
         };
@@ -5680,11 +5681,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<GcVal, UnsupportedMir> {
         let eval_args = self.lower_operands(value_arg_ops, unwind)?;
 
-        let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            8,
-            3,
-        ));
+        let nta_slot = explicit_slot(self.builder, 8, 3);
         let nta_addr = self.builder.ins().stack_addr(types::I64, nta_slot, 0);
 
         let done_bb = self.builder.create_block();
@@ -5869,11 +5866,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.reach.lang.named(NamedType::Hasher),
                     )),
                     Opnd::BinaryOps => {
-                        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                            StackSlotKind::ExplicitSlot,
-                            80,
-                            3,
-                        ));
+                        let slot = explicit_slot(self.builder, 80, 3);
                         let table = self.builder.ins().stack_addr(types::I64, slot, 0);
                         for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
                             let ptr = self.load_optional_meta_ptr(

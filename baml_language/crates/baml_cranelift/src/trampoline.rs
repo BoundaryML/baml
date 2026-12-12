@@ -20,7 +20,7 @@ use bex2_abi::{
 };
 use bex2_heap_types::TruncatedTypeTag;
 use cranelift_codegen::{
-    ir::{self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind, condcodes::IntCC, types},
+    ir::{self, InstBuilder, MemFlagsData, condcodes::IntCC, types},
     isa::TargetFrontendConfig,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
@@ -28,7 +28,7 @@ use cranelift_module::FuncId as CraneliftFuncId;
 
 use crate::{
     UnsupportedMir,
-    lower::{imm, off},
+    lower::{explicit_slot, imm, off},
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, ScalarAbi, TypeKey},
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
@@ -167,11 +167,7 @@ fn push_anchor_segment(
     mutator: ir::Value,
 ) -> (ir::Value, ir::Value) {
     let mem = MemFlagsData::trusted();
-    let slot = builder.create_sized_stack_slot(StackSlotData::new(
-        StackSlotKind::ExplicitSlot,
-        u32::try_from(ANCHOR_SEGMENT_SIZE).unwrap(),
-        3, // 8-byte alignment
-    ));
+    let slot = explicit_slot(builder, ANCHOR_SEGMENT_SIZE, 3);
     let seg_ptr = builder.ins().stack_addr(types::I64, slot, 0);
     let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
     let prev_head = builder.ins().load(types::I64, mem, mutator, head_off);
