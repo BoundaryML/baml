@@ -5,8 +5,8 @@ use std::{cmp::Ordering, ops::Range};
 
 use baml_base::Name;
 use baml_bcu::{
-    BcuFileId, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal, LocalTypeDef, TypeDefId,
-    WellKnownType,
+    BcuFileId, FuncId, FuncKey, GlobalId, Id, LocalFunc, LocalGlobal, LocalTypeDef, SymbolTable,
+    TypeDefId, WellKnownType, WireRef,
     mir::{
         FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
         TyTemplateInterface,
@@ -65,7 +65,20 @@ struct RelocatedPackage {
     well_known_types: Vec<(WellKnownType, TypeDefId)>,
 }
 
-type PackageSymbolMaps = (Vec<TypeDefId>, Vec<GlobalId>);
+/// Canonical export key of a type or global: owning package, namespace, name.
+type ExportKey = (PackageIdx, Vec<Name>, Name);
+
+/// One package after binding, layout and type/global import resolution:
+/// everything relocation needs except the func export map.
+struct ResolvedPackage<'a, 'm> {
+    pkg: PackageIdx,
+    input: &'a MirPackageInput<'m>,
+    meta_digest: Digest,
+    bound: &'a [PackageIdx],
+    layout: PackageLayout,
+    type_map: Vec<TypeDefId>,
+    global_map: Vec<GlobalId>,
+}
 
 /// Run Phase 1 prefix sums + export resolution and Phase 2 parallel relocation.
 pub(crate) fn link_and_relocate(
@@ -80,60 +93,87 @@ pub(crate) fn link_and_relocate(
         compute_prefix_sums(inputs)?;
 
     // 2. Build read-only type & global canonical export maps.
-    let (type_exports, global_exports) = build_type_and_global_exports(inputs, &layouts)?;
+    let mut type_exports = FxHashMap::default();
+    let mut global_exports = FxHashMap::default();
+    for ((pkg_idx, input), layout) in inputs.iter().enumerate().zip(&layouts) {
+        let pkg = PackageIdx::of(pkg_idx);
+        insert_exports(
+            &mut type_exports,
+            pkg,
+            input,
+            "type",
+            &input.module.type_defs,
+            layout.type_defs.start,
+            |t| (&t.namespace, &t.name),
+        )?;
+        insert_exports(
+            &mut global_exports,
+            pkg,
+            input,
+            "global",
+            &input.module.globals,
+            layout.globals.start,
+            |g| (&g.namespace, &g.name),
+        )?;
+    }
 
     // 3. Resolve every package's `type_map` and `global_map` (trivially parallel),
     //    checking results in `PackageIdx` order for deterministic error reporting.
-    let type_and_global_results: Vec<Result<PackageSymbolMaps, MirLinkError>> = inputs
+    let resolved_results: Vec<Result<ResolvedPackage<'_, '_>, MirLinkError>> = inputs
         .par_iter()
+        .zip(layouts)
         .enumerate()
-        .map(|(pkg_idx, input)| {
-            let pkg = PackageIdx::of(pkg_idx);
-            let type_map = resolve_type_map(
+        .map(|(pkg_idx, (input, layout))| {
+            let bound = &bound_deps[pkg_idx][..];
+            let type_map = resolve_map(
                 inputs,
-                pkg,
                 input,
-                &bound_deps[pkg_idx],
-                &layouts[pkg_idx],
+                &input.module.type_defs,
+                layout.type_defs.start,
+                bound,
                 &type_exports,
+                |package, target_pkg, path| MirLinkError::UnresolvedTypeImport {
+                    package,
+                    target_pkg,
+                    path,
+                },
             )?;
-            let global_map = resolve_global_map(
+            let global_map = resolve_map(
                 inputs,
-                pkg,
                 input,
-                &bound_deps[pkg_idx],
-                &layouts[pkg_idx],
+                &input.module.globals,
+                layout.globals.start,
+                bound,
                 &global_exports,
+                |package, target_pkg, path| MirLinkError::UnresolvedGlobalImport {
+                    package,
+                    target_pkg,
+                    path,
+                },
             )?;
-            Ok((type_map, global_map))
+            Ok(ResolvedPackage {
+                pkg: PackageIdx::of(pkg_idx),
+                input,
+                meta_digest: meta_digests[pkg_idx],
+                bound,
+                layout,
+                type_map,
+                global_map,
+            })
         })
         .collect();
-    let type_and_global_maps: Vec<PackageSymbolMaps> = type_and_global_results
+    let resolved: Vec<ResolvedPackage<'_, '_>> = resolved_results
         .into_iter()
         .collect::<Result<Vec<_>, MirLinkError>>()?;
 
     // 4. Populate `func_exports` using global `TypeDefId`s / `GlobalId`s.
-    let func_exports = build_func_exports(inputs, &layouts, &type_and_global_maps)?;
+    let func_exports = build_func_exports(&resolved)?;
 
     // 5. Phase 2: 100% parallel per-package function import resolution & MIR relocation,
     //    checking results in `PackageIdx` order for deterministic error reporting.
-    let relocated_results: Vec<Result<RelocatedPackage, MirLinkError>> = inputs
+    let relocated_results: Vec<Result<RelocatedPackage, MirLinkError>> = resolved
         .par_iter()
-        .enumerate()
-        .map(|(pkg_idx, input)| {
-            let pkg = PackageIdx::of(pkg_idx);
-            let (type_map, global_map) = &type_and_global_maps[pkg_idx];
-            relocate_package(
-                pkg,
-                input,
-                meta_digests[pkg_idx],
-                &bound_deps[pkg_idx],
-                &layouts[pkg_idx],
-                type_map,
-                global_map,
-                &func_exports,
-            )
-        })
+        .map(|package| relocate_package(package, &func_exports))
         .collect();
     let relocated: Vec<RelocatedPackage> = relocated_results
         .into_iter()
@@ -229,115 +269,60 @@ fn format_path(namespace: &[Name], name: &Name) -> String {
     }
 }
 
-#[allow(clippy::type_complexity)]
-fn build_type_and_global_exports(
-    inputs: &[MirPackageInput<'_>],
-    layouts: &[PackageLayout],
-) -> Result<
-    (
-        FxHashMap<(PackageIdx, Vec<Name>, Name), TypeDefId>,
-        FxHashMap<(PackageIdx, Vec<Name>, Name), GlobalId>,
-    ),
-    MirLinkError,
-> {
-    let mut type_exports = FxHashMap::default();
-    let mut global_exports = FxHashMap::default();
-
-    for (pkg_idx, input) in inputs.iter().enumerate() {
-        let pkg = PackageIdx::of(pkg_idx);
-        let layout = &layouts[pkg_idx];
-
-        for (local_id, local_ty) in input.module.type_defs.iter_locals() {
-            let global_id = TypeDefId::new(layout.type_defs.start + local_id.raw());
-            let key = (pkg, local_ty.namespace.clone(), local_ty.name.clone());
-            if type_exports.insert(key, global_id).is_some() {
-                return Err(MirLinkError::DuplicateExport {
-                    package: input.display_name.clone(),
-                    kind: "type",
-                    detail: format_path(&local_ty.namespace, &local_ty.name),
-                });
-            }
-        }
-
-        for (local_id, local_global) in input.module.globals.iter_locals() {
-            let global_id = GlobalId::new(layout.globals.start + local_id.raw());
-            let key = (
-                pkg,
-                local_global.namespace.clone(),
-                local_global.name.clone(),
-            );
-            if global_exports.insert(key, global_id).is_some() {
-                return Err(MirLinkError::DuplicateExport {
-                    package: input.display_name.clone(),
-                    kind: "global",
-                    detail: format_path(&local_global.namespace, &local_global.name),
-                });
-            }
+/// Export every local item of `table` under its canonical path.
+fn insert_exports<K, L, I>(
+    exports: &mut FxHashMap<ExportKey, Id<K>>,
+    pkg: PackageIdx,
+    input: &MirPackageInput<'_>,
+    kind: &'static str,
+    table: &SymbolTable<K, L, I>,
+    base: u32,
+    path_of: impl Fn(&L) -> (&Vec<Name>, &Name),
+) -> Result<(), MirLinkError> {
+    for (local_id, local) in table.iter_locals() {
+        let (namespace, name) = path_of(local);
+        let key = (pkg, namespace.clone(), name.clone());
+        if exports
+            .insert(key, Id::new(base + local_id.raw()))
+            .is_some()
+        {
+            return Err(MirLinkError::DuplicateExport {
+                package: input.display_name.clone(),
+                kind,
+                detail: format_path(namespace, name),
+            });
         }
     }
-
-    Ok((type_exports, global_exports))
+    Ok(())
 }
 
-fn resolve_type_map(
+/// Map every slot of `table` (locals, then imports) to its global id.
+fn resolve_map<K, L>(
     inputs: &[MirPackageInput<'_>],
-    _pkg: PackageIdx,
     input: &MirPackageInput<'_>,
+    table: &SymbolTable<K, L, WireRef<K>>,
+    base: u32,
     bound: &[PackageIdx],
-    layout: &PackageLayout,
-    type_exports: &FxHashMap<(PackageIdx, Vec<Name>, Name), TypeDefId>,
-) -> Result<Vec<TypeDefId>, MirLinkError> {
-    let table = &input.module.type_defs;
+    exports: &FxHashMap<ExportKey, Id<K>>,
+    unresolved: impl Fn(Name, Name, String) -> MirLinkError,
+) -> Result<Vec<Id<K>>, MirLinkError> {
     let mut map = Vec::with_capacity(table.len());
 
     for idx in 0..table.local_len() {
         let local_u32 = u32::try_from(idx).expect("local_len fits u32");
-        map.push(TypeDefId::new(layout.type_defs.start + local_u32));
+        map.push(Id::new(base + local_u32));
     }
 
     for import in table.imports() {
         let wire = import.wire_name();
         let target_pkg = bound[wire.slot().0 as usize];
         let lookup = (target_pkg, wire.namespace().clone(), wire.name().clone());
-        let global_id = type_exports.get(&lookup).copied().ok_or_else(|| {
-            MirLinkError::UnresolvedTypeImport {
-                package: input.display_name.clone(),
-                target_pkg: inputs[target_pkg.as_usize()].display_name.clone(),
-                path: format_path(wire.namespace(), wire.name()),
-            }
-        })?;
-        map.push(global_id);
-    }
-
-    Ok(map)
-}
-
-fn resolve_global_map(
-    inputs: &[MirPackageInput<'_>],
-    _pkg: PackageIdx,
-    input: &MirPackageInput<'_>,
-    bound: &[PackageIdx],
-    layout: &PackageLayout,
-    global_exports: &FxHashMap<(PackageIdx, Vec<Name>, Name), GlobalId>,
-) -> Result<Vec<GlobalId>, MirLinkError> {
-    let table = &input.module.globals;
-    let mut map = Vec::with_capacity(table.len());
-
-    for idx in 0..table.local_len() {
-        let local_u32 = u32::try_from(idx).expect("local_len fits u32");
-        map.push(GlobalId::new(layout.globals.start + local_u32));
-    }
-
-    for import in table.imports() {
-        let wire = import.wire_name();
-        let target_pkg = bound[wire.slot().0 as usize];
-        let lookup = (target_pkg, wire.namespace().clone(), wire.name().clone());
-        let global_id = global_exports.get(&lookup).copied().ok_or_else(|| {
-            MirLinkError::UnresolvedGlobalImport {
-                package: input.display_name.clone(),
-                target_pkg: inputs[target_pkg.as_usize()].display_name.clone(),
-                path: format_path(wire.namespace(), wire.name()),
-            }
+        let global_id = exports.get(&lookup).copied().ok_or_else(|| {
+            unresolved(
+                input.display_name.clone(),
+                inputs[target_pkg.as_usize()].display_name.clone(),
+                format_path(wire.namespace(), wire.name()),
+            )
         })?;
         map.push(global_id);
     }
@@ -666,26 +651,27 @@ fn canonicalize_func_key(
 }
 
 fn build_func_exports(
-    inputs: &[MirPackageInput<'_>],
-    layouts: &[PackageLayout],
-    type_and_global_maps: &[(Vec<TypeDefId>, Vec<GlobalId>)],
+    packages: &[ResolvedPackage<'_, '_>],
 ) -> Result<FxHashMap<CanonicalFuncKey, FuncId>, MirLinkError> {
     let mut func_exports = FxHashMap::default();
 
-    for (pkg_idx, input) in inputs.iter().enumerate() {
-        let pkg = PackageIdx::of(pkg_idx);
-        let layout = &layouts[pkg_idx];
-        let (type_map, global_map) = &type_and_global_maps[pkg_idx];
+    for package in packages {
+        let pkg = package.pkg;
         // Local functions always carry `DepSlot::SELF` in `Free`/`ImplMethod`.
         let self_bound = [pkg];
 
-        for (local_id, local_func) in input.module.funcs.iter_locals() {
-            let global_id = FuncId::new(layout.funcs.start + local_id.raw());
-            let canonical =
-                canonicalize_func_key(&local_func.key, pkg, &self_bound, type_map, global_map);
+        for (local_id, local_func) in package.input.module.funcs.iter_locals() {
+            let global_id = FuncId::new(package.layout.funcs.start + local_id.raw());
+            let canonical = canonicalize_func_key(
+                &local_func.key,
+                pkg,
+                &self_bound,
+                &package.type_map,
+                &package.global_map,
+            );
             if func_exports.insert(canonical.clone(), global_id).is_some() {
                 return Err(MirLinkError::DuplicateExport {
-                    package: input.display_name.clone(),
+                    package: package.input.display_name.clone(),
                     kind: "func",
                     detail: format!("{canonical:?}"),
                 });
@@ -696,17 +682,19 @@ fn build_func_exports(
     Ok(func_exports)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn relocate_package(
-    pkg: PackageIdx,
-    input: &MirPackageInput<'_>,
-    meta_digest: Digest,
-    bound: &[PackageIdx],
-    layout: &PackageLayout,
-    type_map: &[TypeDefId],
-    global_map: &[GlobalId],
+    package: &ResolvedPackage<'_, '_>,
     func_exports: &FxHashMap<CanonicalFuncKey, FuncId>,
 ) -> Result<RelocatedPackage, MirLinkError> {
+    let ResolvedPackage {
+        pkg,
+        input,
+        meta_digest,
+        bound,
+        ref layout,
+        ref type_map,
+        ref global_map,
+    } = *package;
     let m = input.module;
 
     // 1. Build `file_map` and `func_map`.
