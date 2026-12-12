@@ -3,9 +3,11 @@
 //! Pure, Salsa-free port of `baml_compiler2_mir::memory` operating directly on
 //! [`baml_bcu::mir`] types.
 
+use std::{convert::Infallible, ops::ControlFlow};
+
 use baml_bcu::mir::{
-    BinOp, CellId, IntrinsicOp, Local, MirFunctionBody, Operand, OperandKind, Place, Rvalue,
-    StatementKind, Terminator,
+    BinOp, CellId, IntrinsicOp, Local, MirFunctionBody, MirVisitor, OperandKind, Place, PlaceUse,
+    Rvalue, StatementKind, Terminator,
 };
 use rustc_hash::FxHashSet;
 
@@ -87,82 +89,20 @@ impl ClobberModel {
 // Traversal
 // ---------------------------------------------------------------------------
 
-/// Walk every place an operand names, calling `f` for each.
-pub(crate) fn walk_operand_places<'a>(operand: &'a Operand, f: &mut impl FnMut(&'a Place)) {
-    match operand {
-        Operand::Copy(place) | Operand::Move(place) => f(place),
-        Operand::Constant(_) => {}
-    }
-}
-
-/// Walk every place an rvalue reads, calling `f` for each.
+/// Walk every place an rvalue reads, calling `f` for each, in
+/// [`MirVisitor`] order. Places nested in a place (bases) are not reported
+/// separately.
 pub(crate) fn walk_rvalue_places<'a>(rvalue: &'a Rvalue, f: &mut impl FnMut(&'a Place)) {
-    match rvalue {
-        Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
-            walk_operand_places(operand, f);
-        }
-        Rvalue::BinaryOp { left, right, .. } => {
-            walk_operand_places(left, f);
-            walk_operand_places(right, f);
-        }
-        Rvalue::UnaryOp { operand, .. } | Rvalue::Convert { operand, .. } => {
-            walk_operand_places(operand, f);
-        }
-        Rvalue::Array(_, elements) | Rvalue::ConcatStrings(elements) => {
-            for elem in elements {
-                walk_operand_places(elem, f);
-            }
-        }
-        Rvalue::Uint8Array(_) => {}
-        Rvalue::Map(_, _, entries) => {
-            for (key, value) in entries {
-                walk_operand_places(key, f);
-                walk_operand_places(value, f);
-            }
-        }
-        Rvalue::Aggregate { fields, .. } => {
-            for field in fields {
-                walk_operand_places(field, f);
-            }
-        }
-        Rvalue::Discriminant(place)
-        | Rvalue::TypeTag(place)
-        | Rvalue::Len(place)
-        | Rvalue::IsOmitted(place)
-        | Rvalue::Take(place) => f(place),
-        Rvalue::IsType { operand, .. }
-        | Rvalue::IsTypeTag { operand, .. }
-        | Rvalue::SatisfiesBound { ty: operand, .. } => {
-            walk_operand_places(operand, f);
-        }
-        Rvalue::MakeClosure { captures, .. } => {
-            for cap in captures {
-                walk_operand_places(cap, f);
-            }
-        }
-        Rvalue::MakeBoundMethod { receiver, .. }
-        | Rvalue::MakeVirtualBoundMethod { receiver, .. }
-        | Rvalue::VirtualFieldAccess { receiver, .. } => {
-            walk_operand_places(receiver, f);
-        }
-        Rvalue::MakeVirtualFunction { type_args, .. } => {
-            for arg in type_args {
-                walk_operand_places(arg, f);
-            }
-        }
-        Rvalue::LoadType { .. }
-        | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage
-        | Rvalue::MakeGenericFunction { .. } => {}
-        Rvalue::MakeGenericFunctionFromValue { value, .. } => {
-            walk_operand_places(value, f);
-        }
-        Rvalue::Heap { args, .. } => {
-            for arg in args {
-                walk_operand_places(arg, f);
-            }
+    struct Places<F>(F);
+
+    impl<'a, F: FnMut(&'a Place)> MirVisitor<'a> for Places<F> {
+        fn visit_place(&mut self, place: &'a Place, _use: PlaceUse) -> ControlFlow<Infallible> {
+            (self.0)(place);
+            ControlFlow::Continue(())
         }
     }
+
+    let ControlFlow::Continue(()) = Places(f).visit_rvalue(rvalue);
 }
 
 // ---------------------------------------------------------------------------
