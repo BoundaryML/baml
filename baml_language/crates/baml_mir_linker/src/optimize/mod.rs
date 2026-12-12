@@ -37,7 +37,8 @@ use baml_bcu::{
     mir::{
         AggregateKind, BlockId, BlockUse, Local, LocalUse, MirFunction, MirFunctionBody,
         MirFunctionKind, MirVisitor, MirVisitorMut, Operand, OptLevel, Place, PlaceUse,
-        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
+        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator,
+        memory::{ClobberModel, IndexTraps},
     },
 };
 use baml_type::RuntimeFunctionParamTy;
@@ -274,6 +275,12 @@ fn optimize_body_o2(
 // ============================================================================
 // Shared pure MIR walkers & rewriters
 // ============================================================================
+
+/// The clobber model of `body`: a read through an index projection in any
+/// operand can trap.
+pub(crate) fn clobber_model(body: &MirFunctionBody) -> ClobberModel {
+    ClobberModel::for_body(body).with_index_traps(IndexTraps::AnyOperand)
+}
 
 /// Each block's deduplicated predecessors. A block's `unwind` handler is a
 /// successor of it.
@@ -722,45 +729,6 @@ pub(crate) fn rewrite_block_ids_in_terminator_with_map(
     .visit_terminator(term);
 }
 
-/// Walk every frame type-arg slot referenced by `kind`.
-pub(crate) fn walk_statement_type_slots(kind: &StatementKind, f: &mut impl FnMut(u32)) {
-    for_each_statement_template(kind, &mut |template| template.for_each_type_arg_ref(f));
-}
-
-/// Walk every frame type-arg slot referenced by `term`.
-pub(crate) fn walk_terminator_type_slots(term: &Terminator, f: &mut impl FnMut(u32)) {
-    for_each_terminator_template(term, &mut |template| template.for_each_type_arg_ref(f));
-}
-
-/// Reports every outermost [`TyTemplate`] (not the templates nested in it).
-struct Templates<F>(F);
-
-impl<'m, F: FnMut(&'m TyTemplate)> MirVisitor<'m> for Templates<F> {
-    fn visit_template(&mut self, template: &'m TyTemplate) -> ControlFlow<Infallible> {
-        (self.0)(template);
-        ControlFlow::Continue(())
-    }
-}
-
-/// The mutable counterpart of [`Templates`].
-struct TemplatesMut<F>(F);
-
-impl<F: FnMut(&mut TyTemplate)> MirVisitorMut for TemplatesMut<F> {
-    fn visit_template(&mut self, template: &mut TyTemplate) {
-        (self.0)(template);
-    }
-}
-
-/// Immutably visit every [`TyTemplate`] inside `kind` (zero cloning).
-pub(crate) fn for_each_statement_template(kind: &StatementKind, f: &mut impl FnMut(&TyTemplate)) {
-    let ControlFlow::Continue(()) = Templates(f).visit_statement_kind(kind);
-}
-
-/// Immutably visit every [`TyTemplate`] inside `term` (zero cloning).
-pub(crate) fn for_each_terminator_template(term: &Terminator, f: &mut impl FnMut(&TyTemplate)) {
-    let ControlFlow::Continue(()) = Templates(f).visit_terminator(term);
-}
-
 fn runtime_ty_discriminant(t: &RuntimeTy) -> u8 {
     match t {
         RuntimeTy::Int => 0,
@@ -896,20 +864,4 @@ pub(crate) fn cmp_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> Ordering {
             .then_with(|| ma.cmp(mb)),
         _ => Ordering::Equal,
     }
-}
-
-/// Mutably visit every [`TyTemplate`] inside `kind`.
-pub(crate) fn for_each_statement_template_mut(
-    kind: &mut StatementKind,
-    f: &mut impl FnMut(&mut TyTemplate),
-) {
-    TemplatesMut(f).visit_statement_kind(kind);
-}
-
-/// Mutably visit every [`TyTemplate`] inside `term`.
-pub(crate) fn for_each_terminator_template_mut(
-    term: &mut Terminator,
-    f: &mut impl FnMut(&mut TyTemplate),
-) {
-    TemplatesMut(f).visit_terminator(term);
 }

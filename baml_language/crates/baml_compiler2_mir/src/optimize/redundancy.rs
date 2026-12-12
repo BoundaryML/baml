@@ -13,6 +13,8 @@
 
 use std::collections::HashMap;
 
+use baml_bcu::mir::cfg;
+
 use crate::{
     BinOp, BlockId, Constant, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
     Rvalue, StatementKind, Terminator, UnaryOp,
@@ -403,7 +405,7 @@ fn available_on_entry(
         }
     }
 
-    let loop_headers = loop_headers(body);
+    let loop_headers = cfg::loop_headers(body);
 
     let mut entries: Vec<Option<Available>> = vec![None; blocks];
     let mut exits: Vec<Option<Available>> = vec![None; blocks];
@@ -456,47 +458,6 @@ fn available_on_entry(
         }
     }
     None
-}
-
-/// Which blocks head a loop: some predecessor is a block they dominate.
-fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = crate::reducible::reverse_postorder(entry, &succs);
-    let mut headers = vec![false; body.blocks.len()];
-    if !crate::reducible::has_cycle(&succs, &rpo) {
-        return headers;
-    }
-    let idom = crate::reducible::immediate_dominators(entry, &succs, &rpo);
-    for &block in &rpo {
-        for &successor in &succs[block] {
-            // Walk up from `block`: a back edge ends at one of its dominators.
-            let mut dominator = block;
-            loop {
-                if dominator == successor {
-                    headers[successor] = true;
-                    break;
-                }
-                if dominator == entry {
-                    break;
-                }
-                dominator = idom[dominator];
-            }
-        }
-    }
-    headers
 }
 
 /// Whether the value `holder` takes at `statement` is consumed straight off

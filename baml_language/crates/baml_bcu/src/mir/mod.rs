@@ -5,8 +5,10 @@
 //! ([`TypeDefId`], [`GlobalId`], [`FuncId`]) and every `baml_base::Span`
 //! replaced by [`BcuSpan`].
 
+pub mod cfg;
 pub mod heap_op;
 pub mod legacy_vm_bridge;
+pub mod memory;
 pub mod visit;
 
 use std::fmt;

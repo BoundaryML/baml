@@ -6,11 +6,9 @@
 
 use baml_bcu::mir::{
     BasicBlock, BlockId, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator,
+    Terminator, cfg::LoopCfg, memory,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
-
-use crate::{memory, reducible};
 
 /// Most statements a loop test may hold and still be copied.
 const MAX_TEST_STATEMENTS: usize = 8;
@@ -37,42 +35,10 @@ pub(super) fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
 }
 
 fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = reducible::reverse_postorder(entry, &succs);
-    if !reducible::has_cycle(&succs, &rpo) {
-        return None;
-    }
-    let idom = reducible::immediate_dominators(entry, &succs, &rpo);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        if b == entry {
-            return false;
-        }
-        b = idom[b];
-    };
-    let mut preds = vec![Vec::new(); body.blocks.len()];
-    for &u in &rpo {
-        for &v in &succs[u] {
-            preds[v].push(u);
-        }
-    }
+    let cfg = LoopCfg::of(body)?;
+    let preds = cfg.predecessors();
 
-    rpo.iter().find_map(|&header| {
+    cfg.rpo.iter().find_map(|&header| {
         let head = &body.blocks[header];
         if head.landing.is_some() {
             return None;
@@ -80,7 +46,7 @@ fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
         let latches: Vec<usize> = preds[header]
             .iter()
             .copied()
-            .filter(|&pred| dominates(header, pred))
+            .filter(|&pred| cfg.dominates(header, pred))
             .collect();
         if !latches.iter().any(|&latch| {
             matches!(
@@ -300,51 +266,19 @@ fn find_hoist(
     arity: usize,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> Option<Hoist> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = reducible::reverse_postorder(entry, &succs);
-    if !reducible::has_cycle(&succs, &rpo) {
-        return None;
-    }
-    let idom = reducible::immediate_dominators(entry, &succs, &rpo);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        if b == entry {
-            return false;
-        }
-        b = idom[b];
-    };
-    let mut preds = vec![Vec::new(); body.blocks.len()];
-    for &u in &rpo {
-        for &v in &succs[u] {
-            preds[v].push(u);
-        }
-    }
+    let cfg = LoopCfg::of(body)?;
+    let preds = cfg.predecessors();
     let defs = super::count_local_defs(body);
-    let model = memory::ClobberModel::for_body(body);
+    let model = super::clobber_model(body);
 
-    for &header in &rpo {
+    for &header in &cfg.rpo {
         let head = &body.blocks[header];
-        if header == entry || head.landing.is_some() {
+        if header == cfg.entry || head.landing.is_some() {
             continue;
         }
         let (latches, entries): (Vec<usize>, Vec<usize>) = preds[header]
             .iter()
-            .partition(|&&pred| dominates(header, pred));
+            .partition(|&&pred| cfg.dominates(header, pred));
         if latches.is_empty() || entries.is_empty() {
             continue;
         }
@@ -392,7 +326,7 @@ fn find_hoist(
                             && decl.name.is_none()
                             && !decl.is_captured
                             && defs[local.0] == 1
-                            && (!barrier || !memory::rvalue_can_trap(value))
+                            && (!barrier || !model.rvalue_can_trap(value))
                             && rvalue_is_invariant(body, value, &writes, &defined, thread_local)
                     }
                     _ => false,
@@ -410,7 +344,7 @@ fn find_hoist(
                     let written = memory::statement_clobbers(model, &statement.kind);
                     let traps = matches!(
                         &statement.kind,
-                        StatementKind::Assign { value, .. } if memory::rvalue_can_trap(value)
+                        StatementKind::Assign { value, .. } if model.rvalue_can_trap(value)
                     );
                     barrier |= traps
                         || written.order
