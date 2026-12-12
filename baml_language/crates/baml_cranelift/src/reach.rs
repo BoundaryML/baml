@@ -842,11 +842,9 @@ pub(crate) fn template_to_type_key(ty: &TyTemplate) -> TypeKey {
             Literal::Int(n) => TypeKey::LiteralInt(*n),
             Literal::Bool(b) => TypeKey::LiteralBool(*b),
             Literal::String(s) => TypeKey::LiteralString(s.clone()),
-            Literal::Float(s) => TypeKey::LiteralFloat(
-                s.parse::<f64>()
-                    .expect("float literal parses as f64")
-                    .to_bits(),
-            ),
+            Literal::Float(s) => {
+                TypeKey::LiteralFloat(s.parse::<f64>().unwrap_or(f64::NAN).to_bits())
+            }
             Literal::Bigint(s) => TypeKey::LiteralBigint(s.to_string()),
         },
         TyTemplate::Function {
@@ -2511,6 +2509,18 @@ mod tests {
             TypeKey::Optional(Box::new(TypeKey::Int)),
         ))]);
         assert_eq!(single_opt, TypeKey::Optional(Box::new(TypeKey::Int)));
+    }
+
+    #[test]
+    fn float_literal_type_keys_parse_or_fall_back_to_nan() {
+        let key = |s: &str| {
+            template_to_type_key(&TyTemplate::Literal(
+                Literal::Float(s.to_owned()),
+                baml_type::Freshness::Regular,
+            ))
+        };
+        assert_eq!(key("1.5"), TypeKey::LiteralFloat(1.5f64.to_bits()));
+        assert_eq!(key("1_000.0"), TypeKey::LiteralFloat(f64::NAN.to_bits()));
     }
 
     #[test]
