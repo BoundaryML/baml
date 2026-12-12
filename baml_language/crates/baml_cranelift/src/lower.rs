@@ -5982,6 +5982,18 @@ impl<'a> FuncLowerer<'a, '_> {
                         ),
                     )),
                     BuiltinCallee::Unimplemented(sym) => {
+                        // Reach registers no panic-message blob for an empty
+                        // native key.
+                        if reach.raw_bytes.get(sym.as_bytes()).is_none() {
+                            return Err(self.unsupported(
+                                "BuiltinCall",
+                                format!(
+                                    "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
+                                    fid.raw(),
+                                    lf.key
+                                ),
+                            ));
+                        }
                         Ok(Some(self.emit_unimplemented_native_stdlib(sym, unwind)))
                     }
                 }
