@@ -49,9 +49,9 @@ done
 
 if [[ $features_set -eq 0 ]]; then
   case "$flavor" in
-    full) features="archive,crypto,data-formats,http,regex" ;;
+    full) features="archive,crypto,data-formats,http,regex,ws" ;;
     lite) features="" ;;
-    compiler) features="archive,crypto,data-formats,http,regex,compiler" ;;
+    compiler) features="archive,crypto,data-formats,http,regex,ws,compiler" ;;
     *) echo "unknown flavor: $flavor (expected full, lite, or compiler)" >&2; exit 2 ;;
   esac
 fi

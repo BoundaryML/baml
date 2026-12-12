@@ -3,6 +3,10 @@
 //! script `bex2_wasm_runtime` builds it); Node 22 or later must be on `PATH`
 //! or named by `NODE`.
 
+// The runtime modules are built by a bash script (the nextest setup script
+// `bex2_wasm_runtime`), which runs on unix hosts only.
+#![cfg(unix)]
+
 mod common;
 
 use std::process::Command;
@@ -47,4 +51,15 @@ fn runtime_module_alone() {
 fn loader_http_import() {
     let v = run_script("http.mjs");
     assert!(v["chunked_completions"].as_u64().unwrap_or(0) >= 3, "{v}");
+}
+
+/// The loader's WebSocket imports against a local server
+/// (`tests/js/ws_server.mjs`): messages in order, events queued before a
+/// receive, headers, close handshakes and the close-code mapping, an abrupt
+/// disconnect, timeouts, refused and invalid connections, cancel, release,
+/// an injected constructor, and a host without `WebSocket`.
+#[test]
+fn loader_websocket_imports() {
+    let v = run_script("ws.mjs");
+    assert!(v["ws_open"].as_u64().unwrap_or(0) >= 10, "{v}");
 }

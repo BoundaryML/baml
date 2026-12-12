@@ -49,6 +49,7 @@ use std_sys as _;
 use std_time as _;
 #[cfg(feature = "data-formats")]
 use std_toml as _;
+#[cfg(feature = "ws")]
 use std_ws as _;
 #[cfg(feature = "data-formats")]
 use std_yaml as _;

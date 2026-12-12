@@ -32,11 +32,13 @@ use tungstenite::{
     protocol::{CloseFrame, frame::coding::CloseCode},
 };
 
-use crate::bindings::{
-    AsyncGcThrow, OwnedThrow,
-    errors::{InvalidArgument, Io, Timeout},
-    time::Duration as BamlDuration,
-    ws::{CloseEvent, ConnectError},
+use crate::{
+    bindings::{
+        AsyncGcThrow, OwnedThrow,
+        errors::{InvalidArgument, Io, Timeout},
+        ws::{CloseEvent, ConnectError},
+    },
+    close_event, duration_to_owned, optional_timeout_from_le_bytes,
 };
 
 const MAX_INCOMING_QUEUE: usize = 64;
@@ -564,38 +566,6 @@ pub mod ws {
         pub(crate) fn new(inner: WebSocketHandle) -> Self {
             Self { inner }
         }
-    }
-}
-
-fn optional_timeout_from_le_bytes(bytes: &[u8]) -> Option<Duration> {
-    let &last = bytes.last()?;
-    if (last & 0x80) != 0 {
-        return None;
-    }
-    if bytes.len() > 8 && bytes[8..].iter().any(|&b| b != 0) {
-        return Some(Duration::from_nanos(u64::MAX));
-    }
-    let mut buf = [0u8; 8];
-    let copy_len = bytes.len().min(8);
-    buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
-    let val = u64::from_le_bytes(buf);
-    (val > 0).then(|| Duration::from_nanos(val))
-}
-
-fn duration_to_owned(dur: Duration) -> BamlDuration::Owned {
-    let mut bytes = dur.as_nanos().to_le_bytes().to_vec();
-    if (bytes[15] & 0x80) != 0 {
-        bytes.push(0);
-    }
-    BamlDuration::Owned {
-        _nanoseconds: BigInt(bytes),
-    }
-}
-
-fn close_event(code: u16, reason: String) -> CloseEvent::Owned {
-    CloseEvent::Owned {
-        code: i64::from(code),
-        reason,
     }
 }
 

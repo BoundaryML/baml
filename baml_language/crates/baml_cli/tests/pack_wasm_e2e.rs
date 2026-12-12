@@ -8,6 +8,10 @@
 //! program is also packed with `--native` and the `.mjs` must print the same
 //! stdout and stderr and exit with the same code as the native executable.
 
+// The runtime modules are built by a bash script (the nextest setup script
+// `bex2_wasm_runtime`), which runs on unix hosts only.
+#![cfg(unix)]
+
 mod common;
 
 use std::{
@@ -17,12 +21,19 @@ use std::{
     sync::OnceLock,
 };
 
-/// The cargo target directory (`CARGO_TARGET_TMPDIR` is `<target>/tmp`).
+/// The cargo target directory. `CARGO_TARGET_TMPDIR` is `<target>/tmp`, or
+/// `<target>/<triple>/tmp` when the tests are built with `--target`; the
+/// runtime modules are always under `<target>/wasm-runtime`.
 fn target_dir() -> PathBuf {
-    Path::new(env!("CARGO_TARGET_TMPDIR"))
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR"))
         .parent()
-        .expect("CARGO_TARGET_TMPDIR sits under the target directory")
-        .to_path_buf()
+        .expect("CARGO_TARGET_TMPDIR sits under the target directory");
+    match dir.parent() {
+        Some(up) if !dir.join("wasm-runtime").is_dir() && up.join("wasm-runtime").is_dir() => {
+            up.to_path_buf()
+        }
+        _ => dir.to_path_buf(),
+    }
 }
 
 /// `<target>/wasm-runtime`, with both flavours built. Fails with build
@@ -476,6 +487,275 @@ function main(n: int = 1000) -> string {
     let p = pack_both(project.path(), "par", &["main"]);
     let r = run_both(&p, &["--n", "2000"], &[]);
     assert_eq!((r.stdout.as_str(), r.code), ("ab:2001000\n", 0), "{r:?}");
+}
+
+// ============================================================================
+// `baml.ws` on the host's WebSocket
+// ============================================================================
+
+/// The WebSocket test server (`crates/bex2_wasm/tests/js/ws_server.mjs`)
+/// running in a Node child process. It stops when dropped.
+struct WsServer {
+    child: std::process::Child,
+    base: String,
+}
+
+impl WsServer {
+    fn start() -> Self {
+        use std::io::BufRead as _;
+        let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../bex2_wasm/tests/js/ws_server.mjs")
+            .canonicalize()
+            .expect("ws_server.mjs");
+        let mut child = Command::new(node())
+            .arg(&script)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .expect("start the WebSocket test server");
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.as_mut().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port = line
+            .trim()
+            .strip_prefix("port ")
+            .unwrap_or_else(|| panic!("unexpected server output {line:?}"));
+        Self {
+            child,
+            base: format!("ws://127.0.0.1:{port}"),
+        }
+    }
+}
+
+impl Drop for WsServer {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+/// `baml.ws` against a local server, compared with the native client where
+/// the native archives are available: headers, text and binary messages in
+/// order, a 1 MiB message, close during a pending `next()`, `next()` after
+/// close, send after close, close-argument validation, events that arrive
+/// before `next()`, a peer close, an abrupt disconnect, a connect timeout,
+/// and invalid and refused URLs.
+#[test]
+fn pack_wasm_websocket_client() {
+    let server = WsServer::start();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function show(x: string | uint8array | baml.ws.CloseEvent) -> string {
+    match (x) {
+        let s: string => `text:${s}`,
+        let b: uint8array => `bin:${b.to_hex()}`,
+        let c: baml.ws.CloseEvent => `close:${c.code}:${c.reason}`,
+    }
+}
+
+function recv(ws: baml.ws.WebSocket) -> string {
+    show(ws.next()) catch (e) {
+        let io: baml.errors.Io => `io:${io.message}`,
+    }
+}
+
+function open(url: string) -> baml.ws.WebSocket {
+    baml.ws.connect(url, map {}) catch (_) {
+        _ => baml.sys.panic(`connect ${url} failed`),
+    }
+}
+
+function try_connect(url: string, ms: int) -> string {
+    {
+        let _ws = baml.ws.connect(url, map {}, timeout = baml.time.Duration.from_milliseconds(ms));
+        "connected"
+    } catch (e) {
+        let t: baml.errors.Timeout => `timeout:${t.message}`,
+        let io: baml.errors.Io => "io",
+    }
+}
+
+function try_close(ws: baml.ws.WebSocket, code: int, reason: string) -> string {
+    {
+        ws.close(code, reason);
+        "closed"
+    } catch (e) {
+        let ia: baml.errors.InvalidArgument => `invalid:${ia.message}`,
+    }
+}
+
+function try_send(ws: baml.ws.WebSocket, data: string) -> string {
+    {
+        ws.send(data);
+        "sent"
+    } catch (e) {
+        let io: baml.errors.Io => `io:${io.message}`,
+    }
+}
+
+function main(base: string) -> string {
+    let out: string[] = [];
+
+    let ws = baml.ws.connect(`${base}/headers`, map { "X-Test": "hi" }) catch (_) {
+        _ => baml.sys.panic("connect failed"),
+    };
+    out.push(recv(ws));
+    out.push(try_send(ws, "one"));
+    ws.send("two".to_utf8()) catch (_) { _ => baml.sys.panic("send failed") };
+    out.push(try_send(ws, ""));
+    out.push(recv(ws));
+    out.push(recv(ws));
+    out.push(recv(ws));
+    let big = "abcdefgh".repeat(131072).to_utf8();
+    ws.send(big) catch (_) { _ => baml.sys.panic("send big failed") };
+    let back = ws.next() catch (_) { _ => baml.sys.panic("next big failed") };
+    out.push(match (back) {
+        let b: uint8array => `big:${b.length()}:${b == big}`,
+        _ => "big:wrong",
+    });
+    out.push(try_close(ws, 1005, ""));
+    out.push(try_close(ws, 1000, "x".repeat(124)));
+    let pending = spawn { recv(ws) };
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(50));
+    out.push(try_close(ws, 1000, "bye"));
+    out.push(await pending);
+    out.push(recv(ws));
+    out.push(try_send(ws, "late"));
+    out.push(try_close(ws, 1000, "again"));
+
+    let p = open(`${base}/push`);
+    baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
+    out.push(recv(p));
+    out.push(recv(p));
+    out.push(recv(p));
+    out.push(recv(p));
+    out.push(recv(p));
+    out.push(try_send(p, "late"));
+
+    let d = open(`${base}/drop`);
+    out.push(recv(d));
+    out.push(recv(d));
+    out.push(recv(d));
+
+    out.push(try_connect(`${base}/never`, 200));
+    out.push(try_connect("ws://127.0.0.1:1/", 0));
+    out.push({
+        let _ws = baml.ws.connect("http://example.test/", map {});
+        "connected"
+    } catch (e) {
+        let io: baml.errors.Io => io.message,
+        _ => "other",
+    });
+    out.push({
+        let _ws = baml.ws.connect("ws://example.test/", map { "bad name": "v" });
+        "connected"
+    } catch (e) {
+        let io: baml.errors.Io => io.message,
+        _ => "other",
+    });
+    out.join("\n")
+}
+"#,
+    );
+    let p = pack_both(project.path(), "wsc", &["main"]);
+    let r = run_both(&p, &["--base", &server.base], &[]);
+    let expected = [
+        "text:hi",
+        "sent",
+        "sent",
+        "text:one",
+        "bin:74776f",
+        "text:",
+        "big:1048576:true",
+        "invalid:1005 is not a valid WebSocket close code",
+        "invalid:WebSocket close reason is 124 bytes; a close frame carries at most 123",
+        "closed",
+        "close:1000:bye",
+        "close:1000:bye",
+        "io:WebSocket send failed: the connection is closed",
+        "closed",
+        "text:a",
+        "text:b",
+        "bin:010203",
+        "close:4001:server bye",
+        "close:4001:server bye",
+        "io:WebSocket send failed: the connection is closed",
+        "text:x",
+        "io:WebSocket receive failed: WebSocket protocol error: Connection reset without closing handshake",
+        "close:1006:",
+        &format!(
+            "timeout:Connecting WebSocket to '{}/never' timed out",
+            server.base
+        ),
+        "io",
+        "invalid WebSocket URL 'http://example.test/': unsupported scheme 'http'",
+        "invalid WebSocket header name 'bad name': invalid HTTP header name",
+    ];
+    assert_eq!(
+        (r.stdout.as_str(), r.code),
+        (format!("{}\n", expected.join("\n")).as_str(), 0),
+        "{r:?}"
+    );
+}
+
+/// A socket the program drops without closing is closed by the host once
+/// the collector frees it (wasm only: the native client drops the TCP
+/// connection instead, which the server sees as `eof`).
+#[test]
+fn pack_wasm_websocket_dropped_socket_is_closed() {
+    let server = WsServer::start();
+    let project = tempfile::tempdir().unwrap();
+    let mjs = pack_wasm_only(
+        project.path(),
+        r#"
+function forget(url: string) -> string {
+    let ws = baml.ws.connect(url, map {}) catch (_) {
+        _ => baml.sys.panic("connect failed"),
+    };
+    ws.send("ping") catch (_) { _ => baml.sys.panic("send failed") };
+    match (ws.next() catch (_) { _ => baml.sys.panic("next failed") }) {
+        let s: string => s,
+        _ => "not text",
+    }
+}
+
+function status(base: string) -> string {
+    let s = baml.ws.connect(`${base}/status`, map {}) catch (_) {
+        _ => baml.sys.panic("status connect failed"),
+    };
+    let v = match (s.next() catch (_) { _ => baml.sys.panic("status next failed") }) {
+        let t: string => t,
+        _ => "?",
+    };
+    s.close(1000, "") catch (_) { _ => baml.sys.panic("status close failed") };
+    v
+}
+
+function main(base: string) -> string {
+    let first = forget(`${base}/record`);
+    let tries = 0;
+    let seen = status(base);
+    while (seen == "open" && tries < 100) {
+        let junk: string[] = [];
+        let i = 0;
+        while (i < 1000) {
+            junk.push(i.to_string());
+            i += 1;
+        }
+        baml.sys.sleep(baml.time.Duration.from_milliseconds(20));
+        seen = status(base);
+        tries += 1;
+    }
+    `${first}|${seen}`
+}
+"#,
+        "wsdrop",
+    );
+    let r = run_mjs(&mjs, &["--base", &server.base], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!((r.stdout.as_str(), r.code), ("ping|1005\n", 0), "{r:?}");
 }
 
 // ============================================================================

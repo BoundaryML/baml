@@ -79,8 +79,8 @@ export function compileModule() {
  * Instantiates the program and returns a `BamlRuntime` (see the loader
  * above for its methods: `call`, `callRaw`, the VFS helpers, `close`).
  * `options` are the loader's `BamlRuntime.instantiate` options (`env`,
- * `args`, `stdout`, `stderr`, `files`, `cwd`, `maxHeapBytes`, `fetch`, ...),
- * plus `module`: bytes, a `WebAssembly.Module`, or a `Response` to use
+ * `args`, `stdout`, `stderr`, `files`, `cwd`, `maxHeapBytes`, `fetch`,
+ * `WebSocket`, ...), plus `module`: bytes, a `WebAssembly.Module`, or a `Response` to use
  * instead of the program's own module (for bundlers that serve it
  * elsewhere).
  */

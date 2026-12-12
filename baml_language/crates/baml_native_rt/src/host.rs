@@ -1,5 +1,6 @@
 //! Host services for native functions: clocks, randomness, console output,
-//! environment lookup, and asynchronous host operations (HTTP, timers).
+//! environment lookup, and asynchronous host operations (HTTP, timers,
+//! WebSocket connections).
 //!
 //! On `wasm32` every function here is a thin wrapper over an import from the
 //! `baml_host` wasm module, and asynchronous operations complete through the
@@ -8,9 +9,9 @@
 //!
 //! On other targets the same functions call an in-process [`Host`]. The default
 //! host uses the operating system (clocks, stdout, environment, threads for
-//! timers) and fails HTTP requests; tests install their own with [`set_host`]
-//! and deliver completions with [`complete`], which exercises the same code
-//! paths the wasm build uses.
+//! timers), fails HTTP requests, and has no WebSocket client; tests install
+//! their own with [`set_host`] and deliver completions with [`complete`],
+//! which exercises the same code paths the wasm build uses.
 //!
 //! # Completion protocol
 //!
@@ -227,6 +228,14 @@ impl HostOp {
         self.id
     }
 
+    /// Forgets an operation the host never started, without calling its
+    /// abort function.
+    fn discard(self) {
+        if let Some(slot) = ops().ops.get_mut(&self.id) {
+            slot.finished = true;
+        }
+    }
+
     /// Polls for the next message. Returns `Ready(None)` once the final
     /// message has been returned.
     pub fn poll_message(&mut self, cx: &mut Context<'_>) -> Poll<Option<Message>> {
@@ -390,6 +399,55 @@ pub fn sleep(delay: Duration) -> Sleep {
     Sleep { op }
 }
 
+/// Handle of a WebSocket the host opened (see [`ws_open`]). Never 0.
+pub type WsSocket = u32;
+
+/// Starts opening a WebSocket. `request` is the JSON object described in
+/// `WASM_BACKEND.md` ("WebSocket"). The operation completes once, with
+/// [`Status::End`] and the socket handle as a little-endian `u32`,
+/// [`Status::Error`], or [`Status::Timeout`]. Dropping the operation first
+/// calls the host's `ws_cancel`, which abandons the connection.
+///
+/// Returns `None`, without starting anything, if the host has no WebSocket
+/// client.
+pub fn ws_open(request: &[u8]) -> Option<HostOp> {
+    let op = HostOp::register(imp::ws_cancel);
+    if imp::ws_open(op.id(), request) {
+        Some(op)
+    } else {
+        op.discard();
+        None
+    }
+}
+
+/// Asks for the next event of `socket`. The operation completes once with
+/// [`Status::End`] and an encoded message or close event, or with
+/// [`Status::Error`]. Only one receive may be outstanding per socket.
+/// Dropping the operation before it completes calls `ws_cancel`; an event
+/// the host has not delivered stays queued for the next receive.
+pub fn ws_recv(socket: WsSocket) -> HostOp {
+    let op = HostOp::register(imp::ws_cancel);
+    imp::ws_recv(op.id(), socket);
+    op
+}
+
+/// Queues a text (`binary == false`, `data` is UTF-8) or binary message on
+/// `socket`. Returns `false` if the socket is closing or closed.
+pub fn ws_send(socket: WsSocket, binary: bool, data: &[u8]) -> bool {
+    imp::ws_send(socket, binary, data)
+}
+
+/// Starts the closing handshake of `socket` with `code` and `reason`.
+pub fn ws_close(socket: WsSocket, code: u16, reason: &str) {
+    imp::ws_close(socket, code, reason);
+}
+
+/// Releases `socket`: the program dropped it. The host closes it if it is
+/// still open and forgets the handle.
+pub fn ws_release(socket: WsSocket) {
+    imp::ws_release(socket);
+}
+
 // ── wasm32: imports from the `baml_host` module ─────────────────────────────
 
 #[cfg(target_family = "wasm")]
@@ -423,6 +481,18 @@ mod imp {
         fn host_timer_start(op: u32, delay_ms: f64);
         #[link_name = "timer_cancel"]
         fn host_timer_cancel(op: u32);
+        #[link_name = "ws_open"]
+        fn host_ws_open(op: u32, req_ptr: *const u8, req_len: usize) -> i32;
+        #[link_name = "ws_cancel"]
+        fn host_ws_cancel(op: u32);
+        #[link_name = "ws_recv"]
+        fn host_ws_recv(op: u32, socket: u32);
+        #[link_name = "ws_send"]
+        fn host_ws_send(socket: u32, kind: u32, ptr: *const u8, len: usize) -> i32;
+        #[link_name = "ws_close"]
+        fn host_ws_close(socket: u32, code: u32, reason_ptr: *const u8, reason_len: usize);
+        #[link_name = "ws_release"]
+        fn host_ws_release(socket: u32);
     }
 
     pub(super) fn now_ns() -> i64 {
@@ -462,7 +532,43 @@ mod imp {
     pub(super) fn timer_cancel(op: OpId) {
         unsafe { host_timer_cancel(op) }
     }
+
+    pub(super) fn ws_open(op: OpId, request: &[u8]) -> bool {
+        unsafe { host_ws_open(op, request.as_ptr(), request.len()) == 0 }
+    }
+
+    pub(super) fn ws_cancel(op: OpId) {
+        unsafe { host_ws_cancel(op) }
+    }
+
+    pub(super) fn ws_recv(op: OpId, socket: u32) {
+        unsafe { host_ws_recv(op, socket) }
+    }
+
+    pub(super) fn ws_send(socket: u32, binary: bool, data: &[u8]) -> bool {
+        let kind = if binary {
+            super::WS_SEND_BINARY
+        } else {
+            super::WS_SEND_TEXT
+        };
+        unsafe { host_ws_send(socket, kind, data.as_ptr(), data.len()) == 0 }
+    }
+
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
+        unsafe { host_ws_close(socket, u32::from(code), reason.as_ptr(), reason.len()) }
+    }
+
+    pub(super) fn ws_release(socket: u32) {
+        unsafe { host_ws_release(socket) }
+    }
 }
+
+/// `kind` argument of the `ws_send` import: a text message.
+#[cfg(target_family = "wasm")]
+const WS_SEND_TEXT: u32 = 1;
+/// `kind` argument of the `ws_send` import: a binary message.
+#[cfg(target_family = "wasm")]
+const WS_SEND_BINARY: u32 = 2;
 
 // ── Other targets: an in-process host ───────────────────────────────────────
 
@@ -511,6 +617,42 @@ pub trait Host: Send + Sync + 'static {
 
     fn timer_cancel(&self, op: OpId) {
         let _ = op;
+    }
+
+    /// Starts opening a WebSocket; returns `false` if the host has none. The
+    /// default has none.
+    fn ws_open(&self, op: OpId, request: &[u8]) -> bool {
+        let _ = (op, request);
+        false
+    }
+
+    /// Cancels a pending `ws_open` or `ws_recv` operation.
+    fn ws_cancel(&self, op: OpId) {
+        let _ = op;
+    }
+
+    /// Asks for the next event of `socket`. The default fails it.
+    fn ws_recv(&self, op: OpId, socket: u32) {
+        let _ = socket;
+        complete(
+            op,
+            Status::Error as u32,
+            b"no WebSocket host is installed".to_vec(),
+        );
+    }
+
+    /// Queues a message; returns `false` if the socket is not open.
+    fn ws_send(&self, socket: u32, binary: bool, data: &[u8]) -> bool {
+        let _ = (socket, binary, data);
+        false
+    }
+
+    fn ws_close(&self, socket: u32, code: u16, reason: &str) {
+        let _ = (socket, code, reason);
+    }
+
+    fn ws_release(&self, socket: u32) {
+        let _ = socket;
     }
 }
 
@@ -654,6 +796,30 @@ mod imp {
 
     pub(super) fn timer_cancel(op: OpId) {
         host().timer_cancel(op);
+    }
+
+    pub(super) fn ws_open(op: OpId, request: &[u8]) -> bool {
+        host().ws_open(op, request)
+    }
+
+    pub(super) fn ws_cancel(op: OpId) {
+        host().ws_cancel(op);
+    }
+
+    pub(super) fn ws_recv(op: OpId, socket: u32) {
+        host().ws_recv(op, socket);
+    }
+
+    pub(super) fn ws_send(socket: u32, binary: bool, data: &[u8]) -> bool {
+        host().ws_send(socket, binary, data)
+    }
+
+    pub(super) fn ws_close(socket: u32, code: u16, reason: &str) {
+        host().ws_close(socket, code, reason);
+    }
+
+    pub(super) fn ws_release(socket: u32) {
+        host().ws_release(socket);
     }
 }
 

@@ -8,6 +8,8 @@
 //! runner mirrors a packed executable's command line, stdout, stderr, and
 //! exit code, so the tests' expectations apply unchanged.
 
+#![allow(clippy::disallowed_methods)] // The harness reads its options from the environment.
+
 use std::path::{Path, PathBuf};
 
 use baml_mir_linker::LinkedMirProgram;

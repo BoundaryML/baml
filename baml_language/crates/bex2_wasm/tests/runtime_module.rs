@@ -5,6 +5,10 @@
 //! nextest setup script `bex2_wasm_runtime` runs before this package's tests.
 //! `BAML_WASM_RUNTIME` overrides the module path.
 
+// The runtime modules are built by a bash script (the nextest setup script
+// `bex2_wasm_runtime`), which runs on unix hosts only.
+#![cfg(unix)]
+
 mod common;
 
 use std::collections::BTreeSet;

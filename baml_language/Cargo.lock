@@ -8307,6 +8307,7 @@ dependencies = [
  "rustls",
  "rustls-native-certs",
  "rustls-pki-types",
+ "serde_json",
  "std_common_bindings",
  "tungstenite",
  "url",

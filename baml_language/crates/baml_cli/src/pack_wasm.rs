@@ -41,9 +41,9 @@ const PLAIN_FILE: &str = "runtime.wasm";
 /// Which runtime module build to link against.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum WasmFlavor {
-    /// Every standard-library module, including `baml.http`, `baml.regex`,
-    /// `baml.crypto`, `baml.archive`, `baml.csv`, `baml.toml`, and
-    /// `baml.yaml`.
+    /// Every standard-library module, including `baml.http`, `baml.ws`,
+    /// `baml.regex`, `baml.crypto`, `baml.archive`, `baml.csv`, `baml.toml`,
+    /// and `baml.yaml`.
     #[default]
     Full,
     /// The standard library without the optional modules that `full` adds.
@@ -87,6 +87,7 @@ const OPTIONAL_STD_CRATES: &[(&str, &str, &str)] = &[
     ("std_http", "baml.http", "http"),
     ("std_regex", "baml.regex", "regex"),
     ("std_toml", "baml.toml", "data-formats"),
+    ("std_ws", "baml.ws", "ws"),
     ("std_yaml", "baml.yaml", "data-formats"),
 ];
 
@@ -217,28 +218,16 @@ fn build_hint(flavor: WasmFlavor) -> String {
     )
 }
 
-/// Rejects programs whose native dependencies a wasm runtime module cannot
-/// provide: user-written `rust "<crate>"` functions.
-pub(crate) fn check_rust_crates(needed: &BTreeSet<String>) -> Result<()> {
-    let user: Vec<&str> = needed
+/// The user-written Rust crates (`rust "<crate>"` items) among the crates a
+/// program needs. The prebuilt runtime modules hold only the standard
+/// library's Rust code; a module built with
+/// `crates/bex2_wasm/build-user-runtime.sh` also holds these.
+pub(crate) fn user_rust_crates(needed: &BTreeSet<String>) -> Vec<&str> {
+    needed
         .iter()
         .map(String::as_str)
         .filter(|c| !c.starts_with("std_"))
-        .collect();
-    if user.is_empty() {
-        return Ok(());
-    }
-    let list = user
-        .iter()
-        .map(|c| format!("`rust \"{c}\"`"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    anyhow::bail!(
-        "cannot pack this program for WebAssembly: it calls user-written Rust functions \
-         ({list}). The wasm runtime module contains only the standard library's Rust code, \
-         and `baml pack --wasm` cannot link other Rust crates into it. Use `baml pack --native` \
-         for this program."
-    )
+        .collect()
 }
 
 /// Turns a link error into a message that names the BAML feature at fault
@@ -260,6 +249,27 @@ pub(crate) fn explain_link_error(
         return anyhow!(
             "wasm link failed: the program module does not match the runtime module `{}` \
              (built from a different version of BAML?): {err}",
+            runtime.path.display()
+        );
+    }
+    let user = user_rust_crates(needed);
+    if !user.is_empty() {
+        let list = user
+            .iter()
+            .map(|c| format!("`rust \"{c}\"`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let crates = user
+            .iter()
+            .map(|c| format!("--crate <path to {c}>"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        return anyhow!(
+            "cannot pack this program for WebAssembly with the wasm runtime module `{}`: it \
+             calls user-written Rust functions ({list}), which that module does not contain. \
+             There is no object-level linker for wasm, so the Rust crates must be built into \
+             the runtime module: run `crates/bex2_wasm/build-user-runtime.sh {crates} --out \
+             <DIR>` and pack with `--wasm-runtime <DIR>`, or use `baml pack --native`.",
             runtime.path.display()
         );
     }
@@ -632,6 +642,27 @@ pub(crate) fn size_summary(
     ]
 }
 
+/// The feature export of a runtime module that contains the compiler.
+pub(crate) const COMPILER_FEATURE: &str = "compiler";
+
+/// Fails if `info` describes a runtime module without the compiler, which a
+/// program that calls `reflect.Package.compile` needs.
+pub(crate) fn check_runtime_has_compiler(
+    info: &baml_wasm::link::RuntimeModuleInfo,
+    runtime: &RuntimeModulePath,
+) -> Result<()> {
+    let export = format!("{}{COMPILER_FEATURE}", baml_wasm::link::FEATURE_PREFIX);
+    if info.functions.contains_key(&export) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the program calls `reflect.Package.compile`, which needs a wasm runtime module that \
+         contains the compiler, and `{}` does not. Pack with `--wasm-flavor compiler` (build it \
+         with `crates/bex2_wasm/build-runtime.sh --flavor compiler`).",
+        runtime.path.display()
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,8 +685,10 @@ mod tests {
         assert!(err.contains("`lite` wasm runtime module"), "{err}");
         assert!(err.contains("BAML_WASM_RUNTIME"), "{err}");
         assert!(err.contains("build-runtime.sh --flavor lite"), "{err}");
+        // Paths print with the platform's separator.
         assert!(
-            err.contains("wasm-runtime/lite/runtime.relocs.wasm"),
+            err.replace('\\', "/")
+                .contains("wasm-runtime/lite/runtime.relocs.wasm"),
             "{err}"
         );
 
@@ -729,17 +762,18 @@ mod tests {
         let err = resolve_runtime_module_with(Some(&empty), None, None, WasmFlavor::Full)
             .unwrap_err()
             .to_string();
-        assert!(err.contains("full/runtime.relocs.wasm"), "{err}");
+        assert!(
+            err.replace('\\', "/").contains("full/runtime.relocs.wasm"),
+            "{err}"
+        );
     }
 
     #[test]
-    fn user_rust_crates_are_rejected() {
+    fn user_rust_crates_are_the_non_std_ones() {
         let mut needed: BTreeSet<String> = ["std_fs", "std_http"].map(String::from).into();
-        check_rust_crates(&needed).unwrap();
+        assert!(user_rust_crates(&needed).is_empty());
         needed.insert("fast".into());
-        let err = check_rust_crates(&needed).unwrap_err().to_string();
-        assert!(err.contains("rust \"fast\""), "{err}");
-        assert!(err.contains("--native"), "{err}");
+        assert_eq!(user_rust_crates(&needed), ["fast"]);
     }
 
     #[test]
@@ -811,31 +845,35 @@ mod tests {
     }
 
     #[test]
+    fn link_errors_name_the_websocket_feature() {
+        use baml_wasm::link::UnresolvedImport;
+        let err = LinkError::Imports(vec![UnresolvedImport {
+            module: "env".into(),
+            name: "__baml_rust_F_4_baml_1_2_ws_9__uconnect".into(),
+            expected: "function (i32, i32) -> (i32)".into(),
+            problem: ImportProblem::NotExported,
+        }]);
+        let needed: BTreeSet<String> = ["std_ws", "std_core"].map(String::from).into();
+        let lite = RuntimeModulePath {
+            path: PathBuf::from("/rt/lite/runtime.wasm"),
+            flavor: Some(WasmFlavor::Lite),
+        };
+        let msg = explain_link_error(&err, &needed, &lite).to_string();
+        assert!(msg.contains("`baml.ws`"), "{msg}");
+        assert!(msg.contains("--wasm-flavor full"), "{msg}");
+        let file = RuntimeModulePath {
+            path: PathBuf::from("/rt/custom.wasm"),
+            flavor: None,
+        };
+        let msg = explain_link_error(&err, &needed, &file).to_string();
+        assert!(msg.contains("--features ws"), "{msg}");
+    }
+
+    #[test]
     fn group_inserts_separators() {
         assert_eq!(group(0), "0");
         assert_eq!(group(999), "999");
         assert_eq!(group(1000), "1,000");
         assert_eq!(group(4_354_922), "4,354,922");
     }
-}
-
-/// The feature export of a runtime module that contains the compiler.
-pub(crate) const COMPILER_FEATURE: &str = "compiler";
-
-/// Fails if `info` describes a runtime module without the compiler, which a
-/// program that calls `reflect.Package.compile` needs.
-pub(crate) fn check_runtime_has_compiler(
-    info: &baml_wasm::link::RuntimeModuleInfo,
-    runtime: &RuntimeModulePath,
-) -> Result<()> {
-    let export = format!("{}{COMPILER_FEATURE}", baml_wasm::link::FEATURE_PREFIX);
-    if info.functions.contains_key(&export) {
-        return Ok(());
-    }
-    anyhow::bail!(
-        "the program calls `reflect.Package.compile`, which needs a wasm runtime module that \
-         contains the compiler, and `{}` does not. Pack with `--wasm-flavor compiler` (build it \
-         with `crates/bex2_wasm/build-runtime.sh --flavor compiler`).",
-        runtime.path.display()
-    )
 }

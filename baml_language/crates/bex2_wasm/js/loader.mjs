@@ -144,6 +144,10 @@ export class BamlRuntime {
    * - `gcStress`: collect at every allocation.
    * - `fetch`: the `fetch` implementation for `baml.http` (default
    *   `globalThis.fetch`).
+   * - `WebSocket`: the `WebSocket` constructor for `baml.ws` (default
+   *   `globalThis.WebSocket`). Request headers are passed to it as
+   *   `new WebSocket(url, { headers })` (undici's extension) in Node, or
+   *   when this option is given; otherwise a connect with headers fails.
    * - `descriptor`: address of the program descriptor, for a module that
    *   does not export `BAML_PROGRAM`.
    * - `register`: set to false to skip program registration (then call
@@ -176,6 +180,10 @@ export class BamlRuntime {
   #stdout;
   #stderr;
   #fetch;
+  #WebSocket;
+  #wsHeaders;
+  #sockets = new Map(); // open WebSockets: handle -> socket record (#wsOpen)
+  #nextSocket = 1;
   #exports = null;
   #memory = null;
   #scratch = 0; // 16 bytes: result buffer pair at +0, deadline at +8
@@ -187,7 +195,7 @@ export class BamlRuntime {
   #closed = false;
   #budgetNs;
   /** Counts of host imports called, for tests and diagnostics. */
-  stats = { now_ns: 0, wall_time_ns: 0, random_fill: 0, write: 0, env_get: 0, http_start: 0, http_abort: 0, timer_start: 0, timer_cancel: 0, completions: 0, ticks: 0 };
+  stats = { now_ns: 0, wall_time_ns: 0, random_fill: 0, write: 0, env_get: 0, http_start: 0, http_abort: 0, timer_start: 0, timer_cancel: 0, ws_open: 0, ws_cancel: 0, ws_recv: 0, ws_send: 0, ws_close: 0, ws_release: 0, completions: 0, ticks: 0 };
 
   constructor(options) {
     this.#opts = options;
@@ -203,6 +211,8 @@ export class BamlRuntime {
     this.#stdout = options.stdout ?? defaultSink(1);
     this.#stderr = options.stderr ?? defaultSink(2);
     this.#fetch = options.fetch ?? globalThis.fetch?.bind(globalThis);
+    this.#WebSocket = options.WebSocket ?? globalThis.WebSocket;
+    this.#wsHeaders = isNode || options.WebSocket !== undefined;
     this.#budgetNs = BigInt(Math.round((options.tickBudgetMs ?? 50) * 1e6));
   }
 
@@ -312,6 +322,65 @@ export class BamlRuntime {
         const entry = self.#ops.get(op);
         self.#ops.delete(op);
         entry?.abort?.();
+      },
+      // WebSockets (`baml.ws`); see #wsOpen.
+      ws_open(op, ptr, len) {
+        self.stats.ws_open++;
+        if (typeof self.#WebSocket !== "function") return -1;
+        self.#wsOpen(op, self.#u8().slice(ptr, ptr + len));
+        return 0;
+      },
+      ws_cancel(op) {
+        self.stats.ws_cancel++;
+        const entry = self.#ops.get(op);
+        self.#ops.delete(op);
+        entry?.abort?.();
+      },
+      ws_recv(op, socket) {
+        self.stats.ws_recv++;
+        const sock = self.#sockets.get(socket);
+        if (sock === undefined) {
+          queueMicrotask(() => self.complete(op, Status.Error, "unknown WebSocket handle"));
+          return;
+        }
+        const entry = { kind: "ws_recv", abort: () => sock.recv === op && (sock.recv = null) };
+        self.#ops.set(op, entry);
+        sock.recv = op;
+        // Never complete from inside an import: the runtime is not re-entrant.
+        if (sock.queue.length > 0) queueMicrotask(() => self.#wsDeliver(sock));
+      },
+      ws_send(socket, kind, ptr, len) {
+        self.stats.ws_send++;
+        const sock = self.#sockets.get(socket);
+        if (sock === undefined || sock.ws.readyState !== 1) return 1;
+        const bytes = self.#u8().slice(ptr, ptr + len);
+        try {
+          sock.ws.send(kind === 1 ? decoder.decode(bytes) : bytes);
+        } catch {
+          return 1;
+        }
+        return 0;
+      },
+      ws_close(socket, code, ptr, len) {
+        self.stats.ws_close++;
+        const sock = self.#sockets.get(socket);
+        if (sock === undefined) return;
+        const reason = decoder.decode(self.#u8().subarray(ptr, ptr + len));
+        // The WebSocket API sends only 1000 and 3000-4999; the other codes
+        // the runtime accepts (1001-1003, 1007-1013) are sent as 1000.
+        const sendable = code === 1000 || (code >= 3000 && code <= 4999);
+        try {
+          sock.ws.close(sendable ? code : 1000, reason);
+        } catch {
+          sock.ws.close();
+        }
+      },
+      ws_release(socket) {
+        self.stats.ws_release++;
+        const sock = self.#sockets.get(socket);
+        if (sock === undefined) return;
+        self.#sockets.delete(socket);
+        self.#wsDispose(sock);
       },
       // Grows the shared function table by `delta` slots. Returns the old
       // size, or -1 if the table cannot grow.
@@ -473,6 +542,169 @@ export class BamlRuntime {
     }
   }
 
+  // ── WebSockets ─────────────────────────────────────────────────────────
+
+  /**
+   * `ws_open`: `req` is `{"url", "headers": [[name, value], ...],
+   * "timeout_ms"}`. Completes `op` with `End` and the socket handle (`u32`
+   * LE), `Error`, or `Timeout`. Events that arrive before the program asks
+   * for them are queued on the socket record until `ws_recv`.
+   */
+  #wsOpen(op, req) {
+    let spec;
+    try {
+      spec = JSON.parse(decoder.decode(req));
+    } catch (e) {
+      queueMicrotask(() => this.complete(op, Status.Error, `invalid WebSocket open request: ${e.message}`));
+      return;
+    }
+    const headers = spec.headers ?? [];
+    const entry = { kind: "ws_open", abort: null, timers: [] };
+    this.#ops.set(op, entry);
+    const live = () => this.#ops.get(op) === entry;
+    const finish = (status, data) => {
+      if (!live()) return;
+      this.#ops.delete(op);
+      for (const cancel of entry.timers) cancel();
+      this.complete(op, status, data);
+    };
+    if (headers.length > 0 && !this.#wsHeaders) {
+      queueMicrotask(() => finish(Status.Error, "this host's WebSocket cannot send request headers"));
+      return;
+    }
+    let ws;
+    try {
+      ws = headers.length > 0 ? new this.#WebSocket(spec.url, { headers }) : new this.#WebSocket(spec.url);
+      ws.binaryType = "arraybuffer";
+    } catch (e) {
+      queueMicrotask(() => finish(Status.Error, e?.message ?? String(e)));
+      return;
+    }
+    // queue: encoded events not yet delivered; recv: the waiting `ws_recv`
+    // op or null; tail: a promise while a `Blob` message is being read, so
+    // later events keep their order.
+    const sock = { ws, queue: [], recv: null, ended: false, released: false, tail: null };
+    const abandon = () => {
+      sock.released = true;
+      for (const cancel of entry.timers) cancel();
+      try {
+        ws.close();
+      } catch {
+        // Already closing.
+      }
+    };
+    entry.abort = abandon;
+    if (spec.timeout_ms !== null && spec.timeout_ms !== undefined) {
+      entry.timers.push(
+        longTimeout(spec.timeout_ms, () => {
+          if (!live()) return;
+          // Finish first: closing a connecting socket fires `error` at once.
+          finish(Status.Timeout, "timeout");
+          abandon();
+        }),
+      );
+    }
+    let error = null;
+    ws.addEventListener("open", () => {
+      if (!live()) return abandon();
+      let id = this.#nextSocket;
+      while (id === 0 || this.#sockets.has(id)) id = (id + 1) >>> 0;
+      this.#nextSocket = (id + 1) >>> 0;
+      this.#sockets.set(id, sock);
+      const out = new Uint8Array(4);
+      new DataView(out.buffer).setUint32(0, id, true);
+      finish(Status.End, out);
+    });
+    ws.addEventListener("error", (ev) => {
+      error = ev?.message || ev?.error?.message || null;
+      if (live()) {
+        finish(Status.Error, error ?? "the connection failed");
+        abandon();
+      }
+    });
+    ws.addEventListener("message", (ev) => this.#wsPush(sock, ev.data));
+    ws.addEventListener("close", (ev) => {
+      if (live()) {
+        finish(Status.Error, error ?? `the connection closed before it opened (code ${ev.code})`);
+        return;
+      }
+      const reason = encoder.encode(ev.reason ?? "");
+      const item = new Uint8Array(4 + reason.length);
+      item[0] = 3;
+      new DataView(item.buffer).setUint16(1, ev.code ?? 1006, true);
+      item[3] = ev.wasClean ? 1 : 0;
+      item.set(reason, 4);
+      this.#wsPush(sock, item, true);
+    });
+  }
+
+  /** Queues a message (`data` from a `message` event) or the encoded close event. */
+  #wsPush(sock, data, final = false) {
+    if (sock.released || sock.ended) return;
+    if (final) sock.ended = true;
+    const tagged = (tag, bytes) => {
+      const item = new Uint8Array(1 + bytes.length);
+      item[0] = tag;
+      item.set(bytes, 1);
+      return item;
+    };
+    const encode = (d) => {
+      if (final) return d;
+      if (typeof d === "string") return tagged(1, encoder.encode(d));
+      if (d instanceof ArrayBuffer) return tagged(2, new Uint8Array(d));
+      if (ArrayBuffer.isView(d)) return tagged(2, new Uint8Array(d.buffer, d.byteOffset, d.byteLength));
+      return tagged(1, encoder.encode(String(d)));
+    };
+    const enqueue = (item) => {
+      if (sock.released) return;
+      sock.queue.push(item);
+      this.#wsDeliver(sock);
+    };
+    const isBlob = !final && typeof Blob !== "undefined" && data instanceof Blob;
+    if (!isBlob && sock.tail === null) {
+      enqueue(encode(data));
+      return;
+    }
+    // A constructor that ignores `binaryType` hands out `Blob`s, which are
+    // read asynchronously.
+    const p = (sock.tail ?? Promise.resolve())
+      .then(async () => enqueue(encode(isBlob ? await data.arrayBuffer() : data)))
+      .catch(() => {
+        // Unreadable message: end the connection as if it dropped (1006).
+        if (sock.ended && sock.queue.at(-1)?.[0] === 3) return;
+        sock.ended = true;
+        enqueue(tagged(3, [0xee, 0x03, 0]));
+      });
+    sock.tail = p;
+    p.finally(() => sock.tail === p && (sock.tail = null));
+  }
+
+  /** Completes the waiting `ws_recv`, if any, with the oldest queued event. */
+  #wsDeliver(sock) {
+    if (sock.recv === null || sock.queue.length === 0) return;
+    const op = sock.recv;
+    sock.recv = null;
+    this.#ops.delete(op);
+    // The close event stays queued: every later receive returns it.
+    const last = sock.ended && sock.queue.length === 1;
+    this.complete(op, Status.End, last ? sock.queue[0] : sock.queue.shift());
+  }
+
+  /** Forgets a socket and closes it if it is still connecting or open. */
+  #wsDispose(sock) {
+    sock.released = true;
+    sock.queue = [];
+    if (sock.recv !== null) this.#ops.delete(sock.recv);
+    sock.recv = null;
+    if (sock.ws.readyState <= 1) {
+      try {
+        sock.ws.close();
+      } catch {
+        // Already closing.
+      }
+    }
+  }
+
   // ── Driver ─────────────────────────────────────────────────────────────
 
   /** Schedules a driver run in a microtask (coalesced). */
@@ -524,17 +756,27 @@ export class BamlRuntime {
     let reason = err?.message ?? err;
     // A Rust panic aborts with a bare `unreachable`; the runtime keeps its
     // message (for example an exhausted heap) in a static buffer.
+    let panic = null;
     try {
       if (this.#exports.baml_wasm_panic_message?.(this.#scratch) === 0) {
         const v = this.#view();
         const ptr = v.getUint32(this.#scratch, true);
         const len = v.getUint32(this.#scratch + 4, true);
-        reason = `${reason} (${decoder.decode(new Uint8Array(this.#memory.buffer, ptr, len))})`;
+        panic = decoder.decode(new Uint8Array(this.#memory.buffer, ptr, len));
+        reason = `${reason} (${panic})`;
       }
     } catch {
       // Keep the engine's message.
     }
-    const e = new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
+    // An exhausted heap is the program's doing, not a runtime bug: report it
+    // as such, with a `code` the embedder can test.
+    const oom = panic?.match(/out of memory: [^\n]*/)?.[0];
+    const e = oom
+      ? Object.assign(
+          new Error(`${oom}. Raise it with the \`maxHeapBytes\` option.`, { cause: err }),
+          { code: "BAML_OUT_OF_MEMORY" },
+        )
+      : new Error(`the wasm runtime trapped: ${reason}`, { cause: err });
     for (const [, c] of this.#calls) c.reject(e);
     this.#calls.clear();
     this.close();
@@ -586,9 +828,11 @@ export class BamlRuntime {
     throw new BamlError(outcome);
   }
 
-  /** Stops the driver, cancels host timers, and aborts HTTP requests. Pending calls never settle. */
+  /** Stops the driver, cancels host timers, aborts HTTP requests, and closes WebSockets. Pending calls never settle. */
   close() {
     this.#closed = true;
+    for (const sock of this.#sockets.values()) this.#wsDispose(sock);
+    this.#sockets.clear();
     if (this.#deadlineTimer !== null) this.#deadlineTimer();
     this.#deadlineTimer = null;
     for (const [, entry] of this.#ops) {

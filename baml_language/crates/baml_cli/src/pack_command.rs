@@ -150,7 +150,7 @@ pub struct PackArgs {
     pub wasm_runtime: Option<PathBuf>,
 
     /// Runtime module flavour: `full` includes every standard-library module;
-    /// `lite` leaves out `baml.http`, `baml.regex`, `baml.crypto`,
+    /// `lite` leaves out `baml.http`, `baml.ws`, `baml.regex`, `baml.crypto`,
     /// `baml.archive`, `baml.csv`, `baml.toml`, and `baml.yaml`.
     ///
     /// Selects the module from a runtime directory; has no effect when the
@@ -512,7 +512,6 @@ impl PackArgs {
             None => baml_wasm::compile(&linked, &roots, Some(&wasm_mode), info.bases, &options),
         }
         .map_err(|e| anyhow!("WebAssembly compilation failed: {e}"))?;
-        pack_wasm::check_rust_crates(&obj.needed_rust_crates)?;
 
         // Runtime feature exports the program needs. Argument decoding is
         // needed only if an entry point takes parameters (unknown signature:

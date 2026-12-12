@@ -795,7 +795,7 @@ Functionality the WebAssembly runtime does not provide raises the BAML panic
 | `http` | `baml.http.Server`, `TlsConfig`, `Response.new_streaming` |
 | `network` | `baml.net.TcpListener.bind`, `TcpStream.connect`, `UdpSocket.bind` |
 | `process` | `baml.sys.run`, `shell`, `subprocess` |
-| `websocket` | `baml.ws.connect` |
+| `websocket` | `baml.ws.connect`, when the host has no `WebSocket` (see [WebSocket](#websocket)) |
 | `stdin` | `baml.io.input` |
 
 Because the constructors fail, the socket, process, and pipe classes have no
@@ -846,6 +846,12 @@ Strings are UTF-8 and are passed as a pointer and a length, not NUL-terminated.
 | `http_abort(op: u32)` | Abort the request: the program dropped it or closed its event stream. The host cancels the fetch (`AbortController.abort()`) and must not complete `op` afterwards; if it does, the completion is ignored. Not called once the operation has finished. |
 | `timer_start(op: u32, delay_ms: f64)` | Complete `op` with status `End` after `delay_ms` milliseconds (`setTimeout`). `std_fs` uses it for lock timeouts. |
 | `timer_cancel(op: u32)` | Cancel a timer that has not fired. |
+| `ws_open(op: u32, req_ptr, req_len) -> i32` | Start opening a WebSocket; see [WebSocket](#websocket). Return 0 if started, or -1 if the host has no WebSocket client (`op` is then never completed). The host must copy the request before returning. |
+| `ws_cancel(op: u32)` | Cancel a pending `ws_open` (the host abandons the connection) or `ws_recv` (an event the host has not delivered stays queued for the next `ws_recv`). The host must not complete `op` afterwards. |
+| `ws_recv(op: u32, socket: u32)` | Complete `op` with the socket's next event, at once if one is queued. At most one `ws_recv` is outstanding per socket. |
+| `ws_send(socket: u32, kind: u32, ptr, len) -> i32` | Queue a text (`kind = 1`, UTF-8) or binary (`kind = 2`) message. Return 0, or nonzero if the socket is not open (closing, closed, or unknown). |
+| `ws_close(socket: u32, code: u32, reason_ptr, reason_len)` | Start the closing handshake with `code` and a UTF-8 `reason` of at most 123 bytes. |
+| `ws_release(socket: u32)` | The program dropped the socket. The host closes it if it is connecting or open, drops its queued events, and forgets the handle. |
 | `instantiate(op, bytes_ptr, bytes_len)` | Instantiate a program module against the runtime's exports (runtime compilation). Defined by `bex2_wasm`, not by `baml_native_rt`. |
 
 The `std_*` crates and `baml_native_rt` also import the `baml_native_rt_*`
@@ -958,6 +964,99 @@ On native targets the exported natives always use hyper. Test builds of
 `std_http` also compile the host-fetch backend and test it against an
 in-process host.
 
+### WebSocket
+
+`std_ws` implements `baml.ws` on the host's `WebSocket` (`crates/std_ws/src/web.rs`).
+`connect` first validates the URL and headers as the native client does,
+with the same `Io` messages: the scheme must be `ws` or `wss`, header names
+and values must be valid HTTP. URL userinfo becomes an `Authorization:
+Basic` header unless the program set `Authorization`, and is removed from
+the URL together with the fragment. `Proxy-Authorization` is dropped. It
+then calls `ws_open` with this JSON request:
+
+```json
+{"url": "wss://api.example.com/v1/realtime",
+ "headers": [["authorization", "Bearer ..."]],
+ "timeout_ms": 30000}
+```
+
+`headers` holds lower-case names, one entry per name (a later name that
+differs only in case replaces an earlier one, as in the native header map).
+`timeout_ms` is the connect timeout, or `null` for none. If `ws_open`
+returns -1, `connect` raises `HostUnavailable` (resource `websocket`).
+Otherwise the host completes the operation once:
+
+- `End` with the socket handle, a nonzero little-endian `u32`, once the
+  `open` event fired.
+- `Error` with a message: the constructor threw (for example an invalid
+  URL), the connection failed, or the request has headers and the host
+  cannot send them. `connect` raises `Io("WebSocket connect failed:
+  <message>")`.
+- `Timeout` with the payload `timeout` when `timeout_ms` expired; the host
+  closes the connecting socket. `connect` raises `errors.Timeout` with the
+  native message `Connecting WebSocket to '<url>' timed out`.
+
+If the connecting task is cancelled, the runtime calls `ws_cancel`, or
+`ws_release` if the handle had already arrived.
+
+`ws_recv` completes with `End` and one event, whose first byte is its kind:
+
+| Kind | Payload after the kind byte |
+|---|---|
+| 1 | A text message, UTF-8. |
+| 2 | A binary message. |
+| 3 | The connection ended: the close code (`u16` LE), `was_clean` (one byte, 0 or 1), and the reason (UTF-8). |
+
+or with `Error` and a message (for example an unknown handle). The host
+queues events that arrive before the program asks for them, without a
+bound, as the browser API does; the close event is the last one, and every
+later `ws_recv` returns it again. The runtime keeps the outstanding
+`ws_recv` operation with the socket rather than in the waiting `next()`
+call, so an event is not lost when that call is cancelled, and concurrent
+`next()` calls share it.
+
+`WebSocket.next()` returns a `string`, a `uint8array`, or a `CloseEvent`
+with the code and reason the host reported (1005 when the peer's close
+frame had no code). After the connection ended it returns the same
+`CloseEvent` without calling the host. An unclean close with code 1006
+(the connection dropped without a closing handshake) raises `Io("WebSocket
+receive failed: WebSocket protocol error: Connection reset without closing
+handshake")` once, as the native client does, and later calls return the
+1006 `CloseEvent`. An `Error` completion or a malformed event raises
+`Io("WebSocket receive failed: <message>")` and ends the connection the
+same way.
+
+`send` calls `ws_send` and returns when the host queued the message
+(`WebSocket.send` buffers; there is no backpressure). After `close` was
+called, after the connection ended, or when `ws_send` reports the socket
+not open, it raises `Io("WebSocket send failed: the connection is
+closed")`. `close` validates its arguments with the native rules and
+messages (`InvalidArgument` for a code outside 1000-1003, 1007-1013, and
+3000-4999, or a reason over 123 bytes), then calls `ws_close` once; later
+calls do nothing. Dropping the `WebSocket` object cancels an outstanding
+`ws_recv` and calls `ws_release`.
+
+Differences from the native client, all due to the `WebSocket` API:
+
+- Browsers cannot send request headers. The loader fails a connect that
+  has headers there; in Node it passes them to undici.
+- The API sends only the close codes 1000 and 3000-4999. The loader sends
+  the other codes `close` accepts (1001-1003, 1007-1013) as 1000 with the
+  same reason.
+- `send` completes when the message is queued, not when it is written to
+  the connection.
+- Dropping a socket without closing it sends a close frame without a code
+  (the peer sees 1005); the native client drops the TCP connection (the
+  peer sees no close frame).
+- There are no proxy settings (`HTTP_PROXY` and the like); the host's
+  networking applies, and TLS uses the host's certificate store.
+- Connection and DNS errors carry the host's message, which differs from
+  the operating system's.
+
+On native targets the exported natives always use tungstenite. Test builds
+of `std_ws` also compile the host backend and test it against an
+in-process host (`web_tests.rs`).
+
 ### Runtime module
 
 `crates/bex2_wasm` is the runtime module: a `cdylib` (empty on native
@@ -991,8 +1090,8 @@ one codegen unit, `panic = "abort"`) with the linker flags `--export-table
 --growable-table`, and writes `target/wasm-runtime/<flavor>/runtime.wasm`
 (stripped) and `runtime.relocs.wasm` (`--emit-relocs`, for
 `TableRoots::Relocations`). `--features` picks optional crates: `archive`,
-`crypto`, `data-formats` (CSV, TOML, YAML), `http`, `regex`; `full` enables
-all of them and `lite` none. The nextest setup script `bex2_wasm_runtime`
+`crypto`, `data-formats` (CSV, TOML, YAML), `http`, `regex`, `ws`; `full`
+enables all of them and `lite` none. The nextest setup script `bex2_wasm_runtime`
 runs `build-runtime-all.sh` before the `bex2_wasm` tests;
 `BAML_WASM_RUNTIME_PREBUILT=1` skips the build.
 
@@ -1026,8 +1125,9 @@ const result = await rt.call("my_function", { arg: 1 });
 Options: `env`, `args`, `stdout`/`stderr` (functions receiving `Uint8Array`
 writes), `files` (VFS path to string or bytes), `cwd`, `maxHeapBytes`,
 `initialHeapBytes`, `taskStackSize`, `timeSliceMs`, `fuel`, `tickBudgetMs`
-(default 50), `gcStress`, `fetch`, `descriptor` (for a module without
-`BAML_PROGRAM`), and `register: false`. It registers the program from the
+(default 50), `gcStress`, `fetch`, `WebSocket` (the constructor for
+`baml.ws`; default `globalThis.WebSocket`), `descriptor` (for a module
+without `BAML_PROGRAM`), and `register: false`. It registers the program from the
 module's `BAML_PROGRAM` global, or creates the runtime with no program.
 `TZ` defaults to the host time zone.
 
@@ -1038,8 +1138,8 @@ module's `BAML_PROGRAM` global, or creates the runtime with no program.
   `mkdir`, `remove({ recursive })`, `clearFiles`, `setCwd`, `drainChanges`;
   failures throw `VfsError` with a POSIX-style `code`.
 - `complete(op, status, data)` delivers a completion; `close()` stops the
-  driver, cancels timers, and aborts requests; `stats` counts host-import
-  calls.
+  driver, cancels timers, aborts requests, and closes WebSockets; `stats`
+  counts host-import calls.
 
 Imports: `now_ns` from `performance.now()`, `wall_time_ns` from `Date.now()`,
 `random_fill` with `crypto.getRandomValues` in 65,536-byte chunks, `write` to
@@ -1047,8 +1147,15 @@ the sinks, `env_get` from the `env` option (the reported length is stable for
 a key, as the runtime's retry requires), `http_start`/`http_abort` with
 `fetch` and an `AbortController` (head as `Data`, body chunks as `Data` as
 they arrive, then `End`; `timeout_ms` and `connect_timeout_ms` complete with
-`Timeout`; failures with `Error`), and `timer_start`/`timer_cancel` with
-`setTimeout`.
+`Timeout`; failures with `Error`), `timer_start`/`timer_cancel` with
+`setTimeout`, and the `ws_*` imports with the `WebSocket` constructor
+(`binaryType = "arraybuffer"`; one record per socket with its queue of
+encoded events and its waiting `ws_recv`). Request headers are passed as
+`new WebSocket(url, { headers })`, undici's extension, in Node or when the
+embedder supplied the constructor; otherwise a connect with headers
+completes with `Error`. `ws_open` returns -1 when there is no constructor.
+A `Blob` message (from a constructor that ignores `binaryType`) is read
+before later events are queued, so the order is kept.
 
 Driving: every completion, registration, and call schedules one coalesced
 microtask that calls `baml_wasm_tick` with the tick budget. If it returns 1
@@ -1403,8 +1510,8 @@ allocation, init continuation), `load_package` and `LoadTarget::Package` in
   linker has no such scope yet.
 - **`rayon` on wasm.** `rayon-core` falls back to a registry on the current
   thread when it cannot spawn threads, and `RAYON_NUM_THREADS` reads as
-  absent, so no sequential path is needed. The `wasm_smoke` example builds a
-  host, round-trips its image, and compiles at O2 inside wasm32 under Node.
+  absent, so no sequential path is needed. The `pack_wasm_package_compile_*`
+  tests compile inside wasm32 under Node.
   The path uses no clock, environment, or thread-local state that fails on
   wasm; `fs::canonicalize` in the database returns an error that is handled.
 - **Image size.** 1.6 MB compressed per packed program that can compile.
@@ -1716,7 +1823,8 @@ tried, and the `build-runtime.sh` command that produces the module.
   earlier, by the compiler, so this check is defensive.)
 - A program that uses an optional standard-library module the runtime lacks
   (`baml.archive`, `baml.crypto`, `baml.csv`, `baml.http`, `baml.regex`,
-  `baml.toml`, `baml.yaml` are missing from `lite`) fails at link time. The
+  `baml.toml`, `baml.ws`, `baml.yaml` are missing from `lite`) fails at link
+  time. The
   unresolved `__baml_rust_*` imports are mapped back to the module name, and
   the message suggests `--wasm-flavor full` or the `build-runtime.sh
   --features` value that adds it.
@@ -1841,7 +1949,13 @@ the init configuration and call outcomes), the VFS exports (44 KB),
   runtime import table, run the runtime alone in Node (initialization, idle
   tick, every VFS helper, env and clock imports, late completions, memory
   growth), and test the loader's HTTP import against a local server through
-  the completion protocol (whole, chunked, and SSE bodies, abort, timeouts).
+  the completion protocol (whole, chunked, and SSE bodies, abort, timeouts),
+  and its WebSocket imports against a local WebSocket server
+  (`tests/js/ws.mjs`, `ws_server.mjs`: ordering, queued events, headers,
+  close handshakes and the close-code mapping, an abrupt disconnect, connect
+  timeout, refused and invalid URLs, cancel, release, an injected
+  constructor, no constructor). `pack_wasm_e2e` packs a `baml.ws` program and
+  compares it with the native client against the same server.
 - **Conformance**: `BAML_E2E_BACKEND=wasm cargo nextest run -p baml_tests
   --test cranelift_e2e` compiles every program of the native end-to-end suite
   with `baml_wasm::compile` as well, links it into `runtime.wasm`, and runs it
@@ -1908,9 +2022,9 @@ Tracked here until resolved.
 - User-written `rust "<crate>"` functions need a custom runtime module build;
   there is no object-level linker for wasm. Linking such a program reports
   its `__baml_rust_*` imports as not exported by the runtime module.
-- `std_net`, `std_process`, and `std_ws` have no browser implementation in the
-  first version. A `baml.ws` client on the browser `WebSocket` is possible
-  later.
+- `std_net` and `std_process` have no browser implementation. `baml.ws`
+  runs on the host's `WebSocket`, with the differences listed under
+  [WebSocket](#websocket); browsers cannot send its request headers.
 - The embedding does not drain finalizers when a call finishes, as the
   native packed executable does at exit.
 - A function whose wasm signature has more than 1000 parameters fails
@@ -1939,10 +2053,10 @@ Tracked here until resolved.
 | Scheduler split and driver | Done: `cfg(stackless)`, parking entry points, task stacks, driver, root tasks, fuel and overflow, init as tasks, embedding API, output writer; tested natively with hand-written frame-protocol functions and on wasm by the conformance run |
 | MIR lowering | Done (`baml_wasm::compile`): every program in `cranelift_e2e.rs` that links on its own compiles and validates; mock-runtime execution covers arithmetic, control flow, calls, exceptions, and suspension in a loop. Calls with a named argument layout go through `baml_rt_call_value_prepare`. Runs on the real runtime (see Conformance run) |
 | Runtime module, host loader | Done: `bex2_wasm` (`build-runtime.sh`, full and lite flavours), `js/loader.mjs`, `js/run.mjs`; tested in Node |
-| VFS and `std_*` on wasm | Done: `baml_native_rt::host` (imports, completions) and `vfs`; every `std_*` crate builds for wasm32 with the same `__baml_rust_*` exports as native; VFS, host-fetch, and host-path code tested natively against a fake host and inside the runtime module in Node |
+| VFS and `std_*` on wasm | Done: `baml_native_rt::host` (imports, completions) and `vfs`; every `std_*` crate builds for wasm32 with the same `__baml_rust_*` exports as native; VFS, host-fetch, host-WebSocket, and host-path code tested natively against a fake host and inside the runtime module in Node |
 | Linker and `baml pack` | Done: `baml_wasm::link` (tested in Node against a rustc-built fixture) and `baml pack --wasm` (`crates/baml_cli/tests/pack_wasm_e2e.rs`, compared with `--native` output) |
 | Runtime compilation | Compile and link done (`baml_native_compile`). The `compiler` flavour of the runtime module carries the compiler; `baml pack --wasm` selects it for a program that reaches `reflect.Package.compile`. Compiling, loading, initializing, and calling a package works on wasm in Node (`pack_wasm_e2e`, the `package_compile` tests), including mounting the host package and another compiled package |
-| Conformance run | 118 of 121 `cranelift_e2e` tests pass on wasm (`BAML_E2E_BACKEND=wasm`); the rest need `shell`, `ws`, or a user `rust` crate |
+| Conformance run | 119 of 121 `cranelift_e2e` tests pass on wasm (`BAML_E2E_BACKEND=wasm`); the rest need `shell` or a user `rust` crate |
 | Hardening and CI parity | Done: backend-selecting cargo features removed, site table validation tightened, VFS path fixes, bounded host retries, deferred native panics; wasm32 release build and `clippy-wasm` pass for all 107 wasm-enabled crates |
 | Adversarial testing | First round done on the emitter core and linker (6 bugs fixed, 20 tests) and on the scheduler, frame walker, and VFS (8 bugs fixed, 64 tests); round on compiled programs done (2 bugs fixed, 12 differential programs, corpus matrix over 318 namespaces) |
 | Runtime module size | Done: the linker removes unreferenced static data and optional features; a packed hello-world is 666 KB (253 KB gzipped). Not yet adversarially tested |
