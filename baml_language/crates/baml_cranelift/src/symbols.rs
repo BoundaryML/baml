@@ -10,19 +10,20 @@ use bex2_abi::{
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,
     UNWIND_TABLE_SYMBOL,
 };
-use bex2_heap_types::SmallStringObject;
+use bex2_heap_types::{SmallStringObject, TruncatedTypeTag};
 use cranelift_codegen::{
-    ir::{self, AbiParam, Signature, types},
+    ir::{self, AbiParam, InstBuilder, MemFlagsData, Signature, types},
     isa::CallConv,
 };
+use cranelift_frontend::FunctionBuilder;
 use cranelift_module::{DataId, FuncId as CraneliftFuncId, Linkage, Module};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     CompileError,
     reach::{
-        Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind,
-        Hooks, ReachableSet,
+        Bep092CallAbi, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet,
+        ScalarAbi,
     },
     rodata::{self, StaticMetadataPlan},
 };
@@ -497,37 +498,11 @@ pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
         sig.params.push(AbiParam::new(types::I64)); // type_arg_pay
     }
     for &abi in &spec.param_abis {
-        match abi {
-            CallValAbi::Boxed => {
-                sig.params.push(AbiParam::new(types::I64)); // arg_hdr
-                sig.params.push(AbiParam::new(types::I64)); // arg_pay
-            }
-            CallValAbi::Int => {
-                sig.params.push(AbiParam::new(types::I64));
-            }
-            CallValAbi::Float => {
-                sig.params.push(AbiParam::new(types::F64));
-            }
-            CallValAbi::Bool => {
-                sig.params.push(AbiParam::new(types::I8));
-            }
-        }
+        sig.params
+            .extend(abi.clif_types().iter().map(|&t| AbiParam::new(t)));
     }
-    match spec.ret_abi {
-        CallValAbi::Boxed => {
-            sig.returns.push(AbiParam::new(types::I64)); // ret_hdr
-            sig.returns.push(AbiParam::new(types::I64)); // ret_pay
-        }
-        CallValAbi::Int => {
-            sig.returns.push(AbiParam::new(types::I64));
-        }
-        CallValAbi::Float => {
-            sig.returns.push(AbiParam::new(types::F64));
-        }
-        CallValAbi::Bool => {
-            sig.returns.push(AbiParam::new(types::I8));
-        }
-    }
+    sig.returns
+        .extend(spec.ret_abi.clif_types().iter().map(|&t| AbiParam::new(t)));
     sig
 }
 
@@ -665,12 +640,12 @@ impl CompiledSymbols {
         for spec in reach.rust_fns() {
             let (params, ret, kind) = match &spec.abi {
                 Bep092CallAbi::BareScalar { params, ret } => (
-                    params.iter().map(|&k| bep092_scalar_clif_type(k)).collect(),
+                    params.iter().map(|s| s.clif_type()).collect(),
                     match ret {
-                        Bep092ScalarKind::Int => RtRet::Int,
-                        Bep092ScalarKind::Float => RtRet::Float,
-                        Bep092ScalarKind::Bool => RtRet::Bool,
-                        Bep092ScalarKind::Null => RtRet::Void,
+                        Some(ScalarAbi::Int) => RtRet::Int,
+                        Some(ScalarAbi::Float) => RtRet::Float,
+                        Some(ScalarAbi::Bool) => RtRet::Bool,
+                        None => RtRet::Void,
                     },
                     RtKind::Leaf,
                 ),
@@ -903,12 +878,62 @@ impl CompiledSymbols {
     }
 }
 
-const fn bep092_scalar_clif_type(kind: Bep092ScalarKind) -> ir::Type {
-    match kind {
-        Bep092ScalarKind::Int => types::I64,
-        Bep092ScalarKind::Float => types::F64,
-        Bep092ScalarKind::Bool => types::I8,
-        Bep092ScalarKind::Null => types::I64,
+impl CallValAbi {
+    /// The CLIF words this value occupies at an internal call boundary.
+    pub(crate) const fn clif_types(self) -> &'static [ir::Type] {
+        match self {
+            Self::Boxed => &[types::I64, types::I64],
+            Self::Int => &[types::I64],
+            Self::Float => &[types::F64],
+            Self::Bool => &[types::I8],
+        }
+    }
+}
+
+impl ScalarAbi {
+    pub(crate) const fn clif_type(self) -> ir::Type {
+        match self {
+            Self::Int => types::I64,
+            Self::Float => types::F64,
+            Self::Bool => types::I8,
+        }
+    }
+
+    /// The runtime `Value` header tag of a boxed scalar.
+    pub(crate) const fn tag(self) -> TruncatedTypeTag {
+        match self {
+            Self::Int => TruncatedTypeTag::INT,
+            Self::Float => TruncatedTypeTag::FLOAT,
+            Self::Bool => TruncatedTypeTag::BOOL,
+        }
+    }
+
+    /// Converts a boxed scalar's `i64` payload to this ABI's register value.
+    pub(crate) fn unbox_payload(self, b: &mut FunctionBuilder<'_>, pay: ir::Value) -> ir::Value {
+        match self {
+            Self::Int => pay,
+            Self::Float => b.ins().bitcast(types::F64, MemFlagsData::new(), pay),
+            Self::Bool => b.ins().ireduce(types::I8, pay),
+        }
+    }
+
+    /// Converts a register value (an `i8` or `i64` bool) to a boxed scalar's
+    /// `i64` payload.
+    pub(crate) fn box_payload(self, b: &mut FunctionBuilder<'_>, v: ir::Value) -> ir::Value {
+        match self {
+            Self::Int => v,
+            Self::Float => b.ins().bitcast(types::I64, MemFlagsData::new(), v),
+            Self::Bool if b.func.dfg.value_type(v) == types::I64 => v,
+            Self::Bool => b.ins().uextend(types::I64, v),
+        }
+    }
+
+    /// A fresh zero of this ABI's register type.
+    pub(crate) fn zero(self, b: &mut FunctionBuilder<'_>) -> ir::Value {
+        match self {
+            Self::Float => b.ins().f64const(0.0),
+            s => b.ins().iconst(s.clif_type(), 0),
+        }
     }
 }
 

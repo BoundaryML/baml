@@ -63,8 +63,8 @@ use crate::{
     RuntimeProfile, UnsupportedMir,
     heap_ops::{HeapLowering, Lowering, Opnd},
     reach::{
-        BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, Bep092ScalarKind, BuiltinCallee, CallValAbi,
-        CompiledFuncKey, CompiledFuncSpec, NamedType, ReachableSet, TypeKey, template_to_type_key,
+        BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncKey,
+        CompiledFuncSpec, NamedType, ReachableSet, ScalarAbi, TypeKey, template_to_type_key,
     },
     rodata::{instance_value_header, nominal_type_tag},
     symbols::{
@@ -1281,36 +1281,20 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn bool_val(&mut self, b_i8_or_i64: ir::Value) -> GcVal {
-        let pay = if self.builder.func.dfg.value_type(b_i8_or_i64) == types::I64 {
-            b_i8_or_i64
-        } else {
-            self.builder.ins().uextend(types::I64, b_i8_or_i64)
-        };
-        let h = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::BOOL.raw()));
-        self.pack_val(h, pay)
+        self.scalar_val(ScalarAbi::Bool, b_i8_or_i64)
     }
 
     fn int_val(&mut self, n: ir::Value) -> GcVal {
-        let h = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::INT.raw()));
-        self.pack_val(h, n)
+        self.scalar_val(ScalarAbi::Int, n)
     }
 
     fn float_val(&mut self, f: ir::Value) -> GcVal {
-        let bits = self
-            .builder
-            .ins()
-            .bitcast(types::I64, MemFlagsData::new(), f);
-        let h = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::FLOAT.raw()));
-        self.pack_val(h, bits)
+        self.scalar_val(ScalarAbi::Float, f)
+    }
+
+    fn scalar_val(&mut self, s: ScalarAbi, v: ir::Value) -> GcVal {
+        let pay = s.box_payload(self.builder, v);
+        self.ptr_val(s.tag().raw(), pay)
     }
 
     fn ptr_val(&mut self, type_tag: u32, ptr: ir::Value) -> GcVal {
@@ -1362,6 +1346,17 @@ impl<'a> FuncLowerer<'a, '_> {
             LoweredVal::Int(n) => self.int_val(n),
             LoweredVal::Float(f) => self.float_val(f),
             LoweredVal::Bool(b) => self.bool_val(b),
+        }
+    }
+
+    /// The value carried by `abi`'s CLIF `words` (a call result or an incoming
+    /// parameter).
+    fn abi_val(&mut self, abi: CallValAbi, words: &[ir::Value]) -> LoweredVal {
+        match abi {
+            CallValAbi::Boxed => LoweredVal::Boxed(self.pack_val(words[0], words[1])),
+            CallValAbi::Int => LoweredVal::Int(words[0]),
+            CallValAbi::Float => LoweredVal::Float(words[0]),
+            CallValAbi::Bool => LoweredVal::Bool(words[0]),
         }
     }
 
@@ -1561,12 +1556,11 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // 3. Emit entry prologue.
         self.builder.switch_to_block(prologue);
-        let params: Vec<ir::Value> = self.builder.block_params(prologue).to_vec();
-        let mut param_cursor = 0usize;
+        let mut params = self.builder.block_params(prologue).to_vec().into_iter();
+        let mut param = || params.next().expect("signature declares every word");
 
         if self.spec.is_closure() {
-            let closure_ptr_param = params[param_cursor];
-            param_cursor += 1;
+            let closure_ptr_param = param();
             let cvar = self.builder.declare_var(types::I64);
             self.builder.declare_var_needs_stack_map(cvar);
             self.builder.def_var(cvar, closure_ptr_param);
@@ -1575,9 +1569,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Copy incoming runtime type arguments into `type_arg_vars[0..type_arity]`.
         for t_idx in 0..self.spec.type_arity {
-            let hdr = params[param_cursor];
-            let pay = params[param_cursor + 1];
-            param_cursor += 2;
+            let (hdr, pay) = (param(), param());
             let tval = self.pack_val(hdr, pay);
             self.def_gc_var(self.type_arg_vars[t_idx], tval);
         }
@@ -1607,36 +1599,15 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Copy incoming arguments into `Local(1..=arity)`, keeping unboxed scalar
         // parameters directly in unboxed `LocalVar`s with zero boxing.
-        for p_idx in 0..self.spec.arity() {
-            let local_idx = 1 + p_idx;
-            let incoming = match self.spec.param_abis[p_idx] {
-                CallValAbi::Boxed => {
-                    let hdr = params[param_cursor];
-                    let pay = params[param_cursor + 1];
-                    param_cursor += 2;
-                    LoweredVal::Boxed(self.pack_val(hdr, pay))
-                }
-                CallValAbi::Int => {
-                    let pay = params[param_cursor];
-                    param_cursor += 1;
-                    LoweredVal::Int(pay)
-                }
-                CallValAbi::Float => {
-                    let f = params[param_cursor];
-                    param_cursor += 1;
-                    LoweredVal::Float(f)
-                }
-                CallValAbi::Bool => {
-                    let b = params[param_cursor];
-                    param_cursor += 1;
-                    LoweredVal::Bool(b)
-                }
-            };
-            if local_idx < self.local_vars.len() {
-                self.write_local_val(Local(local_idx), incoming);
+        let spec = self.spec;
+        for (p_idx, &abi) in spec.param_abis.iter().enumerate() {
+            let words: Vec<ir::Value> = (0..abi.clif_types().len()).map(|_| param()).collect();
+            let incoming = self.abi_val(abi, &words);
+            if 1 + p_idx < self.local_vars.len() {
+                self.write_local_val(Local(1 + p_idx), incoming);
             }
         }
-        debug_assert_eq!(param_cursor, params.len());
+        debug_assert_eq!(params.len(), 0);
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
         for p_idx in 0..self.spec.arity() {
@@ -1988,24 +1959,11 @@ impl<'a> FuncLowerer<'a, '_> {
         } else {
             self.emit_leave_shielded_if_needed();
             self.emit_restore_handling_ctx_if_needed();
-            match self.spec.ret_abi {
-                CallValAbi::Boxed => {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    self.builder.ins().return_(&[zero, zero]);
-                }
-                CallValAbi::Int => {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    self.builder.ins().return_(&[zero]);
-                }
-                CallValAbi::Float => {
-                    let zero = self.builder.ins().f64const(0.0);
-                    self.builder.ins().return_(&[zero]);
-                }
-                CallValAbi::Bool => {
-                    let zero = self.builder.ins().iconst(types::I8, 0);
-                    self.builder.ins().return_(&[zero]);
-                }
-            }
+            let words = match self.spec.ret_abi.scalar() {
+                None => vec![self.builder.ins().iconst(types::I64, 0); 2],
+                Some(s) => vec![s.zero(self.builder)],
+            };
+            self.builder.ins().return_(&words);
         }
     }
 
@@ -5485,23 +5443,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 let mut rt_args = self.internal_call_header(callee, type_arg_vals)?;
                 let omitted = self.omitted_val();
                 for (i, &abi) in callee.param_abis.iter().enumerate() {
-                    let av = match (abi, vals.get(i)) {
-                        (CallValAbi::Boxed, av) => {
-                            rt_args.push(RtArg::Val(av.copied().unwrap_or(omitted)));
-                            continue;
+                    rt_args.push(match (abi.scalar(), vals.get(i)) {
+                        (None, av) => RtArg::Val(av.copied().unwrap_or(omitted)),
+                        (Some(_), None) => return Err(omitted_unboxed(self, i)),
+                        (Some(s), Some(&av)) => {
+                            let pay = self.unpack_known_scalar(av);
+                            RtArg::Raw(s.unbox_payload(self.builder, pay))
                         }
-                        (_, None) => return Err(omitted_unboxed(self, i)),
-                        (_, Some(&av)) => self.unpack_known_scalar(av),
-                    };
-                    rt_args.push(RtArg::Raw(match abi {
-                        CallValAbi::Float => {
-                            self.builder
-                                .ins()
-                                .bitcast(types::F64, MemFlagsData::new(), av)
-                        }
-                        CallValAbi::Bool => self.builder.ins().ireduce(types::I8, av),
-                        CallValAbi::Int | CallValAbi::Boxed => av,
-                    }));
+                    });
                 }
                 rt_args
             }
@@ -5513,16 +5462,8 @@ impl<'a> FuncLowerer<'a, '_> {
         if is_tail {
             return Ok(None);
         }
-        let r0 = self.builder.inst_results(call)[0];
-        let mut res = match callee.ret_abi {
-            CallValAbi::Boxed => {
-                let rp = self.builder.inst_results(call)[1];
-                LoweredVal::Boxed(self.pack_val(r0, rp))
-            }
-            CallValAbi::Int => LoweredVal::Int(r0),
-            CallValAbi::Float => LoweredVal::Float(r0),
-            CallValAbi::Bool => LoweredVal::Bool(r0),
-        };
+        let results = self.builder.inst_results(call).to_vec();
+        let mut res = self.abi_val(callee.ret_abi, &results);
         if let DirectArgs::Boxed(_) = args {
             res = LoweredVal::Boxed(self.box_lowered_val(res));
         }
@@ -6111,16 +6052,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     })?;
                     let pay = self.unpack_known_scalar(av);
-                    rt_args.push(RtArg::Raw(match kind {
-                        Bep092ScalarKind::Int => pay,
-                        Bep092ScalarKind::Float => {
-                            self.builder
-                                .ins()
-                                .bitcast(types::F64, MemFlagsData::new(), pay)
-                        }
-                        Bep092ScalarKind::Bool => self.builder.ins().ireduce(types::I8, pay),
-                        Bep092ScalarKind::Null => unreachable!("Null excluded from bare params"),
-                    }));
+                    rt_args.push(RtArg::Raw(kind.unbox_payload(self.builder, pay)));
                 }
                 let called = self.call_rt_spec(rt, &rt_args);
                 return Ok(self.box_called(called));

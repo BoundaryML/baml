@@ -98,6 +98,26 @@ pub(crate) enum CallValAbi {
     Bool,
 }
 
+impl CallValAbi {
+    /// The unboxed scalar this ABI passes, if any.
+    pub(crate) const fn scalar(self) -> Option<ScalarAbi> {
+        match self {
+            Self::Boxed => None,
+            Self::Int => Some(ScalarAbi::Int),
+            Self::Float => Some(ScalarAbi::Float),
+            Self::Bool => Some(ScalarAbi::Bool),
+        }
+    }
+}
+
+/// An unboxed scalar at a call boundary: `i64`, `f64` or an `i8` bool.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ScalarAbi {
+    Int,
+    Float,
+    Bool,
+}
+
 /// Resolved metadata for a single compiled function.
 #[derive(Debug, Clone)]
 pub(crate) struct CompiledFuncSpec {
@@ -567,23 +587,15 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
     }
 }
 
-/// Scalar C-ABI type for BEP-092 bare-scalar `rust function` calls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Bep092ScalarKind {
-    Int,
-    Float,
-    Bool,
-    Null,
-}
-
 /// Resolved BEP-092 C-ABI calling convention for a reachable `rust function`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Bep092CallAbi {
     /// Direct unboxed C call (`extern "C" fn(arg_0: i64/f64/bool, ...) -> i64/f64/bool/()`),
     /// with no `BamlCtx`, no `argv`/`out`, and no exception check.
+    /// A `null` return is `ret: None`.
     BareScalar {
-        params: Vec<Bep092ScalarKind>,
-        ret: Bep092ScalarKind,
+        params: Vec<ScalarAbi>,
+        ret: Option<ScalarAbi>,
     },
     /// Marshaled owned sync or `//rust:gc` sync:
     /// `extern "C" fn(ctx: *mut OSWorker, argv: *const Value, out: *mut Value)`.
@@ -2362,20 +2374,22 @@ pub(crate) fn format_func_display_name(
     }
 }
 
-fn tmpl_bep092_scalar(tmpl: &TyTemplate) -> Option<Bep092ScalarKind> {
+fn tmpl_bep092_scalar(tmpl: &TyTemplate) -> Option<ScalarAbi> {
     match tmpl {
-        TyTemplate::Int | TyTemplate::Literal(Literal::Int(_), _) => Some(Bep092ScalarKind::Int),
-        TyTemplate::Float | TyTemplate::Literal(Literal::Float(_), _) => {
-            Some(Bep092ScalarKind::Float)
-        }
-        TyTemplate::Bool | TyTemplate::Literal(Literal::Bool(_), _) => Some(Bep092ScalarKind::Bool),
-        TyTemplate::Null => Some(Bep092ScalarKind::Null),
-        TyTemplate::Union(members)
-            if !members.is_empty() && members.iter().all(|m| matches!(m, TyTemplate::Null)) =>
-        {
-            Some(Bep092ScalarKind::Null)
-        }
+        TyTemplate::Int | TyTemplate::Literal(Literal::Int(_), _) => Some(ScalarAbi::Int),
+        TyTemplate::Float | TyTemplate::Literal(Literal::Float(_), _) => Some(ScalarAbi::Float),
+        TyTemplate::Bool | TyTemplate::Literal(Literal::Bool(_), _) => Some(ScalarAbi::Bool),
         _ => None,
+    }
+}
+
+fn tmpl_is_null(tmpl: &TyTemplate) -> bool {
+    match tmpl {
+        TyTemplate::Null => true,
+        TyTemplate::Union(members) => {
+            !members.is_empty() && members.iter().all(|m| matches!(m, TyTemplate::Null))
+        }
+        _ => false,
     }
 }
 
@@ -2441,11 +2455,14 @@ fn resolve_bep092_rust_fn_spec(
         {
             return None;
         }
-        let ret = tmpl_bep092_scalar(&sig.return_type)?;
+        let ret = tmpl_bep092_scalar(&sig.return_type);
+        if ret.is_none() && !tmpl_is_null(&sig.return_type) {
+            return None;
+        }
         let params = sig
             .param_types
             .iter()
-            .map(|p| tmpl_bep092_scalar(p).filter(|k| *k != Bep092ScalarKind::Null))
+            .map(tmpl_bep092_scalar)
             .collect::<Option<_>>()?;
         Some(Bep092CallAbi::BareScalar { params, ret })
     };
