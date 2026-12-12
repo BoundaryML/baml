@@ -425,6 +425,9 @@ impl Embedding {
                 heap_size,
             )
         };
+        // `baml.sys.argv` reads the runtime's own list; there is no process
+        // argv to fall back to in the stackless model.
+        runtime.set_argv(argv_snapshot());
         let worker = BAML_WASM_WORKER.as_ptr();
         // SAFETY: registration happens once per process (`REGISTERED`), so the
         // static holds no worker yet, and it never moves.

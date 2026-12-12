@@ -997,11 +997,11 @@ fn pack_wasm_package_compile_reports_diagnostics() {
         project.path(),
         r####"
 function main() -> string throws unknown {
-    let first = try {
+    let first = {
         reflect.Package.compile({ "bad.baml": "function broken() -> int { \"not an int\" }" });
         "compiled"
-    } catch (e: reflect.errors.CompilationError) {
-        "error " + e.severity
+    } catch (e) {
+        let err: reflect.errors.CompilationError => `error ${err.diagnostics.length() > 0}`,
     };
     let pkg = reflect.Package.compile({ "ok.baml": "function one() -> int { 1 }" });
     let one = pkg.get_function<() -> int>("one");
@@ -1012,7 +1012,7 @@ function main() -> string throws unknown {
     );
     let r = run_mjs(&mjs, &[], &[]);
     assert_eq!(r.code, 0, "{r:?}");
-    assert_eq!(r.stdout, "error error then 1\n", "{r:?}");
+    assert_eq!(r.stdout, "error true then 1\n", "{r:?}");
 }
 
 /// A program that reaches `reflect.Package.compile` cannot be linked against
