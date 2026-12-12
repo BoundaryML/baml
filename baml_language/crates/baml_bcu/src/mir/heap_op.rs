@@ -168,7 +168,7 @@ macro_rules! heap_op_table {
 
 macro_rules! define_heap_ops {
     (@escape) => { None };
-    (@escape $effect:ident) => { Some(escape::$effect) };
+    (@escape $effect:ident) => { Some(HeapEscapeEffect::$effect) };
     ($(
         $(#[$wmeta:meta])*
         $wrapper:ident {$(
@@ -336,43 +336,6 @@ impl CallHeapOp {
     }
 }
 
-/// The escape effects the table names.
-mod escape {
-    use super::{HeapEscapeEffect, HeapEscapeReturn};
-
-    const fn effect(
-        keeps: &'static [usize],
-        returns: HeapEscapeReturn,
-        compares_keys: bool,
-        leaks_contents: bool,
-    ) -> HeapEscapeEffect {
-        HeapEscapeEffect {
-            keeps,
-            returns,
-            compares_keys,
-            leaks_contents,
-        }
-    }
-
-    pub(super) const READS: HeapEscapeEffect = effect(&[], HeapEscapeReturn::Nothing, false, false);
-    pub(super) const FRESH: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Fresh(&[]), false, false);
-    pub(super) const CONCAT: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Fresh(&[1]), false, false);
-    pub(super) const ELEMENT: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Element, false, false);
-    pub(super) const STORES_ARG1: HeapEscapeEffect =
-        effect(&[1], HeapEscapeReturn::Nothing, false, false);
-    pub(super) const LEAKS_CONTENTS: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Nothing, false, true);
-    pub(super) const KEY_LOOKUP: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Nothing, true, false);
-    pub(super) const KEY_ELEMENT: HeapEscapeEffect =
-        effect(&[], HeapEscapeReturn::Element, true, false);
-    pub(super) const KEY_STORE: HeapEscapeEffect =
-        effect(&[1, 2], HeapEscapeReturn::Element, true, false);
-}
-
 // ============================================================================
 // Shared Steensgaard escape-analysis effect descriptors
 // ============================================================================
@@ -400,6 +363,123 @@ pub struct HeapEscapeEffect {
     pub compares_keys: bool,
     /// Whether this op may invoke user callbacks on `args[0]`'s elements.
     pub leaks_contents: bool,
+}
+
+impl HeapEscapeEffect {
+    const fn new(
+        keeps: &'static [usize],
+        returns: HeapEscapeReturn,
+        compares_keys: bool,
+        leaks_contents: bool,
+    ) -> Self {
+        Self {
+            keeps,
+            returns,
+            compares_keys,
+            leaks_contents,
+        }
+    }
+
+    /// Only reads its arguments.
+    pub const READS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, false);
+    /// Returns a fresh container of the receiver's elements.
+    pub const FRESH: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[]), false, false);
+    /// Returns a fresh container of the receiver's and `args[1]`'s elements.
+    pub const CONCAT: Self = Self::new(&[], HeapEscapeReturn::Fresh(&[1]), false, false);
+    /// Returns an element of the receiver.
+    pub const ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, false, false);
+    /// Stores `args[1]` into the receiver.
+    pub const STORES_ARG1: Self = Self::new(&[1], HeapEscapeReturn::Nothing, false, false);
+    /// Hands the receiver's elements to user code.
+    pub const LEAKS_CONTENTS: Self = Self::new(&[], HeapEscapeReturn::Nothing, false, true);
+    /// Looks a key up.
+    pub const KEY_LOOKUP: Self = Self::new(&[], HeapEscapeReturn::Nothing, true, false);
+    /// Returns the entry of a key.
+    pub const KEY_ELEMENT: Self = Self::new(&[], HeapEscapeReturn::Element, true, false);
+    /// Stores a key and a value, and returns an entry.
+    pub const KEY_STORE: Self = Self::new(&[1, 2], HeapEscapeReturn::Element, true, false);
+}
+
+/// The escape effect of a builtin function, with its value arity (receiver
+/// included).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BuiltinEscapeEffect {
+    pub arity: usize,
+    pub effect: HeapEscapeEffect,
+}
+
+const fn builtin(arity: usize, effect: HeapEscapeEffect) -> BuiltinEscapeEffect {
+    BuiltinEscapeEffect { arity, effect }
+}
+
+/// Builtin escape effects by native key, with argument 0 the receiver, that
+/// every escape analysis models. An unlisted builtin is opaque, which is
+/// sound.
+const BUILTIN_ESCAPE_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
+    ("baml.String.length", builtin(1, HeapEscapeEffect::READS)),
+    ("baml.Array.length", builtin(1, HeapEscapeEffect::READS)),
+    ("baml.Array.at", builtin(2, HeapEscapeEffect::ELEMENT)),
+    ("baml.Array.push", builtin(2, HeapEscapeEffect::STORES_ARG1)),
+    ("baml.Array.pop", builtin(1, HeapEscapeEffect::ELEMENT)),
+    (
+        "baml.Array.remove_at",
+        builtin(2, HeapEscapeEffect::ELEMENT),
+    ),
+    ("baml.Array.concat", builtin(2, HeapEscapeEffect::CONCAT)),
+    ("baml.Array.reverse", builtin(1, HeapEscapeEffect::FRESH)),
+    ("baml.Array.slice", builtin(3, HeapEscapeEffect::FRESH)),
+    ("baml.Array.clear", builtin(1, HeapEscapeEffect::READS)),
+    ("baml.Array.shift", builtin(1, HeapEscapeEffect::ELEMENT)),
+    (
+        "baml.Array.unshift",
+        builtin(2, HeapEscapeEffect::STORES_ARG1),
+    ),
+    (
+        "baml.Array.insert",
+        builtin(3, HeapEscapeEffect::STORES_ARG1),
+    ),
+    ("baml.Map.length", builtin(1, HeapEscapeEffect::READS)),
+    ("baml.Map.has", builtin(2, HeapEscapeEffect::KEY_LOOKUP)),
+    ("baml.Map.set", builtin(3, HeapEscapeEffect::KEY_STORE)),
+    ("baml.Map.get", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
+    ("baml.Map.index", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
+    ("baml.Map.delete", builtin(2, HeapEscapeEffect::KEY_ELEMENT)),
+    (
+        "baml.Map.get_or_insert",
+        builtin(3, HeapEscapeEffect::KEY_STORE),
+    ),
+    ("baml.Map.clear", builtin(1, HeapEscapeEffect::READS)),
+    ("baml.String.split", builtin(2, HeapEscapeEffect::FRESH)),
+    ("baml.String.chars", builtin(1, HeapEscapeEffect::FRESH)),
+    ("baml.String.lines", builtin(1, HeapEscapeEffect::FRESH)),
+    ("baml.String.to_utf8", builtin(1, HeapEscapeEffect::FRESH)),
+    (
+        "baml.String.to_code_points",
+        builtin(1, HeapEscapeEffect::FRESH),
+    ),
+    (
+        "baml.Array.join",
+        builtin(2, HeapEscapeEffect::LEAKS_CONTENTS),
+    ),
+];
+
+/// The rows of the shared table, then `extra`, the rows only one analysis
+/// models.
+pub fn builtin_escape_effects(
+    extra: &'static [(&'static str, BuiltinEscapeEffect)],
+) -> impl Iterator<Item = &'static (&'static str, BuiltinEscapeEffect)> {
+    BUILTIN_ESCAPE_EFFECTS.iter().chain(extra)
+}
+
+/// The escape effect of the builtin with `native_key`, in
+/// [`builtin_escape_effects`]`(extra)`.
+pub fn builtin_escape_effect(
+    native_key: &str,
+    extra: &'static [(&'static str, BuiltinEscapeEffect)],
+) -> Option<&'static BuiltinEscapeEffect> {
+    builtin_escape_effects(extra)
+        .find(|(name, _)| *name == native_key)
+        .map(|(_, effect)| effect)
 }
 
 #[cfg(test)]

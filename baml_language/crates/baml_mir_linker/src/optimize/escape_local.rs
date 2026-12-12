@@ -4,7 +4,7 @@
 //! Mirrors `baml_compiler2_mir::escape::analyze_local` verbatim: Steensgaard
 //! unification over abstract object nodes within a single function body, where
 //! every call to a source function is opaque (leaking its arguments and
-//! returning a shared node), while modeled VM builtins (`EFFECTS`) and
+//! returning a shared node), while modeled VM builtins ([`builtin_escape_effect`]) and
 //! `baml.ops.equals_equals` against an immutable value keep their exact
 //! effects. Every parameter, captured local, handler landing slot, cell,
 //! closure, global, spawn, await, throw, log, or finalizable class instance's
@@ -14,9 +14,9 @@ use baml_base::LangPackage;
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BuiltinKind, CellId, Constant, HeapEscapeEffect, HeapEscapeReturn,
-        IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-        StatementKind, Terminator,
+        AggregateKind, BuiltinEscapeEffect, BuiltinKind, CellId, Constant, HeapEscapeEffect,
+        HeapEscapeReturn, IntrinsicOp, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy,
+        Rvalue, StatementKind, Terminator, builtin_escape_effect,
     },
 };
 use baml_type::Literal;
@@ -29,14 +29,14 @@ use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 pub(crate) struct EscapeLocalEnv<'a> {
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
     equals_driver: Option<FuncId>,
-    builtin_effects: &'a [Option<&'static Effect>],
+    builtin_effects: &'a [Option<&'static BuiltinEscapeEffect>],
 }
 
 /// Precomputed owned portion of [`EscapeLocalEnv`] that can be extracted before
 /// split-borrowing `program.type_defs` and `program.funcs`.
 pub(crate) struct EscapeProgramMeta {
     equals_driver: Option<FuncId>,
-    builtin_effects: Vec<Option<&'static Effect>>,
+    builtin_effects: Vec<Option<&'static BuiltinEscapeEffect>>,
 }
 
 impl EscapeProgramMeta {
@@ -70,7 +70,7 @@ impl EscapeProgramMeta {
                     kind: BuiltinKind::Vm,
                     native_key__vm_only: Some(key),
                     ..
-                } => lookup_effect(key),
+                } => builtin_escape_effect(key, EXTRA_EFFECTS),
                 _ => None,
             })
             .collect();
@@ -188,7 +188,7 @@ fn walk_terminator(
                 .and_then(|f| env.builtin_effects.get(f.as_usize()).copied().flatten())
                 .filter(|effect| positional && matches_builtin(types, effect, values))
             {
-                let result = graph.apply_builtin(effect.as_heap_effect(), values);
+                let result = graph.apply_builtin(effect.effect, values);
                 graph.write(destination, result);
             } else {
                 graph.unknown(args, destination, Some(callee));
@@ -263,11 +263,12 @@ fn compares_against_immutable(
         })
 }
 
-fn matches_builtin(types: &LocalTypes<'_>, effect: &Effect, args: &[Operand]) -> bool {
+fn matches_builtin(types: &LocalTypes<'_>, effect: &BuiltinEscapeEffect, args: &[Operand]) -> bool {
     let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
         return false;
     };
-    args.len() == effect.arity && (!effect.compares_keys || types.primitive_map_keys(receiver))
+    args.len() == effect.arity
+        && (!effect.effect.compares_keys || types.primitive_map_keys(receiver))
 }
 
 fn matches_heap_effect(
@@ -734,333 +735,20 @@ impl<'a> Graph<'a> {
     }
 }
 
-#[derive(Debug)]
-pub(crate) struct Effect {
-    arity: usize,
-    keeps: &'static [usize],
-    returns: Returns,
-    compares_keys: bool,
-    leaks_contents: bool,
-}
-
-impl Effect {
-    const fn as_heap_effect(&self) -> HeapEscapeEffect {
-        HeapEscapeEffect {
-            keeps: self.keeps,
-            returns: match self.returns {
-                Returns::Nothing => HeapEscapeReturn::Nothing,
-                Returns::Element => HeapEscapeReturn::Element,
-                Returns::Fresh(sources) => HeapEscapeReturn::Fresh(sources),
-            },
-            compares_keys: self.compares_keys,
-            leaks_contents: self.leaks_contents,
-        }
-    }
-}
-
-#[derive(Debug)]
-enum Returns {
-    Nothing,
-    Element,
-    Fresh(&'static [usize]),
-}
-
-fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
-    EFFECTS
-        .iter()
-        .find(|(name, _)| *name == native_key)
-        .map(|(_, effect)| effect)
-}
-
-const EFFECTS: &[(&str, Effect)] = &[
-    (
-        "baml.String.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.at",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.push",
-        Effect {
-            arity: 2,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.pop",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.remove_at",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.concat",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[1]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.reverse",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.slice",
-        Effect {
-            arity: 3,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.clear",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.shift",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.unshift",
-        Effect {
-            arity: 2,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.insert",
-        Effect {
-            arity: 3,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.has",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
+/// Builtins only this analysis models, beyond the shared table.
+const EXTRA_EFFECTS: &[(&str, BuiltinEscapeEffect)] = &[
     (
         "baml.Map.keys",
-        Effect {
+        BuiltinEscapeEffect {
             arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
+            effect: HeapEscapeEffect::FRESH,
         },
     ),
     (
         "baml.Map.values",
-        Effect {
+        BuiltinEscapeEffect {
             arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.set",
-        Effect {
-            arity: 3,
-            keeps: &[1, 2],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.get",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.index",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.delete",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.get_or_insert",
-        Effect {
-            arity: 3,
-            keeps: &[1, 2],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Map.clear",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.String.split",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.String.chars",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.String.lines",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.String.to_utf8",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.String.to_code_points",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    (
-        "baml.Array.join",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: true,
+            effect: HeapEscapeEffect::FRESH,
         },
     ),
 ];
