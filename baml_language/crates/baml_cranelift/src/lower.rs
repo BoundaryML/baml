@@ -66,7 +66,7 @@ use crate::{
         BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, BuiltinCallee, CallValAbi, CompiledFuncKey,
         CompiledFuncSpec, NamedType, ReachableSet, ScalarAbi, TypeKey, template_to_type_key,
     },
-    rodata::{instance_value_header, nominal_type_tag},
+    rodata::{RuntimeTable, instance_value_header, nominal_type_tag},
     symbols::{
         CompiledSymbols, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs, internal_baml_sig, ret,
         trampoline_sig,
@@ -1308,58 +1308,57 @@ impl<'a> FuncLowerer<'a, '_> {
         )
     }
 
-    fn meta_table(
-        &self,
-        t: MetaTable,
-    ) -> (&'a FxHashMap<TypeDefId, u32>, Option<DataId>, &'static str) {
-        let (syms, plan) = (self.symbols, &self.symbols.static_meta_plan);
+    /// Loads slot `idx` of table `t`, which must be declared.
+    fn load_slot(&mut self, t: RuntimeTable, idx: usize) -> ir::Value {
+        let did = self
+            .symbols
+            .table(t)
+            .unwrap_or_else(|| panic!("{} table declared", t.name()));
+        self.load_table_ptr(did, idx)
+    }
+
+    /// Loads slot `idx` of table `t`, or `None` when `t` is not declared.
+    fn try_load_slot(&mut self, t: RuntimeTable, idx: usize) -> Option<ir::Value> {
+        let did = self.symbols.table(t)?;
+        Some(self.load_table_ptr(did, idx))
+    }
+
+    fn meta_table(&self, t: MetaTable) -> (&'a FxHashMap<TypeDefId, u32>, RuntimeTable) {
+        let plan = &self.symbols.static_meta_plan;
         match t {
-            MetaTable::Class => (&plan.class_idx, syms.classes_table_data, "classes"),
-            MetaTable::Enum => (&plan.enum_idx, syms.enums_table_data, "enums"),
-            MetaTable::Interface => (
-                &plan.interface_idx,
-                syms.interfaces_table_data,
-                "interfaces",
-            ),
+            MetaTable::Class => (&plan.class_idx, RuntimeTable::Classes),
+            MetaTable::Enum => (&plan.enum_idx, RuntimeTable::Enums),
+            MetaTable::Interface => (&plan.interface_idx, RuntimeTable::Interfaces),
         }
     }
 
     /// Loads the `t` metadata pointer of `tid`, which must be in the table.
     fn load_meta_ptr(&mut self, t: MetaTable, tid: TypeDefId) -> ir::Value {
-        let (idx, did, name) = self.meta_table(t);
-        let idx = idx[&tid] as usize;
-        let did = did.unwrap_or_else(|| panic!("{name} table declared"));
-        self.load_table_ptr(did, idx)
+        let (idx, table) = self.meta_table(t);
+        self.load_slot(table, idx[&tid] as usize)
     }
 
     /// Loads the `t` metadata pointer of `tid`, or null when it has none.
     fn load_optional_meta_ptr(&mut self, t: MetaTable, tid: Option<TypeDefId>) -> ir::Value {
-        let (idx, did, _) = self.meta_table(t);
-        match (tid.and_then(|t| idx.get(&t)), did) {
-            (Some(&idx), Some(did)) => self.load_table_ptr(did, idx as usize),
-            _ => self.builder.ins().iconst(types::I64, 0),
-        }
+        let (idx, table) = self.meta_table(t);
+        tid.and_then(|t| idx.get(&t))
+            .and_then(|&idx| self.try_load_slot(table, idx as usize))
+            .unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0))
     }
 
     fn load_variant_ptr(&mut self, enum_ref: TypeDefId, index: u32) -> ir::Value {
         let idx = self.symbols.static_meta_plan.variant_idx[&(enum_ref, index)] as usize;
-        let did = self
-            .symbols
-            .variants_table_data
-            .expect("variants table declared");
-        self.load_table_ptr(did, idx)
+        self.load_slot(RuntimeTable::Variants, idx)
     }
 
     fn load_type_ptr(&mut self, key: &TypeKey) -> ir::Value {
         let idx = self.reach.static_types.index(key);
-        let did = self.symbols.types_table_data.expect("types table declared");
-        self.load_table_ptr(did, idx)
+        self.load_slot(RuntimeTable::Types, idx)
     }
 
     fn load_raw_func_ptr(&mut self, fid: FuncId) -> Option<ir::Value> {
         let idx = *self.symbols.static_meta_plan.raw_func_idx.get(&fid)? as usize;
-        let did = self.symbols.funcs_table_data?;
-        Some(self.load_table_ptr(did, idx))
+        self.try_load_slot(RuntimeTable::Funcs, idx)
     }
 
     /// The `RawFunctionObject` pointer of `fid`, which must have one.
@@ -1390,8 +1389,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     fn load_lambda_func_ptr(&mut self, cfid: crate::reach::CompiledFuncId) -> Option<ir::Value> {
         let idx = *self.symbols.static_meta_plan.lambda_func_idx.get(&cfid)? as usize;
-        let did = self.symbols.funcs_table_data?;
-        Some(self.load_table_ptr(did, idx))
+        self.try_load_slot(RuntimeTable::Funcs, idx)
     }
 
     fn load_string_val(&mut self, s: &str) -> GcVal {
@@ -1401,11 +1399,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
         } else {
             let long_idx = self.symbols.static_meta_plan.long_string_idx[&idx] as usize;
-            let did = self
-                .symbols
-                .strings_table_data
-                .expect("strings table declared");
-            let ptr = self.load_table_ptr(did, long_idx);
+            let ptr = self.load_slot(RuntimeTable::Strings, long_idx);
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
         }
     }

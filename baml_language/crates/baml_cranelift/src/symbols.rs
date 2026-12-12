@@ -25,7 +25,7 @@ use crate::{
         Bep092CallAbi, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind, Hooks, ReachableSet,
         ScalarAbi,
     },
-    rodata::{self, StaticMetadataPlan},
+    rodata::{self, RuntimeTable, StaticMetadataPlan},
 };
 
 type EmitResult<T> = Result<T, CompileError>;
@@ -439,14 +439,8 @@ pub(crate) struct CompiledSymbols {
     /// `StaticRuntimeTables` descriptor (`__baml_static_tables`).
     pub static_tables_data: DataId,
 
-    /// Writable `.bss` runtime pointer tables populated once by `baml_rt_init_static_metadata`.
-    pub classes_table_data: Option<DataId>,
-    pub enums_table_data: Option<DataId>,
-    pub variants_table_data: Option<DataId>,
-    pub interfaces_table_data: Option<DataId>,
-    pub types_table_data: Option<DataId>,
-    pub funcs_table_data: Option<DataId>,
-    pub strings_table_data: Option<DataId>,
+    /// Each [`RuntimeTable`] (indexed by `RuntimeTable as usize`), declared iff non-empty.
+    runtime_tables: [Option<DataId>; RuntimeTable::ALL.len()],
     /// Exported writable `.bss` `*const ClassObject` descriptor slots parallel to `static_meta_plan.class_symbols`.
     pub class_symbol_data: Vec<DataId>,
     /// Exported writable `.bss` `*const EnumObject` descriptor slots parallel to `static_meta_plan.enum_symbols`.
@@ -583,6 +577,11 @@ fn packages_named_by_rust_glue(
 }
 
 impl CompiledSymbols {
+    /// The `.bss` table `t`, or `None` when it has no slots.
+    pub(crate) fn table(&self, t: RuntimeTable) -> Option<DataId> {
+        self.runtime_tables[t as usize]
+    }
+
     /// Pre-declares all functions and static data symbols in deterministic order.
     pub(crate) fn declare<M: Module>(
         module: &mut M,
@@ -677,28 +676,17 @@ impl CompiledSymbols {
         let static_tables_data =
             module.declare_data(STATIC_TABLES_SYMBOL, Linkage::Local, false, false)?;
 
-        let mut decl_bss = |name: &str, count: usize| -> EmitResult<Option<DataId>> {
-            if count == 0 {
-                Ok(None)
-            } else {
-                Ok(Some(module.declare_data(
-                    name,
+        let mut runtime_tables = [None; RuntimeTable::ALL.len()];
+        for t in RuntimeTable::ALL {
+            if static_meta_plan.table_len(t) > 0 {
+                runtime_tables[t as usize] = Some(module.declare_data(
+                    &format!("__baml_{}_table", t.name()),
                     Linkage::Local,
                     true,
                     false,
-                )?))
+                )?);
             }
-        };
-        let classes_table_data = decl_bss("__baml_classes_table", static_meta_plan.class_count)?;
-        let enums_table_data = decl_bss("__baml_enums_table", static_meta_plan.enum_count)?;
-        let variants_table_data =
-            decl_bss("__baml_variants_table", static_meta_plan.variant_count)?;
-        let interfaces_table_data =
-            decl_bss("__baml_interfaces_table", static_meta_plan.interface_count)?;
-        let types_table_data = decl_bss("__baml_types_table", static_meta_plan.type_count)?;
-        let funcs_table_data = decl_bss("__baml_funcs_table", static_meta_plan.func_count)?;
-        let strings_table_data =
-            decl_bss("__baml_strings_table", static_meta_plan.long_string_count)?;
+        }
 
         let glue_packages = packages_named_by_rust_glue(program, reach, &bep092_rust_funcs);
         let mut decl_descriptor_symbols =
@@ -814,13 +802,7 @@ impl CompiledSymbols {
             static_meta_data,
             static_fn_ptrs_data,
             static_tables_data,
-            classes_table_data,
-            enums_table_data,
-            variants_table_data,
-            interfaces_table_data,
-            types_table_data,
-            funcs_table_data,
-            strings_table_data,
+            runtime_tables,
             class_symbol_data,
             enum_symbol_data,
             class_symbol_slots_data,

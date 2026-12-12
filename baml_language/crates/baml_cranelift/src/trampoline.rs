@@ -30,6 +30,7 @@ use crate::{
     UnsupportedMir,
     lower::{explicit_slot, imm, off},
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, ScalarAbi, TypeKey},
+    rodata::RuntimeTable,
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
         trampoline_sig,
@@ -428,7 +429,7 @@ pub(crate) fn build_trampoline(
     let callee_ref = symbols.decls.import_func_in_func(callee_cl_id, &mut func);
     let unknown_ty_src = (spec.type_arity > 0).then(|| {
         let did = symbols
-            .types_table_data
+            .table(RuntimeTable::Types)
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
@@ -814,7 +815,7 @@ pub(crate) fn build_class_hook_trampoline(
     let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
     let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
         let did = symbols
-            .types_table_data
+            .table(RuntimeTable::Types)
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
@@ -935,7 +936,7 @@ pub(crate) fn build_cleanup_hook_adapter(
     let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
     let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
         let did = symbols
-            .types_table_data
+            .table(RuntimeTable::Types)
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
@@ -1049,7 +1050,7 @@ pub(crate) fn build_program_init(
         .collect();
     let unknown_ty_src = init_targets.iter().any(|&(_, ta)| ta > 0).then(|| {
         let did = symbols
-            .types_table_data
+            .table(RuntimeTable::Types)
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),

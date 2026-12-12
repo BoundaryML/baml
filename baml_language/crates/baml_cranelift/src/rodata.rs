@@ -44,6 +44,69 @@ pub(crate) struct FuncStackMaps {
     pub sites: Vec<(u32, Vec<u32>)>,
 }
 
+/// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
+/// a `[$T]`.
+macro_rules! at {
+    ($T:ty, $f:ident) => {
+        offset_of!($T, $f)
+    };
+    ($T:ty, $i:expr, $f:ident) => {
+        $i * size_of::<$T>() + offset_of!($T, $f)
+    };
+}
+
+/// A writable `.bss` pointer table populated at startup by
+/// `baml_rt_init_static_metadata` and described by [`StaticRuntimeTables`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeTable {
+    Classes,
+    Enums,
+    Variants,
+    Interfaces,
+    Types,
+    Funcs,
+    Strings,
+}
+
+impl RuntimeTable {
+    /// Declaration, definition and `StaticRuntimeTables` write order.
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Classes,
+        Self::Enums,
+        Self::Variants,
+        Self::Interfaces,
+        Self::Types,
+        Self::Funcs,
+        Self::Strings,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Classes => "classes",
+            Self::Enums => "enums",
+            Self::Variants => "variants",
+            Self::Interfaces => "interfaces",
+            Self::Types => "types",
+            Self::Funcs => "funcs",
+            Self::Strings => "strings",
+        }
+    }
+
+    /// `(ptr, count)` field offsets in [`StaticRuntimeTables`].
+    const fn fields(self) -> (usize, usize) {
+        type T = StaticRuntimeTables;
+        match self {
+            Self::Classes => (at!(T, classes_ptr), at!(T, class_count)),
+            Self::Enums => (at!(T, enums_ptr), at!(T, enum_count)),
+            Self::Variants => (at!(T, variants_ptr), at!(T, variant_count)),
+            Self::Interfaces => (at!(T, interfaces_ptr), at!(T, interface_count)),
+            Self::Types => (at!(T, types_ptr), at!(T, type_count)),
+            Self::Funcs => (at!(T, funcs_ptr), at!(T, func_count)),
+            Self::Strings => (at!(T, strings_ptr), at!(T, string_count)),
+        }
+    }
+}
+
 /// Pre-built Borsh-serialized [`StaticProgramMetadata`] and deterministic table
 /// index maps shared between symbol declaration, MIR lowering, `baml_program_init`,
 /// and `.rodata`/`.bss` emission.
@@ -51,13 +114,8 @@ pub(crate) struct FuncStackMaps {
 pub(crate) struct StaticMetadataPlan {
     pub meta_bytes: Vec<u8>,
     pub fn_ptrs: Vec<CraneliftFuncId>,
-    pub class_count: usize,
-    pub enum_count: usize,
-    pub variant_count: usize,
-    pub interface_count: usize,
-    pub type_count: usize,
-    pub func_count: usize,
-    pub long_string_count: usize,
+    /// Slot count of each [`RuntimeTable`], indexed by `RuntimeTable as usize`.
+    pub table_lens: [usize; RuntimeTable::ALL.len()],
     /// Linker-resolved `__baml_class_*` symbol name per class (length == `class_count`).
     pub class_symbols: Vec<String>,
     /// Linker-resolved `__baml_enum_*` symbol name per enum (length == `enum_count`).
@@ -73,6 +131,12 @@ pub(crate) struct StaticMetadataPlan {
     /// Maps `reach.strings` index (for strings `> SmallStringObject::MAX_LEN`) to
     /// its slot index in `__baml_strings_table`.
     pub long_string_idx: FxHashMap<usize, u32>,
+}
+
+impl StaticMetadataPlan {
+    pub(crate) fn table_len(&self, t: RuntimeTable) -> usize {
+        self.table_lens[t as usize]
+    }
 }
 
 /// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
@@ -823,13 +887,15 @@ pub(crate) fn prepare_static_metadata(
         }
     }
 
-    let class_count = classes.len();
-    let enum_count = enums.len();
-    let variant_count = next_variant_idx as usize;
-    let interface_count = interfaces.len();
-    let type_count = types.len();
-    let func_count = functions.len();
-    let long_string_count = strings.len();
+    let table_lens = RuntimeTable::ALL.map(|t| match t {
+        RuntimeTable::Classes => classes.len(),
+        RuntimeTable::Enums => enums.len(),
+        RuntimeTable::Variants => next_variant_idx as usize,
+        RuntimeTable::Interfaces => interfaces.len(),
+        RuntimeTable::Types => types.len(),
+        RuntimeTable::Funcs => functions.len(),
+        RuntimeTable::Strings => strings.len(),
+    });
 
     let mut well_known = StaticWellKnown::default();
     for wk in WellKnownClass::ALL {
@@ -862,13 +928,7 @@ pub(crate) fn prepare_static_metadata(
     StaticMetadataPlan {
         meta_bytes,
         fn_ptrs,
-        class_count,
-        enum_count,
-        variant_count,
-        interface_count,
-        type_count,
-        func_count,
-        long_string_count,
+        table_lens,
         class_symbols,
         enum_symbols,
         class_idx,
@@ -879,17 +939,6 @@ pub(crate) fn prepare_static_metadata(
         lambda_func_idx,
         long_string_idx,
     }
-}
-
-/// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
-/// a `[$T]`.
-macro_rules! at {
-    ($T:ty, $f:ident) => {
-        offset_of!($T, $f)
-    };
-    ($T:ty, $i:expr, $f:ident) => {
-        $i * size_of::<$T>() + offset_of!($T, $f)
-    };
 }
 
 /// Helper for assembling fixed-layout C-ABI structs with relocations.
@@ -1143,20 +1192,10 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
 /// Zero-initializes all writable `.bss` pointer tables populated at startup by
 /// `baml_rt_init_static_metadata`.
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    let plan = &symbols.static_meta_plan;
-    let tables = [
-        (symbols.classes_table_data, plan.class_count),
-        (symbols.enums_table_data, plan.enum_count),
-        (symbols.variants_table_data, plan.variant_count),
-        (symbols.interfaces_table_data, plan.interface_count),
-        (symbols.types_table_data, plan.type_count),
-        (symbols.funcs_table_data, plan.func_count),
-        (symbols.strings_table_data, plan.long_string_count),
-    ];
-    for (did_opt, count) in tables {
-        if let Some(did) = did_opt {
+    for t in RuntimeTable::ALL {
+        if let Some(did) = symbols.table(t) {
             let mut desc = DataDescription::new();
-            desc.define_zeroinit(count * 8);
+            desc.define_zeroinit(symbols.static_meta_plan.table_len(t) * 8);
             desc.set_align(8);
             module.define_data(did, &desc)?;
         }
@@ -1204,33 +1243,12 @@ fn emit_static_runtime_tables<M: Module>(
     let plan = &symbols.static_meta_plan;
     let mut w = StructWriter::array::<T>(1);
 
-    if let Some(did) = symbols.classes_table_data {
-        w.write_data_ptr(at!(T, classes_ptr), did);
-        w.write_usize(at!(T, class_count), plan.class_count);
-    }
-    if let Some(did) = symbols.enums_table_data {
-        w.write_data_ptr(at!(T, enums_ptr), did);
-        w.write_usize(at!(T, enum_count), plan.enum_count);
-    }
-    if let Some(did) = symbols.variants_table_data {
-        w.write_data_ptr(at!(T, variants_ptr), did);
-        w.write_usize(at!(T, variant_count), plan.variant_count);
-    }
-    if let Some(did) = symbols.interfaces_table_data {
-        w.write_data_ptr(at!(T, interfaces_ptr), did);
-        w.write_usize(at!(T, interface_count), plan.interface_count);
-    }
-    if let Some(did) = symbols.types_table_data {
-        w.write_data_ptr(at!(T, types_ptr), did);
-        w.write_usize(at!(T, type_count), plan.type_count);
-    }
-    if let Some(did) = symbols.funcs_table_data {
-        w.write_data_ptr(at!(T, funcs_ptr), did);
-        w.write_usize(at!(T, func_count), plan.func_count);
-    }
-    if let Some(did) = symbols.strings_table_data {
-        w.write_data_ptr(at!(T, strings_ptr), did);
-        w.write_usize(at!(T, string_count), plan.long_string_count);
+    for t in RuntimeTable::ALL {
+        if let Some(did) = symbols.table(t) {
+            let (ptr_at, count_at) = t.fields();
+            w.write_data_ptr(ptr_at, did);
+            w.write_usize(count_at, plan.table_len(t));
+        }
     }
 
     if !export_patches.is_empty() {
