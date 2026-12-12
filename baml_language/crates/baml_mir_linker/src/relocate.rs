@@ -5,14 +5,11 @@ use std::{cmp::Ordering, ops::Range};
 
 use baml_base::Name;
 use baml_bcu::{
-    BcuFileId, BcuSpan, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField, LocalFunc,
-    LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl,
-    LocalTypeDef, TypeDefId, WellKnownType,
+    BcuFileId, FuncId, FuncKey, GlobalId, LocalFunc, LocalGlobal, LocalTypeDef, TypeDefId,
+    WellKnownType,
     mir::{
-        AggregateKind, BasicBlock, BoundFrame, Constant, ImplKey, ImplRule, InlineCallee,
-        InlineScope, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, RealizedTy,
-        RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue, Statement,
-        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        FuncUse, GlobalUse, ImplKey, ImplRule, MirVisitorMut, RuntimeInterfaceBound, TyTemplate,
+        TyTemplateInterface,
     },
 };
 use baml_type::wire::Digest;
@@ -584,18 +581,44 @@ fn canonicalize_bound(bound: &mut RuntimeInterfaceBound) {
 /// `TyTemplate::Union` members, sort `bound.assoc` by `Name`, and sort each
 /// generic parameter's bound conjunction using structural [`cmp_bound`].
 fn canonicalize_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
-    let mut relocated = relocate_impl_key(key, type_map);
-    canonicalize_template(&mut relocated.for_ty_pattern);
-    for arg in &mut relocated.interface_args {
+    let mut relocated = key.clone();
+    TypeMap(type_map).visit_impl_key(&mut relocated);
+    canonicalize_relocated_impl_key(&mut relocated);
+    relocated
+}
+
+/// The canonicalization half of [`canonicalize_impl_key`], applied to a key
+/// whose type ids are already in global space.
+fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
+    canonicalize_template(&mut key.for_ty_pattern);
+    for arg in &mut key.interface_args {
         canonicalize_template(arg);
     }
-    for bounds in &mut relocated.generic_param_bounds {
+    for bounds in &mut key.generic_param_bounds {
         for bound in bounds.iter_mut() {
             canonicalize_bound(bound);
         }
         bounds.sort_by(cmp_bound);
     }
-    relocated
+}
+
+/// Canonicalize a relocated [`ImplRule`]: the pattern and interface args
+/// like [`canonicalize_impl_key`], plus `interface_assoc` sorted by name.
+fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
+    canonicalize_template(&mut rule.for_ty_pattern);
+    for bounds in &mut rule.generic_param_bounds {
+        for bound in bounds.iter_mut() {
+            canonicalize_bound(bound);
+        }
+        bounds.sort_by(cmp_bound);
+    }
+    for arg in &mut rule.interface_args {
+        canonicalize_template(arg);
+    }
+    for (_, ty) in &mut rule.interface_assoc {
+        canonicalize_template(ty);
+    }
+    rule.interface_assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
 }
 
 fn canonicalize_func_key(
@@ -730,24 +753,24 @@ fn relocate_package(
         .type_defs
         .locals()
         .iter()
-        .map(|td| (pkg, ctx.relocate_local_type_def(td)))
+        .map(|td| (pkg, ctx.relocated(td, Relocator::visit_local_type_def)))
         .collect();
     let globals = m
         .globals
         .locals()
         .iter()
-        .map(|g| (pkg, ctx.relocate_local_global(g)))
+        .map(|g| (pkg, ctx.relocated(g, Relocator::visit_local_global)))
         .collect();
     let funcs = m
         .funcs
         .locals()
         .iter()
-        .map(|f| (pkg, ctx.relocate_local_func(f)))
+        .map(|f| (pkg, ctx.relocated(f, Relocator::visit_local_func)))
         .collect();
     let impl_rules = m
         .impl_rules
         .iter()
-        .map(|r| (pkg, ctx.relocate_impl_rule(r)))
+        .map(|r| (pkg, ctx.relocated(r, Relocator::visit_impl_rule)))
         .collect();
 
     let global_init_order = m
@@ -791,50 +814,20 @@ fn relocate_package(
     })
 }
 
-fn relocate_template_with(ty: &TyTemplate, type_map: &[TypeDefId]) -> TyTemplate {
-    ty.map_heads(&mut |id: &TypeDefId| type_map[id.as_usize()])
-}
+/// Maps package-local type ids to global ids; the only ids an [`ImplKey`]
+/// carries.
+struct TypeMap<'a>(&'a [TypeDefId]);
 
-fn relocate_bound_with(
-    bound: &RuntimeInterfaceBound,
-    type_map: &[TypeDefId],
-) -> RuntimeInterfaceBound {
-    RuntimeInterfaceBound {
-        interface: type_map[bound.interface.as_usize()],
-        args: bound
-            .args
-            .iter()
-            .map(|t| relocate_template_with(t, type_map))
-            .collect(),
-        assoc: bound
-            .assoc
-            .iter()
-            .map(|(n, t)| (n.clone(), relocate_template_with(t, type_map)))
-            .collect(),
+impl MirVisitorMut for TypeMap<'_> {
+    fn visit_type_def(&mut self, id: &mut TypeDefId) {
+        *id = self.0[id.as_usize()];
     }
 }
 
-fn relocate_impl_key(key: &ImplKey, type_map: &[TypeDefId]) -> ImplKey {
-    ImplKey {
-        interface: type_map[key.interface.as_usize()],
-        for_ty_pattern: relocate_template_with(&key.for_ty_pattern, type_map),
-        interface_args: key
-            .interface_args
-            .iter()
-            .map(|t| relocate_template_with(t, type_map))
-            .collect(),
-        generic_param_bounds: key
-            .generic_param_bounds
-            .iter()
-            .map(|bs| {
-                bs.iter()
-                    .map(|b| relocate_bound_with(b, type_map))
-                    .collect()
-            })
-            .collect(),
-    }
-}
-
+/// Rewrites every package-local id (file, type, global, func) to its global
+/// id. Relocation is pure id mapping, except that impl keys and impl rules are
+/// canonicalized after their ids are mapped.
+#[derive(Clone, Copy)]
 struct Relocator<'a> {
     files: &'a [BcuFileId],
     types: &'a [TypeDefId],
@@ -843,10 +836,6 @@ struct Relocator<'a> {
 }
 
 impl Relocator<'_> {
-    fn file(&self, id: BcuFileId) -> BcuFileId {
-        self.files[id.as_usize()]
-    }
-
     fn type_def(&self, id: TypeDefId) -> TypeDefId {
         self.types[id.as_usize()]
     }
@@ -859,786 +848,40 @@ impl Relocator<'_> {
         self.funcs[id.as_usize()]
     }
 
-    fn opt_span(&self, span: Option<BcuSpan>) -> Option<BcuSpan> {
-        span.map(|s| BcuSpan::new(self.file(s.file), s.start, s.end))
+    /// Clone `item` and relocate the copy with `walk`.
+    fn relocated<T: Clone>(mut self, item: &T, walk: impl FnOnce(&mut Self, &mut T)) -> T {
+        let mut item = item.clone();
+        walk(&mut self, &mut item);
+        item
+    }
+}
+
+impl MirVisitorMut for Relocator<'_> {
+    fn visit_type_def(&mut self, id: &mut TypeDefId) {
+        *id = self.type_def(*id);
     }
 
-    fn runtime_ty(&self, ty: &RuntimeTy) -> RuntimeTy {
-        ty.map_heads(&mut |id: &TypeDefId| self.type_def(*id))
+    fn visit_func(&mut self, id: &mut FuncId, _use: FuncUse) {
+        *id = self.func(*id);
     }
 
-    fn realized_ty(&self, ty: &RealizedTy) -> RealizedTy {
-        ty.map_heads(&mut |id: &TypeDefId| self.type_def(*id))
+    fn visit_global(&mut self, id: &mut GlobalId, _use: GlobalUse) {
+        *id = self.global(*id);
     }
 
-    fn template(&self, ty: &TyTemplate) -> TyTemplate {
-        relocate_template_with(ty, self.types)
+    fn visit_file(&mut self, id: &mut BcuFileId) {
+        *id = self.files[id.as_usize()];
     }
 
-    fn runtime_interface(&self, iface: &RuntimeInterface) -> RuntimeInterface {
-        iface.map_heads(&mut |id: &TypeDefId| self.type_def(*id))
-    }
-
-    fn template_interface(&self, iface: &TyTemplateInterface) -> TyTemplateInterface {
-        iface.map_heads(&mut |id: &TypeDefId| self.type_def(*id))
-    }
-
-    fn bound(&self, bound: &RuntimeInterfaceBound) -> RuntimeInterfaceBound {
-        relocate_bound_with(bound, self.types)
-    }
-
-    fn relocate_local_type_def(&self, td: &LocalTypeDef) -> LocalTypeDef {
-        let decl = match &td.decl {
-            LocalTypeDecl::Class(c) => LocalTypeDecl::Class(LocalClassDecl {
-                fields: c
-                    .fields
-                    .iter()
-                    .map(|f| LocalClassField {
-                        name: f.name.clone(),
-                        ty: self.runtime_ty(&f.ty),
-                        template: self.template(&f.template),
-                        description: f.description.clone(),
-                        alias: f.alias.clone(),
-                        docstring: f.docstring.clone(),
-                        skip: f.skip,
-                        stream_done: f.stream_done,
-                        must_exist: f.must_exist,
-                        json_rename: f.json_rename.clone(),
-                        json_flatten: f.json_flatten,
-                        json_fallback: f.json_fallback,
-                        json_omit_null: f.json_omit_null,
-                        redact: f.redact,
-                    })
-                    .collect(),
-                description: c.description.clone(),
-                alias: c.alias.clone(),
-                docstring: c.docstring.clone(),
-                stream_done: c.stream_done,
-                redact: c.redact,
-                is_panic: c.is_panic,
-                declared_crossing: c.declared_crossing,
-                media: c.media,
-                rust_type__vm_only: c.rust_type__vm_only,
-                rust: c.rust.clone(),
-                generic_param_count: c.generic_param_count,
-                methods: c
-                    .methods
-                    .iter()
-                    .map(|(n, f)| (n.clone(), self.func(*f)))
-                    .collect(),
-                cleanup: c.cleanup.map(|f| self.func(f)),
-            }),
-            LocalTypeDecl::Enum(e) => LocalTypeDecl::Enum(e.clone()),
-            LocalTypeDecl::Interface(i) => LocalTypeDecl::Interface(LocalInterfaceDecl {
-                args: i
-                    .args
-                    .iter()
-                    .map(|(n, bs)| {
-                        (
-                            n.clone(),
-                            bs.iter().map(|b| self.runtime_interface(b)).collect(),
-                        )
-                    })
-                    .collect(),
-                in_class_only: i.in_class_only,
-                requires: i
-                    .requires
-                    .iter()
-                    .map(|r| self.runtime_interface(r))
-                    .collect(),
-                assoc: i
-                    .assoc
-                    .iter()
-                    .map(|(n, r)| (n.clone(), r.as_ref().map(|r| self.runtime_interface(r))))
-                    .collect(),
-                fields: i
-                    .fields
-                    .iter()
-                    .map(|f| LocalInterfaceField {
-                        name: f.name.clone(),
-                        ty: self.runtime_ty(&f.ty),
-                        docstring: f.docstring.clone(),
-                    })
-                    .collect(),
-                methods: i
-                    .methods
-                    .iter()
-                    .map(|m| LocalInterfaceMethod {
-                        name: m.name.clone(),
-                        args: m.args.iter().map(|a| self.runtime_ty(a)).collect(),
-                        kwargs: m
-                            .kwargs
-                            .iter()
-                            .map(|(n, t)| (n.clone(), self.runtime_ty(t)))
-                            .collect(),
-                        returns: self.runtime_ty(&m.returns),
-                        errors: self.runtime_ty(&m.errors),
-                        default: m.default.map(|f| self.func(f)),
-                    })
-                    .collect(),
-                structural_default: i.structural_default.as_ref().map(|(s, methods)| {
-                    (
-                        *s,
-                        methods
-                            .iter()
-                            .map(|(m, f)| (m.clone(), self.func(*f)))
-                            .collect(),
-                    )
-                }),
-            }),
-            LocalTypeDecl::RecursiveTypeAlias { definition } => LocalTypeDecl::RecursiveTypeAlias {
-                definition: self.realized_ty(definition),
-            },
-        };
-        LocalTypeDef {
-            namespace: td.namespace.clone(),
-            name: td.name.clone(),
-            decl,
+    fn visit_func_key(&mut self, key: &mut FuncKey) {
+        self.super_func_key(key);
+        if let FuncKey::ImplMethod { impl_key, .. } = key {
+            canonicalize_relocated_impl_key(impl_key);
         }
     }
 
-    fn relocate_local_global(&self, g: &LocalGlobal) -> LocalGlobal {
-        LocalGlobal {
-            namespace: g.namespace.clone(),
-            name: g.name.clone(),
-            ty: self.runtime_ty(&g.ty),
-            span: self.opt_span(g.span),
-        }
-    }
-
-    fn relocate_local_func(&self, lf: &LocalFunc) -> LocalFunc {
-        let key = match &lf.key {
-            FuncKey::Free(w) => FuncKey::Free(w.clone()),
-            FuncKey::Method { class, name } => FuncKey::Method {
-                class: self.type_def(*class),
-                name: name.clone(),
-            },
-            FuncKey::InterfaceDefault { interface, name } => FuncKey::InterfaceDefault {
-                interface: self.type_def(*interface),
-                name: name.clone(),
-            },
-            FuncKey::ImplMethod {
-                slot,
-                impl_key,
-                name,
-            } => FuncKey::ImplMethod {
-                slot: *slot,
-                impl_key: Box::new(canonicalize_impl_key(impl_key, self.types)),
-                name: name.clone(),
-            },
-            FuncKey::GlobalInit(g) => FuncKey::GlobalInit(self.global(*g)),
-            FuncKey::PackageInit => FuncKey::PackageInit,
-            FuncKey::TestInit => FuncKey::TestInit,
-        };
-        LocalFunc {
-            key,
-            file: lf.file.map(|f| self.file(f)),
-            body: self.relocate_mir_function(&lf.body),
-        }
-    }
-
-    fn relocate_impl_rule(&self, rule: &ImplRule) -> ImplRule {
-        let mut for_ty_pattern = self.template(&rule.for_ty_pattern);
-        canonicalize_template(&mut for_ty_pattern);
-        let generic_param_bounds = rule
-            .generic_param_bounds
-            .iter()
-            .map(|bs| {
-                let mut bounds: Vec<RuntimeInterfaceBound> = bs
-                    .iter()
-                    .map(|b| {
-                        let mut relocated = self.bound(b);
-                        canonicalize_bound(&mut relocated);
-                        relocated
-                    })
-                    .collect();
-                bounds.sort_by(cmp_bound);
-                bounds
-            })
-            .collect();
-        let interface_args = rule
-            .interface_args
-            .iter()
-            .map(|t| {
-                let mut relocated = self.template(t);
-                canonicalize_template(&mut relocated);
-                relocated
-            })
-            .collect();
-        let mut interface_assoc: Vec<(Name, TyTemplate)> = rule
-            .interface_assoc
-            .iter()
-            .map(|(n, t)| {
-                let mut relocated = self.template(t);
-                canonicalize_template(&mut relocated);
-                (n.clone(), relocated)
-            })
-            .collect();
-        interface_assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
-        ImplRule {
-            interface: self.type_def(rule.interface),
-            for_ty_pattern,
-            generic_param_bounds,
-            interface_args,
-            interface_assoc,
-            generic_arity: rule.generic_arity,
-            methods: rule
-                .methods
-                .iter()
-                .map(|(n, f)| (n.clone(), self.func(*f)))
-                .collect(),
-            field_links: rule.field_links.clone(),
-        }
-    }
-
-    fn relocate_mir_function(&self, func: &MirFunction) -> MirFunction {
-        let kind = match &func.kind {
-            MirFunctionKind::Bytecode(body) => {
-                MirFunctionKind::Bytecode(self.relocate_mir_body(body))
-            }
-            MirFunctionKind::Builtin {
-                kind,
-                native_key__vm_only: native_key,
-                rust,
-            } => MirFunctionKind::Builtin {
-                kind: *kind,
-                native_key__vm_only: native_key.clone(),
-                rust: rust.clone(),
-            },
-        };
-        MirFunction {
-            arity: func.arity,
-            span: self.opt_span(func.span),
-            kind,
-            lambdas: func
-                .lambdas
-                .iter()
-                .map(|l| self.relocate_mir_function(l))
-                .collect(),
-            synthetic: func.synthetic,
-            scoped_type_params: func.scoped_type_params.clone(),
-            layout: func.layout.clone(),
-            signature: func
-                .signature
-                .as_ref()
-                .map(|sig| self.relocate_signature(sig)),
-            origin: func.origin,
-            body_meta: func.body_meta,
-            trace_passthrough: func.trace_passthrough,
-            has_trace_hook: func.has_trace_hook,
-            inline_scopes: func
-                .inline_scopes
-                .iter()
-                .map(|s| self.relocate_inline_scope(s))
-                .collect(),
-        }
-    }
-
-    fn relocate_signature(&self, sig: &RuntimeSignature) -> RuntimeSignature {
-        RuntimeSignature {
-            param_names: sig.param_names.clone(),
-            param_types: sig.param_types.iter().map(|t| self.template(t)).collect(),
-            param_has_default: sig.param_has_default.clone(),
-            return_type: self.template(&sig.return_type),
-            throws_type: self.template(&sig.throws_type),
-            docstring: sig.docstring.clone(),
-            display_type_params: sig.display_type_params.clone(),
-            type_param_names: sig.type_param_names.clone(),
-            generic_param_bounds: sig
-                .generic_param_bounds
-                .iter()
-                .map(|bs| bs.iter().map(|b| self.bound(b)).collect())
-                .collect(),
-            display_param_types: sig.display_param_types.clone(),
-            display_return_type: sig.display_return_type.clone(),
-        }
-    }
-
-    fn relocate_inline_scope(&self, scope: &InlineScope) -> InlineScope {
-        InlineScope {
-            callee: self.relocate_inline_callee(&scope.callee),
-            call_span: self.opt_span(scope.call_span),
-            parent: scope.parent,
-        }
-    }
-
-    fn relocate_inline_callee(&self, callee: &InlineCallee) -> InlineCallee {
-        match callee {
-            InlineCallee::Func(id) => InlineCallee::Func(self.func(*id)),
-            InlineCallee::Synthetic {
-                parent,
-                kind,
-                ordinal,
-            } => InlineCallee::Synthetic {
-                parent: Box::new(self.relocate_inline_callee(parent)),
-                kind: *kind,
-                ordinal: *ordinal,
-            },
-        }
-    }
-
-    fn relocate_mir_body(&self, body: &MirFunctionBody) -> MirFunctionBody {
-        MirFunctionBody {
-            blocks: body.blocks.iter().map(|b| self.relocate_block(b)).collect(),
-            entry: body.entry,
-            locals: body
-                .locals
-                .iter()
-                .map(|l| LocalDecl {
-                    name: l.name.clone(),
-                    ty: self.runtime_ty(&l.ty),
-                    span: self.opt_span(l.span),
-                    scope_span: self.opt_span(l.scope_span),
-                    is_captured: l.is_captured,
-                    maybe_omitted: l.maybe_omitted,
-                    checked_unknown: l.checked_unknown,
-                })
-                .collect(),
-            captures: body
-                .captures
-                .iter()
-                .map(|c| c.as_ref().map(|ty| self.runtime_ty(ty)))
-                .collect(),
-        }
-    }
-
-    fn relocate_block(&self, block: &BasicBlock) -> BasicBlock {
-        BasicBlock {
-            id: block.id,
-            statements: block
-                .statements
-                .iter()
-                .map(|s| Statement {
-                    kind: self.relocate_statement_kind(&s.kind),
-                    span: self.opt_span(s.span),
-                })
-                .collect(),
-            terminator: block
-                .terminator
-                .as_ref()
-                .map(|t| self.relocate_terminator(t)),
-            span: self.opt_span(block.span),
-            terminator_span: self.opt_span(block.terminator_span),
-            unwind: block.unwind,
-            handling: block.handling,
-            landing: block.landing,
-            shielded: block.shielded,
-            inline: block.inline,
-        }
-    }
-
-    fn relocate_statement_kind(&self, kind: &StatementKind) -> StatementKind {
-        match kind {
-            StatementKind::Assign { destination, value } => StatementKind::Assign {
-                destination: destination.clone(),
-                value: self.relocate_rvalue(value),
-            },
-            StatementKind::Drop(place) => StatementKind::Drop(place.clone()),
-            StatementKind::FreshCell { local, carry_value } => StatementKind::FreshCell {
-                local: *local,
-                carry_value: *carry_value,
-            },
-            StatementKind::Intrinsic { op, args } => StatementKind::Intrinsic {
-                op: *op,
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-            },
-            StatementKind::VirtualFieldStore {
-                iface,
-                receiver,
-                field_index,
-                field,
-                value,
-            } => StatementKind::VirtualFieldStore {
-                iface: self.template_interface(iface),
-                receiver: self.relocate_operand(receiver),
-                field_index: *field_index,
-                field: field.clone(),
-                value: self.relocate_operand(value),
-            },
-            StatementKind::StoreGlobal { global, value } => StatementKind::StoreGlobal {
-                global: self.global(*global),
-                value: self.relocate_operand(value),
-            },
-            StatementKind::Nop => StatementKind::Nop,
-        }
-    }
-
-    fn relocate_terminator(&self, term: &Terminator) -> Terminator {
-        match term {
-            Terminator::Goto { target } => Terminator::Goto { target: *target },
-            Terminator::Branch {
-                condition,
-                then_block,
-                else_block,
-            } => Terminator::Branch {
-                condition: self.relocate_operand(condition),
-                then_block: *then_block,
-                else_block: *else_block,
-            },
-            Terminator::NarrowBind {
-                source,
-                test,
-                destination,
-                then_block,
-                else_block,
-            } => Terminator::NarrowBind {
-                source: self.relocate_operand(source),
-                test: self.relocate_type_test(test),
-                destination: *destination,
-                then_block: *then_block,
-                else_block: *else_block,
-            },
-            Terminator::Switch {
-                discriminant,
-                arms,
-                otherwise,
-                exhaustive,
-                arm_names,
-            } => Terminator::Switch {
-                discriminant: self.relocate_operand(discriminant),
-                arms: arms
-                    .iter()
-                    .map(|&(k, target)| (self.relocate_switch_key(k), target))
-                    .collect(),
-                otherwise: *otherwise,
-                exhaustive: *exhaustive,
-                arm_names: arm_names
-                    .iter()
-                    .map(|(k, name)| (self.relocate_switch_key(*k), name.clone()))
-                    .collect(),
-            },
-            Terminator::Return => Terminator::Return,
-            Terminator::Call {
-                has_trace,
-                callee,
-                args,
-                ntypeargs,
-                destination,
-                target,
-                unwind,
-            } => Terminator::Call {
-                has_trace: *has_trace,
-                callee: self.relocate_operand(callee),
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-                ntypeargs: *ntypeargs,
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::CallValue {
-                has_trace,
-                layout,
-                callee,
-                args,
-                destination,
-                target,
-                unwind,
-            } => Terminator::CallValue {
-                has_trace: *has_trace,
-                layout: layout.clone(),
-                callee: self.relocate_operand(callee),
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::VirtualCall {
-                has_trace,
-                layout,
-                iface,
-                method,
-                args,
-                ntypeargs,
-                self_arg,
-                destination,
-                target,
-                unwind,
-            } => Terminator::VirtualCall {
-                has_trace: *has_trace,
-                layout: layout.clone(),
-                iface: self.template_interface(iface),
-                method: method.clone(),
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-                ntypeargs: *ntypeargs,
-                self_arg: *self_arg,
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::Unreachable => Terminator::Unreachable,
-            Terminator::Spawn {
-                plan,
-                future,
-                resume,
-            } => Terminator::Spawn {
-                plan: self.relocate_operand(plan),
-                future: future.clone(),
-                resume: *resume,
-            },
-            Terminator::Await {
-                future,
-                destination,
-                target,
-                unwind,
-            } => Terminator::Await {
-                future: future.clone(),
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::HeapCall {
-                op,
-                type_args,
-                args,
-                destination,
-                target,
-                unwind,
-            } => Terminator::HeapCall {
-                op: *op,
-                type_args: type_args.iter().map(|a| self.relocate_operand(a)).collect(),
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-                destination: destination.clone(),
-                target: *target,
-                unwind: *unwind,
-            },
-            Terminator::Throw { value } => Terminator::Throw {
-                value: self.relocate_operand(value),
-            },
-            Terminator::Rethrow { value, context } => Terminator::Rethrow {
-                value: self.relocate_operand(value),
-                context: self.relocate_operand(context),
-            },
-        }
-    }
-
-    fn relocate_switch_key(&self, key: SwitchKey) -> SwitchKey {
-        match key {
-            SwitchKey::Int(v) => SwitchKey::Int(v),
-            SwitchKey::Class(id) => SwitchKey::Class(self.type_def(id)),
-        }
-    }
-
-    fn relocate_type_test(&self, test: &TypeTest) -> TypeTest {
-        match test {
-            TypeTest::Class { class, args } => TypeTest::Class {
-                class: self.type_def(*class),
-                args: args.iter().map(|t| self.template(t)).collect(),
-            },
-            TypeTest::Enum(id) => TypeTest::Enum(self.type_def(*id)),
-            TypeTest::Template(t) => TypeTest::Template(self.template(t)),
-        }
-    }
-
-    fn relocate_rvalue(&self, rvalue: &Rvalue) -> Rvalue {
-        match rvalue {
-            Rvalue::TraceHookSettings { with_settings } => Rvalue::TraceHookSettings {
-                with_settings: *with_settings,
-            },
-            Rvalue::Use(op) => Rvalue::Use(self.relocate_operand(op)),
-            Rvalue::Narrow(op) => Rvalue::Narrow(self.relocate_operand(op)),
-            Rvalue::Widen(op) => Rvalue::Widen(self.relocate_operand(op)),
-            Rvalue::IsOmitted(p) => Rvalue::IsOmitted(p.clone()),
-            Rvalue::Take(p) => Rvalue::Take(p.clone()),
-            Rvalue::BinaryOp {
-                op,
-                kind,
-                left,
-                right,
-            } => Rvalue::BinaryOp {
-                op: *op,
-                kind: *kind,
-                left: self.relocate_operand(left),
-                right: self.relocate_operand(right),
-            },
-            Rvalue::UnaryOp { op, operand } => Rvalue::UnaryOp {
-                op: *op,
-                operand: self.relocate_operand(operand),
-            },
-            Rvalue::Convert { from, to, operand } => Rvalue::Convert {
-                from: *from,
-                to: *to,
-                operand: self.relocate_operand(operand),
-            },
-            Rvalue::ConcatStrings(parts) => {
-                Rvalue::ConcatStrings(parts.iter().map(|p| self.relocate_operand(p)).collect())
-            }
-            Rvalue::Heap { op, args } => Rvalue::Heap {
-                op: *op,
-                args: args.iter().map(|a| self.relocate_operand(a)).collect(),
-            },
-            Rvalue::Array(elem_ty, elems) => Rvalue::Array(
-                self.template(elem_ty),
-                elems.iter().map(|e| self.relocate_operand(e)).collect(),
-            ),
-            Rvalue::Uint8Array(bytes) => Rvalue::Uint8Array(bytes.clone()),
-            Rvalue::Map(key_ty, val_ty, entries) => Rvalue::Map(
-                self.template(key_ty),
-                self.template(val_ty),
-                entries
-                    .iter()
-                    .map(|(k, v)| (self.relocate_operand(k), self.relocate_operand(v)))
-                    .collect(),
-            ),
-            Rvalue::Aggregate { kind, fields } => {
-                let kind = match kind {
-                    AggregateKind::Array => AggregateKind::Array,
-                    AggregateKind::Class {
-                        class,
-                        type_arg_templates,
-                        finalizable,
-                    } => AggregateKind::Class {
-                        class: self.type_def(*class),
-                        type_arg_templates: type_arg_templates
-                            .iter()
-                            .map(|t| self.template(t))
-                            .collect(),
-                        finalizable: *finalizable,
-                    },
-                    AggregateKind::Tuple { element_templates } => AggregateKind::Tuple {
-                        element_templates: element_templates
-                            .iter()
-                            .map(|t| self.template(t))
-                            .collect(),
-                    },
-                };
-                Rvalue::Aggregate {
-                    kind,
-                    fields: fields.iter().map(|f| self.relocate_operand(f)).collect(),
-                }
-            }
-            Rvalue::Discriminant(p) => Rvalue::Discriminant(p.clone()),
-            Rvalue::TypeTag(p) => Rvalue::TypeTag(p.clone()),
-            Rvalue::Len(p) => Rvalue::Len(p.clone()),
-            Rvalue::IsType { operand, test } => Rvalue::IsType {
-                operand: self.relocate_operand(operand),
-                test: self.relocate_type_test(test),
-            },
-            Rvalue::IsTypeTag { operand, tag } => Rvalue::IsTypeTag {
-                operand: self.relocate_operand(operand),
-                tag: *tag,
-            },
-            Rvalue::SatisfiesBound { ty, bound } => Rvalue::SatisfiesBound {
-                ty: self.relocate_operand(ty),
-                bound: self.template_interface(bound),
-            },
-            Rvalue::MakeClosure {
-                lambda_idx,
-                captures,
-                type_arg_templates,
-            } => Rvalue::MakeClosure {
-                lambda_idx: *lambda_idx,
-                captures: captures.iter().map(|c| self.relocate_operand(c)).collect(),
-                type_arg_templates: type_arg_templates
-                    .iter()
-                    .map(|t| self.template(t))
-                    .collect(),
-            },
-            Rvalue::MakeBoundMethod {
-                func,
-                receiver,
-                frame,
-            } => Rvalue::MakeBoundMethod {
-                func: self.func(*func),
-                receiver: self.relocate_operand(receiver),
-                frame: match frame {
-                    BoundFrame::Receiver => BoundFrame::Receiver,
-                    BoundFrame::Explicit(templates) => {
-                        BoundFrame::Explicit(templates.iter().map(|t| self.template(t)).collect())
-                    }
-                },
-            },
-            Rvalue::MakeVirtualBoundMethod {
-                iface,
-                method,
-                receiver,
-                type_args,
-            } => Rvalue::MakeVirtualBoundMethod {
-                iface: self.template_interface(iface),
-                method: method.clone(),
-                receiver: self.relocate_operand(receiver),
-                type_args: type_args.iter().map(|t| self.template(t)).collect(),
-            },
-            Rvalue::MakeVirtualFunction {
-                self_ty,
-                iface,
-                method,
-                type_args,
-            } => Rvalue::MakeVirtualFunction {
-                self_ty: self.template(self_ty),
-                iface: self.template_interface(iface),
-                method: method.clone(),
-                type_args: type_args.iter().map(|a| self.relocate_operand(a)).collect(),
-            },
-            Rvalue::VirtualFieldAccess {
-                iface,
-                receiver,
-                field_index,
-                field,
-            } => Rvalue::VirtualFieldAccess {
-                iface: self.template_interface(iface),
-                receiver: self.relocate_operand(receiver),
-                field_index: *field_index,
-                field: field.clone(),
-            },
-            Rvalue::MakeGenericFunction {
-                func,
-                type_arg_templates,
-            } => Rvalue::MakeGenericFunction {
-                func: self.func(*func),
-                type_arg_templates: type_arg_templates
-                    .iter()
-                    .map(|t| self.template(t))
-                    .collect(),
-            },
-            Rvalue::MakeGenericFunctionFromValue {
-                value,
-                type_arg_templates,
-            } => Rvalue::MakeGenericFunctionFromValue {
-                value: self.relocate_operand(value),
-                type_arg_templates: type_arg_templates
-                    .iter()
-                    .map(|t| self.template(t))
-                    .collect(),
-            },
-            Rvalue::LoadType {
-                template,
-                scoped_ty,
-            } => Rvalue::LoadType {
-                template: self.template(template),
-                scoped_ty: scoped_ty.as_deref().map(|ty| Box::new(self.runtime_ty(ty))),
-            },
-            Rvalue::CurrentPackage => Rvalue::CurrentPackage,
-        }
-    }
-
-    fn relocate_operand(&self, op: &Operand) -> Operand {
-        match op {
-            Operand::Copy(p) => Operand::Copy(p.clone()),
-            Operand::Move(p) => Operand::Move(p.clone()),
-            Operand::Constant(c) => Operand::Constant(self.relocate_constant(c)),
-        }
-    }
-
-    fn relocate_constant(&self, c: &Constant) -> Constant {
-        match c {
-            Constant::Int(v) => Constant::Int(*v),
-            Constant::Bigint(v) => Constant::Bigint(v.clone()),
-            Constant::Float(v) => Constant::Float(*v),
-            Constant::String(v) => Constant::String(v.clone()),
-            Constant::Bool(v) => Constant::Bool(*v),
-            Constant::Null => Constant::Null,
-            Constant::OmittedArg => Constant::OmittedArg,
-            Constant::Function(id) => Constant::Function(self.func(*id)),
-            Constant::GlobalItem(id) => Constant::GlobalItem(self.global(*id)),
-            Constant::GlobalInitializer(id) => Constant::GlobalInitializer(self.func(*id)),
-            Constant::GenericFunction { func, type_args } => Constant::GenericFunction {
-                func: self.func(*func),
-                type_args: type_args.iter().map(|t| self.realized_ty(t)).collect(),
-            },
-            Constant::EnumVariant { enum_ref, index } => Constant::EnumVariant {
-                enum_ref: self.type_def(*enum_ref),
-                index: *index,
-            },
-        }
+    fn visit_impl_rule(&mut self, rule: &mut ImplRule) {
+        self.super_impl_rule(rule);
+        canonicalize_relocated_impl_rule(rule);
     }
 }
