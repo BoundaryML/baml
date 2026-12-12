@@ -9,6 +9,7 @@ pub mod cfg;
 pub mod heap_op;
 pub mod legacy_vm_bridge;
 pub mod memory;
+pub mod text;
 pub mod visit;
 
 use std::fmt;

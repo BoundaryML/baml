@@ -5,22 +5,20 @@
 //! readable `pretty.rs`-style MIR bodies. Zero sigils (`@`, `::`, `#`) appear
 //! in the generated syntax.
 
-use std::{borrow::Cow, collections::HashMap, fmt};
+use std::{borrow::Cow, fmt};
 
 use baml_base::Name;
 use baml_type::{
-    BuiltinKind, CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName,
+    CallLayout, ClassCrossing, StructuralInterface, Ty, TyRenderStrategy, WireName,
     wire::{DepSlot, Locator},
 };
 
 use crate::{
     ids::{FuncId, GlobalId, TableEntry, TypeDefId},
     mir::{
-        AggregateKind, BasicBlock, BoundFrame, BuiltinTraceHook, Constant, ImplKey, ImplRule,
-        InlineCallee, IntrinsicOp, Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, RealizedTy, RuntimeInterface, RuntimeInterfaceBound, RuntimeTy,
-        Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
-        TyTemplateInterface,
+        ImplKey, ImplRule, InlineCallee, RealizedTy, RuntimeInterface, RuntimeInterfaceBound,
+        RuntimeTy, SyntheticKind, TyTemplate, TyTemplateInterface,
+        text::{MirNames, MirPrinter, MirTextStyle},
     },
     module::{
         BcuModule, FuncKey, LocalClassDecl, LocalEnumDecl, LocalInterfaceDecl, LocalTypeDecl,
@@ -96,8 +94,8 @@ pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Resul
             writeln!(
                 f,
                 "    let {}: {}",
-                renderer.global_name(id),
-                renderer.render_runtime_ty(&local_global.ty)
+                renderer.global(id),
+                renderer.ty(&local_global.ty)
             )?;
         }
         for (_, import_ref) in module.globals.iter_imports() {
@@ -123,15 +121,15 @@ pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Resul
             writeln!(
                 f,
                 "    global {} = {}",
-                renderer.global_name(target_global),
-                renderer.func_name(init_fn)
+                renderer.global(target_global),
+                renderer.func(init_fn)
             )?;
         }
         if let Some(init_fn) = module.init_func {
-            writeln!(f, "    package = {}", renderer.func_name(init_fn))?;
+            writeln!(f, "    package = {}", renderer.func(init_fn))?;
         }
         if let Some(test_init) = module.test_init {
-            writeln!(f, "    tests = {}", renderer.func_name(test_init))?;
+            writeln!(f, "    tests = {}", renderer.func(test_init))?;
         }
         writeln!(f, "  }}")?;
     }
@@ -140,9 +138,13 @@ pub fn fmt_bcu_module(module: &BcuModule, f: &mut impl fmt::Write) -> fmt::Resul
         writeln!(f, "  import fn {}", renderer.func_key_name(import_key))?;
     }
 
-    for (_, local_func) in module.funcs.iter_locals() {
-        let name = renderer.func_key_name(&local_func.key);
-        fmt_mir_function(f, &name, &local_func.body, &renderer, 2)?;
+    let mut printer = MirPrinter {
+        f,
+        names: &renderer,
+        style: MirTextStyle::Module,
+    };
+    for (id, local_func) in module.funcs.iter_locals() {
+        printer.function(&InlineCallee::Func(id), &local_func.body, 2)?;
     }
 
     writeln!(f, "}}")
@@ -187,22 +189,6 @@ impl<'a> ModuleRenderer<'a> {
         }
     }
 
-    fn global_name(&self, id: GlobalId) -> String {
-        match self.module.globals.get(id) {
-            Some(TableEntry::Local(local)) => Self::root_item_path(&local.namespace, &local.name),
-            Some(TableEntry::Import(import_ref)) => self.wire_name(import_ref.wire_name()),
-            None => format!("global_{}", id.raw()),
-        }
-    }
-
-    fn func_name(&self, id: FuncId) -> String {
-        match self.module.funcs.get(id) {
-            Some(TableEntry::Local(local)) => self.func_key_name(&local.key),
-            Some(TableEntry::Import(key)) => self.func_key_name(key),
-            None => format!("func_{}", id.raw()),
-        }
-    }
-
     fn func_key_name(&self, key: &FuncKey) -> String {
         match key {
             FuncKey::Free(wn) => self.wire_name(wn),
@@ -224,52 +210,23 @@ impl<'a> ModuleRenderer<'a> {
                 let pkg = slot_prefix(&self.module.dependencies, *slot);
                 format!(
                     "impl({pkg}, {} as {}).{}",
-                    self.render_template(&impl_key.for_ty_pattern),
+                    self.template(&impl_key.for_ty_pattern),
                     self.render_impl_key_interface(impl_key),
                     name.as_str()
                 )
             }
             FuncKey::GlobalInit(global_id) => {
-                format!("init_global.{}", self.global_name(*global_id))
+                format!("init_global.{}", self.global(*global_id))
             }
             FuncKey::PackageInit => "root.init".to_owned(),
             FuncKey::TestInit => "root.test_init".to_owned(),
         }
     }
 
-    fn inline_callee_name(&self, callee: &InlineCallee) -> String {
-        match callee {
-            InlineCallee::Func(func_id) => self.func_name(*func_id),
-            InlineCallee::Synthetic {
-                parent,
-                kind,
-                ordinal,
-            } => {
-                let kind_str = match kind {
-                    SyntheticKind::Lambda => "lambda",
-                    SyntheticKind::Tagged => "tagged",
-                };
-                format!("{kind_str}({}, {ordinal})", self.inline_callee_name(parent))
-            }
-        }
-    }
-
-    fn render_runtime_ty(&self, ty: &RuntimeTy) -> String {
-        Ty::from(ty).render_with(self)
-    }
-
-    fn render_realized_ty(&self, ty: &RealizedTy) -> String {
-        Ty::from(ty).render_with(self)
-    }
-
-    fn render_template(&self, template: &TyTemplate) -> String {
-        template.to_display_ty().render_with(self)
-    }
-
     fn render_templates(&self, templates: &[TyTemplate]) -> String {
         templates
             .iter()
-            .map(|t| self.render_template(t))
+            .map(|t| self.template(t))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -287,17 +244,13 @@ impl<'a> ModuleRenderer<'a> {
         .render_with(self)
     }
 
-    fn render_template_interface(&self, iface: &TyTemplateInterface) -> String {
-        iface.to_template().to_display_ty().render_with(self)
-    }
-
     fn render_bound(&self, bound: &RuntimeInterfaceBound) -> String {
         let iface = TyTemplateInterface {
             name: bound.interface,
             generics: bound.args.clone().into_boxed_slice(),
             associated_types: bound.assoc.clone().into_boxed_slice(),
         };
-        self.render_template_interface(&iface)
+        self.interface(&iface)
     }
 
     fn render_impl_key_interface(&self, key: &ImplKey) -> String {
@@ -309,8 +262,30 @@ impl<'a> ModuleRenderer<'a> {
         }
         out
     }
+}
 
-    fn enum_variant_name(&self, enum_ref: TypeDefId, index: u32) -> String {
+impl MirNames for ModuleRenderer<'_> {
+    fn ty(&self, ty: &RuntimeTy) -> String {
+        Ty::from(ty).render_with(self)
+    }
+
+    fn realized(&self, ty: &RealizedTy) -> String {
+        Ty::from(ty).render_with(self)
+    }
+
+    fn template(&self, template: &TyTemplate) -> String {
+        template.to_display_ty().render_with(self)
+    }
+
+    fn interface(&self, iface: &TyTemplateInterface) -> String {
+        iface.to_template().to_display_ty().render_with(self)
+    }
+
+    fn class(&self, class: TypeDefId) -> String {
+        self.type_def_name(class)
+    }
+
+    fn enum_variant(&self, enum_ref: TypeDefId, index: u32) -> String {
         let enum_name = self.type_def_name(enum_ref);
         if let Some(local) = self.module.type_defs.get_local(enum_ref)
             && let LocalTypeDecl::Enum(enm) = &local.decl
@@ -321,17 +296,45 @@ impl<'a> ModuleRenderer<'a> {
         format!("{enum_name}.variant({index})")
     }
 
-    fn callee_layout(&self, callee: &Operand) -> Option<&CallLayout> {
-        let func_id = match callee {
-            Operand::Constant(
-                Constant::Function(func_id) | Constant::GenericFunction { func: func_id, .. },
-            ) => *func_id,
-            _ => return None,
-        };
+    fn func(&self, id: FuncId) -> String {
+        match self.module.funcs.get(id) {
+            Some(TableEntry::Local(local)) => self.func_key_name(&local.key),
+            Some(TableEntry::Import(key)) => self.func_key_name(key),
+            None => format!("func_{}", id.raw()),
+        }
+    }
+
+    fn global(&self, id: GlobalId) -> String {
+        match self.module.globals.get(id) {
+            Some(TableEntry::Local(local)) => Self::root_item_path(&local.namespace, &local.name),
+            Some(TableEntry::Import(import_ref)) => self.wire_name(import_ref.wire_name()),
+            None => format!("global_{}", id.raw()),
+        }
+    }
+
+    fn callee(&self, callee: &InlineCallee) -> String {
+        match callee {
+            InlineCallee::Func(func_id) => self.func(*func_id),
+            InlineCallee::Synthetic {
+                parent,
+                kind,
+                ordinal,
+            } => {
+                let kind = match kind {
+                    SyntheticKind::Lambda => "lambda",
+                    SyntheticKind::Tagged => "tagged",
+                };
+                format!("{kind}({}, {ordinal})", self.callee(parent))
+            }
+        }
+    }
+
+    fn call_layout(&self, func: FuncId) -> CallLayout {
         self.module
             .funcs
-            .get_local(func_id)
-            .map(|local| &local.body.layout)
+            .get_local(func)
+            .map(|local| local.body.layout.clone())
+            .unwrap_or_default()
     }
 }
 
@@ -365,7 +368,7 @@ fn fmt_local_type_decl(
             writeln!(
                 f,
                 "    type {item_path} = {}",
-                renderer.render_realized_ty(definition)
+                renderer.realized(definition)
             )
         }
     }
@@ -437,7 +440,7 @@ fn fmt_local_class(
             f,
             "      {}: {}",
             field.name.as_str(),
-            renderer.render_template(&field.template)
+            renderer.template(&field.template)
         )?;
         let mut field_flags = Vec::new();
         if field.skip {
@@ -471,11 +474,11 @@ fn fmt_local_class(
             f,
             "      method {} = {}",
             name.as_str(),
-            renderer.func_name(func_id)
+            renderer.func(func_id)
         )?;
     }
     if let Some(cleanup_id) = class.cleanup {
-        writeln!(f, "      cleanup = {}", renderer.func_name(cleanup_id))?;
+        writeln!(f, "      cleanup = {}", renderer.func(cleanup_id))?;
     }
     writeln!(f, "    }}")
 }
@@ -558,7 +561,7 @@ fn fmt_local_interface(
             f,
             "      {}: {}",
             field.name.as_str(),
-            renderer.render_runtime_ty(&field.ty)
+            renderer.ty(&field.ty)
         )?;
     }
     for method in &iface.methods {
@@ -569,26 +572,21 @@ fn fmt_local_interface(
                 write!(f, ", ")?;
             }
             first = false;
-            write!(f, "{}", renderer.render_runtime_ty(arg))?;
+            write!(f, "{}", renderer.ty(arg))?;
         }
         for (name, kwarg) in &method.kwargs {
             if !first {
                 write!(f, ", ")?;
             }
             first = false;
-            write!(
-                f,
-                "{}?: {}",
-                name.as_str(),
-                renderer.render_runtime_ty(kwarg)
-            )?;
+            write!(f, "{}?: {}", name.as_str(), renderer.ty(kwarg))?;
         }
-        write!(f, ") -> {}", renderer.render_runtime_ty(&method.returns))?;
+        write!(f, ") -> {}", renderer.ty(&method.returns))?;
         if !matches!(method.errors, RuntimeTy::Never) {
-            write!(f, " throws {}", renderer.render_runtime_ty(&method.errors))?;
+            write!(f, " throws {}", renderer.ty(&method.errors))?;
         }
         if let Some(default_id) = method.default {
-            write!(f, " = {}", renderer.func_name(default_id))?;
+            write!(f, " = {}", renderer.func(default_id))?;
         }
         writeln!(f)?;
     }
@@ -599,7 +597,7 @@ fn fmt_local_interface(
                 "      structural_default {}.{} = {}",
                 structural_interface_label(*kind),
                 method_name,
-                renderer.func_name(*func_id)
+                renderer.func(*func_id)
             )?;
         }
     }
@@ -647,18 +645,13 @@ fn fmt_impl_rule(
     if !rule.interface_args.is_empty() {
         write!(f, "<{}>", renderer.render_templates(&rule.interface_args))?;
     }
-    write!(f, " for {}", renderer.render_template(&rule.for_ty_pattern))?;
+    write!(f, " for {}", renderer.template(&rule.for_ty_pattern))?;
     if rule.interface_assoc.is_empty() && rule.methods.is_empty() && rule.field_links.is_empty() {
         return writeln!(f, " {{}}");
     }
     writeln!(f, " {{")?;
     for (name, ty) in &rule.interface_assoc {
-        writeln!(
-            f,
-            "    type {} = {}",
-            name.as_str(),
-            renderer.render_template(ty)
-        )?;
+        writeln!(f, "    type {} = {}", name.as_str(), renderer.template(ty))?;
     }
     if !rule.field_links.is_empty() {
         let links: Vec<String> = rule.field_links.iter().map(u32::to_string).collect();
@@ -669,850 +662,10 @@ fn fmt_impl_rule(
             f,
             "    method {} = {}",
             name.as_str(),
-            renderer.func_name(func_id)
+            renderer.func(func_id)
         )?;
     }
     writeln!(f, "  }}")
-}
-
-fn write_indent(f: &mut impl fmt::Write, spaces: usize) -> fmt::Result {
-    for _ in 0..spaces {
-        f.write_char(' ')?;
-    }
-    Ok(())
-}
-
-fn fmt_mir_function(
-    f: &mut impl fmt::Write,
-    display_name: &str,
-    func: &MirFunction,
-    renderer: &ModuleRenderer<'_>,
-    indent: usize,
-) -> fmt::Result {
-    match &func.kind {
-        MirFunctionKind::Builtin {
-            kind,
-            native_key__vm_only: native_key,
-            rust,
-        } => {
-            let kind_str = match kind {
-                BuiltinKind::Io => "io",
-                BuiltinKind::Vm => "vm",
-                BuiltinKind::Intrinsic => "intrinsic",
-                BuiltinKind::Spawn => "spawn",
-            };
-            write_indent(f, indent)?;
-            write!(f, "fn {display_name} = builtin({kind_str})")?;
-            if let Some(key) = native_key {
-                write!(f, " native({key:?})")?;
-            }
-            if let Some(rust_meta) = rust {
-                let mut parts: Vec<Cow<'static, str>> = Vec::new();
-                if let Some(crate_name) = &rust_meta.crate_name {
-                    parts.push(Cow::Owned(format!("crate={:?}", crate_name.as_str())));
-                }
-                if rust_meta.directives.has(baml_base::RustDirective::Async) {
-                    parts.push(Cow::Borrowed("async"));
-                }
-                if rust_meta.directives.has(baml_base::RustDirective::Gc) {
-                    parts.push(Cow::Borrowed("gc"));
-                }
-                write!(f, " rust({})", parts.join(", "))?;
-            }
-            writeln!(f)
-        }
-        MirFunctionKind::Bytecode(body) => {
-            fmt_bytecode_function(f, display_name, func, body, renderer, indent)
-        }
-    }
-}
-
-fn fmt_bytecode_function(
-    f: &mut impl fmt::Write,
-    display_name: &str,
-    func: &MirFunction,
-    body: &MirFunctionBody,
-    renderer: &ModuleRenderer<'_>,
-    indent: usize,
-) -> fmt::Result {
-    write_indent(f, indent)?;
-    write!(f, "fn {display_name}(")?;
-    for i in 1..=func.arity {
-        if i > 1 {
-            write!(f, ", ")?;
-        }
-        if i < body.locals.len() {
-            let local = &body.locals[i];
-            match func.layout.0.get(i - 1) {
-                Some(Some(name)) if local.name.is_none() => {
-                    write!(f, "{name}: {}", renderer.render_runtime_ty(&local.ty))?;
-                }
-                _ => write_local_decl_inline(f, Local(i), local, renderer)?,
-            }
-        } else {
-            write!(f, "_{i}: missing")?;
-        }
-    }
-    write!(f, ")")?;
-    if !body.locals.is_empty() {
-        write!(f, " -> {}", renderer.render_runtime_ty(&body.locals[0].ty))?;
-    }
-    writeln!(f, " {{")?;
-
-    fmt_body(f, func, body, renderer, indent + 2)?;
-
-    write_indent(f, indent)?;
-    writeln!(f, "}}")?;
-
-    for (idx, lambda) in func.lambdas.iter().enumerate() {
-        let lambda_name = match lambda.synthetic {
-            Some((SyntheticKind::Lambda, ord)) => format!("lambda({display_name}, {ord})"),
-            Some((SyntheticKind::Tagged, ord)) => format!("tagged({display_name}, {ord})"),
-            None => format!("lambda({display_name}, {idx})"),
-        };
-        fmt_mir_function(f, &lambda_name, lambda, renderer, indent + 2)?;
-    }
-
-    Ok(())
-}
-
-fn fmt_body(
-    f: &mut impl fmt::Write,
-    func: &MirFunction,
-    body: &MirFunctionBody,
-    renderer: &ModuleRenderer<'_>,
-    indent: usize,
-) -> fmt::Result {
-    for (i, local) in body.locals.iter().enumerate() {
-        write_indent(f, indent)?;
-        write!(f, "let _{i}: {}", renderer.render_runtime_ty(&local.ty))?;
-        if local.maybe_omitted {
-            write!(f, " [maybe omitted]")?;
-        }
-        if let Some(name) = &local.name {
-            write!(f, " // {name}")?;
-        }
-        if i == 0 {
-            write!(f, " // return")?;
-        } else if i <= func.arity {
-            write!(f, " // param")?;
-        }
-        if local.checked_unknown {
-            write!(f, " // checked unknown")?;
-        }
-        if local.is_captured {
-            write!(f, " [captured]")?;
-        }
-        writeln!(f)?;
-    }
-
-    for block in &body.blocks {
-        fmt_block(f, func, block, renderer, indent)?;
-    }
-    Ok(())
-}
-
-fn write_local_decl_inline(
-    f: &mut impl fmt::Write,
-    id: Local,
-    decl: &LocalDecl,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    let ty = renderer.render_runtime_ty(&decl.ty);
-    if let Some(name) = &decl.name {
-        write!(f, "{name}: {ty}")
-    } else {
-        write!(f, "{id}: {ty}")
-    }
-}
-
-fn fmt_block(
-    f: &mut impl fmt::Write,
-    func: &MirFunction,
-    block: &BasicBlock,
-    renderer: &ModuleRenderer<'_>,
-    indent: usize,
-) -> fmt::Result {
-    write_indent(f, indent)?;
-    write!(f, "{}", block.id)?;
-    if let Some(landing) = block.landing {
-        write!(
-            f,
-            " [landing {}, {}]",
-            landing.error_local, landing.context_local
-        )?;
-    }
-    if let Some(unwind) = block.unwind {
-        write!(f, " [unwind {unwind}]")?;
-    }
-    if let Some(handling) = block.handling {
-        write!(f, " [handling {handling}]")?;
-    }
-    if block.shielded {
-        write!(f, " [shielded]")?;
-    }
-    if let Some(scope_id) = block.inline {
-        let mut chain: Vec<_> = func.inline_scope_chain(scope_id).collect();
-        chain.reverse();
-        write!(f, " [inlined")?;
-        for (depth, scope) in chain.into_iter().enumerate() {
-            let name = renderer.inline_callee_name(&scope.callee);
-            write!(f, "{}{name}", if depth == 0 { " " } else { " > " })?;
-        }
-        write!(f, "]")?;
-    }
-    writeln!(f, ": {{")?;
-
-    for stmt in &block.statements {
-        write_indent(f, indent + 2)?;
-        fmt_statement(f, stmt, renderer)?;
-        writeln!(f)?;
-    }
-
-    write_indent(f, indent + 2)?;
-    if let Some(term) = &block.terminator {
-        fmt_terminator(f, term, renderer)?;
-        writeln!(f)?;
-    } else {
-        writeln!(f, "// unterminated")?;
-    }
-
-    write_indent(f, indent)?;
-    writeln!(f, "}}")
-}
-
-fn fmt_statement(
-    f: &mut impl fmt::Write,
-    stmt: &Statement,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    match &stmt.kind {
-        StatementKind::Assign { destination, value } => {
-            write!(f, "{destination} = ")?;
-            fmt_rvalue(f, value, renderer)?;
-            write!(f, ";")
-        }
-        StatementKind::VirtualFieldStore {
-            iface,
-            receiver,
-            field_index,
-            field,
-            value,
-        } => {
-            fmt_operand(f, receiver, renderer)?;
-            write!(
-                f,
-                ".{field}[{field_index}] as {} = ",
-                renderer.render_template_interface(iface)
-            )?;
-            fmt_operand(f, value, renderer)?;
-            write!(f, ";")
-        }
-        StatementKind::StoreGlobal { global, value } => {
-            write!(f, "store_global {} = ", renderer.global_name(*global))?;
-            fmt_operand(f, value, renderer)?;
-            write!(f, ";")
-        }
-        StatementKind::Drop(place) => write!(f, "drop({place});"),
-        StatementKind::FreshCell {
-            local,
-            carry_value: false,
-        } => write!(f, "fresh_cell({local});"),
-        StatementKind::FreshCell {
-            local,
-            carry_value: true,
-        } => write!(f, "fresh_cell({local}, carry);"),
-        StatementKind::Intrinsic { op, args } => {
-            let op_str = match op {
-                IntrinsicOp::ApplyTraceHook => "apply_trace_hook",
-                IntrinsicOp::BuiltinTraceHook(mode) => {
-                    let mode_str = match mode {
-                        BuiltinTraceHook::Hidden => "hidden",
-                        BuiltinTraceHook::Timing => "timing",
-                        BuiltinTraceHook::Span => "span",
-                        BuiltinTraceHook::Rich => "rich",
-                        BuiltinTraceHook::EmptySpan => "empty_span",
-                    };
-                    return write!(f, "builtin_trace_hook({mode_str});");
-                }
-                IntrinsicOp::Log(LogLevel::Info) => "log_info",
-                IntrinsicOp::Log(LogLevel::Debug) => "log_debug",
-                IntrinsicOp::Log(LogLevel::Warn) => "log_warn",
-                IntrinsicOp::Log(LogLevel::Error) => "log_error",
-                IntrinsicOp::BindType { slot, param } => {
-                    // The statement that binds it numbers a scoped parameter.
-                    let param = param & !baml_type::SCOPED_PARAM_BIT;
-                    write!(f, "bind_type({slot} as {param}")?;
-                    for arg in args {
-                        write!(f, ", ")?;
-                        fmt_operand(f, arg, renderer)?;
-                    }
-                    return write!(f, ");");
-                }
-            };
-            write!(f, "intrinsic {op_str}(")?;
-            for (i, arg) in args.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, arg, renderer)?;
-            }
-            write!(f, ");")
-        }
-        StatementKind::Nop => write!(f, "nop;"),
-    }
-}
-
-fn fmt_terminator(
-    f: &mut impl fmt::Write,
-    term: &Terminator,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    match term {
-        Terminator::Goto { target } => write!(f, "goto -> {target};"),
-        Terminator::Branch {
-            condition,
-            then_block,
-            else_block,
-        } => {
-            write!(f, "branch ")?;
-            fmt_operand(f, condition, renderer)?;
-            write!(f, " -> [{then_block}, {else_block}];")
-        }
-        Terminator::NarrowBind {
-            source,
-            test,
-            destination,
-            then_block,
-            else_block,
-        } => {
-            write!(f, "{destination} = narrow_bind ")?;
-            fmt_operand(f, source, renderer)?;
-            write!(
-                f,
-                " as {} -> [{then_block}, {else_block}];",
-                renderer.render_template(&test.template())
-            )
-        }
-        Terminator::Switch {
-            discriminant,
-            arms,
-            otherwise,
-            exhaustive,
-            arm_names,
-        } => {
-            let name_map: HashMap<SwitchKey, &str> =
-                arm_names.iter().map(|(k, n)| (*k, n.as_str())).collect();
-
-            write!(f, "switch ")?;
-            fmt_operand(f, discriminant, renderer)?;
-            write!(f, " [")?;
-            for (i, (key, target)) in arms.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                match (name_map.get(key), key) {
-                    (Some(name), _) => write!(f, "{name}: {target}")?,
-                    (None, SwitchKey::Int(val)) => write!(f, "{val}: {target}")?,
-                    (None, SwitchKey::Class(class)) => {
-                        write!(f, "{}: {target}", renderer.type_def_name(*class))?;
-                    }
-                }
-            }
-            if *exhaustive {
-                write!(f, ", otherwise: {otherwise}] (exhaustive);")
-            } else {
-                write!(f, ", otherwise: {otherwise}];")
-            }
-        }
-        Terminator::Return => write!(f, "return;"),
-        Terminator::Call {
-            callee,
-            args,
-            ntypeargs,
-            destination,
-            target,
-            unwind,
-            ..
-        } => {
-            write!(f, "{destination} = call ")?;
-            fmt_operand(f, callee, renderer)?;
-            if *ntypeargs > 0 {
-                write!(f, "<")?;
-                for (i, arg) in args.iter().take(*ntypeargs).enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    fmt_operand(f, arg, renderer)?;
-                }
-                write!(f, ">")?;
-            }
-            let empty_layout = CallLayout::default();
-            let layout = renderer.callee_layout(callee).unwrap_or(&empty_layout);
-            write_value_args(f, &args[*ntypeargs..], layout, renderer)?;
-            write!(f, " -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-        Terminator::CallValue {
-            layout,
-            callee,
-            args,
-            destination,
-            target,
-            unwind,
-            ..
-        } => {
-            write!(f, "{destination} = call_value ")?;
-            fmt_operand(f, callee, renderer)?;
-            write_value_args(f, args, layout, renderer)?;
-            write!(f, " -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-        Terminator::VirtualCall {
-            iface,
-            method,
-            args,
-            ntypeargs,
-            self_arg,
-            destination,
-            target,
-            unwind,
-            layout,
-            ..
-        } => {
-            write!(
-                f,
-                "{destination} = virtual_call {method} as {}",
-                renderer.render_template_interface(iface)
-            )?;
-            if *ntypeargs > 0 {
-                write!(f, "<")?;
-                for (i, arg) in args.iter().take(*ntypeargs).enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    fmt_operand(f, arg, renderer)?;
-                }
-                write!(f, ">")?;
-            }
-            write_value_args(f, &args[*ntypeargs..], layout, renderer)?;
-            if *self_arg != 0 {
-                write!(f, " self_arg={self_arg}")?;
-            }
-            write!(f, " -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-        Terminator::Unreachable => write!(f, "unreachable;"),
-        Terminator::Spawn {
-            plan,
-            future,
-            resume,
-        } => {
-            write!(f, "{future} = spawn ")?;
-            fmt_operand(f, plan, renderer)?;
-            write!(f, " -> {resume};")
-        }
-        Terminator::Await {
-            future,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = await {future} -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-        Terminator::Throw { value } => {
-            write!(f, "throw ")?;
-            fmt_operand(f, value, renderer)?;
-            write!(f, ";")
-        }
-        Terminator::Rethrow { value, context } => {
-            write!(f, "rethrow ")?;
-            fmt_operand(f, value, renderer)?;
-            write!(f, " with ")?;
-            fmt_operand(f, context, renderer)?;
-            write!(f, ";")
-        }
-        Terminator::HeapCall {
-            op,
-            type_args,
-            args,
-            destination,
-            target,
-            unwind,
-        } => {
-            write!(f, "{destination} = do_not_use_heap_call {}", op.name())?;
-            if !type_args.is_empty() {
-                write!(f, "<")?;
-                for (i, ta) in type_args.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    fmt_operand(f, ta, renderer)?;
-                }
-                write!(f, ">")?;
-            }
-            write!(f, "(")?;
-            for (i, arg) in args.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, arg, renderer)?;
-            }
-            write!(f, ") -> [{target}")?;
-            if let Some(u) = unwind {
-                write!(f, ", unwind: {u}")?;
-            }
-            write!(f, "];")
-        }
-    }
-}
-
-fn write_value_args(
-    f: &mut impl fmt::Write,
-    values: &[Operand],
-    layout: &CallLayout,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    write!(f, "(")?;
-    for (index, value) in values.iter().enumerate() {
-        if index > 0 {
-            write!(f, ", ")?;
-        }
-        if let Some(Some(name)) = layout.0.get(index) {
-            write!(f, "{name}: ")?;
-        }
-        fmt_operand(f, value, renderer)?;
-    }
-    write!(f, ")")
-}
-
-fn fmt_rvalue(
-    f: &mut impl fmt::Write,
-    rvalue: &Rvalue,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    match rvalue {
-        Rvalue::TraceHookSettings { with_settings } => {
-            write!(f, "trace_hook_settings({with_settings})")
-        }
-        Rvalue::Use(operand) => fmt_operand(f, operand, renderer),
-        Rvalue::Narrow(operand) => {
-            write!(f, "narrow ")?;
-            fmt_operand(f, operand, renderer)
-        }
-        Rvalue::Widen(operand) => {
-            write!(f, "widen ")?;
-            fmt_operand(f, operand, renderer)
-        }
-        Rvalue::IsOmitted(place) => write!(f, "is_omitted({place})"),
-        Rvalue::Take(place) => write!(f, "take({place})"),
-        Rvalue::VirtualFieldAccess {
-            iface,
-            receiver,
-            field_index,
-            field,
-        } => {
-            fmt_operand(f, receiver, renderer)?;
-            write!(
-                f,
-                ".{field}[{field_index}] as {}",
-                renderer.render_template_interface(iface)
-            )
-        }
-        Rvalue::BinaryOp {
-            op,
-            kind,
-            left,
-            right,
-        } => {
-            match op.typed_name(*kind) {
-                Some(name) => write!(f, "{name} ")?,
-                None => write!(f, "{kind}_{} ", op.mnemonic())?,
-            }
-            fmt_operand(f, left, renderer)?;
-            write!(f, ", ")?;
-            fmt_operand(f, right, renderer)
-        }
-        Rvalue::UnaryOp { op, operand } => {
-            write!(f, "{op} ")?;
-            fmt_operand(f, operand, renderer)
-        }
-        Rvalue::Convert { from, to, operand } => {
-            write!(f, "{from}_to_{to} ")?;
-            fmt_operand(f, operand, renderer)
-        }
-        Rvalue::ConcatStrings(parts) => {
-            write!(f, "concat(")?;
-            for (i, part) in parts.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, part, renderer)?;
-            }
-            write!(f, ")")
-        }
-        Rvalue::Array(element_template, elements) => {
-            write!(f, "[")?;
-            for (i, elem) in elements.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, elem, renderer)?;
-            }
-            write!(f, "]: {}[]", renderer.render_template(element_template))
-        }
-        Rvalue::Uint8Array(bytes) => write!(f, "b\"<{} bytes>\"", bytes.len()),
-        Rvalue::Map(key_template, value_template, entries) => {
-            write!(f, "{{ ")?;
-            for (i, (key, value)) in entries.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, key, renderer)?;
-                write!(f, ": ")?;
-                fmt_operand(f, value, renderer)?;
-            }
-            write!(
-                f,
-                " }}: map<{}, {}>",
-                renderer.render_template(key_template),
-                renderer.render_template(value_template)
-            )
-        }
-        Rvalue::Aggregate { kind, fields } => {
-            match kind {
-                AggregateKind::Array => write!(f, "array")?,
-                AggregateKind::Class {
-                    class,
-                    type_arg_templates,
-                    ..
-                } => {
-                    write!(f, "{}", renderer.type_def_name(*class))?;
-                    if !type_arg_templates.is_empty() {
-                        write!(f, "<{}>", renderer.render_templates(type_arg_templates))?;
-                    }
-                }
-                AggregateKind::Tuple { element_templates } => {
-                    write!(f, "tuple({})", renderer.render_templates(element_templates))?;
-                }
-            }
-            write!(f, " {{ ")?;
-            for (i, field) in fields.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, field, renderer)?;
-            }
-            write!(f, " }}")
-        }
-        Rvalue::Discriminant(place) => write!(f, "discriminant({place})"),
-        Rvalue::TypeTag(place) => write!(f, "type_tag({place})"),
-        Rvalue::Len(place) => write!(f, "len({place})"),
-        Rvalue::IsType { operand, test } => {
-            write!(f, "is_type(")?;
-            fmt_operand(f, operand, renderer)?;
-            write!(f, ", {})", renderer.render_template(&test.template()))
-        }
-        Rvalue::SatisfiesBound { ty, bound } => {
-            write!(f, "satisfies_bound(")?;
-            fmt_operand(f, ty, renderer)?;
-            write!(f, ", {})", renderer.render_template_interface(bound))
-        }
-        Rvalue::IsTypeTag { operand, tag } => {
-            write!(f, "is_type_tag(")?;
-            fmt_operand(f, operand, renderer)?;
-            write!(f, ", {})", type_tag_name(*tag))
-        }
-        Rvalue::MakeClosure {
-            lambda_idx,
-            captures,
-            type_arg_templates,
-        } => {
-            write!(f, "make_closure lambda[{lambda_idx}]")?;
-            if !type_arg_templates.is_empty() {
-                write!(f, "<{}>", renderer.render_templates(type_arg_templates))?;
-            }
-            write!(f, "(")?;
-            for (i, cap) in captures.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, cap, renderer)?;
-            }
-            write!(f, ")")
-        }
-        Rvalue::MakeBoundMethod {
-            func,
-            receiver,
-            frame,
-        } => {
-            write!(f, "make_bound_method {}", renderer.func_name(*func))?;
-            if let BoundFrame::Explicit(templates) = frame {
-                write!(f, "<{}>", renderer.render_templates(templates))?;
-            }
-            write!(f, "(")?;
-            fmt_operand(f, receiver, renderer)?;
-            write!(f, ")")
-        }
-        Rvalue::MakeVirtualBoundMethod {
-            iface,
-            method,
-            receiver,
-            type_args,
-        } => {
-            write!(
-                f,
-                "make_virtual_bound_method {}.{method}",
-                renderer.render_template_interface(iface)
-            )?;
-            if !type_args.is_empty() {
-                write!(f, "<{}>", renderer.render_templates(type_args))?;
-            }
-            write!(f, "(")?;
-            fmt_operand(f, receiver, renderer)?;
-            write!(f, ")")
-        }
-        Rvalue::MakeVirtualFunction {
-            self_ty,
-            iface,
-            method,
-            type_args,
-        } => {
-            write!(
-                f,
-                "make_virtual_function ({} as {}).{method}",
-                renderer.render_template(self_ty),
-                renderer.render_template_interface(iface)
-            )?;
-            if !type_args.is_empty() {
-                write!(f, "<")?;
-                for (index, arg) in type_args.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, ", ")?;
-                    }
-                    fmt_operand(f, arg, renderer)?;
-                }
-                write!(f, ">")?;
-            }
-            Ok(())
-        }
-        Rvalue::LoadType { template, .. } => {
-            write!(f, "load_type({})", renderer.render_template(template))
-        }
-        Rvalue::CurrentPackage => f.write_str("current_package"),
-        Rvalue::MakeGenericFunction {
-            func,
-            type_arg_templates,
-        } => {
-            write!(
-                f,
-                "make_generic_function {}<{}>",
-                renderer.func_name(*func),
-                renderer.render_templates(type_arg_templates)
-            )
-        }
-        Rvalue::MakeGenericFunctionFromValue {
-            value,
-            type_arg_templates,
-        } => {
-            write!(f, "make_generic_function_from_value(")?;
-            fmt_operand(f, value, renderer)?;
-            write!(f, ")<{}>", renderer.render_templates(type_arg_templates))
-        }
-        Rvalue::Heap { op, args } => {
-            write!(f, "heap.{}(", op.name())?;
-            for (i, arg) in args.iter().enumerate() {
-                if i > 0 {
-                    write!(f, ", ")?;
-                }
-                fmt_operand(f, arg, renderer)?;
-            }
-            write!(f, ")")
-        }
-    }
-}
-
-fn type_tag_name(tag: i64) -> Cow<'static, str> {
-    use baml_type::typetag as t;
-    Cow::Borrowed(match tag {
-        t::INT => "INT",
-        t::STRING => "STRING",
-        t::BOOL => "BOOL",
-        t::NULL => "NULL",
-        t::FLOAT => "FLOAT",
-        t::ENUM => "ENUM",
-        t::LIST => "LIST",
-        t::MAP => "MAP",
-        t::FUNCTION => "FUNCTION",
-        t::FUTURE => "FUTURE",
-        t::TYPE => "TYPE",
-        t::UINT8ARRAY => "UINT8ARRAY",
-        t::BIGINT => "BIGINT",
-        t::PANIC => "PANIC",
-        t::TUPLE => "TUPLE",
-        other => return Cow::Owned(other.to_string()),
-    })
-}
-
-fn fmt_operand(
-    f: &mut impl fmt::Write,
-    operand: &Operand,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    match operand {
-        Operand::Copy(place) => write!(f, "copy {place}"),
-        Operand::Move(place) => write!(f, "move {place}"),
-        Operand::Constant(c) => fmt_constant(f, c, renderer),
-    }
-}
-
-fn fmt_constant(
-    f: &mut impl fmt::Write,
-    constant: &Constant,
-    renderer: &ModuleRenderer<'_>,
-) -> fmt::Result {
-    match constant {
-        Constant::Int(n) => write!(f, "const {n}_i64"),
-        Constant::Bigint(n) => write!(f, "const {n}n"),
-        Constant::Float(n) => write!(f, "const {n}_f64"),
-        Constant::String(s) => write!(f, "const {s:?}"),
-        Constant::Bool(b) => write!(f, "const {b}"),
-        Constant::Null => write!(f, "const null"),
-        Constant::OmittedArg => write!(f, "<omitted>"),
-        Constant::Function(func) => write!(f, "const fn {}", renderer.func_name(*func)),
-        Constant::GlobalItem(global) => write!(f, "const item {}", renderer.global_name(*global)),
-        Constant::GlobalInitializer(init_fn) => {
-            write!(f, "const init {}", renderer.func_name(*init_fn))
-        }
-        Constant::GenericFunction { func, type_args } => {
-            let args: Vec<String> = type_args
-                .iter()
-                .map(|ty| renderer.render_realized_ty(ty))
-                .collect();
-            write!(
-                f,
-                "const fn {}<{}>",
-                renderer.func_name(*func),
-                args.join(", ")
-            )
-        }
-        Constant::EnumVariant { enum_ref, index } => {
-            write!(f, "const {}", renderer.enum_variant_name(*enum_ref, *index))
-        }
-    }
 }
 
 #[cfg(test)]
