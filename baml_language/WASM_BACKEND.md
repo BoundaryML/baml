@@ -1344,6 +1344,25 @@ reserves ranges before emitting, so the module is emitted already relocated).
   natives that use it to find a type by index or tag must also consult the
   dynamic arenas.
 
+Three details of the implementation matter to anyone changing it:
+
+- A wasm program module's init entry point is a `TrampolineFn` with no
+  arguments, not a `ProgramInitFn`. `_finish` runs it with
+  `spawn_package_init_trampoline` (`bex2_scheduler/src/stackless_driver.rs`).
+- A dynamic module is analysed with `ReachOptions::open_world`. The static
+  reach analysis keeps an impl rule only when both its type and its
+  interface are reachable, which is sound for a whole program. A loaded
+  package can declare `implements app.Interface {}` for a class without
+  using the interface itself, and the running program can then ask whether
+  the class implements it. With `open_world`, every rule that a package in
+  `init_order` declares for a reachable class or enum is kept, and its
+  interface is described so the rule can be appended to the existing
+  `InterfaceObject`.
+- The host image names the commit of the toolchain that wrote it
+  (`baml_artifact`), and the runtime refuses an image written by another
+  commit. The `compiler` runtime module and `baml-cli` must be built from
+  the same commit.
+
 The VM equivalents to port: `FinishPackage` and `_finish` in
 `bex_vm/src/package_reflect/reflect.rs` (artifact consumption, package
 allocation, init continuation), `load_package` and `LoadTarget::Package` in
@@ -1918,33 +1937,29 @@ Tracked here until resolved.
 | `baml_native_plan` extraction | Done; builds for wasm32 |
 | Heap on linear memory, frame walker | Done: `va_arena` wasm backend, heap budget, clock hook, site table, walker and root hook; runs on wasm, including collector stress |
 | Scheduler split and driver | Done: `cfg(stackless)`, parking entry points, task stacks, driver, root tasks, fuel and overflow, init as tasks, embedding API, output writer; tested natively with hand-written frame-protocol functions and on wasm by the conformance run |
-| MIR lowering | Done (`baml_wasm::compile`): every program in `cranelift_e2e.rs` that links on its own compiles and validates; mock-runtime execution covers arithmetic, control flow, calls, exceptions, and suspension in a loop. `CallLayout::Named` returns `UnsupportedMir`. Runs on the real runtime (see Conformance run) |
+| MIR lowering | Done (`baml_wasm::compile`): every program in `cranelift_e2e.rs` that links on its own compiles and validates; mock-runtime execution covers arithmetic, control flow, calls, exceptions, and suspension in a loop. Calls with a named argument layout go through `baml_rt_call_value_prepare`. Runs on the real runtime (see Conformance run) |
 | Runtime module, host loader | Done: `bex2_wasm` (`build-runtime.sh`, full and lite flavours), `js/loader.mjs`, `js/run.mjs`; tested in Node |
 | VFS and `std_*` on wasm | Done: `baml_native_rt::host` (imports, completions) and `vfs`; every `std_*` crate builds for wasm32 with the same `__baml_rust_*` exports as native; VFS, host-fetch, and host-path code tested natively against a fake host and inside the runtime module in Node |
 | Linker and `baml pack` | Done: `baml_wasm::link` (tested in Node against a rustc-built fixture) and `baml pack --wasm` (`crates/baml_cli/tests/pack_wasm_e2e.rs`, compared with `--native` output) |
-| Runtime compilation | Compile and link done (`baml_native_compile`, tested natively and in wasm32 under Node). Dynamic emit, merge-mode registration, and the `_compile`/`_finish` natives are written and tested natively and by module validation, but the natives have never executed on wasm. `reflect.Package.compile` does not work end to end yet |
-| Conformance run | 100 of 103 `cranelift_e2e` tests pass on wasm (`BAML_E2E_BACKEND=wasm`); the rest need `shell`, `ws`, or a user `rust` crate |
+| Runtime compilation | Compile and link done (`baml_native_compile`). The `compiler` flavour of the runtime module carries the compiler; `baml pack --wasm` selects it for a program that reaches `reflect.Package.compile`. Compiling, loading, initializing, and calling a package works on wasm in Node (`pack_wasm_e2e`, the `package_compile` tests), including mounting the host package and another compiled package |
+| Conformance run | 118 of 121 `cranelift_e2e` tests pass on wasm (`BAML_E2E_BACKEND=wasm`); the rest need `shell`, `ws`, or a user `rust` crate |
 | Hardening and CI parity | Done: backend-selecting cargo features removed, site table validation tightened, VFS path fixes, bounded host retries, deferred native panics; wasm32 release build and `clippy-wasm` pass for all 107 wasm-enabled crates |
 | Adversarial testing | First round done on the emitter core and linker (6 bugs fixed, 20 tests) and on the scheduler, frame walker, and VFS (8 bugs fixed, 64 tests); round on compiled programs done (2 bugs fixed, 12 differential programs, corpus matrix over 318 namespaces) |
 | Runtime module size | Done: the linker removes unreferenced static data and optional features; a packed hello-world is 666 KB (253 KB gzipped). Not yet adversarially tested |
-| Program module size | Not integrated: a spill planner that cuts program modules by 37% on the corpus exists as an unmerged patch |
-| Performance | Not measured: a benchmark suite (`tools/wasmbench`) exists as an unmerged patch |
+| Program module size | Not integrated: the spill planner that cut program modules by 37% on the corpus was not merged (see below) |
+| Performance | Not measured: the benchmark suite was not merged (see below) |
 
 ### Unmerged work
 
-Three pieces of work were stopped before they were integrated. Each is saved
-as a patch under `target/wasm-snapshots/inflight/`, named after the snapshot
-it applies to (the snapshots are the `base*.patch` files next to it, each a
-diff of the whole tree against commit `6cd9d8268a`):
+Three pieces of work were stopped before they were integrated. They were
+saved as patches under `target/wasm-snapshots/inflight/` on the machine they
+were written on; `target/` is not tracked, so they are not in the repository.
 
-- `code-size-spill-planner.vs-baseO.patch`: the optimised spill planner, slot
-  sharing, and local compaction, merged with the tree up to snapshot O. Its
-  author had not finished re-verifying it on the real runtime.
-- `package-compile-e2e.vs-baseL.patch`: the compiler flavour of the runtime
-  module, the loader's `instantiate` and `table_grow` support, and a Node
-  end-to-end test for `reflect.Package.compile`, in progress.
-- `performance-benchmarks.vs-baseN.patch`: the `tools/wasmbench` suite
-  (native, wasm, and VM) and first lowering changes, in progress.
-
-`target/` is not tracked and `cargo clean` removes it; copy these files
-elsewhere to keep them.
+- The optimised spill planner (slot sharing and local compaction), which cut
+  program modules by 37% on the corpus. It has to be rewritten unless the
+  patch `code-size-spill-planner.vs-baseO.patch` is recovered.
+- The `tools/wasmbench` benchmark suite (native, wasm, and VM), patch
+  `performance-benchmarks.vs-baseN.patch`.
+- An earlier attempt at the compiler flavour of the runtime module, which
+  the implementation described under
+  [Runtime compilation](#runtime-compilation) replaces.
