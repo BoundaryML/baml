@@ -73,9 +73,10 @@ fn check_scan(scan: impl Fn(&GlobPattern, &ScanConfig) -> Result<Vec<String>, St
     let mut abs = config(root);
     abs.absolute = true;
     let one = GlobPattern::new("src/deep/*.baml").unwrap();
+    // Results use forward slashes on every platform.
     assert_eq!(
         scan(&one, &abs).unwrap(),
-        [format!("{root}/src/deep/d.baml")]
+        [format!("{}/src/deep/d.baml", root.replace('\\', "/"))]
     );
 
     let dot_rel = GlobPattern::new("./src/*.baml").unwrap();
