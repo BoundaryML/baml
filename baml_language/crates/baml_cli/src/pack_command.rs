@@ -248,7 +248,11 @@ impl PackArgs {
                 .map_err(|e| anyhow!("failed to serialize pack envelope: {e}"))?;
 
         drop(db);
-        let label = label_for(&targets);
+        let label = label_for(
+            targets
+                .iter()
+                .map(|t| (t.display_name.as_str(), t.subcommand_name.as_str())),
+        );
         reporter.spin("Packaging", &label);
         let target_triple = self.resolved_target_triple()?;
         let basename = self.resolve_output_basename()?;
@@ -302,7 +306,11 @@ impl PackArgs {
             }
         }
 
-        let label = native_label_for(&targets);
+        let label = label_for(
+            targets
+                .iter()
+                .map(|t| (t.display_name.as_str(), t.subcommand_name.as_str())),
+        );
         reporter.spin("Packaging", &label);
         let target_triple = self.resolved_target_triple()?;
         let basename = self.resolve_output_basename()?;
@@ -418,24 +426,11 @@ impl PackArgs {
     }
 
     fn load_and_compile(&self) -> Result<(ProjectDatabase, baml_db::SourceRoot, Program, bool)> {
-        if let Some(file) = self.file.as_deref() {
-            // Standalone `--file` mode has no project root, same as `baml run --file`.
-            let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
-            db.exclude_tests(package);
-            let program = {
-                let diagnostics = ProjectDiagnostics::collect(&db);
-                let world = crate::check_command::checked_world(
-                    &diagnostics,
-                    package,
-                    "cannot pack: compilation errors found",
-                )?;
-                world
-                    .compile(crate::project_session::CLI_OPT_LEVEL)
-                    .map_err(|e| anyhow!("compilation failed: {e}"))?
-            };
-            return Ok((db, package, program, needs_format_hint));
-        }
-        self.load_and_compile_project()
+        self.load_and_check(|world| {
+            world
+                .compile(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))
+        })
     }
 
     fn artifact_manifest(&self) -> Result<toml::Value> {
@@ -459,70 +454,51 @@ impl PackArgs {
         }
     }
 
-    /// Project-mode load + compile.
-    fn load_and_compile_project(
+    /// Loads the `--file` source (standalone, no project root, same as
+    /// `baml run --file`) or the project, then hands its checked world to
+    /// `compile`. Returns the database, the user's package, `compile`'s result
+    /// and whether a source file needs formatting.
+    fn load_and_check<T>(
         &self,
-    ) -> Result<(ProjectDatabase, baml_db::SourceRoot, Program, bool)> {
-        let mut session =
-            crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
-        if session.is_empty() {
-            anyhow::bail!("no `.baml` files found in {}", session.root().display());
-        }
-        // Mirror `baml run`'s per-file format check: probe each source through
-        // the formatter and emit a single advisory if any file would change.
-        let needs_format_hint = session.needs_format_hint();
-        let package = session.package;
-        session.db.exclude_tests(package);
-        let db = &session.db;
-
+        compile: impl FnOnce(&baml_db::CheckedWorld<'_>) -> Result<T>,
+    ) -> Result<(ProjectDatabase, baml_db::SourceRoot, T, bool)> {
+        let (mut db, package, needs_format_hint) = match self.file.as_deref() {
+            Some(file) => self.load_standalone(file)?,
+            None => {
+                let session =
+                    crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
+                if session.is_empty() {
+                    anyhow::bail!("no `.baml` files found in {}", session.root().display());
+                }
+                // Mirror `baml run`'s per-file format check: probe each source
+                // through the formatter and emit a single advisory if any file
+                // would change.
+                let needs_format_hint = session.needs_format_hint();
+                (session.db, session.package, needs_format_hint)
+            }
+        };
+        db.exclude_tests(package);
         // Keep `baml pack` quiet during compilation. Its visible progress is
         // packaging/downloading/output-oriented; compile/count status belongs
         // to `check` and `generate`.
-        let diagnostics = ProjectDiagnostics::collect(db);
-        let world = crate::check_command::checked_world(
-            &diagnostics,
-            package,
-            "cannot pack: compilation errors found",
-        )?;
-        let program = world
-            .compile(crate::project_session::CLI_OPT_LEVEL)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        Ok((session.db, package, program, needs_format_hint))
-    }
-
-    fn load_and_compile_linked_mir(&self) -> Result<(LinkedMirProgram, bool)> {
-        if let Some(file) = self.file.as_deref() {
-            let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
-            db.exclude_tests(package);
+        let compiled = {
             let diagnostics = ProjectDiagnostics::collect(&db);
             let world = crate::check_command::checked_world(
                 &diagnostics,
                 package,
                 "cannot pack: compilation errors found",
             )?;
-            let linked = world
-                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
-                .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            return Ok((linked, needs_format_hint));
-        }
+            compile(&world)?
+        };
+        Ok((db, package, compiled, needs_format_hint))
+    }
 
-        let mut session =
-            crate::project_session::ProjectSession::open(self.project_dir.as_deref())?;
-        if session.is_empty() {
-            anyhow::bail!("no `.baml` files found in {}", session.root().display());
-        }
-        let needs_format_hint = session.needs_format_hint();
-        let package = session.package;
-        session.db.exclude_tests(package);
-        let diagnostics = ProjectDiagnostics::collect(&session.db);
-        let world = crate::check_command::checked_world(
-            &diagnostics,
-            package,
-            "cannot pack: compilation errors found",
-        )?;
-        let linked = world
-            .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
-            .map_err(|e| anyhow!("compilation failed: {e}"))?;
+    fn load_and_compile_linked_mir(&self) -> Result<(LinkedMirProgram, bool)> {
+        let (_, _, linked, needs_format_hint) = self.load_and_check(|world| {
+            world
+                .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+                .map_err(|e| anyhow!("compilation failed: {e}"))
+        })?;
         Ok((linked, needs_format_hint))
     }
 
@@ -563,19 +539,11 @@ impl PackArgs {
         for func in &self.functions {
             resolved.push(resolve_one_native(&callables, func)?);
         }
-        let mut seen: HashMap<&str, &str> = HashMap::new();
-        for r in &resolved {
-            if let Some(prev) = seen.insert(r.subcommand_name.as_str(), r.display_name.as_str()) {
-                anyhow::bail!(
-                    "two targets share subcommand name `{}` (`{}` and `{}`). \
-                     Subcommand names come from the last `.`-segment of the function name; \
-                     rename one of them so the binary's subcommands stay unambiguous.",
-                    r.subcommand_name,
-                    prev,
-                    r.display_name,
-                );
-            }
-        }
+        reject_shared_subcommand_names(
+            resolved
+                .iter()
+                .map(|r| (r.display_name.as_str(), r.subcommand_name.as_str())),
+        )?;
         let specs = resolved
             .iter()
             .enumerate()
@@ -632,19 +600,11 @@ impl PackArgs {
         for func in &self.functions {
             resolved.push(resolve_one(engine, func)?);
         }
-        let mut seen: HashMap<&str, &str> = HashMap::new();
-        for r in &resolved {
-            if let Some(prev) = seen.insert(r.subcommand_name.as_str(), r.display_name.as_str()) {
-                anyhow::bail!(
-                    "two targets share subcommand name `{}` (`{}` and `{}`). \
-                     Subcommand names come from the last `.`-segment of the function name; \
-                     rename one of them so the binary's subcommands stay unambiguous.",
-                    r.subcommand_name,
-                    prev,
-                    r.display_name,
-                );
-            }
-        }
+        reject_shared_subcommand_names(
+            resolved
+                .iter()
+                .map(|r| (r.display_name.as_str(), r.subcommand_name.as_str())),
+        )?;
         Ok((baml_exec::PackMode::Subcommand, resolved))
     }
 
@@ -679,25 +639,32 @@ impl PackArgs {
     }
 }
 
+/// Rejects two targets with one subcommand name; `targets` yields each
+/// target's `(display_name, subcommand_name)`.
+fn reject_shared_subcommand_names<'a>(
+    targets: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Result<()> {
+    let mut seen: HashMap<&str, &str> = HashMap::new();
+    for (display_name, subcommand_name) in targets {
+        if let Some(prev) = seen.insert(subcommand_name, display_name) {
+            anyhow::bail!(
+                "two targets share subcommand name `{subcommand_name}` (`{prev}` and `{display_name}`). \
+                 Subcommand names come from the last `.`-segment of the function name; \
+                 rename one of them so the binary's subcommands stay unambiguous.",
+            );
+        }
+    }
+    Ok(())
+}
+
 /// Resolve a single function-name string against the engine; returns
 /// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
     if !engine.function_exists(func) {
-        let suggestions = function_suggestions(engine, func);
-        if suggestions.is_empty() {
-            anyhow::bail!(
-                "function `{func}` not found. Use `baml run --list` to see \
-                 available targets."
-            );
-        }
-        anyhow::bail!(
-            "function `{func}` not found. Did you mean one of:\n{}",
-            suggestions
-                .iter()
-                .map(|s| format!("  - {s}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        return Err(function_not_found(
+            func,
+            &function_suggestions(engine, func),
+        ));
     }
     let qualified_name = canonicalize_function_name(engine, func);
     let display_name = qualified_name
@@ -717,24 +684,15 @@ fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
 }
 
 /// Label for status output: `display_name` for single targets,
-/// `a,b,c` for subcommand packs.
-fn label_for(targets: &[ResolvedPackTarget]) -> String {
-    match targets {
-        [single] => single.display_name.clone(),
+/// `a,b,c` for subcommand packs; `targets` yields each target's
+/// `(display_name, subcommand_name)`.
+fn label_for<'a>(targets: impl IntoIterator<Item = (&'a str, &'a str)>) -> String {
+    let targets: Vec<_> = targets.into_iter().collect();
+    match targets.as_slice() {
+        [(display_name, _)] => (*display_name).to_string(),
         _ => targets
             .iter()
-            .map(|t| t.subcommand_name.as_str())
-            .collect::<Vec<_>>()
-            .join(","),
-    }
-}
-
-fn native_label_for(targets: &[ResolvedNativeTarget]) -> String {
-    match targets {
-        [single] => single.display_name.clone(),
-        _ => targets
-            .iter()
-            .map(|t| t.subcommand_name.as_str())
+            .map(|&(_, subcommand_name)| subcommand_name)
             .collect::<Vec<_>>()
             .join(","),
     }
@@ -847,49 +805,43 @@ fn resolve_one_native(
     if let Some(found) = find_native_callable(callables, func)? {
         return Ok(found);
     }
-    let suggestions = native_function_suggestions(callables, func);
+    let names = callables.iter().map(|c| c.display_name.clone());
+    Err(function_not_found(func, &similar_names(names, func)))
+}
+
+/// "function not found", listing `suggestions` when there are any.
+fn function_not_found(func: &str, suggestions: &[String]) -> anyhow::Error {
     if suggestions.is_empty() {
-        anyhow::bail!(
+        return anyhow!(
             "function `{func}` not found. Use `baml run --list` to see \
              available targets."
         );
     }
-    anyhow::bail!(
+    anyhow!(
         "function `{func}` not found. Did you mean one of:\n{}",
         suggestions
             .iter()
             .map(|s| format!("  - {s}"))
             .collect::<Vec<_>>()
             .join("\n")
-    );
+    )
 }
 
-fn native_function_suggestions(callables: &[ResolvedNativeTarget], query: &str) -> Vec<String> {
-    let mut hits: Vec<String> = callables
-        .iter()
-        .map(|c| c.display_name.clone())
-        .filter(|name| {
-            name.contains(query)
-                || query.contains(name.as_str())
-                || strsim::jaro_winkler(name, query) > 0.7
-        })
-        .collect();
-    hits.sort();
-    hits.dedup();
-    hits.truncate(5);
-    hits
-}
-
-/// Return the qualified name the engine prefers when both `foo` and
-/// `user.foo` resolve to the same function.
 /// Suggest user functions whose name is similar to `query`. Ranked by
 /// substring containment first, then jaro-winkler similarity. Returns up
 /// to 5 display names, sorted.
 fn function_suggestions(engine: &BexEngine, query: &str) -> Vec<String> {
-    let mut hits: Vec<String> = engine
-        .user_functions()
+    similar_names(
+        engine.user_functions().into_iter().map(|f| f.display_name),
+        query,
+    )
+}
+
+/// The names among `names` similar to `query` (substring containment either
+/// way, or jaro-winkler similarity above 0.7): up to 5, sorted.
+fn similar_names(names: impl IntoIterator<Item = String>, query: &str) -> Vec<String> {
+    let mut hits: Vec<String> = names
         .into_iter()
-        .map(|f| f.display_name)
         .filter(|name| {
             name.contains(query)
                 || query.contains(name.as_str())
@@ -1620,7 +1572,7 @@ mod tests {
 
         let mut args = pack_args();
         args.project_dir = Some(tmp.path().to_path_buf());
-        let err = args.load_and_compile_project().unwrap_err();
+        let err = args.load_and_compile().unwrap_err();
         assert!(
             format!("{err}").contains("no `.baml` files"),
             "expected no-files error; got: {err}",
