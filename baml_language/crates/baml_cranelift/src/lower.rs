@@ -1097,6 +1097,19 @@ mod gc_guard {
 
 use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
+impl NoSafepoint<'_, '_> {
+    /// `worker.globals_ptr`, the base of the global `Value` slots.
+    fn globals_ptr(&mut self) -> ir::Value {
+        let m = self.mutator();
+        self.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            m,
+            off(OS_WORKER_GLOBALS_PTR_OFFSET),
+        )
+    }
+}
+
 /// Splits a call's `args` into its leading `ntypeargs` type arguments and its
 /// value arguments, dropping the trailing trace operand.
 fn split_call_args(
@@ -1553,6 +1566,13 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.def_var(var, v);
     }
 
+    /// Declares a variable of type `ty` that is tracked by the stack maps.
+    fn declare_mapped_var(&mut self, ty: ir::Type) -> Variable {
+        let var = self.builder.declare_var(ty);
+        self.builder.declare_var_needs_stack_map(var);
+        var
+    }
+
     fn lower_body(&mut self) -> Result<(), UnsupportedMir> {
         // 1. Pre-create Cranelift blocks for every MIR basic block + one prologue entry block.
         let prologue = self.builder.create_block();
@@ -1590,32 +1610,24 @@ impl<'a> FuncLowerer<'a, '_> {
         // 2. Declare GC-tracked `I128` variables for frame type args, and either
         // unboxed scalar (`I64`/`F64`) or GC-tracked `I128` variables for MIR locals.
         for _ in 0..self.spec.type_arity {
-            let tvar = self.builder.declare_var(types::I128);
-            self.builder.declare_var_needs_stack_map(tvar);
+            let tvar = self.declare_mapped_var(types::I128);
             self.type_arg_vars.push(tvar);
         }
         for (idx, local) in self.body.locals.iter().enumerate() {
-            let param_allows_unbox =
-                match idx.checked_sub(1).and_then(|p| self.spec.param_abis.get(p)) {
-                    Some(&p_abi) => matches!(
-                        (&local.ty, p_abi),
-                        (RuntimeTy::Int, CallValAbi::Int)
-                            | (RuntimeTy::Float, CallValAbi::Float)
-                            | (RuntimeTy::Bool, CallValAbi::Bool)
-                    ),
-                    None => true,
-                };
-            let unboxed =
-                !local.is_captured && !local.maybe_omitted && !must_box[idx] && param_allows_unbox;
-            let lv = match (unboxed, &local.ty) {
-                (true, RuntimeTy::Int) => LocalVar::Int(self.builder.declare_var(types::I64)),
-                (true, RuntimeTy::Float) => LocalVar::Float(self.builder.declare_var(types::F64)),
-                (true, RuntimeTy::Bool) => LocalVar::Bool(self.builder.declare_var(types::I64)),
-                _ => {
-                    let var = self.builder.declare_var(types::I128);
-                    self.builder.declare_var_needs_stack_map(var);
-                    LocalVar::Boxed(var)
+            // A parameter stays unboxed only if it is passed unboxed.
+            let param_abi = idx.checked_sub(1).and_then(|p| self.spec.param_abis.get(p));
+            let unboxed = !local.is_captured && !local.maybe_omitted && !must_box[idx];
+            let lv = match (&local.ty, param_abi) {
+                (RuntimeTy::Int, None | Some(CallValAbi::Int)) if unboxed => {
+                    LocalVar::Int(self.builder.declare_var(types::I64))
                 }
+                (RuntimeTy::Float, None | Some(CallValAbi::Float)) if unboxed => {
+                    LocalVar::Float(self.builder.declare_var(types::F64))
+                }
+                (RuntimeTy::Bool, None | Some(CallValAbi::Bool)) if unboxed => {
+                    LocalVar::Bool(self.builder.declare_var(types::I64))
+                }
+                _ => LocalVar::Boxed(self.declare_mapped_var(types::I128)),
             };
             self.local_vars.push(lv);
         }
@@ -1627,8 +1639,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         if self.spec.is_closure() {
             let closure_ptr_param = param();
-            let cvar = self.builder.declare_var(types::I64);
-            self.builder.declare_var_needs_stack_map(cvar);
+            let cvar = self.declare_mapped_var(types::I64);
             self.builder.def_var(cvar, closure_ptr_param);
             self.closure_var = Some(cvar);
         }
@@ -1641,26 +1652,24 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         // Initialize all locals (`Value::NULL` for boxed GC slots, `0`/`0.0` for unboxed scalars).
-        let mut null_cached: Option<GcVal> = None;
-        let mut zero_i64_cached: Option<ir::Value> = None;
-        let mut zero_f64_cached: Option<ir::Value> = None;
+        let (mut null, mut zero_i64, mut zero_f64) = (None, None, None);
         for idx in 0..self.local_vars.len() {
-            match self.local_vars[idx] {
-                LocalVar::Boxed(v) => {
-                    let null = *null_cached.get_or_insert_with(|| self.null_val());
-                    self.def_gc_var(v, null);
-                }
-                LocalVar::Int(v) | LocalVar::Bool(v) => {
-                    let z = *zero_i64_cached
-                        .get_or_insert_with(|| self.builder.ins().iconst(types::I64, 0));
-                    self.builder.def_var(v, z);
-                }
-                LocalVar::Float(v) => {
-                    let z =
-                        *zero_f64_cached.get_or_insert_with(|| self.builder.ins().f64const(0.0));
-                    self.builder.def_var(v, z);
-                }
-            }
+            let (var, zero) = match self.local_vars[idx] {
+                LocalVar::Boxed(v) => (
+                    v,
+                    null.get_or_insert_with(|| self.null_val())
+                        .as_tracked_i128(),
+                ),
+                LocalVar::Int(v) | LocalVar::Bool(v) => (
+                    v,
+                    *zero_i64.get_or_insert_with(|| self.builder.ins().iconst(types::I64, 0)),
+                ),
+                LocalVar::Float(v) => (
+                    v,
+                    *zero_f64.get_or_insert_with(|| self.builder.ins().f64const(0.0)),
+                ),
+            };
+            self.builder.def_var(var, zero);
         }
 
         // Copy incoming arguments into `Local(1..=arity)`, keeping unboxed scalar
@@ -1676,12 +1685,18 @@ impl<'a> FuncLowerer<'a, '_> {
         debug_assert_eq!(params.len(), 0);
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
-        for p_idx in 0..self.spec.arity() {
-            let local_idx = 1 + p_idx;
-            if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
-                let incoming = self.read_local_boxed(Local(local_idx));
+        let body = self.body;
+        for (idx, local) in body
+            .locals
+            .iter()
+            .enumerate()
+            .take(1 + spec.arity())
+            .skip(1)
+        {
+            if local.is_captured {
+                let incoming = self.read_local_boxed(Local(idx));
                 let cell = self.call_rt(|r| &r.alloc_cell, &[RtArg::Mutator, RtArg::Val(incoming)]);
-                self.write_local_boxed(Local(local_idx), cell);
+                self.write_local_boxed(Local(idx), cell);
             }
         }
 
@@ -1699,8 +1714,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         if self.body.blocks.iter().any(|b| b.handling.is_some()) {
-            let hvar = self.builder.declare_var(types::I128);
-            self.builder.declare_var_needs_stack_map(hvar);
+            let hvar = self.declare_mapped_var(types::I128);
             let prev = self.no_safepoint(|ns| {
                 let m = ns.mutator();
                 ns.load_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET))
@@ -2015,11 +2029,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let val = self.lower_operand(value, unwind)?;
                 let slot_off = off(global.as_usize() * VALUE_SIZE);
                 self.no_safepoint(|ns| {
-                    let mem = MemFlagsData::trusted();
-                    let m = ns.mutator();
-                    let globals_ptr =
-                        ns.ins()
-                            .load(types::I64, mem, m, off(OS_WORKER_GLOBALS_PTR_OFFSET));
+                    let globals_ptr = ns.globals_ptr();
                     ns.store_value_atomic_global(globals_ptr, slot_off, val);
                 });
             }
@@ -2245,11 +2255,7 @@ impl<'a> FuncLowerer<'a, '_> {
             Constant::GlobalItem(gid) => {
                 let slot_off = off(gid.as_usize() * VALUE_SIZE);
                 Ok(self.no_safepoint(|ns| {
-                    let mem = MemFlagsData::trusted();
-                    let m = ns.mutator();
-                    let globals_ptr =
-                        ns.ins()
-                            .load(types::I64, mem, m, off(OS_WORKER_GLOBALS_PTR_OFFSET));
+                    let globals_ptr = ns.globals_ptr();
                     ns.load_value_atomic(globals_ptr, slot_off)
                 }))
             }
@@ -3202,13 +3208,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 // barrier (`store_value_atomic`). Only the inline TLAB nursery
                 // bump-allocation path produces a `FreshNurseryPtr` witness
                 // permitted to use unbarriered `store_fresh_nursery_slot` (`NB-06`).
-                #[allow(clippy::items_after_statements)]
-                enum InstAlloc {
-                    FreshNursery { val: GcVal, ptr: FreshNurseryPtr },
-                    RuntimeAllocated { val: GcVal },
-                }
-
-                let alloc = if *finalizable
+                let (inst_val, fresh) = if *finalizable
                     || has_cleanup
                     || alloc_size > LARGE_OBJECT_THRESHOLD
                     || self.profile == RuntimeProfile::Checked
@@ -3217,7 +3217,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         |r| &r.alloc_instance,
                         &[RtArg::Mutator, RtArg::Raw(class_ptr)],
                     );
-                    InstAlloc::RuntimeAllocated { val }
+                    (val, None)
                 } else {
                     // Inline bump-allocation fast path -> `baml_anchor_alloc` slow path.
                     // Compute `rem = limit_ptr - cur_ptr` and check `rem >= alloc_size`
@@ -3312,23 +3312,16 @@ impl<'a> FuncLowerer<'a, '_> {
                     #[allow(clippy::cast_possible_wrap)]
                     let val_hdr = instance_value_header(*class, is_panic) as i64;
                     let h = self.builder.ins().iconst(types::I64, val_hdr);
-                    let val = self.pack_val(h, raw_ptr);
-                    InstAlloc::FreshNursery {
-                        val,
-                        ptr: FreshNurseryPtr(raw_ptr),
-                    }
+                    (self.pack_val(h, raw_ptr), Some(FreshNurseryPtr(raw_ptr)))
                 };
 
                 // Write `[generics ++ fields]` into ALL `slot_count` instance slots
                 // (explicitly zero-initializing any unwritten trailing slots to `Value::NULL`
                 // so Cheney GC never reads uninitialized memory).
                 let null = self.null_val();
-                let (inst_val, nursery_ptr) = match alloc {
-                    InstAlloc::FreshNursery { val, ptr } => (val, Some(ptr)),
-                    InstAlloc::RuntimeAllocated { val } => (val, None),
-                };
                 self.no_safepoint(|ns| {
-                    let rt_ptr = nursery_ptr.is_none().then(|| ns.unpack_val(inst_val).1);
+                    // The fresh witness, or else the pointer to store through the barrier.
+                    let base = fresh.ok_or_else(|| ns.unpack_val(inst_val).1);
                     let slots = (0..generic_count)
                         .map(|gi| eval_type_args.get(gi).copied().unwrap_or(null))
                         .chain(
@@ -3336,10 +3329,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         );
                     for (slot_idx, slot_val) in slots.enumerate() {
                         let off = off(INSTANCE_SLOTS_OFFSET + slot_idx * VALUE_SIZE);
-                        if let Some(ptr) = nursery_ptr {
-                            ns.store_fresh_nursery_slot(ptr, off, slot_val);
-                        } else {
-                            ns.store_value_atomic(rt_ptr.unwrap(), off, slot_val);
+                        match base {
+                            Ok(fresh) => ns.store_fresh_nursery_slot(fresh, off, slot_val),
+                            Err(ptr) => ns.store_value_atomic(ptr, off, slot_val),
                         }
                     }
                 });
