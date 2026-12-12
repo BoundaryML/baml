@@ -1378,38 +1378,41 @@ impl<'a> FuncLowerer<'a, '_> {
         self.box_lowered_val(lv)
     }
 
-    fn read_local_i64(&mut self, l: Local) -> ir::Value {
-        match self.local_vars[l.0] {
-            LocalVar::Int(v) | LocalVar::Bool(v) => self.builder.use_var(v),
-            LocalVar::Float(v) => {
-                let f = self.builder.use_var(v);
-                self.builder
-                    .ins()
-                    .bitcast(types::I64, MemFlagsData::new(), f)
-            }
-            LocalVar::Boxed(v) => {
-                let boxed = self.use_gc_var(v);
-                self.unpack_known_scalar(boxed)
-            }
+    /// The `i64` payload of `v`, with a float's bits reinterpreted.
+    fn lowered_i64(&mut self, v: LoweredVal) -> ir::Value {
+        match v {
+            LoweredVal::Int(n) | LoweredVal::Bool(n) => n,
+            LoweredVal::Float(f) => self
+                .builder
+                .ins()
+                .bitcast(types::I64, MemFlagsData::new(), f),
+            LoweredVal::Boxed(boxed) => self.unpack_known_scalar(boxed),
         }
     }
 
-    fn read_local_f64(&mut self, l: Local) -> ir::Value {
-        match self.local_vars[l.0] {
-            LocalVar::Float(v) => self.builder.use_var(v),
-            LocalVar::Int(v) | LocalVar::Bool(v) => {
-                let bits = self.builder.use_var(v);
-                self.builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), bits)
+    /// The `f64` of `v`, with an integer payload's bits reinterpreted.
+    fn lowered_f64(&mut self, v: LoweredVal) -> ir::Value {
+        let bits = match v {
+            LoweredVal::Float(f) => return f,
+            LoweredVal::Int(n) | LoweredVal::Bool(n) => n,
+            LoweredVal::Boxed(boxed) => self.unpack_known_scalar(boxed),
+        };
+        self.builder
+            .ins()
+            .bitcast(types::F64, MemFlagsData::new(), bits)
+    }
+
+    /// A local's value as is, or any other operand boxed.
+    fn local_or_boxed(
+        &mut self,
+        op: &Operand,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<LoweredVal, UnsupportedMir> {
+        match op {
+            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
+                Ok(self.read_local_val(*l))
             }
-            LocalVar::Boxed(v) => {
-                let boxed = self.use_gc_var(v);
-                let rp = self.unpack_known_scalar(boxed);
-                self.builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), rp)
-            }
+            _ => self.lower_operand(op, unwind).map(LoweredVal::Boxed),
         }
     }
 
@@ -1441,45 +1444,28 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn write_local_val(&mut self, l: Local, val: LoweredVal) {
-        match (self.local_vars[l.0], val) {
+        let (var, v) = match (self.local_vars[l.0], val) {
             (LocalVar::Boxed(v), lv) => {
                 let boxed = self.box_lowered_val(lv);
                 self.def_gc_var(v, boxed);
+                return;
             }
-            (LocalVar::Int(v), LoweredVal::Int(n)) => {
-                self.builder.def_var(v, n);
+            (LocalVar::Int(v), LoweredVal::Int(n)) | (LocalVar::Float(v), LoweredVal::Float(n)) => {
+                (v, n)
             }
-            (LocalVar::Int(v), lv) => {
+            (LocalVar::Bool(v), LoweredVal::Bool(b)) => {
+                (v, ScalarAbi::Bool.box_payload(self.builder, b))
+            }
+            (LocalVar::Int(v) | LocalVar::Bool(v), lv) => {
                 let boxed = self.box_lowered_val(lv);
-                let pay = self.unpack_known_scalar(boxed);
-                self.builder.def_var(v, pay);
-            }
-            (LocalVar::Float(v), LoweredVal::Float(f)) => {
-                self.builder.def_var(v, f);
+                (v, self.lowered_i64(LoweredVal::Boxed(boxed)))
             }
             (LocalVar::Float(v), lv) => {
                 let boxed = self.box_lowered_val(lv);
-                let pay = self.unpack_known_scalar(boxed);
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), pay);
-                self.builder.def_var(v, f);
+                (v, self.lowered_f64(LoweredVal::Boxed(boxed)))
             }
-            (LocalVar::Bool(v), LoweredVal::Bool(b)) => {
-                let b64 = if self.builder.func.dfg.value_type(b) == types::I64 {
-                    b
-                } else {
-                    self.builder.ins().uextend(types::I64, b)
-                };
-                self.builder.def_var(v, b64);
-            }
-            (LocalVar::Bool(v), lv) => {
-                let boxed = self.box_lowered_val(lv);
-                let pay = self.unpack_known_scalar(boxed);
-                self.builder.def_var(v, pay);
-            }
-        }
+        };
+        self.builder.def_var(var, v);
     }
 
     fn lower_body(&mut self) -> Result<(), UnsupportedMir> {
@@ -1524,36 +1510,27 @@ impl<'a> FuncLowerer<'a, '_> {
             self.type_arg_vars.push(tvar);
         }
         for (idx, local) in self.body.locals.iter().enumerate() {
-            let param_allows_unbox = if idx >= 1 && idx <= self.spec.arity() {
-                let p_abi = self.spec.param_abis[idx - 1];
-                matches!(
-                    (&local.ty, p_abi),
-                    (RuntimeTy::Int, CallValAbi::Int)
-                        | (RuntimeTy::Float, CallValAbi::Float)
-                        | (RuntimeTy::Bool, CallValAbi::Bool)
-                )
-            } else {
-                true
-            };
-            let lv = if !local.is_captured
-                && !local.maybe_omitted
-                && !must_box[idx]
-                && param_allows_unbox
-            {
-                match local.ty {
-                    RuntimeTy::Int => LocalVar::Int(self.builder.declare_var(types::I64)),
-                    RuntimeTy::Float => LocalVar::Float(self.builder.declare_var(types::F64)),
-                    RuntimeTy::Bool => LocalVar::Bool(self.builder.declare_var(types::I64)),
-                    _ => {
-                        let var = self.builder.declare_var(types::I128);
-                        self.builder.declare_var_needs_stack_map(var);
-                        LocalVar::Boxed(var)
-                    }
+            let param_allows_unbox =
+                match idx.checked_sub(1).and_then(|p| self.spec.param_abis.get(p)) {
+                    Some(&p_abi) => matches!(
+                        (&local.ty, p_abi),
+                        (RuntimeTy::Int, CallValAbi::Int)
+                            | (RuntimeTy::Float, CallValAbi::Float)
+                            | (RuntimeTy::Bool, CallValAbi::Bool)
+                    ),
+                    None => true,
+                };
+            let unboxed =
+                !local.is_captured && !local.maybe_omitted && !must_box[idx] && param_allows_unbox;
+            let lv = match (unboxed, &local.ty) {
+                (true, RuntimeTy::Int) => LocalVar::Int(self.builder.declare_var(types::I64)),
+                (true, RuntimeTy::Float) => LocalVar::Float(self.builder.declare_var(types::F64)),
+                (true, RuntimeTy::Bool) => LocalVar::Bool(self.builder.declare_var(types::I64)),
+                _ => {
+                    let var = self.builder.declare_var(types::I128);
+                    self.builder.declare_var_needs_stack_map(var);
+                    LocalVar::Boxed(var)
                 }
-            } else {
-                let var = self.builder.declare_var(types::I128);
-                self.builder.declare_var_needs_stack_map(var);
-                LocalVar::Boxed(var)
             };
             self.local_vars.push(lv);
         }
@@ -2095,10 +2072,7 @@ impl<'a> FuncLowerer<'a, '_> {
             Operand::Constant(Constant::Bool(b)) => Ok(LoweredVal::Bool(
                 self.builder.ins().iconst(types::I8, i64::from(*b)),
             )),
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
-                Ok(self.read_local_val(*l))
-            }
-            _ => self.lower_operand(op, unwind).map(LoweredVal::Boxed),
+            _ => self.local_or_boxed(op, unwind),
         }
     }
 
@@ -2109,12 +2083,9 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             Operand::Constant(Constant::Int(n)) => Ok(self.builder.ins().iconst(types::I64, *n)),
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
-                Ok(self.read_local_i64(*l))
-            }
             _ => {
-                let v = self.lower_operand(op, unwind)?;
-                Ok(self.unpack_known_scalar(v))
+                let v = self.local_or_boxed(op, unwind)?;
+                Ok(self.lowered_i64(v))
             }
         }
     }
@@ -2126,16 +2097,9 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<ir::Value, UnsupportedMir> {
         match op {
             Operand::Constant(Constant::Float(f)) => Ok(self.builder.ins().f64const(*f)),
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
-                Ok(self.read_local_f64(*l))
-            }
             _ => {
-                let v = self.lower_operand(op, unwind)?;
-                let p = self.unpack_known_scalar(v);
-                Ok(self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p))
+                let v = self.local_or_boxed(op, unwind)?;
+                Ok(self.lowered_f64(v))
             }
         }
     }
@@ -2459,7 +2423,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let base_val = self.read_place(base, unwind)?;
                 match kind {
                     IndexKind::Array => {
-                        let idx_i64 = self.read_local_i64(*index);
+                        let idx_i64 = self.read_local_val(*index);
+                        let idx_i64 = self.lowered_i64(idx_i64);
                         Ok(self.emit_array_get_fast(base, base_val, idx_i64, unwind))
                     }
                     IndexKind::Map => {
@@ -2655,7 +2620,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 let base_val = self.read_place(base, unwind)?;
                 match kind {
                     IndexKind::Array => {
-                        let idx_i64 = self.read_local_i64(*index);
+                        let idx_i64 = self.read_local_val(*index);
+                        let idx_i64 = self.lowered_i64(idx_i64);
                         self.call_rt(
                             |r| &r.array_set,
                             &[
@@ -4500,11 +4466,13 @@ impl<'a> FuncLowerer<'a, '_> {
                         });
                     }
                     CallValAbi::Int => {
-                        let rp = self.read_local_i64(Local(0));
+                        let ret = self.read_local_val(Local(0));
+                        let rp = self.lowered_i64(ret);
                         self.builder.ins().return_(&[rp]);
                     }
                     CallValAbi::Float => {
-                        let f = self.read_local_f64(Local(0));
+                        let ret = self.read_local_val(Local(0));
+                        let f = self.lowered_f64(ret);
                         self.builder.ins().return_(&[f]);
                     }
                     CallValAbi::Bool => {
