@@ -605,6 +605,50 @@ panic = "abort"
 strip = false
 debug = false
 
+# The compiler crates are in the runtime module only for
+# `reflect.Package.compile` (the `compiler` flavour); they are built for
+# size. The runtime itself keeps `opt-level = "s"`.
+[profile.wasm-runtime.package.baml_compiler2_hir_ty]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_compiler2_mir]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_type]
+opt-level = "z"
+[profile.wasm-runtime.package.salsa]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_bcu]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_mir_linker]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_wasm]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_compiler2_hir]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_compiler2_ast]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_syntax]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_parser]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_native_plan]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_db]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_native_compile]
+opt-level = "z"
+[profile.wasm-runtime.package.wasm-encoder]
+opt-level = "z"
+[profile.wasm-runtime.package.toml_edit]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_base]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_linker]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_compiler2_emit]
+opt-level = "z"
+[profile.wasm-runtime.package.baml_diagnostics]
+opt-level = "z"
+
 # The profile that 'cargo dist' will build with.
 [profile.dist]
 inherits = "release"

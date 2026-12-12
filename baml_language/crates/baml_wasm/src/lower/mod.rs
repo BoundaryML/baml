@@ -488,8 +488,15 @@ fn compile_reachable(
     let defined_functions = cx.internal.len() + stubs.count();
     let imports = std::mem::take(&mut cx.imports);
     let enc = cx.mb.finish()?;
-    validate_module(&enc.bytes)?;
-    let text = if options.emit_text {
+    // An emitter that itself runs in a wasm engine (runtime compilation)
+    // hands the module straight to that engine, which validates it. Leaving
+    // validation and the text dump out there keeps `wasmparser` and the
+    // instruction formatters out of the runtime module.
+    let in_engine = cfg!(target_family = "wasm");
+    if !in_engine {
+        validate_module(&enc.bytes)?;
+    }
+    let text = if options.emit_text && !in_engine {
         Some(format!("{:#?}", enc.functions))
     } else {
         None
