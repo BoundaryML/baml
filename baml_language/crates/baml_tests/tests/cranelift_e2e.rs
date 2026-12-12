@@ -9394,10 +9394,12 @@ function main_test(n: int) -> int {
     let w1 = spawn { writes(b, 85, n) }; let w2 = spawn { writes(b, 170, n) };
     let r1 = spawn { bad_bytes(b, n / 100) };
     await p1; await p2; await p3; await p4; await w1; await w2;
+    let got1 = await q1;
+    let got2 = await q2;
     let all: int[] = [];
     for (let x in a) { all.push(x); }
-    for (let x in await q1) { all.push(x); }
-    for (let x in await q2) { all.push(x); }
+    for (let x in got1) { all.push(x); }
+    for (let x in got2) { all.push(x); }
     let bad = (await r1) + bad_bytes(b, 1);
     if (all.length() != 4 * n) { bad += 1000000; }
     let sorted = all.sort();
