@@ -351,6 +351,7 @@ define_heap_ops! {
         pure     StringByteLen  = string_byte_len(s);
         alloc    StringChars    = string_chars(s);
         alloc    StringSlice    = string_slice(s, start, end);
+        alloc    StringReplaceAll = string_replace_all(s, search, replacement);
         alloc    StringToUtf8   = string_to_utf8(s);
         fallible StringFromUtf8 = string_from_utf8(bytes);
     }

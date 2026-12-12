@@ -6738,6 +6738,20 @@ impl<'a> FuncLowerer<'a, '_> {
                     ],
                 ))
             }
+            AllocHeapOp::StringReplaceAll => {
+                let s = self.heap_arg(name, args, 0)?;
+                let search = self.heap_arg(name, args, 1)?;
+                let replacement = self.heap_arg(name, args, 2)?;
+                Ok(self.call_rt_out(
+                    rt.string_replace_all.call_target(),
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Val(s),
+                        RtArg::Val(search),
+                        RtArg::Val(replacement),
+                    ],
+                ))
+            }
             AllocHeapOp::StringToUtf8 => {
                 let s = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
