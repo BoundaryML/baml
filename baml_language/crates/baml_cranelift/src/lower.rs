@@ -405,15 +405,15 @@ enum LocalVar {
 ///   payload with [`crate::gc_verify::verify_gc_safepoints`].
 mod gc_guard {
     use super::{
-        ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called, FreshNurseryPtr,
-        FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-        HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
-        HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
-        HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC, LoweredVal, MemFlagsData,
-        OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout,
-        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK, TruncatedTypeTag,
-        VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir, off,
-        trampoline_sig, types,
+        ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called,
+        FreshNurseryPtr, FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET,
+        HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE,
+        HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL,
+        HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC,
+        LoweredVal, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
+        ObjectLayout, PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, TYPE_ID_MASK,
+        TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE, Variable, imm, ir,
+        off, trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -996,6 +996,33 @@ mod gc_guard {
             self.tid_is(tid, tag)
         }
 
+        /// Wait-free 128-bit snapshot of an array's `(len, storage_ptr)` + fence
+        /// (matches `bex2_scheduler::snapshot_array_len_and_storage`).
+        pub(super) fn snapshot_array(&mut self, arr_ptr: ir::Value) -> (ir::Value, ir::Value) {
+            let len_ptr_addr = self
+                .builder
+                .ins()
+                .iadd_imm_s(arr_ptr, imm(ARRAY_LEN_OFFSET));
+            let raw_lp = self.builder.ins().atomic_load(
+                types::I128,
+                MemFlagsData::trusted().with_relaxed(true),
+                len_ptr_addr,
+            );
+            self.builder.ins().fence();
+            self.builder.ins().isplit(raw_lp)
+        }
+
+        /// Atomically loads element `idx` of an array storage.
+        pub(super) fn load_array_elem(&mut self, storage_ptr: ir::Value, idx: ir::Value) -> GcVal {
+            let byte_off = self.builder.ins().ishl_imm_u(idx, 4);
+            let elem_base = self
+                .builder
+                .ins()
+                .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
+            let elem_addr = self.builder.ins().iadd(elem_base, byte_off);
+            self.load_value_atomic(elem_addr, 0)
+        }
+
         pub(super) fn emit_is_object_with_layout(
             &mut self,
             hdr: ir::Value,
@@ -1079,6 +1106,19 @@ fn split_call_args(
 ) -> (&[Operand], &[Operand]) {
     let args = &args[..args.len().saturating_sub(usize::from(has_trace))];
     args.split_at(ntypeargs.min(args.len()))
+}
+
+/// The signed integer condition of a comparison operator.
+fn int_cc(op: BinOp) -> IntCC {
+    match op {
+        BinOp::Eq => IntCC::Equal,
+        BinOp::Ne => IntCC::NotEqual,
+        BinOp::Lt => IntCC::SignedLessThan,
+        BinOp::Le => IntCC::SignedLessThanOrEqual,
+        BinOp::Gt => IntCC::SignedGreaterThan,
+        BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
+        _ => unreachable!("{op:?} is not a comparison"),
+    }
 }
 
 /// A static-metadata pointer table keyed by `TypeDefId`.
@@ -2447,28 +2487,14 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
 
-            // Wait-free 128-bit snapshot of `(len, storage_ptr)` + fence (matches
-            // `bex2_scheduler::snapshot_array_len_and_storage`).
             ns.switch_to_block(bounds_bb);
-            let len_ptr_addr = ns.ins().iadd_imm_s(ap, imm(ARRAY_LEN_OFFSET));
-            let raw_lp = ns.ins().atomic_load(
-                types::I128,
-                MemFlagsData::trusted().with_relaxed(true),
-                len_ptr_addr,
-            );
-            ns.ins().fence();
-            let (len_u64, storage_ptr) = ns.ins().isplit(raw_lp);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
             let in_bounds = ns.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len_u64);
             ns.ins().brif(in_bounds, load_bb, &[], slow_bb, &[]);
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
-            let byte_off = ns.ins().ishl_imm_u(idx_i64, 4);
-            let elem_base = ns
-                .ins()
-                .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let elem_addr = ns.ins().iadd(elem_base, byte_off);
-            let fast_val = ns.load_value_atomic(elem_addr, 0);
+            let fast_val = ns.load_array_elem(storage_ptr, idx_i64);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             (slow_bb, merge_bb, merge_val)
@@ -2510,14 +2536,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let len_ptr_addr = ns.ins().iadd_imm_s(ap, imm(ARRAY_LEN_OFFSET));
-            let raw_lp = ns.ins().atomic_load(
-                types::I128,
-                MemFlagsData::trusted().with_relaxed(true),
-                len_ptr_addr,
-            );
-            ns.ins().fence();
-            let (len_u64, storage_ptr) = ns.ins().isplit(raw_lp);
+            let (len_u64, storage_ptr) = ns.snapshot_array(ap);
 
             // Resolve negative index against the same snapshotted `len_u64`.
             // For `idx < -len` (including `i64::MIN`), `idx + len` remains negative so
@@ -2529,12 +2548,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(in_bounds, load_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(load_bb);
-            let byte_off = ns.ins().ishl_imm_u(resolved, 4);
-            let elem_base = ns
-                .ins()
-                .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
-            let elem_addr = ns.ins().iadd(elem_base, byte_off);
-            let fast_val = ns.load_value_atomic(elem_addr, 0);
+            let fast_val = ns.load_array_elem(storage_ptr, resolved);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
             ns.switch_to_block(oob_bb);
@@ -3382,122 +3396,71 @@ impl<'a> FuncLowerer<'a, '_> {
                     return Ok(LoweredVal::Int(res));
                 }
                 let r = self.eval_operand_i64(right, unwind)?;
-                match op {
-                    BinOp::Add => Ok(LoweredVal::Int(self.builder.ins().iadd(l, r))),
-                    BinOp::Sub => Ok(LoweredVal::Int(self.builder.ins().isub(l, r))),
-                    BinOp::Mul => Ok(LoweredVal::Int(self.builder.ins().imul(l, r))),
-                    BinOp::BitAnd => Ok(LoweredVal::Int(self.builder.ins().band(l, r))),
-                    BinOp::BitOr => Ok(LoweredVal::Int(self.builder.ins().bor(l, r))),
-                    BinOp::BitXor => Ok(LoweredVal::Int(self.builder.ins().bxor(l, r))),
+                let res = match op {
+                    BinOp::Add => self.builder.ins().iadd(l, r),
+                    BinOp::Sub => self.builder.ins().isub(l, r),
+                    BinOp::Mul => self.builder.ins().imul(l, r),
+                    BinOp::BitAnd => self.builder.ins().band(l, r),
+                    BinOp::BitOr => self.builder.ins().bor(l, r),
+                    BinOp::BitXor => self.builder.ins().bxor(l, r),
                     BinOp::Shl | BinOp::Shr => {
                         // Match `baml_type::int::{shl, shr}`:
                         // - Negative shift count raises a runtime panic.
                         // - `shl(_, >= 64) == 0`.
                         // - `shr(x, >= 64) == if x < 0 { -1 } else { 0 }` (i.e. `x >> 63`).
                         let is_neg = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, r, 0);
-                        let neg_bb = self.builder.create_block();
-                        let non_neg_bb = self.builder.create_block();
-                        self.builder.set_cold_block(neg_bb);
-                        self.builder
-                            .ins()
-                            .brif(is_neg, neg_bb, &[], non_neg_bb, &[]);
-
-                        self.builder.switch_to_block(neg_bb);
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        self.emit_trap(RtTrap::NegativeBitShift, r, zero, unwind);
-
-                        self.builder.switch_to_block(non_neg_bb);
+                        self.emit_trap_if(is_neg, RtTrap::NegativeBitShift, r, unwind);
                         let in_range =
                             self.builder
                                 .ins()
                                 .icmp_imm_u(IntCC::UnsignedLessThan, r, 64);
-                        let shift_bb = self.builder.create_block();
-                        let sat_bb = self.builder.create_block();
-                        let merge_bb = self.builder.create_block();
-                        self.builder.append_block_param(merge_bb, types::I64);
-                        self.builder
-                            .ins()
-                            .brif(in_range, shift_bb, &[], sat_bb, &[]);
-
-                        self.builder.switch_to_block(shift_bb);
-                        let shifted = if op == BinOp::Shl {
-                            self.builder.ins().ishl(l, r)
-                        } else {
-                            self.builder.ins().sshr(l, r)
-                        };
-                        self.builder.ins().jump(merge_bb, &[shifted.into()]);
-
-                        self.builder.switch_to_block(sat_bb);
-                        let sat = if op == BinOp::Shl {
-                            self.builder.ins().iconst(types::I64, 0)
-                        } else {
-                            self.builder.ins().sshr_imm_s(l, 63)
-                        };
-                        self.builder.ins().jump(merge_bb, &[sat.into()]);
-
-                        self.builder.switch_to_block(merge_bb);
-                        let res = self.builder.block_params(merge_bb)[0];
-                        Ok(LoweredVal::Int(res))
+                        let shl = op == BinOp::Shl;
+                        self.emit_if_i64(
+                            in_range,
+                            false,
+                            |b| {
+                                if shl {
+                                    b.ins().ishl(l, r)
+                                } else {
+                                    b.ins().sshr(l, r)
+                                }
+                            },
+                            |b| {
+                                if shl {
+                                    b.ins().iconst(types::I64, 0)
+                                } else {
+                                    b.ins().sshr_imm_s(l, 63)
+                                }
+                            },
+                        )
                     }
                     BinOp::Div | BinOp::Mod => {
                         let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
-                        let zero_bb = self.builder.create_block();
-                        let nonzero_bb = self.builder.create_block();
-                        self.builder.set_cold_block(zero_bb);
-                        self.builder
-                            .ins()
-                            .brif(is_zero, zero_bb, &[], nonzero_bb, &[]);
-
-                        self.builder.switch_to_block(zero_bb);
-                        let zero = self.builder.ins().iconst(types::I64, 0);
-                        self.emit_trap(RtTrap::DivisionByZero, l, zero, unwind);
-
-                        self.builder.switch_to_block(nonzero_bb);
+                        self.emit_trap_if(is_zero, RtTrap::DivisionByZero, l, unwind);
                         // Guard against `i64::MIN / -1` trapping on x86_64.
                         let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, l, i64::MIN);
                         let is_neg1 = self.builder.ins().icmp_imm_s(IntCC::Equal, r, -1);
                         let is_ovf = self.builder.ins().band(is_min, is_neg1);
-                        let ovf_bb = self.builder.create_block();
-                        let normal_bb = self.builder.create_block();
-                        let merge_bb = self.builder.create_block();
-                        self.builder.set_cold_block(ovf_bb);
-                        self.builder.append_block_param(merge_bb, types::I64);
-                        self.builder.ins().brif(is_ovf, ovf_bb, &[], normal_bb, &[]);
-
-                        self.builder.switch_to_block(ovf_bb);
-                        let ovf_res = if op == BinOp::Div {
-                            self.builder.ins().iconst(types::I64, i64::MIN)
-                        } else {
-                            self.builder.ins().iconst(types::I64, 0)
-                        };
-                        self.builder.ins().jump(merge_bb, &[ovf_res.into()]);
-
-                        self.builder.switch_to_block(normal_bb);
-                        let norm_res = if op == BinOp::Div {
-                            self.builder.ins().sdiv(l, r)
-                        } else {
-                            self.builder.ins().srem(l, r)
-                        };
-                        self.builder.ins().jump(merge_bb, &[norm_res.into()]);
-
-                        self.builder.switch_to_block(merge_bb);
-                        let res = self.builder.block_params(merge_bb)[0];
-                        Ok(LoweredVal::Int(res))
+                        let div = op == BinOp::Div;
+                        self.emit_if_i64(
+                            is_ovf,
+                            true,
+                            |b| b.ins().iconst(types::I64, if div { i64::MIN } else { 0 }),
+                            |b| {
+                                if div {
+                                    b.ins().sdiv(l, r)
+                                } else {
+                                    b.ins().srem(l, r)
+                                }
+                            },
+                        )
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let cc = match op {
-                            BinOp::Eq => IntCC::Equal,
-                            BinOp::Ne => IntCC::NotEqual,
-                            BinOp::Lt => IntCC::SignedLessThan,
-                            BinOp::Le => IntCC::SignedLessThanOrEqual,
-                            BinOp::Gt => IntCC::SignedGreaterThan,
-                            BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
-                            _ => unreachable!(),
-                        };
-                        let cmp = self.builder.ins().icmp(cc, l, r);
-                        Ok(LoweredVal::Bool(cmp))
+                        let cmp = self.builder.ins().icmp(int_cc(op), l, r);
+                        return Ok(LoweredVal::Bool(cmp));
                     }
-                }
+                };
+                Ok(LoweredVal::Int(res))
             }
             OperandKind::Float => {
                 let l = self.eval_operand_f64(left, unwind)?;
@@ -3515,44 +3478,44 @@ impl<'a> FuncLowerer<'a, '_> {
                         // BAML float comparison is reflexive (`NaN == NaN`) and
                         // total with `NaN` ordered above every number
                         // (`-inf < ... < +inf < NaN`), while `-0.0 == 0.0`.
-                        let l_nan = self.builder.ins().fcmp(FloatCC::Unordered, l, l);
-                        let r_nan = self.builder.ins().fcmp(FloatCC::Unordered, r, r);
+                        let b = &mut *self.builder;
+                        let l_nan = b.ins().fcmp(FloatCC::Unordered, l, l);
+                        let r_nan = b.ins().fcmp(FloatCC::Unordered, r, r);
                         let cmp = match op {
                             BinOp::Eq => {
-                                let eq = self.builder.ins().fcmp(FloatCC::Equal, l, r);
-                                let both_nan = self.builder.ins().band(l_nan, r_nan);
-                                self.builder.ins().bor(eq, both_nan)
+                                let eq = b.ins().fcmp(FloatCC::Equal, l, r);
+                                let both_nan = b.ins().band(l_nan, r_nan);
+                                b.ins().bor(eq, both_nan)
                             }
                             BinOp::Ne => {
-                                let ne = self.builder.ins().fcmp(FloatCC::NotEqual, l, r);
-                                let both_nan = self.builder.ins().band(l_nan, r_nan);
-                                let one = self.builder.ins().iconst(types::I8, 1);
-                                let not_both_nan = self.builder.ins().bxor(both_nan, one);
-                                self.builder.ins().band(ne, not_both_nan)
+                                let ne = b.ins().fcmp(FloatCC::NotEqual, l, r);
+                                let both_nan = b.ins().band(l_nan, r_nan);
+                                let one = b.ins().iconst(types::I8, 1);
+                                let not_both_nan = b.ins().bxor(both_nan, one);
+                                b.ins().band(ne, not_both_nan)
                             }
                             BinOp::Lt => {
-                                let lt = self.builder.ins().fcmp(FloatCC::LessThan, l, r);
-                                let one = self.builder.ins().iconst(types::I8, 1);
-                                let not_l_nan = self.builder.ins().bxor(l_nan, one);
-                                let non_nan_lt_nan = self.builder.ins().band(not_l_nan, r_nan);
-                                self.builder.ins().bor(lt, non_nan_lt_nan)
+                                let lt = b.ins().fcmp(FloatCC::LessThan, l, r);
+                                let one = b.ins().iconst(types::I8, 1);
+                                let not_l_nan = b.ins().bxor(l_nan, one);
+                                let non_nan_lt_nan = b.ins().band(not_l_nan, r_nan);
+                                b.ins().bor(lt, non_nan_lt_nan)
                             }
                             BinOp::Le => {
-                                let le = self.builder.ins().fcmp(FloatCC::LessThanOrEqual, l, r);
-                                self.builder.ins().bor(le, r_nan)
+                                let le = b.ins().fcmp(FloatCC::LessThanOrEqual, l, r);
+                                b.ins().bor(le, r_nan)
                             }
                             BinOp::Gt => {
-                                let gt = self.builder.ins().fcmp(FloatCC::GreaterThan, l, r);
-                                let one = self.builder.ins().iconst(types::I8, 1);
-                                let not_r_nan = self.builder.ins().bxor(r_nan, one);
-                                let nan_gt_non_nan = self.builder.ins().band(l_nan, not_r_nan);
-                                self.builder.ins().bor(gt, nan_gt_non_nan)
+                                let gt = b.ins().fcmp(FloatCC::GreaterThan, l, r);
+                                let one = b.ins().iconst(types::I8, 1);
+                                let not_r_nan = b.ins().bxor(r_nan, one);
+                                let nan_gt_non_nan = b.ins().band(l_nan, not_r_nan);
+                                b.ins().bor(gt, nan_gt_non_nan)
                             }
-                            BinOp::Ge => {
-                                let ge = self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r);
-                                self.builder.ins().bor(ge, l_nan)
+                            _ => {
+                                let ge = b.ins().fcmp(FloatCC::GreaterThanOrEqual, l, r);
+                                b.ins().bor(ge, l_nan)
                             }
-                            _ => unreachable!(),
                         };
                         Ok(LoweredVal::Bool(cmp))
                     }
@@ -3563,8 +3526,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let lb = self.eval_operand_bool_i8(left, unwind)?;
                 let rb = self.eval_operand_bool_i8(right, unwind)?;
                 let cmp = match op {
-                    BinOp::Eq => self.builder.ins().icmp(IntCC::Equal, lb, rb),
-                    BinOp::Ne => self.builder.ins().icmp(IntCC::NotEqual, lb, rb),
+                    BinOp::Eq | BinOp::Ne => self.builder.ins().icmp(int_cc(op), lb, rb),
                     _ => return Err(self.unsupported("BinaryOp(Bool)", format!("{op:?}"))),
                 };
                 Ok(LoweredVal::Bool(cmp))
@@ -3572,99 +3534,121 @@ impl<'a> FuncLowerer<'a, '_> {
             OperandKind::String => {
                 let lv = self.lower_operand(left, unwind)?;
                 let rv = self.lower_operand(right, unwind)?;
-                match op {
-                    BinOp::Add => Ok(LoweredVal::Boxed(self.call_rt(
-                        |r| &r.string_concat,
-                        &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
-                    ))),
-                    BinOp::Eq => {
-                        let eq = self.call_rt(|r| &r.string_eq, &[RtArg::Val(lv), RtArg::Val(rv)]);
-                        Ok(LoweredVal::Bool(eq))
+                let args = [RtArg::Val(lv), RtArg::Val(rv)];
+                let cmp = match op {
+                    BinOp::Add => {
+                        return Ok(LoweredVal::Boxed(self.call_rt(
+                            |r| &r.string_concat,
+                            &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
+                        )));
                     }
+                    BinOp::Eq => self.call_rt(|r| &r.string_eq, &args),
                     BinOp::Ne => {
-                        let eq = self.call_rt(|r| &r.string_eq, &[RtArg::Val(lv), RtArg::Val(rv)]);
-                        let ne = self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0);
-                        Ok(LoweredVal::Bool(ne))
+                        let eq = self.call_rt(|r| &r.string_eq, &args);
+                        self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0)
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let ord =
-                            self.call_rt(|r| &r.string_cmp, &[RtArg::Val(lv), RtArg::Val(rv)]);
-                        let cc = match op {
-                            BinOp::Lt => IntCC::SignedLessThan,
-                            BinOp::Le => IntCC::SignedLessThanOrEqual,
-                            BinOp::Gt => IntCC::SignedGreaterThan,
-                            BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
-                            _ => unreachable!(),
-                        };
-                        let cmp = self.builder.ins().icmp_imm_s(cc, ord, 0);
-                        Ok(LoweredVal::Bool(cmp))
+                        let ord = self.call_rt(|r| &r.string_cmp, &args);
+                        self.builder.ins().icmp_imm_s(int_cc(op), ord, 0)
                     }
-                    _ => Err(self.unsupported("BinaryOp(String)", format!("{op:?}"))),
-                }
+                    _ => return Err(self.unsupported("BinaryOp(String)", format!("{op:?}"))),
+                };
+                Ok(LoweredVal::Bool(cmp))
             }
             OperandKind::Bigint => {
                 let lv = self.lower_operand(left, unwind)?;
                 let rv = self.lower_operand(right, unwind)?;
-                match op {
-                    BinOp::Add
-                    | BinOp::Sub
-                    | BinOp::Mul
-                    | BinOp::Div
-                    | BinOp::Mod
-                    | BinOp::BitAnd
-                    | BinOp::BitOr
-                    | BinOp::BitXor
-                    | BinOp::Shl
-                    | BinOp::Shr => {
-                        let op_tag = match op {
-                            BinOp::Add => BigintOp::Add,
-                            BinOp::Sub => BigintOp::Sub,
-                            BinOp::Mul => BigintOp::Mul,
-                            BinOp::Div => BigintOp::Div,
-                            BinOp::Mod => BigintOp::Mod,
-                            BinOp::BitAnd => BigintOp::BitAnd,
-                            BinOp::BitOr => BigintOp::BitOr,
-                            BinOp::BitXor => BigintOp::BitXor,
-                            BinOp::Shl => BigintOp::Shl,
-                            BinOp::Shr => BigintOp::Shr,
-                            _ => unreachable!(),
-                        };
-                        let op_i32 = self
-                            .builder
-                            .ins()
-                            .iconst(types::I32, i64::from(op_tag as u8));
-                        let res = self.call_rt(
-                            |r| &r.bigint_binop,
-                            &[
-                                RtArg::Mutator,
-                                RtArg::Raw(op_i32),
-                                RtArg::Val(lv),
-                                RtArg::Val(rv),
-                            ],
-                        );
-                        if matches!(op, BinOp::Div | BinOp::Mod | BinOp::Shl | BinOp::Shr) {
-                            self.emit_exception_check(unwind);
-                        }
-                        Ok(LoweredVal::Boxed(res))
-                    }
+                let op_tag = match op {
+                    BinOp::Add => BigintOp::Add,
+                    BinOp::Sub => BigintOp::Sub,
+                    BinOp::Mul => BigintOp::Mul,
+                    BinOp::Div => BigintOp::Div,
+                    BinOp::Mod => BigintOp::Mod,
+                    BinOp::BitAnd => BigintOp::BitAnd,
+                    BinOp::BitOr => BigintOp::BitOr,
+                    BinOp::BitXor => BigintOp::BitXor,
+                    BinOp::Shl => BigintOp::Shl,
+                    BinOp::Shr => BigintOp::Shr,
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let ord =
                             self.call_rt(|r| &r.bigint_cmp, &[RtArg::Val(lv), RtArg::Val(rv)]);
-                        let cc = match op {
-                            BinOp::Eq => IntCC::Equal,
-                            BinOp::Ne => IntCC::NotEqual,
-                            BinOp::Lt => IntCC::SignedLessThan,
-                            BinOp::Le => IntCC::SignedLessThanOrEqual,
-                            BinOp::Gt => IntCC::SignedGreaterThan,
-                            BinOp::Ge => IntCC::SignedGreaterThanOrEqual,
-                            _ => unreachable!(),
-                        };
-                        let cmp = self.builder.ins().icmp_imm_s(cc, ord, 0);
-                        Ok(LoweredVal::Bool(cmp))
+                        let cmp = self.builder.ins().icmp_imm_s(int_cc(op), ord, 0);
+                        return Ok(LoweredVal::Bool(cmp));
                     }
+                };
+                let op_i32 = self
+                    .builder
+                    .ins()
+                    .iconst(types::I32, i64::from(op_tag as u8));
+                let res = self.call_rt(
+                    |r| &r.bigint_binop,
+                    &[
+                        RtArg::Mutator,
+                        RtArg::Raw(op_i32),
+                        RtArg::Val(lv),
+                        RtArg::Val(rv),
+                    ],
+                );
+                // Only division and shifts can raise.
+                if matches!(
+                    op_tag,
+                    BigintOp::Div | BigintOp::Mod | BigintOp::Shl | BigintOp::Shr
+                ) {
+                    self.emit_exception_check(unwind);
                 }
+                Ok(LoweredVal::Boxed(res))
             }
         }
+    }
+
+    /// Traps with `trap(arg0, 0)` in a cold block when `cond` holds.
+    fn emit_trap_if(
+        &mut self,
+        cond: ir::Value,
+        trap: RtTrap,
+        arg0: ir::Value,
+        unwind: Option<ValidUnwindTarget>,
+    ) {
+        let trap_bb = self.builder.create_block();
+        let cont_bb = self.builder.create_block();
+        self.builder.set_cold_block(trap_bb);
+        self.builder.ins().brif(cond, trap_bb, &[], cont_bb, &[]);
+
+        self.builder.switch_to_block(trap_bb);
+        let zero = self.builder.ins().iconst(types::I64, 0);
+        self.emit_trap(trap, arg0, zero, unwind);
+
+        self.builder.switch_to_block(cont_bb);
+    }
+
+    /// `if cond { then } else { otherwise }` as an `I64`, with the `then` block
+    /// cold when `cold_then`.
+    fn emit_if_i64(
+        &mut self,
+        cond: ir::Value,
+        cold_then: bool,
+        then: impl FnOnce(&mut FunctionBuilder<'a>) -> ir::Value,
+        otherwise: impl FnOnce(&mut FunctionBuilder<'a>) -> ir::Value,
+    ) -> ir::Value {
+        let then_bb = self.builder.create_block();
+        let else_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        if cold_then {
+            self.builder.set_cold_block(then_bb);
+        }
+        self.builder.append_block_param(merge_bb, types::I64);
+        self.builder.ins().brif(cond, then_bb, &[], else_bb, &[]);
+
+        self.builder.switch_to_block(then_bb);
+        let v = then(self.builder);
+        self.builder.ins().jump(merge_bb, &[v.into()]);
+
+        self.builder.switch_to_block(else_bb);
+        let v = otherwise(self.builder);
+        self.builder.ins().jump(merge_bb, &[v.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        self.builder.block_params(merge_bb)[0]
     }
 
     /// The truthiness of a boxed `Value` of unknown type as an `I8`.
@@ -3733,22 +3717,48 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
         match op {
-            UnaryOp::Not => {
+            UnaryOp::Not | UnaryOp::Truthy => {
                 let t = self.eval_operand_bool_i8(operand, unwind)?;
-                let inv = self.builder.ins().bxor_imm_u(t, 1);
-                Ok(LoweredVal::Bool(inv))
+                if op == UnaryOp::Truthy {
+                    return Ok(LoweredVal::Bool(t));
+                }
+                Ok(LoweredVal::Bool(self.builder.ins().bxor_imm_u(t, 1)))
             }
-            UnaryOp::Truthy => {
-                let t = self.eval_operand_bool_i8(operand, unwind)?;
-                Ok(LoweredVal::Bool(t))
-            }
-            UnaryOp::Neg(OperandKind::Int) => {
+            UnaryOp::Neg(OperandKind::Int)
+            | UnaryOp::IntClz
+            | UnaryOp::IntCtz
+            | UnaryOp::IntPopcnt => {
                 let p = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Int(self.builder.ins().ineg(p)))
+                let ins = self.builder.ins();
+                Ok(LoweredVal::Int(match op {
+                    UnaryOp::IntClz => ins.clz(p),
+                    UnaryOp::IntCtz => ins.ctz(p),
+                    UnaryOp::IntPopcnt => ins.popcnt(p),
+                    _ => ins.ineg(p),
+                }))
             }
-            UnaryOp::Neg(OperandKind::Float) => {
+            UnaryOp::Neg(OperandKind::Float)
+            | UnaryOp::FloatAbs
+            | UnaryOp::FloatSqrt
+            | UnaryOp::FloatFloor
+            | UnaryOp::FloatCeil
+            | UnaryOp::FloatTrunc => {
                 let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().fneg(f)))
+                let ins = self.builder.ins();
+                Ok(LoweredVal::Float(match op {
+                    UnaryOp::FloatAbs => ins.fabs(f),
+                    UnaryOp::FloatSqrt => ins.sqrt(f),
+                    UnaryOp::FloatFloor => ins.floor(f),
+                    UnaryOp::FloatCeil => ins.ceil(f),
+                    UnaryOp::FloatTrunc => ins.trunc(f),
+                    _ => ins.fneg(f),
+                }))
+            }
+            UnaryOp::FloatTruncToInt => {
+                let f = self.eval_operand_f64(operand, unwind)?;
+                Ok(LoweredVal::Int(
+                    self.builder.ins().fcvt_to_sint_sat(types::I64, f),
+                ))
             }
             UnaryOp::Neg(OperandKind::Bigint) => {
                 let v = self.lower_operand(operand, unwind)?;
@@ -3758,44 +3768,6 @@ impl<'a> FuncLowerer<'a, '_> {
                 )))
             }
             UnaryOp::Neg(other) => Err(self.unsupported("UnaryOp::Neg", format!("{other}"))),
-            UnaryOp::FloatAbs => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().fabs(f)))
-            }
-            UnaryOp::FloatSqrt => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().sqrt(f)))
-            }
-            UnaryOp::FloatFloor => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().floor(f)))
-            }
-            UnaryOp::FloatCeil => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().ceil(f)))
-            }
-            UnaryOp::FloatTrunc => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Float(self.builder.ins().trunc(f)))
-            }
-            UnaryOp::FloatTruncToInt => {
-                let f = self.eval_operand_f64(operand, unwind)?;
-                Ok(LoweredVal::Int(
-                    self.builder.ins().fcvt_to_sint_sat(types::I64, f),
-                ))
-            }
-            UnaryOp::IntClz => {
-                let p = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Int(self.builder.ins().clz(p)))
-            }
-            UnaryOp::IntCtz => {
-                let p = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Int(self.builder.ins().ctz(p)))
-            }
-            UnaryOp::IntPopcnt => {
-                let p = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Int(self.builder.ins().popcnt(p)))
-            }
         }
     }
 
@@ -4025,7 +3997,15 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(self.call_rt(|r| &r.is_type, &[RtArg::Mutator, RtArg::Val(val), ty_arg]))
     }
 
+    /// The length of an array, map, tuple or bytes object (inline loads) or of a
+    /// string (`baml_rt_string_len`).
     fn emit_len_i64(&mut self, val: GcVal) -> ir::Value {
+        const LEN_FIELDS: [(ObjectLayout, usize, ir::Type); 4] = [
+            (ObjectLayout::Array, ARRAY_LEN_OFFSET, types::I64),
+            (ObjectLayout::Map, MAP_LEN_OFFSET, types::I32),
+            (ObjectLayout::Tuple, TUPLE_LEN_OFFSET, types::I32),
+            (ObjectLayout::Bytes, BYTES_LEN_OFFSET, types::I64),
+        ];
         let (str_bb, merge_bb) = self.no_safepoint(|ns| {
             let (_hdr, ptr) = ns.unpack_val(val);
             let mem = MemFlagsData::trusted();
@@ -4033,58 +4013,32 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .load(types::I8, mem, ptr, off(OBJECT_HEADER_LAYOUT_OFFSET));
 
-            let arr_bb = ns.create_block();
-            let map_check_bb = ns.create_block();
-            let map_bb = ns.create_block();
-            let tup_check_bb = ns.create_block();
-            let tup_bb = ns.create_block();
-            let bytes_check_bb = ns.create_block();
-            let bytes_bb = ns.create_block();
+            // `[load_0, check_1, load_1, check_2, ...]`: each check tests the
+            // next layout and falls through to the string case.
+            let bbs: Vec<ir::Block> = (1..2 * LEN_FIELDS.len())
+                .map(|_| ns.create_block())
+                .collect();
             let str_bb = ns.create_block();
             let merge_bb = ns.create_block();
             ns.append_block_param(merge_bb, types::I64);
 
-            let is_arr =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Array as u8));
-            ns.ins().brif(is_arr, arr_bb, &[], map_check_bb, &[]);
+            for (i, &(kind, len_off, ty)) in LEN_FIELDS.iter().enumerate() {
+                if i > 0 {
+                    ns.switch_to_block(bbs[2 * i - 1]);
+                }
+                let is_kind = ns
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, layout, i64::from(kind as u8));
+                let next_bb = bbs.get(2 * i + 1).copied().unwrap_or(str_bb);
+                ns.ins().brif(is_kind, bbs[2 * i], &[], next_bb, &[]);
 
-            ns.switch_to_block(arr_bb);
-            let l = ns.ins().load(types::I64, mem, ptr, off(ARRAY_LEN_OFFSET));
-            ns.ins().jump(merge_bb, &[l.into()]);
-
-            ns.switch_to_block(map_check_bb);
-            let is_map =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Map as u8));
-            ns.ins().brif(is_map, map_bb, &[], tup_check_bb, &[]);
-
-            ns.switch_to_block(map_bb);
-            let l32 = ns.ins().load(types::I32, mem, ptr, off(MAP_LEN_OFFSET));
-            let l = ns.ins().uextend(types::I64, l32);
-            ns.ins().jump(merge_bb, &[l.into()]);
-
-            ns.switch_to_block(tup_check_bb);
-            let is_tup =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Tuple as u8));
-            ns.ins().brif(is_tup, tup_bb, &[], bytes_check_bb, &[]);
-
-            ns.switch_to_block(tup_bb);
-            let l32 = ns.ins().load(types::I32, mem, ptr, off(TUPLE_LEN_OFFSET));
-            let l = ns.ins().uextend(types::I64, l32);
-            ns.ins().jump(merge_bb, &[l.into()]);
-
-            ns.switch_to_block(bytes_check_bb);
-            let is_bytes =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Bytes as u8));
-            ns.ins().brif(is_bytes, bytes_bb, &[], str_bb, &[]);
-
-            ns.switch_to_block(bytes_bb);
-            let l = ns.ins().load(types::I64, mem, ptr, off(BYTES_LEN_OFFSET));
-            ns.ins().jump(merge_bb, &[l.into()]);
-
+                ns.switch_to_block(bbs[2 * i]);
+                let mut len = ns.ins().load(ty, mem, ptr, off(len_off));
+                if ty != types::I64 {
+                    len = ns.ins().uextend(types::I64, len);
+                }
+                ns.ins().jump(merge_bb, &[len.into()]);
+            }
             (str_bb, merge_bb)
         });
 
