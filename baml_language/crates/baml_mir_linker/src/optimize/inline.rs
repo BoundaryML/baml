@@ -67,6 +67,7 @@ struct CalleeSnapshot {
     cost: usize,
     reads_frame_types: bool,
     calls_a_value: bool,
+    dispatches_on_a_type_parameter: bool,
 }
 
 /// Whether `body` invokes a function value (making it a higher-order function
@@ -83,6 +84,31 @@ fn calls_a_value(body: &MirFunctionBody) -> bool {
                     }
             )
         )
+    })
+}
+
+/// Whether `body` makes an interface call on a receiver whose declared type
+/// is not realized (it mentions a type parameter). Copied into a caller that
+/// supplies concrete type arguments, the receiver gets a concrete class type
+/// and the call devirtualizes, so such a callee may be as large as a
+/// higher-order one.
+fn dispatches_on_a_type_parameter(body: &MirFunctionBody) -> bool {
+    body.blocks.iter().any(|block| {
+        let Some(Terminator::VirtualCall {
+            args,
+            ntypeargs,
+            self_arg,
+            ..
+        }) = &block.terminator
+        else {
+            return false;
+        };
+        let Some(Operand::Copy(Place::Local(receiver)) | Operand::Move(Place::Local(receiver))) =
+            args.get(ntypeargs + self_arg)
+        else {
+            return false;
+        };
+        RealizedTy::try_from(body.locals[receiver.0].ty.clone()).is_err()
     })
 }
 
@@ -154,8 +180,9 @@ pub(crate) fn inline_funcs(
             }
             let (cost, reads_frame_types) = body_cost(&meta, Some(func_id), body)?;
             let higher_order = calls_a_value(body);
-            let eligible_size =
-                cost <= MAX_CALLEE_SIZE || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && higher_order);
+            let generic_dispatch = dispatches_on_a_type_parameter(body);
+            let eligible_size = cost <= MAX_CALLEE_SIZE
+                || (cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && (higher_order || generic_dispatch));
             if !eligible_size {
                 return None;
             }
@@ -174,6 +201,7 @@ pub(crate) fn inline_funcs(
                     cost,
                     reads_frame_types,
                     calls_a_value: higher_order,
+                    dispatches_on_a_type_parameter: generic_dispatch,
                 },
             ))
         })
@@ -510,12 +538,6 @@ fn declared_callee<'a>(
     passes_a_closure: impl FnOnce() -> bool,
 ) -> Option<Callee<'a>> {
     let snap = ctx.callees.get(&func_id)?;
-    let fits = snap.cost <= MAX_CALLEE_SIZE
-        || (snap.cost <= MAX_HIGHER_ORDER_CALLEE_SIZE && snap.calls_a_value && passes_a_closure());
-    if !fits {
-        return None;
-    }
-
     let frame: Vec<Option<TyTemplate>> = type_arguments;
     let type_args: Vec<Option<RuntimeTy>> = frame
         .iter()
@@ -525,6 +547,15 @@ fn declared_callee<'a>(
             Some(RuntimeTy::from(realized))
         })
         .collect();
+    let fits = snap.cost <= MAX_CALLEE_SIZE
+        || (snap.cost <= MAX_HIGHER_ORDER_CALLEE_SIZE
+            && ((snap.calls_a_value && passes_a_closure())
+                || (snap.dispatches_on_a_type_parameter
+                    && type_args.len() == snap.type_param_names.len()
+                    && type_args.iter().all(Option::is_some))));
+    if !fits {
+        return None;
+    }
 
     Some(Callee {
         identity: InlineCallee::Func(func_id),
