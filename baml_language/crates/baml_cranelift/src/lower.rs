@@ -363,6 +363,13 @@ pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan 
     }
 }
 
+/// Where a safepoint poll sits: the function prologue or a loop backedge.
+#[derive(Clone, Copy)]
+enum SafepointSite {
+    Prologue,
+    Backedge,
+}
+
 /// Storage representation for a MIR local variable inside Cranelift SSA construction.
 ///
 /// Strictly scalar, non-captured, non-omittable locals (`int`, `float`, `bool`) stay
@@ -1465,26 +1472,15 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    /// A local as a `Bool`-ABI `I8`: a bool or boxed payload narrowed, an int or
+    /// float tested for truthiness.
     fn read_local_bool_i8(&mut self, l: Local) -> ir::Value {
-        match self.local_vars[l.0] {
-            LocalVar::Bool(v) => {
-                let b64 = self.builder.use_var(v);
-                self.builder.ins().ireduce(types::I8, b64)
+        match self.read_local_val(l) {
+            v @ (LoweredVal::Bool(_) | LoweredVal::Boxed(_)) => {
+                let n = self.lowered_i64(v);
+                self.builder.ins().ireduce(types::I8, n)
             }
-            LocalVar::Int(v) => {
-                let n = self.builder.use_var(v);
-                self.builder.ins().icmp_imm_s(IntCC::NotEqual, n, 0)
-            }
-            LocalVar::Float(v) => {
-                let f = self.builder.use_var(v);
-                let z = self.builder.ins().f64const(0.0);
-                self.builder.ins().fcmp(FloatCC::NotEqual, f, z)
-            }
-            LocalVar::Boxed(v) => {
-                let boxed = self.use_gc_var(v);
-                let rp = self.unpack_known_scalar(boxed);
-                self.builder.ins().ireduce(types::I8, rp)
-            }
+            v => self.truthy_i8(v, &Operand::Copy(Place::Local(l))),
         }
     }
 
@@ -1652,7 +1648,7 @@ impl<'a> FuncLowerer<'a, '_> {
         // Emit combined function-prologue stack-limit / safepoint check after all
         // stack-map locals are initialized (skipped for tiny call-free leaf functions).
         if self.safepoints.needs_prologue_check {
-            self.emit_prologue_safepoint_check();
+            self.emit_safepoint(SafepointSite::Prologue);
         }
 
         if self.body.blocks.iter().any(|b| b.shielded) {
@@ -1716,21 +1712,38 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(())
     }
 
-    /// Combined function-prologue stack-limit & Stop-The-World safepoint check:
-    /// `if fp < worker.stack_limit` (unsigned) -> cold call `baml_rt_safepoint_or_overflow`.
+    /// Emits a safepoint poll on `worker.stack_limit`, with a cold call into the
+    /// runtime and an optional cooperative `baml_rt_yield()` (called directly from
+    /// compiled code, so zero Rust frames on `BexTaskStack`).
     ///
-    /// Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
-    /// `fp < stack_limit` is false. Poisoning `stack_limit = usize::MAX` triggers
-    /// the cold safepoint handler with zero extra instructions on the fast path.
-    fn emit_prologue_safepoint_check(&mut self) {
-        let mem = MemFlagsData::trusted();
+    /// - [`SafepointSite::Prologue`]: `if fp < worker.stack_limit` (unsigned) ->
+    ///   `baml_rt_safepoint_or_overflow`, which may throw `StackOverflow`.
+    ///   Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
+    ///   `fp < stack_limit` is false.
+    /// - [`SafepointSite::Backedge`]: `if stack_limit < 0` (signed) ->
+    ///   `baml_rt_safepoint_poll`, which never throws.
+    ///
+    /// Poisoning `stack_limit = usize::MAX` trips both (bit 63 is set) without
+    /// disturbing positive user-space stack limits.
+    fn emit_safepoint(&mut self, site: SafepointSite) {
         let w = self.mutator();
-        let limit = self
-            .builder
-            .ins()
-            .load(types::I64, mem, w, off(OS_WORKER_STACK_LIMIT_OFFSET));
-        let fp = self.builder.ins().get_frame_pointer(types::I64);
-        let tripped = self.builder.ins().icmp(IntCC::UnsignedLessThan, fp, limit);
+        let limit = self.builder.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            w,
+            off(OS_WORKER_STACK_LIMIT_OFFSET),
+        );
+        let tripped = match site {
+            SafepointSite::Prologue => {
+                let fp = self.builder.ins().get_frame_pointer(types::I64);
+                self.builder.ins().icmp(IntCC::UnsignedLessThan, fp, limit)
+            }
+            SafepointSite::Backedge => {
+                self.builder
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThan, limit, 0)
+            }
+        };
 
         let slow_bb = self.builder.create_block();
         let cont_bb = self.builder.create_block();
@@ -1738,53 +1751,12 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(tripped, slow_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(slow_bb);
-        let should_yield =
-            self.call_rt_checked(|r| &r.safepoint_or_overflow, &[RtArg::Mutator], None);
-        let do_yield = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
-        let yield_bb = self.builder.create_block();
-        self.builder.set_cold_block(yield_bb);
-        self.builder
-            .ins()
-            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(yield_bb);
-        self.call_rt(|r| &r.yield_task, &[]);
-        self.builder.ins().jump(cont_bb, &[]);
-
-        self.builder.switch_to_block(cont_bb);
-    }
-
-    /// 2-instruction loop backedge safepoint poll:
-    /// tests the sign bit of `worker.stack_limit` (`limit < 0` signed -> cold call
-    /// `baml_rt_safepoint_poll`). Poisoning `stack_limit = usize::MAX` sets bit 63
-    /// without disturbing positive user-space stack limits, and `baml_rt_safepoint_poll`
-    /// never throws `StackOverflow`. If cooperative preemption was requested, the cold
-    /// block calls naked `baml_rt_yield()` directly from compiled code (zero Rust frames
-    /// on `BexTaskStack`).
-    fn emit_backedge_safepoint_poll(&mut self) {
-        let mem = MemFlagsData::trusted();
-        let w = self.mutator();
-        let limit = self
-            .builder
-            .ins()
-            .load(types::I64, mem, w, off(OS_WORKER_STACK_LIMIT_OFFSET));
-        let poisoned = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::SignedLessThan, limit, 0);
-
-        let poll_bb = self.builder.create_block();
-        let cont_bb = self.builder.create_block();
-        self.builder.set_cold_block(poll_bb);
-        self.builder
-            .ins()
-            .brif(poisoned, poll_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(poll_bb);
-        let should_yield = self.call_rt(|r| &r.safepoint_poll, &[RtArg::Mutator]);
+        let should_yield = match site {
+            SafepointSite::Prologue => {
+                self.call_rt_checked(|r| &r.safepoint_or_overflow, &[RtArg::Mutator], None)
+            }
+            SafepointSite::Backedge => self.call_rt(|r| &r.safepoint_poll, &[RtArg::Mutator]),
+        };
         let do_yield = self
             .builder
             .ins()
@@ -1833,7 +1805,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .backedge_poll_edges
             .contains(&(cur_bb, target.0))
         {
-            self.emit_backedge_safepoint_poll();
+            self.emit_safepoint(SafepointSite::Backedge);
         }
         self.builder.ins().jump(self.blocks[target.0], &[]);
     }
@@ -1844,7 +1816,7 @@ impl<'a> FuncLowerer<'a, '_> {
     fn fill_backedge_trampoline(&mut self, tramp: Option<(ir::Block, ir::Block)>) {
         if let Some((tramp_bb, dest)) = tramp {
             self.builder.switch_to_block(tramp_bb);
-            self.emit_backedge_safepoint_poll();
+            self.emit_safepoint(SafepointSite::Backedge);
             self.builder.ins().jump(dest, &[]);
         }
     }
@@ -1923,10 +1895,12 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Ensures any `+1` `task.shielded_depth` held by this frame is released
-    /// before returning or unwinding out of the function.
-    fn emit_leave_shielded_if_needed(&mut self) {
+    /// Releases any `+1` `task.shielded_depth` held by this frame and restores
+    /// the caller's `worker.ext.handling_ctx`, before returning or unwinding out
+    /// of the function.
+    fn emit_frame_exit(&mut self) {
         self.emit_sync_shielded_state(false);
+        self.emit_sync_handling_ctx(None);
     }
 
     /// Synchronizes `worker.ext.handling_ctx` for a basic block's lexical `handling` scope.
@@ -1941,18 +1915,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.no_safepoint(|ns| {
             let m = ns.mutator();
             ns.store_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET), desired);
-        });
-    }
-
-    /// Restores the caller's saved `worker.ext.handling_ctx` before returning or unwinding.
-    fn emit_restore_handling_ctx_if_needed(&mut self) {
-        let Some(saved_var) = self.saved_handling_ctx_var else {
-            return;
-        };
-        let saved = self.use_gc_var(saved_var);
-        self.no_safepoint(|ns| {
-            let m = ns.mutator();
-            ns.store_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET), saved);
         });
     }
 
@@ -1981,8 +1943,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 ns.ins().jump(target_bb, &[]);
             });
         } else {
-            self.emit_leave_shielded_if_needed();
-            self.emit_restore_handling_ctx_if_needed();
+            self.emit_frame_exit();
             let words = match self.spec.ret_abi.scalar() {
                 None => vec![self.builder.ins().iconst(types::I64, 0); 2],
                 Some(s) => vec![s.zero(self.builder)],
@@ -2003,11 +1964,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             StatementKind::FreshCell { local, carry_value } => {
                 let init_val = if *carry_value {
-                    let cell_val = self.read_local_boxed(*local);
-                    self.no_safepoint(|ns| {
-                        let (_, cell_ptr) = ns.unpack_val(cell_val);
-                        ns.load_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET))
-                    })
+                    self.load_cell_value(CellId::Local(*local))?
                 } else {
                     self.null_val()
                 };
@@ -2153,49 +2110,50 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
+    /// The truthiness of `op` as an `I8`.
     fn eval_operand_bool_i8(
         &mut self,
         op: &Operand,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<ir::Value, UnsupportedMir> {
-        match op {
-            Operand::Constant(Constant::Bool(b)) => {
-                Ok(self.builder.ins().iconst(types::I8, i64::from(*b)))
-            }
-            Operand::Constant(Constant::Int(n)) => {
-                Ok(self.builder.ins().iconst(types::I8, i64::from(*n != 0)))
-            }
-            Operand::Constant(Constant::Float(f)) => {
-                Ok(self.builder.ins().iconst(types::I8, i64::from(*f != 0.0)))
-            }
-            Operand::Constant(Constant::Null | Constant::OmittedArg) => {
-                Ok(self.builder.ins().iconst(types::I8, 0))
-            }
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => {
-                match self.local_vars[l.0] {
-                    LocalVar::Bool(v) => {
-                        let b64 = self.builder.use_var(v);
-                        Ok(self.builder.ins().icmp_imm_s(IntCC::NotEqual, b64, 0))
-                    }
-                    LocalVar::Int(v) => {
-                        let n = self.builder.use_var(v);
-                        Ok(self.builder.ins().icmp_imm_s(IntCC::NotEqual, n, 0))
-                    }
-                    LocalVar::Float(v) => {
-                        let f = self.builder.use_var(v);
-                        let z = self.builder.ins().f64const(0.0);
-                        Ok(self.builder.ins().fcmp(FloatCC::NotEqual, f, z))
-                    }
-                    LocalVar::Boxed(_) => {
-                        let v = self.lower_operand(op, unwind)?;
-                        Ok(self.lower_is_truthy_i8(v, op))
-                    }
-                }
-            }
+        let truthy = match op {
+            Operand::Constant(Constant::Bool(b)) => *b,
+            Operand::Constant(Constant::Int(n)) => *n != 0,
+            Operand::Constant(Constant::Float(f)) => *f != 0.0,
+            Operand::Constant(Constant::Null | Constant::OmittedArg) => false,
             _ => {
-                let v = self.lower_operand(op, unwind)?;
-                Ok(self.lower_is_truthy_i8(v, op))
+                let v = self.local_or_boxed(op, unwind)?;
+                return Ok(self.truthy_i8(v, op));
             }
+        };
+        Ok(self.builder.ins().iconst(types::I8, i64::from(truthy)))
+    }
+
+    /// The truthiness of `v` (the value of `operand`) as an `I8`.
+    fn truthy_i8(&mut self, v: LoweredVal, operand: &Operand) -> ir::Value {
+        match v {
+            LoweredVal::Int(n) | LoweredVal::Bool(n) => {
+                self.builder.ins().icmp_imm_s(IntCC::NotEqual, n, 0)
+            }
+            LoweredVal::Float(f) => {
+                let z = self.builder.ins().f64const(0.0);
+                self.builder.ins().fcmp(FloatCC::NotEqual, f, z)
+            }
+            // Static type fast paths for known scalars (1 instruction, zero branching).
+            LoweredVal::Boxed(val) => match operand {
+                Operand::Copy(place) | Operand::Move(place) => match self.static_place_ty(place) {
+                    Some(RuntimeTy::Bool | RuntimeTy::Int) => {
+                        let n = self.unpack_known_scalar(val);
+                        self.truthy_i8(LoweredVal::Int(n), operand)
+                    }
+                    Some(RuntimeTy::Float) => {
+                        let f = self.lowered_f64(v);
+                        self.truthy_i8(LoweredVal::Float(f), operand)
+                    }
+                    _ => self.lower_is_truthy_i8(val),
+                },
+                Operand::Constant(_) => self.lower_is_truthy_i8(val),
+            },
         }
     }
 
@@ -2357,76 +2315,53 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn load_cell_value(&mut self, cell: CellId) -> Result<GcVal, UnsupportedMir> {
-        match cell {
-            CellId::Local(l) => {
-                let cell_val = self.read_local_boxed(l);
-                Ok(self.no_safepoint(|ns| {
-                    let (_, ptr) = ns.unpack_val(cell_val);
-                    ns.load_value_atomic(ptr, off(CELL_VALUE_OFFSET))
-                }))
-            }
-            CellId::Capture(idx) => {
-                let (cvar, cap_off) = self.capture_slot(idx, "read")?;
-                Ok(self.no_safepoint(|ns| {
-                    let clo_ptr = ns.use_var(cvar);
-                    let cell_ptr =
-                        ns.ins()
-                            .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
-                    ns.load_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET))
-                }))
-            }
+    /// Runs `f` on the object pointer of `cell` (`access` names the use in errors).
+    fn with_cell_ptr<R>(
+        &mut self,
+        cell: CellId,
+        access: &str,
+        f: impl FnOnce(&mut NoSafepoint<'a, '_>, ir::Value) -> R,
+    ) -> Result<R, UnsupportedMir> {
+        enum Src {
+            Boxed(GcVal),
+            Capture(Variable, i32),
         }
+        let src = match cell {
+            CellId::Local(l) => Src::Boxed(self.read_local_boxed(l)),
+            CellId::Capture(idx) => {
+                let cvar = self.closure_var.ok_or_else(|| {
+                    self.unsupported(
+                        "CellId::Capture",
+                        format!("capture cell {access} in non-closure function"),
+                    )
+                })?;
+                let slot = CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE;
+                Src::Capture(cvar, off(slot))
+            }
+        };
+        Ok(self.no_safepoint(|ns| {
+            let ptr = match src {
+                Src::Boxed(cell_val) => ns.unpack_val(cell_val).1,
+                Src::Capture(cvar, cap_off) => {
+                    let clo_ptr = ns.use_var(cvar);
+                    ns.ins()
+                        .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off)
+                }
+            };
+            f(ns, ptr)
+        }))
+    }
+
+    fn load_cell_value(&mut self, cell: CellId) -> Result<GcVal, UnsupportedMir> {
+        self.with_cell_ptr(cell, "read", |ns, ptr| {
+            ns.load_value_atomic(ptr, off(CELL_VALUE_OFFSET))
+        })
     }
 
     fn store_cell_value(&mut self, cell: CellId, val: GcVal) -> Result<(), UnsupportedMir> {
-        match cell {
-            CellId::Local(l) => {
-                let cell_val = self.read_local_boxed(l);
-                self.no_safepoint(|ns| {
-                    let (_, ptr) = ns.unpack_val(cell_val);
-                    ns.store_value_atomic(ptr, off(CELL_VALUE_OFFSET), val);
-                });
-                Ok(())
-            }
-            CellId::Capture(idx) => {
-                let (cvar, cap_off) = self.capture_slot(idx, "write")?;
-                self.no_safepoint(|ns| {
-                    let clo_ptr = ns.use_var(cvar);
-                    let cell_ptr =
-                        ns.ins()
-                            .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
-                    ns.store_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET), val);
-                });
-                Ok(())
-            }
-        }
-    }
-
-    /// The closure variable and the byte offset of capture `idx` in the closure object.
-    fn capture_slot(&self, idx: usize, access: &str) -> Result<(Variable, i32), UnsupportedMir> {
-        let cvar = self.closure_var.ok_or_else(|| {
-            self.unsupported(
-                "CellId::Capture",
-                format!("capture cell {access} in non-closure function"),
-            )
-        })?;
-        Ok((
-            cvar,
-            off(CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE),
-        ))
-    }
-
-    fn read_capture(&mut self, idx: usize) -> Result<GcVal, UnsupportedMir> {
-        let (cvar, cap_off) = self.capture_slot(idx, "read")?;
-        Ok(self.no_safepoint(|ns| {
-            let clo_ptr = ns.use_var(cvar);
-            let cell_ptr = ns
-                .ins()
-                .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
-            let h = ns.ins().iconst(types::I64, i64::from(TAG_OBJ_CELL.raw()));
-            ns.pack_val(h, cell_ptr)
-        }))
+        self.with_cell_ptr(cell, "write", |ns, ptr| {
+            ns.store_value_atomic(ptr, off(CELL_VALUE_OFFSET), val);
+        })
     }
 
     fn read_place(
@@ -2436,7 +2371,10 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<GcVal, UnsupportedMir> {
         match place {
             Place::Local(l) => Ok(self.read_local_boxed(*l)),
-            Place::Capture(idx) => self.read_capture(*idx),
+            Place::Capture(idx) => self.with_cell_ptr(CellId::Capture(*idx), "read", |ns, ptr| {
+                let h = ns.ins().iconst(types::I64, i64::from(TAG_OBJ_CELL.raw()));
+                ns.pack_val(h, ptr)
+            }),
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -3729,50 +3667,14 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn lower_is_truthy_i8(&mut self, val: GcVal, operand: &Operand) -> ir::Value {
-        // Static type fast paths for known scalars (1 instruction, zero branching).
-        match operand {
-            Operand::Constant(Constant::Bool(_) | Constant::Int(_)) => {
-                let p = self.unpack_known_scalar(val);
-                return self.builder.ins().icmp_imm_s(IntCC::NotEqual, p, 0);
-            }
-            Operand::Constant(Constant::Float(_)) => {
-                let p = self.unpack_known_scalar(val);
-                let f = self
-                    .builder
-                    .ins()
-                    .bitcast(types::F64, MemFlagsData::new(), p);
-                let fzero = self.builder.ins().f64const(0.0);
-                return self.builder.ins().fcmp(FloatCC::NotEqual, f, fzero);
-            }
-            Operand::Constant(Constant::Null | Constant::OmittedArg) => {
-                return self.builder.ins().iconst(types::I8, 0);
-            }
-            Operand::Copy(place) | Operand::Move(place) => match self.static_place_ty(place) {
-                Some(RuntimeTy::Bool | RuntimeTy::Int) => {
-                    let p = self.unpack_known_scalar(val);
-                    return self.builder.ins().icmp_imm_s(IntCC::NotEqual, p, 0);
-                }
-                Some(RuntimeTy::Float) => {
-                    let p = self.unpack_known_scalar(val);
-                    let f = self
-                        .builder
-                        .ins()
-                        .bitcast(types::F64, MemFlagsData::new(), p);
-                    let fzero = self.builder.ins().f64const(0.0);
-                    return self.builder.ins().fcmp(FloatCC::NotEqual, f, fzero);
-                }
-                _ => {}
-            },
-            Operand::Constant(_) => {}
-        }
-
+    /// The truthiness of a boxed `Value` of unknown type as an `I8`.
+    fn lower_is_truthy_i8(&mut self, val: GcVal) -> ir::Value {
         // General path: inline immediate scalar checks (`null`, `omitted`, `bool`, `int`,
         // `float`) and delegate object layouts (strings, arrays, maps, bytes, bigints,
         // cells, instances, etc.) to leaf non-allocating `baml_rt_is_truthy`.
         let (obj_bb, merge_bb) = self.no_safepoint(|ns| {
             let (h, p) = ns.unpack_val(val);
-            let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
+            let tid = ns.type_id(h);
 
             let falsy_bb = ns.create_block();
             let chk_scalar_bb = ns.create_block();
@@ -3783,14 +3685,8 @@ impl<'a> FuncLowerer<'a, '_> {
             let merge_bb = ns.create_block();
             ns.append_block_param(merge_bb, types::I8);
 
-            let is_null =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, tid, i64::from(TruncatedTypeTag::NULL.raw()));
-            let is_omitted = ns.ins().icmp_imm_s(
-                IntCC::Equal,
-                tid,
-                i64::from(TruncatedTypeTag::OMITTED.raw()),
-            );
+            let is_null = ns.tid_is(tid, TruncatedTypeTag::NULL);
+            let is_omitted = ns.tid_is(tid, TruncatedTypeTag::OMITTED);
             let is_falsy_imm = ns.ins().bor(is_null, is_omitted);
             ns.ins()
                 .brif(is_falsy_imm, falsy_bb, &[], chk_scalar_bb, &[]);
@@ -3800,12 +3696,8 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().jump(merge_bb, &[false_b.into()]);
 
             ns.switch_to_block(chk_scalar_bb);
-            let is_bool =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, tid, i64::from(TruncatedTypeTag::BOOL.raw()));
-            let is_int =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, tid, i64::from(TruncatedTypeTag::INT.raw()));
+            let is_bool = ns.tid_is(tid, TruncatedTypeTag::BOOL);
+            let is_int = ns.tid_is(tid, TruncatedTypeTag::INT);
             let is_scalar = ns.ins().bor(is_bool, is_int);
             ns.ins().brif(is_scalar, scalar_bb, &[], chk_float_bb, &[]);
 
@@ -3814,9 +3706,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().jump(merge_bb, &[pay_nz.into()]);
 
             ns.switch_to_block(chk_float_bb);
-            let is_float =
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, tid, i64::from(TruncatedTypeTag::FLOAT.raw()));
+            let is_float = ns.tid_is(tid, TruncatedTypeTag::FLOAT);
             ns.ins().brif(is_float, float_bb, &[], obj_bb, &[]);
 
             ns.switch_to_block(float_bb);
@@ -3935,7 +3825,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.no_safepoint(|ns| {
             let (hdr, ptr) = ns.unpack_val(val);
-            let tid = ns.ins().band_imm_u(hdr, imm(TYPE_ID_MASK));
+            let tid = ns.type_id(hdr);
 
             let is_obj = ns.ins().icmp_imm_s(
                 IntCC::UnsignedGreaterThan,
@@ -4095,24 +3985,22 @@ impl<'a> FuncLowerer<'a, '_> {
         // `baml_rt_is_type` call and zero `___baml_types_table` load); all nominal,
         // union, container, and interface tests remain single-source-of-truth in Rust.
         if let TypeTest::Template(tmpl) = test {
-            match tmpl {
-                TyTemplate::Unknown => return Ok(self.builder.ins().iconst(types::I8, 1)),
-                TyTemplate::Never => return Ok(self.builder.ins().iconst(types::I8, 0)),
-                TyTemplate::Null | TyTemplate::Bool | TyTemplate::Int | TyTemplate::Float => {
-                    let expected = match tmpl {
-                        TyTemplate::Null => TruncatedTypeTag::NULL.raw(),
-                        TyTemplate::Bool => TruncatedTypeTag::BOOL.raw(),
-                        TyTemplate::Int => TruncatedTypeTag::INT.raw(),
-                        TyTemplate::Float => TruncatedTypeTag::FLOAT.raw(),
-                        _ => unreachable!(),
-                    };
-                    return Ok(self.no_safepoint(|ns| {
-                        let (vh, _) = ns.unpack_val(val);
-                        let tid = ns.ins().band_imm_u(vh, imm(TYPE_ID_MASK));
-                        ns.ins().icmp_imm_s(IntCC::Equal, tid, i64::from(expected))
-                    }));
+            let tag = match tmpl {
+                TyTemplate::Unknown | TyTemplate::Never => {
+                    let always = matches!(tmpl, TyTemplate::Unknown);
+                    return Ok(self.builder.ins().iconst(types::I8, i64::from(always)));
                 }
-                _ => {}
+                TyTemplate::Null => Some(TruncatedTypeTag::NULL),
+                TyTemplate::Bool => Some(TruncatedTypeTag::BOOL),
+                TyTemplate::Int => Some(TruncatedTypeTag::INT),
+                TyTemplate::Float => Some(TruncatedTypeTag::FLOAT),
+                _ => None,
+            };
+            if let Some(tag) = tag {
+                return Ok(self.no_safepoint(|ns| {
+                    let (vh, _) = ns.unpack_val(val);
+                    ns.has_tag(vh, tag)
+                }));
             }
         }
         let ty_arg = match test {
@@ -4278,8 +4166,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.jump_edge(cur_bb, *otherwise);
             }
             Terminator::Return => {
-                self.emit_leave_shielded_if_needed();
-                self.emit_restore_handling_ctx_if_needed();
+                self.emit_frame_exit();
                 match self.spec.ret_abi {
                     CallValAbi::Boxed => {
                         let ret_val = self.read_local_boxed(Local(0));
