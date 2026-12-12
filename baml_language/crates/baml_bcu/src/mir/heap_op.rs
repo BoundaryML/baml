@@ -548,6 +548,12 @@ impl InlineHeapOp {
                 compares_keys: false,
                 leaks_contents: false,
             }),
+            Self::Alloc(AllocHeapOp::ArrayFilled) => Some(HeapEscapeEffect {
+                keeps: &[],
+                returns: HeapEscapeReturn::FreshHolding(&[1]),
+                compares_keys: false,
+                leaks_contents: false,
+            }),
             Self::Alloc(AllocHeapOp::ArrayConcat | AllocHeapOp::BytesConcat) => {
                 Some(HeapEscapeEffect {
                     keeps: &[],
@@ -731,6 +737,9 @@ pub enum HeapEscapeReturn {
     /// Returns a fresh container holding `args[0]`'s contents plus the contents
     /// of each extra container argument index listed here.
     Fresh(&'static [usize]),
+    /// Returns a fresh container holding the arguments at these indices
+    /// themselves. `args[0]` is not a container.
+    FreshHolding(&'static [usize]),
 }
 
 /// Points-to / thread-locality effect of a modeled heap op (argument 0 is receiver).
@@ -803,7 +812,9 @@ mod tests {
                 for &idx in effect.keeps {
                     assert!(idx < op.value_arity(), "keeps index OOB on `{}`", op.name());
                 }
-                if let HeapEscapeReturn::Fresh(sources) = effect.returns {
+                if let HeapEscapeReturn::Fresh(sources) | HeapEscapeReturn::FreshHolding(sources) =
+                    effect.returns
+                {
                     for &idx in sources {
                         assert!(
                             idx < op.value_arity(),
@@ -824,7 +835,9 @@ mod tests {
                 for &idx in effect.keeps {
                     assert!(idx < op.value_arity(), "keeps index OOB on `{}`", op.name());
                 }
-                if let HeapEscapeReturn::Fresh(sources) = effect.returns {
+                if let HeapEscapeReturn::Fresh(sources) | HeapEscapeReturn::FreshHolding(sources) =
+                    effect.returns
+                {
                     for &idx in sources {
                         assert!(
                             idx < op.value_arity(),
