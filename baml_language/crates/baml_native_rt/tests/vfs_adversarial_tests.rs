@@ -5,6 +5,9 @@
 
 #![allow(clippy::unwrap_used)]
 
+// Links the definitions of the `baml_native_rt_*` hooks.
+extern crate bex2_runtime;
+
 use std::{
     io::{ErrorKind, SeekFrom},
     sync::atomic::{AtomicI64, AtomicU8, Ordering},
