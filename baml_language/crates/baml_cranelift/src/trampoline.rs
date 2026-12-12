@@ -371,18 +371,14 @@ fn restore_pinned_if_external(
 /// off its own frame pointer (`get_frame_pointer()`), writes them into the segment,
 /// calls the real `baml_rt_*` C function, restores the prior `(sp, pc, fp)`, and returns.
 pub(crate) fn build_anchor_stub(
+    stub: CraneliftFuncId,
     spec: &RuntimeCallSpec,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
     let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(
-            0,
-            spec.anchor_func_id
-                .expect("anchor stub has CraneliftFuncId")
-                .as_u32(),
-        ),
+        ir::UserFuncName::user(0, stub.as_u32()),
         spec.sig.clone(),
     );
 

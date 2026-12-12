@@ -7404,20 +7404,19 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
                 // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
                 // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
-                let native_rt = self
+                let async_await = self
                     .symbols
                     .runtime
-                    .native_abi
+                    .async_await
                     .as_ref()
-                    .expect("native_abi runtime symbols declared");
+                    .expect("async_await declared when an async rust function is reachable")
+                    .call_target();
                 let shielded_imm = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
-                let res_val = self.call_rt_pair(
-                    native_rt.async_await.call_target(),
-                    &[RtArg::Raw(op_ptr), RtArg::Raw(shielded_imm)],
-                );
+                let res_val =
+                    self.call_rt_pair(async_await, &[RtArg::Raw(op_ptr), RtArg::Raw(shielded_imm)]);
                 self.emit_exception_check(unwind);
                 self.builder.ins().jump(done_blk, &[res_val.as_block_arg()]);
 

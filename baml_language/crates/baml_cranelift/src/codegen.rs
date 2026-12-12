@@ -252,8 +252,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         });
     }
 
-    for (idx, spec) in anchor_specs.iter().enumerate() {
-        let stub_id = spec.anchor_func_id.expect("anchor spec has stub id");
+    for (idx, &(stub_id, _)) in anchor_specs.iter().enumerate() {
         jobs.push(ScheduledJob {
             cl_func_id: stub_id,
             weight: 2,
@@ -370,7 +369,8 @@ pub(crate) fn compile_program_with_isa_overrides(
                         )
                     }
                     CompileJob::AnchorStub(idx) => trampoline::build_anchor_stub(
-                        anchor_specs[*idx],
+                        anchor_specs[*idx].0,
+                        anchor_specs[*idx].1,
                         &symbols,
                         fb_ctx,
                         frontend_config,
