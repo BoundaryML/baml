@@ -653,6 +653,9 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_use(rt2);
         }
         Inst::Fence {} | Inst::Csdb {} => {}
+        Inst::PrfmPstl1Keep { rn } => {
+            collector.reg_use(rn);
+        }
         Inst::FpuMove32 { rd, rn } => {
             collector.reg_def(rd);
             collector.reg_use(rn);
@@ -2011,6 +2014,10 @@ impl Inst {
             }
             &Inst::Fence {} => {
                 format!("dmb ish")
+            }
+            &Inst::PrfmPstl1Keep { rn } => {
+                let rn = pretty_print_reg(rn);
+                format!("prfm pstl1keep, [{rn}]")
             }
             &Inst::Csdb {} => {
                 format!("csdb")

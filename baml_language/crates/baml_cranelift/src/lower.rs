@@ -7574,6 +7574,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(storage, i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap());
             let slot = ns.ins().iadd(data, byte_off);
+            // A hint only: ask for the slot's line for writing before the
+            // store. A push loop stores into consecutive 16-byte slots with a
+            // lock release and acquire between the stores, and when the slots
+            // are not in L1 the core then waits out each line miss in turn;
+            // the prefetch starts the miss ahead of the store.
+            ns.ins().prefetch_store(slot);
             if may_be_object {
                 ns.store_value_atomic(slot, 0, val);
             } else {

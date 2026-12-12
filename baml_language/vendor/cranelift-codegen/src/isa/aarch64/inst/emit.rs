@@ -2334,6 +2334,10 @@ impl MachInstEmit for Inst {
             &Inst::Fence {} => {
                 sink.put4(enc_dmb_ish()); // dmb ish
             }
+            &Inst::PrfmPstl1Keep { rn } => {
+                // PRFM (immediate), unsigned offset 0, prfop PSTL1KEEP (0b10000).
+                sink.put4(0xF980_0000 | (machreg_to_gpr(rn) << 5) | 0b10000);
+            }
             &Inst::Csdb {} => {
                 sink.put4(0xd503229f);
             }

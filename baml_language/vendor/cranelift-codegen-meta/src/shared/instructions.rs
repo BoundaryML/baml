@@ -1336,6 +1336,20 @@ pub(crate) fn define(
 
     ig.push(
         Inst::new(
+            "prefetch_store",
+            r#"
+        Hints that ``p`` is about to be stored to, so its cache line can be
+        fetched for writing ahead of the store. It has no effect on the
+        program's meaning, and targets without such a hint emit nothing.
+        "#,
+            &formats.unary,
+        )
+        .operands_in(&[Operand::new("p", iAddr)])
+        .other_side_effects(),
+    );
+
+    ig.push(
+        Inst::new(
             "get_frame_pointer",
             r#"
         Get the address in the frame pointer register.

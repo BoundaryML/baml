@@ -122,6 +122,18 @@ workspace so upstream formatting and lints stay isolated.
     instructions ignore the flags and stay sequentially consistent.
   - Emit tests for `ldsetab` and `ldclrlb`.
 
+## Patch 7: `prefetch_store` hint instruction
+
+- `vendor/cranelift-codegen-meta/src/shared/instructions.rs`
+  - New CLIF instruction `prefetch_store p`: a hint that `p` is about to be
+    stored to. No results, `other_side_effects` so it is neither removed nor
+    moved; it has no effect on the program's meaning.
+- `vendor/cranelift-codegen/src/isa/aarch64/{inst.isle,lower.isle,inst/mod.rs,inst/emit.rs}`
+  - Lowered to a new `MInst.PrfmPstl1Keep`, `prfm pstl1keep, [rn]`, with an
+    emit test checked against the system assembler (`f9800070`).
+- `vendor/cranelift-codegen/src/isa/{x64,s390x,riscv64,pulley_shared}/lower.isle`
+  - Lowered to nothing.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

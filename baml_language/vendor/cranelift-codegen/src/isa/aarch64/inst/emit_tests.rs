@@ -8070,6 +8070,11 @@ fn test_aarch64_binemit() {
     ));
 
     insns.push((Inst::Fence {}, "BF3B03D5", "dmb ish"));
+    insns.push((
+        Inst::PrfmPstl1Keep { rn: xreg(3) },
+        "700080F9",
+        "prfm pstl1keep, [x3]",
+    ));
 
     let flags = settings::Flags::new(settings::builder());
     let isa_flags = aarch64::settings::Flags::new(&flags, &aarch64::settings::builder());
