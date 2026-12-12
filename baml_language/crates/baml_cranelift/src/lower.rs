@@ -4665,28 +4665,13 @@ impl<'a> FuncLowerer<'a, '_> {
                     && eval_type_args.is_empty()
                     && let Some(rule_indices) = self.reach.interface_rules.get(&iface.name)
                 {
-                    let default_fid = {
-                        let (_, itd) = self.program.type_def(iface.name);
-                        if let LocalTypeDecl::Interface(idecl) = &itd.decl {
-                            idecl
-                                .methods
-                                .iter()
-                                .find(|m| m.name.as_str() == method.as_str())
-                                .and_then(|m| {
-                                    m.default.or_else(|| {
-                                        idecl.structural_default.as_ref().and_then(
-                                            |(_, methods)| {
-                                                methods
-                                                    .iter()
-                                                    .find(|(n, _)| n == &m.name)
-                                                    .map(|(_, fid)| *fid)
-                                            },
-                                        )
-                                    })
-                                })
-                        } else {
-                            None
-                        }
+                    let default_fid = match &self.program.type_def(iface.name).1.decl {
+                        LocalTypeDecl::Interface(idecl) => idecl
+                            .methods
+                            .iter()
+                            .find(|m| m.name.as_str() == method.as_str())
+                            .and_then(|m| idecl.method_default(m)),
+                        _ => None,
                     };
                     for &rule_idx in rule_indices {
                         let rule = &self.program.impl_rules[rule_idx].1;

@@ -544,17 +544,7 @@ pub(crate) fn prepare_static_metadata(
         let default_fn_indices: Vec<Option<u32>> = iface
             .methods
             .iter()
-            .map(|m| {
-                let def_fid = m.default.or_else(|| {
-                    iface.structural_default.as_ref().and_then(|(_, methods)| {
-                        methods
-                            .iter()
-                            .find(|(n, _)| n == &m.name)
-                            .map(|(_, fid)| *fid)
-                    })
-                });
-                def_fid.and_then(&mut intern_static_func)
-            })
+            .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
 
         let rule_indices = reach.interface_rules.get(&tid).into_iter().flatten();

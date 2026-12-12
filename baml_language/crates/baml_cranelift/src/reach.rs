@@ -1607,10 +1607,7 @@ impl<'a> ReachState<'a> {
             return;
         };
         if let Some(m) = iface.methods.iter().find(|m| m.name.as_str() == method)
-            && let Some(fid) = m.default.or_else(|| {
-                let (_, methods) = iface.structural_default.as_ref()?;
-                methods.iter().find(|(n, _)| n == &m.name).map(|(_, f)| *f)
-            })
+            && let Some(fid) = iface.method_default(m)
         {
             self.enqueue_func(fid);
             self.mark_needs_trampoline_top(fid);

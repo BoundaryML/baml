@@ -295,6 +295,20 @@ pub struct LocalInterfaceDecl {
     pub in_class_only: bool,
 }
 
+impl LocalInterfaceDecl {
+    /// The default implementation of `method`: its own default body, else the
+    /// structural default's.
+    pub fn method_default(&self, method: &LocalInterfaceMethod) -> Option<FuncId> {
+        method.default.or_else(|| {
+            let (_, methods) = self.structural_default.as_ref()?;
+            methods
+                .iter()
+                .find(|(n, _)| n == &method.name)
+                .map(|&(_, f)| f)
+        })
+    }
+}
+
 /// Runtime metadata for one field declared on an interface.
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct LocalInterfaceField {
