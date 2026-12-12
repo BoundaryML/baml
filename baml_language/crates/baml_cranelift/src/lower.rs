@@ -4265,6 +4265,37 @@ impl<'a> FuncLowerer<'a, '_> {
                         // BAML float comparison is reflexive (`NaN == NaN`) and
                         // total with `NaN` ordered above every number
                         // (`-inf < ... < +inf < NaN`), while `-0.0 == 0.0`.
+                        //
+                        // When one side is a constant number, only the other can
+                        // be `NaN`, and one IEEE compare whose unordered outcome
+                        // matches `NaN`'s place in that order gives the answer.
+                        let non_nan_const = |op: &Operand| matches!(op, Operand::Constant(Constant::Float(f)) if !f.is_nan());
+                        let single = if non_nan_const(right) {
+                            Some(match op {
+                                BinOp::Eq => FloatCC::Equal,
+                                BinOp::Ne => FloatCC::NotEqual,
+                                BinOp::Lt => FloatCC::LessThan,
+                                BinOp::Le => FloatCC::LessThanOrEqual,
+                                BinOp::Gt => FloatCC::UnorderedOrGreaterThan,
+                                BinOp::Ge => FloatCC::UnorderedOrGreaterThanOrEqual,
+                                _ => unreachable!(),
+                            })
+                        } else if non_nan_const(left) {
+                            Some(match op {
+                                BinOp::Eq => FloatCC::Equal,
+                                BinOp::Ne => FloatCC::NotEqual,
+                                BinOp::Lt => FloatCC::UnorderedOrLessThan,
+                                BinOp::Le => FloatCC::UnorderedOrLessThanOrEqual,
+                                BinOp::Gt => FloatCC::GreaterThan,
+                                BinOp::Ge => FloatCC::GreaterThanOrEqual,
+                                _ => unreachable!(),
+                            })
+                        } else {
+                            None
+                        };
+                        if let Some(cc) = single {
+                            return Ok(LoweredVal::Bool(self.builder.ins().fcmp(cc, l, r)));
+                        }
                         let l_nan = self.builder.ins().fcmp(FloatCC::Unordered, l, l);
                         let r_nan = self.builder.ins().fcmp(FloatCC::Unordered, r, r);
                         let cmp = match op {
