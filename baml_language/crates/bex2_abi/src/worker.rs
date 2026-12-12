@@ -38,69 +38,23 @@ use crate::{
     static_meta::WellKnownClass,
 };
 
-/// Allocates a minimal 0-field `ClassKind::RUST` sentinel [`ClassObject`] inside
-/// a dedicated [`bex2_heap_types::PackageArena`] registered on `heap`, used for
-/// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
-fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
-    let cls_size = class_alloc_size(0);
-    let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
-
-    let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
-    #[allow(clippy::ptr_as_ptr)]
-    let prefix =
-        ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
-    let cls_ptr = unsafe {
-        write_header(raw, ObjectLayout::Class);
-        (&raw mut (*prefix).field_count).write(0);
-        (&raw mut (*prefix).type_args).write(0);
-        (&raw mut (*prefix).kind).write(ClassKind::RUST);
-        (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(u64::from(TAG_OBJ_GENERIC.raw())));
-        (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
-        (&raw mut (*prefix).package).write(None);
-        (&raw mut (*prefix).namespace_path).write(None);
-        (&raw mut (*prefix).docstring).write(None);
-        (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
-        (&raw mut (*prefix).attrs).write(ClassAttributes {
-            description: None,
-            alias: None,
-            stream_done: false,
-            redact: false,
-            other: (),
-        });
-        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
-        let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
-        builder.register_object_drop(ptr.cast::<Object>());
-        ptr
-    };
-
-    let arena = builder.finish();
-    unsafe { heap.register_owned_arena(arena, None) };
-    cls_ptr
-}
-
-/// Allocates a minimal arena-owned [`ClassObject`] for a [`WellKnownClass`] when
-/// running bare Rust unit tests that did not materialize stdlib metadata.
-fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<ClassObject> {
-    let fields = wk.field_names();
+/// Allocates an arena-owned [`ClassObject`] with no package, docstring,
+/// methods or cleanup inside a dedicated [`bex2_heap_types::PackageArena`]
+/// registered on `heap`, with untyped (`Unknown`) `fields`.
+fn alloc_synthetic_class(
+    heap: &Heap,
+    name: &str,
+    namespace: Option<&str>,
+    kind: ClassKind,
+    type_tag: TypeTag,
+    fields: &[&str],
+) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(fields.len());
     let mut sizer = PackageArenaSizer::new();
     sizer.reserve_unsized_object::<ClassObject>(cls_size);
     let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
 
-    let (ns, name) = wk.baml_path();
-    let mut kind = ClassKind::empty();
-    if wk.is_panic() {
-        kind |= ClassKind::PANIC;
-    }
-    if wk.is_rust() {
-        kind |= ClassKind::RUST;
-    }
-    let field_count = u16::try_from(fields.len()).expect("well-known field count fits in u16");
-    // Synthetic non-colliding nominal tag above `CLASS_BASE`.
-    let synth_tag = TypeTag::from_raw(0x7FFF_FF00 + wk.index() as u64);
+    let field_count = u16::try_from(fields.len()).expect("synthetic field count fits in u16");
 
     let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
     #[allow(clippy::ptr_as_ptr)]
@@ -111,10 +65,11 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
         (&raw mut (*prefix).field_count).write(field_count);
         (&raw mut (*prefix).type_args).write(0);
         (&raw mut (*prefix).kind).write(kind);
-        (&raw mut (*prefix).type_tag).write(synth_tag);
+        (&raw mut (*prefix).type_tag).write(type_tag);
         (&raw mut (*prefix).name).write(SharedStr::from(name));
         (&raw mut (*prefix).package).write(None);
-        (&raw mut (*prefix).namespace_path).write(Some(SharedStr::from(ns)));
+        (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -154,6 +109,35 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
     let arena = builder.finish();
     unsafe { heap.register_owned_arena(arena, None) };
     cls_ptr
+}
+
+/// Allocates the 0-field `ClassKind::RUST` sentinel [`ClassObject`] used for
+/// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
+fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
+    alloc_synthetic_class(
+        heap,
+        "$rust_type",
+        None,
+        ClassKind::RUST,
+        TypeTag::from_raw(u64::from(TAG_OBJ_GENERIC.raw())),
+        &[],
+    )
+}
+
+/// Allocates a minimal arena-owned [`ClassObject`] for a [`WellKnownClass`] when
+/// running bare Rust unit tests that did not materialize stdlib metadata.
+fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<ClassObject> {
+    let (ns, name) = wk.baml_path();
+    let mut kind = ClassKind::empty();
+    if wk.is_panic() {
+        kind |= ClassKind::PANIC;
+    }
+    if wk.is_rust() {
+        kind |= ClassKind::RUST;
+    }
+    // Synthetic non-colliding nominal tag above `CLASS_BASE`.
+    let synth_tag = TypeTag::from_raw(0x7FFF_FF00 + wk.index() as u64);
+    alloc_synthetic_class(heap, name, Some(ns), kind, synth_tag, wk.field_names())
 }
 
 /// Process-wide callback registered by `bex2_runtime` to trace the intrusive chain

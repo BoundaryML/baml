@@ -143,14 +143,10 @@ impl HookStepOut {
     /// Populates `self` as a completed step returning `result` and returns [`HOOK_STEP_DONE`].
     #[inline]
     pub fn write_done(&mut self, result: Value) -> u8 {
-        self.state_or_result = result;
-        self.roots = Value::NULL;
-        self.fn_ptr = ptr::null();
-        self.argc = 0;
-        self.args = [Value::NULL; 2];
-        self.type_arg_count = 0;
-        self.pad = 0;
-        self.type_args_arr = Value::NULL;
+        *self = Self {
+            state_or_result: result,
+            ..Self::ZERO
+        };
         HOOK_STEP_DONE
     }
 
@@ -164,14 +160,15 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        self.state_or_result = Value::NULL;
-        self.roots = Value::NULL;
-        self.fn_ptr = fn_ptr;
-        self.argc = argc as u64;
-        self.args = args;
-        self.type_arg_count = type_arg_count as u64;
-        self.pad = 0;
-        self.type_args_arr = type_args_arr;
+        self.write_call(
+            Value::NULL,
+            Value::NULL,
+            fn_ptr,
+            args,
+            argc,
+            type_args_arr,
+            type_arg_count,
+        );
         HOOK_STEP_TAIL_CALL
     }
 
@@ -188,14 +185,16 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        self.state_or_result = state;
-        self.roots = roots;
-        self.fn_ptr = fn_ptr;
-        self.argc = argc as u64;
-        self.args = args;
-        self.type_arg_count = type_arg_count as u64;
-        self.pad = 0;
-        self.type_args_arr = type_args_arr;
+        *self = Self {
+            state_or_result: state,
+            roots,
+            fn_ptr,
+            argc: argc as u64,
+            args,
+            type_arg_count: type_arg_count as u64,
+            pad: 0,
+            type_args_arr,
+        };
         HOOK_STEP_CALL
     }
 }
