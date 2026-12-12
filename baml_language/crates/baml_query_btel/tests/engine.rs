@@ -2339,12 +2339,24 @@ async fn a_for_loop_leaves_its_functions_span_alone() {
     let Some(bex_vm_types::Object::Function(work)) = program.objects.get(work.raw()) else {
         panic!("expected a function");
     };
+    let calls: Vec<&Instruction> = work
+        .bytecode
+        .instructions
+        .iter()
+        .filter(|instruction| {
+            matches!(
+                instruction,
+                Instruction::Call { .. }
+                    | Instruction::CallHooked { .. }
+                    | Instruction::CallIndirect
+                    | Instruction::CallLocal { .. }
+                    | Instruction::VirtualCall { .. }
+            )
+        })
+        .collect();
     assert!(
-        work.bytecode
-            .instructions
-            .iter()
-            .any(|instruction| matches!(instruction, Instruction::InitInstance(_))),
-        "`work` builds the iterator itself, as `iter`'s copied body does: {:?}",
+        matches!(calls.as_slice(), [Instruction::CallHooked { .. }]),
+        "`iter` and `next` are copied into `work`, whose only call is to `step`: {:?}",
         work.bytecode.instructions
     );
     let project = tempfile::tempdir().unwrap();
