@@ -157,7 +157,8 @@ export function registerAnimated(WIDGETS, { shell, stepper, timers }) {
     let pc = 1;
     let i = 0;
     let total = 0;
-    let limit = NORMAL;
+    let limit = NORMAL; // the Worker field
+    let sampled = NORMAL; // what the last poll loaded into a register
     let asked = -1; // instructions executed since the request, -1 when there is none
     let parked = 0;
     let timer = null;
@@ -172,13 +173,14 @@ export function registerAnimated(WIDGETS, { shell, stepper, timers }) {
     const idle = () => say("<b>The loop never calls anything.</b> Once per iteration it loads one field through the pinned register and compares. That is the whole cost of being interruptible. Press the button to make the runtime want this task to stop.");
     const tick = () => {
       if (parked) {
-        if (--parked === 0) (limit = NORMAL), (pc = 1), (asked = -1), idle();
+        if (--parked === 0) (limit = NORMAL), (sampled = NORMAL), (pc = 1), (asked = -1), idle();
         return draw();
       }
       if (asked >= 0) asked++;
       if (pc === 1) total += i;
       if (pc === 2) i++;
-      if (pc === 4 && limit === STOP) pc = 7;
+      if (pc === 3) sampled = limit;
+      if (pc === 4 && sampled === STOP) pc = 7;
       else if (pc === 7) {
         parked = 7;
         say(`<b>Stopped, ${asked} instructions after the request.</b> The task is now paused at a place the compiler chose, so a stack map exists for it and the collector knows exactly which slots hold references. The runtime can collect, or run another task, then put the limit back and return.`);

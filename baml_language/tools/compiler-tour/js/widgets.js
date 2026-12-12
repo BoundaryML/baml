@@ -596,7 +596,7 @@ WIDGETS.simd = (el) => {
         }
       }
       if (!vDone && si % 4 === 1) {
-        for (let k = Math.max(0, vi - 16); k < vi; k++) B[k].className = "cell seen";
+        for (let k = Math.max(0, vi - 16); k < Math.min(vi, hay.length); k++) B[k].className = "cell seen";
         if (vi >= hay.length) vDone = true;
         else {
           const chunk = hay.slice(vi, vi + 16);

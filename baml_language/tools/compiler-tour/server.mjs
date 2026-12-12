@@ -98,6 +98,7 @@ function runClaude(prompt, { deep, timeoutMs }) {
         resolvePromise(out);
       }
     });
+    child.stdin.on("error", () => {}); // the CLI may exit before reading its input; the close handler reports that
     child.stdin.end(prompt);
   });
 }
