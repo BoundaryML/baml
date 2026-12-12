@@ -503,7 +503,8 @@ fn callee_of<'a>(
         return None;
     }
 
-    (!callee.reads_frame_types || substitutes(callee.body, &callee.frame)).then_some(callee)
+    (!callee.reads_frame_types || substitutes(ctx.impl_index, callee.body, &callee.frame))
+        .then_some(callee)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -843,7 +844,15 @@ fn type_argument(
     })
 }
 
-fn substitute_template(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) {
+/// `template` as the callee would evaluate it in a frame holding `frame`:
+/// frame references replaced, then every associated-type projection whose
+/// base and interface arguments became concrete reduced (see
+/// [`reduce_projections`]).
+fn substitute_template(
+    impl_index: &ImplIndex<'_>,
+    template: &mut TyTemplate,
+    frame: &[Option<TyTemplate>],
+) {
     template.replace_type_arg_refs(&mut |slot| {
         frame
             .get(slot as usize)
@@ -851,6 +860,84 @@ fn substitute_template(template: &mut TyTemplate, frame: &[Option<TyTemplate>]) 
             .flatten()
             .unwrap_or(TyTemplate::TypeArgRef(slot))
     });
+    reduce_projections(impl_index, template);
+}
+
+/// Replace each associated-type projection in `template` whose base and
+/// interface arguments are concrete with the type it reduces to. Returns
+/// whether no projection is left.
+///
+/// The replacement is the type the runtime computes when it evaluates the
+/// projection (`TyTemplate::substitute` through `RuntimeTypeContext::project`):
+/// [`ImplIndex::reduce_projection`] selects the same rule and instantiates the
+/// same binding. Inner projections reduce first, as the runtime realizes the
+/// base before projecting from it.
+fn reduce_projections(impl_index: &ImplIndex<'_>, template: &mut TyTemplate) -> bool {
+    match template {
+        TyTemplate::AssociatedTypeProjection {
+            base,
+            interface,
+            member,
+        } => {
+            let mut reduced = reduce_projections(impl_index, base);
+            for generic in &mut interface.generics {
+                reduced &= reduce_projections(impl_index, generic);
+            }
+            if !reduced {
+                return false;
+            }
+            let Ok(base) = RealizedTy::try_from((**base).clone()) else {
+                return false;
+            };
+            let Some(args) = interface
+                .generics
+                .iter()
+                .map(|g| RealizedTy::try_from(g.clone()).ok())
+                .collect::<Option<Vec<_>>>()
+            else {
+                return false;
+            };
+            let Some(ty) = impl_index.reduce_projection(&base, interface.name, &args, member)
+            else {
+                return false;
+            };
+            *template = TyTemplate::from(ty);
+            true
+        }
+        TyTemplate::List(inner) => reduce_projections(impl_index, inner),
+        TyTemplate::Map { key, value } => {
+            reduce_projections(impl_index, key) & reduce_projections(impl_index, value)
+        }
+        TyTemplate::Future(value, error) => {
+            reduce_projections(impl_index, value) & reduce_projections(impl_index, error)
+        }
+        TyTemplate::Union(members) | TyTemplate::Tuple(members) | TyTemplate::Class(_, members) => {
+            members
+                .iter_mut()
+                .fold(true, |all, m| reduce_projections(impl_index, m) & all)
+        }
+        TyTemplate::Interface(_, args, assoc) => {
+            let args_done = args
+                .iter_mut()
+                .fold(true, |all, a| reduce_projections(impl_index, a) & all);
+            assoc.iter_mut().fold(args_done, |all, (_, t)| {
+                reduce_projections(impl_index, t) & all
+            })
+        }
+        TyTemplate::Function {
+            params,
+            ret,
+            throws,
+        } => {
+            let params_done = params.iter_mut().fold(true, |all, p| {
+                reduce_projections(impl_index, &mut p.ty) & all
+            });
+            params_done
+                & reduce_projections(impl_index, ret)
+                & reduce_projections(impl_index, throws)
+        }
+        _ => true,
+    }
 }
 
 fn tests_a_frame_type(test: &TypeTest) -> bool {
@@ -861,7 +948,15 @@ fn tests_a_frame_type(test: &TypeTest) -> bool {
     reads
 }
 
-fn template_substitutes(template: &TyTemplate, frame: &[Option<TyTemplate>]) -> bool {
+/// Whether `template` reads the frame only in ways the splice can resolve:
+/// every frame slot it names is bound, and every projection reduces once the
+/// slots are replaced. A template that does not read the frame is copied as
+/// it is.
+fn template_substitutes(
+    impl_index: &ImplIndex<'_>,
+    template: &TyTemplate,
+    frame: &[Option<TyTemplate>],
+) -> bool {
     let mut reads = false;
     let mut all_bound = true;
     template.for_each_type_arg_ref(&mut |slot| {
@@ -871,10 +966,29 @@ fn template_substitutes(template: &TyTemplate, frame: &[Option<TyTemplate>]) -> 
             _ => all_bound = false,
         }
     });
-    !reads || (all_bound && !template.has_projection())
+    if !reads {
+        return true;
+    }
+    if !all_bound {
+        return false;
+    }
+    if !template.has_projection() {
+        return true;
+    }
+    let mut replaced = template.clone();
+    replaced.replace_type_arg_refs(&mut |slot| {
+        frame[slot as usize]
+            .clone()
+            .expect("every slot the template reads is bound")
+    });
+    reduce_projections(impl_index, &mut replaced)
 }
 
-fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
+fn substitutes(
+    impl_index: &ImplIndex<'_>,
+    body: &MirFunctionBody,
+    frame: &[Option<TyTemplate>],
+) -> bool {
     for block in &body.blocks {
         for stmt in &block.statements {
             if let StatementKind::Assign {
@@ -910,14 +1024,14 @@ fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
             } = &stmt.kind
             {
                 let mut replaced = template.clone();
-                substitute_template(&mut replaced, frame);
+                substitute_template(impl_index, &mut replaced, frame);
                 if !replaced.is_fully_concrete() {
                     return false;
                 }
             }
             let mut whole = true;
             for_each_statement_template(&stmt.kind, &mut |template| {
-                if whole && !template_substitutes(template, frame) {
+                if whole && !template_substitutes(impl_index, template, frame) {
                     whole = false;
                 }
             });
@@ -933,7 +1047,7 @@ fn substitutes(body: &MirFunctionBody, frame: &[Option<TyTemplate>]) -> bool {
             }
             let mut whole = true;
             for_each_terminator_template(term, &mut |template| {
-                if whole && !template_substitutes(template, frame) {
+                if whole && !template_substitutes(impl_index, template, frame) {
                     whole = false;
                 }
             });
@@ -1296,13 +1410,13 @@ fn splice(
                     ..
                 } = &mut stmt.kind
                 {
-                    substitute_template(template, &callee.frame);
+                    substitute_template(impl_index, template, &callee.frame);
                     if template.is_fully_concrete() {
                         *scoped_ty = None;
                     }
                 } else {
                     for_each_statement_template_mut(&mut stmt.kind, &mut |tmpl| {
-                        substitute_template(tmpl, &callee.frame);
+                        substitute_template(impl_index, tmpl, &callee.frame);
                     });
                 }
             }
@@ -1328,7 +1442,7 @@ fn splice(
             Some(term) => {
                 if callee.reads_frame_types {
                     for_each_terminator_template_mut(term, &mut |tmpl| {
-                        substitute_template(tmpl, &callee.frame);
+                        substitute_template(impl_index, tmpl, &callee.frame);
                     });
                 }
                 rewrite_locals_in_terminator(term, &local_map);
