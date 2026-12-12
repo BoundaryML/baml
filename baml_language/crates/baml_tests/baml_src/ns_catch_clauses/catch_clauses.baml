@@ -110,7 +110,7 @@ function cc_catch_all_panics_named(n: int) -> string throws never {
     } catch_all_panics (e) {
         NotFound => "not found",
         string => "string",
-        baml.errors.Panic => "panic",
+        baml.panics.Panic => "panic",
     };
     r.to_string()
 }
@@ -170,7 +170,7 @@ function cc_arm_throw_catch_then_catch() -> int throws never {
         _ => throw 42,
     } catch (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -187,7 +187,7 @@ function cc_arm_throw_catch_then_catch_all() -> int throws never {
         _ => throw 42,
     } catch_all (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -204,7 +204,7 @@ function cc_arm_throw_catch_then_catch_all_panics() -> int throws never {
         _ => throw 42,
     } catch_all_panics (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -221,7 +221,7 @@ function cc_arm_throw_catch_all_then_catch() -> int throws never {
         _ => throw 42,
     } catch (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -238,7 +238,7 @@ function cc_arm_throw_catch_all_then_catch_all() -> int throws never {
         _ => throw 42,
     } catch_all (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -255,7 +255,7 @@ function cc_arm_throw_catch_all_then_catch_all_panics() -> int throws never {
         _ => throw 42,
     } catch_all_panics (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -272,7 +272,7 @@ function cc_arm_throw_catch_all_panics_then_catch() -> int throws never {
         _ => throw 42,
     } catch (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -289,7 +289,7 @@ function cc_arm_throw_catch_all_panics_then_catch_all() -> int throws never {
         _ => throw 42,
     } catch_all (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -306,7 +306,7 @@ function cc_arm_throw_catch_all_panics_then_catch_all_panics() -> int throws nev
         _ => throw 42,
     } catch_all_panics (replacement) {
         int => 7,
-        baml.errors.Panic => -1,
+        baml.panics.Panic => -1,
     }
 }
 
@@ -512,7 +512,7 @@ function cc_named_panic_or_wildcard(n: int) -> string throws never {
     cc_or_pattern_source(n) catch (e) {
         baml.panics.IndexOutOfBounds | _ => "accepted",
     } catch (outer) {
-        baml.errors.Panic => "propagated",
+        baml.panics.Panic => "propagated",
     }
 }
 
@@ -520,7 +520,7 @@ function cc_wildcard_or_named_panic(n: int) -> string throws never {
     cc_or_pattern_source(n) catch_all (e) {
         _ | baml.panics.IndexOutOfBounds => "accepted",
     } catch (outer) {
-        baml.errors.Panic => "propagated",
+        baml.panics.Panic => "propagated",
     }
 }
 

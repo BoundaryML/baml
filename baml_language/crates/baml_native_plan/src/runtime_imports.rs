@@ -312,19 +312,24 @@ runtime_imports! {
         (Ptr, Ptr, Ptr, Value, Value, Ptr) -> (I8), RESUMABLE, Always;
     DispatchBinaryOp = "baml_rt_dispatch_binary_op_start" (Ptr, Ptr, I64, Value, Value, Ptr) -> (I8),
         RESUMABLE, Always;
-    DeepCopy = "baml_rt_deep_copy" (Ptr, Value, Ptr) -> (), GC, Always;
+    DeepCopy = "baml_rt_deep_copy" (Ptr, Value, Ptr) -> (), GC_THROW, Always;
     IsTruthy = "baml_rt_is_truthy" (Value) -> (I8), NONE, Always;
     IsType = "baml_rt_is_type" (Ptr, Value, Ptr) -> (I8), NONE, Always;
     EvalTypeTemplate = "baml_rt_eval_type_template" (Ptr, Usize, Ptr, Usize, Ptr) -> (), GC, Always;
     CurrentPackage = "baml_rt_current_package" (Ptr, Usize, Ptr) -> (), GC_THROW, Always;
     /// Returns the callee's trampoline address and writes the argument and
     /// type-argument arrays.
-    CallAnyPrepare = "baml_rt_call_any_prepare" (Ptr, Value, Value, Ptr, Ptr) -> (Ptr),
+    CallAnyPrepare = "baml_rt_call_any_prepare" (Ptr, Value, Value, Ptr) -> (Ptr),
         GC_THROW, Always;
-    ArrayRawSlice = "baml_rt_array_raw_slice" (Value, Ptr) -> (Ptr), NONE, Always;
+    /// As `CallAnyPrepare`, for an indirect call whose arguments are remapped
+    /// by an encoded `CallLayout` (`reach::encode_call_layout`).
+    CallValuePrepare = "baml_rt_call_value_prepare" (Ptr, Value, Ptr, Usize, Ptr, Usize, Ptr)
+        -> (Ptr), GC_THROW, Always;
     CallAnyCheckRet = "baml_rt_call_any_check_ret" (Ptr, Value, Value) -> (), GC_THROW, Always;
     AllocRealizedFunc = "baml_rt_alloc_realized_func" (Ptr, Ptr, Ptr, Usize, Ptr) -> (), GC, Always;
-    CallableTypeArgs = "baml_rt_callable_type_args" (Ptr, Ptr, Usize) -> (Usize), NONE, Always;
+    /// Returns the address of the callee's bound type arguments (in the
+    /// worker's `call_args`) and writes their count.
+    CallableTypeArgs = "baml_rt_callable_type_args" (Ptr, Value, Ptr) -> (Ptr), NONE, Always;
     MakeVirtualFunc = "baml_rt_make_virtual_func"
         (Ptr, Value, Ptr, Ptr, Usize, I32, Ptr, Usize, Ptr) -> (), GC_THROW, Always;
     MakeVirtualBoundMethod = "baml_rt_make_virtual_bound_method"

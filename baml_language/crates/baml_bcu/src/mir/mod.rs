@@ -650,6 +650,22 @@ pub enum StatementKind {
     Nop,
 }
 
+impl StatementKind {
+    /// Whether this is the `trace.hidden` hook: all it does is leave the
+    /// running frame out of the trace, so a function with no other hook means
+    /// the same copied into its caller without it. The copy must drop it, or
+    /// it would hide the caller.
+    pub fn is_hidden_trace_hook(&self) -> bool {
+        matches!(
+            self,
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::BuiltinTraceHook(BuiltinTraceHook::Hidden),
+                ..
+            }
+        )
+    }
+}
+
 // ============================================================================
 // Terminator
 // ============================================================================

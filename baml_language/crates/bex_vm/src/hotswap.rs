@@ -671,6 +671,7 @@ impl BexVm {
     /// own body. Installs nothing: the patch waits on this VM, previewed, for
     /// its initializers and [`Self::hotswap_queue`]. Returns how many
     /// initializers it has.
+    #[allow(clippy::too_many_arguments)]
     pub fn hotswap_prepare_patch(
         &mut self,
         live: HeapPtr,
@@ -679,6 +680,7 @@ impl BexVm {
         applied: &DeclFingerprints,
         fingerprints: &DeclFingerprints,
         dependencies: &IndexMap<String, HeapPtr>,
+        mount_digests: &[(baml_linker_types::Digest, HeapPtr)],
     ) -> Result<usize, Vec<String>> {
         let vm = self;
         let classification = classify(baseline, fingerprints);
@@ -732,6 +734,7 @@ impl BexVm {
             patched,
             LoadTarget::Patch(&plan),
             &artifact.emitted,
+            mount_digests,
             &commits,
         )
         .map_err(|error| {

@@ -41,6 +41,7 @@ fn empty_module(meta: &BcuMeta) -> BcuModule {
         dependencies: Vec::new(),
         files: vec!["main.baml".to_owned()],
         file_line_starts: vec![vec![0]],
+        foreign_file_owners: Vec::new(),
         type_defs: SymbolTable::new(),
         globals: SymbolTable::new(),
         funcs: SymbolTable::new(),

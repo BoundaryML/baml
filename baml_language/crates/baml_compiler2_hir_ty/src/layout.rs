@@ -23,10 +23,10 @@ use baml_compiler2_hir::{
 use baml_type::{DeclName, Interface, ParamTy, Ty};
 
 use crate::extern_loc::{
-    AliasRef, ClassRef, ClassRowBody, EnumRef, InterfaceRef, extern_alias_loc, extern_alias_row,
-    extern_class_loc, extern_class_row, extern_enum_row, extern_interface_loc,
-    extern_interface_row, mounted_alias_loc, mounted_class_loc, mounted_enum_loc,
-    mounted_interface_loc,
+    AliasRef, ClassRef, ClassRowBody, EnumRef, ImplRef, InterfaceRef, extern_alias_loc,
+    extern_alias_row, extern_class_loc, extern_class_row, extern_enum_row, extern_impl_row,
+    extern_interface_loc, extern_interface_row, mounted_alias_loc, mounted_class_loc,
+    mounted_enum_loc, mounted_interface_loc,
 };
 
 // ── Head → ref ───────────────────────────────────────────────────────────────
@@ -353,7 +353,7 @@ pub fn class_media<'db>(
     .then_some(baml_type::MediaKind::Generic)
 }
 
-/// The `baml.errors.Panic` marker interface head, if the `baml` package is installed.
+/// The `baml.panics.Panic` marker interface head, if the `baml` package is installed.
 pub fn panic_interface_head(db: &dyn baml_compiler2_hir::Db) -> Option<DeclName> {
     DeclName::of_lang_item(
         baml_compiler2_hir::package::lang_roots(db),
@@ -403,7 +403,7 @@ fn class_in_body_impl_for<'db>(
 }
 
 /// Whether `class` is a panic class: true iff the class's own declaration
-/// carries an in-body `implements baml.errors.Panic {}` (or its `.bmeta` row
+/// carries an in-body `implements baml.panics.Panic {}` (or its `.bmeta` row
 /// records `is_panic: true` for imported classes).
 ///
 /// Checking this depends solely on the class's own declaration (never on global
@@ -472,12 +472,44 @@ pub fn is_cleanup_finalizer<'db>(
     class_cleanup_method(db, class) == Some(function)
 }
 
+/// Whether `interface` is `baml.Cleanup`.
+pub fn interface_is_cleanup<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: InterfaceRef<'db>,
+) -> bool {
+    cleanup_interface_head(db).is_some_and(|head| interface_head(db, interface) == head)
+}
+
+/// Whether `impl_block` implements `baml.Cleanup` (source or external `.bmeta`).
+pub fn impl_is_cleanup<'db>(db: &'db dyn baml_compiler2_hir::Db, impl_block: ImplRef<'db>) -> bool {
+    let Some(cleanup_head) = cleanup_interface_head(db) else {
+        return false;
+    };
+    match impl_block {
+        DeclRef::Source(impl_loc) => {
+            let file = impl_loc.file(db);
+            let pkg = baml_compiler2_hir::file_package::file_package(db, file);
+            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg.root);
+            let block = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
+            crate::interfaces::resolve_ref_to_interface_name(
+                db,
+                &block.type_refs,
+                block.interface_target,
+                pkg_items,
+                &pkg.namespace_path,
+            )
+            .is_some_and(|target| target == cleanup_head)
+        }
+        DeclRef::External(ext_impl) => extern_impl_row(db, ext_impl).interface.name == cleanup_head,
+    }
+}
+
 /// Whether the class named `head` is a panic class.
 pub fn class_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     class_ref_of(db, head).is_some_and(|class| class_is_panic(db, class))
 }
 
-/// Whether `interface` is `baml.errors.Panic` or transitively `requires` it.
+/// Whether `interface` is `baml.panics.Panic` or transitively `requires` it.
 pub fn interface_is_panic<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     interface: InterfaceRef<'db>,
@@ -490,7 +522,7 @@ pub fn interface_is_panic<'db>(
         .any(|req| interface_head(db, req) == panic_head)
 }
 
-/// Whether the interface named `head` is `baml.errors.Panic` or transitively `requires` it.
+/// Whether the interface named `head` is `baml.panics.Panic` or transitively `requires` it.
 pub fn interface_head_is_panic(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
     interface_ref_of(db, head).is_some_and(|iface| interface_is_panic(db, iface))
 }

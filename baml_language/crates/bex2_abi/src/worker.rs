@@ -9,7 +9,7 @@ use std::{
     ops::{Deref, DerefMut},
     ptr::{self, NonNull},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, Mutex, OnceLock, PoisonError, RwLock,
         atomic::{AtomicBool, AtomicPtr, Ordering},
     },
 };
@@ -246,6 +246,9 @@ pub struct Runtime {
     synthetic_well_known_lock: Mutex<()>,
     anonymous_rust_class: ThinPtr<ClassObject>,
     synthetic_closure_fns: Mutex<HashMap<(u32, u32), ThinPtr<RawFunctionObject>>>,
+    /// Optional per-runtime CLI `argv` override configured by embedders or
+    /// `cli_entry`; falls back to `std::env::args()` when `None`.
+    argv: RwLock<Option<Vec<String>>>,
 }
 
 #[inline]
@@ -317,6 +320,7 @@ impl Runtime {
             synthetic_well_known_lock: Mutex::new(()),
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
+            argv: RwLock::new(None),
         });
 
         let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();
@@ -363,6 +367,27 @@ impl Runtime {
             *slot = grown.into_boxed_slice();
         }
         (slot.as_mut_ptr(), slot.len())
+    }
+
+    /// Configures the CLI `argv` list owned by this [`Runtime`], read by
+    /// `baml.sys.argv()`.
+    pub fn set_argv(&self, args: Vec<String>) {
+        *self.argv.write().unwrap_or_else(PoisonError::into_inner) = Some(args);
+    }
+
+    /// Returns this [`Runtime`]'s configured CLI `argv`, falling back to
+    /// `std::env::args().collect()` when [`Runtime::set_argv`] has not been called.
+    pub fn argv(&self) -> Vec<String> {
+        if let Some(args) = self
+            .argv
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_ref()
+        {
+            args.clone()
+        } else {
+            std::env::args().collect()
+        }
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
@@ -600,6 +625,14 @@ pub struct WorkerRuntimeHeader {
     pub fuel: i32,
     /// Explicit alignment padding (`OSWorker` offset +268).
     pub _pad1: u32,
+    /// Arguments and type arguments of the indirect call this worker is about to make
+    /// (`OSWorker` offset +272; last, because a `Vec` is pointer-sized and so differs
+    /// between targets).
+    ///
+    /// Not GC-traced: compiled code passes pointers into it straight to a trampoline, which
+    /// loads every argument before it can allocate, suspend, or make another call. Living
+    /// outside the GC heap, it may hold `Value::OMITTED`.
+    pub call_args: Vec<Value>,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -753,7 +786,12 @@ const _: () = assert!(OS_WORKER_RESUME_VALUE_OFFSET == 240);
 const _: () = assert!(OS_WORKER_TOP_FP_OFFSET == 256);
 const _: () = assert!(OS_WORKER_FUEL_OFFSET == 264);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);
+// `call_args` (a `Vec`) is last and is the only target-dependent part.
+const _: () = assert!(offset_of!(WorkerRuntimeHeader, call_args) == 224);
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 256);
+#[cfg(target_pointer_width = "32")]
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 240);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -822,6 +860,7 @@ impl OSWorker {
             top_fp: Word64::new(0),
             fuel: 0,
             _pad1: 0,
+            call_args: Vec::new(),
         };
         (heap, safepoint, ext)
     }

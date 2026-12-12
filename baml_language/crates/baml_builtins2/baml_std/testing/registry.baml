@@ -654,7 +654,7 @@ function _testset_child(
                 ),
                 ts.runner,
             ) catch_all (e) {
-                baml.errors.Panic => {
+                baml.panics.Panic => {
                     expansion_failed = true;
                     root._expansion_error_report(ts.name)
                 },
@@ -724,7 +724,7 @@ function _testset_child_selected(
                 ),
                 ts.runner,
             ) catch_all (e) {
-                baml.errors.Panic => {
+                baml.panics.Panic => {
                     expansion_failed = true;
                     root._expansion_error_report(ts.name)
                 },
@@ -1228,7 +1228,7 @@ function _run_body(body: TestBody) -> RunReport throws never {
                 message: p.message,
             }
         },
-        baml.errors.Panic => {
+        baml.panics.Panic => {
             RunReport {
                 outcome: "fail",
                 duration_ms: 0,
@@ -1260,8 +1260,12 @@ function _run_test(body: TestBody, runner: TestRunner?, timeout_ms: int) -> Test
             let timer: baml.future.Future<RunReport, never> = spawn {
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(timeout_ms));
                 // Read before the race cancels the body: where it is stuck,
-                // and every task it is waiting on.
-                let report = baml.future._task_report(work._id());
+                // and every task it is waiting on. Guard with `catch_all_panics`
+                // so native/non-host runtimes that panic with `HostUnavailable`
+                // still surface the timeout message.
+                let report = baml.future._task_report(work._id()) catch_all_panics (_) {
+                    _ => "",
+                };
                 let stuck = if (report == "") { "" } else { "\n" + report };
                 RunReport {
                     outcome: "fail",
@@ -1576,7 +1580,7 @@ function _collect_subtree_names_layered(
         cli_exclude,
     ) catch_all (e) {
         let err: InvalidTestName => throw err,
-        baml.errors.Panic => {
+        baml.panics.Panic => {
             let sentinel = ts.name + "::(failed to expand)";
             if (
                 root._leaf_selected_layered(

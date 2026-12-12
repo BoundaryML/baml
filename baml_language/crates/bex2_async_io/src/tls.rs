@@ -11,7 +11,21 @@ use std::{
 
 use hyper::rt::{Read, ReadBuf, ReadBufCursor, Write};
 use rustls::{ClientConfig, ClientConnection, Connection, ServerConfig, ServerConnection};
-use rustls_pki_types::ServerName;
+use rustls_pki_types::{InvalidDnsNameError, ServerName};
+
+/// Builds a rustls [`ServerName`] from a URL host string, stripping RFC 3986
+/// square brackets around IPv6 literals (e.g., `"[::1]"` -> `::1`).
+///
+/// # Errors
+/// Returns [`InvalidDnsNameError`] if the unbracketed host is neither a valid
+/// DNS name nor an IP address literal.
+pub fn server_name_from_host(host: &str) -> Result<ServerName<'static>, InvalidDnsNameError> {
+    let unbracketed = host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host);
+    ServerName::try_from(unbracketed.to_owned())
+}
 
 /// Asynchronous TLS stream wrapping any [`hyper::rt::Read`] + [`hyper::rt::Write`]
 /// transport with a heap-boxed sans-IO [`rustls::Connection`].
@@ -378,6 +392,52 @@ impl<S: Read + Write + Unpin> Write for TlsStream<S> {
             Poll::Ready(Ok(())) => Pin::new(&mut this.io).poll_shutdown(cx),
             Poll::Ready(Err(e)) => Poll::Ready(Err(e)),
             Poll::Pending => Poll::Pending,
+        }
+    }
+}
+
+/// Transport stream that is either plaintext `S` or TLS-wrapped [`TlsStream<S>`].
+pub enum MaybeTlsStream<S> {
+    Plain(S),
+    Tls(Box<TlsStream<S>>),
+}
+
+impl<S: Read + Write + Unpin> Read for MaybeTlsStream<S> {
+    fn poll_read(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: ReadBufCursor<'_>,
+    ) -> Poll<Result<(), io::Error>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
+            Self::Tls(s) => Pin::new(&mut **s).poll_read(cx, buf),
+        }
+    }
+}
+
+impl<S: Read + Write + Unpin> Write for MaybeTlsStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<Result<usize, io::Error>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
+            Self::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf),
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_flush(cx),
+            Self::Tls(s) => Pin::new(&mut **s).poll_flush(cx),
+        }
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Result<(), io::Error>> {
+        match self.get_mut() {
+            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
+            Self::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx),
         }
     }
 }

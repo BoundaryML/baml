@@ -11,7 +11,6 @@ use std::{
 use baml_base::{Dependency, Name, SourceRootKind};
 use baml_bcu::{BcuMeta, FuncId, FuncKey, mir::OptLevel};
 use baml_compiler_diagnostics::Severity;
-use baml_compiler2_hir::package::{edge_table, lang_roots};
 use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
 use baml_compiler2_mir::lower_package_local;
 use baml_cranelift::{
@@ -757,6 +756,64 @@ function main_test() -> string throws never {
     let expected = "root_alive|root_alive|777|30|5|915|11175";
     assert_eq!(out_checked, expected);
     assert_eq!(out_release, expected);
+}
+
+/// Indirect calls that skip an optional argument or carry bound type arguments,
+/// with a collection on every allocation.
+#[test]
+fn e2e_gc_stress_indirect_calls_with_omitted_and_type_args() {
+    let src = r#"
+class Tools {
+    prefix string,
+    function greet(self, name: string, punct: string = "!") -> string throws never {
+        `${self.prefix} ${name}${punct}`
+    }
+}
+
+function greet(name: string, greeting: string = "Hello", punct: string = "!") -> string throws never {
+    `${greeting}, ${name}${punct}`
+}
+
+function tag<T>(x: T | string, punct: string = "!") -> string throws never {
+    let kind = match (x) {
+        let t: T => "T",
+        _ => "other",
+    };
+    `${kind}${punct}`
+}
+
+function main_test() -> string {
+    let acc: string[] = [];
+    let tools = Tools { prefix: "Hey" };
+    let named: (name: string, punct?: string) -> string throws never = greet;
+    let typed: (x: int | string, punct?: string) -> string throws never = tag<int>;
+    for (let i in [1, 2, 3]) {
+        acc.push(reflect.call_any<string, never>(greet, { "name": `a${i}`, "punct": "?" }));
+        acc.push(reflect.call_any<string, never>(tools.greet, { "name": `b${i}` }));
+        acc.push(named(`c${i}`));
+        acc.push(typed(i) + typed("s", punct = "."));
+        acc.push(reflect.call_any<string, never>(typed, { "x": i }));
+    }
+    acc.join("|")
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Checked,
+            ..CompileOptions::default()
+        },
+    );
+    assert_eq!(
+        out,
+        "Hello, a1?|Hey b1!|Hello, c1!|T!other.|T!|\
+         Hello, a2?|Hey b2!|Hello, c2!|T!other.|T!|\
+         Hello, a3?|Hey b3!|Hello, c3!|T!other.|T!"
+    );
 }
 
 // ============================================================================
@@ -2728,12 +2785,12 @@ fn e2e_user_panic_interface_parity() {
 class MyPanic {
     code: int,
     msg: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class BoxPanic<T> {
     value: T,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -2787,20 +2844,20 @@ function main() -> string throws never {
         let p: MyPanic => p.code
     };
 
-    // 3. User panic CAUGHT by `catch (e) { baml.errors.Panic => ... }` and `catch_all_panics (_)`.
+    // 3. User panic CAUGHT by `catch (e) { baml.panics.Panic => ... }` and `catch_all_panics (_)`.
     let c3_iface = throw_my_panic(31) catch (e) {
-        baml.errors.Panic => 31
+        baml.panics.Panic => 31
     };
     let c3_cap = throw_my_panic(32) catch_all_panics (e) {
         _ => 32
     };
 
-    // 4. Regular error NOT caught by `baml.errors.Panic`, CAUGHT by `catch (_)`.
+    // 4. Regular error NOT caught by `baml.panics.Panic`, CAUGHT by `catch (_)`.
     let c4 = {
         {
             throw_my_error()
         } catch (e) {
-            baml.errors.Panic => -1
+            baml.panics.Panic => -1
         }
     } catch (e) {
         _ => 44
@@ -2817,21 +2874,21 @@ function main() -> string throws never {
         let bp: BoxPanic<int> => bp.value
     };
     let c5_iface = throw_box_panic(52) catch (e) {
-        baml.errors.Panic => 52
+        baml.panics.Panic => 52
     };
 
-    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.errors.Panic`.
+    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.panics.Panic`.
     let c6_div0 = divide(1, 0) catch (e) {
-        baml.errors.Panic => 61
+        baml.panics.Panic => 61
     };
     let c6_oob = oob() catch (e) {
-        baml.errors.Panic => 62
+        baml.panics.Panic => 62
     };
     let c6_sys = {
         baml.sys.panic("sys_boom");
         0
     } catch (e) {
-        baml.errors.Panic => 63
+        baml.panics.Panic => 63
     };
     let cancel_fut = spawn {
         baml.sys.sleep(baml.time.Duration.from_seconds(10));
@@ -2839,7 +2896,7 @@ function main() -> string throws never {
     };
     cancel_fut.cancel();
     let c6_cancel = (await cancel_fut) catch (e) {
-        baml.errors.Panic => 64
+        baml.panics.Panic => 64
     };
 
     // 7. `spawn { throw MyPanic }` + `await` propagates as panic, and `all_settled` captures Panicked.
@@ -3009,7 +3066,6 @@ fn e2e_bep092_rust_workspace_real_abi() {
     use baml_rust_workspace::{
         CodegenOptions, RuntimeDepSpec, generate_workspace, sync_workspace_to_disk,
     };
-    use baml_type::wire::Locator;
 
     let src = r#"
 enum Mode {
@@ -3187,30 +3243,15 @@ function run_entry() -> string throws never {
             .as_ref()
             .expect("lower native_pkg BCU")
             .clone();
-        let lang_map = lang_roots(&db);
-        let mut slot_roots = Vec::with_capacity(root_bcu.dependencies.len() + 1);
-        slot_roots.push(native_pkg);
-        let mut dep_metas = Vec::with_capacity(root_bcu.dependencies.len());
-        for loc in &root_bcu.dependencies {
-            let dep_root = match loc {
-                Locator::Prelude(lp) => lang_map.get(*lp).expect("prelude root"),
-                Locator::Direct { edge, .. } => edge_table(&db, native_pkg)
-                    .iter()
-                    .find(|(e, _)| e == edge)
-                    .map(|(_, r)| *r)
-                    .expect("direct edge"),
-                Locator::Transitive { via, edge } => {
-                    let via_root = slot_roots[via.0 as usize];
-                    edge_table(&db, via_root)
-                        .iter()
-                        .find(|(e, _)| e == edge)
-                        .map(|(_, r)| *r)
-                        .expect("transitive edge")
-                }
-            };
-            slot_roots.push(dep_root);
-            dep_metas.push(export_interface(&db, dep_root));
-        }
+        let resolver =
+            baml_compiler2_mir::BcuResolver::new(&db, native_pkg, &root_bcu).expect("BcuResolver");
+        let dep_metas: Vec<BcuMeta> = (0..root_bcu.dependencies.len())
+            .map(|idx| {
+                let slot = baml_type::wire::DepSlot::of_dependency_index(idx);
+                let dep_root = resolver.resolve_slot(slot).expect("resolved dep slot");
+                export_interface(&db, dep_root)
+            })
+            .collect();
 
         let pkg_name = Viewpoint::user_facing(&db, workspace)
             .display_label(native_pkg)
@@ -5559,7 +5600,7 @@ fn e2e_reflect_generic_hooks_cleanup_panic_and_nested_json() {
     // Native Cranelift E2E coverage for Wave 1-C invariants:
     // - NB-25: `reflect.Type.of<T>()` + `x is T` inside ALL 5 runtime hooks on
     //   a generic class (`ToString`, `ToJson`, `Equals`, `Hash`, `Cleanup`)
-    // - NB-43: `Cleanup` hook on a `baml.errors.Panic` class preserves panic tag
+    // - NB-43: `Cleanup` hook on a `baml.panics.Panic` class preserves panic tag
     // - NB-46: nested generic `Envelope<Tag>` structural `baml.json.to` +
     //   generic `parse<T>` wrapper (`JsonDecode` / `JsonTo` type-arg plumbing)
     let src = r#"
@@ -5633,11 +5674,11 @@ class PanicResource<T> {
     code: int,
     log: Log,
 
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 
     implements baml.Cleanup {
         function cleanup(self) -> void throws never {
-            let is_p = self is baml.errors.Panic;
+            let is_p = self is baml.panics.Panic;
             self.log.entries.push(`panic_clean:${is_p}:${ty_tag<T>()}:${self.code}`);
         }
     }
@@ -6754,7 +6795,7 @@ function main_test() -> string throws never {
         reflect.errors.CompilationError => true,
     };
 
-    // 3. Forged kind-view receiver panics cleanly (catchable as `baml.errors.Panic`).
+    // 3. Forged kind-view receiver panics cleanly (catchable as `baml.panics.Panic`).
     let forged_panicked = {
         let cls = match (reflect.Type.of<User>().as_class()) {
             let c: reflect.Class => c,
@@ -6764,7 +6805,7 @@ function main_test() -> string throws never {
         let _ = cls.fields();
         false
     } catch (e) {
-        baml.errors.Panic => true,
+        baml.panics.Panic => true,
     };
 
     `${imp_explicit}:${imp_assoc}:${imp_blanket}:${imp_hash}:${imp_any}:${imp_iface_self}|${baml_ok}:${valid_tree}:${reject_unknown}:${reject_iface}:${reject_null}:${reject_bytes}|${forged_panicked}`
@@ -7862,47 +7903,47 @@ function main_test() -> string {
 
     let c = C.type().as_class() ?? throw "c";
     c._ty = bad_ty;
-    let c_panics = { let _ = c.fields(); false } catch (e) { baml.errors.Panic => true };
-    let c_name_panics = { let _ = c.name(); false } catch (e) { baml.errors.Panic => true };
+    let c_panics = { let _ = c.fields(); false } catch (e) { baml.panics.Panic => true };
+    let c_name_panics = { let _ = c.name(); false } catch (e) { baml.panics.Panic => true };
 
     let en = E.type().as_enum() ?? throw "e";
     en._ty = bad_ty;
-    let e_panics = { let _ = en.values(); false } catch (e) { baml.errors.Panic => true };
+    let e_panics = { let _ = en.values(); false } catch (e) { baml.panics.Panic => true };
 
     let u = reflect.Type.of<int | string>().as_union() ?? throw "u";
     u._ty = bad_ty;
-    let u_panics = { let _ = u.member_types(); false } catch (e) { baml.errors.Panic => true };
+    let u_panics = { let _ = u.member_types(); false } catch (e) { baml.panics.Panic => true };
 
     let l = reflect.Type.of<"hi">().as_literal() ?? throw "l";
     l._ty = bad_ty;
-    let l_panics = { let _ = l.value(); false } catch (e) { baml.errors.Panic => true };
+    let l_panics = { let _ = l.value(); false } catch (e) { baml.panics.Panic => true };
 
     let a = reflect.Type.of<int[]>().as_array() ?? throw "a";
     a._ty = bad_ty;
-    let a_panics = { let _ = a.element_type(); false } catch (e) { baml.errors.Panic => true };
+    let a_panics = { let _ = a.element_type(); false } catch (e) { baml.panics.Panic => true };
 
     let m = reflect.Type.of<map<string, int>>().as_map() ?? throw "m";
     m._ty = bad_ty;
-    let m_panics = { let _ = m.key_type(); false } catch (e) { baml.errors.Panic => true };
+    let m_panics = { let _ = m.key_type(); false } catch (e) { baml.panics.Panic => true };
 
     let i = reflect.Type.of<I>().as_interface() ?? throw "i";
     i._ty = bad_ty;
-    let i_panics = { let _ = i.as_type(); false } catch (e) { baml.errors.Panic => true };
+    let i_panics = { let _ = i.as_type(); false } catch (e) { baml.panics.Panic => true };
 
     let p = int.type().as_primitive() ?? throw "p";
     p._ty = bad_cls_ty;
-    let p_panics = { let _ = p.as_type(); false } catch (e) { baml.errors.Panic => true };
+    let p_panics = { let _ = p.as_type(); false } catch (e) { baml.panics.Panic => true };
 
     let f = reflect.Type.of<FnT>().as_function() ?? throw "f";
     f._ty = bad_ty;
-    let f_panics = { let _ = f.return_type(); false } catch (e) { baml.errors.Panic => true };
+    let f_panics = { let _ = f.return_type(); false } catch (e) { baml.panics.Panic => true };
 
     let t = reflect.Type.of<(int, string)>().as_tuple() ?? throw "t";
     t._ty = bad_ty;
-    let t_panics = { let _ = t.element_types(); false } catch (e) { baml.errors.Panic => true };
+    let t_panics = { let _ = t.element_types(); false } catch (e) { baml.panics.Panic => true };
 
-    let pkg_panics = { let _ = reflect.Package { _inner: 123 }.find_class("C"); false } catch (e) { baml.errors.Panic => true };
-    let pkg_list_panics = { let _ = reflect.Package { _inner: "bogus" }.classes(); false } catch (e) { baml.errors.Panic => true };
+    let pkg_panics = { let _ = reflect.Package { _inner: 123 }.find_class("C"); false } catch (e) { baml.panics.Panic => true };
+    let pkg_list_panics = { let _ = reflect.Package { _inner: "bogus" }.classes(); false } catch (e) { baml.panics.Panic => true };
 
     `${c_panics}:${c_name_panics}:${e_panics}:${u_panics}:${l_panics}:${a_panics}:${m_panics}:${i_panics}:${p_panics}:${f_panics}:${t_panics}:${pkg_panics}:${pkg_list_panics}`
 }
@@ -8689,4 +8730,630 @@ function main_test() -> string throws never {
         out,
         "PANIC:Rng.random: byte count must be non-negative, got -1|3"
     );
+}
+
+#[test]
+fn e2e_native_array_return_preserves_element_type() {
+    let src = r#"
+function main_test() -> string throws never {
+    let cps = "hi".to_code_points();
+    let parts = "a,b,c".split(",");
+    let lines = "x\ny".lines();
+    `${cps is int[]}|${reflect.Type.of_value(cps).to_string()}|${parts is string[]}|${reflect.Type.of_value(parts).to_string()}|${lines is string[]}|${reflect.Type.of_value(lines).to_string()}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|int[]|true|string[]|true|string[]");
+}
+
+#[test]
+fn e2e_reflect_assoc_type_projection_preserves_generic_iface_args() {
+    let src = r#"
+interface Convert<Target> {
+    type Out
+    function convert(self, x: Target) -> Self.Out throws never
+}
+class Token {
+    implements Convert<int> {
+        type Out = string
+        function convert(self, x: int) -> string throws never { x.to_string() }
+    }
+    implements Convert<string> {
+        type Out = int
+        function convert(self, x: string) -> int throws never { x.length() }
+    }
+}
+function out_for_int<T extends Convert<int>>() -> string throws never { reflect.Type.of<T.Out>().to_string() }
+function out_for_string<T extends Convert<string>>() -> string throws never { reflect.Type.of<T.Out>().to_string() }
+function main_test() -> string throws never { `${out_for_int<Token>()}|${out_for_string<Token>()}` }
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "string|int");
+}
+
+#[test]
+fn e2e_reflect_interface_requires_transitive() {
+    let src = r#"
+interface Base { function id(self) -> int throws never }
+interface Mid requires Base {}
+interface Leaf requires Mid {}
+interface GenBase<T> { function get(self) -> T throws never }
+interface GenChild<T> requires GenBase<T> {}
+interface SelfChild requires GenBase<Self> {}
+class ImplLeaf {
+    implements Base { function id(self) -> int throws never { 1 } }
+    implements Mid {}
+    implements Leaf {}
+}
+class ImplGenInt {
+    implements GenBase<int> { function get(self) -> int throws never { 7 } }
+    implements GenChild<int> {}
+}
+function make_leaf() -> Leaf throws never { ImplLeaf {} }
+function make_base() -> Base throws never { ImplLeaf {} }
+function keep_self_child(x: SelfChild) -> SelfChild throws never { x }
+function make_gen_child() -> GenChild<int> throws never { ImplGenInt {} }
+function main_test() -> string throws never {
+    let f_leaf: unknown = make_leaf;
+    let f_base: unknown = make_base;
+    let f_gen: unknown = make_gen_child;
+    let f_self: unknown = keep_self_child;
+    let u1 = reflect.Type.of<Leaf | Base>() == reflect.Type.of<Base>();
+    let u2 = reflect.Type.of<Mid | Base>() == reflect.Type.of<Base>();
+    let u3 = reflect.Type.of<Leaf | Mid>() == reflect.Type.of<Mid>();
+    let u4 = reflect.Type.of<Leaf | Base>() != reflect.Type.of<Leaf>();
+    let u5 = reflect.Type.of<GenChild<int> | GenBase<int>>() == reflect.Type.of<GenBase<int>>();
+    let u6 = reflect.Type.of<GenChild<int> | GenBase<string>>() != reflect.Type.of<GenBase<string>>();
+    `${u1}|${u2}|${u3}|${u4}|${u5}|${u6}|${f_leaf is (() -> Base throws never)}|${f_base is (() -> Leaf throws never)}|${f_gen is (() -> GenBase<int> throws never)}|${f_gen is (() -> GenBase<string> throws never)}|${f_self is ((x: SelfChild) -> GenBase<SelfChild> throws never)}|${f_self is ((x: SelfChild) -> GenBase<int> throws never)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "true|true|true|true|true|true|true|false|true|false|true|false"
+    );
+}
+
+/// Forty layers of two interfaces that each require both of the layer below:
+/// 2^40 paths lead to the bottom, through 80 interfaces.
+#[test]
+fn e2e_reflect_interface_requires_visits_each_interface_once() {
+    use std::fmt::Write as _;
+    let mut src = "interface Other {}\ninterface A0 {}\ninterface B0 {}\n".to_owned();
+    for i in 1..=40 {
+        let below = i - 1;
+        let _ = writeln!(src, "interface A{i} requires A{below}, B{below} {{}}");
+        let _ = writeln!(src, "interface B{i} requires A{below}, B{below} {{}}");
+    }
+    src.push_str(
+        r#"
+function keep(x: A40) -> A40 throws never { x }
+function main_test() -> string throws never {
+    let f: unknown = keep;
+    `${f is ((x: A40) -> B0 throws never)}|${f is ((x: A40) -> Other throws never)}`
+}
+"#,
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+/// A required parameter is matched by position, an optional one by name.
+#[test]
+fn e2e_impl_for_function_type_ignores_parameter_spelling() {
+    let src = r#"
+interface Marker {}
+class Holder<F> {}
+implements Marker for Holder<(x: int, a?: int, b?: string) -> int throws never> {}
+implements<T> Marker for Holder<(x: T, a?: T) -> T[] throws never> {}
+implements Marker for Holder<() -> unknown throws never> {}
+type Swapped = Holder<(y: int, b?: string, a?: int) -> int throws never>
+type Generic = Holder<(y: string, a?: string) -> string[] throws never>
+type Wrong = Holder<(y: int, c?: string, a?: int) -> int throws never>
+type Known = Holder<() -> int throws never>
+type Unknown = Holder<() -> unknown throws never>
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let swapped = reflect.Type.of<Swapped>().implements(marker);
+    let generic = reflect.Type.of<Generic>().implements(marker);
+    let wrong = reflect.Type.of<Wrong>().implements(marker);
+    let known = reflect.Type.of<Known>().implements(marker);
+    let unknown_ = reflect.Type.of<Unknown>().implements(marker);
+    `${swapped}|${generic}|${wrong}|${known}|${unknown_}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true|false|false|true");
+}
+
+#[test]
+fn e2e_reflect_generic_impl_union_optional_template() {
+    let src = r#"
+interface Marker { function tag(self) -> string throws never }
+class Box<T> { item: T }
+implement<T> Marker for Box<T?> {
+    function tag(self) -> string throws never { reflect.Type.of<T>().to_string() }
+}
+function call_marker(m: Marker) -> string throws never { m.tag() }
+function main_test() -> string throws never {
+    let b: unknown = Box<int?> { item: 42 };
+    let t_opt = reflect.Type.of<Box<int?>>().implements(reflect.Type.of<Marker>());
+    let t_union = reflect.Type.of<Box<int | null>>().implements(reflect.Type.of<Marker>());
+    let t_non = reflect.Type.of<Box<int>>().implements(reflect.Type.of<Marker>());
+    `${b is Marker}|${t_opt}|${t_union}|${t_non}|${call_marker(Box<int?> { item: 42 })}|${call_marker(Box<string?> { item: null })}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true|true|false|int|string");
+}
+
+/// The last members cannot be paired up, which must be noticed without trying
+/// all 12! ways to pair up the arrays.
+#[test]
+fn e2e_impl_for_large_union_without_a_match_ends() {
+    let src = r#"
+interface Fixed {}
+interface Generic {}
+interface TwoMaps {}
+interface BoundBefore {}
+interface BoundInside {}
+interface SameTwice {}
+class Holder<T> {}
+class Pair<A, B> {}
+class C0 {}
+class C1 {}
+class C2 {}
+class C3 {}
+class C4 {}
+class C5 {}
+class C6 {}
+class C7 {}
+class C8 {}
+class C9 {}
+class C10 {}
+class C11 {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> Fixed for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, int>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> Generic for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U, V> TwoMaps for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U[]> | map<string, V[]>> {}
+implements<U, T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundBefore for Pair<U, T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, U>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11> BoundInside for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | map<string, T0>> {}
+implements<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, U> SameTwice for Holder<T0[] | T1[] | T2[] | T3[] | T4[] | T5[] | T6[] | T7[] | T8[] | T9[] | T10[] | T11[] | (U, U)> {}
+type PairWrong = Pair<int, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type PairRight = Pair<bool, C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type TwoTypes = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | (int, string)>
+type OneMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool>>
+type ListMap = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]>>
+type ListMapAndInt = Holder<C0[] | C1[] | C2[] | C3[] | C4[] | C5[] | C6[] | C7[] | C8[] | C9[] | C10[] | C11[] | map<string, bool[]> | int>
+function main_test() -> string throws never {
+    let fixed = reflect.Type.of<OneMap>().implements(reflect.Type.of<Fixed>());
+    let generic = reflect.Type.of<OneMap>().implements(reflect.Type.of<Generic>());
+    let two_maps = reflect.Type.of<ListMapAndInt>().implements(reflect.Type.of<TwoMaps>());
+    let matches = reflect.Type.of<ListMap>().implements(reflect.Type.of<Generic>());
+    let before_wrong = reflect.Type.of<PairWrong>().implements(reflect.Type.of<BoundBefore>());
+    let before_right = reflect.Type.of<PairRight>().implements(reflect.Type.of<BoundBefore>());
+    let inside = reflect.Type.of<OneMap>().implements(reflect.Type.of<BoundInside>());
+    let twice = reflect.Type.of<TwoTypes>().implements(reflect.Type.of<SameTwice>());
+    `${fixed}|${generic}|${two_maps}|${matches}|${before_wrong}|${before_right}|${inside}|${twice}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "false|false|false|true|false|true|false|false");
+}
+
+#[test]
+fn e2e_impl_for_nested_unions() {
+    let src = r#"
+interface Ordered {}
+interface Deep {}
+class Holder<T> {}
+// The list decides that `T` is `string`. Looking at the tuple alone, `T` could
+// just as well be `int`, which must not rule the tuple out.
+implements<T, U> Ordered for Holder<T[] | (T | U, T)> {}
+implements<T> Deep for Holder<((((((((((((((((((((((((T)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool> {}
+function main_test() -> string throws never {
+    let ordered = reflect.Type.of<Holder<string[] | (int | string, string)>>().implements(reflect.Type.of<Ordered>());
+    let deep = reflect.Type.of<Holder<((((((((((((((((((((((((int)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool)[] | bool>>().implements(reflect.Type.of<Deep>());
+    `${ordered}|${deep}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|true");
+}
+
+#[test]
+fn e2e_impl_for_recursive_alias_matches_an_equal_alias() {
+    let src = r#"
+interface Marker {}
+class Holder<T> {}
+type Tree = int | Tree[]
+type SameTree = int | SameTree[]
+type OtherTree = string | OtherTree[]
+implements Marker for Holder<Tree> {}
+function main_test() -> string throws never {
+    let marker = reflect.Type.of<Marker>();
+    let same = reflect.Type.of<Holder<SameTree>>().implements(marker);
+    let other = reflect.Type.of<Holder<OtherTree>>().implements(marker);
+    `${same}|${other}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "true|false");
+}
+
+#[test]
+fn e2e_reflect_bound_method_specialized_with_scoped_let_type() {
+    let src = r#"
+class Box<T> {
+    value: T,
+    function describe<U>(self, extra: reflect.Type) -> string throws never {
+        let type Local = extra;
+        `${reflect.Type.of<T>().to_string()}|${reflect.Type.of<U>().to_string()}|${reflect.Type.of<Local>().to_string()}`
+    }
+}
+class Plain {
+    function tag<U>(self, extra: reflect.Type) -> string throws never {
+        let type Local = extra;
+        `${reflect.Type.of<U>().to_string()}|${reflect.Type.of<Local>().to_string()}`
+    }
+}
+function main_test() -> string throws never {
+    let b = Box<int> { value: 1 };
+    let spec = b.describe<string>;
+    let p = Plain {};
+    let p_spec = p.tag<float>;
+    `${spec(reflect.Type.of<bool>())}::${p_spec(reflect.Type.of<int[]>())}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "int|string|bool::float|int[]");
+}
+
+#[test]
+fn e2e_indirect_call_value_optional_and_kwargs() {
+    let src = r#"
+function add_opt(x: int, y: int = 10) -> int throws never { x + y }
+function add_extra_opt(x: int, z: int = 100, y: int = 10) -> int throws never { x + y + z }
+function reordered_opt(x: int, b: int = 2, a: int = 3) -> int throws never { x * 100 + a * 10 + b }
+class Acc {
+    base: int,
+    function add(self, x: int, y: int = 5) -> int throws never { self.base + x + y }
+}
+function call_default(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(1) }
+function call_named(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(1, y = 2) }
+function call_swapped(cb: (x: int, y?: int) -> int throws never) -> int throws never { cb(y = 2, x = 1) }
+function call_two_opt(cb: (x: int, a?: int, b?: int) -> int throws never) -> int throws never { cb(1, b = 7, a = 4) }
+function call_narrow(cb: (x: int) -> int throws never) -> int throws never { cb(1) }
+function main_test() -> string throws never {
+    let offset = 50;
+    let clo = (x: int) -> int throws never { offset + x };
+    let bm = (Acc { base: 20 }).add;
+    `${call_default(add_opt)}|${call_named(add_opt)}|${call_swapped(add_opt)}|${call_narrow(add_opt)}|${call_default(add_extra_opt)}|${call_named(add_extra_opt)}|${call_two_opt(reordered_opt)}|${call_narrow(clo)}|${call_default(bm)}|${call_named(bm)}|${call_swapped(bm)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "11|3|3|11|111|103|147|51|26|23|23");
+}
+
+#[test]
+fn e2e_indirect_call_more_than_16_bound_type_args() {
+    let src = r#"
+function pick18<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>() -> string throws never {
+    `${reflect.Type.of<T0>().to_string()}|${reflect.Type.of<T16>().to_string()}|${reflect.Type.of<T17>().to_string()}`
+}
+class Holder {
+    function pick18<T0, T1, T2, T3, T4, T5, T6, T7, T8, T9, T10, T11, T12, T13, T14, T15, T16, T17>(self) -> string throws never {
+        `${reflect.Type.of<T16>().to_string()}|${reflect.Type.of<T17>().to_string()}`
+    }
+}
+function invoke(cb: () -> string throws never) -> string throws never { cb() }
+function main_test() -> string throws never {
+    let f = pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, float, string>;
+    let h = Holder {};
+    let bm = h.pick18<int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, int, bool, string>;
+    `${invoke(f)}::${invoke(bm)}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "int|float|string::bool|string");
+}
+
+// ============================================================================
+// Array element writes take no lock: they may be lost to a concurrent `push`,
+// `insert`, `remove_at`, `pop` or `sort`, but a reader never sees a torn value
+// or a partly built object. Every `Node` is made with `w == v + 1`.
+// ============================================================================
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_array_element_writes_race_with_reshaping() {
+    let src = r#"
+class Node { v: int, w: int, pad: string }
+
+function write(a: Node[], seed: int, rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) {
+        let n = a.length();
+        if (n > 4) { a[(seed + i) % 4] = Node { v: i, w: i + 1, pad: `${seed}` }; }
+    }
+    rounds
+}
+function check(a: Node[], rounds: int) -> int {
+    let bad = 0;
+    for (let i = 0; i < rounds; i += 1) {
+        let n = a[i % 4];
+        if (n.w != n.v + 1) { bad += 1; }
+        if (n.pad.length() != 1) { bad += 1; }
+    }
+    bad
+}
+function reshape(a: Node[], rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) {
+        a.push(Node { v: i, w: i + 1, pad: "p" });
+        if (i % 7 == 0) { a.insert(Node { v: i, w: i + 1, pad: "q" }, 1); }
+        if (i % 5 == 0) { a.remove_at(2); }
+        if (a.length() > 600) { while (a.length() > 8) { a.pop(); } }
+    }
+    rounds
+}
+function ints(a: int[], rounds: int) -> int { for (let i = 0; i < rounds; i += 1) { a[i % 8] = i; } rounds }
+function grow_ints(a: int[], rounds: int) -> int {
+    for (let i = 0; i < rounds; i += 1) { a.push(i); if (a.length() > 300) { while (a.length() > 16) { a.pop(); } a.sort(); } }
+    rounds
+}
+function bad_ints(a: int[], top: int) -> int { let bad = 0; for (let i = 0; i < a.length(); i += 1) { if (a[i] < 0 || a[i] > top) { bad += 1; } } bad }
+
+function main_test(rounds: int) -> int {
+    let a: Node[] = [];
+    for (let i = 0; i < 8; i += 1) { a.push(Node { v: i, w: i + 1, pad: "0" }); }
+    let b: int[] = baml.Array.filled(16, 0);
+    let w1 = spawn { write(a, 1, rounds) }; let w2 = spawn { write(a, 2, rounds) }; let w3 = spawn { write(a, 3, rounds) };
+    let r1 = spawn { check(a, rounds) }; let r2 = spawn { check(a, rounds) };
+    let s1 = spawn { reshape(a, rounds) };
+    let i1 = spawn { ints(b, rounds) }; let i2 = spawn { ints(b, rounds) }; let g1 = spawn { grow_ints(b, rounds) };
+    await w1; await w2; await w3; await s1; await i1; await i2; await g1;
+    (await r1) + (await r2) + check(a, 8) + bad_ints(b, rounds)
+}
+"#;
+    for (rounds, gc_stress) in [("200000", "0"), ("300", "1")] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--rounds", rounds],
+            &[("BAML_WORKERS", "8"), ("BAML_GC_STRESS", gc_stress)],
+            CompileOptions::default(),
+        );
+        assert_eq!(out, "0", "rounds={rounds} gc_stress={gc_stress}");
+    }
+}
+
+// ============================================================================
+// Pushes and pops from several tasks on one array each happen exactly once, and
+// `uint8array` element writes racing with a native that borrows the bytes
+// (`to_hex`) leave only bytes that some task wrote.
+// ============================================================================
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_container_writes_race_on_one_object() {
+    let src = r#"
+function pushes(a: int[], base: int, n: int) -> int {
+    for (let i = 0; i < n; i += 1) { a.push(base + i); }
+    n
+}
+function pops(a: int[], n: int) -> int[] {
+    let got: int[] = [];
+    for (let i = 0; i < n; i += 1) {
+        let x = a.pop();
+        if (x != null) { got.push(x); }
+    }
+    got
+}
+function writes(b: uint8array, v: int, n: int) -> int {
+    let len = b.length();
+    for (let i = 0; i < n; i += 1) { b[(i * 7) % len] = v; }
+    n
+}
+function bad_bytes(b: uint8array, n: int) -> int {
+    let bad = 0;
+    for (let i = 0; i < n; i += 1) {
+        let h = b.to_hex();
+        for (let j = 0; j < b.length(); j += 1) {
+            let p = h.slice(2 * j, 2 * j + 2);
+            if (p != "00" && p != "55" && p != "aa") { bad += 1; }
+        }
+    }
+    bad
+}
+
+function main_test(n: int) -> int {
+    let a: int[] = [];
+    let b = uint8array.zeroes(64);
+    let p1 = spawn { pushes(a, 0, n) }; let p2 = spawn { pushes(a, n, n) };
+    let p3 = spawn { pushes(a, 2 * n, n) }; let p4 = spawn { pushes(a, 3 * n, n) };
+    let q1 = spawn { pops(a, n) }; let q2 = spawn { pops(a, n) };
+    let w1 = spawn { writes(b, 85, n) }; let w2 = spawn { writes(b, 170, n) };
+    let r1 = spawn { bad_bytes(b, n / 100) };
+    await p1; await p2; await p3; await p4; await w1; await w2;
+    let got1 = await q1;
+    let got2 = await q2;
+    let all: int[] = [];
+    for (let x in a) { all.push(x); }
+    for (let x in got1) { all.push(x); }
+    for (let x in got2) { all.push(x); }
+    let bad = (await r1) + bad_bytes(b, 1);
+    if (all.length() != 4 * n) { bad += 1000000; }
+    let sorted = all.sort();
+    for (let i = 0; i < sorted.length(); i += 1) { if (sorted[i] != i) { bad += 1; } }
+    bad
+}
+"#;
+    for (n, gc_stress) in [("50000", "0"), ("400", "1")] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", n],
+            &[("BAML_WORKERS", "8"), ("BAML_GC_STRESS", gc_stress)],
+            CompileOptions::default(),
+        );
+        assert_eq!(out, "0", "n={n} gc_stress={gc_stress}");
+    }
+}
+
+// ============================================================================
+// The object allocator's slow path is a cold block, and under stress every
+// allocation takes it and moves every live object. Values that stay in registers
+// on the fast path must come back from there with their new addresses: through
+// nested loops, branches that skip the allocation, values that swap names, and
+// a throw.
+// ============================================================================
+
+/// `l.push` cannot throw, so nothing reaches the landing block for this `defer`.
+/// The GC safepoint verifier used to check that block anyway and reject the
+/// function.
+#[test]
+fn e2e_defer_that_awaits_after_code_that_cannot_throw() {
+    let src = r#"
+function deferred(l: string[]) -> int {
+    defer { let x = await (spawn { 5 }); l.push(`deferred ${x}`); }
+    l.push("body");
+    1
+}
+function main_test() -> string {
+    let l: string[] = [];
+    let r = deferred(l);
+    `${r} ${l.join(",")}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions {
+            profile: RuntimeProfile::Release,
+            ..CompileOptions::default()
+        },
+    );
+    assert!(out.contains("1 body,deferred 5"), "{out:?}");
+}
+
+#[test]
+fn e2e_objects_moved_on_cold_paths_are_reloaded() {
+    let src = r#"
+class Node { v: int, next: Node? }
+
+function only_some_paths(a: Node, b: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    let last = a;
+    for (let i = 0; i < n; i += 1) {
+        if (i % 3 == 0) { last = Node { v: i, next: last.next }; }
+        xs[i % 4] = last.v;
+        sum += a.v + b.v + xs[i % 4];
+    }
+    sum + last.v
+}
+function nested(outer: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let mid = Node { v: i, next: outer };
+        for (let j = 0; j < n; j += 1) {
+            if (j % 2 == 1) { mid = Node { v: mid.v + 1, next: mid.next }; }
+            xs[j % 4] = mid.v;
+            sum += outer.v + xs[j % 4];
+        }
+        sum += mid.v;
+    }
+    sum
+}
+function swapped(x: Node, y: Node, n: int) -> int {
+    let a = x;
+    let b = y;
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let t = a;
+        a = b;
+        b = t;
+        let fresh = Node { v: i, next: a };
+        sum = sum * 3 % 1000003 + a.v * 2 + b.v + fresh.v;
+        let next = fresh.next;
+        if (next != null) { sum += next.v; }
+    }
+    sum
+}
+function list(n: int) -> int {
+    let head: Node? = null;
+    for (let i = 0; i < n; i += 1) { head = Node { v: i, next: head }; }
+    let sum = 0;
+    while (head != null) { sum += head.v; head = head.next; }
+    sum
+}
+function thrown(a: Node, xs: int[], n: int) -> int {
+    let sum = 0;
+    for (let i = 0; i < n; i += 1) {
+        let made = Node { v: i, next: a };
+        sum += { xs[i % 6] } catch (e) { baml.panics.IndexOutOfBounds => made.v + a.v };
+    }
+    sum
+}
+function main_test(n: int) -> string {
+    let a = Node { v: 5, next: null };
+    let b = Node { v: 11, next: a };
+    `${only_some_paths(a, b, [0, 0, 0, 0], n)}|${nested(a, [0, 0, 0, 0], n)}|${swapped(a, b, n)}|${list(n)}|${thrown(b, [1, 2, 3, 4], n)}`
+}
+"#;
+    let run = |gc_stress, opt_level| {
+        compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", "90"],
+            &[("BAML_GC_STRESS", gc_stress)],
+            CompileOptions {
+                opt_level,
+                profile: RuntimeProfile::Release,
+                ..CompileOptions::default()
+            },
+        )
+    };
+    for opt_level in [OptLevel::Zero, OptLevel::Two] {
+        assert_eq!(run("1", opt_level), run("0", opt_level));
+    }
+}
+
+/// A generic interface method called in a loop. `baml_rt_virtual_resolve` writes
+/// the first type arguments into a stack buffer and the caller stores the rest;
+/// what the buffer held from the previous iteration is never read. The GC
+/// safepoint verifier used to treat the call as reading the buffer and rejected
+/// the function.
+#[test]
+fn e2e_generic_interface_method_called_in_a_loop() {
+    let src = r#"
+interface Tagger {
+    function tag<T>(self, x: T) -> string throws never {
+        `${reflect.Type.of<T>().to_string()}:${x.to_string()}`
+    }
+}
+class Plain { implements Tagger {} }
+function main_test(n: int) -> string {
+    let taggers: Tagger[] = [Plain {}];
+    let last = "";
+    let total = 0;
+    for (let i = 0; i < n; i += 1) {
+        last = taggers[0].tag(i);
+        total += last.length();
+    }
+    `${total}|${last}`
+}
+"#;
+    for gc_stress in ["0", "1"] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", "12"],
+            &[("BAML_GC_STRESS", gc_stress)],
+            CompileOptions {
+                profile: RuntimeProfile::Release,
+                ..CompileOptions::default()
+            },
+        );
+        assert_eq!(out, "62|int:11", "gc_stress={gc_stress}");
+    }
 }

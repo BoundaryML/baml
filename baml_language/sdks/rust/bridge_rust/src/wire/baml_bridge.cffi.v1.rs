@@ -601,7 +601,7 @@ pub struct BamlOutboundError {
     #[prost(string, repeated, tag = "2")]
     pub trace: ::prost::alloc::vec::Vec<::prost::alloc::string::String>,
 }
-/// A panic value (an instance of a class implementing `baml.errors.Panic`).
+/// A panic value (an instance of a class implementing `baml.panics.Panic`).
 /// Raised host-side as `BamlPanic` with `.value` = the decoded value — unless
 /// `is_exit_panic` is set.
 #[derive(Clone, PartialEq, ::prost::Message)]
@@ -1252,7 +1252,7 @@ pub mod host_call_completion {
         #[prost(message, tag = "1")]
         Returned(super::InboundValue),
         /// The callable threw this BAML value (any panic class instance implementing
-        /// `baml.errors.Panic` is a panic whatever the callable declares).
+        /// `baml.panics.Panic` is a panic whatever the callable declares).
         #[prost(message, tag = "2")]
         Thrown(super::InboundValue),
         /// The callable raised an exception of the host's own.

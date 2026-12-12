@@ -172,7 +172,8 @@ impl FnCx<'_, '_> {
                     }
                     AllocHeapOp::SyncHeld => self.rt_out(RtImport::SyncHeld, &[A::W, A::V(a0)]),
                     AllocHeapOp::MapEntries => self.rt_out(RtImport::MapEntries, &[A::W, A::V(a0)]),
-                    AllocHeapOp::DeepCopy => self.rt_out(RtImport::DeepCopy, &[A::W, A::V(a0)]),
+                    // Rehashing the copied maps can panic.
+                    AllocHeapOp::DeepCopy => self.rt_out_check(RtImport::DeepCopy, &[A::W, A::V(a0)]),
                     AllocHeapOp::StringSlice | AllocHeapOp::ArraySlice | AllocHeapOp::BytesSlice => {
                         let s = self.heap_pay(n, args, 1)?;
                         let e = self.heap_pay(n, args, 2)?;

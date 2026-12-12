@@ -108,8 +108,12 @@ test "stream EOF settles and repeated final returns cached value" {
     assert.equal(stream._span.is_closed(), true);
     assert.equal(stream.final().title, "Hi");
     assert.equal(stream.final().body, "there");
-    stream.cleanup();
     assert.equal(stream.final().title, "Hi");
+}
+
+function abandon_partial_stream() -> trace.Span {
+    let abandoned = ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["{"] });
+    abandoned._span
 }
 
 test "stream EOF caches parse failure and cleanup closes abandonment" {
@@ -130,10 +134,9 @@ test "stream EOF caches parse failure and cleanup closes abandonment" {
         }
     };
     assert.equal(errors, 2);
-    let abandoned = ExtractNote@stream("x", client = ChunkedStreamClient { chunks: ["{"] });
-    abandoned.cleanup();
-    assert.equal(abandoned._span.is_closed(), true);
-    assert.equal(abandoned.next() is ai.stream.Done, true);
+    let abandoned_span = abandon_partial_stream();
+    baml.sys.collect_garbage();
+    assert.equal(abandoned_span.is_closed(), true);
 }
 
 function make_handoff_stream() -> ai.stream.Stream<Note> {

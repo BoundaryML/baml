@@ -154,7 +154,7 @@ nonisolated struct BamlBridge_Cffi_V1_BamlOutboundError: Sendable {
   fileprivate var _value: BamlBridge_Cffi_V1_BamlOutboundValue? = nil
 }
 
-/// A panic value (an instance of a class implementing `baml.errors.Panic`).
+/// A panic value (an instance of a class implementing `baml.panics.Panic`).
 /// Raised host-side as `BamlPanic` with `.value` = the decoded value — unless
 /// `is_exit_panic` is set.
 nonisolated struct BamlBridge_Cffi_V1_BamlOutboundPanic: Sendable {

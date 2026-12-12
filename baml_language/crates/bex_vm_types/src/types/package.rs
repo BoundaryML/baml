@@ -222,7 +222,23 @@ pub enum ExportSurface {
     /// its tables when a dependent compiles against it: its own classes,
     /// enums and aliases, the declarations it re-exports, its impl rules, and
     /// every export of a [`EdgeKind::ReExported`] edge's target.
-    Projected,
+    ///
+    /// `identity` is a fresh tag no other package or declaration has. Two
+    /// views may export the same names and types and still be two packages, so
+    /// the projection carries it and their interface digests differ.
+    Projected {
+        identity: baml_type::typetag::TypeTag,
+    },
+}
+
+impl ExportSurface {
+    /// A projected surface with an identity of its own.
+    #[must_use]
+    pub fn projected() -> Self {
+        Self::Projected {
+            identity: baml_type::typetag::TypeTag::fresh_dynamic(),
+        }
+    }
 }
 
 /// An entry of a package's edge table on the heap: a package, or a class or
@@ -314,7 +330,7 @@ impl Package {
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
             diagnostics: Vec::new(),
         }

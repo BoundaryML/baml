@@ -253,6 +253,33 @@ const _: () = {
     assert!(HOOK_STEP_TYPE_ARGS_ARR_OFFSET == 96);
 };
 
+/// Argument slices of a prepared indirect call, filled by `baml_rt_call_any_prepare`
+/// and `baml_rt_call_value_prepare` for compiled code to pass to a [`TrampolineFn`].
+///
+/// Both slices point into [`crate::WorkerRuntimeHeader::call_args`].
+#[repr(C)]
+pub struct PreparedCallArgs {
+    pub args: Word64<*const Value>,
+    pub arg_count: u64,
+    pub type_args: Word64<*const Value>,
+    pub type_arg_count: u64,
+}
+
+// The same layout on every target (see `WASM_BACKEND.md`, "Layout rule").
+const _: () = {
+    assert!(size_of::<PreparedCallArgs>() == 32);
+    assert!(offset_of!(PreparedCallArgs, arg_count) == 8);
+    assert!(offset_of!(PreparedCallArgs, type_args) == 16);
+    assert!(offset_of!(PreparedCallArgs, type_arg_count) == 24);
+};
+
+pub const PREPARED_CALL_ARGS_SIZE: usize = size_of::<PreparedCallArgs>();
+pub const PREPARED_CALL_ARGS_ARGS_OFFSET: usize = offset_of!(PreparedCallArgs, args);
+pub const PREPARED_CALL_ARGS_ARG_COUNT_OFFSET: usize = offset_of!(PreparedCallArgs, arg_count);
+pub const PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET: usize = offset_of!(PreparedCallArgs, type_args);
+pub const PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET: usize =
+    offset_of!(PreparedCallArgs, type_arg_count);
+
 /// Reserved method names in [`ClassObject::methods`] for compiled C-ABI hook adapters.
 ///
 /// All non-cleanup hooks share the uniform [`TrampolineFn`] calling convention.

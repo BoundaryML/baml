@@ -12,11 +12,20 @@ use std::{
 };
 
 use baml_native_rt::{Any, AsyncCx, AsyncRoot, BigInt, ValueKind};
-use bex2_async_io::{AsyncTcpStream, NativeTaskHandle, TlsStream, spawn_native, timeout};
-use http::{HeaderName, HeaderValue};
-use hyper::rt::{Read as HyperRead, ReadBuf, ReadBufCursor, Write as HyperWrite};
+use bex2_async_io::{
+    AsyncTcpStream, ConnectDeadline, MaybeTlsStream, NativeTaskHandle, TlsStream,
+    proxy::{
+        ProxyMatcher, basic_auth_from_url, establish_http_proxy_tunnel, format_host_port,
+        resolve_proxy, sanitize_url,
+    },
+    server_name_from_host, spawn_native,
+};
+use http::{
+    HeaderName, HeaderValue,
+    header::{AUTHORIZATION, PROXY_AUTHORIZATION},
+};
+use hyper::rt::{Read as HyperRead, ReadBuf, Write as HyperWrite};
 use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::ServerName;
 use tungstenite::{
     Error as WsError, HandshakeError, Message as WsMessage, WebSocket as TungsteniteWs,
     client::IntoClientRequest as _,
@@ -62,50 +71,7 @@ fn tls_client_config() -> Arc<ClientConfig> {
 // Sans-IO Bridge: `hyper::rt::{Read, Write}` <-> `std::io::{Read, Write}`
 // ============================================================================
 
-enum WsTransport {
-    Plain(AsyncTcpStream),
-    Tls(Box<TlsStream<AsyncTcpStream>>),
-}
-
-impl HyperRead for WsTransport {
-    fn poll_read(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: ReadBufCursor<'_>,
-    ) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_read(cx, buf),
-            Self::Tls(s) => Pin::new(&mut **s).poll_read(cx, buf),
-        }
-    }
-}
-
-impl HyperWrite for WsTransport {
-    fn poll_write(
-        self: Pin<&mut Self>,
-        cx: &mut Context<'_>,
-        buf: &[u8],
-    ) -> Poll<io::Result<usize>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_write(cx, buf),
-            Self::Tls(s) => Pin::new(&mut **s).poll_write(cx, buf),
-        }
-    }
-
-    fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_flush(cx),
-            Self::Tls(s) => Pin::new(&mut **s).poll_flush(cx),
-        }
-    }
-
-    fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
-        match self.get_mut() {
-            Self::Plain(s) => Pin::new(s).poll_shutdown(cx),
-            Self::Tls(s) => Pin::new(&mut **s).poll_shutdown(cx),
-        }
-    }
-}
+type WsTransport = MaybeTlsStream<MaybeTlsStream<AsyncTcpStream>>;
 
 /// Bridges a non-blocking `hyper::rt::{Read, Write}` transport to `tungstenite`'s
 /// `std::io::{Read, Write}` interface, mapping `Poll::Pending` to `WouldBlock`.
@@ -676,9 +642,15 @@ async fn perform_client_handshake(
     .await
 }
 
-async fn connect_ws_inner(
+struct WsTransportOptions {
+    proxy_matcher: ProxyMatcher,
+    tls_config: Option<Arc<ClientConfig>>,
+}
+
+async fn connect_ws_inner_with_options(
     url_str: String,
     headers: Vec<(String, String)>,
+    options: WsTransportOptions,
 ) -> Result<crate::ws::WebSocket, String> {
     let parsed =
         url::Url::parse(&url_str).map_err(|e| format!("invalid WebSocket URL '{url_str}': {e}"))?;
@@ -700,36 +672,94 @@ async fn connect_ws_inner(
         .port_or_known_default()
         .unwrap_or(if use_tls { 443 } else { 80 });
 
-    let mut request = url_str
+    let clean_url = sanitize_url(&parsed);
+    let mut request = clean_url
         .as_str()
         .into_client_request()
         .map_err(|error| format!("invalid WebSocket URL '{url_str}': {error}"))?;
+
+    let mut has_authorization = false;
+    let mut caller_proxy_auth: Option<String> = None;
     for (name, value) in &headers {
         let name = HeaderName::from_bytes(name.as_bytes())
             .map_err(|error| format!("invalid WebSocket header name '{name}': {error}"))?;
         let value = HeaderValue::from_str(value)
             .map_err(|error| format!("invalid WebSocket header value for '{name}': {error}"))?;
+        if name == PROXY_AUTHORIZATION {
+            // Keep caller's Proxy-Authorization for CONNECT, never forward to origin.
+            if caller_proxy_auth.is_none()
+                && let Ok(v) = value.to_str()
+            {
+                caller_proxy_auth = Some(v.to_string());
+            }
+            continue;
+        }
+        if name == AUTHORIZATION {
+            has_authorization = true;
+        }
         request.headers_mut().insert(name, value);
     }
 
-    let addr = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
-    let tcp = AsyncTcpStream::connect(&addr)
+    if !has_authorization && let Some(basic_auth) = basic_auth_from_url(&parsed) {
+        let hv = HeaderValue::from_str(&basic_auth)
+            .map_err(|e| format!("invalid WebSocket Authorization header: {e}"))?;
+        request.headers_mut().insert(AUTHORIZATION, hv);
+    }
+
+    let target_addr = format_host_port(&host, port);
+    let proxy = resolve_proxy(&parsed, &options.proxy_matcher)
+        .map_err(|e| format!("WebSocket proxy configuration failed: {e}"))?;
+    let tcp_addr = proxy
+        .as_ref()
+        .map_or(target_addr.as_str(), |p| p.connect_addr.as_str());
+
+    let tcp = AsyncTcpStream::connect(tcp_addr)
         .await
         .map_err(|e| format!("WebSocket connect failed: {e}"))?;
 
+    let mut proxy_io = if let Some(proxy_cfg) = proxy.as_ref()
+        && proxy_cfg.use_tls
+    {
+        let proxy_sn = server_name_from_host(&proxy_cfg.host).map_err(|e| {
+            format!(
+                "WebSocket invalid proxy TLS server name '{}': {e}",
+                proxy_cfg.host
+            )
+        })?;
+        let tls_cfg = options
+            .tls_config
+            .as_ref()
+            .map_or_else(tls_client_config, Arc::clone);
+        let tls = TlsStream::connect(tcp, proxy_sn, tls_cfg)
+            .await
+            .map_err(|e| format!("WebSocket proxy TLS handshake failed: {e}"))?;
+        MaybeTlsStream::Tls(Box::new(tls))
+    } else {
+        MaybeTlsStream::Plain(tcp)
+    };
+
+    if let Some(proxy_cfg) = proxy.as_ref() {
+        let proxy_auth = caller_proxy_auth
+            .as_deref()
+            .or(proxy_cfg.basic_auth.as_deref());
+        establish_http_proxy_tunnel(&mut proxy_io, &target_addr, proxy_auth)
+            .await
+            .map_err(|e| format!("WebSocket proxy CONNECT failed: {e}"))?;
+    }
+
     let transport = if use_tls {
-        let server_name = ServerName::try_from(host.clone())
+        let server_name = server_name_from_host(&host)
             .map_err(|e| format!("WebSocket invalid TLS server name '{host}': {e}"))?;
-        let tls = TlsStream::connect(tcp, server_name, tls_client_config())
+        let tls_cfg = options
+            .tls_config
+            .as_ref()
+            .map_or_else(tls_client_config, Arc::clone);
+        let tls = TlsStream::connect(proxy_io, server_name, tls_cfg)
             .await
             .map_err(|e| format!("WebSocket TLS handshake failed: {e}"))?;
-        WsTransport::Tls(Box::new(tls))
+        MaybeTlsStream::Tls(Box::new(tls))
     } else {
-        WsTransport::Plain(tcp)
+        MaybeTlsStream::Plain(proxy_io)
     };
 
     let ws = perform_client_handshake(request, transport)
@@ -738,14 +768,15 @@ async fn connect_ws_inner(
     Ok(crate::ws::WebSocket::new(WebSocketHandle::new_with_ws(ws)))
 }
 
-async fn connect_ws_async(
+async fn connect_ws_async_with_options(
     url: String,
     headers: Vec<(String, String)>,
     limit_opt: Option<Duration>,
+    options: WsTransportOptions,
 ) -> Result<crate::ws::WebSocket, WsConnectError> {
-    let fut = connect_ws_inner(url.clone(), headers);
+    let fut = connect_ws_inner_with_options(url.clone(), headers, options);
     let res = match limit_opt {
-        Some(duration) => match timeout(duration, fut).await {
+        Some(duration) => match ConnectDeadline::start(duration).run(fut).await {
             Ok(result) => result,
             Err(_) => {
                 return Err(WsConnectError::Timeout {
@@ -757,6 +788,18 @@ async fn connect_ws_async(
         None => fut.await,
     };
     res.map_err(WsConnectError::Io)
+}
+
+async fn connect_ws_async(
+    url: String,
+    headers: Vec<(String, String)>,
+    limit_opt: Option<Duration>,
+) -> Result<crate::ws::WebSocket, WsConnectError> {
+    let options = WsTransportOptions {
+        proxy_matcher: ProxyMatcher::from_env(),
+        tls_config: None,
+    };
+    connect_ws_async_with_options(url, headers, limit_opt, options).await
 }
 
 struct NextWsFrameFuture {
@@ -1004,6 +1047,13 @@ mod tests {
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
@@ -1022,13 +1072,13 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
             {
                 let (lock, cv) = &*done_bg;
                 *lock.lock().unwrap() = Some(val);
                 cv.notify_all();
             }
-            stop_root_bg.store(true, Ordering::Release);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -1061,7 +1111,9 @@ mod tests {
     async fn accept_ws_server(
         stream: AsyncTcpStream,
     ) -> Result<TungsteniteWs<AsyncIoBridge<WsTransport>>, WsError> {
-        let mut pending_start = Some(AsyncIoBridge::new(WsTransport::Plain(stream)));
+        let mut pending_start = Some(AsyncIoBridge::new(MaybeTlsStream::Plain(
+            MaybeTlsStream::Plain(stream),
+        )));
         let mut mid_opt: Option<
             tungstenite::handshake::MidHandshake<
                 tungstenite::ServerHandshake<
@@ -1142,9 +1194,17 @@ mod tests {
             });
 
             let url = format!("ws://{addr}/ws");
-            let client = connect_ws_async(url, Vec::new(), Some(Duration::from_secs(5)))
-                .await
-                .unwrap_or_else(|_| panic!("WS connect failed"));
+            let client = connect_ws_async_with_options(
+                url,
+                Vec::new(),
+                Some(Duration::from_secs(5)),
+                WsTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder().build(),
+                    tls_config: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("WS connect failed"));
 
             // Invalid close code and overlong reason fail validation.
             assert!(client.close(1006, String::new()).await.is_err());
@@ -1202,5 +1262,108 @@ mod tests {
                 bex2_async_io::sleep(Duration::from_millis(1)).await;
             }
         });
+    }
+
+    async fn read_http_headers(stream: &AsyncTcpStream) -> String {
+        let mut buf = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            assert!(stream.read(&mut byte).await.unwrap() > 0, "unexpected EOF");
+            buf.push(byte[0]);
+        }
+        String::from_utf8(buf).unwrap()
+    }
+
+    #[test]
+    fn ws_connect_proxy_and_userinfo_auth() {
+        let (connects, upgrades) = run_on_bex_scheduler(2, async {
+            let proxy_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = proxy_listener.local_addr().unwrap();
+
+            let captured = Arc::new(Mutex::new((Vec::<String>::new(), Vec::<String>::new())));
+            let captured_bg = Arc::clone(&captured);
+            let done = Arc::new(AtomicBool::new(false));
+            let done_bg = Arc::clone(&done);
+
+            let proxy = spawn_native(async move {
+                let _done = StopOnDrop(done_bg);
+                for _ in 0..2 {
+                    let (s, _) = proxy_listener.accept().await.unwrap();
+                    let conn = read_http_headers(&s).await;
+                    s.write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                        .await
+                        .unwrap();
+                    // Read raw WS HTTP upgrade headers, then close (we only inspect headers).
+                    let upgrade = read_http_headers(&s).await;
+                    let mut g = captured_bg.lock().unwrap();
+                    g.0.push(conn);
+                    g.1.push(upgrade);
+                }
+            });
+
+            let proxy_url = format!("http://puser:ppass@{proxy_addr}");
+            // 1. Caller Proxy-Authorization wins on CONNECT and is stripped from upgrade;
+            //    URL userinfo synthesizes Authorization on upgrade.
+            let _ = connect_ws_async_with_options(
+                "ws://wsuser:wspass@origin.ws:8080/chat".to_string(),
+                vec![(
+                    "Proxy-Authorization".to_string(),
+                    "Basic c2VjcmV0OnByb3h5".to_string(),
+                )],
+                Some(Duration::from_secs(5)),
+                WsTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder().http(&proxy_url).build(),
+                    tls_config: None,
+                },
+            )
+            .await;
+
+            // 2. Proxy URL Basic auth used on CONNECT; explicit Authorization overrides URL userinfo.
+            let _ = connect_ws_async_with_options(
+                "ws://wsuser:wspass@origin.ws:8080/override".to_string(),
+                vec![("Authorization".to_string(), "Bearer override".to_string())],
+                Some(Duration::from_secs(5)),
+                WsTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder().http(&proxy_url).build(),
+                    tls_config: None,
+                },
+            )
+            .await;
+
+            let wait_start = std::time::Instant::now();
+            while !done.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(2) {
+                bex2_async_io::sleep(Duration::from_millis(1)).await;
+            }
+            proxy.cancel();
+            captured.lock().unwrap().clone()
+        });
+
+        assert!(connects[0].starts_with("CONNECT origin.ws:8080 HTTP/1.1\r\n"));
+        assert!(
+            connects[0]
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic c2vjcmv0onbyb3h5")
+        );
+        assert!(
+            upgrades[0]
+                .to_ascii_lowercase()
+                .contains("authorization: basic d3n1c2vyondzcgfzcw==")
+        );
+        assert!(
+            !upgrades[0]
+                .to_ascii_lowercase()
+                .contains("proxy-authorization:")
+        );
+
+        assert!(
+            connects[1]
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic chvzzxi6chbhc3m=")
+        );
+        assert!(
+            upgrades[1]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer override")
+        );
     }
 }

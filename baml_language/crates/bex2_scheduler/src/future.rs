@@ -613,28 +613,13 @@ pub fn value_as_future(val: Value) -> Option<*mut FutureObject> {
     }
 }
 
-static NEXT_FUTURE_IDENTITY_ID: AtomicU32 = AtomicU32::new(1);
-
 /// Returns (or atomically assigns) a permanent, settlement-invariant and
 /// GC-relocation-invariant non-zero identity ID stored in [`FutureObject::identity_id`].
 #[inline]
 pub unsafe fn future_identity_id(fut: *mut FutureObject) -> u32 {
     // SAFETY: Caller guarantees `fut` is a valid `FutureObject` pointer.
     let atom = unsafe { &(*fut).identity_id };
-    let existing = atom.load(Ordering::Acquire);
-    if existing != 0 {
-        return existing;
-    }
-    let fresh = loop {
-        let n = NEXT_FUTURE_IDENTITY_ID.fetch_add(1, Ordering::Relaxed);
-        if n != 0 {
-            break n;
-        }
-    };
-    match atom.compare_exchange(0, fresh, Ordering::AcqRel, Ordering::Acquire) {
-        Ok(_) => fresh,
-        Err(observed) => observed,
-    }
+    bex2_abi::lazy_object_identity_id_u32(atom)
 }
 
 const _: () = assert!(ptr::null::<WaiterNode>().is_null());

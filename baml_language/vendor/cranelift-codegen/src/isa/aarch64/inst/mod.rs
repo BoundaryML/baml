@@ -1721,18 +1721,28 @@ impl Inst {
                 format!("ccmp {rn}, {imm}, {nzcv}, {cond}")
             }
             &Inst::AtomicRMW {
-                rs, rt, rn, ty, op, ..
+                rs,
+                rt,
+                rn,
+                ty,
+                op,
+                flags,
             } => {
                 let op = match op {
-                    AtomicRMWOp::Add => "ldaddal",
-                    AtomicRMWOp::Clr => "ldclral",
-                    AtomicRMWOp::Eor => "ldeoral",
-                    AtomicRMWOp::Set => "ldsetal",
-                    AtomicRMWOp::Smax => "ldsmaxal",
-                    AtomicRMWOp::Umax => "ldumaxal",
-                    AtomicRMWOp::Smin => "ldsminal",
-                    AtomicRMWOp::Umin => "lduminal",
-                    AtomicRMWOp::Swp => "swpal",
+                    AtomicRMWOp::Add => "ldadd",
+                    AtomicRMWOp::Clr => "ldclr",
+                    AtomicRMWOp::Eor => "ldeor",
+                    AtomicRMWOp::Set => "ldset",
+                    AtomicRMWOp::Smax => "ldsmax",
+                    AtomicRMWOp::Umax => "ldumax",
+                    AtomicRMWOp::Smin => "ldsmin",
+                    AtomicRMWOp::Umin => "ldumin",
+                    AtomicRMWOp::Swp => "swp",
+                };
+                let ordering = match (flags.acquire(), flags.release()) {
+                    (true, false) => "a",
+                    (false, true) => "l",
+                    _ => "al",
                 };
 
                 let size = OperandSize::from_ty(ty);
@@ -1745,7 +1755,7 @@ impl Inst {
                     I16 => "h",
                     _ => "",
                 };
-                format!("{op}{ty_suffix} {rs}, {rt}, [{rn}]")
+                format!("{op}{ordering}{ty_suffix} {rs}, {rt}, [{rn}]")
             }
             &Inst::AtomicRMWLoop {
                 ty,
@@ -1985,13 +1995,15 @@ impl Inst {
                 rt1,
                 rt2,
                 rn,
+                flags,
                 relaxed,
-                ..
             } => {
                 let rt1 = pretty_print_ireg(rt1, OperandSize::Size64);
                 let rt2 = pretty_print_ireg(rt2, OperandSize::Size64);
                 let rn = pretty_print_ireg(rn, OperandSize::Size64);
-                if relaxed {
+                if relaxed && flags.nopublish() {
+                    format!("stp {rt1}, {rt2}, [{rn}]")
+                } else if relaxed {
                     format!("dmb ishst ; stp {rt1}, {rt2}, [{rn}]")
                 } else {
                     format!("dmb ish ; stp {rt1}, {rt2}, [{rn}] ; dmb ish")

@@ -203,6 +203,15 @@ struct ThinArcHeader<M> {
     metadata: M,
 }
 
+/// Byte offset of the bytes of a `ThinArc<[u8]>` from the pointer
+/// `into_raw` returns: `ThinArcInner<[u8]>` is `repr(C)` and a `u8` needs no
+/// padding after the header.
+pub const THIN_ARC_BYTES_DATA_OFFSET: usize = size_of::<ThinArcHeader<usize>>();
+
+/// Byte offset of the strong count of a `ThinArc` from the pointer `into_raw`
+/// returns.
+pub const THIN_ARC_STRONG_OFFSET: usize = ::core::mem::offset_of!(ThinArcHeader<usize>, strong);
+
 #[repr(C)]
 struct ThinArcInner<T: Pointee + ?Sized> {
     header: ThinArcHeader<T::Metadata>,
@@ -588,7 +597,7 @@ mod tests {
 
     use ptr_meta::Pointee;
 
-    use super::ThinArc;
+    use super::{THIN_ARC_BYTES_DATA_OFFSET, ThinArc};
 
     /// Adds one to its counter each time a value is dropped.
     struct Counted<'a>(&'a AtomicUsize);
@@ -604,6 +613,20 @@ mod tests {
         assert_eq!(size_of::<ThinArc<str>>(), 8);
         assert_eq!(size_of::<ThinArc<[u64]>>(), 8);
         assert_eq!(size_of::<Option<ThinArc<str>>>(), 8);
+    }
+
+    #[test]
+    #[expect(unsafe_code)]
+    fn bytes_start_at_the_published_offset() {
+        let raw = ThinArc::into_raw(ThinArc::<[u8]>::from(&[1_u8, 2, 3][..]));
+        // SAFETY: `raw` is a live `ThinArc<[u8]>`, released below.
+        let data = unsafe { ThinArc::<[u8]>::data_ptr_from_raw(raw) };
+        assert_eq!(
+            data.cast::<u8>() as usize - raw.as_ptr() as usize,
+            THIN_ARC_BYTES_DATA_OFFSET
+        );
+        // SAFETY: `raw` came from `into_raw` and is reclaimed once.
+        drop(unsafe { ThinArc::<[u8]>::from_raw(raw) });
     }
 
     #[test]

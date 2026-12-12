@@ -2,7 +2,7 @@
 //
 // catch discharges a SET of throw facts, not a value of a union type:
 // arms match fact-by-fact (definite handling subtracts the fact, the
-// residual rethrows), and an arm naming a panic type (`baml.errors.Panic` or
+// residual rethrows), and an arm naming a panic type (`baml.panics.Panic` or
 // any class implementing it) is ALWAYS claimable - panics are catchable at
 // runtime but never part of any `throws` contract, so they fold in per-arm
 // beside the facts.

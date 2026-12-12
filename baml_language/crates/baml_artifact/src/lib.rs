@@ -208,7 +208,11 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 /// atomic `baml.Array.at`, shifting subsequent `PureHeapOp` Borsh discriminants.
 /// Version 48: `IndexKind::Tuple` is gone from `baml_bcu`: MIR reads a tuple
 /// slot as `Place::Field`. `baml.Map._entries` returns `(K[], V[])`.
-pub const FORMAT_VERSION: u32 = 48;
+/// Version 49: `Locator::Transitive { digest }` is purely content-addressed by
+/// the transitive dependency's `.bmeta` payload digest (dropping route `via`
+/// and `edge`) so `.bmeta` and `.bcu` bind and unify diamond dependencies by
+/// content hash.
+pub const FORMAT_VERSION: u32 = 49;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.

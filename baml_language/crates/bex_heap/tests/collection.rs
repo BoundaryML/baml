@@ -47,7 +47,7 @@ fn runtime_package_object_cycle_survives_when_rooted_and_collects_when_dropped()
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
             diagnostics: Vec::new(),
         };
@@ -379,7 +379,7 @@ fn empty_package() -> Package {
             initialized: true,
         },
         objects: Objects::Own(Box::new([])),
-        surface: ExportSurface::Projected,
+        surface: ExportSurface::projected(),
         init: None,
         diagnostics: Vec::new(),
     }

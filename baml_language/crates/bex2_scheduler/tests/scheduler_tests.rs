@@ -1295,3 +1295,287 @@ fn nb93_park_with_nonzero_rust_depth_hard_traps() {
         "expected baml_rt_park_invalid_state abort message, got:\n{stderr}"
     );
 }
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn rust_closure_trampoline_under_anchor_enforces_rust_depth() {
+    unsafe extern "C" fn observe_depth(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        if !out.is_null() {
+            unsafe { *out = Value::int(i64::from((&*worker).ext.rust_depth)) };
+        }
+        worker
+    }
+    unsafe extern "C" fn park_nested(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        assert_eq!(unsafe { (&*worker).ext.rust_depth }, 1);
+        unsafe { task_yield(worker) }
+    }
+    unsafe extern "C" fn call_nested(
+        worker: *mut OSWorker,
+        args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let do_park = unsafe { (*args).as_boolean() == Some(true) };
+        let fn_ptr = if do_park { park_nested } else { observe_depth };
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, fn_ptr, &[]);
+        let mut res = Value::NULL;
+        unsafe {
+            bex2_scheduler::baml_rt_rust_closure_trampoline(
+                worker.cast::<std::ffi::c_void>(),
+                &raw const clo,
+                1,
+                &raw mut res,
+                ptr::null(),
+                0,
+            );
+        }
+        assert_eq!(unsafe { (&*worker).ext.rust_depth }, 0);
+        if !out.is_null() {
+            unsafe { *out = res };
+        }
+        worker
+    }
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    if std::env::var_os("BAML_RUST_CLO_TRAP_CHILD").is_some() {
+        let arg = Value::boolean(true);
+        let _ = unsafe { sched.run_rust_root_task(&mut worker, call_nested, &raw const arg, 1) };
+        unreachable!("parking inside nested baml_rt_rust_closure_trampoline must abort");
+    }
+
+    let arg = Value::boolean(false);
+    let res = unsafe { sched.run_rust_root_task(&mut worker, call_nested, &raw const arg, 1) };
+    assert_eq!(res.as_int(), Some(1));
+    assert_eq!(worker.ext.rust_depth, 0);
+
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .env("BAML_RUST_CLO_TRAP_CHILD", "1")
+        .args([
+            "--exact",
+            "rust_closure_trampoline_under_anchor_enforces_rust_depth",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("FATAL(bex2_scheduler): invalid park state")
+            && stderr.contains("rust_depth=1"),
+        "got:\n{stderr}"
+    );
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn cancelled_parent_spawn_loop_skips_task_and_stack_allocation() {
+    static SPAWN_HOOKS: AtomicUsize = AtomicUsize::new(0);
+    static CHILD_RUNS: AtomicUsize = AtomicUsize::new(0);
+
+    fn on_spawn(_parent: *mut BexTask, _child: *mut BexTask) {
+        SPAWN_HOOKS.fetch_add(1, Ordering::SeqCst);
+    }
+    unsafe extern "C" fn unreachable_child(
+        worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        _out: *mut Value,
+    ) -> *mut OSWorker {
+        CHILD_RUNS.fetch_add(1, Ordering::SeqCst);
+        worker
+    }
+    unsafe extern "C" fn root(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _argc: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cur_task = unsafe { (&*worker).ext.current_task.cast::<BexTask>() };
+        let tok = bex2_scheduler::CancelTokenInner::new();
+        let mut wakes = Vec::new();
+        unsafe {
+            bex2_scheduler::CancelNode::attach_ext_token(
+                &raw mut (*cur_task).cancel,
+                (*cur_task).generation(Ordering::Acquire),
+                &tok,
+                &mut wakes,
+            );
+        }
+        let sched = Scheduler::from_worker(unsafe { &*worker }).unwrap();
+        assert!(sched.fire_cancel_token(&tok));
+
+        let clo = alloc_rust_task_closure(unsafe { &mut *worker }, unreachable_child, &[]);
+        unsafe { (&mut *worker).set_global(0, clo) };
+        let (live_before, arenas_before) = (sched.tasks.live_count(), sched.stacks.arena_count());
+
+        for i in 0..5_000usize {
+            let (w_next, fut_val) = unsafe { task_spawn_simple(worker, (&*worker).get_global(0)) };
+            worker = w_next;
+            let fut = bex2_scheduler::value_as_future(fut_val).unwrap();
+            assert_eq!(unsafe { future_status(fut) }, FUTURE_CANCELLED);
+            if i < 2 {
+                unsafe { (&mut *worker).set_global(1 + i, fut_val) };
+            }
+        }
+        assert_eq!(sched.tasks.live_count(), live_before);
+        assert_eq!(sched.stacks.arena_count(), arenas_before);
+
+        // Awaiting two pre-cancelled futures must deliver distinct Cancelled exception instances.
+        let (w1, _) = unsafe { task_await_future(worker, (&*worker).get_global(1), true) };
+        worker = w1;
+        let (exc1, _) = unsafe { (&mut *worker).take_exception() }.expect("fut 1 cancelled");
+        unsafe { (&mut *worker).set_global(1, exc1) };
+        let (w2, _) = unsafe { task_await_future(worker, (&*worker).get_global(2), true) };
+        worker = w2;
+        let (exc2, _) = unsafe { (&mut *worker).take_exception() }.expect("fut 2 cancelled");
+        let exc1_live = unsafe { (&*worker).get_global(1) };
+        assert!(exc1_live.is_panic() && exc2.is_panic());
+        assert_ne!(
+            exc1_live.to_words(),
+            exc2.to_words(),
+            "awaited cancelled futures must not alias a single mutable Cancelled instance"
+        );
+        if !out.is_null() {
+            unsafe { *out = Value::int(5_000) };
+        }
+        worker
+    }
+
+    SPAWN_HOOKS.store(0, Ordering::SeqCst);
+    CHILD_RUNS.store(0, Ordering::SeqCst);
+    let rt = Runtime::new(3, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    sched.set_telemetry_hooks(TelemetryHooks {
+        on_task_spawn: Some(on_spawn),
+        ..TelemetryHooks::default()
+    });
+    let res = unsafe { sched.run_rust_root_task(&mut worker, root, ptr::null(), 0) };
+    assert_eq!(res.as_int(), Some(5_000));
+    assert_eq!(SPAWN_HOOKS.load(Ordering::SeqCst), 0);
+    assert_eq!(CHILD_RUNS.load(Ordering::SeqCst), 0);
+    assert_eq!(sched.stacks.arena_count(), 0);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_lifecycle_self_waker_shutdown_and_no_waker_drop() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll, Waker},
+    };
+
+    static SELF_POLLED: AtomicBool = AtomicBool::new(false);
+    static SELF_DROPPED: AtomicUsize = AtomicUsize::new(0);
+    static ORPHAN_DROPPED: AtomicUsize = AtomicUsize::new(0);
+
+    struct SelfWakingFuture(Option<Waker>);
+    impl Future for SelfWakingFuture {
+        type Output = ();
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+            self.0 = Some(cx.waker().clone());
+            SELF_POLLED.store(true, Ordering::SeqCst);
+            Poll::Pending
+        }
+    }
+    impl Drop for SelfWakingFuture {
+        fn drop(&mut self) {
+            SELF_DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    struct SchedOwningNoWakerFuture(Option<Arc<Scheduler>>);
+    impl Future for SchedOwningNoWakerFuture {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            Poll::Pending
+        }
+    }
+    impl Drop for SchedOwningNoWakerFuture {
+        fn drop(&mut self) {
+            let _ = self.0.take();
+            ORPHAN_DROPPED.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    SELF_POLLED.store(false, Ordering::SeqCst);
+    SELF_DROPPED.store(0, Ordering::SeqCst);
+    ORPHAN_DROPPED.store(0, Ordering::SeqCst);
+
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    {
+        let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+        // 1. Self-waking idle future with dropped handle must be cleaned up on scheduler drop.
+        drop(sched.spawn_native_future(SelfWakingFuture(None)));
+        // 2. Future owning Arc<Scheduler> with no retained Waker must drop once its handle drops
+        //    (the weak registry must NOT keep it alive and leak the scheduler).
+        drop(sched.spawn_native_future(SchedOwningNoWakerFuture(Some(Arc::clone(&sched)))));
+
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while (!SELF_POLLED.load(Ordering::SeqCst) || ORPHAN_DROPPED.load(Ordering::SeqCst) == 0)
+            && Instant::now() < deadline
+        {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(SELF_POLLED.load(Ordering::SeqCst));
+        assert_eq!(ORPHAN_DROPPED.load(Ordering::SeqCst), 1);
+        assert_eq!(SELF_DROPPED.load(Ordering::SeqCst), 0);
+        sched.shutdown_background_workers(&mut worker);
+        assert_eq!(Arc::strong_count(&sched), 1);
+    }
+    assert_eq!(SELF_DROPPED.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn native_future_double_panic_payload_does_not_unwind() {
+    use std::{
+        future::Future,
+        pin::Pin,
+        task::{Context, Poll},
+    };
+
+    static SURVIVOR_RAN: AtomicBool = AtomicBool::new(false);
+    struct PanickingPayload;
+    impl Drop for PanickingPayload {
+        fn drop(&mut self) {
+            panic!("secondary panic while dropping panic payload");
+        }
+    }
+    struct DoublePanicFuture;
+    impl Future for DoublePanicFuture {
+        type Output = ();
+        fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
+            std::panic::panic_any(PanickingPayload);
+        }
+    }
+
+    SURVIVOR_RAN.store(false, Ordering::SeqCst);
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 2);
+    let h_bad = sched.spawn_native_future(DoublePanicFuture);
+    let h_ok = sched.spawn_native_future(async {
+        SURVIVOR_RAN.store(true, Ordering::SeqCst);
+    });
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while (!h_bad.is_completed() || !h_ok.is_completed()) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(h_bad.is_completed() && h_ok.is_completed() && SURVIVOR_RAN.load(Ordering::SeqCst));
+    sched.shutdown_background_workers(&mut worker);
+}

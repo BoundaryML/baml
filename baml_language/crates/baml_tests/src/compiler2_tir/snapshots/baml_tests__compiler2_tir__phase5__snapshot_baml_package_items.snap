@@ -107,7 +107,6 @@ namespace baml.errors:
   class InvalidArgument { methods: [] }
   class Io { methods: [] }
   class LlmClient { methods: [] }
-  type Panic
   class ParseError { methods: [] }
   class RenderPrompt { methods: [] }
   class StackFrame { methods: [] }
@@ -294,6 +293,7 @@ namespace baml.panics:
   class InvalidFieldAccess { methods: [] }
   class MapKeyNotFound { methods: [] }
   class NegativeBitShift { methods: [] }
+  type Panic
   class SdkPanic { methods: [] }
   class StackOverflow { methods: [] }
   class Unreachable { methods: [] }

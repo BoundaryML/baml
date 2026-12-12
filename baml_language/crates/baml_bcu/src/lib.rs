@@ -21,7 +21,8 @@ pub use ids::{
     TypeDef, TypeDefId, TypeDefRef, WireRef,
 };
 pub use mangle::{
-    mangle_class_symbol, mangle_enum_symbol, mangle_rust_free_fn, mangle_rust_method,
+    mangle_class_symbol, mangle_enum_symbol, mangle_package_id, mangle_rust_free_fn,
+    mangle_rust_method,
 };
 pub use meta::{
     BcuMeta, COMPILER_VERSION, ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs,

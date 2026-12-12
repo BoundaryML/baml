@@ -870,16 +870,17 @@ pub fn resolve_located(db: &dyn crate::Db, owner: SourceRoot, name: &PathName) -
 }
 
 /// An artifact's dependency table under construction: one slot per package
-/// root the artifact's owner names, located through the owner's edge table
-/// directly or through an earlier slot's ([`Locator`]). The one interner
-/// behind every wire artifact — a package interface's rows and a compilation
-/// unit's imports spell foreign declarations by these slots — so the two
-/// agree on what a slot means by construction.
+/// root the artifact's owner names — direct dependencies carry their edge name
+/// in the owner's edge table (`Locator::Direct`), language packages carry their
+/// identity (`Locator::Prelude`), and transitive dependencies carry only their
+/// content digest (`Locator::Transitive { digest }`), completely independent of
+/// which intermediate path reached them.
 #[derive(Debug, Clone)]
 pub struct DependencyTable {
     owner: SourceRoot,
-    /// Slot `k + 1`: the root it binds, and the hop that located it.
-    entries: Vec<(SourceRoot, DepSlot, Name)>,
+    /// Slot `k + 1`: the root it binds, and its direct edge name in `owner`'s
+    /// edge table (`None` for prelude and transitive entries).
+    entries: Vec<(SourceRoot, Option<Name>)>,
 }
 
 impl DependencyTable {
@@ -916,22 +917,21 @@ impl DependencyTable {
     /// Remove every dependency slot at index `>= base` and return their roots
     /// in slot order.
     pub fn drain_roots_from(&mut self, base: usize) -> Vec<SourceRoot> {
-        self.entries
-            .drain(base..)
-            .map(|(root, _, _)| root)
-            .collect()
+        self.entries.drain(base..).map(|(root, _)| root).collect()
     }
-    /// The slot `root` is (or becomes) bound to. A root the owner has no
-    /// direct edge to is located through the nearest package that does: the
-    /// path from the owner is interned hop by hop, each hop `via` its
-    /// parent's slot.
+
+    /// The slot `root` is (or becomes) bound to.
+    ///
+    /// A direct dependency records the lexicographically first edge in `owner`'s
+    /// edge table that reaches `root`; a language package or transitive
+    /// dependency records no route at all, so diamond graphs (`A -> {B, C} -> D`)
+    /// never inject spurious intermediate hops or depend on which parent
+    /// discovered `D` first.
     ///
     /// # Panics
     ///
-    /// When no edge path from the owner reaches `root`. Every head an
-    /// artifact names lies in its owner's dependency closure — the checker
-    /// resolved it through those edges — so this is an internal invariant,
-    /// not an input error.
+    /// In debug builds, if `root` is neither a language package nor reachable
+    /// from `owner` via edge tables.
     pub fn slot(&mut self, db: &dyn crate::Db, root: SourceRoot) -> DepSlot {
         if root == self.owner {
             return DepSlot::SELF;
@@ -939,46 +939,41 @@ impl DependencyTable {
         if let Some(slot) = self.existing(root) {
             return slot;
         }
-        let path = edge_path(db, self.owner, root).unwrap_or_else(|| {
-            unreachable!(
+        let direct_edge = edge_table(db, self.owner)
+            .iter()
+            .filter_map(|(edge, target)| (*target == root).then_some(edge))
+            .min_by(|a, b| a.as_str().cmp(b.as_str()))
+            .cloned();
+        if direct_edge.is_none() && lang_roots(db).package_of(root).is_none() {
+            debug_assert!(
+                edge_path(db, self.owner, root).is_some(),
                 "package `{}` names package `{}`, which no edge path from it reaches",
                 self.owner.path(db).display(),
                 root.path(db).display()
-            )
-        });
-        for (parent, edge, hop) in path {
-            if self.existing(hop).is_some() {
-                continue;
-            }
-            let via = if parent == self.owner {
-                DepSlot::SELF
-            } else {
-                self.existing(parent)
-                    .unwrap_or_else(|| unreachable!("a path's parent is interned before its child"))
-            };
-            self.entries.push((hop, via, edge));
+            );
         }
-        self.existing(root)
-            .unwrap_or_else(|| unreachable!("the path ends at the root"))
+        self.entries.push((root, direct_edge));
+        DepSlot::of_dependency_index(self.entries.len() - 1)
     }
 
     fn existing(&self, root: SourceRoot) -> Option<DepSlot> {
         self.entries
             .iter()
-            .position(|(bound, _, _)| *bound == root)
+            .position(|(bound, _)| *bound == root)
             .map(DepSlot::of_dependency_index)
     }
 
     /// The roots bound to slots `1..`, in slot order.
     pub fn roots(&self) -> impl Iterator<Item = SourceRoot> + '_ {
-        self.entries.iter().map(|(root, _, _)| *root)
+        self.entries.iter().map(|(root, _)| *root)
     }
 
-    /// The table as an artifact carries it: a direct entry is
-    /// [`Locator::Direct`] with `digest(root)` — the interface payload the
-    /// owner compiled against — or [`Locator::Prelude`] for a language
-    /// package (by identity; no payload by design); a transitive entry is
-    /// [`Locator::Transitive`], covered by its parent's digest.
+    /// The table as an artifact carries it: a language package is always
+    /// [`Locator::Prelude`] (by identity; no payload by design); a direct
+    /// non-prelude entry is [`Locator::Direct`] with `digest(root)` — the
+    /// interface payload the owner compiled against; a transitive entry is
+    /// [`Locator::Transitive`] carrying only `digest(root)` so linkers and
+    /// importers bind and unify diamond dependencies purely by content hash.
     pub fn locators(
         &self,
         db: &dyn crate::Db,
@@ -987,17 +982,16 @@ impl DependencyTable {
         let lang = lang_roots(db);
         self.entries
             .iter()
-            .map(|(root, via, edge)| {
-                if !via.is_self() {
-                    Locator::Transitive {
-                        via: *via,
-                        edge: edge.clone(),
-                    }
-                } else if let Some(language) = lang.package_of(*root) {
+            .map(|(root, edge)| {
+                if let Some(language) = lang.package_of(*root) {
                     Locator::Prelude(language)
-                } else {
+                } else if let Some(edge) = edge {
                     Locator::Direct {
                         edge: edge.clone(),
+                        digest: digest(*root),
+                    }
+                } else {
+                    Locator::Transitive {
                         digest: digest(*root),
                     }
                 }

@@ -21,6 +21,8 @@ use baml_type::typetag;
 use bex2_abi::{
     BOUND_METHOD_ENTRY_OFFSET, BOUND_METHOD_RECEIVER_OFFSET, CLOSURE_ENTRY_OFFSET,
     INSTANCE_CLASS_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
     RAW_FUNCTION_ENTRY_OFFSET, VALUE_SIZE,
 };
 use bex2_heap_types::{ObjectLayout, TruncatedTypeTag};
@@ -35,7 +37,6 @@ use super::{
 use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
 
 /// Capacity of the bound type-argument buffer for indirect calls.
-const MAX_CALLABLE_TYPE_ARGS: usize = 16;
 
 impl<'a> FnCx<'_, 'a> {
     /// Runs `f` with the current unwind target replaced by `u`.
@@ -164,17 +165,15 @@ impl<'a> FnCx<'_, 'a> {
                 target,
                 unwind,
             } => {
-                if layout.0.iter().any(Option::is_some) {
-                    return Err(self.unsupported(
-                        "Terminator::CallValue",
-                        "named/optional keyword CallLayout on indirect call not yet supported in AOT",
-                    ));
-                }
                 let eu = self.eff_unwind(*unwind)?;
                 self.with_unwind(eu, |s| {
                     let eff_len = args.len().saturating_sub(usize::from(*has_trace));
                     let cv = s.lower_operand(callee)?;
-                    let r = s.lower_indirect_call(cv, &[], &args[..eff_len])?;
+                    let r = if layout.0.iter().any(Option::is_some) {
+                        s.lower_indirect_call_with_layout(cv, &args[..eff_len], layout)?
+                    } else {
+                        s.lower_indirect_call(cv, &[], &args[..eff_len])?
+                    };
                     s.write_place(destination, r)?;
                     let t = s.blocks[target.0];
                     s.goto(t);
@@ -556,7 +555,6 @@ impl<'a> FnCx<'_, 'a> {
         for o in arg_ops {
             args.push(self.lower_operand(o)?);
         }
-        let ta_base = self.scratch(u32_of(MAX_CALLABLE_TYPE_ARGS * VALUE_SIZE));
         let res = self.new_val();
         let layout = self.new_i32();
         self.push_ptr(callee);
@@ -593,10 +591,10 @@ impl<'a> FnCx<'_, 'a> {
         self.push_ptr(callee);
         self.i(I::I32Load(mem(u32_of(BOUND_METHOD_ENTRY_OFFSET), 2)));
         let f = self.pop_i32();
-        let n = self.callable_type_args(callee, ta_base);
+        let bound = self.callable_type_args(callee);
         let mut ba = vec![recv];
         ba.extend_from_slice(&args);
-        let r = self.call_trampoline_targs(f, &ba, Some((Operand::FrameAddr(ta_base), n)), type_args)?;
+        let r = self.call_trampoline_targs(f, &ba, Some(bound), type_args)?;
         self.assign_val(res, r);
         self.goto(done);
 
@@ -604,8 +602,8 @@ impl<'a> FnCx<'_, 'a> {
         self.push_ptr(callee);
         self.i(I::I32Load(mem(u32_of(RAW_FUNCTION_ENTRY_OFFSET), 2)));
         let f = self.pop_i32();
-        let n = self.callable_type_args(callee, ta_base);
-        let r = self.call_trampoline_targs(f, &args, Some((Operand::FrameAddr(ta_base), n)), type_args)?;
+        let bound = self.callable_type_args(callee);
+        let r = self.call_trampoline_targs(f, &args, Some(bound), type_args)?;
         self.assign_val(res, r);
         self.goto(done);
 
@@ -613,16 +611,69 @@ impl<'a> FnCx<'_, 'a> {
         Ok(res)
     }
 
-    fn callable_type_args(&mut self, callee: ValueLocal, ta_base: u32) -> LocalId {
-        let p = self.derived_ptr(callee);
-        self.rt_inline(
+    /// The callable's bound type arguments: their address (in the worker's
+    /// `call_args` buffer, valid until the next prepared call) and count.
+    fn callable_type_args(&mut self, callee: ValueLocal) -> (Operand, LocalId) {
+        let len = self.scratch(8);
+        let ptr = self.rt_inline(
             RtImport::CallableTypeArgs,
+            &[A::W, A::V(callee), A::P(Operand::FrameAddr(len))],
+        )[0];
+        self.frame_addr(len);
+        self.i(I::I32Load(mem(0, 2)));
+        let n = self.pop_i32();
+        (Operand::Local(ptr), n)
+    }
+
+    /// Runs a prepare call (`CallAnyPrepare` or `CallValuePrepare`, whose
+    /// last argument is the `PreparedCallArgs` out slot appended here) and
+    /// calls the trampoline it returns with the argument and type-argument
+    /// slices it wrote.
+    fn prepare_and_call_trampoline(&mut self, imp: RtImport, args: &[A]) -> R<ValueLocal> {
+        let slot = self.scratch(u32_of(PREPARED_CALL_ARGS_SIZE));
+        self.zero_frame(slot, u32_of(PREPARED_CALL_ARGS_SIZE));
+        let mut all = args.to_vec();
+        all.push(A::P(Operand::FrameAddr(slot)));
+        let tramp = self.rt_check(imp, &all)?[0];
+        // Pointers and counts are 8-byte fields whose low half is the value.
+        let field = |s: &mut Self, off: usize| {
+            s.frame_addr(slot);
+            s.i(I::I32Load(mem(u32_of(off), 2)));
+            Operand::Local(s.pop_i32())
+        };
+        let argv = field(self, PREPARED_CALL_ARGS_ARGS_OFFSET);
+        let argc = field(self, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET);
+        let ta = field(self, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET);
+        let nta = field(self, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET);
+        self.call_trampoline_raw(tramp, argv, argc, ta, nta)
+    }
+
+    /// Calls a callable value whose arguments are remapped by `layout`
+    /// (named and optional parameters).
+    pub(crate) fn lower_indirect_call_with_layout(
+        &mut self,
+        callee: ValueLocal,
+        arg_ops: &[MOp],
+        layout: &baml_type::CallLayout,
+    ) -> R<ValueLocal> {
+        let mut args = Vec::new();
+        for o in arg_ops {
+            args.push(self.lower_operand(o)?);
+        }
+        let encoded = baml_native_plan::reach::encode_call_layout(layout);
+        let addr = self.raw_bytes_addr(&encoded)?;
+        let argv = self.val_slice(&args);
+        self.prepare_and_call_trampoline(
+            RtImport::CallValuePrepare,
             &[
-                A::P(Operand::Local(p)),
-                A::P(Operand::FrameAddr(ta_base)),
-                A::P(Operand::I32(len32(MAX_CALLABLE_TYPE_ARGS))),
+                A::W,
+                A::V(callee),
+                A::P(argv),
+                A::P(Operand::I32(len32(args.len()))),
+                A::P(Operand::I32(addr.cast_signed())),
+                A::P(Operand::I32(len32(encoded.len()))),
             ],
-        )[0]
+        )
     }
 
     /// `virtual_resolve` and a trampoline call.
@@ -987,42 +1038,8 @@ impl<'a> FnCx<'_, 'a> {
             Some(&t) => t,
             None => self.unknown_type_val(),
         };
-        let o1 = self.scratch(16);
-        let o2 = self.scratch(16);
-        self.zero_frame(o1, 16);
-        self.zero_frame(o2, 16);
-        let tramp = self.rt_check(
-            RtImport::CallAnyPrepare,
-            &[
-                A::W,
-                A::V(f),
-                A::V(map),
-                A::P(Operand::FrameAddr(o1)),
-                A::P(Operand::FrameAddr(o2)),
-            ],
-        )?[0];
-        let args_arr = self.load_frame_val(o1);
-        let ta_arr = self.load_frame_val(o2);
-        let argc = self.scratch(8);
-        let nta = self.scratch(8);
-        let argv = self.rt_inline(
-            RtImport::ArrayRawSlice,
-            &[A::V(args_arr), A::P(Operand::FrameAddr(argc))],
-        )[0];
-        let tap = self.rt_inline(RtImport::ArrayRawSlice, &[A::V(ta_arr), A::P(Operand::FrameAddr(nta))])[0];
-        self.frame_addr(argc);
-        self.i(I::I32Load(mem(0, 2)));
-        let argc_v = self.pop_i32();
-        self.frame_addr(nta);
-        self.i(I::I32Load(mem(0, 2)));
-        let nta_v = self.pop_i32();
-        let ret = self.call_trampoline_raw(
-            tramp,
-            Operand::Local(argv),
-            Operand::Local(argc_v),
-            Operand::Local(tap),
-            Operand::Local(nta_v),
-        )?;
+        let ret =
+            self.prepare_and_call_trampoline(RtImport::CallAnyPrepare, &[A::W, A::V(f), A::V(map)])?;
         self.rt_check(RtImport::CallAnyCheckRet, &[A::W, A::V(ret), A::V(expected)])?;
         Ok(ret)
     }

@@ -28,6 +28,6 @@ pub const CLEANUP_METHOD: &str = "cleanup";
 /// registers that `cleanup` method as its run-once destructor and GC finalizer.
 pub const CLEANUP_INTERFACE: LangItem = lang_item!(Baml: Cleanup);
 
-/// The `baml.errors.Panic` marker interface language item. Any class declaring
-/// an in-body `implements baml.errors.Panic {}` is a panic class.
-pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: errors.Panic);
+/// The `baml.panics.Panic` marker interface language item. Any class declaring
+/// an in-body `implements baml.panics.Panic {}` is a panic class.
+pub const PANIC_INTERFACE: LangItem = lang_item!(Baml: panics.Panic);

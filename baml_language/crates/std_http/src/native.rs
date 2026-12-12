@@ -14,13 +14,17 @@ use ::http::{
 };
 use baml_native_rt::{Any, AsyncCx, AsyncGc, AsyncRoot, Bigint, Bytes, Func, Map, Str};
 use bex2_async_io::{
-    AsyncTcpStream, BexHyperExecutor, BexHyperTimer, TlsStream, spawn_native, timeout,
+    AsyncTcpStream, BexHyperExecutor, BexHyperTimer, ConnectDeadline, MaybeTlsStream, TlsStream,
+    proxy::{
+        ProxyMatcher, ProxyTarget, basic_auth_from_url, establish_http_proxy_tunnel,
+        format_host_port, resolve_proxy, sanitize_url,
+    },
+    server_name_from_host, spawn_native, timeout,
 };
 use bytes::Bytes as HyperBytes;
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
 use rustls::{ClientConfig, RootCertStore};
-use rustls_pki_types::ServerName;
 
 use crate::{
     bindings::{
@@ -138,16 +142,126 @@ fn origin_key(u: &url::Url) -> (String, Option<String>, Option<u16>) {
     )
 }
 
+fn find_header<'a>(headers: &'a [(String, String)], target: &HeaderName) -> Option<&'a str> {
+    headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(target.as_str()))
+        .map(|(_, v)| v.as_str())
+}
+
+fn proxy_key(proxy: Option<&ProxyTarget>) -> Option<(bool, String)> {
+    proxy.map(|p| (p.use_tls, p.connect_addr.to_ascii_lowercase()))
+}
+
+fn proxy_tls_config(custom: Option<&Arc<ClientConfig>>) -> Arc<ClientConfig> {
+    let base = custom.map_or_else(tls_client_config, Arc::clone);
+    let mut cfg = (*base).clone();
+    cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Arc::new(cfg)
+}
+
+fn apply_redirect_semantics(
+    status: StatusCode,
+    method: &mut Method,
+    body_bytes: &mut HyperBytes,
+    headers: &mut Vec<(String, String)>,
+    current_url: &url::Url,
+    next_url: &url::Url,
+    same_proxy: bool,
+) {
+    let cross_origin = origin_key(current_url) != origin_key(next_url);
+    if cross_origin || !same_proxy {
+        headers.retain(|(k, _)| {
+            if cross_origin
+                && (k.eq_ignore_ascii_case(AUTHORIZATION.as_str())
+                    || k.eq_ignore_ascii_case(COOKIE.as_str())
+                    || k.eq_ignore_ascii_case(HOST.as_str()))
+            {
+                return false;
+            }
+            if !same_proxy && k.eq_ignore_ascii_case(PROXY_AUTHORIZATION.as_str()) {
+                return false;
+            }
+            true
+        });
+    }
+
+    // RFC 9110 redirect method/body semantics:
+    // - 303 (§15.4.4): non-GET/non-HEAD -> GET; preserve HEAD/GET; drop body/payload headers.
+    // - 301/302 (§15.4.2-3): POST -> GET and drop body; preserve other methods.
+    // - 307/308 (§15.4.8-9): preserve method and body unchanged.
+    let drop_body = if status == StatusCode::SEE_OTHER {
+        if *method != Method::GET && *method != Method::HEAD {
+            *method = Method::GET;
+        }
+        true
+    } else if (status == StatusCode::MOVED_PERMANENTLY || status == StatusCode::FOUND)
+        && *method == Method::POST
+    {
+        *method = Method::GET;
+        true
+    } else {
+        false
+    };
+
+    if drop_body {
+        *body_bytes = HyperBytes::new();
+        headers.retain(|(k, _)| {
+            !k.eq_ignore_ascii_case("content-length")
+                && !k.eq_ignore_ascii_case("content-type")
+                && !k.eq_ignore_ascii_case("content-encoding")
+                && !k.eq_ignore_ascii_case("content-language")
+                && !k.eq_ignore_ascii_case("content-location")
+                && !k.eq_ignore_ascii_case("transfer-encoding")
+        });
+    }
+}
+
+async fn run_with_connect_deadline<F, T, E>(
+    connect_deadline: Option<(ConnectDeadline, &'static str)>,
+    parsed: &url::Url,
+    fut: F,
+    map_err: impl FnOnce(E) -> HttpRequestError,
+) -> Result<T, HttpRequestError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+{
+    if let Some((cd, kind)) = connect_deadline {
+        match cd.run(fut).await {
+            Ok(Ok(val)) => Ok(val),
+            Ok(Err(e)) => Err(map_err(e)),
+            Err(_) => Err(HttpRequestError::Timeout {
+                message: format!("HTTP request to '{parsed}' timed out"),
+                duration: Some(cd.limit()),
+                timeout_type: kind,
+            }),
+        }
+    } else {
+        fut.await.map_err(map_err)
+    }
+}
+
+struct RequestTransportOptions {
+    proxy_matcher: ProxyMatcher,
+    tls_config: Option<Arc<ClientConfig>>,
+}
+
+struct RequestWireMode<'a> {
+    use_tls: bool,
+    is_h2: bool,
+    via_http_proxy: bool,
+    proxy_basic_auth: Option<&'a str>,
+}
+
 fn build_hyper_request(
     method: &Method,
     parsed: &url::Url,
-    use_tls: bool,
-    is_h2: bool,
+    mode: &RequestWireMode<'_>,
     headers: &[(String, String)],
     body_bytes: HyperBytes,
 ) -> Result<HttpRequest<Full<HyperBytes>>, HttpRequestError> {
-    let uri_str = if is_h2 {
-        parsed.as_str().to_string()
+    let uri_str = if mode.is_h2 || mode.via_http_proxy {
+        sanitize_url(parsed)
     } else {
         let mut s = parsed.path().to_string();
         if s.is_empty() {
@@ -165,9 +279,21 @@ fn build_hyper_request(
 
     let mut builder = HttpRequest::builder().method(method.clone()).uri(uri);
     let mut has_host = false;
+    let mut has_auth = false;
+    let mut has_proxy_auth = false;
     for (k, v) in headers {
         let name = HeaderName::from_bytes(k.as_bytes())
             .map_err(|e| HttpRequestError::Io(format!("Invalid HTTP header name '{k}': {e}")))?;
+        if name == PROXY_AUTHORIZATION {
+            if !mode.via_http_proxy {
+                // Never forward Proxy-Authorization to origin servers.
+                continue;
+            }
+            has_proxy_auth = true;
+        }
+        if name == AUTHORIZATION {
+            has_auth = true;
+        }
         let val = HeaderValue::from_str(v).map_err(|e| {
             HttpRequestError::Io(format!("Invalid HTTP header value for '{k}': {e}"))
         })?;
@@ -176,8 +302,23 @@ fn build_hyper_request(
         }
         builder = builder.header(name, val);
     }
-    if !is_h2 && !has_host {
-        let host_val = host_header_value(parsed, use_tls);
+    if !has_auth && let Some(auth) = basic_auth_from_url(parsed) {
+        let hv = HeaderValue::from_str(&auth).map_err(|e| {
+            HttpRequestError::Io(format!("Invalid Authorization header value: {e}"))
+        })?;
+        builder = builder.header(AUTHORIZATION, hv);
+    }
+    if mode.via_http_proxy
+        && !has_proxy_auth
+        && let Some(proxy_auth) = mode.proxy_basic_auth
+    {
+        let hv = HeaderValue::from_str(proxy_auth).map_err(|e| {
+            HttpRequestError::Io(format!("Invalid Proxy-Authorization header value: {e}"))
+        })?;
+        builder = builder.header(PROXY_AUTHORIZATION, hv);
+    }
+    if !mode.is_h2 && !has_host {
+        let host_val = host_header_value(parsed, mode.use_tls);
         if let Ok(hv) = HeaderValue::from_str(&host_val) {
             builder = builder.header(HOST, hv);
         }
@@ -188,12 +329,37 @@ fn build_hyper_request(
     })
 }
 
+async fn send_h1<S>(
+    io: S,
+    parsed: &url::Url,
+    req: HttpRequest<Full<HyperBytes>>,
+) -> Result<HttpResponse<Incoming>, HttpRequestError>
+where
+    S: hyper::rt::Read + hyper::rt::Write + Unpin + Send + 'static,
+{
+    let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
+        .handshake(io)
+        .await
+        .map_err(|e| {
+            HttpRequestError::Io(format!("HTTP/1.1 handshake to '{parsed}' failed: {e}"))
+        })?;
+    let _driver = spawn_native(async move {
+        let _ = conn.await;
+    });
+    sender
+        .send_request(req)
+        .await
+        .map_err(|e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")))
+}
+
 async fn send_single_hop(
     method: &Method,
     parsed: &url::Url,
+    proxy: Option<&ProxyTarget>,
     headers: &[(String, String)],
     body_bytes: HyperBytes,
     connect_limit: Option<(Duration, &'static str)>,
+    transport: &RequestTransportOptions,
 ) -> Result<HttpResponse<Incoming>, HttpRequestError> {
     let use_tls = match parsed.scheme() {
         "http" => false,
@@ -211,64 +377,84 @@ async fn send_single_hop(
     let port = parsed
         .port_or_known_default()
         .unwrap_or(if use_tls { 443 } else { 80 });
-    let addr = if host.contains(':') && !host.starts_with('[') {
-        format!("[{host}]:{port}")
-    } else {
-        format!("{host}:{port}")
-    };
+    let target_addr = format_host_port(host, port);
+    let tcp_addr = proxy.map_or(target_addr.as_str(), |p| p.connect_addr.as_str());
 
-    let connect_fut = AsyncTcpStream::connect(&addr);
-    let tcp = if let Some((limit, kind)) = connect_limit {
-        match timeout(limit, connect_fut).await {
-            Ok(Ok(s)) => s,
-            Ok(Err(e)) => {
-                return Err(HttpRequestError::Io(format!(
-                    "HTTP request to '{parsed}' failed: {e}"
-                )));
-            }
-            Err(_) => {
-                return Err(HttpRequestError::Timeout {
-                    message: format!("HTTP request to '{parsed}' timed out"),
-                    duration: Some(limit),
-                    timeout_type: kind,
-                });
-            }
-        }
+    let connect_deadline = connect_limit.map(|(limit, kind)| (ConnectDeadline::start(limit), kind));
+
+    let tcp = run_with_connect_deadline(
+        connect_deadline,
+        parsed,
+        AsyncTcpStream::connect(tcp_addr),
+        |e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")),
+    )
+    .await?;
+
+    let mut proxy_io = if let Some(proxy_cfg) = proxy
+        && proxy_cfg.use_tls
+    {
+        let proxy_sn = server_name_from_host(&proxy_cfg.host).map_err(|e| {
+            HttpRequestError::Io(format!(
+                "HTTP invalid proxy TLS server name '{}': {e}",
+                proxy_cfg.host
+            ))
+        })?;
+        let tls = run_with_connect_deadline(
+            connect_deadline,
+            parsed,
+            TlsStream::connect(
+                tcp,
+                proxy_sn,
+                proxy_tls_config(transport.tls_config.as_ref()),
+            ),
+            |e| {
+                HttpRequestError::Io(format!(
+                    "HTTP proxy TLS handshake to '{parsed}' failed: {e}"
+                ))
+            },
+        )
+        .await?;
+        MaybeTlsStream::Tls(Box::new(tls))
     } else {
-        connect_fut
-            .await
-            .map_err(|e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")))?
+        MaybeTlsStream::Plain(tcp)
     };
 
     if use_tls {
-        let server_name = ServerName::try_from(host.to_string()).map_err(|e| {
+        if let Some(proxy_cfg) = proxy {
+            let proxy_auth =
+                find_header(headers, &PROXY_AUTHORIZATION).or(proxy_cfg.basic_auth.as_deref());
+            run_with_connect_deadline(
+                connect_deadline,
+                parsed,
+                establish_http_proxy_tunnel(&mut proxy_io, &target_addr, proxy_auth),
+                |e| HttpRequestError::Io(format!("HTTP proxy CONNECT to '{parsed}' failed: {e}")),
+            )
+            .await?;
+        }
+
+        let server_name = server_name_from_host(host).map_err(|e| {
             HttpRequestError::Io(format!("HTTP invalid TLS server name '{host}': {e}"))
         })?;
-        let tls_fut = TlsStream::connect(tcp, server_name, tls_client_config());
-        let tls = if let Some((limit, kind)) = connect_limit {
-            match timeout(limit, tls_fut).await {
-                Ok(Ok(s)) => s,
-                Ok(Err(e)) => {
-                    return Err(HttpRequestError::Io(format!(
-                        "HTTP TLS handshake to '{parsed}' failed: {e}"
-                    )));
-                }
-                Err(_) => {
-                    return Err(HttpRequestError::Timeout {
-                        message: format!("HTTP request to '{parsed}' timed out"),
-                        duration: Some(limit),
-                        timeout_type: kind,
-                    });
-                }
-            }
-        } else {
-            tls_fut.await.map_err(|e| {
-                HttpRequestError::Io(format!("HTTP TLS handshake to '{parsed}' failed: {e}"))
-            })?
-        };
+        let tls_cfg = transport
+            .tls_config
+            .as_ref()
+            .map_or_else(tls_client_config, Arc::clone);
+        let tls = run_with_connect_deadline(
+            connect_deadline,
+            parsed,
+            TlsStream::connect(proxy_io, server_name, tls_cfg),
+            |e| HttpRequestError::Io(format!("HTTP TLS handshake to '{parsed}' failed: {e}")),
+        )
+        .await?;
 
         let is_h2 = tls.alpn_protocol() == Some(b"h2");
-        let req = build_hyper_request(method, parsed, true, is_h2, headers, body_bytes)?;
+        let mode = RequestWireMode {
+            use_tls: true,
+            is_h2,
+            via_http_proxy: false,
+            proxy_basic_auth: None,
+        };
+        let req = build_hyper_request(method, parsed, &mode, headers, body_bytes)?;
         if is_h2 {
             let (mut sender, conn) =
                 hyper::client::conn::http2::Builder::new(BexHyperExecutor::new())
@@ -285,44 +471,52 @@ async fn send_single_hop(
                 HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}"))
             })
         } else {
-            let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-                .handshake(tls)
-                .await
-                .map_err(|e| {
-                    HttpRequestError::Io(format!("HTTP/1.1 handshake to '{parsed}' failed: {e}"))
-                })?;
-            let _driver = spawn_native(async move {
-                let _ = conn.await;
-            });
-            sender.send_request(req).await.map_err(|e| {
-                HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}"))
-            })
+            send_h1(tls, parsed, req).await
         }
     } else {
-        let req = build_hyper_request(method, parsed, false, false, headers, body_bytes)?;
-        let (mut sender, conn) = hyper::client::conn::http1::Builder::new()
-            .handshake(tcp)
-            .await
-            .map_err(|e| {
-                HttpRequestError::Io(format!("HTTP/1.1 handshake to '{parsed}' failed: {e}"))
-            })?;
-        let _driver = spawn_native(async move {
-            let _ = conn.await;
-        });
-        sender
-            .send_request(req)
-            .await
-            .map_err(|e| HttpRequestError::Io(format!("HTTP request to '{parsed}' failed: {e}")))
+        let mode = RequestWireMode {
+            use_tls: false,
+            is_h2: false,
+            via_http_proxy: proxy.is_some(),
+            proxy_basic_auth: proxy.and_then(|p| p.basic_auth.as_deref()),
+        };
+        let req = build_hyper_request(method, parsed, &mode, headers, body_bytes)?;
+        send_h1(proxy_io, parsed, req).await
     }
 }
 
 async fn execute_http_request(
+    method: Method,
+    url_str: String,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+    total_timeout: Option<Duration>,
+    connect_timeout: Option<Duration>,
+) -> Result<CompletedHttpResponse, HttpRequestError> {
+    let transport = RequestTransportOptions {
+        proxy_matcher: ProxyMatcher::from_env(),
+        tls_config: None,
+    };
+    execute_http_request_with_options(
+        method,
+        url_str,
+        headers,
+        body,
+        total_timeout,
+        connect_timeout,
+        transport,
+    )
+    .await
+}
+
+async fn execute_http_request_with_options(
     mut method: Method,
     url_str: String,
     mut headers: Vec<(String, String)>,
     body: Option<String>,
     total_timeout: Option<Duration>,
     connect_timeout: Option<Duration>,
+    transport: RequestTransportOptions,
 ) -> Result<CompletedHttpResponse, HttpRequestError> {
     let mut current_url = url::Url::parse(&url_str).map_err(|e| {
         HttpRequestError::Io(format!("Failed to build HTTP request for '{url_str}': {e}"))
@@ -336,6 +530,13 @@ async fn execute_http_request(
     let deadline = total_timeout.map(|d| Instant::now() + d);
 
     let run_hops = async {
+        let mut current_proxy =
+            resolve_proxy(&current_url, &transport.proxy_matcher).map_err(|e| {
+                HttpRequestError::Io(format!(
+                    "HTTP proxy configuration for '{current_url}' failed: {e}"
+                ))
+            })?;
+
         for hop in 0..=MAX_REDIRECTS {
             let remaining_total = deadline.map(|d| d.saturating_duration_since(Instant::now()));
             let effective_connect = match (remaining_total, connect_timeout) {
@@ -354,9 +555,11 @@ async fn execute_http_request(
             let resp = send_single_hop(
                 &method,
                 &current_url,
+                current_proxy.as_ref(),
                 &headers,
                 body_bytes.clone(),
                 effective_connect,
+                &transport,
             )
             .await?;
 
@@ -383,30 +586,27 @@ async fn execute_http_request(
                         "HTTP redirect location '{loc_str}' from '{current_url}' is invalid: {e}"
                     ))
                 })?;
+                let next_proxy =
+                    resolve_proxy(&next_url, &transport.proxy_matcher).map_err(|e| {
+                        HttpRequestError::Io(format!(
+                            "HTTP proxy configuration for '{next_url}' failed: {e}"
+                        ))
+                    })?;
+                let same_proxy =
+                    proxy_key(current_proxy.as_ref()) == proxy_key(next_proxy.as_ref());
 
-                // Strip sensitive headers on cross-origin redirect.
-                if origin_key(&current_url) != origin_key(&next_url) {
-                    headers.retain(|(k, _)| {
-                        !k.eq_ignore_ascii_case(AUTHORIZATION.as_str())
-                            && !k.eq_ignore_ascii_case(PROXY_AUTHORIZATION.as_str())
-                            && !k.eq_ignore_ascii_case(COOKIE.as_str())
-                    });
-                }
-
-                // Follow RFC 9110 redirect method/body semantics.
-                if status == StatusCode::SEE_OTHER
-                    || ((status == StatusCode::MOVED_PERMANENTLY || status == StatusCode::FOUND)
-                        && method == Method::POST)
-                {
-                    method = Method::GET;
-                    body_bytes = HyperBytes::new();
-                    headers.retain(|(k, _)| {
-                        !k.eq_ignore_ascii_case("content-length")
-                            && !k.eq_ignore_ascii_case("content-type")
-                    });
-                }
+                apply_redirect_semantics(
+                    status,
+                    &mut method,
+                    &mut body_bytes,
+                    &mut headers,
+                    &current_url,
+                    &next_url,
+                    same_proxy,
+                );
 
                 current_url = next_url;
+                current_proxy = next_proxy;
                 continue;
             }
 
@@ -773,10 +973,7 @@ mod tests {
         future::Future,
         net::Shutdown,
         ptr,
-        sync::{
-            Condvar,
-            atomic::{AtomicBool, AtomicUsize, Ordering},
-        },
+        sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     };
 
     use bex2_abi::{OSWorker, Runtime};
@@ -791,6 +988,20 @@ mod tests {
     static TEST_SCHED_LOCK: Mutex<()> = Mutex::new(());
     static STOP_FLAG_PTR: AtomicUsize = AtomicUsize::new(0);
 
+    fn direct_transport() -> RequestTransportOptions {
+        RequestTransportOptions {
+            proxy_matcher: ProxyMatcher::builder().build(),
+            tls_config: None,
+        }
+    }
+
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Release);
+        }
+    }
+
     fn run_on_bex_scheduler<F, T>(workers: usize, fut: F) -> T
     where
         F: Future<Output = T> + Send + 'static,
@@ -799,7 +1010,7 @@ mod tests {
         let _guard = TEST_SCHED_LOCK.lock().unwrap();
         let _ = bex2_netpoll::BexNetPoller::global();
 
-        let done = Arc::new((Mutex::new(None::<T>), Condvar::new()));
+        let done = Arc::new(Mutex::new(None::<T>));
         let done_bg = Arc::clone(&done);
         let stop_root = Arc::new(AtomicBool::new(false));
         let stop_root_bg = Arc::clone(&stop_root);
@@ -809,13 +1020,9 @@ mod tests {
         let mut main_worker = OSWorker::new(Arc::clone(&rt));
 
         let _handle = sched.spawn_native_future(async move {
+            let _stop = StopOnDrop(stop_root_bg);
             let val = fut.await;
-            {
-                let (lock, cv) = &*done_bg;
-                *lock.lock().unwrap() = Some(val);
-                cv.notify_all();
-            }
-            stop_root_bg.store(true, Ordering::Release);
+            *done_bg.lock().unwrap() = Some(val);
         });
 
         STOP_FLAG_PTR.store(Arc::as_ptr(&stop_root) as usize, Ordering::Release);
@@ -838,11 +1045,10 @@ mod tests {
 
         let _ = unsafe { sched.run_rust_root_task(&mut main_worker, wait_root, ptr::null(), 0) };
 
-        let (lock, _) = &*done;
-        lock.lock()
+        done.lock()
             .unwrap()
             .take()
-            .expect("future completed before root exited")
+            .expect("future panicked or exited without storing result")
     }
 
     #[test]
@@ -886,13 +1092,14 @@ mod tests {
             });
 
             let url = format!("http://{addr}/ping");
-            let resp = execute_http_request(
+            let resp = execute_http_request_with_options(
                 Method::GET,
                 url,
                 vec![("x-client".to_string(), "test".to_string())],
                 None,
                 Some(Duration::from_secs(5)),
                 Some(Duration::from_secs(2)),
+                direct_transport(),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTP loopback request failed"));
@@ -954,13 +1161,14 @@ mod tests {
                 server_done_bg.store(true, Ordering::Release);
             });
 
-            let resp = execute_http_request(
+            let resp = execute_http_request_with_options(
                 Method::GET,
                 format!("http://{addr}/start"),
                 Vec::new(),
                 None,
                 Some(Duration::from_secs(5)),
                 Some(Duration::from_secs(2)),
+                direct_transport(),
             )
             .await
             .unwrap_or_else(|_| panic!("HTTP redirect request failed"));
@@ -968,13 +1176,14 @@ mod tests {
             assert_eq!(resp.url, format!("http://{addr}/final"));
             assert_eq!(resp.body.text().await.unwrap(), "arrived");
 
-            let timed_out = execute_http_request(
+            let timed_out = execute_http_request_with_options(
                 Method::GET,
                 format!("http://{addr}/slow"),
                 Vec::new(),
                 None,
                 Some(Duration::from_millis(30)),
                 None,
+                direct_transport(),
             )
             .await;
             assert!(matches!(timed_out, Err(HttpRequestError::Timeout { .. })));
@@ -983,5 +1192,507 @@ mod tests {
                 bex2_async_io::sleep(Duration::from_millis(1)).await;
             }
         });
+    }
+
+    const TEST_CA_CERT_PEM: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBczCCARqgAwIBAgIUJAdJRAqrXGAa3I7HDs5+ocwAbbgwCgYIKoZIzj0EAwIw\n\
+FzEVMBMGA1UEAwwMQmV4MiBUZXN0IENBMCAXDTIwMDEwMTAwMDAwMFoYDzIxMjAw\n\
+MTAxMDAwMDAwWjAXMRUwEwYDVQQDDAxCZXgyIFRlc3QgQ0EwWTATBgcqhkjOPQIB\n\
+BggqhkjOPQMBBwNCAAQ7oc2TDXhyBhXS21NI/ogIiDVCi6UQedYHV9QQNyFo2/TA\n\
+Eh4rrgp83OSIImd8xbfaWxI65/uDCWFtgWDhCH2Ao0IwQDAdBgNVHQ4EFgQUvWfv\n\
+QTNLbgSIhLbyOjUv1BK2DqswDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMC\n\
+AQYwCgYIKoZIzj0EAwIDRwAwRAIgGISEluzQTIDCtGaCNBOcdzuPIgXFuq5WfcF2\n\
+HPwoGz4CIGNltnXdvgNg5iEV8hKCxwRxYOYpmq0TBqkDJ7TQaHkR\n\
+-----END CERTIFICATE-----\n";
+
+    const TEST_LEAF_CERT_PEM: &str = "\
+-----BEGIN CERTIFICATE-----\n\
+MIIBgDCCASagAwIBAgIUUD8G5pQq26RarFcZTiEWQNm4N4AwCgYIKoZIzj0EAwIw\n\
+FzEVMBMGA1UEAwwMQmV4MiBUZXN0IENBMCAXDTIwMDEwMTAwMDAwMFoYDzIxMjAw\n\
+MTAxMDAwMDAwWjAUMRIwEAYDVQQDDAlsb2NhbGhvc3QwWTATBgcqhkjOPQIBBggq\n\
+hkjOPQMBBwNCAARY+fP8OXYnuHxdJKHzpyjIMVO+z0n0XJ+GE2IsGud30OukgIn/\n\
+nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3o1EwTzAMBgNVHRMBAf8EAjAAMA4G\n\
+A1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAaBgNVHREEEzARggls\n\
+b2NhbGhvc3SHBH8AAAEwCgYIKoZIzj0EAwIDSAAwRQIgSsIx2WWailIcH+omQNKf\n\
+mEUvEJgBk1rfLe+J0DR3ZYoCIQCgQGBIqkCD+r8w5VP4nWGLGp0TAjOi0OCq6fi8\n\
+8p5VwA==\n\
+-----END CERTIFICATE-----\n";
+
+    const TEST_LEAF_KEY_PEM: &str = "\
+-----BEGIN PRIVATE KEY-----\n\
+MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQgLOeiCPn5XT/HUgct\n\
+JT/fPR6CiYaD7c9JszOrQ9SQ7OShRANCAARY+fP8OXYnuHxdJKHzpyjIMVO+z0n0\n\
+XJ+GE2IsGud30OukgIn/nWwpGR0zdMrbcGtpHl5skcBiOlXKk13FLVt3\n\
+-----END PRIVATE KEY-----\n";
+
+    fn load_test_tls_configs() -> (Arc<rustls::ServerConfig>, Arc<ClientConfig>) {
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let ca_certs: Vec<_> =
+            rustls_pemfile::certs(&mut std::io::Cursor::new(TEST_CA_CERT_PEM.as_bytes()))
+                .collect::<Result<_, _>>()
+                .unwrap();
+        let leaf_certs: Vec<_> =
+            rustls_pemfile::certs(&mut std::io::Cursor::new(TEST_LEAF_CERT_PEM.as_bytes()))
+                .collect::<Result<_, _>>()
+                .unwrap();
+        let key =
+            rustls_pemfile::private_key(&mut std::io::Cursor::new(TEST_LEAF_KEY_PEM.as_bytes()))
+                .unwrap()
+                .unwrap();
+
+        let mut server_cfg = rustls::ServerConfig::builder_with_provider(Arc::clone(&provider))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(leaf_certs, key)
+            .unwrap();
+        server_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+
+        let mut roots = RootCertStore::empty();
+        for cert in ca_certs {
+            roots.add(cert).unwrap();
+        }
+        let mut client_cfg = ClientConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+        client_cfg.alpn_protocols = vec![b"http/1.1".to_vec()];
+        (Arc::new(server_cfg), Arc::new(client_cfg))
+    }
+
+    async fn read_headers<S: hyper::rt::Read + Unpin>(io: &mut S) -> String {
+        let mut buf = Vec::with_capacity(512);
+        let mut byte = [0u8; 1];
+        while !buf.ends_with(b"\r\n\r\n") {
+            let n = std::future::poll_fn(|cx| {
+                let mut rbuf = hyper::rt::ReadBuf::new(&mut byte[..]);
+                match std::pin::Pin::new(&mut *io).poll_read(cx, rbuf.unfilled()) {
+                    std::task::Poll::Pending => std::task::Poll::Pending,
+                    std::task::Poll::Ready(Ok(())) => {
+                        std::task::Poll::Ready(Ok(rbuf.filled().len()))
+                    }
+                    std::task::Poll::Ready(Err(e)) => std::task::Poll::Ready(Err(e)),
+                }
+            })
+            .await
+            .unwrap();
+            assert!(n > 0, "unexpected EOF reading headers");
+            buf.push(byte[0]);
+        }
+        String::from_utf8(buf).unwrap()
+    }
+
+    async fn serve_once(listener: &AsyncTcpListener, resp: &str) -> String {
+        let (mut s, _) = listener.accept().await.unwrap();
+        let req = read_headers(&mut s).await;
+        s.write_all(resp.as_bytes()).await.unwrap();
+        let _ = s.shutdown(Shutdown::Write);
+        req
+    }
+
+    async fn send_direct(
+        method: Method,
+        url: String,
+        headers: Vec<(String, String)>,
+        body: Option<&str>,
+    ) -> String {
+        let r = execute_http_request_with_options(
+            method,
+            url,
+            headers,
+            body.map(str::to_string),
+            Some(Duration::from_secs(5)),
+            None,
+            direct_transport(),
+        )
+        .await
+        .unwrap_or_else(|_| panic!("direct HTTP request failed"));
+        r.body.text().await.unwrap()
+    }
+
+    #[test]
+    fn redirect_method_and_header_semantics_rfc9110() {
+        let orig = url::Url::parse("http://a.example/start").unwrap();
+        let same = url::Url::parse("http://a.example/next").unwrap();
+        let cross = url::Url::parse("http://b.example/next").unwrap();
+        let apply =
+            |status, mut m: Method, b: &'static [u8], hdrs: &[(&str, &str)], next, same_proxy| {
+                let mut body = HyperBytes::from_static(b);
+                let mut headers: Vec<_> = hdrs
+                    .iter()
+                    .map(|&(k, v)| (k.to_string(), v.to_string()))
+                    .collect();
+                apply_redirect_semantics(
+                    status,
+                    &mut m,
+                    &mut body,
+                    &mut headers,
+                    &orig,
+                    next,
+                    same_proxy,
+                );
+                (m, body, headers)
+            };
+
+        // 303 HEAD stays HEAD & drops payload headers; cross-origin keeps Proxy-Authorization iff same proxy.
+        let (m, _, h) = apply(
+            StatusCode::SEE_OTHER,
+            Method::HEAD,
+            b"",
+            &[
+                ("Authorization", "Bearer t"),
+                ("Proxy-Authorization", "Basic p"),
+                ("Content-Type", "text/plain"),
+            ],
+            &same,
+            true,
+        );
+        assert_eq!((m, h.len()), (Method::HEAD, 2));
+
+        let (m, b, h) = apply(
+            StatusCode::SEE_OTHER,
+            Method::PUT,
+            b"payload",
+            &[
+                ("Authorization", "Basic a"),
+                ("Proxy-Authorization", "Basic p"),
+                ("Cookie", "sid=1"),
+                ("Host", "a.example"),
+                ("Content-Length", "7"),
+                ("X-Keep", "yes"),
+            ],
+            &cross,
+            true,
+        );
+        assert_eq!(m, Method::GET);
+        assert!(b.is_empty());
+        assert_eq!(
+            h,
+            vec![
+                ("Proxy-Authorization".into(), "Basic p".into()),
+                ("X-Keep".into(), "yes".into())
+            ]
+        );
+
+        // Proxy identity compares hostnames case-insensitively with effective port + TLS flag.
+        let p_upper = ProxyTarget {
+            host: "PROXY.LOCAL".into(),
+            connect_addr: "PROXY.LOCAL:8080".into(),
+            use_tls: false,
+            basic_auth: None,
+        };
+        let p_lower = ProxyTarget {
+            host: "proxy.local".into(),
+            connect_addr: "proxy.local:8080".into(),
+            use_tls: false,
+            basic_auth: None,
+        };
+        assert_eq!(proxy_key(Some(&p_upper)), proxy_key(Some(&p_lower)));
+
+        // Proxy change strips Proxy-Authorization even on same-origin redirect.
+        let (_, _, h) = apply(
+            StatusCode::FOUND,
+            Method::GET,
+            b"",
+            &[("Proxy-Authorization", "Basic p"), ("X-Keep", "yes")],
+            &same,
+            false,
+        );
+        assert_eq!(h, vec![("X-Keep".into(), "yes".into())]);
+
+        // 301/302: POST->GET (drops body), PUT preserved; 307/308: POST + body preserved.
+        for status in [StatusCode::MOVED_PERMANENTLY, StatusCode::FOUND] {
+            let (m, b, h) = apply(
+                status,
+                Method::POST,
+                b"x",
+                &[("content-type", "application/json")],
+                &same,
+                true,
+            );
+            assert!(m == Method::GET && b.is_empty() && h.is_empty());
+            let (m, b, _) = apply(status, Method::PUT, b"x", &[], &same, true);
+            assert_eq!((m, b), (Method::PUT, HyperBytes::from_static(b"x")));
+        }
+        for status in [
+            StatusCode::TEMPORARY_REDIRECT,
+            StatusCode::PERMANENT_REDIRECT,
+        ] {
+            let (m, b, _) = apply(status, Method::POST, b"k", &[], &same, true);
+            assert_eq!((m, b), (Method::POST, HyperBytes::from_static(b"k")));
+        }
+    }
+
+    #[test]
+    fn live_http_303_and_userinfo_auth_redirects() {
+        let seen = run_on_bex_scheduler(2, async {
+            let l1 = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let a1 = l1.local_addr().unwrap();
+            let l2 = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let a2 = l2.local_addr().unwrap();
+
+            let reqs = Arc::new(Mutex::new(Vec::new()));
+            let reqs_bg = Arc::clone(&reqs);
+            let done = Arc::new(AtomicBool::new(false));
+            let done_bg = Arc::clone(&done);
+
+            let _server = spawn_native(async move {
+                let r303 = "HTTP/1.1 303 See Other\r\nLocation: /dest\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+                let r200_head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+                let r200_ok = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+                let r_same = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://bob:newpass@{a1}/same\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let r_cross = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{a2}/cross\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+
+                let captured = vec![
+                    serve_once(&l1, r303).await,
+                    serve_once(&l1, r200_head).await,
+                    serve_once(&l1, r303).await,
+                    serve_once(&l1, r200_ok).await,
+                    serve_once(&l1, &r_same).await,
+                    serve_once(&l1, &r_cross).await,
+                    serve_once(&l2, r200_ok).await,
+                    serve_once(&l1, r200_ok).await,
+                ];
+                *reqs_bg.lock().unwrap() = captured;
+                done_bg.store(true, Ordering::Release);
+            });
+
+            assert_eq!(
+                send_direct(Method::HEAD, format!("http://{a1}/r303"), vec![], None).await,
+                ""
+            );
+            assert_eq!(
+                send_direct(
+                    Method::POST,
+                    format!("http://{a1}/r303"),
+                    vec![("content-type".into(), "text/plain".into())],
+                    Some("payload")
+                )
+                .await,
+                "ok"
+            );
+            assert_eq!(
+                send_direct(
+                    Method::GET,
+                    format!("http://alice:s%3Aecret@{a1}/start"),
+                    vec![],
+                    None
+                )
+                .await,
+                "ok"
+            );
+            assert_eq!(
+                send_direct(
+                    Method::GET,
+                    format!("http://alice:secret@{a1}/explicit"),
+                    vec![("Authorization".into(), "Bearer custom".into())],
+                    None
+                )
+                .await,
+                "ok"
+            );
+
+            while !done.load(Ordering::Acquire) {
+                bex2_async_io::sleep(Duration::from_millis(1)).await;
+            }
+            reqs.lock().unwrap().clone()
+        });
+
+        assert_eq!(seen[0].lines().next(), Some("HEAD /r303 HTTP/1.1"));
+        assert_eq!(seen[1].lines().next(), Some("HEAD /dest HTTP/1.1"));
+        assert_eq!(seen[2].lines().next(), Some("POST /r303 HTTP/1.1"));
+        assert_eq!(seen[3].lines().next(), Some("GET /dest HTTP/1.1"));
+        assert!(
+            seen[4]
+                .to_ascii_lowercase()
+                .contains("authorization: basic ywxpy2u6czply3jlda==")
+        );
+        assert!(
+            seen[5]
+                .to_ascii_lowercase()
+                .contains("authorization: basic ym9iom5ld3bhc3m=")
+        );
+        assert!(!seen[6].to_ascii_lowercase().contains("authorization:"));
+        assert!(
+            seen[7]
+                .to_ascii_lowercase()
+                .contains("authorization: bearer custom")
+        );
+    }
+
+    #[test]
+    fn live_http_proxy_and_tls_connect_tunnel() {
+        let (http_req, connect_req, origin_req) = run_on_bex_scheduler(2, async {
+            let (server_tls, client_tls) = load_test_tls_configs();
+            let proxy_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = proxy_listener.local_addr().unwrap();
+
+            let captured = Arc::new(Mutex::new((String::new(), String::new(), String::new())));
+            let captured_bg = Arc::clone(&captured);
+            let done = Arc::new(AtomicBool::new(false));
+            let done_bg = Arc::clone(&done);
+
+            let _proxy = spawn_native(async move {
+                let req_http = serve_once(
+                    &proxy_listener,
+                    "HTTP/1.1 200 OK\r\nContent-Length: 10\r\nConnection: close\r\n\r\nhttp-proxy",
+                )
+                .await;
+
+                // HTTPS via https:// TLS proxy + 100 Continue + 200 CONNECT + origin TLS
+                let (s_conn, _) = proxy_listener.accept().await.unwrap();
+                let mut proxy_tls = TlsStream::accept(s_conn, Arc::clone(&server_tls))
+                    .await
+                    .unwrap();
+                let req_connect = read_headers(&mut proxy_tls).await;
+                proxy_tls
+                    .write_all(
+                        b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 Connection Established\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                let mut origin_tls = TlsStream::accept(proxy_tls, server_tls).await.unwrap();
+                let req_origin = read_headers(&mut origin_tls).await;
+                origin_tls
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 11\r\nConnection: close\r\n\r\nhttps-proxy")
+                    .await
+                    .unwrap();
+                origin_tls.shutdown().await.unwrap();
+
+                *captured_bg.lock().unwrap() = (req_http, req_connect, req_origin);
+                done_bg.store(true, Ordering::Release);
+            });
+
+            let t = Some(Duration::from_secs(5));
+            let r1 = execute_http_request_with_options(
+                Method::GET,
+                "http://origin.test:8080/hello?x=1#frag".into(),
+                vec![],
+                None,
+                t,
+                Some(Duration::from_secs(2)),
+                RequestTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder()
+                        .http(format!("http://puser:ppass@{proxy_addr}"))
+                        .build(),
+                    tls_config: None,
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("HTTP via proxy failed"));
+            assert_eq!(r1.body.text().await.unwrap(), "http-proxy");
+
+            let r2 = execute_http_request_with_options(
+                Method::GET,
+                "https://localhost:443/secure".into(),
+                vec![(
+                    "Proxy-Authorization".into(),
+                    "Basic c2VjcmV0OnByb3h5".into(),
+                )],
+                None,
+                t,
+                Some(Duration::from_secs(2)),
+                RequestTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder()
+                        .https(format!("https://puser:ppass@{proxy_addr}"))
+                        .build(),
+                    tls_config: Some(client_tls),
+                },
+            )
+            .await
+            .unwrap_or_else(|_| panic!("HTTPS via TLS CONNECT proxy failed"));
+            assert_eq!(r2.body.text().await.unwrap(), "https-proxy");
+
+            while !done.load(Ordering::Acquire) {
+                bex2_async_io::sleep(Duration::from_millis(1)).await;
+            }
+            captured.lock().unwrap().clone()
+        });
+
+        assert!(http_req.starts_with("GET http://origin.test:8080/hello?x=1 HTTP/1.1\r\n"));
+        assert!(
+            http_req
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic chvzzxi6chbhc3m=")
+        );
+        assert!(connect_req.starts_with("CONNECT localhost:443 HTTP/1.1\r\n"));
+        assert!(
+            connect_req
+                .to_ascii_lowercase()
+                .contains("proxy-authorization: basic c2vjcmv0onbyb3h5")
+        );
+        assert!(origin_req.starts_with("GET /secure HTTP/1.1\r\n"));
+        assert!(
+            !origin_req
+                .to_ascii_lowercase()
+                .contains("proxy-authorization:")
+        );
+    }
+
+    #[test]
+    fn live_shared_connect_timeout_across_tcp_connect_and_tls() {
+        let (res, elapsed) = run_on_bex_scheduler(2, async {
+            let (_server_tls, client_tls) = load_test_tls_configs();
+            let proxy_listener = AsyncTcpListener::bind("127.0.0.1:0").await.unwrap();
+            let proxy_addr = proxy_listener.local_addr().unwrap();
+
+            let done = Arc::new(AtomicBool::new(false));
+            let done_bg = Arc::clone(&done);
+            let slow_proxy = spawn_native(async move {
+                let _done = StopOnDrop(done_bg);
+                let (mut s, _) = proxy_listener.accept().await.unwrap();
+                let _ = read_headers(&mut s).await;
+                bex2_async_io::sleep(Duration::from_millis(700)).await;
+                let _ = s
+                    .write_all(b"HTTP/1.1 200 Connection Established\r\n\r\n")
+                    .await;
+                bex2_async_io::sleep(Duration::from_millis(1200)).await;
+                let _ = s.shutdown(Shutdown::Both);
+            });
+
+            let start = Instant::now();
+            let res = execute_http_request_with_options(
+                Method::GET,
+                "https://localhost:443/slow-tls".into(),
+                vec![],
+                None,
+                None,
+                Some(Duration::from_secs(1)),
+                RequestTransportOptions {
+                    proxy_matcher: ProxyMatcher::builder()
+                        .https(format!("http://{proxy_addr}"))
+                        .build(),
+                    tls_config: Some(client_tls),
+                },
+            )
+            .await;
+            let elapsed = start.elapsed();
+
+            let wait_start = Instant::now();
+            while !done.load(Ordering::Acquire) && wait_start.elapsed() < Duration::from_secs(2) {
+                bex2_async_io::sleep(Duration::from_millis(2)).await;
+            }
+            slow_proxy.cancel();
+            (res, elapsed)
+        });
+
+        assert!(matches!(
+            res,
+            Err(HttpRequestError::Timeout {
+                timeout_type: "connect_timeout",
+                ..
+            })
+        ));
+        // A limit per step would end 1 second after the proxy answers, at 1.7.
+        assert!(
+            elapsed < Duration::from_millis(1600),
+            "shared connect deadline exceeded: {elapsed:?}"
+        );
     }
 }

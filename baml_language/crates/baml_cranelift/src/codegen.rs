@@ -169,6 +169,14 @@ fn build_isa(
         isa_builder
             .set("has_lse2", if enable_lse2 { "true" } else { "false" })
             .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
+        // `FEAT_LSE` single-instruction atomics (`ldsetab`, `ldclrlb`) are part
+        // of `FEAT_LSE2`'s baseline, so the same targets get them. A container
+        // lock taken and released this way is the instruction pair the Rust
+        // runtime uses for the same lock, and costs about half the
+        // `ldaxrb`/`stlxrb` loops. Other targets keep the loops.
+        isa_builder
+            .set("has_lse", if enable_lse2 { "true" } else { "false" })
+            .map_err(|e| CompileError::Codegen(format!("failed to set has_lse: {e}")))?;
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
@@ -387,6 +395,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &format!("{} ({})", spec.symbol_name, spec.display_name),
                             &non_safepoint_funcs,
                             &lowered.known_scalar_values,
+                            &lowered.call_output_slots,
                         )
                         .map_err(|e| CompileError::Codegen(e.to_string()))?;
                         lowered.func

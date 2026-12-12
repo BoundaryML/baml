@@ -80,6 +80,11 @@ pub struct CodegenOptions {
     /// (such as `unknown`, generic `T`, or another `rust class`) automatically promote to GC mode
     /// instead of returning [`CodegenError::RequiresGcDirective`].
     pub implicit_gc_fallback: bool,
+    /// Built-in language prelude identity when generating Rust glue for a
+    /// stdlib package (`baml`, `ai`, `reflect`, `testing`, …). `None` for all
+    /// ordinary packages (even if an ordinary package's name happens to match
+    /// a language package manifest name), matching `baml_cranelift`.
+    pub lang_package: Option<baml_base::LangPackage>,
 }
 
 impl CodegenOptions {
@@ -90,6 +95,7 @@ impl CodegenOptions {
             external_crates: BTreeSet::new(),
             emit_scaffolds: true,
             implicit_gc_fallback: false,
+            lang_package: None,
         }
     }
 }

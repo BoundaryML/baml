@@ -4392,6 +4392,15 @@ pub mod Bigint {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_6_Bigint: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_Bigint) }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -4473,6 +4482,15 @@ pub mod Bool {
                     &[],
                 )
             }
+        }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_4_Bool: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_4_Bool) }
         }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
@@ -4556,6 +4574,15 @@ pub mod Float {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_5_Float: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_5_Float) }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -4637,6 +4664,15 @@ pub mod Int {
                     &[],
                 )
             }
+        }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_3_Int: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_3_Int) }
         }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
@@ -4740,6 +4776,15 @@ pub mod Null {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_4_Null: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_4_Null) }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -4821,6 +4866,15 @@ pub mod String {
                     &[],
                 )
             }
+        }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_6_String: *const u8;
+            }
+            unsafe { ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_6_String) }
         }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
@@ -4953,6 +5007,17 @@ pub mod Uint8Array {
                     __baml_class_4_baml_0_10_Uint8Array,
                     &[],
                 )
+            }
+        }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_class_4_baml_0_10_Uint8Array: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_0_10_Uint8Array)
             }
         }
     }
@@ -5267,6 +5332,20 @@ pub mod crypto {
                         ctx,
                         __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_crypto_17_DecryptionFailure: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_crypto_17_DecryptionFailure,
                     )
                 }
             }
@@ -5700,6 +5779,17 @@ pub mod csv {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_5_Error: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_5_Error)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -5844,6 +5934,17 @@ pub mod csv {
                     __baml_enum_4_baml_1_3_csv_9_ErrorKind,
                     self as i64,
                 )
+            }
+        }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_3_csv_9_ErrorKind: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_csv_9_ErrorKind)
             }
         }
     }
@@ -6031,6 +6132,20 @@ pub mod csv {
                         ctx,
                         __baml_class_4_baml_1_3_csv_8_Position,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_8_Position: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_8_Position,
                     )
                 }
             }
@@ -6911,6 +7026,20 @@ pub mod csv {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_13_WriterOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_13_WriterOptions,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -7064,6 +7193,20 @@ pub mod csv {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_9__uHeaders: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_9__uHeaders,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -7158,6 +7301,20 @@ pub mod csv {
                         ctx,
                         __baml_class_4_baml_1_3_csv_10__uNeedData,
                         &[],
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_10__uNeedData: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_csv_10__uNeedData,
                     )
                 }
             }
@@ -7296,6 +7453,17 @@ pub mod csv {
                         __baml_class_4_baml_1_3_csv_6__uSkip,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_csv_6__uSkip: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_csv_6__uSkip)
                 }
             }
         }
@@ -7447,6 +7615,17 @@ pub mod env {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_env_3_Ref: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_3_env_3_Ref)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -7557,6 +7736,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_11_AccessError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_11_AccessError,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -7662,6 +7855,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_16_CompilationError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_16_CompilationError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_16_CompilationError,
                     )
                 }
             }
@@ -7826,6 +8033,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_15_GenericSdkError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_15_GenericSdkError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_15_GenericSdkError,
                     )
                 }
             }
@@ -8001,6 +8222,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_15_InvalidArgument: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_15_InvalidArgument,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -8109,6 +8344,17 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_2_Io: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_errors_2_Io)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -8214,6 +8460,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_9_LlmClient,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_9_LlmClient: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_9_LlmClient,
                     )
                 }
             }
@@ -8325,6 +8585,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_ParseError,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -8430,6 +8704,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_12_RenderPrompt,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_RenderPrompt: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_RenderPrompt,
                     )
                 }
             }
@@ -8562,6 +8850,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_StackFrame: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_StackFrame,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -8677,6 +8979,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_10_StackTrace,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_10_StackTrace: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_10_StackTrace,
                     )
                 }
             }
@@ -8810,6 +9126,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_7_Timeout: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_7_Timeout,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -8928,6 +9258,20 @@ pub mod errors {
                         ctx,
                         __baml_class_4_baml_1_6_errors_12_TypeMismatch,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_12_TypeMismatch: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_12_TypeMismatch,
                     )
                 }
             }
@@ -9090,6 +9434,20 @@ pub mod errors {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_errors_11_Unsupported: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_errors_11_Unsupported,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -9228,6 +9586,17 @@ pub mod fs {
                         __baml_class_4_baml_1_2_fs_8_DirEntry,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_8_DirEntry: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_DirEntry)
                 }
             }
         }
@@ -9465,6 +9834,17 @@ pub mod fs {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_8_Metadata: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_2_fs_8_Metadata)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -9586,6 +9966,20 @@ pub mod fs {
                         ctx,
                         __baml_class_4_baml_1_2_fs_12_MkdirOptions,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_fs_12_MkdirOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_2_fs_12_MkdirOptions,
                     )
                 }
             }
@@ -10004,6 +10398,17 @@ pub mod future {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_6_future_5_State: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_6_future_5_State)
+            }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for State
@@ -10203,6 +10608,20 @@ pub mod glob {
                         ctx,
                         __baml_class_4_baml_1_4_glob_11_ScanOptions,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_glob_11_ScanOptions: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_glob_11_ScanOptions,
                     )
                 }
             }
@@ -10458,17 +10877,41 @@ pub mod http {
                 let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.url, ctx) };
                 let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::alloc_map_with(
-                        ctx,
-                        self.headers,
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                    )
+                let __v = {
+                    let __ctx = ctx;
+                    let __entries = self.headers;
+                    let _root_guard =
+                        unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_map_typed_with(
+                            __ctx,
+                            __kt_live,
+                            __vt_live,
+                            __entries,
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                        )
+                    }
                 };
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.body, ctx) };
@@ -10493,6 +10936,20 @@ pub mod http {
                         ctx,
                         __baml_class_4_baml_1_4_http_7_Request,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_7_Request: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_7_Request,
                     )
                 }
             }
@@ -10757,17 +11214,41 @@ pub mod http {
                 let __s0 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.url, ctx) };
                 let __s1 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::alloc_map_with(
-                        ctx,
-                        self.headers,
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                    )
+                let __v = {
+                    let __ctx = ctx;
+                    let __entries = self.headers;
+                    let _root_guard =
+                        unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_map_typed_with(
+                            __ctx,
+                            __kt_live,
+                            __vt_live,
+                            __entries,
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                        )
+                    }
                 };
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.body, ctx) };
@@ -10783,6 +11264,20 @@ pub mod http {
                         ctx,
                         __baml_class_4_baml_1_4_http_13_ServerRequest,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_http_13_ServerRequest: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_http_13_ServerRequest,
                     )
                 }
             }
@@ -11215,6 +11710,17 @@ pub mod iter {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_4_Done: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_4_Done)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -11492,6 +11998,17 @@ pub mod iter {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_iter_5_Range: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_4_iter_5_Range)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -11763,6 +12280,20 @@ pub mod json {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_11_DecodeError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_11_DecodeError,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -11869,6 +12400,17 @@ pub mod json {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_4_json_6_Naming: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_4_json_6_Naming)
+            }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Naming
@@ -11951,6 +12493,20 @@ pub mod json {
                         ctx,
                         __baml_class_4_baml_1_4_json_10_ParseError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_10_ParseError,
                     )
                 }
             }
@@ -12071,6 +12627,20 @@ pub mod json {
                         ctx,
                         __baml_class_4_baml_1_4_json_9_PathError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_9_PathError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_9_PathError,
                     )
                 }
             }
@@ -12205,6 +12775,20 @@ pub mod json {
                         ctx,
                         __baml_class_4_baml_1_4_json_18_SerializationError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_json_18_SerializationError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_json_18_SerializationError,
                     )
                 }
             }
@@ -12365,6 +12949,17 @@ pub mod media {
                         __baml_class_4_baml_1_5_media_5_Audio,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Audio: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Audio)
                 }
             }
         }
@@ -12533,6 +13128,17 @@ pub mod media {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Image: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Image)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -12697,6 +13303,17 @@ pub mod media {
                         __baml_class_4_baml_1_5_media_3_Pdf,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_3_Pdf: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_3_Pdf)
                 }
             }
         }
@@ -12865,6 +13482,17 @@ pub mod media {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_5_Video: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_media_5_Video)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -13020,6 +13648,20 @@ pub mod media {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_media_10__uEnvelope: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_5_media_10__uEnvelope,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -13151,6 +13793,20 @@ pub mod net {
                         ctx,
                         __baml_class_4_baml_1_3_net_8_Datagram,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_net_8_Datagram: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_net_8_Datagram,
                     )
                 }
             }
@@ -13384,6 +14040,17 @@ pub mod ops {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_3_ops_8_Ordering: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_3_ops_8_Ordering)
+            }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Ordering
@@ -13468,6 +14135,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_12_AllocFailure,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_12_AllocFailure: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_12_AllocFailure,
                     )
                 }
             }
@@ -13579,6 +14260,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_15_AssertionFailed: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_15_AssertionFailed,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -13684,6 +14379,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_9_Cancelled,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_9_Cancelled: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_9_Cancelled,
                     )
                 }
             }
@@ -13839,6 +14548,17 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_4_Exit: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_6_panics_4_Exit)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -13966,6 +14686,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_21_HostContractViolation,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_21_HostContractViolation: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_21_HostContractViolation,
                     )
                 }
             }
@@ -14100,6 +14834,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_15_HostUnavailable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_15_HostUnavailable,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -14221,6 +14969,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_16_IndexOutOfBounds,
                     )
                 }
             }
@@ -14350,6 +15112,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_18_InvalidFieldAccess,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -14465,6 +15241,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_14_MapKeyNotFound: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_14_MapKeyNotFound,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -14570,6 +15360,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_16_NegativeBitShift: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_16_NegativeBitShift,
                     )
                 }
             }
@@ -14681,6 +15485,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_8_SdkPanic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_8_SdkPanic,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -14786,6 +15604,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_13_StackOverflow,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_13_StackOverflow: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_13_StackOverflow,
                     )
                 }
             }
@@ -14897,6 +15729,20 @@ pub mod panics {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_11_Unreachable: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_11_Unreachable,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -15002,6 +15848,20 @@ pub mod panics {
                         ctx,
                         __baml_class_4_baml_1_6_panics_9_UserPanic,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_panics_9_UserPanic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_panics_9_UserPanic,
                     )
                 }
             }
@@ -15139,6 +15999,20 @@ pub mod random {
                         ctx,
                         __baml_class_4_baml_1_6_random_12_SystemRandom,
                         &[],
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_6_random_12_SystemRandom: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_6_random_12_SystemRandom,
                     )
                 }
             }
@@ -15554,6 +16428,20 @@ pub mod reflect {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_10_Diagnostic: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_10_Diagnostic,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -15746,6 +16634,20 @@ pub mod reflect {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_20_DiagnosticAnnotation: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_20_DiagnosticAnnotation,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -15890,6 +16792,20 @@ pub mod reflect {
                         ctx,
                         __baml_class_7_reflect_0_19_DiagnosticHighlight,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_19_DiagnosticHighlight: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_19_DiagnosticHighlight,
                     )
                 }
             }
@@ -16040,6 +16956,20 @@ pub mod reflect {
                         ctx,
                         __baml_class_7_reflect_0_21_DiagnosticRelatedInfo,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_21_DiagnosticRelatedInfo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_7_reflect_0_21_DiagnosticRelatedInfo,
                     )
                 }
             }
@@ -16609,17 +17539,41 @@ pub mod reflect {
                 let __v =
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.docstring, ctx) };
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::alloc_map_with(
-                        ctx,
-                        self.other,
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                    )
+                let __v = {
+                    let __ctx = ctx;
+                    let __entries = self.other;
+                    let _root_guard =
+                        unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_map_typed_with(
+                            __ctx,
+                            __kt_live,
+                            __vt_live,
+                            __entries,
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                        )
+                    }
                 };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.skip, ctx) };
@@ -16637,6 +17591,17 @@ pub mod reflect {
                         __baml_class_7_reflect_0_4_Meta,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Meta: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Meta)
                 }
             }
         }
@@ -17135,6 +18100,17 @@ pub mod reflect {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Span: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Span)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -17283,6 +18259,17 @@ pub mod reflect {
                         __baml_class_7_reflect_0_4_Type,
                         &[],
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_7_reflect_0_4_Type: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_7_reflect_0_4_Type)
                 }
             }
         }
@@ -17675,6 +18662,20 @@ pub mod reflect {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_enum_7_reflect_1_5_class_11__uPendingOp: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_enum(
+                        ctx,
+                        __baml_enum_7_reflect_1_5_class_11__uPendingOp,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for _PendingOp
@@ -17776,6 +18777,20 @@ pub mod reflect {
                             ctx,
                             __baml_class_7_reflect_1_4_enum_5_Value,
                             &__fields,
+                        )
+                    }
+                }
+                #[inline]
+                unsafe fn baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_4_enum_5_Value: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_4_enum_5_Value,
                         )
                     }
                 }
@@ -17912,6 +18927,20 @@ pub mod reflect {
                         )
                     }
                 }
+                #[inline]
+                unsafe fn baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_16_CompilationError: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_16_CompilationError,
+                        )
+                    }
+                }
             }
             unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -18035,6 +19064,20 @@ pub mod reflect {
                         )
                     }
                 }
+                #[inline]
+                unsafe fn baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_15_InvalidArgument: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_15_InvalidArgument,
+                        )
+                    }
+                }
             }
             unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -18148,6 +19191,20 @@ pub mod reflect {
                         )
                     }
                 }
+                #[inline]
+                unsafe fn baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_8_NotFound: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_8_NotFound,
+                        )
+                    }
+                }
             }
             unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
                 ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -18258,6 +19315,20 @@ pub mod reflect {
                             ctx,
                             __baml_class_7_reflect_1_6_errors_12_TypeMismatch,
                             &__fields,
+                        )
+                    }
+                }
+                #[inline]
+                unsafe fn baml_type(
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> ::baml_native_rt::__glue::RawVal {
+                    unsafe extern "C" {
+                        static __baml_class_7_reflect_1_6_errors_12_TypeMismatch: *const u8;
+                    }
+                    unsafe {
+                        ::baml_native_rt::__glue::type_class(
+                            ctx,
+                            __baml_class_7_reflect_1_6_errors_12_TypeMismatch,
                         )
                     }
                 }
@@ -18518,6 +19589,17 @@ pub mod regex {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Error: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Error)
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -18642,6 +19724,17 @@ pub mod regex {
                 )
             }
         }
+        #[inline]
+        unsafe fn baml_type(
+            ctx: *mut ::baml_native_rt::BamlCtx,
+        ) -> ::baml_native_rt::__glue::RawVal {
+            unsafe extern "C" {
+                static __baml_enum_4_baml_1_5_regex_9_ErrorKind: *const u8;
+            }
+            unsafe {
+                ::baml_native_rt::__glue::type_enum(ctx, __baml_enum_4_baml_1_5_regex_9_ErrorKind)
+            }
+        }
     }
     unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
         ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for ErrorKind
@@ -18744,6 +19837,17 @@ pub mod regex {
                         __baml_class_4_baml_1_5_regex_5_Group,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Group)
                 }
             }
         }
@@ -18894,17 +19998,50 @@ pub mod regex {
                 let __s2 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __v = unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(self.groups, ctx) };
                 let __s3 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
-                let __v = unsafe {
-                    ::baml_native_rt::__glue::alloc_map_with(
-                        ctx,
-                        self.named,
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                        |__ctx, __val| unsafe {
-                            ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
-                        },
-                    )
+                let __v = {
+                    let __ctx = ctx;
+                    let __entries = self.named;
+                    let _root_guard =
+                        unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(__ctx) };
+                    let __kt = unsafe {
+                        ::baml_native_rt::__glue::type_prim(
+                            __ctx,
+                            ::baml_native_rt::__glue::PRIM_STRING,
+                        )
+                    };
+                    let __sk = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __kt) };
+                    let __vt = {
+                        let __ctx = __ctx;
+                        let __inner = {
+                            unsafe extern "C" {
+                                static __baml_class_4_baml_1_5_regex_5_Group: *const u8;
+                            }
+                            unsafe {
+                                ::baml_native_rt::__glue::type_class(
+                                    __ctx,
+                                    __baml_class_4_baml_1_5_regex_5_Group,
+                                )
+                            }
+                        };
+                        unsafe { ::baml_native_rt::__glue::type_optional(__ctx, __inner) }
+                    };
+                    let __sv = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __vt) };
+                    let __kt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sk) };
+                    let __vt_live = unsafe { ::baml_native_rt::__glue::get_root_raw(__ctx, __sv) };
+                    unsafe {
+                        ::baml_native_rt::__glue::alloc_map_typed_with(
+                            __ctx,
+                            __kt_live,
+                            __vt_live,
+                            __entries,
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                            |__ctx, __val| unsafe {
+                                ::baml_native_rt::__glue::__ToRawVal::to_raw(__val, __ctx)
+                            },
+                        )
+                    }
                 };
                 let __s4 = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __v) };
                 let __fields = [
@@ -18920,6 +20057,17 @@ pub mod regex {
                         __baml_class_4_baml_1_5_regex_5_Match,
                         &__fields,
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_regex_5_Match: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_regex_5_Match)
                 }
             }
         }
@@ -19086,6 +20234,20 @@ pub mod sap {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sap_9__uNoYield: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sap_9__uNoYield,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -19221,6 +20383,20 @@ pub mod sap {
                         ctx,
                         __baml_class_4_baml_1_3_sap_10__uRejected,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sap_10__uRejected: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sap_10__uRejected,
                     )
                 }
             }
@@ -19379,6 +20555,17 @@ pub mod spawn {
                         __baml_class_4_baml_1_5_spawn_4_Root,
                         &[],
                     )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_5_spawn_4_Root: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(ctx, __baml_class_4_baml_1_5_spawn_4_Root)
                 }
             }
         }
@@ -19636,6 +20823,20 @@ pub mod sys {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_8_HostInfo: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_8_HostInfo,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -19769,6 +20970,20 @@ pub mod sys {
                         ctx,
                         __baml_class_4_baml_1_3_sys_11_ProcessExit,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_11_ProcessExit: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_11_ProcessExit,
                     )
                 }
             }
@@ -19912,6 +21127,20 @@ pub mod sys {
                         ctx,
                         __baml_class_4_baml_1_3_sys_13_ProcessOutput,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_3_sys_13_ProcessOutput: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_3_sys_13_ProcessOutput,
                     )
                 }
             }
@@ -20453,6 +21682,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_18_AmbiguousTimeError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_18_AmbiguousTimeError,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -20558,6 +21801,20 @@ pub mod time {
                         ctx,
                         __baml_class_4_baml_1_4_time_8_Duration,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_8_Duration: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_8_Duration,
                     )
                 }
             }
@@ -20670,6 +21927,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_7_Instant: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_7_Instant,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -20778,6 +22049,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_9_PlainDate: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_9_PlainDate,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -20883,6 +22168,20 @@ pub mod time {
                         ctx,
                         __baml_class_4_baml_1_4_time_13_PlainDateTime,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_13_PlainDateTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_13_PlainDateTime,
                     )
                 }
             }
@@ -20995,6 +22294,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_9_PlainTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_9_PlainTime,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -21104,6 +22417,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_14_TimeZoneOffset: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_14_TimeZoneOffset,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -21210,6 +22537,20 @@ pub mod time {
                         ctx,
                         __baml_class_4_baml_1_4_time_20_UnknownTimezoneError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_20_UnknownTimezoneError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_20_UnknownTimezoneError,
                     )
                 }
             }
@@ -21342,6 +22683,20 @@ pub mod time {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_time_13_ZonedDateTime: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_time_13_ZonedDateTime,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -21461,6 +22816,20 @@ pub mod toml {
                         ctx,
                         __baml_class_4_baml_1_4_toml_10_ParseError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_toml_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_toml_10_ParseError,
                     )
                 }
             }
@@ -21644,6 +23013,20 @@ pub mod ws {
                     )
                 }
             }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_2_ws_10_CloseEvent: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_2_ws_10_CloseEvent,
+                    )
+                }
+            }
         }
         unsafe impl<__C: ::baml_native_rt::__glue::__BamlCtxMarker>
             ::baml_native_rt::__glue::__IntoThrownRawVal<__C> for Owned
@@ -21797,6 +23180,20 @@ pub mod yaml {
                         ctx,
                         __baml_class_4_baml_1_4_yaml_10_ParseError,
                         &__fields,
+                    )
+                }
+            }
+            #[inline]
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                unsafe extern "C" {
+                    static __baml_class_4_baml_1_4_yaml_10_ParseError: *const u8;
+                }
+                unsafe {
+                    ::baml_native_rt::__glue::type_class(
+                        ctx,
+                        __baml_class_4_baml_1_4_yaml_10_ParseError,
                     )
                 }
             }

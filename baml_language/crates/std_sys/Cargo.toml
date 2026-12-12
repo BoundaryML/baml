@@ -19,5 +19,10 @@ workspace = true
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
 
+[dev-dependencies]
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_runtime = { workspace = true }
+
 [package.metadata.ci]
 wasm_support = true

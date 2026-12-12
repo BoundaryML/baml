@@ -606,6 +606,10 @@ pub enum TirTypeError {
     NotIterable {
         ty: Ty,
     },
+    /// Explicit call or method reference to `baml.Cleanup.cleanup` (E0195).
+    /// Cleanup finalizers are run automatically by the garbage collector and
+    /// cannot be invoked or taken as function values by user code.
+    ExplicitCleanupCall,
     /// The operand of a `...spread` in a list literal is statically no list,
     /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
     /// `ty` is the operand's type.
@@ -1947,6 +1951,12 @@ impl TirTypeError {
                 }
                 TirTypeError::NotIterable { ty } => {
                     write!(f, "cannot iterate over type `{}`", ty.spell(vp))
+                }
+                TirTypeError::ExplicitCleanupCall => {
+                    write!(
+                        f,
+                        "cannot explicitly call or reference `baml.Cleanup.cleanup`; cleanup finalizers are invoked automatically by the garbage collector"
+                    )
                 }
                 TirTypeError::InvalidSpreadOperand { ty, container } => {
                     let noun = container.noun();

@@ -37,7 +37,7 @@ impl crate::bindings::sys::Rust for Natives {
         crate::bindings::__rt::Root<'s, crate::bindings::__rt::Array<crate::bindings::__rt::Str>>,
         crate::bindings::Panic<'s>,
     > {
-        let args = baml_native_rt::runtime_argv();
+        let args = gc.argv();
         let mut builder = gc.array_builder(args.len());
         for arg in &args {
             let _ = gc.try_scoped_unit::<std::convert::Infallible>(|sub| {
@@ -188,12 +188,21 @@ mod web {
 }
 
 #[cfg(test)]
+#[allow(unsafe_code)]
 mod tests {
+    extern crate bex2_runtime;
+
     use std::{
         future::Future,
         pin::pin,
+        ptr,
+        sync::Arc,
         task::{Context, Poll, Waker},
     };
+
+    use baml_native_rt::{__glue, BamlCtx};
+    use bex2_abi::{OSWorker, Runtime};
+    use bex2_heap::StackMaps;
 
     use crate::{Natives, bindings::sys::Rust as _};
 
@@ -205,6 +214,13 @@ mod tests {
             Poll::Ready(out) => out,
             Poll::Pending => panic!("expected immediately ready future"),
         }
+    }
+
+    fn call_sys_argv(worker: &mut OSWorker) -> Vec<String> {
+        let ctx = ptr::from_mut(worker).cast::<BamlCtx>();
+        let mut gc = unsafe { __glue::enter_gc(ctx) };
+        let arr = Natives::argv(&mut gc).expect("baml.sys.argv should succeed");
+        gc.to_owned::<Vec<String>>(&arr)
     }
 
     #[test]
@@ -242,5 +258,38 @@ mod tests {
         assert_eq!(info.architecture, "wasm32");
         assert_eq!(info.cpu_count, 1);
         assert!(!info.stderr_is_terminal);
+    }
+
+    #[test]
+    fn runtime_set_argv_overrides_sys_argv_per_runtime() {
+        let rt_a = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let rt_b = Runtime::new(0, StackMaps::empty(), ptr::null());
+        let mut worker_a = OSWorker::new(Arc::clone(&rt_a));
+        let mut worker_b = OSWorker::new(Arc::clone(&rt_b));
+
+        // Unset runtime falls back to process `std::env::args()`.
+        let expected_process_args: Vec<String> = std::env::args().collect();
+        assert_eq!(call_sys_argv(&mut worker_a), expected_process_args);
+        assert_eq!(rt_a.argv(), expected_process_args);
+
+        // Overriding `rt_a` does not affect `rt_b`.
+        rt_a.set_argv(vec![
+            "app-a".to_string(),
+            "--mode".to_string(),
+            "fast".to_string(),
+        ]);
+        assert_eq!(
+            call_sys_argv(&mut worker_a),
+            vec!["app-a", "--mode", "fast"]
+        );
+        assert_eq!(call_sys_argv(&mut worker_b), expected_process_args);
+
+        // Both runtimes independently hold their own `argv`.
+        rt_b.set_argv(vec!["app-b".to_string(), "subcmd".to_string()]);
+        assert_eq!(
+            call_sys_argv(&mut worker_a),
+            vec!["app-a", "--mode", "fast"]
+        );
+        assert_eq!(call_sys_argv(&mut worker_b), vec!["app-b", "subcmd"]);
     }
 }

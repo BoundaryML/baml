@@ -67,33 +67,45 @@ use smallvec::{SmallVec, smallvec};
 use serde_derive::{Deserialize, Serialize};
 
 /// Guaranteed to use "natural alignment" for the given type.
-const BIT_ALIGNED: u16 = 1 << 0;
+const BIT_ALIGNED: u32 = 1 << 0;
 
 /// A load that reads data in memory that does not change for the
 /// duration of the function's execution.
-const BIT_READONLY: u16 = 1 << 1;
+const BIT_READONLY: u32 = 1 << 1;
 
 /// Load multi-byte values from memory in a little-endian format.
-const BIT_LITTLE_ENDIAN: u16 = 1 << 2;
+const BIT_LITTLE_ENDIAN: u32 = 1 << 2;
 
 /// Load multi-byte values from memory in a big-endian format.
-const BIT_BIG_ENDIAN: u16 = 1 << 3;
+const BIT_BIG_ENDIAN: u32 = 1 << 3;
 
 /// A volatile access: it happens exactly as written (once, with its own width,
 /// in order with other volatile accesses), even when its result is unused.
-const BIT_VOLATILE: u16 = 1 << 4;
+const BIT_VOLATILE: u32 = 1 << 4;
 
 /// A tear-free, publication-safe relaxed atomic access (elides full `SeqCst`
 /// barriers on hardware supporting single-copy 128-bit atomics).
-const BIT_RELAXED: u16 = 1 << 5;
+const BIT_RELAXED: u32 = 1 << 5;
+
+/// A relaxed store of a value that points to nothing, so there are no earlier
+/// writes for it to publish.
+const BIT_NOPUBLISH: u32 = 1 << 6;
 
 /// Trap code, if any, for this memory operation.
-const MASK_TRAP_CODE: u16 = ((1 << TRAP_CODE_BITS) - 1) << TRAP_CODE_OFFSET;
-const TRAP_CODE_BITS: u16 = 8;
-const TRAP_CODE_OFFSET: u16 = 7;
+const MASK_TRAP_CODE: u32 = ((1 << TRAP_CODE_BITS) - 1) << TRAP_CODE_OFFSET;
+const TRAP_CODE_BITS: u32 = 8;
+const TRAP_CODE_OFFSET: u32 = 7;
 
 /// Whether this memory operation may be freely moved by the optimizer.
-const BIT_CAN_MOVE: u16 = 1 << 15;
+const BIT_CAN_MOVE: u32 = 1 << 15;
+
+/// An atomic read-modify-write that only acquires: the accesses after it are
+/// ordered after its read, and nothing orders the accesses before it.
+const BIT_ACQUIRE: u32 = 1 << 16;
+
+/// An atomic read-modify-write that only releases: the accesses before it are
+/// ordered before its write, and nothing orders the accesses after it.
+const BIT_RELEASE: u32 = 1 << 17;
 
 /// Backend memory-operation flags.
 ///
@@ -111,10 +123,12 @@ pub struct MachMemFlags {
     // - Bit 3: big-endian
     // - Bit 4: volatile
     // - Bit 5: relaxed
-    // - Bit 6: unused
+    // - Bit 6: nopublish
     // - Bits 7..14: trap code
     // - Bit 15: can_move
-    bits: u16,
+    // - Bit 16: acquire
+    // - Bit 17: release
+    bits: u32,
 }
 
 impl MachMemFlags {
@@ -128,11 +142,11 @@ impl MachMemFlags {
         Self::new().with_notrap().with_aligned(true)
     }
 
-    const fn read_bit(self, bit: u16) -> bool {
+    const fn read_bit(self, bit: u32) -> bool {
         self.bits & bit != 0
     }
 
-    const fn with_bit(mut self, bit: u16, enabled: bool) -> Self {
+    const fn with_bit(mut self, bit: u32, enabled: bool) -> Self {
         if enabled {
             self.bits |= bit;
         } else {
@@ -233,6 +247,36 @@ impl MachMemFlags {
         self.with_bit(BIT_RELAXED, enabled)
     }
 
+    /// Test if the `nopublish` flag is set.
+    pub const fn nopublish(self) -> bool {
+        self.read_bit(BIT_NOPUBLISH)
+    }
+
+    /// Set or clear the `nopublish` flag, returning new flags.
+    pub const fn with_nopublish(self, enabled: bool) -> Self {
+        self.with_bit(BIT_NOPUBLISH, enabled)
+    }
+
+    /// Test if the `acquire` flag is set.
+    pub const fn acquire(self) -> bool {
+        self.read_bit(BIT_ACQUIRE)
+    }
+
+    /// Set or clear the `acquire` flag, returning new flags.
+    pub const fn with_acquire(self, enabled: bool) -> Self {
+        self.with_bit(BIT_ACQUIRE, enabled)
+    }
+
+    /// Test if the `release` flag is set.
+    pub const fn release(self) -> bool {
+        self.read_bit(BIT_RELEASE)
+    }
+
+    /// Set or clear the `release` flag, returning new flags.
+    pub const fn with_release(self, enabled: bool) -> Self {
+        self.with_bit(BIT_RELEASE, enabled)
+    }
+
     /// Get the trap code to report if this memory access traps.
     pub const fn trap_code(self) -> Option<TrapCode> {
         let byte = ((self.bits & MASK_TRAP_CODE) >> TRAP_CODE_OFFSET) as u8;
@@ -245,7 +289,7 @@ impl MachMemFlags {
     /// Configures these flags with the specified trap code `code`.
     pub const fn with_trap_code(mut self, code: Option<TrapCode>) -> Self {
         let bits = match code {
-            Some(code) => code.as_raw().get() as u16,
+            Some(code) => code.as_raw().get() as u32,
             None => 0,
         };
         self.bits &= !MASK_TRAP_CODE;
@@ -275,6 +319,15 @@ impl fmt::Display for MachMemFlags {
         }
         if self.relaxed() {
             write!(f, " relaxed")?;
+        }
+        if self.nopublish() {
+            write!(f, " nopublish")?;
+        }
+        if self.acquire() {
+            write!(f, " acquire")?;
+        }
+        if self.release() {
+            write!(f, " release")?;
         }
         if self.read_bit(BIT_BIG_ENDIAN) {
             write!(f, " big")?;
