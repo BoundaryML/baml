@@ -9389,3 +9389,65 @@ function main_test() -> string {{
     );
     assert_eq!(out, "100|overflow|overflow");
 }
+
+/// `big` makes no calls and has no loops, so before it is compiled it looks
+/// like it cannot throw, and its caller would skip the exception check after
+/// calling it. Its 600-element list gives it a 14 KiB frame, so its prologue
+/// checks the frame and can return with `StackOverflow` pending and an empty
+/// result; the caller must see that exception rather than use the result.
+/// The chain of `a` locals keeps `big` from being inlined.
+#[test]
+fn e2e_call_free_function_with_a_large_frame_throws_to_its_caller() {
+    let chain: String = (0..60)
+        .map(|i| {
+            if i == 0 {
+                "    let a0 = k + 1;\n".to_string()
+            } else {
+                format!("    let a{i} = a{} * 3 + k - {i};\n", i - 1)
+            }
+        })
+        .collect();
+    let list = ["\"x\""; 600].join(", ");
+    let src = format!(
+        r#"
+function big(k: int) -> string[] {{
+{chain}    let xs = [{list}];
+    if (a59 == 12345) {{
+        return [];
+    }}
+    return xs;
+}}
+
+function down(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let xs = big(n);
+    let k = xs.length();
+    return k - 599 + down(n - 1);
+}}
+
+function main_test() -> string {{
+    let f = spawn {{
+        let r = {{
+            let _ = down(100000000);
+            "missed"
+        }} catch_all_panics (e) {{
+            let so: baml.panics.StackOverflow => "overflow",
+            _ => "other",
+        }};
+        r
+    }};
+    await f
+}}
+"#
+    );
+    let out = compile_and_run_single(
+        &src,
+        "main_test",
+        &[],
+        &[("BAML_STACK_GUARD_PAGES", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "overflow");
+}
