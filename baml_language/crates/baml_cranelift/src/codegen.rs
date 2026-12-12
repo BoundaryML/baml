@@ -12,7 +12,7 @@
 use std::str::FromStr;
 
 use baml_bcu::{LocalTypeDecl, mir::OptLevel};
-use baml_mir_linker::LinkedMirProgram;
+use baml_mir_linker::{LinkedMirProgram, TaskLocalArrays};
 use bex2_abi::STACK_MAP_VALUE;
 use cranelift_codegen::{
     CompiledCode, Context,
@@ -360,6 +360,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     });
 
     let isa_ref = isa.as_ref();
+    let task_local_arrays = TaskLocalArrays::new(program);
     #[cfg(any(debug_assertions, test))]
     let non_safepoint_funcs = symbols.non_safepoint_func_ids();
     let mut compiled_units: Vec<CompiledUnit> = jobs
@@ -375,6 +376,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             &reach,
                             &symbols,
                             spec,
+                            &task_local_arrays,
                             options.profile,
                             fb_ctx,
                             frontend_config,
