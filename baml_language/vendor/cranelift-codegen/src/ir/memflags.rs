@@ -226,6 +226,8 @@ impl MemFlagsData {
             "volatile" => self.with_volatile(true),
             "relaxed" => self.with_relaxed(true),
             "nopublish" => self.with_nopublish(true),
+            "acquire" => self.with_acquire(true),
+            "release" => self.with_release(true),
 
             other => match TrapCode::from_str(other) {
                 Ok(code) => self.with_trap_code(Some(code)),
@@ -430,6 +432,38 @@ impl MemFlagsData {
     /// Set or clear the `nopublish` flag, returning new flags.
     pub const fn with_nopublish(mut self, enabled: bool) -> Self {
         self.flags = self.flags.with_nopublish(enabled);
+        self
+    }
+
+    /// Test if the `acquire` flag is set.
+    ///
+    /// Marks an `atomic_rmw` that only acquires: the accesses after it are
+    /// ordered after its read, but nothing orders the accesses before it. On
+    /// AArch64 with FEAT_LSE this is the `A` form (`ldsetab`). Lowerings
+    /// without a weaker form ignore the flag and stay sequentially consistent.
+    pub const fn acquire(self) -> bool {
+        self.flags.acquire()
+    }
+
+    /// Set or clear the `acquire` flag, returning new flags.
+    pub const fn with_acquire(mut self, enabled: bool) -> Self {
+        self.flags = self.flags.with_acquire(enabled);
+        self
+    }
+
+    /// Test if the `release` flag is set.
+    ///
+    /// Marks an `atomic_rmw` that only releases: the accesses before it are
+    /// ordered before its write, but nothing orders the accesses after it. On
+    /// AArch64 with FEAT_LSE this is the `L` form (`ldclrlb`). Lowerings
+    /// without a weaker form ignore the flag and stay sequentially consistent.
+    pub const fn release(self) -> bool {
+        self.flags.release()
+    }
+
+    /// Set or clear the `release` flag, returning new flags.
+    pub const fn with_release(mut self, enabled: bool) -> Self {
+        self.flags = self.flags.with_release(enabled);
         self
     }
 

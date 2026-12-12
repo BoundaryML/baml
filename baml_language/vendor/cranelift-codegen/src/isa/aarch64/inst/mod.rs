@@ -1721,18 +1721,28 @@ impl Inst {
                 format!("ccmp {rn}, {imm}, {nzcv}, {cond}")
             }
             &Inst::AtomicRMW {
-                rs, rt, rn, ty, op, ..
+                rs,
+                rt,
+                rn,
+                ty,
+                op,
+                flags,
             } => {
                 let op = match op {
-                    AtomicRMWOp::Add => "ldaddal",
-                    AtomicRMWOp::Clr => "ldclral",
-                    AtomicRMWOp::Eor => "ldeoral",
-                    AtomicRMWOp::Set => "ldsetal",
-                    AtomicRMWOp::Smax => "ldsmaxal",
-                    AtomicRMWOp::Umax => "ldumaxal",
-                    AtomicRMWOp::Smin => "ldsminal",
-                    AtomicRMWOp::Umin => "lduminal",
-                    AtomicRMWOp::Swp => "swpal",
+                    AtomicRMWOp::Add => "ldadd",
+                    AtomicRMWOp::Clr => "ldclr",
+                    AtomicRMWOp::Eor => "ldeor",
+                    AtomicRMWOp::Set => "ldset",
+                    AtomicRMWOp::Smax => "ldsmax",
+                    AtomicRMWOp::Umax => "ldumax",
+                    AtomicRMWOp::Smin => "ldsmin",
+                    AtomicRMWOp::Umin => "ldumin",
+                    AtomicRMWOp::Swp => "swp",
+                };
+                let ordering = match (flags.acquire(), flags.release()) {
+                    (true, false) => "a",
+                    (false, true) => "l",
+                    _ => "al",
                 };
 
                 let size = OperandSize::from_ty(ty);
@@ -1745,7 +1755,7 @@ impl Inst {
                     I16 => "h",
                     _ => "",
                 };
-                format!("{op}{ty_suffix} {rs}, {rt}, [{rn}]")
+                format!("{op}{ordering}{ty_suffix} {rs}, {rt}, [{rn}]")
             }
             &Inst::AtomicRMWLoop {
                 ty,
