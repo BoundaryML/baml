@@ -7,6 +7,7 @@
 
 pub mod heap_op;
 pub mod legacy_vm_bridge;
+pub mod visit;
 
 use std::fmt;
 
@@ -17,6 +18,7 @@ pub use heap_op::{
     AllocHeapOp, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
     InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp, SuspendHeapOp,
 };
+pub use visit::{BlockUse, FuncUse, GlobalUse, LocalUse, MirVisitor, MirVisitorMut, PlaceUse};
 
 use crate::ids::{BcuSpan, FuncId, GlobalId, TypeDefId};
 
