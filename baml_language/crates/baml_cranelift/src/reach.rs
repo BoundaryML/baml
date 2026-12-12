@@ -20,7 +20,7 @@ use baml_bcu::{
         GlobalUse, InPlaceMutAllocHeapOp, InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction,
         MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse,
         PureHeapOp, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind, SuspendHeapOp,
-        Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
@@ -2070,6 +2070,19 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }
             Terminator::HeapCall { op, .. } => self.st.visit_call_heap_op(*op),
+            // `arm_names` are debug labels: only the key of an executable arm
+            // makes its class reachable.
+            Terminator::Switch {
+                discriminant, arms, ..
+            } => {
+                self.visit_operand(discriminant)?;
+                for (key, _) in arms {
+                    if let SwitchKey::Class(class) = key {
+                        self.visit_type_def(class)?;
+                    }
+                }
+                return CONTINUE;
+            }
             _ => {}
         }
         self.super_terminator(term)
