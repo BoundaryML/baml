@@ -9277,3 +9277,177 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+// ============================================================================
+// A frame larger than the runtime stack reserve near the stack limit
+// ============================================================================
+
+/// `big` builds a 1500-element list literal, which gives it a frame of about
+/// 36 KiB: more than the runtime's 32 KiB stack reserve. Recursing toward the
+/// limit and calling `big` on the way must end in a catchable `StackOverflow`,
+/// not a write below the bottom of the stack (which crashed with SIGBUS).
+#[test]
+fn e2e_frame_larger_than_stack_reserve_overflows_cleanly() {
+    let items = ["\"x\""; 1500].join(", ");
+    let src = format!(
+        r#"
+function big(k: int) -> int {{
+    let xs = [{items}];
+    return xs.length() + k;
+}}
+
+function down(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let here = if (n % 64 == 0) {{ big(n) - n }} else {{ 0 }};
+    return here + down(n - 1);
+}}
+
+function main_test() -> string throws never {{
+    let small = down(640);
+    let deep = {{
+        let _ = down(100000000);
+        "missed"
+    }} catch_all_panics (e) {{
+        let so: baml.panics.StackOverflow => "overflow",
+        _ => "other",
+    }};
+    `${{small}}|${{deep}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "15000|overflow");
+}
+
+/// Large frames in spawned tasks, whose stacks are arena slices with no guard
+/// page below them; `BAML_STACK_GUARD_PAGES=1` gives every task stack one, so a
+/// write below the bottom faults instead of corrupting a neighbor, and
+/// `BAML_TASK_STACK_KB=64` keeps the frames small. `rmid` recurses with a
+/// 7 KiB frame, which the prologue checks; the body of `first` is the first
+/// frame on its fresh stack and, at 72 KiB, larger than the whole stack. Both
+/// must end in `StackOverflow` before their prologue writes the frame. `small`
+/// shows that ordinary calls still run in a task.
+#[test]
+fn e2e_task_stack_frames_larger_than_reserve_and_stack_overflow_cleanly() {
+    let mid = ["\"x\""; 300].join(", ");
+    let huge = ["\"x\""; 3000].join(", ");
+    let src = format!(
+        r#"
+function count(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    return 1 + count(n - 1);
+}}
+
+function rmid(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let xs = [{mid}];
+    return xs.length() - xs.length() + 1 + rmid(n - 1);
+}}
+
+function main_test() -> string {{
+    let small = spawn {{ count(100) }};
+    let deep = spawn {{
+        let r = {{
+            let _ = rmid(100000000);
+            "missed"
+        }} catch_all_panics (e) {{
+            let so: baml.panics.StackOverflow => "overflow",
+            _ => "other",
+        }};
+        r
+    }};
+    let first = spawn {{
+        let xs = [{huge}];
+        xs.length()
+    }};
+    let alone = {{
+        let _ = await first;
+        "missed"
+    }} catch_all_panics (e) {{
+        let so: baml.panics.StackOverflow => "overflow",
+        _ => "other",
+    }};
+    `${{await small}}|${{await deep}}|${{alone}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(
+        &src,
+        "main_test",
+        &[],
+        &[
+            ("BAML_STACK_GUARD_PAGES", "1"),
+            ("BAML_TASK_STACK_KB", "64"),
+        ],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "100|overflow|overflow");
+}
+
+/// `big` makes no calls and has no loops, so before it is compiled it looks
+/// like it cannot throw, and its caller would skip the exception check after
+/// calling it. Its 600-element list gives it a 14 KiB frame, so its prologue
+/// checks the frame and can return with `StackOverflow` pending and an empty
+/// result; the caller must see that exception rather than use the result.
+/// The chain of `a` locals keeps `big` from being inlined.
+#[test]
+fn e2e_call_free_function_with_a_large_frame_throws_to_its_caller() {
+    let chain: String = (0..60)
+        .map(|i| {
+            if i == 0 {
+                "    let a0 = k + 1;\n".to_string()
+            } else {
+                format!("    let a{i} = a{} * 3 + k - {i};\n", i - 1)
+            }
+        })
+        .collect();
+    let list = ["\"x\""; 600].join(", ");
+    let src = format!(
+        r#"
+function big(k: int) -> string[] {{
+{chain}    let xs = [{list}];
+    if (a59 == 12345) {{
+        return [];
+    }}
+    return xs;
+}}
+
+function down(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let xs = big(n);
+    let k = xs.length();
+    return k - 599 + down(n - 1);
+}}
+
+function main_test() -> string {{
+    let f = spawn {{
+        let r = {{
+            let _ = down(100000000);
+            "missed"
+        }} catch_all_panics (e) {{
+            let so: baml.panics.StackOverflow => "overflow",
+            _ => "other",
+        }};
+        r
+    }};
+    await f
+}}
+"#
+    );
+    let out = compile_and_run_single(
+        &src,
+        "main_test",
+        &[],
+        &[("BAML_STACK_GUARD_PAGES", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "overflow");
+}

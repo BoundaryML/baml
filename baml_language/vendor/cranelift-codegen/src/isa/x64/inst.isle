@@ -57,6 +57,13 @@
                       (frame_size u32)
                       (guard_size u32))
 
+      ;; The exit of a stack bound check (see `ir::StackBoundCheck`). When the
+      ;; preceding `cmp` says the bound is above `rsp` (`nbe`), calls the
+      ;; overflow function with the pinned register as its first argument and
+      ;; runs the exit sequence, which pops the frame record and returns.
+      ;; Emitted in the prologue, post-regalloc.
+      (StackBoundExit (info BoxStackBoundExitInfo))
+
        ;; =========================================
        ;; Floating-point operations.
 
@@ -336,6 +343,7 @@
             Size64))
 
 (type BoxCallInfo extern (enum))
+(type BoxStackBoundExitInfo extern (enum))
 (type BoxCallIndInfo extern (enum))
 (type BoxReturnCallInfo extern (enum))
 (type BoxReturnCallIndInfo extern (enum))

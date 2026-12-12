@@ -58,9 +58,9 @@ pub use layout::{
 pub use proofs::{ImmediateValue, NoGc, StwGuard};
 pub use safepoint::{
     CollectReport, GcStats, IdleGuard, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_HEADER_SIZE, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
-    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader, NativeGuard,
-    OnFinalizersEnqueuedFn, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE,
+    MUTATOR_HEADER_SIZE, MUTATOR_SAVED_STACK_LIMIT_OFFSET, MUTATOR_STACK_LIMIT_OFFSET,
+    MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, MutatorHeader,
+    NativeGuard, OnFinalizersEnqueuedFn, OnGcCompleteHook, SAFEPOINT_AT_SAFEPOINT, SAFEPOINT_IDLE,
     SAFEPOINT_IN_NATIVE, SAFEPOINT_RUNNING, SAFEPOINT_STW_HOLD, SafepointCoordinator,
 };
 pub use sentinels::Sentinels;

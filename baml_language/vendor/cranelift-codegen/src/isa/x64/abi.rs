@@ -637,6 +637,52 @@ impl ABIMachineSpec for X64ABIMachineSpec {
         });
     }
 
+    fn gen_stack_bound_check(
+        bound_offset: i32,
+        frame_size: u32,
+        overflow: ir::ExternalName,
+        overflow_conv: isa::CallConv,
+        ret_regs: &[Reg],
+        exit: SmallInstVec<Self::I>,
+    ) -> SmallInstVec<Self::I> {
+        // mov r10, [r15 + bound_offset]
+        // add r10, frame_size
+        // cmp rsp, r10
+        // jbe ok ; mov rdi, r15 ; call overflow ; <exit> ; ok:
+        //
+        // The bound is a real stack address, so `bound + frame_size` does not
+        // wrap.
+        let limit = Writable::from_reg(Self::get_stacklimit_reg(overflow_conv));
+        let mut insts = SmallVec::new();
+        insts.push(Self::gen_load_base_offset(
+            limit,
+            regs::pinned_reg(),
+            bound_offset,
+            I64,
+        ));
+        insts.extend(Self::gen_add_imm(
+            overflow_conv,
+            limit,
+            limit.to_reg(),
+            frame_size,
+        ));
+        insts.push(Inst::External {
+            inst: asm::inst::cmpq_rm::new(Gpr::unwrap_new(limit.to_reg()), Gpr::RSP).into(),
+        });
+        insts.push(Inst::StackBoundExit {
+            info: Box::new(StackBoundExitInfo {
+                overflow,
+                overflow_conv,
+                exit: ret_regs
+                    .iter()
+                    .map(|&r| Inst::imm(OperandSize::Size64, 0, Writable::from_reg(r)))
+                    .chain(exit)
+                    .collect(),
+            }),
+        });
+        insts
+    }
+
     fn gen_inline_probestack(
         insts: &mut SmallInstVec<Self::I>,
         call_conv: isa::CallConv,

@@ -2135,7 +2135,9 @@ fn safepoint_or_overflow_throws_stack_overflow_panic_when_limit_exceeded() {
     // Simulate a task stack limit above current SP (non-poisoned positive limit).
     let fake_high_limit = (usize::MAX >> 1) as *mut u8;
     w.set_stack_limit(fake_high_limit);
-    unsafe { baml_rt_safepoint_or_overflow(w.as_mut()) };
+    let sp_probe = 0usize;
+    let sp = (&raw const sp_probe) as usize;
+    unsafe { baml_rt_safepoint_or_overflow(w.as_mut(), sp) };
     let (exc, ctx) = w
         .take_exception()
         .expect("expected StackOverflow panic exception");

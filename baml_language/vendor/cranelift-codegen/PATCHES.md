@@ -79,6 +79,20 @@ workspace so upstream formatting and lints stay isolated.
   - Priority-1 `lock cmpxchg16b` rules remain the fallback when `has_avx` is
     `false`.
 
+## Patch: stack bound check that returns to the caller
+
+Cranelift's `stack_limit` check traps (`udf` / `ud2`), reads its limit through a `vmctx` parameter, and computes `limit + frame_size`, which wraps when the limit word is poisoned to `usize::MAX` to request a safepoint. BAML needs a check that throws a catchable `StackOverflow`, reads its bound through the pinned register, and runs before the prologue writes the frame.
+
+- `vendor/cranelift-codegen/src/ir/function.rs`, `src/ir/mod.rs`
+  - Added `ir::StackBoundCheck { bound_offset, overflow: FuncRef, unchecked_bytes }` and `FunctionStencil::stack_bound_check: Option<StackBoundCheck>`.
+- `vendor/cranelift-codegen/src/machinst/abi.rs`
+  - Added `ABIMachineSpec::gen_stack_bound_check` (default: unimplemented).
+  - `Callee::new` resolves `overflow` to its `ExternalName`. `gen_prologue` emits the check right after the frame record is pushed, before the stack limit check, the probes and the register saves, when the prologue writes more than `unchecked_bytes` below the caller's stack pointer. The frame size it checks is Cranelift's `total_stacksize` (the same quantity `stack_limit` checks), rounded up to the probe size because the probe loop rounds up. The exit sequence is `gen_epilogue_frame_restore` plus `gen_return` for a layout whose `tail_args_size` is `incoming_args_size`, since the incoming argument area grows later, in the register saves.
+- `vendor/cranelift-codegen/src/isa/aarch64/` (`abi.rs`, `inst.isle`, `inst/mod.rs`, `inst/emit.rs`, `lower/isle.rs`)
+  - `gen_stack_bound_check`: `ldr x16, [x21, #off]`, `add x16, x16, #size` (through x17 when not an imm12), `cmp sp, x16`, then the new pseudo-instruction `StackBoundExit`, which emits `b.hs ok ; mov x0, x21 ; bl overflow ; <exit> ; ok:`.
+- `vendor/cranelift-codegen/src/isa/x64/` (`abi.rs`, `inst.isle`, `inst/mod.rs`, `inst/emit.rs`, `lower/isle.rs`)
+  - `gen_stack_bound_check`: `mov r10, [r15 + off]`, `add r10, size`, `cmp rsp, r10`, then `StackBoundExit`: `jbe ok ; mov rdi, r15 ; call overflow ; <exit> ; ok:` (`rcx` for `windows_fastcall`).
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

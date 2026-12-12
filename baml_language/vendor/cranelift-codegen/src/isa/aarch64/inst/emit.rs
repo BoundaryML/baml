@@ -4196,6 +4196,40 @@ impl MachInstEmit for Inst {
                 sink.bind_label(loop_end, &mut state.ctrl_plane);
             }
 
+            &Inst::StackBoundExit { ref info } => {
+                //      b.hs ok
+                //      mov x0, x21
+                //      bl overflow
+                //      <exit>
+                //  ok:
+                let slow = sink.get_label();
+                let ok = sink.get_label();
+                Inst::CondBr {
+                    taken: BranchTarget::Label(ok),
+                    not_taken: BranchTarget::Label(slow),
+                    kind: CondBrKind::Cond(Cond::Hs),
+                }
+                .emit(sink, emit_info, state);
+                sink.bind_label(slow, &mut state.ctrl_plane);
+                Inst::Mov {
+                    size: OperandSize::Size64,
+                    rd: regs::writable_xreg(0),
+                    rm: regs::pinned_reg(),
+                }
+                .emit(sink, emit_info, state);
+                Inst::Call {
+                    info: crate::isa::Box::new(CallInfo::empty(
+                        info.overflow.clone(),
+                        info.overflow_conv,
+                    )),
+                }
+                .emit(sink, emit_info, state);
+                for inst in &info.exit {
+                    inst.emit(sink, emit_info, state);
+                }
+                sink.bind_label(ok, &mut state.ctrl_plane);
+            }
+
             &Inst::InterruptPoll {
                 dst,
                 load_ptr,

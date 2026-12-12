@@ -248,11 +248,18 @@ impl BexTaskStack {
     }
 
     /// Overflow threshold written into `OSWorkerHeader.stack_limit` while running
-    /// (`stack_lo + RUNTIME_STACK_RESERVE`).
+    /// (`stack_lo + RUNTIME_STACK_RESERVE + UNCHECKED_FRAME_BYTES`): a compiled
+    /// function whose frame is too small to be checked in its prologue writes at
+    /// most [`bex2_abi::UNCHECKED_FRAME_BYTES`] below a caller that passed its
+    /// stack check, and still leaves the runtime reserve below it.
     #[inline]
     pub fn stack_limit(&self) -> *mut u8 {
-        // SAFETY: `usable_size >= RUNTIME_STACK_RESERVE + page`, so `stack_lo + reserve` is in bounds.
-        unsafe { self.stack_lo().add(RUNTIME_STACK_RESERVE) }
+        // SAFETY: `usable_size >= RUNTIME_STACK_RESERVE + page` and a page is at
+        // least `UNCHECKED_FRAME_BYTES`, so the sum is in bounds.
+        unsafe {
+            self.stack_lo()
+                .add(RUNTIME_STACK_RESERVE + bex2_abi::UNCHECKED_FRAME_BYTES)
+        }
     }
 
     /// Usable byte size of this stack (excluding any guard page).

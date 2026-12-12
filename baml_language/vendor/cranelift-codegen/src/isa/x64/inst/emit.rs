@@ -327,6 +327,33 @@ pub(crate) fn emit(
             sink.bind_label(next, state.ctrl_plane_mut());
         }
 
+        Inst::StackBoundExit { info: exit_info } => {
+            //      jbe ok
+            //      mov <first arg>, r15
+            //      call overflow
+            //      <exit>
+            //  ok:
+            let ok = sink.get_label();
+            one_way_jmp(sink, CC::BE, ok);
+            let arg = match exit_info.overflow_conv {
+                CallConv::WindowsFastcall => regs::rcx(),
+                _ => regs::rdi(),
+            };
+            Inst::gen_move(Writable::from_reg(arg), regs::pinned_reg(), types::I64)
+                .emit(sink, info, state);
+            Inst::CallKnown {
+                info: Box::new(CallInfo::empty(
+                    exit_info.overflow.clone(),
+                    exit_info.overflow_conv,
+                )),
+            }
+            .emit(sink, info, state);
+            for inst in &exit_info.exit {
+                inst.emit(sink, info, state);
+            }
+            sink.bind_label(ok, state.ctrl_plane_mut());
+        }
+
         Inst::StackProbeLoop {
             tmp,
             frame_size,

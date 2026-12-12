@@ -207,6 +207,41 @@ pub struct FunctionStencil {
     /// ensure that a trap happens if the stack pointer goes below the
     /// threshold specified here.
     pub stack_limit: Option<ir::GlobalValue>,
+
+    /// An optional check, made in the prologue before the frame is allocated,
+    /// that the frame fits above a bound read through the pinned register. When
+    /// it does not, the prologue calls a function and returns to the caller
+    /// instead of trapping. See [`StackBoundCheck`].
+    pub stack_bound_check: Option<StackBoundCheck>,
+}
+
+/// A prologue check that the function's frame fits above a stack bound.
+///
+/// Right after the frame record is pushed, and before stack probes, register
+/// saves or the frame allocation write anything below it, the prologue loads
+/// the bound from `[pinned_reg + bound_offset]` and compares it with the stack
+/// pointer minus the rest of the frame (rounded up to the probe size). When the
+/// frame would reach below the bound, the prologue calls `overflow` with the
+/// pinned register as its only argument, pops the frame record and returns to
+/// the caller without running the body. `overflow` uses the platform's C
+/// calling convention and must not unwind.
+///
+/// Requires `enable_pinned_reg`. Implemented for AArch64 and x86-64.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(
+    feature = "enable-serde",
+    derive(serde_derive::Serialize, serde_derive::Deserialize)
+)]
+pub struct StackBoundCheck {
+    /// Offset, from the pinned register, of the word holding the lowest
+    /// address the frame may reach.
+    pub bound_offset: i32,
+    /// The function called when the frame does not fit.
+    pub overflow: ir::FuncRef,
+    /// A function whose prologue writes at most this many bytes below its
+    /// caller's stack pointer gets no check: the code that sets the bound keeps
+    /// that much stack below it.
+    pub unchecked_bytes: u32,
 }
 
 impl FunctionStencil {
@@ -220,6 +255,7 @@ impl FunctionStencil {
         self.srclocs.clear();
         self.debug_tags.clear();
         self.stack_limit = None;
+        self.stack_bound_check = None;
     }
 
     /// Create a `ReplaceBuilder` that will replace `inst` with a new
@@ -419,6 +455,7 @@ impl Function {
                 layout: Layout::new(),
                 srclocs: SecondaryMap::new(),
                 stack_limit: None,
+                stack_bound_check: None,
                 debug_tags: DebugTags::default(),
             },
             params: FunctionParameters::new(),

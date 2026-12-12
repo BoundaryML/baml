@@ -305,59 +305,73 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
     unsafe { (*worker).collect(0) };
 }
 
-/// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
+/// Throws the pre-allocated `StackOverflow` on `worker`: zero heap
+/// allocations, zero GC and zero locks, since the stack is already exhausted.
+fn throw_stack_overflow(worker: &mut OSWorkerHeader) {
+    if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
+        worker.set_exception_with_context(exc, ctx);
+    } else {
+        // Fallback only for bare Rust unit tests that never ran `baml_program_init`.
+        worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
+    }
+}
+
+/// Cold slow-path handler invoked from compiled function bodies once the
+/// prologue has allocated the frame (`sp < worker.stack_limit`).
 ///
 /// 1. If a Stop-The-World GC has been requested (`stw_requested`), enters the
 ///    STW safepoint and blocks until GC finishes and restores `stack_limit`.
-/// 2. Otherwise, if a real task stack limit is configured (`saved_stack_limit != 0`)
-///    and the current stack pointer has crossed below it, throws a `StackOverflow` panic.
-/// 3. Restores `stack_limit` via Dekker `SeqCst` ordering (`set_task_stack_limit`) so an
-///    in-flight STW poison is never clobbered.
+/// 2. If a real task stack limit is configured (`saved_stack_limit != 0`) and
+///    the caller's stack pointer `sp` is below it, throws a `StackOverflow`
+///    panic, whether or not a safepoint ran: a function whose check tripped must
+///    not go on to call deeper.
+/// 3. Otherwise restores `stack_limit` via Dekker `SeqCst` ordering
+///    (`set_task_stack_limit`) so an in-flight STW poison is never clobbered.
 /// 4. Returns `1` iff cooperative preemption was requested on this `OSWorker` (so the
 ///    compiled cold prologue invokes naked `baml_rt_yield()` with zero Rust frames on
 ///    `BexTaskStack`), else `0`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(worker_header: *mut OSWorkerHeader) -> u8 {
+pub unsafe extern "C" fn baml_rt_safepoint_or_overflow(
+    worker_header: *mut OSWorkerHeader,
+    sp: usize,
+) -> u8 {
     // SAFETY: Caller passes the live pinned `*mut OSWorker`.
     let worker = unsafe { &mut *worker_header };
 
-    if worker.runtime().safepoint.is_stw_requested() {
+    let stw_requested = worker.runtime().safepoint.is_stw_requested();
+    if stw_requested {
         worker.poll_safepoint();
-        if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
-            && sched.take_preempt_request_from_anchor(worker)
-        {
-            return 1;
-        }
-        return 0;
     }
 
     let saved = worker.saved_stack_limit();
     let task_limit = saved as usize;
-    if task_limit != 0 {
-        let stack_probe: usize = 0;
-        let current_sp = (&raw const stack_probe) as usize;
-        if current_sp < task_limit {
-            // NB-70 + NB-18: Zero-allocation typed StackOverflow panic using the
-            // pre-allocated `(StackOverflow, Context)` pair rooted in `Runtime`,
-            // performing ZERO heap allocations, ZERO GC, and ZERO locks on an
-            // already-overflowed stack.
-            if let Some((exc, ctx)) = worker.runtime().stack_overflow_pair() {
-                worker.set_exception_with_context(exc, ctx);
-            } else {
-                // Fallback only for bare Rust unit tests that never ran `baml_program_init`.
-                worker.throw_panic(RtPanic::StackOverflow("stack overflow"));
-            }
-            return 0;
-        }
+    if task_limit != 0 && sp < task_limit {
+        throw_stack_overflow(worker);
+        return 0;
     }
 
-    worker.set_task_stack_limit(saved);
+    if !stw_requested {
+        worker.set_task_stack_limit(saved);
+    }
     if let Some(sched) = bex2_scheduler::BexScheduler::from_worker(worker)
         && sched.take_preempt_request_from_anchor(worker)
     {
         return 1;
     }
     0
+}
+
+/// Called from a compiled prologue whose frame does not fit above
+/// `saved_stack_limit` (the `ir::StackBoundCheck` that `baml_cranelift` puts
+/// on functions with frames larger than `UNCHECKED_FRAME_BYTES`). Throws
+/// `StackOverflow`; the prologue then returns to its caller without running
+/// the body. Runs no safepoint: the caller's arguments are still in registers
+/// that no stack map describes.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_frame_overflow(worker_header: *mut OSWorkerHeader) {
+    // SAFETY: Caller passes the live pinned `*mut OSWorker`.
+    let worker = unsafe { &mut *worker_header };
+    throw_stack_overflow(worker);
 }
 
 /// Cold slow-path handler invoked from compiled loop backedge safepoint polls

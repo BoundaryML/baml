@@ -36,6 +36,7 @@ use alloc::vec::Vec;
 use regalloc2::PReg;
 
 type BoxCallInfo = Box<CallInfo<ExternalName>>;
+type BoxStackBoundExitInfo = Box<crate::isa::aarch64::inst::StackBoundExitInfo>;
 type BoxCallIndInfo = Box<CallInfo<Reg>>;
 type BoxReturnCallInfo = Box<ReturnCallInfo<ExternalName>>;
 type BoxReturnCallIndInfo = Box<ReturnCallInfo<Reg>>;

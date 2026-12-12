@@ -4,7 +4,9 @@
 //!    and raw return addresses (`sign_return_address = false` on Apple arm64).
 //! 2. Pre-declares every function and `.rodata` symbol deterministically.
 //! 3. Lowers & compiles all functions in parallel via `rayon` (longest-first
-//!    scheduling, thread-local `Context` + `FunctionBuilderContext`).
+//!    scheduling, thread-local `Context` + `FunctionBuilderContext`), the
+//!    functions that start out `can_throw = false` first, since their frame
+//!    size decides whether their callers must check for an exception.
 //! 4. Feeds precompiled machine code + relocations into `ObjectModule`
 //!    sequentially in deterministic `CraneliftFuncId` order, emits `baml_stack_maps`
 //!    and `.rodata` descriptors, and returns bit-for-bit deterministic `.o` bytes.
@@ -18,11 +20,13 @@ use cranelift_codegen::{
     CompiledCode, Context,
     control::ControlPlane,
     ir::{self, types},
-    isa::{self, OwnedTargetIsa},
+    isa::{self, OwnedTargetIsa, TargetFrontendConfig, TargetIsa},
     settings::{self, Configurable},
 };
 use cranelift_frontend::FunctionBuilderContext;
-use cranelift_module::{FuncId as CraneliftFuncId, Module, ModuleReloc, default_libcall_names};
+use cranelift_module::{
+    FuncId as CraneliftFuncId, Module, ModuleReloc, ModuleRelocTarget, default_libcall_names,
+};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 use rayon::prelude::*;
 use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Triple};
@@ -30,9 +34,9 @@ use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Tr
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
     lower::lower_mir_function,
-    reach::{self, CompiledFuncId},
+    reach::{self, CompiledFuncId, ReachableSet},
     rodata::{self, FuncStackMaps, instance_value_header},
-    symbols::CompiledSymbols,
+    symbols::{CompiledSymbols, RuntimeCallSpec},
     trampoline::{self, HookSelfKind},
 };
 
@@ -60,6 +64,176 @@ struct CompiledUnit {
     stack_maps: Vec<(u32, Vec<u32>)>,
     clif: Option<String>,
     disasm: Option<String>,
+}
+
+struct JobEnv<'a> {
+    program: &'a LinkedMirProgram,
+    symbols: &'a CompiledSymbols,
+    anchor_specs: &'a [&'a RuntimeCallSpec],
+    options: CompileOptions,
+    frontend_config: TargetFrontendConfig,
+    isa: &'a dyn TargetIsa,
+    #[cfg(any(debug_assertions, test))]
+    non_safepoint_funcs: rustc_hash::FxHashSet<u32>,
+}
+
+/// Lowers and compiles `jobs` in parallel, in the order given.
+fn compile_jobs(
+    env: &JobEnv<'_>,
+    reach: &ReachableSet,
+    jobs: &[ScheduledJob],
+) -> Result<Vec<CompiledUnit>, CompileError> {
+    jobs.par_iter()
+        .map_init(
+            || (Context::new(), FunctionBuilderContext::new()),
+            |(ctx, fb_ctx), sched| compile_job(env, reach, ctx, fb_ctx, sched),
+        )
+        .collect()
+}
+
+fn compile_job(
+    env: &JobEnv<'_>,
+    reach: &ReachableSet,
+    ctx: &mut Context,
+    fb_ctx: &mut FunctionBuilderContext,
+    sched: &ScheduledJob,
+) -> Result<CompiledUnit, CompileError> {
+    let ir_func = match &sched.job {
+        CompileJob::MirFunc(compiled_func_id) => {
+            let spec = &reach.funcs[compiled_func_id.as_usize()];
+            let lowered = lower_mir_function(
+                env.program,
+                reach,
+                env.symbols,
+                spec,
+                env.options.profile,
+                fb_ctx,
+                env.frontend_config,
+            )
+            .map_err(CompileError::UnsupportedMir)?;
+            #[cfg(any(debug_assertions, test))]
+            crate::gc_verify::verify_gc_safepoints(
+                &lowered.func,
+                &format!("{} ({})", spec.symbol_name, spec.display_name),
+                &env.non_safepoint_funcs,
+                &lowered.known_scalar_values,
+            )
+            .map_err(|e| CompileError::Codegen(e.to_string()))?;
+            lowered.func
+        }
+        CompileJob::Trampoline(compiled_func_id, tramp_id) => {
+            let spec = &reach.funcs[compiled_func_id.as_usize()];
+            trampoline::build_trampoline(
+                spec,
+                *tramp_id,
+                reach,
+                env.symbols,
+                fb_ctx,
+                env.frontend_config,
+            )
+        }
+        CompileJob::AnchorStub(idx) => trampoline::build_anchor_stub(
+            env.anchor_specs[*idx],
+            env.symbols,
+            fb_ctx,
+            env.frontend_config,
+        ),
+        CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, min_arity) => {
+            trampoline::build_class_hook_trampoline(
+                *adapter_id,
+                &reach.funcs[target_compiled_func_id.as_usize()],
+                *self_kind,
+                *min_arity,
+                reach,
+                env.symbols,
+                fb_ctx,
+                env.frontend_config,
+            )
+            .map_err(CompileError::UnsupportedMir)?
+        }
+        CompileJob::CleanupHook(adapter_id, target_compiled_func_id, self_kind, inst_hdr_bits) => {
+            trampoline::build_cleanup_hook_adapter(
+                *adapter_id,
+                &reach.funcs[target_compiled_func_id.as_usize()],
+                *self_kind,
+                *inst_hdr_bits,
+                reach,
+                env.symbols,
+                fb_ctx,
+                env.frontend_config,
+            )
+            .map_err(CompileError::UnsupportedMir)?
+        }
+        CompileJob::ProgramInit => {
+            trampoline::build_program_init(reach, env.symbols, fb_ctx, env.frontend_config)
+        }
+        CompileJob::CMain => trampoline::build_c_main(env.symbols, fb_ctx, env.frontend_config),
+    };
+
+    let clif = env
+        .options
+        .emit_clif
+        .then(|| format!("{}", ir_func.display()));
+
+    ctx.clear();
+    ctx.func = ir_func;
+    ctx.set_disasm(env.options.emit_disassembly);
+    let mut ctrl_plane = ControlPlane::default();
+    let _ = ctx
+        .compile(env.isa, &mut ctrl_plane)
+        .map_err(|e| CompileError::Codegen(format!("{e:?}")))?;
+    let compiled = ctx
+        .compiled_code()
+        .expect("compiled_code populated after compile");
+    verify_tail_call_frame_invariant(&ctx.func, compiled)?;
+
+    let alignment = u64::from(compiled.buffer.min_alignment);
+    let bytes = compiled.buffer.data().to_vec();
+    let relocs: Vec<ModuleReloc> = compiled
+        .buffer
+        .relocs()
+        .iter()
+        .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, sched.cl_func_id))
+        .collect();
+
+    // Extract per-call-site GC stack maps.
+    let mut stack_maps = Vec::new();
+    for (ret_offset, _frame_size, umap) in compiled.buffer.user_stack_maps() {
+        let mut slots: Vec<u32> = Vec::new();
+        for (ty, sp_off) in umap.entries() {
+            let encoded = if ty == types::I128 {
+                #[allow(clippy::cast_possible_truncation)]
+                {
+                    sp_off | (STACK_MAP_VALUE as u32)
+                }
+            } else {
+                sp_off
+            };
+            slots.push(encoded);
+        }
+        slots.sort_unstable();
+        slots.dedup();
+        if !slots.is_empty() {
+            stack_maps.push((*ret_offset, slots));
+        }
+    }
+    stack_maps.sort_unstable_by_key(|(off, _)| *off);
+
+    let disasm = if env.options.emit_disassembly {
+        compiled.vcode.clone()
+    } else {
+        None
+    };
+
+    Ok(CompiledUnit {
+        cl_func_id: sched.cl_func_id,
+        alignment,
+        bytes,
+        relocs,
+        stack_maps,
+        clif,
+        disasm,
+    })
 }
 
 /// Verifies the GC stack-walk invariant `fp + 2 * WORD_SIZE == caller_sp` using
@@ -225,7 +399,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     let mut module = ObjectModule::new(obj_builder);
 
     // 1. Reachability closure + deterministic symbol pre-declaration.
-    let reach = reach::analyze(program, roots);
+    let mut reach = reach::analyze(program, roots);
     let symbols =
         CompiledSymbols::declare(&mut module, program, &reach, c_conv, true, pack.is_some())?;
 
@@ -359,158 +533,43 @@ pub(crate) fn compile_program_with_isa_overrides(
             .then_with(|| a.cl_func_id.as_u32().cmp(&b.cl_func_id.as_u32()))
     });
 
-    let isa_ref = isa.as_ref();
-    #[cfg(any(debug_assertions, test))]
-    let non_safepoint_funcs = symbols.non_safepoint_func_ids();
-    let mut compiled_units: Vec<CompiledUnit> = jobs
-        .par_iter()
-        .map_init(
-            || (Context::new(), FunctionBuilderContext::new()),
-            |(ctx, fb_ctx), sched| -> Result<CompiledUnit, CompileError> {
-                let ir_func = match &sched.job {
-                    CompileJob::MirFunc(compiled_func_id) => {
-                        let spec = &reach.funcs[compiled_func_id.as_usize()];
-                        let lowered = lower_mir_function(
-                            program,
-                            &reach,
-                            &symbols,
-                            spec,
-                            options.profile,
-                            fb_ctx,
-                            frontend_config,
-                        )
-                        .map_err(CompileError::UnsupportedMir)?;
-                        #[cfg(any(debug_assertions, test))]
-                        crate::gc_verify::verify_gc_safepoints(
-                            &lowered.func,
-                            &format!("{} ({})", spec.symbol_name, spec.display_name),
-                            &non_safepoint_funcs,
-                            &lowered.known_scalar_values,
-                        )
-                        .map_err(|e| CompileError::Codegen(e.to_string()))?;
-                        lowered.func
-                    }
-                    CompileJob::Trampoline(compiled_func_id, tramp_id) => {
-                        let spec = &reach.funcs[compiled_func_id.as_usize()];
-                        trampoline::build_trampoline(
-                            spec,
-                            *tramp_id,
-                            &reach,
-                            &symbols,
-                            fb_ctx,
-                            frontend_config,
-                        )
-                    }
-                    CompileJob::AnchorStub(idx) => trampoline::build_anchor_stub(
-                        anchor_specs[*idx],
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    ),
-                    CompileJob::ClassHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        min_arity,
-                    ) => trampoline::build_class_hook_trampoline(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *min_arity,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
-                    CompileJob::CleanupHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        inst_hdr_bits,
-                    ) => trampoline::build_cleanup_hook_adapter(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *inst_hdr_bits,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
-                    CompileJob::ProgramInit => {
-                        trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
-                    }
-                    CompileJob::CMain => {
-                        trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
-                    }
-                };
+    let jobs_env = JobEnv {
+        program,
+        symbols: &symbols,
+        anchor_specs: &anchor_specs,
+        options,
+        frontend_config,
+        isa: isa.as_ref(),
+        #[cfg(any(debug_assertions, test))]
+        non_safepoint_funcs: symbols.non_safepoint_func_ids(),
+    };
 
-                let clif = options.emit_clif.then(|| format!("{}", ir_func.display()));
-
-                ctx.clear();
-                ctx.func = ir_func;
-                ctx.set_disasm(options.emit_disassembly);
-                let mut ctrl_plane = ControlPlane::default();
-                let _ = ctx
-                    .compile(isa_ref, &mut ctrl_plane)
-                    .map_err(|e| CompileError::Codegen(format!("{e:?}")))?;
-                let compiled = ctx
-                    .compiled_code()
-                    .expect("compiled_code populated after compile");
-                verify_tail_call_frame_invariant(&ctx.func, compiled)?;
-
-                let alignment = u64::from(compiled.buffer.min_alignment);
-                let bytes = compiled.buffer.data().to_vec();
-                let relocs: Vec<ModuleReloc> = compiled
-                    .buffer
-                    .relocs()
-                    .iter()
-                    .map(|r| ModuleReloc::from_mach_reloc(r, &ctx.func, sched.cl_func_id))
-                    .collect();
-
-                // Extract per-call-site GC stack maps.
-                let mut stack_maps = Vec::new();
-                for (ret_offset, _frame_size, umap) in compiled.buffer.user_stack_maps() {
-                    let mut slots: Vec<u32> = Vec::new();
-                    for (ty, sp_off) in umap.entries() {
-                        let encoded = if ty == types::I128 {
-                            #[allow(clippy::cast_possible_truncation)]
-                            {
-                                sp_off | (STACK_MAP_VALUE as u32)
-                            }
-                        } else {
-                            sp_off
-                        };
-                        slots.push(encoded);
-                    }
-                    slots.sort_unstable();
-                    slots.dedup();
-                    if !slots.is_empty() {
-                        stack_maps.push((*ret_offset, slots));
-                    }
-                }
-                stack_maps.sort_unstable_by_key(|(off, _)| *off);
-
-                let disasm = if options.emit_disassembly {
-                    compiled.vcode.clone()
-                } else {
-                    None
-                };
-
-                Ok(CompiledUnit {
-                    cl_func_id: sched.cl_func_id,
-                    alignment,
-                    bytes,
-                    relocs,
-                    stack_maps,
-                    clif,
-                    disasm,
-                })
-            },
-        )
-        .collect::<Result<Vec<_>, _>>()?;
+    // Functions with no calls and no loops are the only ones that start out
+    // `can_throw = false` (any call or loop emits the prologue stack check).
+    // Their frames are only known once compiled: one that got a stack bound
+    // check (`ir::StackBoundCheck`, frames larger than
+    // `UNCHECKED_FRAME_BYTES`) can return with a pending `StackOverflow`, so
+    // it is compiled first and marked `can_throw` before any direct caller is
+    // lowered. Its callers all contain a call, so they already can throw and
+    // nothing propagates further. Indirect and virtual calls and trampolines
+    // check for an exception unconditionally.
+    let (leaf_jobs, other_jobs): (Vec<ScheduledJob>, Vec<ScheduledJob>) =
+        jobs.into_iter().partition(|sched| {
+            matches!(sched.job, CompileJob::MirFunc(id) if !reach.funcs[id.as_usize()].can_throw)
+        });
+    let mut compiled_units = compile_jobs(&jobs_env, &reach, &leaf_jobs)?;
+    let frame_overflow = symbols.runtime.frame_overflow.call_target().as_u32();
+    for (unit, sched) in compiled_units.iter().zip(&leaf_jobs) {
+        let calls_frame_overflow = unit.relocs.iter().any(|r| {
+            matches!(r.name, ModuleRelocTarget::User { namespace: 0, index } if index == frame_overflow)
+        });
+        if let CompileJob::MirFunc(id) = sched.job
+            && calls_frame_overflow
+        {
+            reach.funcs[id.as_usize()].can_throw = true;
+        }
+    }
+    compiled_units.extend(compile_jobs(&jobs_env, &reach, &other_jobs)?);
 
     // 4. Sort sequentially by `CraneliftFuncId` for 100% deterministic object emission.
     compiled_units.sort_unstable_by_key(|u| u.cl_func_id.as_u32());
