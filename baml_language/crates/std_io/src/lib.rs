@@ -2,14 +2,9 @@
 
 #![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
 
-use std::{
-    collections::VecDeque,
-    future::Future,
-    io::Write as _,
-    pin::Pin,
-    sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
-    task::{Context, Poll, Waker},
-};
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
 
 pub mod bindings;
 #[cfg(not(test))]
@@ -17,166 +12,71 @@ mod glue;
 
 pub struct Natives;
 
-// ============================================================================
-// Lazy Dedicated Stdin Reader Thread + Queue (`NB-62`)
-// ============================================================================
-// Never consumes `BlockingPool` threads for `std::io::stdin().read_line()`, so
-// cancelled `baml.io.input()` calls can never exhaust the shared blocking pool!
-
-struct StdinWaiterState {
-    result: Option<Result<String, String>>,
-    waker: Option<Waker>,
-    cancelled: bool,
-}
-
-struct StdinWaiter {
-    inner: Mutex<StdinWaiterState>,
-}
-
-impl StdinWaiter {
-    fn new() -> Arc<Self> {
-        Arc::new(Self {
-            inner: Mutex::new(StdinWaiterState {
-                result: None,
-                waker: None,
-                cancelled: false,
-            }),
-        })
-    }
-
-    fn is_cancelled(&self) -> bool {
-        self.inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .cancelled
-    }
-
-    fn complete(&self, res: Result<String, String>) -> bool {
-        let waker = {
-            let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-            if g.cancelled {
-                return false;
-            }
-            g.result = Some(res);
-            g.waker.take()
-        };
-        if let Some(w) = waker {
-            w.wake();
-        }
-        true
-    }
-}
-
-struct StdinHub {
-    queue: Mutex<VecDeque<Arc<StdinWaiter>>>,
-    cv: Condvar,
-}
-
-impl StdinHub {
-    fn global() -> &'static Self {
-        static HUB: OnceLock<StdinHub> = OnceLock::new();
-        HUB.get_or_init(|| {
-            let hub = StdinHub {
-                queue: Mutex::new(VecDeque::new()),
-                cv: Condvar::new(),
-            };
-            let _ = std::thread::Builder::new()
-                .name("bex2-stdin-reader".to_string())
-                .spawn(|| {
-                    StdinHub::global().reader_loop();
-                });
-            hub
-        })
-    }
-
-    fn enqueue(&self) -> StdinReadFuture {
-        let waiter = StdinWaiter::new();
-        {
-            let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-            q.push_back(Arc::clone(&waiter));
-            self.cv.notify_one();
-        }
-        StdinReadFuture { waiter }
-    }
-
-    fn reader_loop(&self) {
-        loop {
-            let waiter = {
-                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                loop {
-                    if let Some(front) = q.pop_front() {
-                        if !front.is_cancelled() {
-                            break front;
-                        }
-                        continue;
-                    }
-                    q = self.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
-                }
-            };
-
-            let mut line = String::new();
-            let res = std::io::stdin()
-                .read_line(&mut line)
-                .map(|_| {
-                    if line.ends_with('\n') {
-                        line.pop();
-                        if line.ends_with('\r') {
-                            line.pop();
-                        }
-                    }
-                    line
-                })
-                .map_err(|e| format!("Failed to read line from stdin: {e}"));
-
-            if !waiter.complete(res.clone()) {
-                // The waiter was cancelled while `read_line` blocked; if another non-cancelled
-                // waiter queued behind it, deliver the line to the next live waiter!
-                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
-                while let Some(next) = q.pop_front() {
-                    if next.complete(res.clone()) {
-                        break;
-                    }
-                }
-            }
-        }
-    }
-}
-
-struct StdinReadFuture {
-    waiter: Arc<StdinWaiter>,
-}
-
-impl Future for StdinReadFuture {
-    type Output = Result<String, String>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let mut g = self
-            .waiter
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if let Some(res) = g.result.take() {
-            return Poll::Ready(res);
-        }
-        g.waker = Some(cx.waker().clone());
-        Poll::Pending
-    }
-}
-
-impl Drop for StdinReadFuture {
-    fn drop(&mut self) {
-        let mut g = self
-            .waiter
-            .inner
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        g.cancelled = true;
-        g.waker = None;
-    }
-}
-
 impl crate::bindings::io::Rust for Natives {
     async fn input(
+        prompt: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+        os::input(prompt).await
+    }
+
+    async fn print(s: String) {
+        write_out(Stream::Stdout, s.as_bytes());
+    }
+
+    async fn eprint(s: String) {
+        write_out(Stream::Stderr, s.as_bytes());
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Stream {
+    Stdout,
+    Stderr,
+}
+
+/// Writes to standard output or error and flushes. Errors are ignored, as
+/// `print` has no error channel.
+#[cfg(not(target_family = "wasm"))]
+fn write_out(stream: Stream, bytes: &[u8]) {
+    use std::io::Write as _;
+
+    let _ = match stream {
+        Stream::Stdout => {
+            let mut out = std::io::stdout().lock();
+            out.write_all(bytes).and_then(|()| out.flush())
+        }
+        Stream::Stderr => {
+            let mut err = std::io::stderr().lock();
+            err.write_all(bytes).and_then(|()| err.flush())
+        }
+    };
+}
+
+/// On wasm, output goes to the host's `write` import.
+#[cfg(target_family = "wasm")]
+fn write_out(stream: Stream, bytes: &[u8]) {
+    use baml_native_rt::host;
+
+    let fd = match stream {
+        Stream::Stdout => host::FD_STDOUT,
+        Stream::Stderr => host::FD_STDERR,
+    };
+    host::write(fd, bytes);
+}
+
+/// Standard input on the operating system.
+#[cfg(not(target_family = "wasm"))]
+mod os {
+    use std::{
+        collections::VecDeque,
+        future::Future,
+        io::Write as _,
+        pin::Pin,
+        sync::{Arc, Condvar, Mutex, OnceLock, PoisonError},
+        task::{Context, Poll, Waker},
+    };
+
+    pub(crate) async fn input(
         prompt: Option<String>,
     ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
         if let Some(p) = prompt {
@@ -192,16 +92,182 @@ impl crate::bindings::io::Rust for Natives {
         })
     }
 
-    async fn print(s: String) {
-        let mut out = std::io::stdout().lock();
-        let _ = out.write_all(s.as_bytes());
-        let _ = out.flush();
+    // ============================================================================
+    // Lazy Dedicated Stdin Reader Thread + Queue (`NB-62`)
+    // ============================================================================
+    // Never consumes `BlockingPool` threads for `std::io::stdin().read_line()`, so
+    // cancelled `baml.io.input()` calls can never exhaust the shared blocking pool!
+
+    struct StdinWaiterState {
+        result: Option<Result<String, String>>,
+        waker: Option<Waker>,
+        cancelled: bool,
     }
 
-    async fn eprint(s: String) {
-        let mut err = std::io::stderr().lock();
-        let _ = err.write_all(s.as_bytes());
-        let _ = err.flush();
+    struct StdinWaiter {
+        inner: Mutex<StdinWaiterState>,
+    }
+
+    impl StdinWaiter {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                inner: Mutex::new(StdinWaiterState {
+                    result: None,
+                    waker: None,
+                    cancelled: false,
+                }),
+            })
+        }
+
+        fn is_cancelled(&self) -> bool {
+            self.inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .cancelled
+        }
+
+        fn complete(&self, res: Result<String, String>) -> bool {
+            let waker = {
+                let mut g = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+                if g.cancelled {
+                    return false;
+                }
+                g.result = Some(res);
+                g.waker.take()
+            };
+            if let Some(w) = waker {
+                w.wake();
+            }
+            true
+        }
+    }
+
+    struct StdinHub {
+        queue: Mutex<VecDeque<Arc<StdinWaiter>>>,
+        cv: Condvar,
+    }
+
+    impl StdinHub {
+        fn global() -> &'static Self {
+            static HUB: OnceLock<StdinHub> = OnceLock::new();
+            HUB.get_or_init(|| {
+                let hub = StdinHub {
+                    queue: Mutex::new(VecDeque::new()),
+                    cv: Condvar::new(),
+                };
+                let _ = std::thread::Builder::new()
+                    .name("bex2-stdin-reader".to_string())
+                    .spawn(|| {
+                        StdinHub::global().reader_loop();
+                    });
+                hub
+            })
+        }
+
+        fn enqueue(&self) -> StdinReadFuture {
+            let waiter = StdinWaiter::new();
+            {
+                let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                q.push_back(Arc::clone(&waiter));
+                self.cv.notify_one();
+            }
+            StdinReadFuture { waiter }
+        }
+
+        fn reader_loop(&self) {
+            loop {
+                let waiter = {
+                    let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    loop {
+                        if let Some(front) = q.pop_front() {
+                            if !front.is_cancelled() {
+                                break front;
+                            }
+                            continue;
+                        }
+                        q = self.cv.wait(q).unwrap_or_else(PoisonError::into_inner);
+                    }
+                };
+
+                let mut line = String::new();
+                let res = std::io::stdin()
+                    .read_line(&mut line)
+                    .map(|_| {
+                        if line.ends_with('\n') {
+                            line.pop();
+                            if line.ends_with('\r') {
+                                line.pop();
+                            }
+                        }
+                        line
+                    })
+                    .map_err(|e| format!("Failed to read line from stdin: {e}"));
+
+                if !waiter.complete(res.clone()) {
+                    // The waiter was cancelled while `read_line` blocked; if another non-cancelled
+                    // waiter queued behind it, deliver the line to the next live waiter!
+                    let mut q = self.queue.lock().unwrap_or_else(PoisonError::into_inner);
+                    while let Some(next) = q.pop_front() {
+                        if next.complete(res.clone()) {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    struct StdinReadFuture {
+        waiter: Arc<StdinWaiter>,
+    }
+
+    impl Future for StdinReadFuture {
+        type Output = Result<String, String>;
+
+        fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let mut g = self
+                .waiter
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if let Some(res) = g.result.take() {
+                return Poll::Ready(res);
+            }
+            g.waker = Some(cx.waker().clone());
+            Poll::Pending
+        }
+    }
+
+    impl Drop for StdinReadFuture {
+        fn drop(&mut self) {
+            let mut g = self
+                .waiter
+                .inner
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            g.cancelled = true;
+            g.waker = None;
+        }
+    }
+}
+
+/// The WebAssembly runtime has no standard input: `input` raises
+/// `HostUnavailable`.
+#[cfg(target_family = "wasm")]
+mod os {
+    #[allow(clippy::unused_async)]
+    pub(crate) async fn input(
+        _prompt: Option<String>,
+    ) -> Result<String, crate::bindings::OwnedThrow<crate::bindings::errors::Io::Owned>> {
+        Err(crate::bindings::OwnedThrow::Panic(
+            crate::bindings::OwnedPanic::HostUnavailable(
+                crate::bindings::panics::HostUnavailable::Owned {
+                    resource: "stdin".to_string(),
+                    message: "baml.io.input is not available in the WebAssembly runtime"
+                        .to_string(),
+                },
+            ),
+        ))
     }
 }
 

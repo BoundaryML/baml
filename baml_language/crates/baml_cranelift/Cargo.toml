@@ -21,6 +21,7 @@ workspace = true
 baml_base = { workspace = true }
 baml_bcu = { workspace = true }
 baml_mir_linker = { workspace = true }
+baml_native_plan = { workspace = true }
 baml_type = { workspace = true }
 bex2_abi = { workspace = true }
 bex2_heap_types = { workspace = true }

@@ -6,7 +6,7 @@ use core::mem::{offset_of, size_of};
 use baml_type::{FunctionParamMode, StructuralInterface};
 use bex2_heap_types::{
     ClassObject, EnumObject, EnumVariantObject, InterfaceObject, LangPackage, PackageKind,
-    RawFunctionObject, StringObject, ThinPtr, TypeObject,
+    RawFunctionObject, StringObject, ThinPtr, TypeObject, Word64,
 };
 use borsh::{BorshDeserialize, BorshSerialize};
 
@@ -282,6 +282,36 @@ pub struct StaticProgramMetadata {
     pub well_known: StaticWellKnown,
 }
 
+/// Identity keys of a program module's [`StaticProgramMetadata`], referenced
+/// from a version 2 program descriptor.
+///
+/// A program that loads packages at run time consists of several separately
+/// compiled modules that share declarations. Their metadata describe the
+/// same class, function, or impl rule more than once, and the runtime must
+/// map every description to one object (see `WASM_BACKEND.md`, "Runtime
+/// load"). Nominal types and globals carry their identity already (the type
+/// tag and the slot); these keys supply it for everything else.
+#[derive(Debug, Clone, Default, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+pub struct StaticLinkKeys {
+    /// Runtime package id of each entry of [`StaticProgramMetadata::packages`].
+    pub packages: Vec<u32>,
+    /// Runtime ids of the packages this module defines. Every other package
+    /// must already be registered when the module loads.
+    pub defines: Vec<u32>,
+    /// Per [`StaticProgramMetadata::functions`] entry: for a top-level
+    /// function, its runtime package id and its index among the functions of
+    /// that package; `None` for class hook adapters and lambdas, which are
+    /// never shared.
+    pub functions: Vec<Option<(u32, u32)>>,
+    /// Per [`StaticProgramMetadata::interfaces`] entry, per impl rule: the
+    /// runtime id of the rule's owner package and the rule's index among
+    /// that package's rules.
+    pub impl_rules: Vec<Vec<(u32, u32)>>,
+    /// First index of this module's [`StaticProgramMetadata::types`] in the
+    /// runtime's type index space.
+    pub type_index_base: u32,
+}
+
 /// Static descriptor for a [`bex2_heap_types::PackageObject`].
 #[derive(Debug, Clone, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
 pub struct StaticPackageDesc {
@@ -537,7 +567,8 @@ pub struct StaticFuncDesc {
 #[derive(Clone, Copy)]
 #[expect(clippy::pub_underscore_fields)]
 pub struct ExportTypePatch {
-    pub target_slot: *mut *const TypeObject,
+    /// The `ty` / `return_ty` slot of an export-table record.
+    pub target_slot: Word64<*mut Word64<*const TypeObject>>,
     pub type_idx: u32,
     pub _pad: u32,
 }
@@ -548,35 +579,39 @@ unsafe impl Sync for ExportTypePatch {}
 /// Writable `.bss` descriptor emitted by Cranelift under
 /// [`crate::STATIC_TABLES_SYMBOL`] and populated once at startup by
 /// `bex2_runtime::static_materialize::materialize_static_metadata`.
+///
+/// Every pointer is a [`Word64`] and every count a `u64`, and the arrays the
+/// pointers address have 8-byte elements, so the code generator lays out the
+/// table and its arrays the same way for wasm32 and 64-bit targets.
 #[repr(C)]
 pub struct StaticRuntimeTables {
-    pub classes_ptr: *mut Option<ThinPtr<ClassObject>>,
-    pub class_count: usize,
-    pub enums_ptr: *mut Option<ThinPtr<EnumObject>>,
-    pub enum_count: usize,
-    pub variants_ptr: *mut *const EnumVariantObject,
-    pub variant_count: usize,
-    pub interfaces_ptr: *mut Option<ThinPtr<InterfaceObject>>,
-    pub interface_count: usize,
-    pub types_ptr: *mut *const TypeObject,
-    pub type_count: usize,
-    pub funcs_ptr: *mut *const RawFunctionObject,
-    pub func_count: usize,
-    pub strings_ptr: *mut *const StringObject,
-    pub string_count: usize,
-    pub export_type_patches_ptr: *const ExportTypePatch,
-    pub export_type_patch_count: usize,
-    pub class_symbol_slots_ptr: *const *mut *const u8,
-    pub enum_symbol_slots_ptr: *const *mut *const u8,
+    pub classes_ptr: Word64<*mut Option<ThinPtr<ClassObject>>>,
+    pub class_count: u64,
+    pub enums_ptr: Word64<*mut Option<ThinPtr<EnumObject>>>,
+    pub enum_count: u64,
+    pub variants_ptr: Word64<*mut Word64<*const EnumVariantObject>>,
+    pub variant_count: u64,
+    pub interfaces_ptr: Word64<*mut Option<ThinPtr<InterfaceObject>>>,
+    pub interface_count: u64,
+    pub types_ptr: Word64<*mut Word64<*const TypeObject>>,
+    pub type_count: u64,
+    pub funcs_ptr: Word64<*mut Word64<*const RawFunctionObject>>,
+    pub func_count: u64,
+    pub strings_ptr: Word64<*mut Word64<*const StringObject>>,
+    pub string_count: u64,
+    pub export_type_patches_ptr: Word64<*const ExportTypePatch>,
+    pub export_type_patch_count: u64,
+    pub class_symbol_slots_ptr: Word64<*const Word64<*mut Word64<*const u8>>>,
+    pub enum_symbol_slots_ptr: Word64<*const Word64<*mut Word64<*const u8>>>,
 }
 
 const _: () = assert!(size_of::<Option<ThinPtr<ClassObject>>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<EnumObject>>>() == 8);
-const _: () = assert!(size_of::<*const EnumVariantObject>() == 8);
+const _: () = assert!(size_of::<Word64<*const EnumVariantObject>>() == 8);
 const _: () = assert!(size_of::<Option<ThinPtr<InterfaceObject>>>() == 8);
-const _: () = assert!(size_of::<*const TypeObject>() == 8);
-const _: () = assert!(size_of::<*const RawFunctionObject>() == 8);
-const _: () = assert!(size_of::<*const StringObject>() == 8);
+const _: () = assert!(size_of::<Word64<*const TypeObject>>() == 8);
+const _: () = assert!(size_of::<Word64<*const RawFunctionObject>>() == 8);
+const _: () = assert!(size_of::<Word64<*const StringObject>>() == 8);
 
 // SAFETY: written once during single-threaded program startup initialization, read-only afterwards.
 unsafe impl Sync for StaticRuntimeTables {}

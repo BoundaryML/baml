@@ -63,6 +63,15 @@ baml pack
   --runtime-lib <PATH>
   --std-lib-dir <DIR>
   --target <TRIPLE>
+  --wasm [default: false]
+  --wasm-embed [default: false]
+  --wasm-flavor <FLAVOR>
+  --wasm-link-report <PATH> (hidden)
+  --wasm-names [default: false]
+  --wasm-no-tree-shake [default: false] (hidden)
+  --wasm-runtime <PATH>
+  --wasm-table-roots <ROOTS> (hidden)
+  --wasm-why <TEXT> (hidden)
   -F, --features <FEATURES>
   -e, --expression <EXPR> (hidden)
   -f, --function <NAME>

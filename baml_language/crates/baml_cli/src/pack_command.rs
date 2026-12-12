@@ -64,7 +64,11 @@ Examples:
     baml pack --function Extract --function Classify --output ./baml-tools
 
   Package a function from a standalone file:
-    baml pack --file script.baml main")]
+    baml pack --file script.baml main
+
+  Compile to WebAssembly (writes main.wasm and main.mjs):
+    baml pack --wasm --file main.baml -o main
+    node main.mjs")]
 pub struct PackArgs {
     #[command(flatten)]
     pub telemetry: crate::embed_telemetry::EmbedTelemetryArgs,
@@ -130,6 +134,59 @@ pub struct PackArgs {
     #[arg(long, value_name = "DIR", help_heading = "Build options")]
     pub std_lib_dir: Option<PathBuf>,
 
+    /// Compile to WebAssembly: write `<name>.wasm` and `<name>.mjs`.
+    ///
+    /// `node <name>.mjs [args]` runs the program like a packed executable, and
+    /// the `.mjs` exports a JavaScript API for Node and browsers.
+    #[arg(long, help_heading = "WebAssembly options")]
+    pub wasm: bool,
+
+    /// Runtime module to link against: a `runtime.wasm` file, or a directory
+    /// holding `<flavor>/runtime.relocs.wasm` or `runtime.wasm`.
+    ///
+    /// Defaults to `$BAML_WASM_RUNTIME`, then `wasm-runtime/<flavor>/` next to
+    /// the `baml-cli` executable or in the directory above it.
+    #[arg(long, value_name = "PATH", help_heading = "WebAssembly options")]
+    pub wasm_runtime: Option<PathBuf>,
+
+    /// Runtime module flavour: `full` includes every standard-library module;
+    /// `lite` leaves out `baml.http`, `baml.ws`, `baml.regex`, `baml.crypto`,
+    /// `baml.archive`, `baml.csv`, `baml.toml`, and `baml.yaml`.
+    ///
+    /// Selects the module from a runtime directory; has no effect when the
+    /// runtime path names a file. Default `full`.
+    #[arg(long, value_name = "FLAVOR", help_heading = "WebAssembly options")]
+    pub wasm_flavor: Option<crate::pack_wasm::WasmFlavor>,
+
+    /// Embed the module in the `.mjs` (base64) and write no `.wasm` file.
+    #[arg(long, help_heading = "WebAssembly options")]
+    pub wasm_embed: bool,
+
+    /// Keep function names in the module (the `name` section) for stack
+    /// traces and profiling. Off by default to keep the module small.
+    #[arg(long, help_heading = "WebAssembly options")]
+    pub wasm_names: bool,
+
+    /// Keep every runtime function, without tree shaking (for size
+    /// comparisons).
+    #[arg(long, hide = true)]
+    pub wasm_no_tree_shake: bool,
+
+    /// Which runtime table slots are tree-shaking roots (for size
+    /// comparisons).
+    #[arg(long, value_name = "ROOTS", hide = true)]
+    pub wasm_table_roots: Option<crate::pack_wasm::WasmTableRoots>,
+
+    /// Write a size attribution report of the link (code and data by crate,
+    /// largest items, retention chains) to this file (for size work).
+    #[arg(long, value_name = "PATH", hide = true)]
+    pub wasm_link_report: Option<PathBuf>,
+
+    /// Add the retention chains of every function or data symbol whose
+    /// demangled name contains this text to `--wasm-link-report`.
+    #[arg(long, value_name = "TEXT", hide = true)]
+    pub wasm_why: Vec<String>,
+
     /// The global `--project-dir`, set by [`Command::run`].
     #[arg(skip)]
     pub project_dir: Option<PathBuf>,
@@ -153,6 +210,9 @@ struct ResolvedPackTarget {
 #[derive(Debug, Clone)]
 struct ResolvedNativeTarget {
     func_id: FuncId,
+    /// Name within its package (`main`, `llm.Summarize`): the name in the
+    /// compiled program's export table.
+    local_name: String,
     qualified_name: String,
     display_name: String,
     subcommand_name: String,
@@ -174,6 +234,9 @@ impl PackArgs {
         self.validate_flags()?;
         if self.native {
             return self.run_native(reporter);
+        }
+        if self.wasm {
+            return self.run_wasm(reporter);
         }
         let manifest = self.artifact_manifest()?;
         let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
@@ -361,6 +424,272 @@ impl PackArgs {
         Ok(())
     }
 
+    /// WebAssembly packaging pipeline: `LinkedMirProgram` -> `baml_wasm::compile`
+    /// against the runtime module's bases -> `baml_wasm::link` with the runtime
+    /// module -> `<name>.wasm` and `<name>.mjs`.
+    fn run_wasm(&self, reporter: &Reporter) -> Result<()> {
+        use crate::pack_wasm;
+
+        let (linked, needs_format_hint, host_image) =
+            self.load_and_compile_linked_mir_with_image(true)?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+        for target in &targets {
+            let (_, lf) = linked.func(target.func_id);
+            if let Some(sig) = &lf.body.signature {
+                validate_help_param_names(
+                    &target.qualified_name,
+                    sig.param_names.iter().map(String::as_str),
+                )?;
+            }
+        }
+
+        let label = native_label_for(&targets);
+        reporter.spin("Packaging", &label);
+        let basename = self.resolve_output_basename()?;
+        let output = self
+            .output
+            .clone()
+            .unwrap_or_else(|| PathBuf::from(&basename));
+        let (wasm_path, mjs_path) = pack_wasm::output_paths(&output);
+
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        // A program that reaches `reflect.Package.compile` carries its host
+        // image and needs a runtime module that contains the compiler.
+        let host_image = host_image.filter(|_| baml_wasm::reaches_runtime_compile(&linked, &roots));
+        let flavor = self.wasm_flavor.unwrap_or(if host_image.is_some() {
+            pack_wasm::WasmFlavor::Compiler
+        } else {
+            pack_wasm::WasmFlavor::default()
+        });
+        let runtime = pack_wasm::resolve_runtime_module(self.wasm_runtime.as_deref(), flavor)?;
+        if runtime.flavor.is_none() && self.wasm_flavor.is_some() {
+            reporter.warning(format_args!(
+                "`--wasm-flavor` has no effect: the runtime module `{}` was named as a file",
+                runtime.path.display()
+            ));
+        }
+        let runtime_bytes = std::fs::read(&runtime.path).with_context(|| {
+            format!(
+                "failed to read wasm runtime module {}",
+                runtime.path.display()
+            )
+        })?;
+        let info = baml_wasm::link::RuntimeModuleInfo::parse(&runtime_bytes).map_err(|e| {
+            anyhow!(
+                "`{}` is not a usable wasm runtime module: {e}",
+                runtime.path.display()
+            )
+        })?;
+
+        if host_image.is_some() {
+            pack_wasm::check_runtime_has_compiler(&info, &runtime)?;
+        }
+        let options = baml_wasm::CompileOptions {
+            opt_level: crate::project_session::CLI_OPT_LEVEL,
+            profile: baml_wasm::RuntimeProfile::Release,
+            emit_names: self.wasm_names,
+            ..baml_wasm::CompileOptions::default()
+        };
+        let wasm_mode = wasm_pack_mode(&pack_mode);
+        let runtime_compile = host_image.is_some();
+        let obj = match host_image {
+            Some(image) => baml_wasm::compile_with_image(
+                &linked,
+                &roots,
+                Some(&wasm_mode),
+                info.bases,
+                &options,
+                image,
+            ),
+            None => baml_wasm::compile(&linked, &roots, Some(&wasm_mode), info.bases, &options),
+        }
+        .map_err(|e| anyhow!("WebAssembly compilation failed: {e}"))?;
+
+        // Runtime feature exports the program needs. Argument decoding is
+        // needed only if an entry point takes parameters (unknown signature:
+        // assume it does).
+        let takes_args = targets.iter().any(|t| {
+            let (_, lf) = linked.func(t.func_id);
+            lf.body
+                .signature
+                .as_ref()
+                .is_none_or(|sig| !sig.param_names.is_empty())
+        });
+        let mut features: Vec<&str> = if takes_args {
+            vec!["json_args"]
+        } else {
+            Vec::new()
+        };
+        if runtime_compile {
+            features.push(pack_wasm::COMPILER_FEATURE);
+        }
+        let link_options = pack_wasm::link_options(
+            self.wasm_names,
+            !self.wasm_no_tree_shake,
+            self.wasm_table_roots.unwrap_or_default(),
+            &features,
+            runtime_compile,
+        );
+        let module = if let Some(path) = &self.wasm_link_report {
+            let (module, report) =
+                baml_wasm::link::link_with_report(&runtime_bytes, &obj.bytes, &link_options)
+                    .map_err(|e| {
+                        pack_wasm::explain_link_error(&e, &obj.needed_rust_crates, &runtime)
+                    })?;
+            let mut text = report.render(40);
+            for pattern in &self.wasm_why {
+                text.push_str(&format!("\n== retention chains for `{pattern}` ==\n"));
+                let nodes = report.find(pattern);
+                text.push_str(&format!(
+                    "removing every reference to these {} items would remove {} bytes\n",
+                    nodes.len(),
+                    report.bytes_if_unreferenced(&nodes)
+                ));
+                for node in nodes {
+                    text.push_str(&format!("[retains {} B] ", report.retained_bytes(node)));
+                    text.push_str(&report.format_chain(node));
+                }
+            }
+            std::fs::write(path, text).with_context(|| format!("writing {}", path.display()))?;
+            module
+        } else {
+            baml_wasm::link::link(&runtime_bytes, &obj.bytes, &link_options)
+                .map_err(|e| pack_wasm::explain_link_error(&e, &obj.needed_rust_crates, &runtime))?
+        };
+
+        let program_name = match &pack_mode {
+            baml_cranelift::PackMode::Single { display_name, .. } => display_name.clone(),
+            baml_cranelift::PackMode::Subcommands(_) => {
+                linked.package(linked.root_package).display_name.to_string()
+            }
+        };
+        let subcommands = matches!(pack_mode, baml_cranelift::PackMode::Subcommands(_));
+        let entry_points = targets
+            .iter()
+            .map(|t| {
+                let (_, lf) = linked.func(t.func_id);
+                let params = lf.body.signature.as_ref().map_or_else(Vec::new, |sig| {
+                    sig.param_names
+                        .iter()
+                        .enumerate()
+                        .map(|(i, name)| {
+                            let ty = sig.param_types.get(i);
+                            pack_wasm::ParamInfo {
+                                name: name.clone(),
+                                required: !sig.param_has_default.get(i).copied().unwrap_or(false),
+                                ty: ty.map_or("any", pack_wasm::describe_type),
+                                flag: ty.is_some_and(pack_wasm::is_bool_flag),
+                            }
+                        })
+                        .collect()
+                });
+                pack_wasm::EntryPointInfo {
+                    name: t.local_name.clone(),
+                    display_name: t.display_name.clone(),
+                    subcommand: subcommands.then(|| t.subcommand_name.clone()),
+                    doc: lf
+                        .body
+                        .signature
+                        .as_ref()
+                        .and_then(|sig| sig.docstring.clone())
+                        .filter(|d| !d.is_empty()),
+                    params,
+                }
+            })
+            .collect();
+        let wasm_file_name = wasm_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| anyhow!("output name `{}` is not valid UTF-8", wasm_path.display()))?
+            .to_string();
+        let program_info = pack_wasm::ProgramInfo {
+            name: program_name,
+            mode: if subcommands { "subcommands" } else { "single" },
+            wasm: (!self.wasm_embed).then_some(wasm_file_name),
+            entry_points,
+        };
+        let mjs = pack_wasm::render_mjs(
+            &program_info,
+            self.wasm_embed.then_some(module.bytes.as_slice()),
+        )?;
+
+        if !self.wasm_embed {
+            pack_wasm::write_atomically(&wasm_path, &module.bytes, 0o644)?;
+        }
+        // Executable, so `./<name>.mjs` runs through its `#!/usr/bin/env node`.
+        pack_wasm::write_atomically(&mjs_path, mjs.as_bytes(), 0o755)?;
+
+        let gzip = pack_wasm::gzip_size(&module.bytes)?;
+        for line in pack_wasm::size_summary(&module, gzip, obj.bytes.len(), &runtime) {
+            reporter.status("Size", line);
+        }
+        let written = if self.wasm_embed {
+            mjs_path.display().to_string()
+        } else {
+            format!("{}, {}", mjs_path.display(), wasm_path.display())
+        };
+        reporter.finish("Finished", format!("{written} [{label}, wasm32]"));
+        Ok(())
+    }
+
+    /// Validate the `--wasm*` flags and `--target wasm32-*`.
+    fn validate_wasm_flags(&self) -> Result<()> {
+        if !self.wasm {
+            let wasm_only = [
+                ("--wasm-runtime", self.wasm_runtime.is_some()),
+                ("--wasm-flavor", self.wasm_flavor.is_some()),
+                ("--wasm-embed", self.wasm_embed),
+                ("--wasm-names", self.wasm_names),
+                ("--wasm-no-tree-shake", self.wasm_no_tree_shake),
+                ("--wasm-table-roots", self.wasm_table_roots.is_some()),
+                ("--wasm-link-report", self.wasm_link_report.is_some()),
+                ("--wasm-why", !self.wasm_why.is_empty()),
+            ];
+            if let Some((flag, _)) = wasm_only.iter().find(|(_, given)| *given) {
+                crate::usage_bail!("`{flag}` can only be used with `--wasm`.");
+            }
+            if let Some(target) = self.target_triple.as_deref()
+                && target.starts_with("wasm32")
+            {
+                crate::usage_bail!(
+                    "`--target {target}` is not a pack target. Use `--wasm` to compile to \
+                     WebAssembly."
+                );
+            }
+            return Ok(());
+        }
+        if self.native {
+            crate::usage_bail!(
+                "`--wasm` and `--native` are mutually exclusive — `--native` builds a native \
+                 executable, `--wasm` a WebAssembly module with a JavaScript loader."
+            );
+        }
+        if self.host_binary.is_some() {
+            crate::usage_bail!(
+                "`--wasm` and `--host-binary` are mutually exclusive — `--wasm` compiles to \
+                 WebAssembly without a pack host."
+            );
+        }
+        if self.target_triple.is_some() {
+            crate::usage_bail!(
+                "`--target` cannot be used with `--wasm`: the WebAssembly output runs on any \
+                 platform with Node 22 or a current browser."
+            );
+        }
+        if self.telemetry.embed_telemetry {
+            crate::usage_bail!("`--embed-telemetry` is not supported with `--wasm` yet.");
+        }
+        Ok(())
+    }
+
     /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<()> {
         if self.expression.is_some() {
@@ -385,6 +714,7 @@ impl PackArgs {
         if self.native && self.telemetry.embed_telemetry {
             crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
         }
+        self.validate_wasm_flags()?;
         // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
         // as `baml run`.
@@ -490,6 +820,38 @@ impl PackArgs {
     }
 
     fn load_and_compile_linked_mir(&self) -> Result<(LinkedMirProgram, bool)> {
+        let (linked, hint, _) = self.load_and_compile_linked_mir_with_image(false)?;
+        Ok((linked, hint))
+    }
+
+    /// [`Self::load_and_compile_linked_mir`], plus the program's compressed
+    /// host image (`baml_native_compile::HostImage`) when `want_image` is set
+    /// and some function of the root package reaches
+    /// `reflect.Package.compile`. The image is what the compiler inside a
+    /// packed wasm module compiles new source against.
+    fn load_and_compile_linked_mir_with_image(
+        &self,
+        want_image: bool,
+    ) -> Result<(LinkedMirProgram, bool, Option<Vec<u8>>)> {
+        let image_of = |world: &baml_db::CheckedWorld<'_>,
+                        linked: &LinkedMirProgram|
+         -> Result<Option<Vec<u8>>> {
+            if !want_image
+                || !baml_wasm::reaches_runtime_compile(
+                    linked,
+                    &baml_cranelift::CompileRoots::root_package(linked),
+                )
+            {
+                return Ok(None);
+            }
+            let image =
+                baml_native_compile::HostImage::build(world, crate::project_session::CLI_OPT_LEVEL)
+                    .and_then(|image| image.to_compressed_bytes())
+                    .map_err(|e| {
+                        anyhow!("failed to build the host image for runtime compilation: {e}")
+                    })?;
+            Ok(Some(image))
+        };
         if let Some(file) = self.file.as_deref() {
             let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
             db.exclude_tests(package);
@@ -502,7 +864,8 @@ impl PackArgs {
             let linked = world
                 .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            return Ok((linked, needs_format_hint));
+            let image = image_of(&world, &linked)?;
+            return Ok((linked, needs_format_hint, image));
         }
 
         let mut session =
@@ -522,7 +885,8 @@ impl PackArgs {
         let linked = world
             .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        Ok((linked, needs_format_hint))
+        let image = image_of(&world, &linked)?;
+        Ok((linked, needs_format_hint, image))
     }
 
     /// Resolve native targets directly against [`LinkedMirProgram`], matching
@@ -739,6 +1103,29 @@ fn native_label_for(targets: &[ResolvedNativeTarget]) -> String {
     }
 }
 
+/// The wasm emitter's form of a native [`baml_cranelift::PackMode`].
+fn wasm_pack_mode(mode: &baml_cranelift::PackMode) -> baml_wasm::PackMode {
+    match mode {
+        baml_cranelift::PackMode::Single {
+            func_index,
+            display_name,
+        } => baml_wasm::PackMode::Single {
+            func_index: *func_index,
+            display_name: display_name.clone(),
+        },
+        baml_cranelift::PackMode::Subcommands(specs) => baml_wasm::PackMode::Subcommands(
+            specs
+                .iter()
+                .map(|s| baml_wasm::PackTargetSpec {
+                    func_index: s.func_index,
+                    display_name: s.display_name.clone(),
+                    subcommand_name: s.subcommand_name.clone(),
+                })
+                .collect(),
+        ),
+    }
+}
+
 fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
     let root = linked.package(linked.root_package);
     let mut packages = Vec::with_capacity(1 + root.edges.len());
@@ -775,7 +1162,7 @@ fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarg
             };
             let qualified_name = format!("{spelling}.{local_path}");
             let display_name = if is_root_pkg {
-                local_path
+                local_path.clone()
             } else {
                 qualified_name.clone()
             };
@@ -786,6 +1173,7 @@ fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarg
                 .to_string();
             out.push(ResolvedNativeTarget {
                 func_id,
+                local_name: local_path,
                 qualified_name,
                 display_name,
                 subcommand_name,
@@ -1064,6 +1452,15 @@ mod tests {
             native: false,
             runtime_lib: None,
             std_lib_dir: None,
+            wasm: false,
+            wasm_runtime: None,
+            wasm_flavor: None,
+            wasm_embed: false,
+            wasm_names: false,
+            wasm_no_tree_shake: false,
+            wasm_table_roots: None,
+            wasm_link_report: None,
+            wasm_why: Vec::new(),
             project_dir: None,
             expression: None,
         }

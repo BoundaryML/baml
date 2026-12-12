@@ -271,6 +271,9 @@ pub enum ArtifactKind {
     ProgramDescriptor,
     /// A package's compiled MIR module (`.bcu`, `baml_bcu::BcuModule`).
     BcuModule,
+    /// What a packed program carries so that `reflect.Package.compile` can
+    /// compile new code against it (`baml_native_compile::HostImage`).
+    HostImage,
 }
 
 impl ArtifactKind {
@@ -281,6 +284,7 @@ impl ArtifactKind {
             Self::PackedProgram => "packed program",
             Self::ProgramDescriptor => "program descriptor",
             Self::BcuModule => "compilation unit",
+            Self::HostImage => "runtime compilation host image",
         }
     }
 
@@ -292,7 +296,9 @@ impl ArtifactKind {
             Self::PackageInterface | Self::BcuModule => {
                 "recompile the package and runtime with the same BAML toolchain"
             }
-            Self::PackedProgram => "re-run baml pack with the matching BAML toolchain",
+            Self::PackedProgram | Self::HostImage => {
+                "re-run baml pack with the matching BAML toolchain"
+            }
         }
     }
 }

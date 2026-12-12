@@ -8,10 +8,9 @@ use std::{
     num::NonZeroU64,
     ptr::{self, NonNull},
     sync::{
-        Arc, Condvar, Mutex, OnceLock,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering},
     },
-    time::Instant,
 };
 
 use baml_type::RealizedTy;
@@ -19,9 +18,9 @@ use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, BigIntObject, BoundMethodObject, BytesObject, CalleeLayout,
     CellObject, ClassObject, ClosureCapture, ClosureObject, EntryPoint, FutureObject,
     HostClosureObject, InstanceObject, MapEntriesObject, MapIndexObject, MapObject, Object,
-    ObjectLayout, OpaqueBexTask, RawFunctionObject, RealizedFunctionObject, RustInstanceData,
-    RustInstanceObject, SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject,
-    ThinArc, ThinPtr, TupleObject, TupleSlot, TypeHead, TypeObject, Value, write_header,
+    ObjectLayout, RawFunctionObject, RealizedFunctionObject, RustInstanceData, RustInstanceObject,
+    SharedStr, SmallStringObject, StringHash, StringObject, StringSliceObject, ThinArc, ThinPtr,
+    TupleObject, TupleSlot, TypeHead, TypeObject, Value, Word64, write_header,
 };
 
 use crate::{
@@ -53,15 +52,10 @@ pub const SAFEPOINT_IDLE: u32 = 3;
 /// Hold bit OR'd into `IN_NATIVE` or `IDLE` by the STW coordinator.
 pub const SAFEPOINT_STW_HOLD: u32 = 1 << 3;
 
-/// Monotonic tick counter (nanoseconds since first tick query) for GC telemetry hooks.
+/// Monotonic tick counter (nanoseconds, see [`crate::clock`]) for GC telemetry hooks.
 #[inline]
 fn monotonic_ticks() -> u64 {
-    static EPOCH: OnceLock<Instant> = OnceLock::new();
-    let origin = EPOCH.get_or_init(Instant::now);
-    #[allow(clippy::cast_possible_truncation)]
-    {
-        origin.elapsed().as_nanos() as u64
-    }
+    crate::clock::monotonic_ns()
 }
 
 /// Statistics passed to [`OnGcCompleteHook`] and returned in [`CollectReport`].
@@ -128,12 +122,12 @@ pub struct CollectReport {
 #[repr(C, align(16))]
 #[expect(clippy::pub_underscore_fields)]
 pub struct MutatorHeader {
-    pub tlab_bump: *mut u8,
-    pub tlab_limit: *mut u8,
-    pub stack_limit: AtomicUsize,
-    pub anchor_head: *mut AnchorSegment,
-    pub card_table_bias: *mut u8,
-    pub _reserved: usize,
+    pub tlab_bump: Word64<*mut u8>,
+    pub tlab_limit: Word64<*mut u8>,
+    pub stack_limit: Word64<AtomicUsize>,
+    pub anchor_head: Word64<*mut AnchorSegment>,
+    pub card_table_bias: Word64<*mut u8>,
+    pub _reserved: u64,
 }
 
 pub const MUTATOR_TLAB_BUMP_OFFSET: usize = offset_of!(MutatorHeader, tlab_bump);
@@ -721,8 +715,8 @@ impl SafepointCoordinator {
 
         for m in &guard.mutators {
             unsafe {
-                (*m.header).tlab_bump = ptr::null_mut();
-                (*m.header).tlab_limit = ptr::null_mut();
+                *(*m.header).tlab_bump = ptr::null_mut();
+                *(*m.header).tlab_limit = ptr::null_mut();
                 *m.tlab_size = new_tlab_size;
                 (*m.header)
                     .stack_limit
@@ -884,15 +878,42 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// Returns a `Box<Mutator<Ext>>` with a stable heap address registered with
     /// `safepoint` (automatically unregistered on `Drop`).
     pub fn with_ext(heap: Arc<Heap>, safepoint: Arc<SafepointCoordinator>, ext: Ext) -> Box<Self> {
+        let mut mutator = Box::new(Self::unregistered(heap, safepoint, ext));
+        // SAFETY: the boxed mutator has a stable address for its whole lifetime.
+        unsafe { Self::register(ptr::from_mut(mutator.as_mut())) };
+        mutator
+    }
+
+    /// Like [`Self::with_ext`], but builds the mutator in place at `slot`
+    /// instead of in a new box, for a mutator that lives in a `static`.
+    ///
+    /// # Safety
+    /// `slot` must be valid for writes, aligned, and hold no live mutator. The
+    /// mutator registers its address with `safepoint`, so it must not move
+    /// afterwards; dropping it in place unregisters it.
+    pub unsafe fn init_in_place(
+        slot: *mut Self,
+        heap: Arc<Heap>,
+        safepoint: Arc<SafepointCoordinator>,
+        ext: Ext,
+    ) {
+        // SAFETY: the caller guarantees `slot` is writable and does not move.
+        unsafe {
+            slot.write(Self::unregistered(heap, safepoint, ext));
+            Self::register(slot);
+        }
+    }
+
+    fn unregistered(heap: Arc<Heap>, safepoint: Arc<SafepointCoordinator>, ext: Ext) -> Self {
         let space_size = heap.space_size();
         let card_table_bias = heap.card_table_bias();
-        let mut mutator = Box::new(Self {
+        Self {
             header: MutatorHeader {
-                tlab_bump: ptr::null_mut(),
-                tlab_limit: ptr::null_mut(),
-                stack_limit: AtomicUsize::new(0),
-                anchor_head: ptr::null_mut(),
-                card_table_bias,
+                tlab_bump: Word64::new(ptr::null_mut()),
+                tlab_limit: Word64::new(ptr::null_mut()),
+                stack_limit: Word64::new(AtomicUsize::new(0)),
+                anchor_head: Word64::new(ptr::null_mut()),
+                card_table_bias: Word64::new(card_table_bias),
                 _reserved: 0,
             },
             ext,
@@ -907,9 +928,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             safepoint,
             #[cfg(debug_assertions)]
             owner_thread: std::cell::Cell::new(None),
-        });
+        }
+    }
 
-        let raw = ptr::from_mut(mutator.as_mut());
+    /// Registers the mutator at `raw` with its safepoint coordinator.
+    ///
+    /// # Safety
+    /// `raw` points to a mutator built by [`Self::unregistered`] that stays at
+    /// this address until it is dropped.
+    unsafe fn register(raw: *mut Self) {
         let entry = unsafe {
             RegisteredMutator {
                 identity: raw.cast::<u8>(),
@@ -924,10 +951,11 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 visit_ext_roots: visit_ext_roots_erased::<Ext>,
             }
         };
+        // SAFETY: `raw` is a valid, pinned mutator.
+        let mutator = unsafe { &mut *raw };
         let (mutator_id, num_mutators) = mutator.safepoint.register_mutator(entry);
         mutator.id = mutator_id;
         mutator.tlab_size = compute_tlab_size(mutator.heap.space_size(), num_mutators);
-        mutator
     }
 
     /// Explicitly binds this mutator's debug-only owner-thread tripwire to the
@@ -1238,8 +1266,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             self.tlab_size.max(min_bytes)
         };
         if let Some((start, limit)) = self.heap.try_carve_buffer(min_bytes, desired) {
-            self.header.tlab_bump = start;
-            self.header.tlab_limit = limit;
+            *self.header.tlab_bump = start;
+            *self.header.tlab_limit = limit;
             true
         } else {
             false
@@ -1292,8 +1320,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.heap
                         .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {
-                            panic!(
-                                "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
+                            crate::va_arena::heap_exhausted(
+                                "large object space",
+                                format_args!("requested {aligned} bytes after a major collection"),
                             )
                         })
                 }
@@ -1312,12 +1341,12 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             }
 
             // 1. Fast path: bump inside this mutator's private Nursery TLAB.
-            let cur = self.header.tlab_bump as usize;
-            let lim = self.header.tlab_limit as usize;
+            let cur = self.header.tlab_bump.get() as usize;
+            let lim = self.header.tlab_limit.get() as usize;
             if cur != 0 && cur.saturating_add(aligned) <= lim {
-                let result = self.header.tlab_bump;
+                let result = self.header.tlab_bump.get();
                 unsafe {
-                    self.header.tlab_bump = result.add(aligned);
+                    *self.header.tlab_bump = result.add(aligned);
                     ptr::write_bytes(result, 0, aligned);
                 }
                 return result;
@@ -2208,7 +2237,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     }
 
     /// Allocates a 64-byte [`FutureObject`] associated with `task`.
-    pub fn alloc_future(&mut self, task: *mut OpaqueBexTask) -> ThinPtr<FutureObject> {
+    pub fn alloc_future(&mut self, task: u64) -> ThinPtr<FutureObject> {
         self.alloc_future_typed(task, None)
     }
 
@@ -2216,7 +2245,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// `Future<T, E>` runtime type `ty` (rooted across allocation).
     pub fn alloc_future_typed(
         &mut self,
-        task: *mut OpaqueBexTask,
+        task: u64,
         ty: Option<ThinPtr<TypeObject>>,
     ) -> ThinPtr<FutureObject> {
         let ext_mark = self.external_root_mark();

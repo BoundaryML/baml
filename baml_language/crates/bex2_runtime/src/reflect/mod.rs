@@ -132,6 +132,87 @@ pub(crate) fn throw_invalid_argument(w: &mut OSWorker, message: &str) {
     }
 }
 
+/// Throws `reflect.errors.CompilationError` with one diagnostic per entry of
+/// `diags`; the error's message is the first diagnostic's.
+pub(crate) fn throw_compilation_errors(
+    w: &mut OSWorker,
+    diags: &[crate::runtime_compile::CompileDiagnostic],
+) {
+    let Some(first) = diags.first() else {
+        throw_compilation_error(w, "E_RUNTIME_INTERNAL", "compilation failed");
+        return;
+    };
+    let message = if diags.len() == 1 {
+        first.message.clone()
+    } else {
+        format!(
+            "{} (and {} more diagnostics)",
+            first.message,
+            diags.len() - 1
+        )
+    };
+    let mark = w.root_mark();
+    let msg_val = w.alloc_string_val(&message);
+    let r_msg = w.push_root(msg_val);
+    let program = program_of(w);
+    let (Some(err_cls), Some(diag_cls)) = (
+        program.and_then(|p| p.find_reflect_class("errors", "CompilationError")),
+        program.and_then(|p| p.find_reflect_class("", "Diagnostic")),
+    ) else {
+        w.pop_roots_to(mark);
+        throw_compilation_error(w, &first.code, &message);
+        return;
+    };
+    let class_ty = |w: &mut OSWorker, name: &str| {
+        if let Some(cls) = program_of(w).and_then(|p| p.find_reflect_class("", name)) {
+            let head = unsafe { TypeHead::new(*cls.as_ref().type_tag(), cls.cast::<Object>()) };
+            w.alloc_type(None, RealizedTy::Class(head, Box::new([])))
+        } else {
+            w.sentinels().unknown_type
+        }
+    };
+    let diag_ty = class_ty(w, "Diagnostic");
+    let arr = w.alloc_array_val(diags.len(), diag_ty);
+    let r_arr = w.push_root(arr);
+    for d in diags {
+        let inner = w.root_mark();
+        let code_v = w.alloc_string_val(&d.code);
+        let r_code = w.push_root(code_v);
+        let msg_v = w.alloc_string_val(&d.message);
+        let r_dmsg = w.push_root(msg_v);
+        let sev_v = w.alloc_string_val("error");
+        let r_sev = w.push_root(sev_v);
+        let hl_ty = class_ty(w, "DiagnosticHighlight");
+        let hl_arr = w.alloc_array_val(0, hl_ty);
+        let r_hl = w.push_root(hl_arr);
+        let ann_ty = class_ty(w, "DiagnosticAnnotation");
+        let ann_arr = w.alloc_array_val(0, ann_ty);
+        let r_ann = w.push_root(ann_arr);
+        let rel_ty = class_ty(w, "DiagnosticRelatedInfo");
+        let rel_arr = w.alloc_array_val(0, rel_ty);
+        let r_rel = w.push_root(rel_arr);
+        let fields = [
+            w.get_root(r_code),
+            Value::NULL,
+            w.get_root(r_dmsg),
+            w.get_root(r_sev),
+            Value::NULL,
+            w.get_root(r_dmsg),
+            Value::NULL,
+            w.get_root(r_hl),
+            w.get_root(r_ann),
+            w.get_root(r_rel),
+        ];
+        let diag = alloc_instance_with_fields(w, diag_cls, &[], &fields);
+        let r_diag = w.push_root(diag);
+        unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
+        w.pop_roots_to(inner);
+    }
+    let err = alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_arr)]);
+    w.pop_roots_to(mark);
+    w.raise_exception(err);
+}
+
 /// Throws `reflect.errors.CompilationError { message, diagnostics: [Diagnostic] }`.
 pub(crate) fn throw_compilation_error(w: &mut OSWorker, code: &str, message: &str) {
     let mark = w.root_mark();

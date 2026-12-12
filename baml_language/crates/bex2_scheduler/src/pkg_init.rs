@@ -28,9 +28,9 @@
 //!   - Zero-alloc-under-lock STW invariant: the internal mutex is NEVER held
 //!     across heap allocation, GC safepoints, or task suspension.
 
+#[cfg(not(stackless))]
+use std::{ffi::c_void, ptr::NonNull};
 use std::{
-    ffi::c_void,
-    ptr::{self, NonNull},
     sync::{
         Mutex,
         atomic::{AtomicBool, AtomicU32, Ordering},
@@ -38,17 +38,22 @@ use std::{
     thread::ThreadId,
 };
 
-#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[cfg(not(stackless))]
+use bex2_abi::value_layout;
+#[cfg(all(
+    not(stackless),
+    any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))
+))]
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
     OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts,
 };
-use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
+use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic};
 use bex2_heap::RootVisitor;
-use bex2_heap_types::{
-    CalleeLayout, ClosureObject, EntryPoint, FUTURE_ERROR, FUTURE_READY, ObjectLayout, Value,
-};
+#[cfg(not(stackless))]
+use bex2_heap_types::{CalleeLayout, ClosureObject, EntryPoint, ObjectLayout};
+use bex2_heap_types::{FUTURE_ERROR, FUTURE_READY, Value};
 
 use crate::{
     future::{future_settle, value_as_future},
@@ -292,7 +297,7 @@ impl PackageInitTable {
                 }
                 ClaimAction::NeedAlloc => {
                     if prealloc_future.is_none() {
-                        prealloc_future = Some(worker.alloc_future_val(ptr::null_mut()));
+                        prealloc_future = Some(worker.alloc_future_val(0));
                     }
                     if prealloc_task.is_none() {
                         prealloc_task = Some(tasks.allocate());
@@ -370,6 +375,7 @@ impl PackageInitTable {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Tier-1 slow-path implementation for [`baml_rt_program_init_once`].
     /// Returns the live (possibly post-migration) `*mut OSWorker`.
     unsafe fn run_program_init_once_slow(
@@ -432,7 +438,7 @@ impl PackageInitTable {
                 StaticBegin::Done => return worker,
                 StaticBegin::NeedAlloc => {
                     // Allocate FutureObject OUTSIDE `self.state` mutex!
-                    let future_val = unsafe { (&mut *worker).alloc_future_val(ptr::null_mut()) };
+                    let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
                 StaticBegin::CycleError => {
@@ -482,6 +488,14 @@ impl PackageInitTable {
     /// Fallback wait loop when a non-`BexTask` raw thread races with static init.
     unsafe fn wait_static_outside_task(&self, worker: *mut OSWorker) {
         let worker_ref = unsafe { &mut *worker };
+        if cfg!(stackless) {
+            // The stackless model never blocks the host: a caller outside any
+            // task that finds static init still running gets an error instead.
+            worker_ref.throw_panic(RtPanic::UserPanic(
+                "program initialization is still running",
+            ));
+            return;
+        }
         loop {
             worker_ref.poll_safepoint();
             let outcome = {
@@ -503,6 +517,7 @@ impl PackageInitTable {
         }
     }
 
+    #[cfg(not(stackless))]
     /// Fallback wait loop when a non-`BexTask` raw thread races with dynamic package init.
     unsafe fn wait_dynamic_outside_task(&self, worker: *mut OSWorker, pkg_id: u32) {
         let static_count = self.static_pkg_count.load(Ordering::Acquire);
@@ -512,6 +527,13 @@ impl PackageInitTable {
         }
         let dyn_idx = (pkg_id - static_count) as usize;
         let worker_ref = unsafe { &mut *worker };
+        if cfg!(stackless) {
+            // See `wait_static_outside_task`.
+            worker_ref.throw_panic(RtPanic::UserPanic(
+                "package initialization is still running",
+            ));
+            return;
+        }
         loop {
             worker_ref.poll_safepoint();
             let outcome = {
@@ -619,7 +641,7 @@ impl PackageInitTable {
             match action {
                 DynBegin::NeedAlloc => {
                     // Allocate FutureObject OUTSIDE `self.state` mutex (STW GC safe!).
-                    let future_val = unsafe { (&mut *worker).alloc_future_val(ptr::null_mut()) };
+                    let future_val = unsafe { (&mut *worker).alloc_future_val(0) };
                     prealloc_future = Some(future_val);
                 }
                 DynBegin::Skip => return PKG_INIT_SKIP,
@@ -811,6 +833,7 @@ fn is_same_init_owner(
     }
 }
 
+#[cfg(not(stackless))]
 /// Reloads the live `*mut OSWorker` from `task.current_worker` after any call
 /// that may have suspended and migrated the active [`BexTask`] to another [`OSWorker`].
 #[inline]
@@ -834,6 +857,7 @@ pub fn allocate_dynamic_package_id(scheduler: &Scheduler, has_own_init: bool) ->
     scheduler.pkg_init.allocate_dynamic_package_id(has_own_init)
 }
 
+#[cfg(not(stackless))]
 /// Rust implementation backing [`baml_rt_program_init_once`], returning the live
 /// (possibly post-migration) `*mut OSWorkerHeader` so the `aarch64` naked wrapper
 /// updates the pinned `x21` register.
@@ -867,6 +891,7 @@ unsafe extern "C" fn baml_rt_program_init_once_rust(
     live.cast::<OSWorkerHeader>()
 }
 
+#[cfg(not(stackless))]
 /// Tier-1 per-[`bex2_abi::Runtime`] once-guard for static `baml_program_init`.
 ///
 /// - Fast path: `static_init_done.load(Acquire) == true` returns immediately with
@@ -898,6 +923,7 @@ pub unsafe extern "C" fn baml_rt_program_init_once(
     );
 }
 
+#[cfg(not(stackless))]
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 #[unsafe(naked)]
@@ -919,6 +945,7 @@ pub unsafe extern "C" fn baml_rt_program_init_once(
     );
 }
 
+#[cfg(not(stackless))]
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_program_init_once(
@@ -1007,6 +1034,7 @@ pub struct DynamicPackageDesc<'a> {
     pub init_fn: Option<ProgramInitFn>,
 }
 
+#[cfg(not(stackless))]
 /// Recursively ensures `pkg_id` and all its transitive dependencies are initialized
 /// on the active [`BexTask`], returning the live (possibly migrated) `*mut OSWorker`.
 ///
@@ -1123,6 +1151,7 @@ where
 // Root Boot Payload & Migration-Safe BexTask Suspension / Call Bridges
 // ============================================================================
 
+#[cfg(not(stackless))]
 /// Stack-local payload passed into [`root_init_and_run_entry`] by
 /// [`Scheduler::run_rust_root_task`].
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
@@ -1132,6 +1161,7 @@ pub(crate) struct RootBootPayload {
     pub(crate) arg_count: usize,
 }
 
+#[cfg(not(stackless))]
 #[cfg_attr(not(target_arch = "aarch64"), allow(dead_code))]
 unsafe extern "C" fn root_init_and_run_rust(
     worker: *mut OSWorker,
@@ -1145,6 +1175,7 @@ unsafe extern "C" fn root_init_and_run_rust(
     unsafe { reload_live_worker(task, cur_worker) }
 }
 
+#[cfg(not(stackless))]
 #[cfg(target_arch = "aarch64")]
 mod aarch64_bridges {
     use core::arch::naked_asm;
@@ -1245,8 +1276,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: u64,
+        _future_pay: u64,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1290,8 +1321,8 @@ mod aarch64_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: u64,
+        _delay_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(
@@ -1412,9 +1443,11 @@ mod aarch64_bridges {
     }
 }
 
+#[cfg(not(stackless))]
 #[cfg(target_arch = "aarch64")]
 pub(crate) use aarch64_bridges::{program_init_trampoline, root_init_and_run_entry};
 
+#[cfg(not(stackless))]
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 mod x86_64_sysv_bridges {
     use core::arch::naked_asm;
@@ -1515,8 +1548,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_await_slow(
         _worker: *mut OSWorker,
-        _future_hdr: usize,
-        _future_pay: usize,
+        _future_hdr: u64,
+        _future_pay: u64,
         _shielded: usize,
         _out_res: *mut Value,
     ) -> *mut OSWorker {
@@ -1564,8 +1597,8 @@ mod x86_64_sysv_bridges {
     #[unsafe(naked)]
     pub(super) unsafe extern "C" fn bridge_sleep(
         _worker: *mut OSWorker,
-        _delay_hdr: usize,
-        _delay_pay: usize,
+        _delay_hdr: u64,
+        _delay_pay: u64,
         _shielded: usize,
     ) -> *mut OSWorker {
         naked_asm!(
@@ -1692,9 +1725,11 @@ mod x86_64_sysv_bridges {
     }
 }
 
+#[cfg(not(stackless))]
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 pub(crate) use x86_64_sysv_bridges::{program_init_trampoline, root_init_and_run_entry};
 
+#[cfg(not(stackless))]
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[allow(dead_code)]
 pub(crate) unsafe extern "C" fn program_init_trampoline(
@@ -1711,6 +1746,7 @@ pub(crate) unsafe extern "C" fn program_init_trampoline(
     unsafe { init_fn(worker) };
 }
 
+#[cfg(not(stackless))]
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 #[allow(dead_code)]
 pub(crate) unsafe extern "C" fn root_init_and_run_entry(
@@ -1725,6 +1761,7 @@ pub(crate) unsafe extern "C" fn root_init_and_run_entry(
     let _ = unsafe { root_init_and_run_rust(worker.cast::<OSWorker>(), args, arg_count, out) };
 }
 
+#[cfg(not(stackless))]
 /// Migration-safe Rust wrapper around [`baml_rt_program_init_once`] that preserves
 /// the Rust caller's callee-saved pinned worker register (`x21` / `r15`) and
 /// returns the live post-migration `*mut OSWorker`.
@@ -1757,6 +1794,7 @@ pub unsafe fn task_program_init_once(
     unsafe { reload_live_worker(task, post) }
 }
 
+#[cfg(not(stackless))]
 /// Awaits `future` inside the active [`BexTask`] without blocking its [`OSWorker`],
 /// returning `(post_migration_worker, settled_value)`.
 ///
@@ -1806,6 +1844,7 @@ pub unsafe fn task_await_future(
     }
 }
 
+#[cfg(not(stackless))]
 /// Suspends the active [`BexTask`] for `delay_ns` nanoseconds via the [`Scheduler`]
 /// timer heap and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool) -> *mut OSWorker {
@@ -1828,6 +1867,7 @@ pub unsafe fn task_sleep_ns(worker: *mut OSWorker, delay_ns: i64, shielded: bool
     }
 }
 
+#[cfg(not(stackless))]
 /// Cooperatively yields the active [`BexTask`] to the [`Scheduler`] global queue
 /// and returns the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
@@ -1847,6 +1887,7 @@ pub unsafe fn task_yield(worker: *mut OSWorker) -> *mut OSWorker {
     }
 }
 
+#[cfg(not(stackless))]
 /// Parks the active [`BexTask`] on an IO wait (`baml_rt_io_wait`) and returns
 /// the live (possibly migrated) `*mut OSWorker`.
 pub unsafe fn task_io_wait(
@@ -1871,6 +1912,7 @@ pub unsafe fn task_io_wait(
     }
 }
 
+#[cfg(not(stackless))]
 /// Spawns a child [`BexTask`] executing callable `body` (`ClosureObject`,
 /// `RawFunctionObject`, or `BoundMethodObject`) via direct-call [`crate::baml_rt_spawn_closure`]
 /// (zero `SwitchFrame` stack switch!) and returns `(worker, future_value)`.
@@ -1882,6 +1924,7 @@ pub unsafe fn task_spawn_simple(worker: *mut OSWorker, body: Value) -> (*mut OSW
     (worker, future)
 }
 
+#[cfg(not(stackless))]
 /// Invokes a [`ProgramInitFn`] inside the active [`BexTask`] and returns the live
 /// (possibly migrated) `*mut OSWorker`.
 pub unsafe fn call_program_init_in_task(
@@ -1916,6 +1959,7 @@ pub type RustTaskTrampolineFn = unsafe extern "C" fn(
     out: *mut Value,
 ) -> *mut OSWorker;
 
+#[cfg(not(stackless))]
 /// Allocates a migration-safe `ClosureObject` backed by `target` (stored as an
 /// `int` in `captures[0]`) followed by user `captures` in `captures[1..]`.
 pub fn alloc_rust_task_closure(
@@ -1937,6 +1981,7 @@ pub fn alloc_rust_task_closure(
     unsafe { worker.alloc_closure_from_values(entry, None, CalleeLayout::EMPTY, &[], &all_caps) }
 }
 
+#[cfg(not(stackless))]
 /// Wraps a [`RustTaskTrampolineFn`] for both compiled-BAML callers (via
 /// `lower_indirect_call`) and spawned-task roots (via `baml_rt_task_boot_trampoline`).
 ///
@@ -2052,6 +2097,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     );
 }
 
+#[cfg(not(stackless))]
 #[cfg(all(target_arch = "x86_64", not(windows)))]
 #[unsafe(naked)]
 pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
@@ -2139,6 +2185,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     );
 }
 
+#[cfg(not(stackless))]
 #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
 pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     worker: *mut c_void,
@@ -2164,6 +2211,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     }
 }
 
+#[cfg(not(stackless))]
 /// Dispatches a `ClosureObject` whose `captures[0]` stores a `CellObject` holding
 /// a [`RustTaskTrampolineFn`] as `Value::int(fn_ptr as i64)`.
 unsafe extern "C" fn dispatch_rust_closure_trampoline(

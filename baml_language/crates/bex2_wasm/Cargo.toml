@@ -1,0 +1,81 @@
+[package]
+name = "bex2_wasm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+authors.workspace = true
+homepage.workspace = true
+documentation.workspace = true
+repository.workspace = true
+license.workspace = true
+publish = false
+description = "The bex2 runtime module for wasm32: links the runtime and the standard library and exports the host entry points"
+
+[lib]
+# On wasm32 the cdylib is the runtime module (`runtime.wasm`). On other
+# targets the crate is empty, so native workspace builds are unaffected.
+crate-type = [ "cdylib", "rlib" ]
+doctest = false
+
+[features]
+default = [ "archive", "crypto", "data-formats", "http", "regex", "ws" ]
+# `baml.archive` (zip and tar extraction into the VFS).
+archive = [ "dep:std_archive" ]
+# `reflect.Package.compile`: links the compiler front end and the wasm
+# emitter into the runtime module. Large; off by default.
+compiler = [ "dep:baml_native_compile" ]
+# `baml.crypto` (hashes, HMAC).
+crypto = [ "dep:std_crypto" ]
+# `baml.csv`, `baml.toml`, and `baml.yaml`.
+data-formats = [ "dep:std_csv", "dep:std_toml", "dep:std_yaml" ]
+# `baml.http` through the host's fetch.
+http = [ "dep:std_http" ]
+# `baml.regex`.
+regex = [ "dep:std_regex" ]
+# `baml.ws` through the host's `WebSocket`.
+ws = [ "dep:std_ws" ]
+
+[lints]
+workspace = true
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+baml_native_compile = { workspace = true, features = [ "codegen" ], optional = true }
+baml_native_rt = { workspace = true }
+bex2_abi = { workspace = true }
+bex2_heap = { workspace = true }
+bex2_heap_types = { workspace = true }
+bex2_runtime = { workspace = true }
+bex2_scheduler = { workspace = true, features = [ "c_abi" ] }
+std_archive = { workspace = true, optional = true }
+std_core = { workspace = true }
+std_crypto = { workspace = true, optional = true }
+std_csv = { workspace = true, optional = true }
+std_env = { workspace = true }
+std_fs = { workspace = true }
+std_glob = { workspace = true }
+std_http = { workspace = true, optional = true }
+std_io = { workspace = true }
+std_json = { workspace = true }
+std_net = { workspace = true }
+std_process = { workspace = true }
+std_random = { workspace = true }
+std_regex = { workspace = true, optional = true }
+std_sap = { workspace = true }
+std_sys = { workspace = true }
+std_time = { workspace = true }
+std_toml = { workspace = true, optional = true }
+std_ws = { workspace = true, optional = true }
+std_yaml = { workspace = true, optional = true }
+borsh = { workspace = true }
+serde_json = { workspace = true }
+
+[dev-dependencies]
+baml_native_plan = { workspace = true }
+baml_wasm = { workspace = true }
+bex2_abi = { workspace = true }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+wasm-encoder = { workspace = true }
+
+[package.metadata.ci]
+wasm_support = true

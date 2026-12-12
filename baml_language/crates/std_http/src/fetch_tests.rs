@@ -1,0 +1,463 @@
+//! Host-fetch behaviour against an in-process fake host. Each test runs in
+//! its own process under nextest, so the installed host is per test.
+
+// Links the definitions of the `baml_native_rt_*` hooks this code reaches.
+#[cfg(not(target_family = "wasm"))]
+extern crate bex2_runtime;
+
+use std::{
+    future::Future,
+    pin::pin,
+    sync::{Arc, Mutex},
+    task::{Context, Poll, Waker},
+};
+
+use baml_native_rt::host::{self, Host, OpId, Status};
+
+use super::*;
+
+/// Records requests and aborts; tests complete operations by hand.
+#[derive(Default)]
+struct FakeHost {
+    started: Mutex<Vec<(OpId, Vec<u8>)>>,
+    aborted: Mutex<Vec<OpId>>,
+}
+
+impl Host for FakeHost {
+    fn http_start(&self, op: OpId, request: &[u8]) {
+        self.started.lock().unwrap().push((op, request.to_vec()));
+    }
+
+    fn http_abort(&self, op: OpId) {
+        self.aborted.lock().unwrap().push(op);
+    }
+}
+
+fn install() -> Arc<FakeHost> {
+    let fake = Arc::new(FakeHost::default());
+    host::set_host(fake.clone());
+    fake
+}
+
+impl FakeHost {
+    fn last(&self) -> (OpId, serde_json::Value, Vec<u8>) {
+        let (op, req) = self.started.lock().unwrap().last().cloned().unwrap();
+        let len = u32::from_le_bytes(req[..4].try_into().unwrap()) as usize;
+        let json = serde_json::from_slice(&req[4..4 + len]).unwrap();
+        (op, json, req[4 + len..].to_vec())
+    }
+}
+
+fn send(op: OpId, status: Status, data: &[u8]) {
+    assert!(host::complete(op, status as u32, data.to_vec()));
+}
+
+fn head(status: i64, headers: &[(&str, &str)]) -> Vec<u8> {
+    serde_json::to_vec(&serde_json::json!({
+        "status": status,
+        "url": "https://example.test/final",
+        "headers": headers.iter().map(|(k, v)| [k, v]).collect::<Vec<_>>(),
+    }))
+    .unwrap()
+}
+
+fn poll_once<F: Future>(fut: std::pin::Pin<&mut F>) -> Poll<F::Output> {
+    fut.poll(&mut Context::from_waker(Waker::noop()))
+}
+
+fn ready<F: Future>(fut: F) -> F::Output {
+    match poll_once(pin!(fut)) {
+        Poll::Ready(v) => v,
+        Poll::Pending => panic!("future is pending"),
+    }
+}
+
+fn get(url: &str) -> impl Future<Output = Result<CompletedHttpResponse, HttpRequestError>> {
+    execute_http_request(Method::GET, url.to_string(), Vec::new(), None, None, None)
+}
+
+#[test]
+fn request_encoding_and_response_head() {
+    let fake = install();
+    let mut fut = pin!(execute_http_request(
+        Method::POST,
+        "https://example.test/api?q=1".to_string(),
+        vec![("X-Key".to_string(), "v".to_string())],
+        Some("payload".to_string()),
+        Some(Duration::from_millis(1500)),
+        Some(Duration::from_nanos(1)),
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let (op, json, body) = fake.last();
+    assert_eq!(
+        json,
+        serde_json::json!({
+            "method": "POST",
+            "url": "https://example.test/api?q=1",
+            "headers": [["X-Key", "v"]],
+            "timeout_ms": 1500,
+            "connect_timeout_ms": 1,
+        })
+    );
+    assert_eq!(body, b"payload");
+
+    send(
+        op,
+        Status::Data,
+        &head(
+            201,
+            &[
+                ("Content-Type", "text/plain"),
+                ("set-cookie", "a"),
+                ("Set-Cookie", "b"),
+            ],
+        ),
+    );
+    let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+        panic!("expected the response head");
+    };
+    assert_eq!(resp.status_code, 201);
+    assert_eq!(resp.url, "https://example.test/final");
+    assert_eq!(
+        resp.headers,
+        [
+            ("content-type".to_string(), "text/plain".to_string()),
+            ("set-cookie".to_string(), "a, b".to_string()),
+        ]
+    );
+
+    let state = Arc::new(Mutex::new(resp.body));
+    let mut body = pin!(consume_response_bytes(Arc::clone(&state)));
+    assert!(poll_once(body.as_mut()).is_pending());
+    send(op, Status::Data, b"hello ");
+    send(op, Status::Data, b"world");
+    assert!(poll_once(body.as_mut()).is_pending());
+    send(op, Status::End, b"");
+    let Poll::Ready(Ok((bytes, buffered))) = poll_once(body.as_mut()) else {
+        panic!("expected the body");
+    };
+    assert_eq!(bytes, b"hello world");
+    assert!(!buffered);
+    // A second read reports the body as consumed.
+    assert_eq!(
+        ready(consume_response_bytes(state)).err(),
+        Some(HttpRequestError::Io(
+            "HTTP response body has already been consumed".to_string()
+        ))
+    );
+    assert!(fake.aborted.lock().unwrap().is_empty());
+    assert_eq!(host::live_op_count(), 0);
+}
+
+#[test]
+fn errors_and_timeouts_match_the_native_messages() {
+    let fake = install();
+
+    let mut fut = pin!(get("https://example.test/"));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(fake.last().0, Status::Error, b"TypeError: Failed to fetch");
+    assert_eq!(
+        ready(fut).err(),
+        Some(HttpRequestError::Io(
+            "HTTP request to 'https://example.test/' failed: TypeError: Failed to fetch"
+                .to_string()
+        ))
+    );
+
+    let mut fut = pin!(execute_http_request(
+        Method::GET,
+        "https://example.test/slow".to_string(),
+        Vec::new(),
+        None,
+        Some(Duration::from_secs(2)),
+        Some(Duration::from_secs(1)),
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(fake.last().0, Status::Timeout, b"connect_timeout");
+    assert_eq!(
+        ready(fut).err(),
+        Some(HttpRequestError::Timeout {
+            message: "HTTP request to 'https://example.test/slow' timed out".to_string(),
+            duration: Some(Duration::from_secs(1)),
+            timeout_type: "connect_timeout",
+        })
+    );
+
+    let mut fut = pin!(execute_http_request(
+        Method::GET,
+        "https://example.test/slow".to_string(),
+        Vec::new(),
+        None,
+        Some(Duration::from_secs(2)),
+        None,
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(fake.last().0, Status::Timeout, b"timeout");
+    assert!(matches!(
+        ready(fut),
+        Err(HttpRequestError::Timeout {
+            duration: Some(d),
+            timeout_type: "timeout",
+            ..
+        }) if d == Duration::from_secs(2)
+    ));
+
+    // Errors detected before the host is called.
+    assert!(matches!(
+        ready(get("not a url")),
+        Err(HttpRequestError::Io(m)) if m.starts_with("Failed to build HTTP request for 'not a url'")
+    ));
+    assert_eq!(
+        ready(get("ftp://example.test/x")).err(),
+        Some(HttpRequestError::Io(
+            "HTTP request to 'ftp://example.test/x' failed: unsupported URL scheme 'ftp'"
+                .to_string()
+        ))
+    );
+    assert!(matches!(
+        ready(execute_http_request(
+            Method::GET,
+            "https://example.test/".to_string(),
+            vec![("bad header".to_string(), "v".to_string())],
+            None,
+            None,
+            None
+        )),
+        Err(HttpRequestError::Io(m)) if m.starts_with("Invalid HTTP header name 'bad header'")
+    ));
+
+    // A malformed head is an Io error; so is End before any head.
+    let mut fut = pin!(get("https://example.test/"));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(fake.last().0, Status::Data, b"{\"status\":0}");
+    assert!(
+        matches!(ready(fut), Err(HttpRequestError::Io(m)) if m.contains("invalid response head"))
+    );
+    let mut fut = pin!(get("https://example.test/"));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(fake.last().0, Status::End, b"");
+    assert!(matches!(ready(fut), Err(HttpRequestError::Io(m)) if m.contains("without a response")));
+}
+
+#[test]
+fn body_errors_and_timeouts() {
+    let fake = install();
+    for (status, payload, expected) in [
+        (
+            Status::Error,
+            &b"network reset"[..],
+            HttpRequestError::Io("Failed to read HTTP response body: network reset".to_string()),
+        ),
+        (
+            Status::Timeout,
+            &b"timeout"[..],
+            HttpRequestError::Timeout {
+                message: "HTTP response body read timed out".to_string(),
+                duration: None,
+                timeout_type: "timeout",
+            },
+        ),
+    ] {
+        let mut fut = pin!(get("https://example.test/"));
+        assert!(poll_once(fut.as_mut()).is_pending());
+        let op = fake.last().0;
+        send(op, Status::Data, &head(200, &[]));
+        let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+            panic!("expected the head");
+        };
+        let mut body = pin!(consume_response_bytes(Arc::new(Mutex::new(resp.body))));
+        send(op, Status::Data, b"partial");
+        send(op, status, payload);
+        assert_eq!(ready(body.as_mut()).err(), Some(expected));
+    }
+    assert!(fake.aborted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn dropping_the_request_aborts_and_late_completions_are_ignored() {
+    let fake = install();
+    let mut fut = Box::pin(get("https://example.test/"));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let op = fake.last().0;
+    drop(fut);
+    assert_eq!(*fake.aborted.lock().unwrap(), [op]);
+    assert!(!host::complete(op, Status::Data as u32, head(200, &[])));
+    assert_eq!(host::live_op_count(), 0);
+
+    // Dropping an unread live body aborts too.
+    let mut fut = pin!(get("https://example.test/"));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let op = fake.last().0;
+    send(op, Status::Data, &head(200, &[]));
+    let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+        panic!("expected the head");
+    };
+    drop(resp);
+    assert_eq!(fake.aborted.lock().unwrap().last(), Some(&op));
+    assert!(!host::complete(op, Status::Data as u32, b"late".to_vec()));
+}
+
+#[test]
+fn sse_parser_follows_the_event_stream_rules() {
+    let mut p = SseParser::default();
+    let mut events = p.feed(b": comment\nevent: greet\ndata: a\ndata:b\nid: 7\n\ndata: x\r");
+    events.extend(p.feed(b"\n\r\nretry: 5\ndata\n\n"));
+    events.extend(p.feed(b"data: tail"));
+    events.extend(p.finish());
+    let id7 = Some("7".to_string());
+    assert_eq!(
+        events,
+        [
+            SseEvent {
+                event: "greet".to_string(),
+                data: "a\nb".to_string(),
+                id: id7.clone()
+            },
+            SseEvent {
+                event: "message".to_string(),
+                data: "x".to_string(),
+                id: id7.clone()
+            },
+            SseEvent {
+                event: "message".to_string(),
+                data: String::new(),
+                id: id7.clone()
+            },
+            SseEvent {
+                event: "message".to_string(),
+                data: "tail".to_string(),
+                id: id7
+            },
+        ]
+    );
+    assert_eq!(
+        encode_sse_batch(&events[..1]),
+        r#"[{"event":"greet","data":"a\nb","id":"7"}]"#
+    );
+}
+
+fn open_stream(fake: &FakeHost) -> (OpId, Arc<Mutex<SseInner>>) {
+    let mut fut = pin!(open_sse(
+        Method::POST,
+        "https://example.test/stream".to_string(),
+        Vec::new(),
+        "{}".to_string(),
+        None,
+        None,
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let op = fake.last().0;
+    send(
+        op,
+        Status::Data,
+        &head(200, &[("content-type", "text/event-stream")]),
+    );
+    let Poll::Ready(Ok(resp)) = poll_once(fut.as_mut()) else {
+        panic!("expected the stream to open");
+    };
+    (op, Arc::new(Mutex::new(SseInner::new(resp.body))))
+}
+
+#[test]
+fn sse_stream_delivers_batches_incrementally() {
+    let fake = install();
+    let (op, inner) = open_stream(&fake);
+
+    let mut next = Box::pin(next_sse_batch(&inner));
+    assert!(poll_once(next.as_mut()).is_pending());
+    send(op, Status::Data, b"data: one\n\ndata: tw");
+    let Poll::Ready(Ok(Some(batch))) = poll_once(next.as_mut()) else {
+        panic!("expected the first batch");
+    };
+    drop(next);
+    assert_eq!(batch, r#"[{"event":"message","data":"one","id":null}]"#);
+
+    // Two events in one chunk arrive as one batch.
+    send(op, Status::Data, b"o\n\ndata: three\n\n");
+    assert_eq!(
+        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        r#"[{"event":"message","data":"two","id":null},{"event":"message","data":"three","id":null}]"#
+    );
+
+    // A pending event without the blank line is flushed at End.
+    send(op, Status::Data, b"data: last");
+    send(op, Status::End, b"");
+    assert_eq!(
+        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        r#"[{"event":"message","data":"last","id":null}]"#
+    );
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert!(fake.aborted.lock().unwrap().is_empty());
+}
+
+#[test]
+fn sse_stream_errors_after_delivering_received_events() {
+    let fake = install();
+    let (op, inner) = open_stream(&fake);
+    send(op, Status::Data, b"data: ok\n\n");
+    send(op, Status::Error, b"connection lost");
+    assert_eq!(
+        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        r#"[{"event":"message","data":"ok","id":null}]"#
+    );
+    assert_eq!(
+        ready(next_sse_batch(&inner)).err(),
+        Some(HttpRequestError::Io(
+            "Failed to read HTTP response body: connection lost".to_string()
+        ))
+    );
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+}
+
+#[test]
+fn sse_close_aborts_the_request() {
+    let fake = install();
+    let (op, inner) = open_stream(&fake);
+    send(op, Status::Data, b"data: unread\n\n");
+    inner.lock().unwrap().close();
+    assert_eq!(*fake.aborted.lock().unwrap(), [op]);
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+    assert!(!host::complete(
+        op,
+        Status::Data as u32,
+        b"data: late\n\n".to_vec()
+    ));
+}
+
+#[test]
+fn sse_non_success_status_is_an_io_error_with_the_body() {
+    let fake = install();
+    let mut fut = pin!(open_sse(
+        Method::POST,
+        "https://example.test/stream".to_string(),
+        Vec::new(),
+        String::new(),
+        None,
+        None,
+    ));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    let op = fake.last().0;
+    send(op, Status::Data, &head(429, &[]));
+    assert!(poll_once(fut.as_mut()).is_pending());
+    send(op, Status::Data, b"rate limited");
+    send(op, Status::End, b"");
+    assert_eq!(
+        ready(fut).err(),
+        Some(HttpRequestError::Io(
+            "SSE request failed with status 429: rate limited".to_string()
+        ))
+    );
+}
+
+#[test]
+fn buffered_sse_body_is_parsed_at_once() {
+    let inner = Arc::new(Mutex::new(SseInner::new(BodyState::Buffered(
+        b"data: a\n\ndata: b".to_vec(),
+    ))));
+    assert_eq!(
+        ready(next_sse_batch(&inner)).unwrap().unwrap(),
+        r#"[{"event":"message","data":"a","id":null},{"event":"message","data":"b","id":null}]"#
+    );
+    assert_eq!(ready(next_sse_batch(&inner)).unwrap(), None);
+}

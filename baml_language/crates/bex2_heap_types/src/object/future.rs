@@ -1,6 +1,6 @@
 use std::{
     marker::{PhantomData, PhantomPinned},
-    sync::atomic::{AtomicPtr, AtomicU32, AtomicU64},
+    sync::atomic::{AtomicU32, AtomicU64},
 };
 
 use bitflags::bitflags;
@@ -19,8 +19,10 @@ pub struct FutureObject {
     pub state: AtomicU64,
     /// What the task returned, or what it threw. `null` until it settles.
     pub value: SharedValue,
-    /// The task settling it, cleared atomically when the future settles or cancels.
-    pub task: AtomicPtr<OpaqueBexTask>,
+    /// The packed handle of the task settling it (`generation << 32 | slab
+    /// index`, see `bex2_scheduler::pack_task_handle`), or zero. Cleared
+    /// atomically when the future settles or cancels.
+    pub task: AtomicU64,
     /// The bits of [`FutureFlags`]. Any task that awaits the future may set
     /// one, at the same time as another.
     pub flags: AtomicU64,
@@ -39,17 +41,17 @@ const _: () = assert!(::core::mem::offset_of!(FutureObject, task) == 32);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, ty) == 56);
 
 impl FutureObject {
-    pub const fn new(task: *mut OpaqueBexTask) -> Self {
+    pub const fn new(task: u64) -> Self {
         Self::with_ty(task, None)
     }
 
-    pub const fn with_ty(task: *mut OpaqueBexTask, ty: Option<ThinPtr<TypeObject>>) -> Self {
+    pub const fn with_ty(task: u64, ty: Option<ThinPtr<TypeObject>>) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Future),
             identity_id: AtomicU32::new(0),
             state: AtomicU64::new(0),
             value: SharedValue::new(Value::null()),
-            task: AtomicPtr::new(task),
+            task: AtomicU64::new(task),
             flags: AtomicU64::new(0),
             trace: None,
             ty,

@@ -24,8 +24,11 @@ use std::{
 };
 
 pub use baml_type;
-#[cfg(feature = "tokio")]
+#[cfg(all(feature = "tokio", not(target_family = "wasm")))]
 pub use bex2_tokio_compat::{TokioBridge, TokioTask, tokio_spawn, tokio_spawn_blocking};
+
+pub mod host;
+pub mod vfs;
 
 thread_local! {
     /// Active worker context while polling a native async future on this OS thread.
@@ -33,6 +36,29 @@ thread_local! {
     /// Allows `AsyncCx::with_gc` to bind the *current* polling worker across
     /// multi-worker work stealing.
     static CURRENT_POLL_CTX: Cell<*mut BamlCtx> = const { Cell::new(ptr::null_mut()) };
+
+    /// Panic message recorded by [`defer_panic`] for the native call running
+    /// on this thread.
+    static DEFERRED_PANIC: Cell<Option<String>> = const { Cell::new(None) };
+}
+
+/// Makes the native function that is running raise a BAML panic with
+/// `message` when it returns, without unwinding.
+///
+/// On native targets the glue turns a Rust panic in a native function into a
+/// BAML `UserPanic` carrying the panic message. On wasm a Rust panic aborts the
+/// whole module instead, so a native function whose binding has no error
+/// channel calls this and then returns any value: the glue discards the value
+/// and raises the same `UserPanic` on every target. The last call before the
+/// function returns wins.
+pub fn defer_panic(message: impl Into<String>) {
+    DEFERRED_PANIC.with(|cell| cell.set(Some(message.into())));
+}
+
+/// Takes the message recorded by [`defer_panic`] on this thread, if any.
+#[doc(hidden)]
+pub fn take_deferred_panic() -> Option<String> {
+    DEFERRED_PANIC.with(Cell::take)
 }
 
 struct PollCtxGuard(*mut BamlCtx);
@@ -1031,7 +1057,7 @@ impl<'s> AsyncCx<'s> {
     ///
     /// Available only when a user crate explicitly enables the `baml_native_rt/tokio`
     /// feature. First-party `std_*` crates never enable this feature.
-    #[cfg(feature = "tokio")]
+    #[cfg(all(feature = "tokio", not(target_family = "wasm")))]
     #[inline]
     pub fn tokio_spawn<F>(&self, fut: F) -> TokioTask<F::Output>
     where
@@ -1043,7 +1069,7 @@ impl<'s> AsyncCx<'s> {
 
     /// Spawns a blocking closure onto the opt-in [`TokioBridge`] blocking pool,
     /// returning a drop-cancellable [`TokioTask`].
-    #[cfg(feature = "tokio")]
+    #[cfg(all(feature = "tokio", not(target_family = "wasm")))]
     #[inline]
     pub fn tokio_spawn_blocking<F, T>(&self, f: F) -> TokioTask<T>
     where
@@ -3063,11 +3089,15 @@ pub mod __glue {
     /// worker GC root mark, and converts the panic into a BAML `UserPanic` (`NB-75`, `NB-92`).
     #[inline]
     pub unsafe fn catch_sync(ctx: *mut BamlCtx, out: *mut RawVal, f: impl FnOnce()) {
-        if let Err(payload) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let _root_guard = unsafe { RootMarkGuard::enter(ctx) };
             f();
-        })) {
-            let msg = panic_payload_to_string(&*payload);
+        }));
+        let msg = match caught {
+            Err(payload) => Some(panic_payload_to_string(&*payload)),
+            Ok(()) => crate::take_deferred_panic(),
+        };
+        if let Some(msg) = msg {
             unsafe {
                 ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
                 write_out(out, RawVal::NULL);
@@ -3288,6 +3318,15 @@ pub mod __glue {
             let _native_guard = unsafe { NativeGuard::enter(ctx) };
             fut.poll(&mut cx)
         }));
+        // A `defer_panic` during the poll replaces the result, like a panic.
+        if let Some(msg) = crate::take_deferred_panic() {
+            drop(polled);
+            unsafe {
+                ffi::baml_native_rt_throw_panic(ctx, msg.as_ptr(), msg.len());
+                write_out(out, RawVal::NULL);
+            }
+            return ASYNC_THREW;
+        }
         match polled {
             Ok(Poll::Pending) => ASYNC_WAIT,
             Ok(Poll::Ready(val)) => {

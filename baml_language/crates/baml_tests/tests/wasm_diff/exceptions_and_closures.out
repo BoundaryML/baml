@@ -1,0 +1,15 @@
+status: 0
+--- stdout
+-1[d2][d1] | -1[d2][d1]
+-2[d2][d1] | rethrown-200[d2][d1]
+12[d2][d1] | 205[d2][d1]
+panic:thirteen[d2][d1] | panic:thirteen[d2][d1]
+oob[d2][d1] | oob[d2][d1]
+div0[d2][d1] | div0[d2][d1]
+smallDbigD
+1,-2,3,5,-6,7,
+1011 3021 6031 10012
+5130
+8 neg -1
+
+--- stderr

@@ -23,6 +23,9 @@ tokio = [ "dep:bex2_tokio_compat" ]
 [dependencies]
 baml_type = { workspace = true }
 bex2_heap_types = { workspace = true }
+
+# Tokio does not build for wasm32; the `tokio` feature has no effect there.
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
 bex2_tokio_compat = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -36,4 +39,4 @@ tokio = { workspace = true, features = [ "time" ] }
 workspace = true
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

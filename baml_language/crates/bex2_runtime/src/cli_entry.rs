@@ -28,6 +28,7 @@ use bex2_abi::{
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
     ArrayObject, EnumObject, InstanceObject, ObjectLayout, TypeHead, TypeObject, Value,
+    usize_from_u64,
 };
 use bex2_scheduler::Scheduler;
 
@@ -280,7 +281,10 @@ pub unsafe fn run_packed_cli(
 
     let dispatch = unsafe { &*pack_dispatch };
     let prog_name = unsafe {
-        let n = raw_str(dispatch.program_name_ptr, dispatch.program_name_len);
+        let n = raw_str(
+            dispatch.program_name_ptr.get(),
+            usize_from_u64(dispatch.program_name_len),
+        );
         if n.is_empty() {
             args.first().map_or("baml-app", String::as_str)
         } else {
@@ -291,84 +295,100 @@ pub unsafe fn run_packed_cli(
     let targets = if dispatch.target_count == 0 || dispatch.targets_ptr.is_null() {
         &[]
     } else {
-        unsafe { std::slice::from_raw_parts(dispatch.targets_ptr, dispatch.target_count) }
+        unsafe {
+            std::slice::from_raw_parts(
+                dispatch.targets_ptr.get(),
+                usize_from_u64(dispatch.target_count),
+            )
+        }
     };
     let funcs = if table.func_count == 0 || table.funcs_ptr.is_null() {
         &[]
     } else {
-        unsafe { std::slice::from_raw_parts(table.funcs_ptr, table.func_count) }
+        unsafe {
+            std::slice::from_raw_parts(table.funcs_ptr.get(), usize_from_u64(table.func_count))
+        }
     };
 
     // 2. Resolve dispatch mode -> selected ExportedFunc, optional subcommand name, and remaining argv.
-    let (func, subcmd_label, func_args): (&ExportedFunc, Option<&str>, &[String]) =
-        match dispatch.mode {
-            PACK_MODE_LIBRARY => {
+    let (func, subcmd_label, func_args): (&ExportedFunc, Option<&str>, &[String]) = match dispatch
+        .mode
+    {
+        PACK_MODE_LIBRARY => {
+            let _ = writeln!(
+                stderr,
+                "error: `{prog_name}` was built as a library (no CLI entrypoint)"
+            );
+            return 2;
+        }
+        PACK_MODE_SINGLE => {
+            let Some(target) = targets.first() else {
                 let _ = writeln!(
                     stderr,
-                    "error: `{prog_name}` was built as a library (no CLI entrypoint)"
+                    "error: `{prog_name}` has no configured entry target"
                 );
                 return 2;
-            }
-            PACK_MODE_SINGLE => {
-                let Some(target) = targets.first() else {
-                    let _ = writeln!(
-                        stderr,
-                        "error: `{prog_name}` has no configured entry target"
-                    );
-                    return 2;
-                };
-                let Some(func) = funcs.get(target.func_index) else {
-                    let _ = writeln!(
-                        stderr,
-                        "error: invalid entry function index {}",
-                        target.func_index
-                    );
-                    return 2;
-                };
-                let rest = args.get(1..).unwrap_or(&[]);
-                (func, None, rest)
-            }
-            PACK_MODE_SUBCOMMANDS => {
-                let Some(sub) = args.get(1) else {
-                    unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
-                    return 0;
-                };
-                if sub == "--help" || sub == "-h" {
-                    unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
-                    return 0;
-                }
-                let matched = targets.iter().find(|t| {
-                    let name = unsafe { raw_str(t.subcommand_ptr, t.subcommand_len) };
-                    name == sub
-                });
-                let Some(target) = matched else {
-                    let _ = writeln!(stderr, "error: unknown subcommand `{sub}`");
-                    unsafe { print_program_usage(prog_name, targets, funcs, stderr) };
-                    return 2;
-                };
-                let Some(func) = funcs.get(target.func_index) else {
-                    let _ = writeln!(
-                        stderr,
-                        "error: invalid function index {}",
-                        target.func_index
-                    );
-                    return 2;
-                };
-                let sub_name = unsafe { raw_str(target.subcommand_ptr, target.subcommand_len) };
-                let rest = args.get(2..).unwrap_or(&[]);
-                (func, Some(sub_name), rest)
-            }
-            other => {
-                let _ = writeln!(stderr, "error: unsupported pack dispatch mode `{other}`");
+            };
+            let Some(func) = funcs.get(usize_from_u64(target.func_index)) else {
+                let _ = writeln!(
+                    stderr,
+                    "error: invalid entry function index {}",
+                    target.func_index
+                );
                 return 2;
+            };
+            let rest = args.get(1..).unwrap_or(&[]);
+            (func, None, rest)
+        }
+        PACK_MODE_SUBCOMMANDS => {
+            let Some(sub) = args.get(1) else {
+                unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
+                return 0;
+            };
+            if sub == "--help" || sub == "-h" {
+                unsafe { print_program_usage(prog_name, targets, funcs, stdout) };
+                return 0;
             }
-        };
+            let matched = targets.iter().find(|t| {
+                let name =
+                    unsafe { raw_str(t.subcommand_ptr.get(), usize_from_u64(t.subcommand_len)) };
+                name == sub
+            });
+            let Some(target) = matched else {
+                let _ = writeln!(stderr, "error: unknown subcommand `{sub}`");
+                unsafe { print_program_usage(prog_name, targets, funcs, stderr) };
+                return 2;
+            };
+            let Some(func) = funcs.get(usize_from_u64(target.func_index)) else {
+                let _ = writeln!(
+                    stderr,
+                    "error: invalid function index {}",
+                    target.func_index
+                );
+                return 2;
+            };
+            let sub_name = unsafe {
+                raw_str(
+                    target.subcommand_ptr.get(),
+                    usize_from_u64(target.subcommand_len),
+                )
+            };
+            let rest = args.get(2..).unwrap_or(&[]);
+            (func, Some(sub_name), rest)
+        }
+        other => {
+            let _ = writeln!(stderr, "error: unsupported pack dispatch mode `{other}`");
+            return 2;
+        }
+    };
 
     // 3. Parse CLI flags + optional `--json-args`.
     let params = if func.param_count == 0 || func.params_ptr.is_null() {
         &[]
     } else {
-        unsafe { std::slice::from_raw_parts(func.params_ptr, func.param_count) }
+        unsafe {
+            std::slice::from_raw_parts(func.params_ptr.get(), usize_from_u64(func.param_count))
+        }
     };
 
     let mark = worker.root_mark();
@@ -414,7 +434,7 @@ pub unsafe fn run_packed_cli(
         scheduler.0.run_root_task_with_init(
             &mut worker,
             init_fn,
-            func.trampoline,
+            func.trampoline.get(),
             args_ptr,
             args_len,
         )
@@ -448,7 +468,7 @@ pub unsafe fn run_packed_cli(
             1
         }
     } else if let Err(err) =
-        unsafe { write_return_value(&scheduler.0, &mut worker, out, func.return_ty, stdout) }
+        unsafe { write_return_value(&scheduler.0, &mut worker, out, func.return_ty.get(), stdout) }
     {
         let _ = writeln!(stderr, "error: failed to format return value: {err}");
         let _ = stderr.flush();
@@ -499,7 +519,7 @@ unsafe fn parse_cli_arguments(
 ) -> Result<CliParseOutcome, String> {
     let mut name_to_idx: HashMap<&str, usize> = HashMap::with_capacity(params.len());
     for (i, p) in params.iter().enumerate() {
-        let name = unsafe { raw_str(p.name_ptr, p.name_len) };
+        let name = unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) };
         name_to_idx.insert(name, i);
     }
 
@@ -548,7 +568,7 @@ unsafe fn parse_cli_arguments(
             let Some(&p_idx) = name_to_idx.get(flag_body) else {
                 return Err(format!("unknown argument `--{flag_body}`"));
             };
-            let is_bool = unsafe { is_bool_or_optional_bool(params[p_idx].ty) };
+            let is_bool = unsafe { is_bool_or_optional_bool(params[p_idx].ty.get()) };
             let next = raw_args.get(i + 1);
             let next_is_missing_or_long_flag = next.is_none_or(|n| n.starts_with("--"));
             if is_bool && next_is_missing_or_long_flag {
@@ -592,15 +612,15 @@ unsafe fn parse_cli_arguments(
 
     let mut root_indices = Vec::with_capacity(params.len());
     for (idx, param) in params.iter().enumerate() {
-        let name = unsafe { raw_str(param.name_ptr, param.name_len) };
+        let name = unsafe { raw_str(param.name_ptr.get(), usize_from_u64(param.name_len)) };
         let val = if let Some(raw_val) = flag_values.get(&idx) {
             Some(
-                unsafe { parse_cli_scalar_or_json(scheduler, worker, raw_val, param.ty) }
+                unsafe { parse_cli_scalar_or_json(scheduler, worker, raw_val, param.ty.get()) }
                     .map_err(|e| format!("invalid value for `--{name}`: {e}"))?,
             )
         } else if let Some(node) = json_obj.as_ref().and_then(|m| m.get(name)) {
             Some(
-                unsafe { cli_parse_json_node(scheduler, worker, node, param.ty) }
+                unsafe { cli_parse_json_node(scheduler, worker, node, param.ty.get()) }
                     .map_err(|e| format!("invalid value for parameter `{name}`: {e}"))?,
             )
         } else if param.has_default != 0 {
@@ -815,10 +835,12 @@ unsafe fn print_program_usage(
     let _ = writeln!(out, "Usage: {prog_name} <subcommand> [OPTIONS]");
     let _ = writeln!(out, "\nSubcommands:");
     for t in targets {
-        let sub = unsafe { raw_str(t.subcommand_ptr, t.subcommand_len) };
+        let sub = unsafe { raw_str(t.subcommand_ptr.get(), usize_from_u64(t.subcommand_len)) };
         let doc = funcs
-            .get(t.func_index)
-            .map_or("", |f| unsafe { raw_str(f.doc_ptr, f.doc_len) });
+            .get(usize_from_u64(t.func_index))
+            .map_or("", |f| unsafe {
+                raw_str(f.doc_ptr.get(), usize_from_u64(f.doc_len))
+            });
         if doc.is_empty() {
             let _ = writeln!(out, "  {sub}");
         } else {
@@ -837,8 +859,8 @@ unsafe fn print_func_usage(
     func: &ExportedFunc,
     out: &mut dyn Write,
 ) {
-    let fname = unsafe { raw_str(func.name_ptr, func.name_len) };
-    let doc = unsafe { raw_str(func.doc_ptr, func.doc_len) };
+    let fname = unsafe { raw_str(func.name_ptr.get(), usize_from_u64(func.name_len)) };
+    let doc = unsafe { raw_str(func.doc_ptr.get(), usize_from_u64(func.doc_len)) };
     if let Some(sub) = subcommand {
         let _ = writeln!(
             out,
@@ -853,13 +875,15 @@ unsafe fn print_func_usage(
     let params = if func.param_count == 0 || func.params_ptr.is_null() {
         &[]
     } else {
-        unsafe { std::slice::from_raw_parts(func.params_ptr, func.param_count) }
+        unsafe {
+            std::slice::from_raw_parts(func.params_ptr.get(), usize_from_u64(func.param_count))
+        }
     };
     if !params.is_empty() {
         let _ = writeln!(out, "\nOptions:");
         for p in params {
-            let pname = unsafe { raw_str(p.name_ptr, p.name_len) };
-            let ty_desc = unsafe { describe_type(p.ty) };
+            let pname = unsafe { raw_str(p.name_ptr.get(), usize_from_u64(p.name_len)) };
+            let ty_desc = unsafe { describe_type(p.ty.get()) };
             let opt = if p.has_default != 0 {
                 " [default]"
             } else {

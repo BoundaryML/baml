@@ -10,8 +10,13 @@ use std::{
 
 use ptr_meta::Pointee;
 
+use crate::Word64;
+
+/// A non-null pointer to a `T`, stored in 8 bytes on every target (see
+/// [`Word64`]), so that a struct holding one has the same layout on wasm32 as
+/// on a 64-bit target. `Option<ThinPtr<T>>` is also 8 bytes.
 #[repr(transparent)]
-pub struct ThinPtr<T: ?Sized>(NonNull<PhantomData<T>>);
+pub struct ThinPtr<T: ?Sized>(Word64<NonNull<PhantomData<T>>>);
 // Not derived, here and below: a derive would ask of `T` what it gives the
 // pointer.
 impl<T: ?Sized> Clone for ThinPtr<T> {
@@ -42,12 +47,35 @@ unsafe impl<T: ?Sized> Send for ThinPtr<T> {}
 unsafe impl<T: ?Sized> Sync for ThinPtr<T> {}
 
 impl<T: ?Sized> ThinPtr<T> {
+    const fn from_nn<U>(ptr: NonNull<U>) -> Self {
+        Self(Word64::new(ptr.cast()))
+    }
+
+    const fn nn(self) -> NonNull<PhantomData<T>> {
+        self.0.get()
+    }
+
     /// # Safety
     ///
     /// `addr` is where a `T` is.
     #[expect(unsafe_code)]
     pub const unsafe fn from_addr(addr: NonNull<()>) -> Self {
-        Self(addr.cast())
+        Self::from_nn(addr)
+    }
+
+    /// Converts a raw address as passed across the C ABI (null for `None`).
+    ///
+    /// Runtime functions called from compiled code take nullable object
+    /// pointers as plain `*const u8`: `Option<ThinPtr<T>>` is a pointer in a
+    /// register on 64-bit targets but an 8-byte struct, passed in memory, under
+    /// the wasm32 C ABI.
+    ///
+    /// # Safety
+    /// A non-null `addr` must point to a live `T`.
+    #[inline]
+    #[expect(unsafe_code)]
+    pub unsafe fn from_raw_addr(addr: *const u8) -> Option<Self> {
+        NonNull::new(addr.cast_mut().cast::<()>()).map(|nn| unsafe { Self::from_addr(nn) })
     }
 
     /// # Safety
@@ -55,7 +83,7 @@ impl<T: ?Sized> ThinPtr<T> {
     /// What this points at is a `C`.
     #[expect(unsafe_code)]
     pub const unsafe fn cast<C: ?Sized>(self) -> ThinPtr<C> {
-        ThinPtr(self.0.cast())
+        ThinPtr::from_nn(self.nn())
     }
 
     /// # Safety
@@ -74,7 +102,7 @@ impl<T: ?Sized> ThinPtr<T> {
     ///   object too.
     #[expect(unsafe_code)]
     pub const unsafe fn as_ref<'h>(self) -> Ref<'h, T> {
-        Ref(self.0.cast())
+        Ref(self.nn().cast())
     }
 
     /// # Safety
@@ -92,12 +120,12 @@ impl<T: ?Sized> ThinPtr<T> {
     ///   completely built, not moved and not written.
     #[expect(unsafe_code)]
     pub const unsafe fn as_mut<'h>(self) -> Mut<'h, T> {
-        Mut(self.0.cast())
+        Mut(self.nn().cast())
     }
 
     /// The address of what this refers to.
     pub const fn addr(self) -> NonNull<()> {
-        self.0.cast()
+        self.nn().cast()
     }
 }
 
@@ -263,7 +291,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         }
         // The data is written, so from here the count owns the allocation.
         mem::forget(allocation);
-        Self(ThinPtr(start.cast()))
+        Self(ThinPtr::from_nn(start))
     }
 
     /// Allocates a bitwise copy of `value` with a reference count of one.
@@ -305,7 +333,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
     fn header(&self) -> NonNull<ThinArcHeader<T::Metadata>> {
         // The header is the first field of a `repr(C)` struct, so it is where
         // the allocation starts.
-        self.0.0.cast()
+        self.0.nn().cast()
     }
 
     /// How many references there are, for a test to see one released.
@@ -342,7 +370,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
     /// [`Self::from_raw`].
     #[inline]
     pub fn into_raw(this: Self) -> NonNull<core::ffi::c_void> {
-        let ptr = this.0.0.cast::<core::ffi::c_void>();
+        let ptr = this.0.nn().cast::<core::ffi::c_void>();
         mem::forget(this);
         ptr
     }
@@ -358,7 +386,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
     #[inline]
     #[expect(unsafe_code)]
     pub unsafe fn from_raw(ptr: NonNull<core::ffi::c_void>) -> Self {
-        Self(ThinPtr(ptr.cast()))
+        Self(ThinPtr::from_nn(ptr))
     }
 
     /// Increments the strong reference count of the `ThinArc<T>` at `ptr` and
@@ -378,7 +406,7 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         if strong.fetch_add(1, Ordering::Relaxed) > Self::MAX_STRONG {
             std::process::abort();
         }
-        Self(ThinPtr(ptr.cast()))
+        Self(ThinPtr::from_nn(ptr))
     }
 
     /// Returns `true` if the `ThinArc<T>` at `ptr` currently has strong count 1.
@@ -493,7 +521,7 @@ impl<T: Pointee + ?Sized> Drop for ThinArc<T> {
         // thread's to read, drop and free.
         unsafe {
             let _allocation = Allocation {
-                start: self.0.0.cast(),
+                start: self.0.nn().cast(),
                 layout: Layout::for_value(&*inner),
             };
             ptr::drop_in_place(&raw mut (*inner).data);
@@ -581,10 +609,10 @@ mod tests {
 
     #[test]
     fn is_one_word_wide() {
-        assert_eq!(size_of::<ThinArc<u8>>(), size_of::<usize>());
-        assert_eq!(size_of::<ThinArc<str>>(), size_of::<usize>());
-        assert_eq!(size_of::<ThinArc<[u64]>>(), size_of::<usize>());
-        assert_eq!(size_of::<Option<ThinArc<str>>>(), size_of::<usize>());
+        assert_eq!(size_of::<ThinArc<u8>>(), 8);
+        assert_eq!(size_of::<ThinArc<str>>(), 8);
+        assert_eq!(size_of::<ThinArc<[u64]>>(), 8);
+        assert_eq!(size_of::<Option<ThinArc<str>>>(), 8);
     }
 
     #[test]

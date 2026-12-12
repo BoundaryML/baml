@@ -604,7 +604,6 @@ mod tests {
         mem,
         num::NonZeroU32,
         ptr::{self, NonNull},
-        sync::RwLock,
     };
 
     use baml_type::TyTemplate;
@@ -815,7 +814,7 @@ mod tests {
         set!(interface.package = nowhere());
         set!(interface.namespace_path = Some(SharedStr::from("geometry")));
         set!(interface.method_count = 3);
-        set!(interface.dynamic_rules = RwLock::new(None));
+        set!(interface.dynamic_rules = DynamicRules::new(None));
         set_tail!(
             interface.methods: InterfaceMethod = names.iter().map(|name| InterfaceMethod {
                 name: name.clone(),

@@ -12,16 +12,21 @@ license.workspace = true
 [lib]
 crate-type = [ "rlib", "staticlib" ]
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [lints]
 workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
 std_common_bindings = { workspace = true }
-getrandom = { workspace = true }
 rand_chacha = { workspace = true }
 rand_core = { workspace = true }
 rand_xoshiro = { workspace = true }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+getrandom = { workspace = true }
+
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true

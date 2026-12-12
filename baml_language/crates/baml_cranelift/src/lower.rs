@@ -22,6 +22,12 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::LinkedMirProgram;
+use baml_native_plan::{
+    patterns::{TailCallFrame, is_tail_position_call, match_plain_spawn},
+    runtime_imports::RtImport,
+    safepoint::{SafepointPlan, analyze_safepoint_points},
+    static_meta::{instance_value_header, nominal_type_tag},
+};
 use baml_type::typetag;
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_SIZE, ARRAY_STORAGE_CAPACITY_OFFSET,
@@ -68,9 +74,29 @@ use crate::{
         Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncKey, CompiledFuncSpec,
         ReachableSet, TypeKey, realized_ty_to_type_key, template_to_type_key,
     },
-    rodata::{instance_value_header, nominal_type_tag},
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
 };
+
+/// Returns `true` if all parameters of `spec` fit in argument registers under
+/// Cranelift `CallConv::Tail` on both `AArch64` (`x2..x7`, `v0..v7`) and
+/// `x86_64` (`rdi/rsi/rdx/rcx/r8/r9`, `xmm0..xmm7`).
+///
+/// When both caller and callee fit in registers (zero stack arguments),
+/// Cranelift keeps `incoming_args_size == tail_args_size == 0`, so
+/// `return_call` never adjusts `fp` or shifts `caller_sp`, preserving the
+/// `fp + 2 * WORD_SIZE == caller_sp` GC stack-walk invariant.
+fn fits_in_tail_call_regs(spec: &CompiledFuncSpec) -> bool {
+    let mut int_slots = usize::from(spec.is_closure) + spec.type_arity * 2;
+    let mut float_slots = 0usize;
+    for &abi in &spec.param_abis {
+        match abi {
+            CallValAbi::Boxed => int_slots += 2,
+            CallValAbi::Int | CallValAbi::Bool => int_slots += 1,
+            CallValAbi::Float => float_slots += 1,
+        }
+    }
+    int_slots <= 6 && float_slots <= 8
+}
 
 /// Zero-cost witness that an allocated heap pointer resides strictly in the
 /// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
@@ -204,141 +230,6 @@ fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
     }
     for val in to_mark {
         builder.declare_value_needs_stack_map(val);
-    }
-}
-
-/// Computed safepoint instrumentation plan for a single MIR function.
-pub(crate) struct SafepointPlan {
-    /// Emit `fp < worker.stack_limit` prologue check (skipped only for tiny pure
-    /// leaf functions that contain no calls and no loops).
-    pub(crate) needs_prologue_check: bool,
-    /// All loop backedges `(src_bb, target_bb)` requiring an unconditional
-    /// 2-instruction `worker.stack_limit < 0` safepoint poll.
-    pub(crate) backedge_poll_edges: FxHashSet<(usize, usize)>,
-}
-
-/// Collects all outgoing CFG successor block indices of a MIR terminator.
-fn terminator_successors(term: &Terminator, out: &mut Vec<usize>) {
-    match term {
-        Terminator::Goto { target } => out.push(target.0),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            out.push(then_block.0);
-            out.push(else_block.0);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for &(_, target) in arms {
-                out.push(target.0);
-            }
-            out.push(otherwise.0);
-        }
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            out.push(target.0);
-            if let Some(u) = unwind {
-                out.push(u.0);
-            }
-        }
-        Terminator::Spawn { resume, .. } => out.push(resume.0),
-        Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
-    }
-}
-
-/// Returns `true` if a MIR terminator performs a function/async call.
-fn terminator_is_call(term: &Terminator) -> bool {
-    matches!(
-        term,
-        Terminator::Call { .. }
-            | Terminator::CallValue { .. }
-            | Terminator::VirtualCall { .. }
-            | Terminator::Spawn { .. }
-            | Terminator::Await { .. }
-            | Terminator::HeapCall { .. }
-    )
-}
-
-/// Analyzes `body` to decide whether a function-prologue stack-limit/safepoint
-/// check is needed and collects every loop backedge for an unconditional
-/// 2-instruction `worker.stack_limit < 0` safepoint poll.
-pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan {
-    let n = body.blocks.len();
-    if n == 0 {
-        return SafepointPlan {
-            needs_prologue_check: false,
-            backedge_poll_edges: FxHashSet::default(),
-        };
-    }
-
-    let mut succs: Vec<Vec<usize>> = vec![Vec::new(); n];
-    let mut any_call = false;
-
-    for (idx, bb) in body.blocks.iter().enumerate() {
-        if let Some(term) = &bb.terminator {
-            terminator_successors(term, &mut succs[idx]);
-            if terminator_is_call(term) {
-                any_call = true;
-            }
-        }
-        if let Some(u) = bb.unwind
-            && !succs[idx].contains(&u.0)
-        {
-            succs[idx].push(u.0);
-        }
-    }
-
-    // DFS from entry to detect all cycle-closing backedges `(src, target)`.
-    let mut color = vec![0u8; n]; // 0 = unvisited, 1 = active on stack, 2 = finished
-    let mut backedge_poll_edges = FxHashSet::default();
-    let mut stack: Vec<(usize, usize)> = Vec::new();
-    let entry = body.entry.0;
-    if entry < n {
-        color[entry] = 1;
-        stack.push((entry, 0));
-        while let Some((u, next_i)) = stack.pop() {
-            if next_i < succs[u].len() {
-                stack.push((u, next_i + 1));
-                let v = succs[u][next_i];
-                if v < n {
-                    match color[v] {
-                        0 => {
-                            color[v] = 1;
-                            stack.push((v, 0));
-                        }
-                        1 => {
-                            // Unconditionally poll on EVERY loop backedge (even when the
-                            // loop contains calls, which may be pure leaf functions or
-                            // non-allocating runtime helpers with no safepoint checks).
-                            backedge_poll_edges.insert((u, v));
-                        }
-                        _ => {}
-                    }
-                }
-            } else {
-                color[u] = 2;
-            }
-        }
-    }
-
-    let has_loop = !backedge_poll_edges.is_empty();
-    SafepointPlan {
-        needs_prologue_check: any_call || has_loop,
-        backedge_poll_edges,
     }
 }
 
@@ -1637,7 +1528,7 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) -> GcVal {
         let start_fref = self.func_ref(start_sym);
-        let resume_fref = self.func_ref(self.symbols.runtime.driver_resume.call_target());
+        let resume_fref = self.func_ref(self.symbols.runtime[RtImport::DriverResume].call_target());
         let sig_ref = self.trampoline_sig_ref();
         let res = gc_guard::emit_resumable_op_loop(
             self.builder,
@@ -2043,7 +1934,7 @@ impl<'a> FuncLowerer<'a, '_> {
             if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
                 let incoming = self.read_local_boxed(Local(local_idx));
                 let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
+                    self.symbols.runtime[RtImport::AllocCell].call_target(),
                     &[RtArg::Mutator, RtArg::Val(incoming)],
                 );
                 self.write_local_boxed(Local(local_idx), cell);
@@ -2090,7 +1981,7 @@ impl<'a> FuncLowerer<'a, '_> {
             // inlined into `Aggregate::Class(Plan, [body, _, [], [], false])`:
             // skip the dead Plan & empty-array allocations and emit direct C-ABI
             // `baml_rt_spawn_closure(worker, body_hdr, body_pay, out_ptr)`.
-            let plain_spawn = self.try_match_plain_spawn_in_block(bb_idx);
+            let plain_spawn = match_plain_spawn(self.program, self.reach, self.body, bb_idx);
 
             for (stmt_idx, stmt) in mir_bb.statements.iter().enumerate() {
                 if let Some(ps) = &plain_spawn
@@ -2148,7 +2039,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(slow_bb);
         let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_or_overflow.call_target(),
+            self.symbols.runtime[RtImport::SafepointOrOverflow].call_target(),
             &[RtArg::Mutator],
         );
         self.emit_exception_check(None);
@@ -2163,7 +2054,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime[RtImport::YieldTask].call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2199,7 +2090,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(poll_bb);
         let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_poll.call_target(),
+            self.symbols.runtime[RtImport::SafepointPoll].call_target(),
             &[RtArg::Mutator],
         );
         let do_yield = self
@@ -2213,7 +2104,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime[RtImport::YieldTask].call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2315,9 +2206,9 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(toggle_bb);
         let target = if want_shielded {
-            self.symbols.runtime.shield_enter.call_target()
+            self.symbols.runtime[RtImport::ShieldEnter].call_target()
         } else {
-            self.symbols.runtime.shield_exit.call_target()
+            self.symbols.runtime[RtImport::ShieldExit].call_target()
         };
         self.call_rt_void(target, &[RtArg::Mutator]);
         let new_val = self.builder.ins().iconst(types::I8, want_imm);
@@ -2451,7 +2342,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.null_val()
                 };
                 let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
+                    self.symbols.runtime[RtImport::AllocCell].call_target(),
                     &[RtArg::Mutator, RtArg::Val(init_val)],
                 );
                 self.write_local_boxed(*local, cell);
@@ -2486,7 +2377,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
                 self.call_rt_void(
-                    self.symbols.runtime.virtual_field_set.call_target(),
+                    self.symbols.runtime[RtImport::VirtualFieldSet].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
@@ -2504,7 +2395,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         if let Some(first) = args.first() {
                             let val = self.lower_operand(first, unwind)?;
                             let _ = self.emit_resumable_op_loop(
-                                self.symbols.runtime.eprintln.call_target(),
+                                self.symbols.runtime[RtImport::Eprintln].call_target(),
                                 &[RtArg::Mutator, RtArg::Val(val)],
                                 unwind,
                             );
@@ -2714,7 +2605,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         ta_vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
                     }
                     Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_realized_func.call_target(),
+                        self.symbols.runtime[RtImport::AllocRealizedFunc].call_target(),
                         &[
                             RtArg::Mutator,
                             RtArg::Raw(ptr),
@@ -2745,7 +2636,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 if let Ok(n_i64) = i64::try_from(bi) {
                     let imm = self.builder.ins().iconst(types::I64, n_i64);
                     Ok(self.call_rt_out(
-                        self.symbols.runtime.bigint_from_i64.call_target(),
+                        self.symbols.runtime[RtImport::BigintFromI64].call_target(),
                         &[RtArg::Mutator, RtArg::Raw(imm)],
                     ))
                 } else {
@@ -2757,7 +2648,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         .ins()
                         .iconst(types::I64, i64::try_from(le_bytes.len()).unwrap());
                     Ok(self.call_rt_out(
-                        self.symbols.runtime.bigint_from_le_bytes.call_target(),
+                        self.symbols.runtime[RtImport::BigintFromLeBytes].call_target(),
                         &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len_v)],
                     ))
                 }
@@ -2972,7 +2863,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
                         Ok(self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_get.call_target(),
+                            self.symbols.runtime[RtImport::MapGet].call_target(),
                             &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
                             unwind,
                         ))
@@ -3057,7 +2948,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(slow_bb);
         self.call_rt_void(
-            self.symbols.runtime.array_set.call_target(),
+            self.symbols.runtime[RtImport::ArraySet].call_target(),
             &[
                 RtArg::Mutator,
                 RtArg::Val(base_val),
@@ -3159,7 +3050,7 @@ impl<'a> FuncLowerer<'a, '_> {
         // Cold fallback: negative indices, OOB panics, other layouts.
         self.builder.switch_to_block(slow_bb);
         let slow_val = self.call_rt_out(
-            self.symbols.runtime.array_get.call_target(),
+            self.symbols.runtime[RtImport::ArrayGet].call_target(),
             &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Raw(idx_i64)],
         );
         self.emit_exception_check(unwind);
@@ -3280,7 +3171,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let idx_val = self.read_local_boxed(*index);
                         let val = self.box_lowered_val(val);
                         let _ = self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_set.call_target(),
+                            self.symbols.runtime[RtImport::MapSet].call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Val(base_val),
@@ -3343,7 +3234,7 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let pay = self.eval_operand_i64(operand, unwind)?;
                 Ok(LoweredVal::Boxed(self.call_rt_out(
-                    self.symbols.runtime.bigint_from_i64.call_target(),
+                    self.symbols.runtime[RtImport::BigintFromI64].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(pay)],
                 )))
             }
@@ -3452,7 +3343,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     (OperandKind::Int, OperandKind::Bigint) => {
                         let pay = self.unpack_known_scalar(v);
                         Ok(self.call_rt_out(
-                            self.symbols.runtime.bigint_from_i64.call_target(),
+                            self.symbols.runtime[RtImport::BigintFromI64].call_target(),
                             &[RtArg::Mutator, RtArg::Raw(pay)],
                         ))
                     }
@@ -3466,7 +3357,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 if operands.is_empty() {
                     let empty = self.builder.ins().iconst(types::I64, 0);
                     return Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_string.call_target(),
+                        self.symbols.runtime[RtImport::AllocString].call_target(),
                         &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
                     ));
                 }
@@ -3477,7 +3368,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let mut acc = vals[0];
                 for &rhs in &vals[1..] {
                     acc = self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
+                        self.symbols.runtime[RtImport::StringConcat].call_target(),
                         &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
                     );
                 }
@@ -3498,7 +3389,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_entries.len()).unwrap());
                 let map = self.call_rt_out(
-                    self.symbols.runtime.alloc_map.call_target(),
+                    self.symbols.runtime[RtImport::AllocMap].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(cap),
@@ -3508,7 +3399,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
                 for (kv, vv) in eval_entries {
                     let _ = self.emit_resumable_op_loop(
-                        self.symbols.runtime.map_set.call_target(),
+                        self.symbols.runtime[RtImport::MapSet].call_target(),
                         &[
                             RtArg::Mutator,
                             RtArg::Val(map),
@@ -3653,7 +3544,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         | (1i64 << 16);
                 let layout_id = self.builder.ins().iconst(types::I64, encoded_layout);
                 Ok(self.call_rt_out(
-                    self.symbols.runtime.alloc_closure.call_target(),
+                    self.symbols.runtime[RtImport::AllocClosure].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(fn_ptr),
@@ -3696,7 +3587,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         }
                         let use_recv = self.builder.ins().iconst(types::I8, 0);
                         Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                            self.symbols.runtime[RtImport::AllocBoundMethodTyped].call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(raw_fn_ptr),
@@ -3710,7 +3601,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
                         Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                            self.symbols.runtime[RtImport::AllocBoundMethodTyped].call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(raw_fn_ptr),
@@ -3727,7 +3618,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
                         let layout_id = self.builder.ins().iconst(types::I64, 0);
                         Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method.call_target(),
+                            self.symbols.runtime[RtImport::AllocBoundMethod].call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(fn_ptr),
@@ -3752,7 +3643,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
                 let res = self.call_rt_out(
-                    self.symbols.runtime.virtual_field_get.call_target(),
+                    self.symbols.runtime[RtImport::VirtualFieldGet].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
@@ -3785,7 +3676,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeGenericFunction")?);
                     }
                     Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_realized_func.call_target(),
+                        self.symbols.runtime[RtImport::AllocRealizedFunc].call_target(),
                         &[
                             RtArg::Mutator,
                             RtArg::Raw(ptr),
@@ -3812,7 +3703,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         );
                     }
                     let res = self.call_rt_out(
-                        self.symbols.runtime.specialize_callable.call_target(),
+                        self.symbols.runtime[RtImport::SpecializeCallable].call_target(),
                         &[
                             RtArg::Mutator,
                             RtArg::Val(val),
@@ -3835,7 +3726,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.data_addr(self.symbols.raw_bytes_data[idx])
                 };
                 Ok(self.call_rt_out(
-                    self.symbols.runtime.bytes_from_raw.call_target(),
+                    self.symbols.runtime[RtImport::BytesFromRaw].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len)],
                 ))
             }
@@ -3848,7 +3739,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 );
                 let bound_val = self.eval_ty_template_val(&bound_tmpl, "Rvalue::SatisfiesBound")?;
                 let res_b = self.call_rt_scalar(
-                    self.symbols.runtime.satisfies_bound.call_target(),
+                    self.symbols.runtime[RtImport::SatisfiesBound].call_target(),
                     &[RtArg::Mutator, RtArg::Val(ty_val), RtArg::Val(bound_val)],
                 );
                 Ok(self.bool_val(res_b))
@@ -3876,7 +3767,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
 
                 let val = self.call_rt_out(
-                    self.symbols.runtime.make_virtual_bound_method.call_target(),
+                    self.symbols.runtime[RtImport::MakeVirtualBoundMethod].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
@@ -3912,7 +3803,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
 
                 let val = self.call_rt_out(
-                    self.symbols.runtime.make_virtual_func.call_target(),
+                    self.symbols.runtime[RtImport::MakeVirtualFunc].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(self_ty_val),
@@ -3936,11 +3827,20 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(pkg_idx.raw()));
                 let val = self.call_rt_out(
-                    self.symbols.runtime.current_package.call_target(),
+                    self.symbols.runtime[RtImport::CurrentPackage].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
                 );
                 self.emit_exception_check(unwind);
                 Ok(val)
+            }
+            // `push` sees the pushed value unboxed, to know when it is a scalar.
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args,
+            } if args.len() == 2 => {
+                let arr = self.lower_operand(&args[0], unwind)?;
+                let val = self.lower_operand_val(&args[1], unwind)?;
+                Ok(self.emit_array_push(arr, val))
             }
             Rvalue::Heap { op, args } => {
                 let mut eval_args = Vec::with_capacity(args.len());
@@ -4026,7 +3926,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(slow_bb);
         let slow_ptr = self.call_rt_scalar(
-            self.symbols.runtime.alloc.call_target(),
+            self.symbols.runtime[RtImport::Alloc].call_target(),
             &[RtArg::Mutator, RtArg::Raw(alloc_sz_val)],
         );
         self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
@@ -4073,12 +3973,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
             let arr = self.call_rt_out(
-                self.symbols.runtime.alloc_array.call_target(),
+                self.symbols.runtime[RtImport::AllocArray].call_target(),
                 &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
             );
             for elem in eval_elems {
                 let _ = self.call_rt_scalar(
-                    self.symbols.runtime.array_push.call_target(),
+                    self.symbols.runtime[RtImport::ArrayPush].call_target(),
                     &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
                 );
             }
@@ -4208,7 +4108,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     || self.profile == RuntimeProfile::Checked
                 {
                     let val = self.call_rt_out(
-                        self.symbols.runtime.alloc_instance.call_target(),
+                        self.symbols.runtime[RtImport::AllocInstance].call_target(),
                         &[RtArg::Mutator, RtArg::Raw(class_ptr)],
                     );
                     InstAlloc::RuntimeAllocated { val }
@@ -4315,7 +4215,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
                 Ok(self.call_rt_out(
-                    self.symbols.runtime.alloc_tuple.call_target(),
+                    self.symbols.runtime[RtImport::AllocTuple].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::ValSlice(&eval_elems),
@@ -4481,7 +4381,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     BinOp::Div => Ok(LoweredVal::Float(self.builder.ins().fdiv(l, r))),
                     BinOp::Mod => {
                         let rem = self.call_rt_scalar(
-                            self.symbols.runtime.fmod.call_target(),
+                            self.symbols.runtime[RtImport::Fmod].call_target(),
                             &[RtArg::Raw(l), RtArg::Raw(r)],
                         );
                         Ok(LoweredVal::Float(rem))
@@ -4549,19 +4449,19 @@ impl<'a> FuncLowerer<'a, '_> {
                 let rv = self.lower_operand(right, unwind)?;
                 match op {
                     BinOp::Add => Ok(LoweredVal::Boxed(self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
+                        self.symbols.runtime[RtImport::StringConcat].call_target(),
                         &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
                     ))),
                     BinOp::Eq => {
                         let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
+                            self.symbols.runtime[RtImport::StringEq].call_target(),
                             &[RtArg::Val(lv), RtArg::Val(rv)],
                         );
                         Ok(LoweredVal::Bool(eq))
                     }
                     BinOp::Ne => {
                         let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
+                            self.symbols.runtime[RtImport::StringEq].call_target(),
                             &[RtArg::Val(lv), RtArg::Val(rv)],
                         );
                         let ne = self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0);
@@ -4569,7 +4469,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let ord = self.call_rt_scalar(
-                            self.symbols.runtime.string_cmp.call_target(),
+                            self.symbols.runtime[RtImport::StringCmp].call_target(),
                             &[RtArg::Val(lv), RtArg::Val(rv)],
                         );
                         let cc = match op {
@@ -4617,7 +4517,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             .ins()
                             .iconst(types::I32, i64::from(op_tag as u8));
                         let res = self.call_rt_out(
-                            self.symbols.runtime.bigint_binop.call_target(),
+                            self.symbols.runtime[RtImport::BigintBinop].call_target(),
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(op_i32),
@@ -4632,7 +4532,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let ord = self.call_rt_scalar(
-                            self.symbols.runtime.bigint_cmp.call_target(),
+                            self.symbols.runtime[RtImport::BigintCmp].call_target(),
                             &[RtArg::Val(lv), RtArg::Val(rv)],
                         );
                         let cc = match op {
@@ -4753,7 +4653,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(obj_bb);
         let obj_t = self.call_rt_scalar(
-            self.symbols.runtime.is_truthy.call_target(),
+            self.symbols.runtime[RtImport::IsTruthy].call_target(),
             &[RtArg::Val(val)],
         );
         self.builder.ins().jump(merge_bb, &[obj_t.into()]);
@@ -4789,7 +4689,7 @@ impl<'a> FuncLowerer<'a, '_> {
             UnaryOp::Neg(OperandKind::Bigint) => {
                 let v = self.lower_operand(operand, unwind)?;
                 Ok(LoweredVal::Boxed(self.call_rt_out(
-                    self.symbols.runtime.bigint_neg.call_target(),
+                    self.symbols.runtime[RtImport::BigintNeg].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                 )))
             }
@@ -4844,7 +4744,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) {
         let code = self.builder.ins().iconst(types::I8, i64::from(trap as u8));
         self.call_rt_void(
-            self.symbols.runtime.trap.call_target(),
+            self.symbols.runtime[RtImport::Trap].call_target(),
             &[
                 RtArg::Mutator,
                 RtArg::Raw(code),
@@ -5008,7 +4908,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"));
             return Ok(self.call_rt_out(
-                self.symbols.runtime.eval_type_template.call_target(),
+                self.symbols.runtime[RtImport::EvalTypeTemplate].call_target(),
                 &[
                     RtArg::Mutator,
                     RtArg::Raw(idx_v),
@@ -5071,7 +4971,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         Ok(self.call_rt_scalar(
-            self.symbols.runtime.is_type.call_target(),
+            self.symbols.runtime[RtImport::IsType].call_target(),
             &[RtArg::Mutator, RtArg::Val(val), ty_arg],
         ))
     }
@@ -5161,7 +5061,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(str_bb);
         let slen = self.call_rt_scalar(
-            self.symbols.runtime.string_len.call_target(),
+            self.symbols.runtime[RtImport::StringLen].call_target(),
             &[RtArg::Val(val)],
         );
         self.builder.ins().jump(merge_bb, &[slen.into()]);
@@ -5291,7 +5191,7 @@ impl<'a> FuncLowerer<'a, '_> {
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
                 self.call_rt_void(
-                    self.symbols.runtime.throw.call_target(),
+                    self.symbols.runtime[RtImport::Throw].call_target(),
                     &[RtArg::Mutator, RtArg::Val(val)],
                 );
                 self.emit_unwind_transfer(block_unwind);
@@ -5300,7 +5200,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let val = self.lower_operand(value, block_unwind)?;
                 let ctx = self.lower_operand(context, block_unwind)?;
                 self.call_rt_void(
-                    self.symbols.runtime.rethrow.call_target(),
+                    self.symbols.runtime[RtImport::Rethrow].call_target(),
                     &[RtArg::Mutator, RtArg::Val(val), RtArg::Val(ctx)],
                 );
                 self.emit_unwind_transfer(block_unwind);
@@ -5641,7 +5541,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, packed_slots.cast_signed());
                 let fut_val = self.call_rt_out(
-                    self.symbols.runtime.spawn_plan_direct.call_target(),
+                    self.symbols.runtime[RtImport::SpawnPlanDirect].call_target(),
                     &[RtArg::Mutator, RtArg::Val(plan_val), RtArg::Raw(packed_val)],
                 );
                 self.emit_exception_check(eff_unwind);
@@ -5702,7 +5602,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let slow_val = self.call_rt_pair(
-                    self.symbols.runtime.await_slow.call_target(),
+                    self.symbols.runtime[RtImport::AwaitSlow].call_target(),
                     &[RtArg::Val(fut_val), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(eff_unwind);
@@ -5787,339 +5687,6 @@ impl<'a> FuncLowerer<'a, '_> {
             | ((root_slot & 0xFFFF) << 48))
     }
 
-    /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
-    /// `bb_idx` as `AggregateKind::Class(Plan, [body, _, [], [], false])` and
-    /// immediately consumed by `Terminator::Spawn { plan, .. }` with no other
-    /// references to the `Plan` local (or its empty `[]` array locals) in the function.
-    fn try_match_plain_spawn_in_block(&self, bb_idx: usize) -> Option<PlainSpawnMatch> {
-        let mir_bb = &self.body.blocks[bb_idx];
-        let Some(Terminator::Spawn { plan, .. }) = &mir_bb.terminator else {
-            return None;
-        };
-        let plan_local = match plan {
-            Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l)) => *l,
-            _ => return None,
-        };
-
-        let plan_tid = self.reach.concurrency_types.plan_class?;
-        let (_, td) = self.program.type_def(plan_tid);
-        let LocalTypeDecl::Class(cls) = &td.decl else {
-            return None;
-        };
-        let body_idx = cls.fields.iter().position(|f| f.name.as_str() == "body")?;
-        let sem_idx = cls
-            .fields
-            .iter()
-            .position(|f| f.name.as_str() == "semaphores")?;
-        let tok_idx = cls
-            .fields
-            .iter()
-            .position(|f| f.name.as_str() == "cancel_tokens")?;
-        let root_idx = cls.fields.iter().position(|f| f.name.as_str() == "root")?;
-
-        // Find the `Plan` construction statement in `bb_idx`, ensuring only `Nop`/`Drop`
-        // statements follow it so evaluating `body_operand` at terminator time is exact.
-        let mut plan_stmt_idx = None;
-        for (i, stmt) in mir_bb.statements.iter().enumerate().rev() {
-            match &stmt.kind {
-                StatementKind::Nop | StatementKind::Drop(_) => {}
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value:
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Class { class, .. },
-                            fields,
-                        },
-                } if *l == plan_local
-                    && *class == plan_tid
-                    && fields.len() > body_idx.max(sem_idx).max(tok_idx).max(root_idx) =>
-                {
-                    plan_stmt_idx = Some(i);
-                    break;
-                }
-                _ => return None,
-            }
-        }
-        let plan_stmt_idx = plan_stmt_idx?;
-        let StatementKind::Assign {
-            value:
-                Rvalue::Aggregate {
-                    kind:
-                        AggregateKind::Class {
-                            type_arg_templates, ..
-                        },
-                    fields,
-                },
-            ..
-        } = &mir_bb.statements[plan_stmt_idx].kind
-        else {
-            return None;
-        };
-        let future_ty_template = (type_arg_templates.len() >= 2).then(|| {
-            TyTemplate::Future(
-                Box::new(type_arg_templates[0].clone()),
-                Box::new(type_arg_templates[1].clone()),
-            )
-        });
-
-        // `plan_local` must be mentioned ONLY by its definition (`plan_stmt_idx`) and
-        // by `bb_idx`'s `Terminator::Spawn` (and optionally `Drop(plan_local)`).
-        if self.count_local_non_drop_mentions(plan_local) != 2 {
-            return None;
-        }
-
-        // Verify `root == false`.
-        let mut skip_stmts = vec![plan_stmt_idx];
-        let is_root_false = match &fields[root_idx] {
-            Operand::Constant(Constant::Bool(false)) => true,
-            Operand::Copy(Place::Local(rl)) | Operand::Move(Place::Local(rl)) => {
-                if let Some(s_idx) =
-                    self.find_single_use_bool_false_stmt(bb_idx, plan_stmt_idx, *rl)
-                {
-                    skip_stmts.push(s_idx);
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        };
-        if !is_root_false {
-            return None;
-        }
-
-        // Verify `semaphores == []` and `cancel_tokens == []`.
-        for arr_op in [&fields[sem_idx], &fields[tok_idx]] {
-            let (Operand::Copy(Place::Local(al)) | Operand::Move(Place::Local(al))) = arr_op else {
-                return None;
-            };
-            let arr_stmt_idx = self.find_single_use_empty_array_stmt(bb_idx, plan_stmt_idx, *al)?;
-            skip_stmts.push(arr_stmt_idx);
-        }
-
-        Some(PlainSpawnMatch {
-            body_operand: fields[body_idx].clone(),
-            future_ty_template,
-            skip_stmts,
-        })
-    }
-
-    fn find_single_use_empty_array_stmt(
-        &self,
-        bb_idx: usize,
-        before_stmt: usize,
-        target: Local,
-    ) -> Option<usize> {
-        if self.count_local_non_drop_mentions(target) != 2 {
-            return None;
-        }
-        let mir_bb = &self.body.blocks[bb_idx];
-        for i in (0..before_stmt).rev() {
-            match &mir_bb.statements[i].kind {
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value:
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Array,
-                            fields,
-                        },
-                } if *l == target && fields.is_empty() => return Some(i),
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value: Rvalue::Array(_, elems),
-                } if *l == target && elems.is_empty() => return Some(i),
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn find_single_use_bool_false_stmt(
-        &self,
-        bb_idx: usize,
-        before_stmt: usize,
-        target: Local,
-    ) -> Option<usize> {
-        if self.count_local_non_drop_mentions(target) != 2 {
-            return None;
-        }
-        let mir_bb = &self.body.blocks[bb_idx];
-        for i in (0..before_stmt).rev() {
-            if let StatementKind::Assign {
-                destination: Place::Local(l),
-                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
-            } = &mir_bb.statements[i].kind
-                && *l == target
-            {
-                return Some(i);
-            }
-        }
-        None
-    }
-
-    fn count_local_non_drop_mentions(&self, target: Local) -> usize {
-        fn count_place(p: &Place, target: Local) -> usize {
-            match p {
-                Place::Local(l) => usize::from(*l == target),
-                Place::Capture(_) => 0,
-                Place::Deref(cell) => usize::from(cell.local() == Some(target)),
-                Place::Field { base, .. } => count_place(base, target),
-                Place::Index { base, index, .. } => {
-                    count_place(base, target) + usize::from(*index == target)
-                }
-            }
-        }
-        fn count_op(op: &Operand, target: Local) -> usize {
-            match op {
-                Operand::Copy(p) | Operand::Move(p) => count_place(p, target),
-                Operand::Constant(_) => 0,
-            }
-        }
-        let mut count = 0usize;
-        for bb in &self.body.blocks {
-            for stmt in &bb.statements {
-                match &stmt.kind {
-                    StatementKind::Nop | StatementKind::Drop(_) => {}
-                    StatementKind::FreshCell { local, .. } => {
-                        count += usize::from(*local == target);
-                    }
-                    StatementKind::StoreGlobal { value, .. } => {
-                        count += count_op(value, target);
-                    }
-                    StatementKind::VirtualFieldStore {
-                        receiver, value, ..
-                    } => {
-                        count += count_op(receiver, target) + count_op(value, target);
-                    }
-                    StatementKind::Intrinsic { args, .. } => {
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    StatementKind::Assign { destination, value } => {
-                        count += count_place(destination, target);
-                        match value {
-                            Rvalue::Use(op)
-                            | Rvalue::Narrow(op)
-                            | Rvalue::Widen(op)
-                            | Rvalue::UnaryOp { operand: op, .. }
-                            | Rvalue::Convert { operand: op, .. }
-                            | Rvalue::IsType { operand: op, .. }
-                            | Rvalue::IsTypeTag { operand: op, .. }
-                            | Rvalue::SatisfiesBound { ty: op, .. }
-                            | Rvalue::MakeBoundMethod { receiver: op, .. }
-                            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-                            | Rvalue::VirtualFieldAccess { receiver: op, .. }
-                            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
-                                count += count_op(op, target);
-                            }
-                            Rvalue::IsOmitted(p)
-                            | Rvalue::Take(p)
-                            | Rvalue::Discriminant(p)
-                            | Rvalue::TypeTag(p)
-                            | Rvalue::Len(p) => {
-                                count += count_place(p, target);
-                            }
-                            Rvalue::BinaryOp { left, right, .. } => {
-                                count += count_op(left, target) + count_op(right, target);
-                            }
-                            Rvalue::ConcatStrings(ops)
-                            | Rvalue::Array(_, ops)
-                            | Rvalue::Aggregate { fields: ops, .. }
-                            | Rvalue::MakeClosure { captures: ops, .. }
-                            | Rvalue::MakeVirtualFunction { type_args: ops, .. }
-                            | Rvalue::Heap { args: ops, .. } => {
-                                for o in ops {
-                                    count += count_op(o, target);
-                                }
-                            }
-                            Rvalue::Map(_, _, entries) => {
-                                for (k, v) in entries {
-                                    count += count_op(k, target) + count_op(v, target);
-                                }
-                            }
-                            Rvalue::TraceHookSettings { .. }
-                            | Rvalue::Uint8Array(_)
-                            | Rvalue::MakeGenericFunction { .. }
-                            | Rvalue::LoadType { .. }
-                            | Rvalue::CurrentPackage => {}
-                        }
-                    }
-                }
-            }
-            if let Some(term) = &bb.terminator {
-                match term {
-                    Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-                    Terminator::Branch { condition, .. } => count += count_op(condition, target),
-                    Terminator::NarrowBind {
-                        source,
-                        destination,
-                        ..
-                    } => {
-                        count += count_op(source, target) + usize::from(*destination == target);
-                    }
-                    Terminator::Switch { discriminant, .. } => {
-                        count += count_op(discriminant, target);
-                    }
-                    Terminator::Throw { value } => count += count_op(value, target),
-                    Terminator::Rethrow { value, context } => {
-                        count += count_op(value, target) + count_op(context, target);
-                    }
-                    Terminator::Call {
-                        callee,
-                        args,
-                        destination,
-                        ..
-                    }
-                    | Terminator::CallValue {
-                        callee,
-                        args,
-                        destination,
-                        ..
-                    } => {
-                        count += count_op(callee, target) + count_place(destination, target);
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    Terminator::VirtualCall {
-                        args, destination, ..
-                    } => {
-                        count += count_place(destination, target);
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    Terminator::Spawn { plan, future, .. } => {
-                        count += count_op(plan, target) + count_place(future, target);
-                    }
-                    Terminator::Await {
-                        future,
-                        destination,
-                        ..
-                    } => {
-                        count += count_place(future, target) + count_place(destination, target);
-                    }
-                    Terminator::HeapCall {
-                        type_args,
-                        args,
-                        destination,
-                        ..
-                    } => {
-                        count += count_place(destination, target);
-                        for ta in type_args {
-                            count += count_op(ta, target);
-                        }
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                }
-            }
-        }
-        count
-    }
-
     /// Lowers a modifier-free `spawn { body }` directly to C-ABI
     /// `baml_rt_spawn_closure_typed(worker, body_hdr, body_pay, ty_hdr, ty_pay, out_ptr)`
     /// (zero `Plan` allocation, zero `SwitchFrame` context switch!).
@@ -6138,7 +5705,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.null_val()
         };
         let fut_val = self.call_rt_out(
-            self.symbols.runtime.spawn_closure.call_target(),
+            self.symbols.runtime[RtImport::SpawnClosure].call_target(),
             &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
         );
         self.emit_exception_check(eff_unwind);
@@ -6182,59 +5749,11 @@ impl<'a> FuncLowerer<'a, '_> {
             })
     }
 
-    fn block_trivially_returns(&self, mut bb_id: BlockId) -> bool {
-        for _ in 0..8 {
-            let bb = &self.body.blocks[bb_id.0];
-            if bb.unwind.is_some()
-                || !bb
-                    .statements
-                    .iter()
-                    .all(|s| matches!(s.kind, StatementKind::Nop | StatementKind::Drop(_)))
-            {
-                return false;
-            }
-            match bb.terminator {
-                Some(Terminator::Return) => return true,
-                Some(Terminator::Goto { target }) => bb_id = target,
-                _ => return false,
-            }
-        }
-        false
-    }
-
-    fn block_copies_to_ret_and_returns(&self, bb_id: BlockId, src: Local) -> bool {
-        let bb = &self.body.blocks[bb_id.0];
-        if bb.unwind.is_some() {
-            return false;
-        }
-        let mut copied = false;
-        for stmt in &bb.statements {
-            match &stmt.kind {
-                StatementKind::Nop | StatementKind::Drop(_) => {}
-                StatementKind::Assign {
-                    destination: Place::Local(Local(0)),
-                    value:
-                        Rvalue::Use(Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))),
-                } if !copied && *l == src => {
-                    copied = true;
-                }
-                _ => return false,
-            }
-        }
-        if !copied {
-            return false;
-        }
-        match bb.terminator {
-            Some(Terminator::Return) => true,
-            Some(Terminator::Goto { target }) => self.block_trivially_returns(target),
-            _ => false,
-        }
-    }
-
     /// Returns `true` when a direct bytecode call in `Terminator::Call` can be
-    /// lowered to Cranelift `return_call` (true tail position, matching return
-    /// ABI, no unwind handler, and zero incoming-args frame resize so GC stack
-    /// walking's `fp + 2 * WORD_SIZE == caller_sp` invariant holds).
+    /// lowered to Cranelift `return_call`: the shared tail-position rules hold,
+    /// and either the call is self-recursive or both frames pass every
+    /// argument in registers, so the GC stack walk's
+    /// `fp + 2 * WORD_SIZE == caller_sp` invariant holds.
     fn is_eligible_tail_call(
         &self,
         callee_spec: &CompiledFuncSpec,
@@ -6242,27 +5761,20 @@ impl<'a> FuncLowerer<'a, '_> {
         target: BlockId,
         eff_unwind: Option<ValidUnwindTarget>,
     ) -> bool {
-        if eff_unwind.is_some()
-            || self.shielded_var.is_some()
-            || self.saved_handling_ctx_var.is_some()
-            || callee_spec.ret_abi != self.spec.ret_abi
-            || self.body.locals.is_empty()
-            || self.body.locals[0].is_captured
-        {
-            return false;
-        }
-        if self.spec.id != callee_spec.id
-            && !(self.spec.fits_in_tail_call_regs() && callee_spec.fits_in_tail_call_regs())
-        {
-            return false;
-        }
-        match destination {
-            Place::Local(Local(0)) => self.block_trivially_returns(target),
-            Place::Local(tmp) if !self.body.locals[tmp.0].is_captured => {
-                self.block_copies_to_ret_and_returns(target, *tmp)
-            }
-            _ => false,
-        }
+        let frame = TailCallFrame {
+            has_unwind_handler: eff_unwind.is_some(),
+            tracks_shield_state: self.shielded_var.is_some(),
+            saves_handling_context: self.saved_handling_ctx_var.is_some(),
+        };
+        is_tail_position_call(
+            self.body,
+            self.spec,
+            callee_spec,
+            destination,
+            target,
+            frame,
+        ) && (self.spec.id == callee_spec.id
+            || (fits_in_tail_call_regs(self.spec) && fits_in_tail_call_regs(callee_spec)))
     }
 
     fn unknown_type_val(&mut self) -> GcVal {
@@ -6609,13 +6121,13 @@ impl<'a> FuncLowerer<'a, '_> {
         });
 
         let ret_val = self.prepare_and_call_trampoline(
-            self.symbols.runtime.call_any_prepare.call_target(),
+            self.symbols.runtime[RtImport::CallAnyPrepare].call_target(),
             &[RtArg::Mutator, RtArg::Val(f_val), RtArg::Val(args_val)],
             unwind,
         );
 
         self.call_rt_void(
-            self.symbols.runtime.call_any_check_ret.call_target(),
+            self.symbols.runtime[RtImport::CallAnyCheckRet].call_target(),
             &[RtArg::Mutator, RtArg::Val(ret_val), RtArg::Val(expected_r)],
         );
         self.emit_exception_check(unwind);
@@ -6663,7 +6175,7 @@ impl<'a> FuncLowerer<'a, '_> {
         len_addr: ir::Value,
     ) -> (ir::Value, ir::Value) {
         let ptr = self.call_rt_scalar(
-            self.symbols.runtime.callable_type_args.call_target(),
+            self.symbols.runtime[RtImport::CallableTypeArgs].call_target(),
             &[RtArg::Mutator, RtArg::Val(callee_val), RtArg::Raw(len_addr)],
         );
         let len = self
@@ -6745,7 +6257,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
 
         let fn_ptr = self.call_rt_scalar(
-            self.symbols.runtime.virtual_resolve.call_target(),
+            self.symbols.runtime[RtImport::VirtualResolve].call_target(),
             &[
                 RtArg::Mutator,
                 RtArg::Val(recv),
@@ -6828,7 +6340,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .iconst(types::I64, i64::try_from(encoded.len()).unwrap());
 
         Ok(self.prepare_and_call_trampoline(
-            self.symbols.runtime.call_value_prepare.call_target(),
+            self.symbols.runtime[RtImport::CallValuePrepare].call_target(),
             &[
                 RtArg::Mutator,
                 RtArg::Val(callee_val),
@@ -6988,10 +6500,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .ins()
             .iconst(types::I64, i64::try_from(op_name.len()).unwrap());
         let val = self.call_rt_out(
-            self.symbols
-                .runtime
-                .unimplemented_native_stdlib
-                .call_target(),
+            self.symbols.runtime[RtImport::UnimplementedNativeStdlib].call_target(),
             &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len_v)],
         );
         self.emit_exception_check(unwind);
@@ -7031,12 +6540,14 @@ impl<'a> FuncLowerer<'a, '_> {
         match sub {
             PureHeapOp::StringLen => {
                 let s = self.heap_arg(name, args, 0)?;
-                let len = self.call_rt_scalar(rt.string_len.call_target(), &[RtArg::Val(s)]);
+                let len =
+                    self.call_rt_scalar(rt[RtImport::StringLen].call_target(), &[RtArg::Val(s)]);
                 Ok(self.int_val(len))
             }
             PureHeapOp::StringByteLen => {
                 let s = self.heap_arg(name, args, 0)?;
-                let len = self.call_rt_scalar(rt.string_byte_len.call_target(), &[RtArg::Val(s)]);
+                let len = self
+                    .call_rt_scalar(rt[RtImport::StringByteLen].call_target(), &[RtArg::Val(s)]);
                 Ok(self.int_val(len))
             }
             PureHeapOp::FutureState => {
@@ -7044,46 +6555,62 @@ impl<'a> FuncLowerer<'a, '_> {
                 let enum_ptr =
                     self.load_optional_enum_ptr(self.reach.concurrency_types.future_state_enum);
                 Ok(self.call_rt_out(
-                    rt.future_state.call_target(),
+                    rt[RtImport::FutureState].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(enum_ptr), RtArg::Val(f)],
                 ))
             }
             PureHeapOp::FutureId => {
                 let f = self.heap_arg(name, args, 0)?;
-                let id = self.call_rt_scalar(rt.future_id.call_target(), &[RtArg::Val(f)]);
+                let id =
+                    self.call_rt_scalar(rt[RtImport::FutureId].call_target(), &[RtArg::Val(f)]);
                 Ok(self.int_val(id))
             }
             PureHeapOp::CancelTokenIsCancelled => {
                 let t = self.heap_arg(name, args, 0)?;
-                let b = self
-                    .call_rt_scalar(rt.cancel_token_is_cancelled.call_target(), &[RtArg::Val(t)]);
+                let b = self.call_rt_scalar(
+                    rt[RtImport::CancelTokenIsCancelled].call_target(),
+                    &[RtArg::Val(t)],
+                );
                 Ok(self.bool_val(b))
             }
             PureHeapOp::SemaphoreCapacity => {
                 let s = self.heap_arg(name, args, 0)?;
-                let v = self.call_rt_scalar(rt.semaphore_capacity.call_target(), &[RtArg::Val(s)]);
+                let v = self.call_rt_scalar(
+                    rt[RtImport::SemaphoreCapacity].call_target(),
+                    &[RtArg::Val(s)],
+                );
                 Ok(self.int_val(v))
             }
             PureHeapOp::SemaphoreActiveCount => {
                 let s = self.heap_arg(name, args, 0)?;
-                let v =
-                    self.call_rt_scalar(rt.semaphore_active_count.call_target(), &[RtArg::Val(s)]);
+                let v = self.call_rt_scalar(
+                    rt[RtImport::SemaphoreActiveCount].call_target(),
+                    &[RtArg::Val(s)],
+                );
                 Ok(self.int_val(v))
             }
             PureHeapOp::SemaphoreQueuedCount => {
                 let s = self.heap_arg(name, args, 0)?;
-                let v =
-                    self.call_rt_scalar(rt.semaphore_queued_count.call_target(), &[RtArg::Val(s)]);
+                let v = self.call_rt_scalar(
+                    rt[RtImport::SemaphoreQueuedCount].call_target(),
+                    &[RtArg::Val(s)],
+                );
                 Ok(self.int_val(v))
             }
             PureHeapOp::SyncAdmitted => {
                 let h = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.semaphore_admitted.call_target(), &[RtArg::Val(h)]);
+                let b = self.call_rt_scalar(
+                    rt[RtImport::SemaphoreAdmitted].call_target(),
+                    &[RtArg::Val(h)],
+                );
                 Ok(self.bool_val(b))
             }
             PureHeapOp::ArrayIsPrimitive => {
                 let a = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.array_is_primitive.call_target(), &[RtArg::Val(a)]);
+                let b = self.call_rt_scalar(
+                    rt[RtImport::ArrayIsPrimitive].call_target(),
+                    &[RtArg::Val(a)],
+                );
                 Ok(self.bool_val(b))
             }
             PureHeapOp::ArrayAt => {
@@ -7108,7 +6635,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::StringChars => {
                 let s = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.string_chars.call_target(),
+                    rt[RtImport::StringChars].call_target(),
                     &[RtArg::Mutator, RtArg::Val(s)],
                 ))
             }
@@ -7117,7 +6644,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
                 let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
                 Ok(self.call_rt_out(
-                    rt.string_slice.call_target(),
+                    rt[RtImport::StringSlice].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(s),
@@ -7129,7 +6656,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::StringToUtf8 => {
                 let s = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.string_to_utf8.call_target(),
+                    rt[RtImport::StringToUtf8].call_target(),
                     &[RtArg::Mutator, RtArg::Val(s)],
                 ))
             }
@@ -7137,14 +6664,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 let a = self.heap_arg(name, args, 0)?;
                 let b = self.heap_arg(name, args, 1)?;
                 Ok(self.call_rt_out(
-                    rt.array_concat.call_target(),
+                    rt[RtImport::ArrayConcat].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(b)],
                 ))
             }
             AllocHeapOp::ArrayReverse => {
                 let a = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.array_reverse.call_target(),
+                    rt[RtImport::ArrayReverse].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a)],
                 ))
             }
@@ -7153,7 +6680,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
                 let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
                 Ok(self.call_rt_out(
-                    rt.array_slice.call_target(),
+                    rt[RtImport::ArraySlice].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(a),
@@ -7166,7 +6693,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let a = self.heap_arg(name, args, 0)?;
                 let b = self.heap_arg(name, args, 1)?;
                 Ok(self.call_rt_out(
-                    rt.bytes_concat.call_target(),
+                    rt[RtImport::BytesConcat].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(b)],
                 ))
             }
@@ -7175,7 +6702,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
                 let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
                 Ok(self.call_rt_out(
-                    rt.bytes_slice.call_target(),
+                    rt[RtImport::BytesSlice].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(b),
@@ -7187,7 +6714,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::BytesToString => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.bytes_to_string_lossy.call_target(),
+                    rt[RtImport::BytesToStringLossy].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                 ))
             }
@@ -7195,7 +6722,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cls_ptr =
                     self.optional_class_ptr(self.reach.concurrency_types.cancel_token_class);
                 Ok(self.call_rt_out(
-                    rt.cancel_token_new.call_target(),
+                    rt[RtImport::CancelTokenNew].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(cls_ptr)],
                 ))
             }
@@ -7204,13 +6731,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cls_ptr =
                     self.optional_class_ptr(self.reach.concurrency_types.cancel_token_class);
                 Ok(self.call_rt_out(
-                    rt.cancel_token_any.call_target(),
+                    rt[RtImport::CancelTokenAny].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(cls_ptr), RtArg::Val(t)],
                 ))
             }
             AllocHeapOp::SyncHeld => {
                 let k = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(rt.sync_held.call_target(), &[RtArg::Mutator, RtArg::Val(k)]))
+                Ok(self.call_rt_out(
+                    rt[RtImport::SyncHeld].call_target(),
+                    &[RtArg::Mutator, RtArg::Val(k)],
+                ))
             }
             AllocHeapOp::ArrayFilled => {
                 let len = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
@@ -7219,7 +6749,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let elem_ty_val =
                     self.eval_ty_template_val(&elem_tmpl, "AllocHeapOp::ArrayFilled")?;
                 Ok(self.call_rt_out(
-                    self.symbols.runtime.array_filled.call_target(),
+                    self.symbols.runtime[RtImport::ArrayFilled].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(len),
@@ -7231,7 +6761,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::MapEntries => {
                 let m = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.map_entries.call_target(),
+                    rt[RtImport::MapEntries].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m)],
                 ))
             }
@@ -7239,14 +6769,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
                 Ok(self.call_rt_out(
-                    rt.map_entry_at.call_target(),
+                    rt[RtImport::MapEntryAt].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Raw(idx)],
                 ))
             }
             AllocHeapOp::DeepCopy => {
                 let v = self.heap_arg(name, args, 0)?;
-                let res =
-                    self.call_rt_out(rt.deep_copy.call_target(), &[RtArg::Mutator, RtArg::Val(v)]);
+                let res = self.call_rt_out(
+                    rt[RtImport::DeepCopy].call_target(),
+                    &[RtArg::Mutator, RtArg::Val(v)],
+                );
                 self.emit_exception_check(unwind);
                 Ok(res)
             }
@@ -7271,7 +6803,7 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutHeapOp::ArrayClear => {
                 let a = self.heap_arg(name, args, 0)?;
                 self.call_rt_void(
-                    rt.array_clear.call_target(),
+                    rt[RtImport::ArrayClear].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a)],
                 );
                 Ok(self.null_val())
@@ -7280,19 +6812,22 @@ impl<'a> FuncLowerer<'a, '_> {
                 let a = self.heap_arg(name, args, 0)?;
                 let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
                 Ok(self.call_rt_out(
-                    rt.array_remove_at.call_target(),
+                    rt[RtImport::ArrayRemoveAt].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a), RtArg::Raw(idx)],
                 ))
             }
             InPlaceMutHeapOp::MapClear => {
                 let m = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(rt.map_clear.call_target(), &[RtArg::Mutator, RtArg::Val(m)]);
+                self.call_rt_void(
+                    rt[RtImport::MapClear].call_target(),
+                    &[RtArg::Mutator, RtArg::Val(m)],
+                );
                 Ok(self.null_val())
             }
             InPlaceMutHeapOp::BytesSort => {
                 let b = self.heap_arg(name, args, 0)?;
                 self.call_rt_void(
-                    rt.bytes_sort.call_target(),
+                    rt[RtImport::BytesSort].call_target(),
                     &[RtArg::Mutator, RtArg::Val(b)],
                 );
                 Ok(self.null_val())
@@ -7300,7 +6835,7 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutHeapOp::FutureCancel => {
                 let f = self.heap_arg(name, args, 0)?;
                 let res = self.call_rt_scalar(
-                    rt.future_cancel.call_target(),
+                    rt[RtImport::FutureCancel].call_target(),
                     &[RtArg::Mutator, RtArg::Val(f)],
                 );
                 Ok(self.bool_val(res))
@@ -7308,7 +6843,7 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutHeapOp::CancelTokenCancel => {
                 let t = self.heap_arg(name, args, 0)?;
                 let count = self.call_rt_scalar(
-                    rt.cancel_token_cancel.call_target(),
+                    rt[RtImport::CancelTokenCancel].call_target(),
                     &[RtArg::Mutator, RtArg::Val(t)],
                 );
                 Ok(self.int_val(count))
@@ -7316,28 +6851,32 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutHeapOp::PermitRelease => {
                 let p = self.heap_arg(name, args, 0)?;
                 self.call_rt_void(
-                    rt.permit_release.call_target(),
+                    rt[RtImport::PermitRelease].call_target(),
                     &[RtArg::Mutator, RtArg::Val(p)],
                 );
                 Ok(self.null_val())
             }
             InPlaceMutHeapOp::SyncExit => {
                 let k = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(rt.sync_exit.call_target(), &[RtArg::Mutator, RtArg::Val(k)]);
+                self.call_rt_void(
+                    rt[RtImport::SyncExit].call_target(),
+                    &[RtArg::Mutator, RtArg::Val(k)],
+                );
                 Ok(self.null_val())
             }
             InPlaceMutHeapOp::PreserveErrorContext => {
                 let s = self.heap_arg(name, args, 0)?;
                 let d = self.heap_arg(name, args, 1)?;
                 self.call_rt_void(
-                    rt.preserve_error_context.call_target(),
+                    rt[RtImport::PreserveErrorContext].call_target(),
                     &[RtArg::Mutator, RtArg::Val(s), RtArg::Val(d)],
                 );
                 Ok(self.null_val())
             }
             InPlaceMutHeapOp::CleanupBegin => {
                 let o = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.cleanup_begin.call_target(), &[RtArg::Val(o)]);
+                let b =
+                    self.call_rt_scalar(rt[RtImport::CleanupBegin].call_target(), &[RtArg::Val(o)]);
                 Ok(self.bool_val(b))
             }
         }
@@ -7379,9 +6918,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
             let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns
-                .ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let before = ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_acquire(true),
+                AtomicRmwOp::Or,
+                flags_addr,
+                lock_bit,
+            );
             let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
             ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -7412,14 +6955,24 @@ impl<'a> FuncLowerer<'a, '_> {
                 .iadd_imm_s(ap, i64::try_from(ARRAY_SIZE - 1).unwrap());
             ns.emit_card_mark(last_byte);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(merge_bb, &[popped.as_block_arg()]);
 
             ns.switch_to_block(empty_bb);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             let zero = ns.ins().iconst(types::I64, 0);
             let null = ns.pack_val(zero, zero);
             ns.ins().jump(merge_bb, &[null.as_block_arg()]);
@@ -7431,7 +6984,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(slow_bb);
         let slow_val = self.call_rt_out(
-            self.symbols.runtime.array_pop.call_target(),
+            self.symbols.runtime[RtImport::ArrayPop].call_target(),
             &[RtArg::Mutator, RtArg::Val(arr_val)],
         );
         self.builder
@@ -7453,11 +7006,12 @@ impl<'a> FuncLowerer<'a, '_> {
     /// before the writes for readers that test the bit (the map readers in
     /// `ops.rs`), and nothing reads an array's lock bit. Array readers take
     /// the 128-bit length and storage snapshot, which the publication store
-    /// orders after the element store. Taking and releasing the lock are
-    /// read-modify-writes at least as strong as the runtime's acquire and
-    /// release. No collection can run between the first load and the release
-    /// (`no_safepoint`), so the lock is never held where the collector looks
-    /// for it.
+    /// orders after the element store. Taking the lock is an acquire
+    /// read-modify-write and releasing it a release one, as in the runtime's
+    /// `try_lock` and `unlock` (`ldsetab` and `ldclrlb` with `FEAT_LSE`; a
+    /// sequentially consistent loop elsewhere). No collection can run between
+    /// the first load and the release (`no_safepoint`), so the lock is never
+    /// held where the collector looks for it.
     ///
     /// Element writes take no lock (`emit_array_set_fast`), so one can race
     /// with this push. Such a writer stores below the length it snapshotted.
@@ -7472,9 +7026,15 @@ impl<'a> FuncLowerer<'a, '_> {
     /// array's cards, unlike the runtime's: a card must be dirty when an
     /// object on it points into the nursery, and the publication stores the
     /// storage pointer the array already holds, so it adds no such pointer.
-    fn emit_array_push(&mut self, arr_val: GcVal, val: GcVal) -> GcVal {
+    /// An unboxed `int`, `float` or `bool` is stored without the publication
+    /// barrier and the card mark: it points to nothing, so there is no earlier
+    /// write to publish before it and no pointer for a card to record.
+    fn emit_array_push(&mut self, arr_val: GcVal, val: LoweredVal) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
         const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+
+        let may_be_object = matches!(val, LoweredVal::Boxed(_));
+        let val = self.box_lowered_val(val);
 
         let (slow_bb, merge_bb, merge_len) = self.no_safepoint(|ns| {
             let mem = MemFlagsData::trusted();
@@ -7497,9 +7057,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
             let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns
-                .ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let before = ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_acquire(true),
+                AtomicRmwOp::Or,
+                flags_addr,
+                lock_bit,
+            );
             let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
             ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -7526,21 +7090,35 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(storage, i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap());
             let slot = ns.ins().iadd(data, byte_off);
-            ns.store_value_atomic(slot, 0, val);
+            if may_be_object {
+                ns.store_value_atomic(slot, 0, val);
+            } else {
+                ns.store_scalar_atomic(slot, val);
+            }
             let new_len = ns.ins().iadd_imm_s(len, 1);
             let published = ns.ins().iconcat(new_len, storage);
             ns.ins()
                 .atomic_store(mem.with_relaxed(true), published, len_addr);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(merge_bb, &[new_len.into()]);
 
             // Growth allocates, which the runtime does with the lock released.
             ns.switch_to_block(full_bb);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(slow_bb, &[]);
 
             (slow_bb, merge_bb, merge_len)
@@ -7548,7 +7126,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(slow_bb);
         let slow_len = self.call_rt_scalar(
-            self.symbols.runtime.array_push.call_target(),
+            self.symbols.runtime[RtImport::ArrayPush].call_target(),
             &[RtArg::Mutator, RtArg::Val(arr_val), RtArg::Val(val)],
         );
         self.builder.ins().jump(merge_bb, &[slow_len.into()]);
@@ -7569,12 +7147,12 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutAllocHeapOp::ArrayPush => {
                 let arr = self.heap_arg(name, args, 0)?;
                 let val = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_array_push(arr, val))
+                Ok(self.emit_array_push(arr, LoweredVal::Boxed(val)))
             }
             InPlaceMutAllocHeapOp::SyncEnter => {
                 let k = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.sync_enter.call_target(),
+                    rt[RtImport::SyncEnter].call_target(),
                     &[RtArg::Mutator, RtArg::Val(k)],
                 ))
             }
@@ -7582,7 +7160,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let s = self.heap_arg(name, args, 0)?;
                 let permit_cls = self.optional_class_ptr(self.reach.concurrency_types.permit_class);
                 Ok(self.call_rt_out(
-                    rt.semaphore_admit.call_target(),
+                    rt[RtImport::SemaphoreAdmit].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(permit_cls), RtArg::Val(s)],
                 ))
             }
@@ -7624,7 +7202,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::StringFromUtf8 => {
                 let b = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.string_from_utf8.call_target(),
+                    rt[RtImport::StringFromUtf8].call_target(),
                     &[RtArg::Mutator, RtArg::Val(b)],
                 ))
             }
@@ -7632,7 +7210,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let a = self.heap_arg(name, args, 0)?;
                 let s = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.array_join.call_target(),
+                    rt[RtImport::ArrayJoin].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(s)],
                     unwind,
                 ))
@@ -7641,7 +7219,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_has.call_target(),
+                    rt[RtImport::MapHas].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7650,7 +7228,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_null.call_target(),
+                    rt[RtImport::MapGetOrNull].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7659,7 +7237,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get.call_target(),
+                    rt[RtImport::MapGet].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7670,7 +7248,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let key = self.heap_arg(name, args, 1)?;
                 let val = self.heap_arg(name, args, 2)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_set.call_target(),
+                    rt[RtImport::MapSet].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(map),
@@ -7684,7 +7262,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_remove.call_target(),
+                    rt[RtImport::MapRemove].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7692,7 +7270,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::BytesZeroes => {
                 let size = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
                 Ok(self.call_rt_out(
-                    rt.bytes_zeroes.call_target(),
+                    rt[RtImport::BytesZeroes].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(size)],
                 ))
             }
@@ -7709,7 +7287,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
+                    rt[RtImport::JsonParse].call_target(),
                     &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(aliased), ty_arg],
                     unwind,
                 ))
@@ -7733,7 +7311,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().iconst(types::I64, 0)
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
+                    rt[RtImport::JsonStringify].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7758,7 +7336,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
+                    rt[RtImport::JsonFrom].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7774,7 +7352,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let zero = self.builder.ins().iconst(types::I64, 0);
                 let one = self.builder.ins().iconst(types::I64, 1);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
+                    rt[RtImport::JsonFrom].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(v),
@@ -7799,7 +7377,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let skip_top = self.builder.ins().iconst(types::I64, 0);
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
+                    rt[RtImport::JsonTo].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(j),
@@ -7820,7 +7398,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
                 };
                 Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
+                    rt[RtImport::JsonTo].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(j),
@@ -7835,14 +7413,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cap = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
                 let sem_cls = self.optional_class_ptr(self.reach.concurrency_types.semaphore_class);
                 Ok(self.call_rt_out(
-                    rt.semaphore_new.call_target(),
+                    rt[RtImport::SemaphoreNew].call_target(),
                     &[RtArg::Mutator, RtArg::Raw(sem_cls), RtArg::Raw(cap)],
                 ))
             }
             FallibleHeapOp::ToStringDefault => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string_default.call_target(),
+                    rt[RtImport::ValueToStringDefault].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7850,14 +7428,14 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::StackTraceToString => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.stack_trace_to_string.call_target(),
+                    rt[RtImport::StackTraceToString].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                 ))
             }
             FallibleHeapOp::ErrorContextToString => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.error_context_to_string.call_target(),
+                    rt[RtImport::ErrorContextToString].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7865,7 +7443,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ToStringPrimitive => {
                 let v = self.heap_arg(name, args, 0)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string.call_target(),
+                    rt[RtImport::ValueToString].call_target(),
                     &[RtArg::Mutator, RtArg::Val(v)],
                     unwind,
                 ))
@@ -7874,7 +7452,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let l = self.heap_arg(name, args, 0)?;
                 let r = self.heap_arg(name, args, 1)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.value_eq.call_target(),
+                    rt[RtImport::ValueEq].call_target(),
                     &[RtArg::Mutator, RtArg::Val(l), RtArg::Val(r)],
                     unwind,
                 ))
@@ -7884,7 +7462,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let item = self.heap_arg(name, args, 1)?;
                 let idx = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
                 let new_len = self.call_rt_scalar(
-                    rt.array_insert.call_target(),
+                    rt[RtImport::ArrayInsert].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(a),
@@ -7900,7 +7478,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let count = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
                 let repl = self.heap_arg(name, args, 3)?;
                 self.call_rt_void(
-                    rt.array_splice.call_target(),
+                    rt[RtImport::ArraySplice].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Val(a),
@@ -7916,7 +7494,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let k = self.heap_arg(name, args, 1)?;
                 let d = self.heap_arg(name, args, 2)?;
                 Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_insert.call_target(),
+                    rt[RtImport::MapGetOrInsert].call_target(),
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k), RtArg::Val(d)],
                     unwind,
                 ))
@@ -7924,7 +7502,7 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::ArrayPrimitiveSort => {
                 let a = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(
-                    rt.array_primitive_sort.call_target(),
+                    rt[RtImport::ArrayPrimitiveSort].call_target(),
                     &[RtArg::Mutator, RtArg::Val(a)],
                 ))
             }
@@ -7935,7 +7513,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let compare_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.compare_iface);
                 Ok(self.emit_resumable_op_loop(
-                    rt.compare_structural_default.call_target(),
+                    rt[RtImport::CompareStructuralDefault].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(ordering_enum),
@@ -7954,7 +7532,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let equals_iface =
                     self.load_optional_interface_ptr(self.reach.ops_types.equals_iface);
                 Ok(self.emit_resumable_op_loop(
-                    rt.hash_structural_default.call_target(),
+                    rt[RtImport::HashStructuralDefault].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(hasher_iface),
@@ -7989,7 +7567,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
                 }
                 Ok(self.emit_resumable_op_loop(
-                    rt.dispatch_binary_op.call_target(),
+                    rt[RtImport::DispatchBinaryOp].call_target(),
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(op_ifaces_ptr),
@@ -8014,12 +7592,12 @@ impl<'a> FuncLowerer<'a, '_> {
         let rt = &self.symbols.runtime;
         match sub {
             SuspendHeapOp::TaskReport => {
-                self.call_rt_void(rt.task_report.call_target(), &[RtArg::Mutator]);
+                self.call_rt_void(rt[RtImport::TaskReport].call_target(), &[RtArg::Mutator]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }
             SuspendHeapOp::TaskStack => {
-                self.call_rt_void(rt.task_stack.call_target(), &[RtArg::Mutator]);
+                self.call_rt_void(rt[RtImport::TaskStack].call_target(), &[RtArg::Mutator]);
                 self.emit_exception_check(unwind);
                 Ok(self.null_val())
             }
@@ -8030,7 +7608,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let idx_val = self.call_rt_pair(
-                    rt.await_any.call_target(),
+                    rt[RtImport::AwaitAny].call_target(),
                     &[RtArg::Val(a), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8043,7 +7621,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let res = self.call_rt_pair(
-                    rt.sync_atomic_wait.call_target(),
+                    rt[RtImport::SyncAtomicWait].call_target(),
                     &[RtArg::Val(t), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8056,7 +7634,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let res = self.call_rt_pair(
-                    rt.semaphore_wait_permit.call_target(),
+                    rt[RtImport::SemaphoreWaitPermit].call_target(),
                     &[RtArg::Val(h), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8069,7 +7647,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let res = self.call_rt_pair(
-                    rt.sleep.call_target(),
+                    rt[RtImport::Sleep].call_target(),
                     &[RtArg::Val(d), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8081,7 +7659,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 self.call_rt_void(
-                    rt.collect_garbage.call_target(),
+                    rt[RtImport::CollectGarbage].call_target(),
                     &[RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8218,18 +7796,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
                 // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
                 // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
-                let native_rt = self
+                let async_await = self
                     .symbols
                     .runtime
-                    .native_abi
-                    .as_ref()
+                    .get(RtImport::AsyncAwait)
                     .expect("native_abi runtime symbols declared");
                 let shielded_imm = self
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(self.current_block_shielded));
                 let res_val = self.call_rt_pair(
-                    native_rt.async_await.call_target(),
+                    async_await.call_target(),
                     &[RtArg::Raw(op_ptr), RtArg::Raw(shielded_imm)],
                 );
                 self.emit_exception_check(unwind);
@@ -8266,10 +7843,4 @@ impl<'a> FuncLowerer<'a, '_> {
         argv.extend_from_slice(checked_targs);
         Ok(argv)
     }
-}
-
-struct PlainSpawnMatch {
-    body_operand: Operand,
-    future_ty_template: Option<TyTemplate>,
-    skip_stmts: Vec<usize>,
 }
