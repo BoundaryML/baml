@@ -64,6 +64,14 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_bound_method: RuntimeCallSpec,
     pub safepoint_or_overflow: RuntimeCallSpec,
     pub safepoint_poll: RuntimeCallSpec,
+    /// Local `PreserveAll` stub that loop back edges call when a safepoint is
+    /// requested: it calls `safepoint_poll` and yields if asked to. Because it
+    /// clobbers no register, a loop's values stay in registers across it.
+    pub safepoint_poll_slow: CraneliftFuncId,
+    /// Local `PreserveAll` stub that function prologues call when the stack
+    /// limit check trips: it calls `safepoint_or_overflow` and yields if asked
+    /// to, so arguments stay in their registers across it.
+    pub safepoint_or_overflow_slow: CraneliftFuncId,
     pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
@@ -261,6 +269,17 @@ impl RuntimeFuncs {
         let i8_t = types::I8;
         let f64_t = types::F64;
 
+        let safepoint_poll_slow = module.declare_function(
+            "__baml_safepoint_poll_slow",
+            Linkage::Local,
+            &safepoint_slow_sig(),
+        )?;
+        let safepoint_or_overflow_slow = module.declare_function(
+            "__baml_safepoint_or_overflow_slow",
+            Linkage::Local,
+            &safepoint_slow_sig(),
+        )?;
+
         // Naked `return_to_scheduler` stubs: NEVER wrapped in anchor stubs so
         // SwitchFrame sits directly below the compiled BAML caller frame!
         let yield_task = decl_raw(module, c_conv, "baml_rt_yield", &[], &[], false)?;
@@ -367,6 +386,8 @@ impl RuntimeFuncs {
             )?,
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
+            safepoint_poll_slow,
+            safepoint_or_overflow_slow,
             driver_resume: decl(
                 "baml_rt_driver_resume",
                 &[p, p, p, p, p, p, p, p],
@@ -1038,6 +1059,14 @@ pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
     let mut sig = Signature::new(c_conv);
     sig.params.push(AbiParam::new(types::I64));
     sig.params.push(AbiParam::new(types::I64));
+    sig
+}
+
+/// `fn(mutator)` with every register preserved, for
+/// [`RuntimeFuncs::safepoint_poll_slow`] and [`RuntimeFuncs::safepoint_or_overflow_slow`].
+pub(crate) fn safepoint_slow_sig() -> Signature {
+    let mut sig = Signature::new(CallConv::PreserveAll);
+    sig.params.push(c_abi_param(types::I64));
     sig
 }
 

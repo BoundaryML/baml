@@ -43,6 +43,8 @@ enum CompileJob {
     ClassHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, usize),
     CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
+    SafepointPollSlow,
+    SafepointOrOverflowSlow,
     CMain,
 }
 
@@ -344,6 +346,16 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
+    jobs.push(ScheduledJob {
+        cl_func_id: symbols.runtime.safepoint_poll_slow,
+        weight: 1,
+        job: CompileJob::SafepointPollSlow,
+    });
+    jobs.push(ScheduledJob {
+        cl_func_id: symbols.runtime.safepoint_or_overflow_slow,
+        weight: 1,
+        job: CompileJob::SafepointOrOverflowSlow,
+    });
     if let Some((main_fn, _)) = symbols.c_main_fn {
         jobs.push(ScheduledJob {
             cl_func_id: main_fn,
@@ -443,6 +455,20 @@ pub(crate) fn compile_program_with_isa_overrides(
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
                     }
+                    CompileJob::SafepointPollSlow => trampoline::build_safepoint_slow(
+                        &symbols,
+                        symbols.runtime.safepoint_poll_slow,
+                        &symbols.runtime.safepoint_poll,
+                        fb_ctx,
+                        frontend_config,
+                    ),
+                    CompileJob::SafepointOrOverflowSlow => trampoline::build_safepoint_slow(
+                        &symbols,
+                        symbols.runtime.safepoint_or_overflow_slow,
+                        &symbols.runtime.safepoint_or_overflow,
+                        fb_ctx,
+                        frontend_config,
+                    ),
                     CompileJob::CMain => {
                         trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
                     }

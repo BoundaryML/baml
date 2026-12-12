@@ -2003,7 +2003,9 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Combined function-prologue stack-limit & Stop-The-World safepoint check:
-    /// `if fp < worker.stack_limit` (unsigned) -> cold call `baml_rt_safepoint_or_overflow`.
+    /// `if fp < worker.stack_limit` (unsigned) -> cold call of the `PreserveAll` stub
+    /// `__baml_safepoint_or_overflow_slow`, which calls `baml_rt_safepoint_or_overflow`
+    /// and yields when asked to, so the arguments keep their registers across it.
     ///
     /// Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
     /// `fp < stack_limit` is false. Poisoning `stack_limit = usize::MAX` triggers
@@ -2026,23 +2028,11 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(tripped, slow_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(slow_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_or_overflow.call_target(),
+        self.call_rt_void(
+            self.symbols.runtime.safepoint_or_overflow_slow,
             &[RtArg::Mutator],
         );
         self.emit_exception_check(None);
-        let do_yield = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
-        let yield_bb = self.builder.create_block();
-        self.builder.set_cold_block(yield_bb);
-        self.builder
-            .ins()
-            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2052,9 +2042,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// tests the sign bit of `worker.stack_limit` (`limit < 0` signed -> cold call
     /// `baml_rt_safepoint_poll`). Poisoning `stack_limit = usize::MAX` sets bit 63
     /// without disturbing positive user-space stack limits, and `baml_rt_safepoint_poll`
-    /// never throws `StackOverflow`. If cooperative preemption was requested, the cold
-    /// block calls naked `baml_rt_yield()` directly from compiled code (zero Rust frames
-    /// on `BexTaskStack`).
+    /// never throws `StackOverflow`. The cold block calls the `PreserveAll` stub
+    /// `__baml_safepoint_poll_slow`, which also yields when cooperative preemption was
+    /// requested, so values live across the back edge keep their registers.
     fn emit_backedge_safepoint_poll(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
@@ -2077,58 +2067,23 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(poisoned, poll_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(poll_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_poll.call_target(),
-            &[RtArg::Mutator],
-        );
-        let do_yield = self
-            .builder
-            .ins()
-            .icmp_imm_s(IntCC::NotEqual, should_yield, 0);
-        let yield_bb = self.builder.create_block();
-        self.builder.set_cold_block(yield_bb);
-        self.builder
-            .ins()
-            .brif(do_yield, yield_bb, &[], cont_bb, &[]);
-
-        self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt_void(self.symbols.runtime.safepoint_poll_slow, &[RtArg::Mutator]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Returns `(target_block, deferred_trampoline)` for edge `(cur_bb -> target_bb)`.
-    ///
-    /// When `(cur_bb, target_bb)` is a call-free loop backedge, allocates an
-    /// intermediate trampoline block without switching away from the still-unfilled
-    /// current block; the caller MUST invoke [`Self::fill_backedge_trampoline`]
-    /// immediately after emitting the current block's terminating branch.
-    fn edge_target_block(
-        &mut self,
-        cur_bb: usize,
-        target_bb: usize,
-    ) -> (ir::Block, Option<(ir::Block, ir::Block)>) {
-        let dest = self.blocks[target_bb];
-        if !self
-            .safepoints
-            .backedge_poll_edges
-            .contains(&(cur_bb, target_bb))
-        {
-            return (dest, None);
-        }
-        let tramp_bb = self.builder.create_block();
-        (tramp_bb, Some((tramp_bb, dest)))
-    }
-
-    /// Populates a deferred backedge safepoint trampoline block created by
-    /// [`Self::edge_target_block`]. Must be called only after the current block
-    /// has been terminated.
-    fn fill_backedge_trampoline(&mut self, tramp: Option<(ir::Block, ir::Block)>) {
-        if let Some((tramp_bb, dest)) = tramp {
-            self.builder.switch_to_block(tramp_bb);
+    /// Polls once at the end of `cur_bb`, before its terminator, when any of
+    /// `succs` closes a loop. Polling in the latch keeps the back edge a plain
+    /// branch to the loop header; the extra poll on a loop's exit edge is
+    /// harmless.
+    fn emit_poll_if_backedge(&mut self, cur_bb: usize, succs: &[BlockId]) {
+        if succs.iter().any(|succ| {
+            self.safepoints
+                .backedge_poll_edges
+                .contains(&(cur_bb, succ.0))
+        }) {
             self.emit_backedge_safepoint_poll();
-            self.builder.ins().jump(dest, &[]);
         }
     }
 
@@ -2167,6 +2122,13 @@ impl<'a> FuncLowerer<'a, '_> {
         let exc_bb = self.builder.create_block();
         let cont_bb = self.builder.create_block();
         self.builder.set_cold_block(exc_bb);
+        if self
+            .builder
+            .current_block()
+            .is_some_and(|b| self.builder.func.layout.is_cold(b))
+        {
+            self.builder.set_cold_block(cont_bb);
+        }
         self.builder.ins().brif(is_exc, exc_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(exc_bb);
@@ -4919,14 +4881,15 @@ impl<'a> FuncLowerer<'a, '_> {
                 then_block,
                 else_block,
             } => {
+                self.emit_poll_if_backedge(cur_bb, &[*then_block, *else_block]);
                 let is_true = self.eval_operand_bool_i8(condition, block_unwind)?;
-                let (then_dest, then_tramp) = self.edge_target_block(cur_bb, then_block.0);
-                let (else_dest, else_tramp) = self.edge_target_block(cur_bb, else_block.0);
-                self.builder
-                    .ins()
-                    .brif(is_true, then_dest, &[], else_dest, &[]);
-                self.fill_backedge_trampoline(then_tramp);
-                self.fill_backedge_trampoline(else_tramp);
+                self.builder.ins().brif(
+                    is_true,
+                    self.blocks[then_block.0],
+                    &[],
+                    self.blocks[else_block.0],
+                    &[],
+                );
             }
             Terminator::NarrowBind {
                 source,
@@ -4935,24 +4898,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 then_block,
                 else_block,
             } => {
+                self.emit_poll_if_backedge(cur_bb, &[*then_block, *else_block]);
                 let src_val = self.lower_operand(source, block_unwind)?;
                 let matched = self.emit_type_test_bool(src_val, test)?;
                 let bind_bb = self.builder.create_block();
-                let (else_dest, else_tramp) = self.edge_target_block(cur_bb, else_block.0);
                 self.builder
                     .ins()
-                    .brif(matched, bind_bb, &[], else_dest, &[]);
-                self.fill_backedge_trampoline(else_tramp);
+                    .brif(matched, bind_bb, &[], self.blocks[else_block.0], &[]);
 
                 self.builder.switch_to_block(bind_bb);
                 self.write_local_boxed(*destination, src_val);
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, then_block.0))
-                {
-                    self.emit_backedge_safepoint_poll();
-                }
                 self.builder.ins().jump(self.blocks[then_block.0], &[]);
             }
             Terminator::Switch {
@@ -4961,6 +4916,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 otherwise,
                 ..
             } => {
+                let succs: Vec<BlockId> = arms
+                    .iter()
+                    .map(|&(_, target)| target)
+                    .chain([*otherwise])
+                    .collect();
+                self.emit_poll_if_backedge(cur_bb, &succs);
                 let disc_i64 = self.eval_operand_i64(discriminant, block_unwind)?;
 
                 for &(key, target_bb) in arms {
@@ -4973,17 +4934,10 @@ impl<'a> FuncLowerer<'a, '_> {
                         .ins()
                         .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
                     let next_bb = self.builder.create_block();
-                    let (arm_dest, arm_tramp) = self.edge_target_block(cur_bb, target_bb.0);
-                    self.builder.ins().brif(eq, arm_dest, &[], next_bb, &[]);
-                    self.fill_backedge_trampoline(arm_tramp);
+                    self.builder
+                        .ins()
+                        .brif(eq, self.blocks[target_bb.0], &[], next_bb, &[]);
                     self.builder.switch_to_block(next_bb);
-                }
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, otherwise.0))
-                {
-                    self.emit_backedge_safepoint_poll();
                 }
                 self.builder.ins().jump(self.blocks[otherwise.0], &[]);
             }
