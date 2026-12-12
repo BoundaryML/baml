@@ -1193,7 +1193,7 @@ mod aarch64_bridges {
             //   prev = worker.anchor_head, stop_fp = x29,
             //   anchor_sp = 0, anchor_pc = 0, anchor_fp = x29 (== stop_fp)
             // Setting anchor_fp == stop_fp ensures both `walk_compiled_segment`
-            // (0 iterations) and re-entrant `push_anchor_segment` (sees non-zero
+            // (0 iterations) and re-entrant `EntryFrame::enter` (sees non-zero
             // anchor_fp) never walk Rust frames inside this root task.
             "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
             "str x9, [sp, #16]",
@@ -1462,7 +1462,7 @@ mod x86_64_sysv_bridges {
             //   prev = worker.anchor_head, stop_fp = rbp,
             //   anchor_sp = 0, anchor_pc = 0, anchor_fp = rbp (== stop_fp)
             // Setting anchor_fp == stop_fp ensures both `walk_compiled_segment`
-            // (0 iterations) and re-entrant `push_anchor_segment` (sees non-zero
+            // (0 iterations) and re-entrant `EntryFrame::enter` (sees non-zero
             // anchor_fp) never walk Rust frames inside this root task.
             "sub rsp, 48",
             "mov r10, [rdi + {ANCHOR_HEAD_OFF}]",
@@ -1940,7 +1940,7 @@ pub fn alloc_rust_task_closure(
 /// Wraps a [`RustTaskTrampolineFn`] for both compiled-BAML callers (via
 /// `lower_indirect_call`) and spawned-task roots (via `baml_rt_task_boot_trampoline`).
 ///
-/// Protocol (matching `baml_cranelift`'s `push_anchor_segment` / `pop_anchor_segment`
+/// Protocol (matching `baml_cranelift`'s `EntryFrame::enter` / `EntryFrame::exit`
 /// and `build_anchor_stub`'s `rust_depth` tracking):
 /// 1. Standard frame prologue (`[fp + 0] = caller_fp`, `[fp + 8] = caller_pc`,
 ///    `fp + 16 = caller_sp`) so compiled-caller capture matches `build_anchor_stub`.

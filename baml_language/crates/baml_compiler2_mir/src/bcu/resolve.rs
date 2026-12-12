@@ -475,11 +475,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
         })
     }
 
-    /// Borrow the underlying [`BcuModule`].
-    pub fn module(&self) -> &'a BcuModule {
-        self.module
-    }
-
     /// Resolve a [`DepSlot`] to its bound [`SourceRoot`].
     pub fn resolve_slot(&self, slot: DepSlot) -> Option<SourceRoot> {
         self.slot_roots.get(slot.0 as usize).copied()
@@ -596,64 +591,6 @@ impl<'a, 'db> BcuResolver<'a, 'db> {
     /// Resolve a [`FuncKey`] to its [`ResolvedFunc`].
     pub fn resolve_func_key(&self, key: &FuncKey) -> Option<ResolvedFunc<'db>> {
         resolve_func_key_with(self, |slot| self.resolve_slot(slot), key)
-    }
-
-    // ── Fallible type reverse-mapping helpers ───────────────────────────────
-
-    pub fn try_resolve_runtime_ty(
-        &self,
-        ty: &bcu_mir::RuntimeTy,
-    ) -> Option<baml_type::RuntimeTy<DeclName>> {
-        let mut missing = false;
-        let mapped = ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id).unwrap_or_else(|| {
-                missing = true;
-                DeclName::in_root(self.root, Vec::new(), Name::new("<unresolved>"))
-            })
-        });
-        (!missing).then_some(mapped)
-    }
-
-    pub fn try_resolve_realized_ty(
-        &self,
-        ty: &bcu_mir::RealizedTy,
-    ) -> Option<baml_type::RealizedTy<DeclName>> {
-        let mut missing = false;
-        let mapped = ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id).unwrap_or_else(|| {
-                missing = true;
-                DeclName::in_root(self.root, Vec::new(), Name::new("<unresolved>"))
-            })
-        });
-        (!missing).then_some(mapped)
-    }
-
-    pub fn try_resolve_template(
-        &self,
-        ty: &bcu_mir::TyTemplate,
-    ) -> Option<baml_type::TyTemplate<DeclName>> {
-        let mut missing = false;
-        let mapped = ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id).unwrap_or_else(|| {
-                missing = true;
-                DeclName::in_root(self.root, Vec::new(), Name::new("<unresolved>"))
-            })
-        });
-        (!missing).then_some(mapped)
-    }
-
-    pub fn try_resolve_template_interface(
-        &self,
-        iface: &bcu_mir::TyTemplateInterface,
-    ) -> Option<baml_type::TyTemplateInterface<DeclName>> {
-        let mut missing = false;
-        let mapped = iface.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id).unwrap_or_else(|| {
-                missing = true;
-                DeclName::in_root(self.root, Vec::new(), Name::new("<unresolved>"))
-            })
-        });
-        (!missing).then_some(mapped)
     }
 }
 

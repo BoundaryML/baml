@@ -38,69 +38,23 @@ use crate::{
     static_meta::WellKnownClass,
 };
 
-/// Allocates a minimal 0-field `ClassKind::RUST` sentinel [`ClassObject`] inside
-/// a dedicated [`bex2_heap_types::PackageArena`] registered on `heap`, used for
-/// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
-fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
-    let cls_size = class_alloc_size(0);
-    let mut sizer = PackageArenaSizer::new();
-    sizer.reserve_unsized_object::<ClassObject>(cls_size);
-    let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
-
-    let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
-    #[allow(clippy::ptr_as_ptr)]
-    let prefix =
-        ptr::slice_from_raw_parts_mut(raw.cast::<TombstoneObject>(), 0) as *mut ClassObject;
-    let cls_ptr = unsafe {
-        write_header(raw, ObjectLayout::Class);
-        (&raw mut (*prefix).field_count).write(0);
-        (&raw mut (*prefix).type_args).write(0);
-        (&raw mut (*prefix).kind).write(ClassKind::RUST);
-        (&raw mut (*prefix).type_tag).write(TypeTag::from_raw(u64::from(TAG_OBJ_GENERIC.raw())));
-        (&raw mut (*prefix).name).write(SharedStr::from("$rust_type"));
-        (&raw mut (*prefix).package).write(None);
-        (&raw mut (*prefix).namespace_path).write(None);
-        (&raw mut (*prefix).docstring).write(None);
-        (&raw mut (*prefix).methods).write(ArenaMap::empty());
-        (&raw mut (*prefix).cleanup).write(None);
-        (&raw mut (*prefix).attrs).write(ClassAttributes {
-            description: None,
-            alias: None,
-            stream_done: false,
-            redact: false,
-            other: (),
-        });
-        (&raw mut (*prefix).rust_payload).write(RustPayloadKind::None);
-        let ptr = ThinPtr::<ClassObject>::from_addr(NonNull::new_unchecked(raw.cast()));
-        builder.register_object_drop(ptr.cast::<Object>());
-        ptr
-    };
-
-    let arena = builder.finish();
-    unsafe { heap.register_owned_arena(arena, None) };
-    cls_ptr
-}
-
-/// Allocates a minimal arena-owned [`ClassObject`] for a [`WellKnownClass`] when
-/// running bare Rust unit tests that did not materialize stdlib metadata.
-fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<ClassObject> {
-    let fields = wk.field_names();
+/// Allocates an arena-owned [`ClassObject`] with no package, docstring,
+/// methods or cleanup inside a dedicated [`bex2_heap_types::PackageArena`]
+/// registered on `heap`, with untyped (`Unknown`) `fields`.
+fn alloc_synthetic_class(
+    heap: &Heap,
+    name: &str,
+    namespace: Option<&str>,
+    kind: ClassKind,
+    type_tag: TypeTag,
+    fields: &[&str],
+) -> ThinPtr<ClassObject> {
     let cls_size = class_alloc_size(fields.len());
     let mut sizer = PackageArenaSizer::new();
     sizer.reserve_unsized_object::<ClassObject>(cls_size);
     let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
 
-    let (ns, name) = wk.baml_path();
-    let mut kind = ClassKind::empty();
-    if wk.is_panic() {
-        kind |= ClassKind::PANIC;
-    }
-    if wk.is_rust() {
-        kind |= ClassKind::RUST;
-    }
-    let field_count = u16::try_from(fields.len()).expect("well-known field count fits in u16");
-    // Synthetic non-colliding nominal tag above `CLASS_BASE`.
-    let synth_tag = TypeTag::from_raw(0x7FFF_FF00 + wk.index() as u64);
+    let field_count = u16::try_from(fields.len()).expect("synthetic field count fits in u16");
 
     let raw = builder.reserve_unsized_slot(cls_size).as_ptr();
     #[allow(clippy::ptr_as_ptr)]
@@ -111,10 +65,11 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
         (&raw mut (*prefix).field_count).write(field_count);
         (&raw mut (*prefix).type_args).write(0);
         (&raw mut (*prefix).kind).write(kind);
-        (&raw mut (*prefix).type_tag).write(synth_tag);
+        (&raw mut (*prefix).type_tag).write(type_tag);
         (&raw mut (*prefix).name).write(SharedStr::from(name));
         (&raw mut (*prefix).package).write(None);
-        (&raw mut (*prefix).namespace_path).write(Some(SharedStr::from(ns)));
+        (&raw mut (*prefix).namespace_path).write(namespace.map(SharedStr::from));
+        (&raw mut (*prefix).docstring).write(None);
         (&raw mut (*prefix).methods).write(ArenaMap::empty());
         (&raw mut (*prefix).cleanup).write(None);
         (&raw mut (*prefix).attrs).write(ClassAttributes {
@@ -154,6 +109,35 @@ fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<
     let arena = builder.finish();
     unsafe { heap.register_owned_arena(arena, None) };
     cls_ptr
+}
+
+/// Allocates the 0-field `ClassKind::RUST` sentinel [`ClassObject`] used for
+/// untyped internal `$rust_type` handles (`alloc_rust_handle(None, ...)`).
+fn alloc_anonymous_rust_class(heap: &Heap) -> ThinPtr<ClassObject> {
+    alloc_synthetic_class(
+        heap,
+        "$rust_type",
+        None,
+        ClassKind::RUST,
+        TypeTag::from_raw(u64::from(TAG_OBJ_GENERIC.raw())),
+        &[],
+    )
+}
+
+/// Allocates a minimal arena-owned [`ClassObject`] for a [`WellKnownClass`] when
+/// running bare Rust unit tests that did not materialize stdlib metadata.
+fn alloc_synthetic_well_known_class(heap: &Heap, wk: WellKnownClass) -> ThinPtr<ClassObject> {
+    let (ns, name) = wk.baml_path();
+    let mut kind = ClassKind::empty();
+    if wk.is_panic() {
+        kind |= ClassKind::PANIC;
+    }
+    if wk.is_rust() {
+        kind |= ClassKind::RUST;
+    }
+    // Synthetic non-colliding nominal tag above `CLASS_BASE`.
+    let synth_tag = TypeTag::from_raw(0x7FFF_FF00 + wk.index() as u64);
+    alloc_synthetic_class(heap, name, Some(ns), kind, synth_tag, wk.field_names())
 }
 
 /// Process-wide callback registered by `bex2_runtime` to trace the intrusive chain
@@ -606,7 +590,7 @@ impl MutatorExt for WorkerRuntimeHeader {
 
 /// Per-OS-thread execution worker: transparent newtype over
 /// [`Mutator<WorkerRuntimeHeader>`] with [`bex2_heap::MutatorHeader`] at
-/// `+0..+32` and [`WorkerRuntimeHeader`] at `+32..`.
+/// `+0..+48` and [`WorkerRuntimeHeader`] at `+48..`.
 #[repr(transparent)]
 pub struct OSWorker(pub Mutator<WorkerRuntimeHeader>);
 
@@ -644,34 +628,20 @@ pub const OS_WORKER_CARD_TABLE_BIAS_OFFSET: usize = MUTATOR_CARD_TABLE_BIAS_OFFS
 const EXT_BASE: usize = offset_of!(Mutator<WorkerRuntimeHeader>, ext);
 pub const OS_WORKER_GLOBALS_PTR_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_ptr);
-pub const OS_WORKER_GLOBALS_LEN_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_len);
 pub const OS_WORKER_THROWN_VALUE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_value);
 pub const OS_WORKER_THROWN_CONTEXT_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_context);
 pub const OS_WORKER_HAS_EXCEPTION_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, has_exception);
-pub const OS_WORKER_ID_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, worker_id);
 pub const OS_WORKER_RUST_DEPTH_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, rust_depth);
 pub const OS_WORKER_CURRENT_TASK_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, current_task);
 pub const OS_WORKER_SCHEDULER_SP_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_sp);
-pub const OS_WORKER_RUNTIME_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, runtime_ptr);
-pub const OS_WORKER_PARK_FLAGS_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, park_flags);
-pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
-pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
 pub const OS_WORKER_HANDLING_CTX_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, handling_ctx);
-pub const OS_WORKER_TRANSFER_TARGET_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_target);
-pub const OS_WORKER_TRANSFER_CTX_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_ctx);
 pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
 
@@ -686,21 +656,13 @@ const _: () = assert!(OS_WORKER_ANCHOR_HEAD_OFFSET == 24);
 // SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
 const _: () = assert!(OS_WORKER_CARD_TABLE_BIAS_OFFSET == 32);
 const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 48);
-const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 56);
 const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 64);
 const _: () = assert!(OS_WORKER_THROWN_CONTEXT_OFFSET == 80);
 const _: () = assert!(OS_WORKER_HAS_EXCEPTION_OFFSET == 96);
-const _: () = assert!(OS_WORKER_ID_OFFSET == 104);
 const _: () = assert!(OS_WORKER_RUST_DEPTH_OFFSET == 108);
 const _: () = assert!(OS_WORKER_CURRENT_TASK_OFFSET == 112);
 const _: () = assert!(OS_WORKER_SCHEDULER_SP_OFFSET == 120);
-const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
-const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
-const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
-const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
 const _: () = assert!(OS_WORKER_HANDLING_CTX_OFFSET == 160);
-const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
-const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
 const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);

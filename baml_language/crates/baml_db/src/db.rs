@@ -1098,11 +1098,6 @@ impl ProjectDatabase {
         self.file_map.get(&canonicalize_lossy(path)).copied()
     }
 
-    /// Get a `FileId` by its path.
-    pub fn path_to_file_id(&self, path: &Path) -> Option<FileId> {
-        self.get_file(path).map(|file| file.file_id(self))
-    }
-
     /// Get the file path for a `FileId`.
     pub fn file_id_to_path(&self, file_id: FileId) -> Option<&PathBuf> {
         self.file_id_to_path.get(&file_id)

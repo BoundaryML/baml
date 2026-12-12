@@ -31,9 +31,11 @@
 
 use std::collections::{HashMap, HashSet};
 
+use baml_bcu::mir::cfg::LoopCfg;
+
 use crate::{
     BasicBlock, BlockId, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, memory, reducible,
+    Terminator, memory,
 };
 
 /// Most statements a loop test may hold and still be copied.
@@ -64,42 +66,10 @@ pub(super) fn rotate_loops(body: &mut MirFunctionBody, arity: usize) {
 }
 
 fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = reducible::reverse_postorder(entry, &succs);
-    if !reducible::has_cycle(&succs, &rpo) {
-        return None;
-    }
-    let idom = reducible::immediate_dominators(entry, &succs, &rpo);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        if b == entry {
-            return false;
-        }
-        b = idom[b];
-    };
-    let mut preds = vec![Vec::new(); body.blocks.len()];
-    for &u in &rpo {
-        for &v in &succs[u] {
-            preds[v].push(u);
-        }
-    }
+    let cfg = LoopCfg::of(body)?;
+    let preds = cfg.predecessors();
 
-    rpo.iter().find_map(|&header| {
+    cfg.rpo.iter().find_map(|&header| {
         let head = &body.blocks[header];
         // The VM lands in a handler with its error slots; a copy would not be
         // a landing.
@@ -109,7 +79,7 @@ fn find_rotation(body: &MirFunctionBody) -> Option<Rotation> {
         let latches: Vec<usize> = preds[header]
             .iter()
             .copied()
-            .filter(|&pred| dominates(header, pred))
+            .filter(|&pred| cfg.dominates(header, pred))
             .collect();
         // Only an unconditional back edge has a jump to save. This is also
         // what stops a rotated loop, whose back edge is the copied branch,
@@ -372,53 +342,21 @@ fn find_hoist(
     arity: usize,
     thread_local: &mut dyn FnMut(&MirFunctionBody, &Place) -> bool,
 ) -> Option<Hoist> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = reducible::reverse_postorder(entry, &succs);
-    if !reducible::has_cycle(&succs, &rpo) {
-        return None;
-    }
-    let idom = reducible::immediate_dominators(entry, &succs, &rpo);
-    let dominates = |a: usize, mut b: usize| loop {
-        if a == b {
-            return true;
-        }
-        if b == entry {
-            return false;
-        }
-        b = idom[b];
-    };
-    let mut preds = vec![Vec::new(); body.blocks.len()];
-    for &u in &rpo {
-        for &v in &succs[u] {
-            preds[v].push(u);
-        }
-    }
+    let cfg = LoopCfg::of(body)?;
+    let preds = cfg.predecessors();
     let defs = super::count_local_defs(body);
     let model = memory::ClobberModel::for_body(body);
 
-    for &header in &rpo {
+    for &header in &cfg.rpo {
         let head = &body.blocks[header];
         // The entry block has no edge to redirect, and a handler is entered
         // by the VM, not through a block placed in front of it.
-        if header == entry || head.landing.is_some() {
+        if header == cfg.entry || head.landing.is_some() {
             continue;
         }
         let (latches, entries): (Vec<usize>, Vec<usize>) = preds[header]
             .iter()
-            .partition(|&&pred| dominates(header, pred));
+            .partition(|&&pred| cfg.dominates(header, pred));
         if latches.is_empty() || entries.is_empty() {
             continue;
         }

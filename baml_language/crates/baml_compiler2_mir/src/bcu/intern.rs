@@ -722,16 +722,6 @@ impl<'db> ModuleInterner<'db> {
         self.local_func_by_loc.get(&loc).copied()
     }
 
-    /// Look up the local [`FuncId`] of a global's initializer in this package.
-    pub fn local_init_id(&self, binding: LetLoc<'db>) -> Option<FuncId> {
-        self.local_init_by_let.get(&binding).copied()
-    }
-
-    /// This package's `$init` [`FuncId`], if any.
-    pub fn init_func(&self) -> Option<FuncId> {
-        self.init_func
-    }
-
     /// Intern a [`SourceFile`] into [`BcuFileId`].
     pub(crate) fn intern_file(&mut self, file: SourceFile) -> BcuFileId {
         let fid = file.file_id(self.db);

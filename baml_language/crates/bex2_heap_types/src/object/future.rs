@@ -39,10 +39,6 @@ const _: () = assert!(::core::mem::offset_of!(FutureObject, task) == 32);
 const _: () = assert!(::core::mem::offset_of!(FutureObject, ty) == 56);
 
 impl FutureObject {
-    pub const fn new(task: *mut OpaqueBexTask) -> Self {
-        Self::with_ty(task, None)
-    }
-
     pub const fn with_ty(task: *mut OpaqueBexTask, ty: Option<ThinPtr<TypeObject>>) -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Future),

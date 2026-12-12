@@ -1,7 +1,4 @@
-use std::{
-    cell::UnsafeCell,
-    ptr::{self, NonNull},
-};
+use std::{cell::UnsafeCell, ptr};
 
 use crate::Value;
 
@@ -56,10 +53,6 @@ impl SharedValue {
         self.0.get_mut()
     }
 
-    pub const fn into_inner(self) -> Value {
-        self.0.into_inner()
-    }
-
     /// A value that nothing else can reach, as a slot.
     #[expect(unsafe_code)]
     pub const fn from_mut(value: &mut Value) -> &mut Self {
@@ -73,19 +66,6 @@ impl SharedValue {
     pub const fn from_mut_slice(values: &mut [Value]) -> &mut [Self] {
         // SAFETY: as in `from_mut`, for each of them.
         unsafe { &mut *(ptr::from_mut(values) as *mut [Self]) }
-    }
-
-    /// The value at `value`, as a slot.
-    ///
-    /// # Safety
-    ///
-    /// For all of `'a`, `value` is a value that is allocated and that is read
-    /// and written only as a slot is.
-    #[expect(unsafe_code)]
-    pub const unsafe fn from_ptr<'a>(value: NonNull<Value>) -> &'a Self {
-        // SAFETY: a slot is a transparent wrapper of a value, and the rest is
-        // the caller's contract.
-        unsafe { value.cast::<Self>().as_ref() }
     }
 
     /// Where the value is, to read or write with no synchronization.

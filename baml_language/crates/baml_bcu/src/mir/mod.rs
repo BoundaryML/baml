@@ -5,8 +5,11 @@
 //! ([`TypeDefId`], [`GlobalId`], [`FuncId`]) and every `baml_base::Span`
 //! replaced by [`BcuSpan`].
 
+pub mod cfg;
 pub mod heap_op;
 pub mod legacy_vm_bridge;
+pub mod memory;
+pub mod visit;
 
 use std::fmt;
 
@@ -14,9 +17,11 @@ use baml_base::{Name, RustDirectives};
 pub use baml_type::{BuiltinKind, CallLayout, ClassCrossing, StructuralInterface};
 use borsh::{BorshDeserialize, BorshSerialize};
 pub use heap_op::{
-    AllocHeapOp, CallHeapOp, FallibleHeapOp, HeapEscapeEffect, HeapEscapeReturn,
-    InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp, SuspendHeapOp,
+    AllocHeapOp, BuiltinEscapeEffect, CallHeapOp, FallibleHeapOp, HeapEscapeEffect,
+    HeapEscapeReturn, InPlaceMutAllocHeapOp, InPlaceMutHeapOp, InlineHeapOp, PureHeapOp,
+    SuspendHeapOp, builtin_escape_effect, builtin_escape_effects,
 };
+pub use visit::{BlockUse, FuncUse, GlobalUse, LocalUse, MirVisitor, MirVisitorMut, PlaceUse};
 
 use crate::ids::{BcuSpan, FuncId, GlobalId, TypeDefId};
 
@@ -838,6 +843,22 @@ pub enum Terminator {
 }
 
 impl Terminator {
+    /// The function a [`Terminator::Call`] names as a constant callee.
+    pub fn direct_callee(&self) -> Option<FuncId> {
+        match self {
+            Terminator::Call {
+                callee:
+                    Operand::Constant(
+                        Constant::Function(func)
+                        | Constant::GenericFunction { func, .. }
+                        | Constant::GlobalInitializer(func),
+                    ),
+                ..
+            } => Some(*func),
+            _ => None,
+        }
+    }
+
     /// Get all successor block IDs.
     pub fn successors(&self) -> Vec<BlockId> {
         match self {
@@ -1181,11 +1202,7 @@ impl Rvalue {
     }
 
     /// Whether an unused evaluation can be erased, including its operand reads.
-    pub fn can_discard(&self) -> bool {
-        self.can_discard_with(|_| false)
-    }
-
-    /// Like [`Self::can_discard`], with a caller-provided bounds-check predicate.
+    /// `in_bounds` decides whether an indexed place is known to be in bounds.
     pub fn can_discard_with(&self, in_bounds: impl Fn(&Place) -> bool) -> bool {
         fn read(place: &Place, in_bounds: &impl Fn(&Place) -> bool) -> bool {
             match place {

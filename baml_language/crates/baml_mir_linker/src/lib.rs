@@ -19,10 +19,8 @@
 //!    CFG cleanup.
 
 mod bind;
-mod memory;
 mod optimize;
 mod order;
-mod reducible;
 mod relocate;
 mod types;
 mod validate;

@@ -797,28 +797,6 @@ impl ClosedInterface {
         ClosedInterface(InferInterface::from_constraint(interface))
     }
 
-    /// A reference assembled from closed parts, TOTAL into the closed
-    /// world: a reference whose every carried type is closed is closed.
-    pub fn new(
-        name: DefaultCompilerHead,
-        generics: Box<[ClosedTy]>,
-        associated_types: Box<[(Name, ClosedTy)]>,
-    ) -> ClosedInterface {
-        ClosedInterface(InferInterface::new(
-            name,
-            generics
-                .into_vec()
-                .into_iter()
-                .map(ClosedTy::into_ty)
-                .collect(),
-            associated_types
-                .into_vec()
-                .into_iter()
-                .map(|(name, ty)| (name, ty.into_ty()))
-                .collect(),
-        ))
-    }
-
     /// The underlying reference.
     pub fn as_reference(&self) -> &InferInterface {
         &self.0

@@ -42,10 +42,6 @@ impl StructuralInterface {
         self.native_methods()[0].0
     }
 
-    pub const fn native_function(self) -> &'static str {
-        self.native_methods()[0].1
-    }
-
     pub const fn native_type_arg_count(self) -> usize {
         match self {
             Self::Equals | Self::Compare => 0,

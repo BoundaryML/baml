@@ -3,47 +3,23 @@
 //! `SmallStringObject` literals, export tables with startup type-pointer
 //! patches, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
+use std::mem::{offset_of, size_of};
+
 use baml_bcu::{
-    FuncId, FuncKey, LocalTypeDecl, TypeDefId, mangle_class_symbol, mangle_enum_symbol,
-    mangle_package_id, mir::TyTemplate,
+    FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
+    mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
-    CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, EXPORT_TABLE_FUNC_COUNT_OFFSET, EXPORT_TABLE_FUNCS_PTR_OFFSET,
-    EXPORT_TABLE_GLOBAL_COUNT_OFFSET, EXPORT_TABLE_GLOBALS_PTR_OFFSET, EXPORT_TABLE_SIZE,
-    EXPORT_TABLE_TYPE_COUNT_OFFSET, EXPORT_TABLE_TYPES_PTR_OFFSET, EXPORT_TABLE_VERSION,
-    EXPORT_TABLE_VERSION_OFFSET, EXPORT_TYPE_PATCH_SIZE, EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET,
-    EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, EXPORTED_FUNC_DOC_LEN_OFFSET, EXPORTED_FUNC_DOC_PTR_OFFSET,
-    EXPORTED_FUNC_NAME_LEN_OFFSET, EXPORTED_FUNC_NAME_PTR_OFFSET, EXPORTED_FUNC_PARAM_COUNT_OFFSET,
-    EXPORTED_FUNC_PARAMS_PTR_OFFSET, EXPORTED_FUNC_RETURN_TY_OFFSET, EXPORTED_FUNC_SIZE,
-    EXPORTED_FUNC_TRAMPOLINE_OFFSET, EXPORTED_GLOBAL_NAME_LEN_OFFSET,
-    EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE, EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
-    EXPORTED_GLOBAL_TY_OFFSET, EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
-    EXPORTED_PARAM_NAME_PTR_OFFSET, EXPORTED_PARAM_SIZE, EXPORTED_PARAM_TY_OFFSET,
-    EXPORTED_TYPE_NAME_LEN_OFFSET, EXPORTED_TYPE_NAME_PTR_OFFSET, EXPORTED_TYPE_SIZE,
-    EXPORTED_TYPE_TY_OFFSET, PACK_DISPATCH_MODE_OFFSET, PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-    PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET, PACK_DISPATCH_SIZE, PACK_DISPATCH_TARGET_COUNT_OFFSET,
-    PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
-    PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PANIC_BIT, SMALL_STRING_HEADER_OFFSET,
-    SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET,
-    STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
-    STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
-    STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
-    STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET, STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET,
-    STATIC_TABLES_FUNC_COUNT_OFFSET, STATIC_TABLES_FUNCS_PTR_OFFSET,
-    STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
-    STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
-    STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
-    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET, STATIC_WELL_KNOWN_NONE,
+    EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch, ExportedFunc, ExportedGlobal,
+    ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
+    PACK_MODE_SUBCOMMANDS, PANIC_BIT, PackDispatch, PackTarget, STATIC_WELL_KNOWN_NONE,
     StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFnParamTypeDesc,
     StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc, StaticInterfaceBoundDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind, StaticParamDesc,
-    StaticProgramMetadata, StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown,
-    UNWIND_TABLE_ENTRIES_PTR_OFFSET, UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE,
-    WellKnownClass, truncate_class_tag,
+    StaticProgramMetadata, StaticRuntimeTables, StaticTypeAliasDesc, StaticTypeDesc,
+    StaticWellKnown, UnwindTable, WellKnownClass, truncate_class_tag,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject, TypeTag};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -52,9 +28,8 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        CompiledFuncId, ReachableSet, TypeKey, format_func_display_name,
-        interface_req_ty_to_type_key, realized_ty_to_type_key, runtime_ty_to_type_key,
-        template_to_type_key,
+        CompiledFuncId, HASHER_FNS, HookKind, ReachableSet, TypeKey, format_func_display_name,
+        interface_req_ty_to_type_key, runtime_ty_to_type_key, template_to_type_key,
     },
     symbols::{ClassHookFuncs, CompiledSymbols},
 };
@@ -69,6 +44,69 @@ pub(crate) struct FuncStackMaps {
     pub sites: Vec<(u32, Vec<u32>)>,
 }
 
+/// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
+/// a `[$T]`.
+macro_rules! at {
+    ($T:ty, $f:ident) => {
+        offset_of!($T, $f)
+    };
+    ($T:ty, $i:expr, $f:ident) => {
+        $i * size_of::<$T>() + offset_of!($T, $f)
+    };
+}
+
+/// A writable `.bss` pointer table populated at startup by
+/// `baml_rt_init_static_metadata` and described by [`StaticRuntimeTables`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RuntimeTable {
+    Classes,
+    Enums,
+    Variants,
+    Interfaces,
+    Types,
+    Funcs,
+    Strings,
+}
+
+impl RuntimeTable {
+    /// Declaration, definition and `StaticRuntimeTables` write order.
+    pub(crate) const ALL: [Self; 7] = [
+        Self::Classes,
+        Self::Enums,
+        Self::Variants,
+        Self::Interfaces,
+        Self::Types,
+        Self::Funcs,
+        Self::Strings,
+    ];
+
+    pub(crate) const fn name(self) -> &'static str {
+        match self {
+            Self::Classes => "classes",
+            Self::Enums => "enums",
+            Self::Variants => "variants",
+            Self::Interfaces => "interfaces",
+            Self::Types => "types",
+            Self::Funcs => "funcs",
+            Self::Strings => "strings",
+        }
+    }
+
+    /// `(ptr, count)` field offsets in [`StaticRuntimeTables`].
+    const fn fields(self) -> (usize, usize) {
+        type T = StaticRuntimeTables;
+        match self {
+            Self::Classes => (at!(T, classes_ptr), at!(T, class_count)),
+            Self::Enums => (at!(T, enums_ptr), at!(T, enum_count)),
+            Self::Variants => (at!(T, variants_ptr), at!(T, variant_count)),
+            Self::Interfaces => (at!(T, interfaces_ptr), at!(T, interface_count)),
+            Self::Types => (at!(T, types_ptr), at!(T, type_count)),
+            Self::Funcs => (at!(T, funcs_ptr), at!(T, func_count)),
+            Self::Strings => (at!(T, strings_ptr), at!(T, string_count)),
+        }
+    }
+}
+
 /// Pre-built Borsh-serialized [`StaticProgramMetadata`] and deterministic table
 /// index maps shared between symbol declaration, MIR lowering, `baml_program_init`,
 /// and `.rodata`/`.bss` emission.
@@ -76,16 +114,11 @@ pub(crate) struct FuncStackMaps {
 pub(crate) struct StaticMetadataPlan {
     pub meta_bytes: Vec<u8>,
     pub fn_ptrs: Vec<CraneliftFuncId>,
-    pub class_count: usize,
-    pub enum_count: usize,
-    pub variant_count: usize,
-    pub interface_count: usize,
-    pub type_count: usize,
-    pub func_count: usize,
-    pub long_string_count: usize,
-    /// Linker-resolved `__baml_class_*` symbol name per class (length == `class_count`).
+    /// Slot count of each [`RuntimeTable`], indexed by `RuntimeTable as usize`.
+    pub table_lens: [usize; RuntimeTable::ALL.len()],
+    /// Linker-resolved `__baml_class_*` symbol name per class.
     pub class_symbols: Vec<String>,
-    /// Linker-resolved `__baml_enum_*` symbol name per enum (length == `enum_count`).
+    /// Linker-resolved `__baml_enum_*` symbol name per enum.
     pub enum_symbols: Vec<String>,
     pub class_idx: FxHashMap<TypeDefId, u32>,
     pub enum_idx: FxHashMap<TypeDefId, u32>,
@@ -98,6 +131,12 @@ pub(crate) struct StaticMetadataPlan {
     /// Maps `reach.strings` index (for strings `> SmallStringObject::MAX_LEN`) to
     /// its slot index in `__baml_strings_table`.
     pub long_string_idx: FxHashMap<usize, u32>,
+}
+
+impl StaticMetadataPlan {
+    pub(crate) fn table_len(&self, t: RuntimeTable) -> usize {
+        self.table_lens[t as usize]
+    }
 }
 
 /// Converts a `baml_mir_linker::PackageKind` into `bex2_abi::StaticPackageKind`.
@@ -150,18 +189,17 @@ pub(crate) fn instance_value_header(tid: TypeDefId, is_panic: bool) -> u64 {
 }
 
 fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
-    if namespace.is_empty() {
-        None
-    } else {
-        let mut s = String::new();
-        for (i, seg) in namespace.iter().enumerate() {
-            if i > 0 {
-                s.push('.');
-            }
-            s.push_str(seg.as_str());
-        }
-        Some(s)
-    }
+    (!namespace.is_empty()).then(|| {
+        let segments: Vec<&str> = namespace.iter().map(baml_base::Name::as_str).collect();
+        segments.join(".")
+    })
+}
+
+/// Appends `item` to a static metadata table, returning its `u32` index.
+fn push_indexed<T>(items: &mut Vec<T>, item: T) -> u32 {
+    let idx = u32::try_from(items.len()).expect("static table index fits u32");
+    items.push(item);
+    idx
 }
 
 /// Canonical mangled package identifier for a linked package.
@@ -180,6 +218,17 @@ pub(crate) fn package_symbol_id(pkg: &baml_mir_linker::LinkedPackage) -> String 
 /// Builds and Borsh-serializes [`StaticProgramMetadata`], assigning every
 /// class, enum, variant, interface, type, function, and long string its
 /// deterministic slot index in `__baml_*_table`.
+fn type_idx(reach: &ReachableSet, key: &TypeKey) -> u32 {
+    u32::try_from(reach.static_types.index(key)).expect("type index fits u32")
+}
+
+fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
+    reach
+        .static_types
+        .get(key)
+        .map_or(unknown, |i| u32::try_from(i).expect("type index fits u32"))
+}
+
 pub(crate) fn prepare_static_metadata(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -244,9 +293,8 @@ pub(crate) fn prepare_static_metadata(
                         // Use `field.template` (not `field.ty`) so generic class
                         // fields preserve `StaticTypeDesc::TypeArgRef(slot)` for
                         // runtime generic JSON decoding (`NB-46`).
-                        let fty_key = template_to_type_key(program, &field.template);
-                        let ty_idx = u32::try_from(reach.type_index(&fty_key))
-                            .expect("field type index fits u32");
+                        let fty_key = template_to_type_key(&field.template);
+                        let ty_idx = type_idx(reach, &fty_key);
                         StaticFieldDesc {
                             name: field.name.as_str().to_owned(),
                             description: field.description.clone(),
@@ -266,57 +314,40 @@ pub(crate) fn prepare_static_metadata(
                     .collect();
 
                 let mut methods: Vec<(String, u32)> = Vec::new();
+                // Adds a method backed by the entry point `fn_ptr`, returning its position.
+                let mut push_method = |method_name: &str, fn_ptr: CraneliftFuncId| -> u32 {
+                    let entry_fn_ptr_idx = intern_fn_ptr(fn_ptr);
+                    let func_idx = push_indexed(
+                        &mut functions,
+                        StaticFuncDesc {
+                            pkg_idx: pkg_idx.raw(),
+                            name: format!("{}.{method_name}", td.name),
+                            namespace: namespace_path.clone(),
+                            entry_fn_ptr_idx,
+                            ..StaticFuncDesc::default()
+                        },
+                    );
+                    push_indexed(&mut methods, (method_name.to_owned(), func_idx))
+                };
                 let mut cleanup: Option<u32> = None;
                 if let Some(h) = class_hook_funcs.get(&tid) {
-                    let hook_entries: [(&str, Option<CraneliftFuncId>, bool); 6] = [
-                        (CLASS_HOOK_FROM_JSON, h.from_json.map(|(_, id)| id), false),
-                        (CLASS_HOOK_TO_JSON, h.to_json.map(|(_, id)| id), false),
-                        (CLASS_HOOK_EQ, h.eq.map(|(_, id)| id), false),
-                        (CLASS_HOOK_HASH, h.hash.map(|(_, id)| id), false),
-                        (CLASS_HOOK_TO_STRING, h.to_string.map(|(_, id)| id), false),
-                        (CLASS_HOOK_CLEANUP, h.cleanup.map(|(_, id)| id), true),
-                    ];
-                    for (hook_name, cl_opt, is_cleanup) in hook_entries {
-                        if let Some(adapter_cl_id) = cl_opt {
-                            let entry_fn_ptr_idx = intern_fn_ptr(adapter_cl_id);
-                            let func_idx =
-                                u32::try_from(functions.len()).expect("static func count fits u32");
-                            functions.push(StaticFuncDesc {
-                                pkg_idx: pkg_idx.raw(),
-                                name: format!("{}.{hook_name}", td.name),
-                                namespace: namespace_path.clone(),
-                                entry_fn_ptr_idx,
-                                ..StaticFuncDesc::default()
-                            });
-                            let method_pos =
-                                u32::try_from(methods.len()).expect("class method count fits u32");
-                            methods.push((hook_name.to_owned(), func_idx));
-                            if is_cleanup {
+                    for (kind, hook) in HookKind::ALL.into_iter().zip(h) {
+                        if let Some((_, adapter_cl_id)) = *hook {
+                            let method_pos = push_method(kind.method(), adapter_cl_id);
+                            if kind == HookKind::Cleanup {
                                 cleanup = Some(method_pos);
                             }
                         }
                     }
                 }
-                if Some(tid) == reach.ops_types.default_hasher_class {
-                    for (method_name, fid_opt) in [
-                        ("new", reach.ops_types.default_hasher_new),
-                        ("_write", reach.ops_types.default_hasher_write),
-                        ("_finish", reach.ops_types.default_hasher_finish),
-                    ] {
+                if Some(tid) == reach.lang.well_known(WellKnownType::DefaultHasher) {
+                    for (method_name, fid_opt) in
+                        HASHER_FNS.into_iter().zip(reach.lang.hasher_fns())
+                    {
                         if let Some(fid) = fid_opt
                             && let Some(spec) = bep092_rust_funcs.get(&fid)
                         {
-                            let entry_fn_ptr_idx = intern_fn_ptr(spec.rt_func_id);
-                            let func_idx =
-                                u32::try_from(functions.len()).expect("static func count fits u32");
-                            functions.push(StaticFuncDesc {
-                                pkg_idx: pkg_idx.raw(),
-                                name: format!("{}.{method_name}", td.name),
-                                namespace: namespace_path.clone(),
-                                entry_fn_ptr_idx,
-                                ..StaticFuncDesc::default()
-                            });
-                            methods.push((method_name.to_owned(), func_idx));
+                            push_method(method_name, spec.rt_func_id);
                         }
                     }
                 }
@@ -378,13 +409,9 @@ pub(crate) fn prepare_static_metadata(
         }
     }
 
-    let unknown_ty_idx =
-        u32::try_from(reach.type_index(&TypeKey::Unknown)).expect("type index fits u32");
+    let unknown_ty_idx = type_idx(reach, &TypeKey::Unknown);
     let lookup_template_ty = |tmpl: &TyTemplate| -> u32 {
-        let k = template_to_type_key(program, tmpl);
-        reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-            u32::try_from(i).expect("type idx fits u32")
-        })
+        type_idx_or(reach, &template_to_type_key(tmpl), unknown_ty_idx)
     };
 
     // 2b. Recursive TypeAliases (`TypeAliasObject`s in `PackageArena`).
@@ -397,13 +424,7 @@ pub(crate) fn prepare_static_metadata(
         };
         let ai = u32::try_from(type_aliases.len()).expect("type alias count fits u32");
         type_alias_idx.insert(tid, ai);
-        let def_key = realized_ty_to_type_key(program, definition);
-        let def_ty_idx = reach
-            .static_type_map
-            .get(&def_key)
-            .map_or(unknown_ty_idx, |&i| {
-                u32::try_from(i).expect("type idx fits u32")
-            });
+        let def_ty_idx = lookup_template_ty(definition.as_ty_template());
         type_aliases.push(StaticTypeAliasDesc {
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
@@ -493,21 +514,23 @@ pub(crate) fn prepare_static_metadata(
             ),
         };
         let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&lf.body);
-        let idx = u32::try_from(functions.len()).expect("static func count fits u32");
-        functions.push(StaticFuncDesc {
-            pkg_idx: pkg_idx.raw(),
-            name,
-            namespace: ns,
-            docstring,
-            entry_fn_ptr_idx,
-            type_arg_count: u32::try_from(spec.type_arity).expect("type_arity fits u32"),
-            capture_count: 0,
-            body_required_type_args: spec.body_required_type_args,
-            is_free_export,
-            params,
-            ret_ty_idx,
-            throws_ty_idx,
-        });
+        let idx = push_indexed(
+            &mut functions,
+            StaticFuncDesc {
+                pkg_idx: pkg_idx.raw(),
+                name,
+                namespace: ns,
+                docstring,
+                entry_fn_ptr_idx,
+                type_arg_count: u32::try_from(spec.type_arity).expect("type_arity fits u32"),
+                capture_count: 0,
+                body_required_type_args: spec.body_required_type_args,
+                is_free_export,
+                params,
+                ret_ty_idx,
+                throws_ty_idx,
+            },
+        );
         raw_func_idx.insert(fid, idx);
         Some(idx)
     };
@@ -555,25 +578,11 @@ pub(crate) fn prepare_static_metadata(
         let default_fn_indices: Vec<Option<u32>> = iface
             .methods
             .iter()
-            .map(|m| {
-                let def_fid = m.default.or_else(|| {
-                    iface.structural_default.as_ref().and_then(|(_, methods)| {
-                        methods
-                            .iter()
-                            .find(|(n, _)| n == &m.name)
-                            .map(|(_, fid)| *fid)
-                    })
-                });
-                def_fid.and_then(&mut intern_static_func)
-            })
+            .map(|m| iface.method_default(m).and_then(&mut intern_static_func))
             .collect();
 
-        let rule_indices = reach
-            .interface_rules
-            .get(&tid)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::with_capacity(rule_indices.len());
+        let rule_indices = reach.interface_rules.get(&tid).into_iter().flatten();
+        let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::new();
 
         for &rule_idx in rule_indices {
             let (owner_pkg_idx, rule) = &program.impl_rules[rule_idx];
@@ -631,9 +640,7 @@ pub(crate) fn prepare_static_metadata(
             let rule_frame_indices: Vec<u32> = (0..rule.generic_arity)
                 .map(|slot| {
                     let k = TypeKey::TypeArgRef(u32::try_from(slot).expect("slot fits u32"));
-                    reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-                        u32::try_from(i).expect("type idx fits u32")
-                    })
+                    type_idx_or(reach, &k, unknown_ty_idx)
                 })
                 .collect();
 
@@ -677,10 +684,11 @@ pub(crate) fn prepare_static_metadata(
             .map(|(n, _)| n.as_str().to_owned())
             .collect();
         let lookup_req_ty = |ty: &baml_bcu::mir::RuntimeTy| -> u32 {
-            let k = interface_req_ty_to_type_key(tid, iface, ty);
-            reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-                u32::try_from(i).expect("type idx fits u32")
-            })
+            type_idx_or(
+                reach,
+                &interface_req_ty_to_type_key(tid, iface, ty),
+                unknown_ty_idx,
+            )
         };
         let requires: Vec<StaticInterfaceBoundDesc> = iface
             .requires
@@ -719,38 +727,36 @@ pub(crate) fn prepare_static_metadata(
     // `ClosureObject::function` is always a real arena-resident descriptor carrying
     // exact `(type_arg_count, capture_count)` for GC tracing.
     for spec in &reach.funcs {
-        if !spec.is_closure {
+        if !spec.is_closure() {
             continue;
         }
         let Some(&tramp_cl_id) = trampolines.get(&spec.id) else {
             continue;
         };
         let entry_fn_ptr_idx = intern_fn_ptr(tramp_cl_id);
-        let mir_fn = spec.mir_func(program);
+        let mir_fn = spec.key.resolve(program);
         let capture_count = u32::try_from(spec.mir_body(program).captures.len())
             .expect("lambda capture_count fits u32");
         let type_arg_count = u32::try_from(spec.type_arity).expect("type_arity fits u32");
-        let root_fid = match &spec.key {
-            crate::reach::CompiledFuncKey::TopLevel(fid) => *fid,
-            crate::reach::CompiledFuncKey::Lambda { root, .. } => *root,
-        };
-        let (pkg_idx, _) = program.func(root_fid);
+        let (pkg_idx, _) = program.func(spec.key.root());
         let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(mir_fn);
-        let idx = u32::try_from(functions.len()).expect("static func count fits u32");
-        functions.push(StaticFuncDesc {
-            pkg_idx: pkg_idx.raw(),
-            name: spec.display_name.clone(),
-            namespace: None,
-            docstring,
-            entry_fn_ptr_idx,
-            type_arg_count,
-            capture_count,
-            body_required_type_args: spec.body_required_type_args,
-            is_free_export: false,
-            params,
-            ret_ty_idx,
-            throws_ty_idx,
-        });
+        let idx = push_indexed(
+            &mut functions,
+            StaticFuncDesc {
+                pkg_idx: pkg_idx.raw(),
+                name: spec.display_name.clone(),
+                namespace: None,
+                docstring,
+                entry_fn_ptr_idx,
+                type_arg_count,
+                capture_count,
+                body_required_type_args: spec.body_required_type_args,
+                is_free_export: false,
+                params,
+                ret_ty_idx,
+                throws_ty_idx,
+            },
+        );
         lambda_func_idx.insert(spec.id, idx);
     }
 
@@ -767,12 +773,9 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::Bytes => StaticTypeDesc::Bytes,
             TypeKey::Bigint => StaticTypeDesc::BigInt,
             TypeKey::Class(tid, args) => match class_idx.get(tid) {
-                Some(&ci) => StaticTypeDesc::Class(
-                    ci,
-                    args.iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
-                ),
+                Some(&ci) => {
+                    StaticTypeDesc::Class(ci, args.iter().map(|a| type_idx(reach, a)).collect())
+                }
                 None => StaticTypeDesc::Unknown,
             },
             TypeKey::Enum(tid) => match enum_idx.get(tid) {
@@ -786,17 +789,10 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::Interface(tid, args, assoc) => match interface_idx.get(tid) {
                 Some(&ii) => StaticTypeDesc::Interface(
                     ii,
-                    args.iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
+                    args.iter().map(|a| type_idx(reach, a)).collect(),
                     assoc
                         .iter()
-                        .map(|(n, t)| {
-                            (
-                                n.clone(),
-                                u32::try_from(reach.type_index(t)).expect("type index fits u32"),
-                            )
-                        })
+                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
                         .collect(),
                 ),
                 None => StaticTypeDesc::Unknown,
@@ -805,28 +801,15 @@ pub(crate) fn prepare_static_metadata(
                 Some(&ai) => StaticTypeDesc::TypeAlias(ai),
                 None => StaticTypeDesc::Unknown,
             },
-            TypeKey::Array(inner) => StaticTypeDesc::Array(
-                u32::try_from(reach.type_index(inner)).expect("type index fits u32"),
-            ),
-            TypeKey::Map(k, v) => StaticTypeDesc::Map(
-                u32::try_from(reach.type_index(k)).expect("type index fits u32"),
-                u32::try_from(reach.type_index(v)).expect("type index fits u32"),
-            ),
-            TypeKey::Tuple(elems) => StaticTypeDesc::Tuple(
-                elems
-                    .iter()
-                    .map(|e| u32::try_from(reach.type_index(e)).expect("type index fits u32"))
-                    .collect(),
-            ),
-            TypeKey::Optional(inner) => StaticTypeDesc::Optional(
-                u32::try_from(reach.type_index(inner)).expect("type index fits u32"),
-            ),
-            TypeKey::Union(members) => StaticTypeDesc::Union(
-                members
-                    .iter()
-                    .map(|m| u32::try_from(reach.type_index(m)).expect("type index fits u32"))
-                    .collect(),
-            ),
+            TypeKey::Array(inner) => StaticTypeDesc::Array(type_idx(reach, inner)),
+            TypeKey::Map(k, v) => StaticTypeDesc::Map(type_idx(reach, k), type_idx(reach, v)),
+            TypeKey::Tuple(elems) => {
+                StaticTypeDesc::Tuple(elems.iter().map(|e| type_idx(reach, e)).collect())
+            }
+            TypeKey::Optional(inner) => StaticTypeDesc::Optional(type_idx(reach, inner)),
+            TypeKey::Union(members) => {
+                StaticTypeDesc::Union(members.iter().map(|m| type_idx(reach, m)).collect())
+            }
             TypeKey::LiteralInt(n) => StaticTypeDesc::LiteralInt(*n),
             TypeKey::LiteralBool(b) => StaticTypeDesc::LiteralBool(*b),
             TypeKey::LiteralString(s) => StaticTypeDesc::LiteralString(s.clone()),
@@ -837,17 +820,16 @@ pub(crate) fn prepare_static_metadata(
                     .iter()
                     .map(|(name, pty, mode)| StaticFnParamTypeDesc {
                         name: name.clone(),
-                        ty_idx: u32::try_from(reach.type_index(pty)).expect("type index fits u32"),
+                        ty_idx: type_idx(reach, pty),
                         mode: *mode,
                     })
                     .collect(),
-                ret: u32::try_from(reach.type_index(ret)).expect("type index fits u32"),
-                throws: u32::try_from(reach.type_index(throws)).expect("type index fits u32"),
+                ret: type_idx(reach, ret),
+                throws: type_idx(reach, throws),
             },
-            TypeKey::Future(ok, err) => StaticTypeDesc::Future(
-                u32::try_from(reach.type_index(ok)).expect("type index fits u32"),
-                u32::try_from(reach.type_index(err)).expect("type index fits u32"),
-            ),
+            TypeKey::Future(ok, err) => {
+                StaticTypeDesc::Future(type_idx(reach, ok), type_idx(reach, err))
+            }
             TypeKey::Resource => StaticTypeDesc::Resource,
             TypeKey::PromptAst => StaticTypeDesc::PromptAst,
             TypeKey::Unknown => StaticTypeDesc::Unknown,
@@ -862,20 +844,12 @@ pub(crate) fn prepare_static_metadata(
                 member,
             } => match interface_idx.get(iface) {
                 Some(&ii) => StaticTypeDesc::AssociatedTypeProjection {
-                    base: u32::try_from(reach.type_index(base)).expect("type index fits u32"),
+                    base: type_idx(reach, base),
                     iface_idx: ii,
-                    iface_args: iface_args
-                        .iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
+                    iface_args: iface_args.iter().map(|a| type_idx(reach, a)).collect(),
                     iface_assoc: iface_assoc
                         .iter()
-                        .map(|(n, t)| {
-                            (
-                                n.clone(),
-                                u32::try_from(reach.type_index(t)).expect("type index fits u32"),
-                            )
-                        })
+                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
                         .collect(),
                     member: member.clone(),
                 },
@@ -908,23 +882,27 @@ pub(crate) fn prepare_static_metadata(
         }
     }
 
-    let class_count = classes.len();
-    let enum_count = enums.len();
-    let variant_count = next_variant_idx as usize;
-    let interface_count = interfaces.len();
-    let type_count = types.len();
-    let func_count = functions.len();
-    let long_string_count = strings.len();
+    let table_lens = RuntimeTable::ALL.map(|t| match t {
+        RuntimeTable::Classes => classes.len(),
+        RuntimeTable::Enums => enums.len(),
+        RuntimeTable::Variants => next_variant_idx as usize,
+        RuntimeTable::Interfaces => interfaces.len(),
+        RuntimeTable::Types => types.len(),
+        RuntimeTable::Funcs => functions.len(),
+        RuntimeTable::Strings => strings.len(),
+    });
 
     let mut well_known = StaticWellKnown::default();
     for wk in WellKnownClass::ALL {
-        well_known.classes[wk.index()] = reach.well_known.classes[wk.index()]
+        well_known.classes[wk.index()] = reach
+            .lang
+            .class(wk)
             .and_then(|tid| class_idx.get(&tid).copied())
             .unwrap_or(STATIC_WELL_KNOWN_NONE);
     }
     well_known.ordering_enum = reach
-        .well_known
-        .ordering_enum
+        .lang
+        .well_known(WellKnownType::OrderingEnum)
         .and_then(|tid| enum_idx.get(&tid).copied());
 
     let meta = StaticProgramMetadata {
@@ -945,13 +923,7 @@ pub(crate) fn prepare_static_metadata(
     StaticMetadataPlan {
         meta_bytes,
         fn_ptrs,
-        class_count,
-        enum_count,
-        variant_count,
-        interface_count,
-        type_count,
-        func_count,
-        long_string_count,
+        table_lens,
         class_symbols,
         enum_symbols,
         class_idx,
@@ -978,6 +950,11 @@ impl StructWriter {
             data_relocs: Vec::new(),
             func_relocs: Vec::new(),
         }
+    }
+
+    /// A zeroed `[T; n]`.
+    fn array<T>(n: usize) -> Self {
+        Self::new(n * size_of::<T>())
     }
 
     fn write_u8(&mut self, offset: usize, val: u8) {
@@ -1055,10 +1032,7 @@ impl RawBytesPool {
         let name = format!("__baml_bytes_{}", self.next_id);
         self.next_id += 1;
         let did = module.declare_data(&name, Linkage::Local, false, false)?;
-        let mut desc = DataDescription::new();
-        desc.define(bytes.to_vec().into_boxed_slice());
-        desc.set_align(1);
-        module.define_data(did, &desc)?;
+        define_bytes(module, did, bytes.into())?;
         self.cache.insert(bytes.to_vec(), did);
         Ok(Some(did))
     }
@@ -1084,6 +1058,16 @@ struct PendingExportPatch {
     target_data: DataId,
     target_offset: i64,
     type_idx: u32,
+}
+
+impl PendingExportPatch {
+    fn new(target_data: DataId, offset: usize, type_idx: u32) -> Self {
+        Self {
+            target_data,
+            target_offset: i64::try_from(offset).expect("offset fits i64"),
+            type_idx,
+        }
+    }
 }
 
 /// Emits all static `.rodata`, `.data`, and `.bss` descriptors (inline
@@ -1137,18 +1121,33 @@ fn emit_small_strings<M: Module>(
         };
         let bytes = text.as_bytes();
         debug_assert!(bytes.len() <= SmallStringObject::MAX_LEN);
-        let mut w = StructWriter::new(SMALL_STRING_SIZE);
-        w.write_u8(SMALL_STRING_HEADER_OFFSET, ObjectLayout::SmallString as u8);
-        w.write_u8(SMALL_STRING_HEADER_OFFSET + 1, 0);
+        let mut w = StructWriter::array::<SmallStringObject>(1);
+        w.write_u8(OBJECT_HEADER_LAYOUT_OFFSET, ObjectLayout::SmallString as u8);
         w.write_u8(
-            SMALL_STRING_LEN_OFFSET,
+            at!(SmallStringObject, len),
             u8::try_from(bytes.len()).expect("SmallString len <= 29 fits u8"),
         );
-        w.buf[SMALL_STRING_TEXT_OFFSET..SMALL_STRING_TEXT_OFFSET + bytes.len()]
-            .copy_from_slice(bytes);
+        let text = at!(SmallStringObject, text);
+        w.buf[text..text + bytes.len()].copy_from_slice(bytes);
         w.define(module, did, 16)?;
     }
     Ok(())
+}
+
+/// Defines `did` as the byte-aligned `bytes`.
+fn define_bytes<M: Module>(module: &mut M, did: DataId, bytes: Box<[u8]>) -> EmitResult<()> {
+    let mut desc = DataDescription::new();
+    desc.define(bytes);
+    desc.set_align(1);
+    Ok(module.define_data(did, &desc)?)
+}
+
+/// Defines `did` as `size` 8-byte-aligned zero bytes.
+fn define_zeroed<M: Module>(module: &mut M, did: DataId, size: usize) -> EmitResult<()> {
+    let mut desc = DataDescription::new();
+    desc.define_zeroinit(size);
+    desc.set_align(8);
+    Ok(module.define_data(did, &desc)?)
 }
 
 /// Emits raw read-only byte blobs for `reach.raw_bytes` (runtime panic messages
@@ -1159,10 +1158,7 @@ fn emit_raw_byte_blobs<M: Module>(
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
     for (idx, bytes) in reach.raw_bytes.iter().enumerate() {
-        let mut desc = DataDescription::new();
-        desc.define(bytes.clone().into_boxed_slice());
-        desc.set_align(1);
-        module.define_data(symbols.raw_bytes_data[idx], &desc)?;
+        define_bytes(module, symbols.raw_bytes_data[idx], bytes.as_slice().into())?;
     }
     Ok(())
 }
@@ -1172,17 +1168,8 @@ fn emit_static_metadata_blob<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let mut desc = DataDescription::new();
-    desc.define(
-        symbols
-            .static_meta_plan
-            .meta_bytes
-            .clone()
-            .into_boxed_slice(),
-    );
-    desc.set_align(1);
-    module.define_data(symbols.static_meta_data, &desc)?;
-    Ok(())
+    let bytes = symbols.static_meta_plan.meta_bytes.as_slice().into();
+    define_bytes(module, symbols.static_meta_data, bytes)
 }
 
 /// Emits `__baml_static_fn_ptrs` (relocated compiled function pointer table).
@@ -1201,22 +1188,9 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
 /// Zero-initializes all writable `.bss` pointer tables populated at startup by
 /// `baml_rt_init_static_metadata`.
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    let plan = &symbols.static_meta_plan;
-    let tables = [
-        (symbols.classes_table_data, plan.class_count),
-        (symbols.enums_table_data, plan.enum_count),
-        (symbols.variants_table_data, plan.variant_count),
-        (symbols.interfaces_table_data, plan.interface_count),
-        (symbols.types_table_data, plan.type_count),
-        (symbols.funcs_table_data, plan.func_count),
-        (symbols.strings_table_data, plan.long_string_count),
-    ];
-    for (did_opt, count) in tables {
-        if let Some(did) = did_opt {
-            let mut desc = DataDescription::new();
-            desc.define_zeroinit(count * 8);
-            desc.set_align(8);
-            module.define_data(did, &desc)?;
+    for t in RuntimeTable::ALL {
+        if let Some(did) = symbols.table(t) {
+            define_zeroed(module, did, symbols.static_meta_plan.table_len(t) * 8)?;
         }
     }
 
@@ -1227,26 +1201,21 @@ fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols)
         .iter()
         .chain(symbols.enum_symbol_data.iter())
     {
-        let mut desc = DataDescription::new();
-        desc.define_zeroinit(8);
-        desc.set_align(8);
-        module.define_data(did, &desc)?;
+        define_zeroed(module, did, 8)?;
     }
 
     // Read-only relocated slot pointer arrays consumed by `materialize_static_metadata`.
-    if let Some(slots_did) = symbols.class_symbol_slots_data {
-        let mut sw = StructWriter::new(symbols.class_symbol_data.len() * 8);
-        for (i, &sym_did) in symbols.class_symbol_data.iter().enumerate() {
-            sw.write_data_ptr(i * 8, sym_did);
+    for (slots_did, sym_dids) in [
+        (symbols.class_symbol_slots_data, &symbols.class_symbol_data),
+        (symbols.enum_symbol_slots_data, &symbols.enum_symbol_data),
+    ] {
+        if let Some(slots_did) = slots_did {
+            let mut sw = StructWriter::new(sym_dids.len() * 8);
+            for (i, &sym_did) in sym_dids.iter().enumerate() {
+                sw.write_data_ptr(i * 8, sym_did);
+            }
+            sw.define(module, slots_did, 8)?;
         }
-        sw.define(module, slots_did, 8)?;
-    }
-    if let Some(slots_did) = symbols.enum_symbol_slots_data {
-        let mut sw = StructWriter::new(symbols.enum_symbol_data.len() * 8);
-        for (i, &sym_did) in symbols.enum_symbol_data.iter().enumerate() {
-            sw.write_data_ptr(i * 8, sym_did);
-        }
-        sw.define(module, slots_did, 8)?;
     }
     Ok(())
 }
@@ -1258,64 +1227,40 @@ fn emit_static_runtime_tables<M: Module>(
     symbols: &CompiledSymbols,
     export_patches: &[PendingExportPatch],
 ) -> EmitResult<()> {
+    type T = StaticRuntimeTables;
     let plan = &symbols.static_meta_plan;
-    let mut w = StructWriter::new(STATIC_TABLES_SIZE);
+    let mut w = StructWriter::array::<T>(1);
 
-    if let Some(did) = symbols.classes_table_data {
-        w.write_data_ptr(STATIC_TABLES_CLASSES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_CLASS_COUNT_OFFSET, plan.class_count);
-    }
-    if let Some(did) = symbols.enums_table_data {
-        w.write_data_ptr(STATIC_TABLES_ENUMS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_ENUM_COUNT_OFFSET, plan.enum_count);
-    }
-    if let Some(did) = symbols.variants_table_data {
-        w.write_data_ptr(STATIC_TABLES_VARIANTS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_VARIANT_COUNT_OFFSET, plan.variant_count);
-    }
-    if let Some(did) = symbols.interfaces_table_data {
-        w.write_data_ptr(STATIC_TABLES_INTERFACES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_INTERFACE_COUNT_OFFSET, plan.interface_count);
-    }
-    if let Some(did) = symbols.types_table_data {
-        w.write_data_ptr(STATIC_TABLES_TYPES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_TYPE_COUNT_OFFSET, plan.type_count);
-    }
-    if let Some(did) = symbols.funcs_table_data {
-        w.write_data_ptr(STATIC_TABLES_FUNCS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_FUNC_COUNT_OFFSET, plan.func_count);
-    }
-    if let Some(did) = symbols.strings_table_data {
-        w.write_data_ptr(STATIC_TABLES_STRINGS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_STRING_COUNT_OFFSET, plan.long_string_count);
+    for t in RuntimeTable::ALL {
+        if let Some(did) = symbols.table(t) {
+            let (ptr_at, count_at) = t.fields();
+            w.write_data_ptr(ptr_at, did);
+            w.write_usize(count_at, plan.table_len(t));
+        }
     }
 
     if !export_patches.is_empty() {
         let patches_did =
             module.declare_data("__baml_export_type_patches", Linkage::Local, false, false)?;
-        let mut pw = StructWriter::new(export_patches.len() * EXPORT_TYPE_PATCH_SIZE);
+        let mut pw = StructWriter::array::<ExportTypePatch>(export_patches.len());
         for (i, patch) in export_patches.iter().enumerate() {
-            let base = i * EXPORT_TYPE_PATCH_SIZE;
             pw.write_data_ptr_offset(
-                base + EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET,
+                at!(ExportTypePatch, i, target_slot),
                 patch.target_data,
                 patch.target_offset,
             );
-            pw.write_u32(base + EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, patch.type_idx);
+            pw.write_u32(at!(ExportTypePatch, i, type_idx), patch.type_idx);
         }
         pw.define(module, patches_did, 8)?;
-        w.write_data_ptr(STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET, patches_did);
-        w.write_usize(
-            STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET,
-            export_patches.len(),
-        );
+        w.write_data_ptr(at!(T, export_type_patches_ptr), patches_did);
+        w.write_usize(at!(T, export_type_patch_count), export_patches.len());
     }
 
     if let Some(did) = symbols.class_symbol_slots_data {
-        w.write_data_ptr(STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET, did);
+        w.write_data_ptr(at!(T, class_symbol_slots_ptr), did);
     }
     if let Some(did) = symbols.enum_symbol_slots_data {
-        w.write_data_ptr(STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, did);
+        w.write_data_ptr(at!(T, enum_symbol_slots_ptr), did);
     }
 
     w.define(module, symbols.static_tables_data, 8)
@@ -1332,8 +1277,12 @@ fn emit_export_table<M: Module>(
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
 ) -> EmitResult<(usize, Vec<PendingExportPatch>)> {
-    let mut table = StructWriter::new(EXPORT_TABLE_SIZE);
-    table.write_u32(EXPORT_TABLE_VERSION_OFFSET, EXPORT_TABLE_VERSION);
+    type F = ExportedFunc;
+    type P = ExportedParam;
+    type Ty = ExportedType;
+    type G = ExportedGlobal;
+    let mut table = StructWriter::array::<ExportTable>(1);
+    table.write_u32(at!(ExportTable, version), EXPORT_TABLE_VERSION);
     let mut patches: Vec<PendingExportPatch> = Vec::new();
 
     // 1. Exported functions (preserve exact `roots.funcs` order so `PackMode::func_index` matches!).
@@ -1346,95 +1295,75 @@ fn emit_export_table<M: Module>(
 
     if !exported_funcs.is_empty() {
         let funcs_did = module.declare_data("__baml_export_funcs", Linkage::Local, true, false)?;
-        let mut fw = StructWriter::new(exported_funcs.len() * EXPORTED_FUNC_SIZE);
+        let mut fw = StructWriter::array::<F>(exported_funcs.len());
 
         for (i, &fid) in exported_funcs.iter().enumerate() {
-            let base = i * EXPORTED_FUNC_SIZE;
             let (pkg_idx, lf) = program.func(fid);
+            let sig = lf.body.signature.as_ref();
             let name = format_func_display_name(program, *pkg_idx, &lf.key);
             raw_bytes.write_str_slice(
                 module,
                 &mut fw,
-                base + EXPORTED_FUNC_NAME_PTR_OFFSET,
-                base + EXPORTED_FUNC_NAME_LEN_OFFSET,
+                at!(F, i, name_ptr),
+                at!(F, i, name_len),
                 &name,
             )?;
-
-            if let Some(sig) = &lf.body.signature
-                && let Some(doc) = &sig.docstring
-            {
+            if let Some(doc) = sig.and_then(|sig| sig.docstring.as_ref()) {
                 raw_bytes.write_str_slice(
                     module,
                     &mut fw,
-                    base + EXPORTED_FUNC_DOC_PTR_OFFSET,
-                    base + EXPORTED_FUNC_DOC_LEN_OFFSET,
+                    at!(F, i, doc_ptr),
+                    at!(F, i, doc_len),
                     doc,
                 )?;
             }
 
-            let compiled_func_id = reach.top_level_funcs[&fid];
-            let tramp = symbols.trampolines[&compiled_func_id];
-            fw.write_func_ptr(base + EXPORTED_FUNC_TRAMPOLINE_OFFSET, tramp);
+            let tramp =
+                symbols.trampolines[&reach.compiled_func_id(fid).expect("exports are compiled")];
+            fw.write_func_ptr(at!(F, i, trampoline), tramp);
 
-            if let Some(sig) = &lf.body.signature {
-                let param_count = sig.param_names.len();
-                if param_count > 0 {
-                    let p_sym = format!("__baml_export_func_{i}_params");
-                    let p_did = module.declare_data(&p_sym, Linkage::Local, true, false)?;
-                    let mut pw = StructWriter::new(param_count * EXPORTED_PARAM_SIZE);
-                    for p_idx in 0..param_count {
-                        let pbase = p_idx * EXPORTED_PARAM_SIZE;
-                        raw_bytes.write_str_slice(
-                            module,
-                            &mut pw,
-                            pbase + EXPORTED_PARAM_NAME_PTR_OFFSET,
-                            pbase + EXPORTED_PARAM_NAME_LEN_OFFSET,
-                            &sig.param_names[p_idx],
-                        )?;
-                        let pty_key = sig
-                            .param_types
-                            .get(p_idx)
-                            .map_or(TypeKey::Unknown, |t| template_to_type_key(program, t));
-                        let pty_idx = u32::try_from(reach.type_index(&pty_key))
-                            .expect("param type index fits u32");
-                        patches.push(PendingExportPatch {
-                            target_data: p_did,
-                            target_offset: i64::try_from(pbase + EXPORTED_PARAM_TY_OFFSET)
-                                .expect("offset fits i64"),
-                            type_idx: pty_idx,
-                        });
-                        let has_def = sig.param_has_default.get(p_idx).copied().unwrap_or(false);
-                        pw.write_u8(pbase + EXPORTED_PARAM_HAS_DEFAULT_OFFSET, u8::from(has_def));
-                    }
-                    pw.define(module, p_did, 8)?;
-                    fw.write_data_ptr(base + EXPORTED_FUNC_PARAMS_PTR_OFFSET, p_did);
-                    fw.write_usize(base + EXPORTED_FUNC_PARAM_COUNT_OFFSET, param_count);
+            if let Some(sig) = sig
+                && !sig.param_names.is_empty()
+            {
+                let p_sym = format!("__baml_export_func_{i}_params");
+                let p_did = module.declare_data(&p_sym, Linkage::Local, true, false)?;
+                let mut pw = StructWriter::array::<P>(sig.param_names.len());
+                for (p, pname) in sig.param_names.iter().enumerate() {
+                    raw_bytes.write_str_slice(
+                        module,
+                        &mut pw,
+                        at!(P, p, name_ptr),
+                        at!(P, p, name_len),
+                        pname,
+                    )?;
+                    let pty_key = sig
+                        .param_types
+                        .get(p)
+                        .map_or(TypeKey::Unknown, template_to_type_key);
+                    let pty_idx = type_idx(reach, &pty_key);
+                    patches.push(PendingExportPatch::new(p_did, at!(P, p, ty), pty_idx));
+                    let has_def = sig.param_has_default.get(p).copied().unwrap_or(false);
+                    pw.write_u8(at!(P, p, has_default), u8::from(has_def));
                 }
-
-                let ret_key = template_to_type_key(program, &sig.return_type);
-                let ret_idx =
-                    u32::try_from(reach.type_index(&ret_key)).expect("return type index fits u32");
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: ret_idx,
-                });
-            } else {
-                let unknown_idx = u32::try_from(reach.type_index(&TypeKey::Unknown))
-                    .expect("type index fits u32");
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: unknown_idx,
-                });
+                pw.define(module, p_did, 8)?;
+                fw.write_data_ptr(at!(F, i, params_ptr), p_did);
+                fw.write_usize(at!(F, i, param_count), sig.param_names.len());
             }
+
+            let ret_key = sig.map_or(TypeKey::Unknown, |sig| {
+                template_to_type_key(&sig.return_type)
+            });
+            let ret_idx = type_idx(reach, &ret_key);
+            patches.push(PendingExportPatch::new(
+                funcs_did,
+                at!(F, i, return_ty),
+                ret_idx,
+            ));
         }
 
         fw.define(module, funcs_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_FUNCS_PTR_OFFSET, funcs_did);
-        table.write_usize(EXPORT_TABLE_FUNC_COUNT_OFFSET, exported_funcs.len());
+        table.write_data_ptr(at!(ExportTable, funcs_ptr), funcs_did);
+        table.write_usize(at!(ExportTable, func_count), exported_funcs.len());
     }
 
     // 2. Exported types.
@@ -1449,64 +1378,50 @@ fn emit_export_table<M: Module>(
                 LocalTypeDecl::Interface(_) => TypeKey::Interface(tid, Vec::new(), Vec::new()),
                 LocalTypeDecl::RecursiveTypeAlias { .. } => TypeKey::TypeAlias(tid),
             };
-            let ty_idx = u32::try_from(*reach.static_type_map.get(&key)?).ok()?;
+            let ty_idx = u32::try_from(reach.static_types.get(&key)?).ok()?;
             Some((td.name.to_string(), ty_idx))
         })
         .collect();
 
     if !exported_types.is_empty() {
         let types_did = module.declare_data("__baml_export_types", Linkage::Local, true, false)?;
-        let mut tw = StructWriter::new(exported_types.len() * EXPORTED_TYPE_SIZE);
+        let mut tw = StructWriter::array::<Ty>(exported_types.len());
         for (i, (name, ty_idx)) in exported_types.iter().enumerate() {
-            let base = i * EXPORTED_TYPE_SIZE;
             raw_bytes.write_str_slice(
                 module,
                 &mut tw,
-                base + EXPORTED_TYPE_NAME_PTR_OFFSET,
-                base + EXPORTED_TYPE_NAME_LEN_OFFSET,
+                at!(Ty, i, name_ptr),
+                at!(Ty, i, name_len),
                 name,
             )?;
-            patches.push(PendingExportPatch {
-                target_data: types_did,
-                target_offset: i64::try_from(base + EXPORTED_TYPE_TY_OFFSET)
-                    .expect("offset fits i64"),
-                type_idx: *ty_idx,
-            });
+            patches.push(PendingExportPatch::new(types_did, at!(Ty, i, ty), *ty_idx));
         }
         tw.define(module, types_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_TYPES_PTR_OFFSET, types_did);
-        table.write_usize(EXPORT_TABLE_TYPE_COUNT_OFFSET, exported_types.len());
+        table.write_data_ptr(at!(ExportTable, types_ptr), types_did);
+        table.write_usize(at!(ExportTable, type_count), exported_types.len());
     }
 
     // 3. Exported globals.
     if !roots.globals.is_empty() {
         let globals_did =
             module.declare_data("__baml_export_globals", Linkage::Local, true, false)?;
-        let mut gw = StructWriter::new(roots.globals.len() * EXPORTED_GLOBAL_SIZE);
+        let mut gw = StructWriter::array::<G>(roots.globals.len());
         for (i, &gid) in roots.globals.iter().enumerate() {
-            let base = i * EXPORTED_GLOBAL_SIZE;
             let (_, lg) = program.global(gid);
             raw_bytes.write_str_slice(
                 module,
                 &mut gw,
-                base + EXPORTED_GLOBAL_NAME_PTR_OFFSET,
-                base + EXPORTED_GLOBAL_NAME_LEN_OFFSET,
+                at!(G, i, name_ptr),
+                at!(G, i, name_len),
                 lg.name.as_str(),
             )?;
-            gw.write_usize(base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, gid.as_usize());
-            let gty_key = runtime_ty_to_type_key(program, &lg.ty);
-            let gty_idx =
-                u32::try_from(reach.type_index(&gty_key)).expect("global type index fits u32");
-            patches.push(PendingExportPatch {
-                target_data: globals_did,
-                target_offset: i64::try_from(base + EXPORTED_GLOBAL_TY_OFFSET)
-                    .expect("offset fits i64"),
-                type_idx: gty_idx,
-            });
+            gw.write_usize(at!(G, i, slot_index), gid.as_usize());
+            let gty_idx = type_idx(reach, &runtime_ty_to_type_key(&lg.ty));
+            patches.push(PendingExportPatch::new(globals_did, at!(G, i, ty), gty_idx));
         }
         gw.define(module, globals_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_GLOBALS_PTR_OFFSET, globals_did);
-        table.write_usize(EXPORT_TABLE_GLOBAL_COUNT_OFFSET, roots.globals.len());
+        table.write_data_ptr(at!(ExportTable, globals_ptr), globals_did);
+        table.write_usize(at!(ExportTable, global_count), roots.globals.len());
     }
 
     table.define(module, symbols.export_table_data, 8)?;
@@ -1522,20 +1437,12 @@ fn emit_pack_dispatch<M: Module>(
     exported_func_count: usize,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let mut w = StructWriter::new(PACK_DISPATCH_SIZE);
+    type D = PackDispatch;
+    type T = PackTarget;
     let root_pkg_name = program.package(program.root_package).display_name.as_str();
-
-    match pack {
-        None => {
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_LIBRARY);
-            raw_bytes.write_str_slice(
-                module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                root_pkg_name,
-            )?;
-        }
+    // `(mode, program name, (subcommand, export index) per target)`.
+    let (mode, program_name, targets): (u32, &str, Vec<(&str, u32)>) = match pack {
+        None => (PACK_MODE_LIBRARY, root_pkg_name, Vec::new()),
         Some(PackMode::Single {
             func_index,
             display_name,
@@ -1545,20 +1452,7 @@ fn emit_pack_dispatch<M: Module>(
                     "PackMode::Single func_index {func_index} out of bounds (exported functions: {exported_func_count})"
                 )));
             }
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_SINGLE);
-            raw_bytes.write_str_slice(
-                module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                display_name,
-            )?;
-            let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
-            let mut tw = StructWriter::new(PACK_TARGET_SIZE);
-            tw.write_usize(PACK_TARGET_FUNC_INDEX_OFFSET, *func_index as usize);
-            tw.define(module, t_did, 8)?;
-            w.write_data_ptr(PACK_DISPATCH_TARGETS_PTR_OFFSET, t_did);
-            w.write_usize(PACK_DISPATCH_TARGET_COUNT_OFFSET, 1);
+            (PACK_MODE_SINGLE, display_name, vec![("", *func_index)])
         }
         Some(PackMode::Subcommands(specs)) => {
             for spec in specs {
@@ -1569,39 +1463,40 @@ fn emit_pack_dispatch<M: Module>(
                     )));
                 }
             }
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_SUBCOMMANDS);
+            let targets = specs
+                .iter()
+                .map(|spec| (spec.subcommand_name.as_str(), spec.func_index))
+                .collect();
+            (PACK_MODE_SUBCOMMANDS, root_pkg_name, targets)
+        }
+    };
+
+    let mut w = StructWriter::array::<D>(1);
+    w.write_u32(at!(D, mode), mode);
+    raw_bytes.write_str_slice(
+        module,
+        &mut w,
+        at!(D, program_name_ptr),
+        at!(D, program_name_len),
+        program_name,
+    )?;
+    if !targets.is_empty() {
+        let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
+        let mut tw = StructWriter::array::<T>(targets.len());
+        for (i, &(subcommand, func_index)) in targets.iter().enumerate() {
             raw_bytes.write_str_slice(
                 module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                root_pkg_name,
+                &mut tw,
+                at!(T, i, subcommand_ptr),
+                at!(T, i, subcommand_len),
+                subcommand,
             )?;
-            if !specs.is_empty() {
-                let t_did =
-                    module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
-                let mut tw = StructWriter::new(specs.len() * PACK_TARGET_SIZE);
-                for (i, spec) in specs.iter().enumerate() {
-                    let base = i * PACK_TARGET_SIZE;
-                    raw_bytes.write_str_slice(
-                        module,
-                        &mut tw,
-                        base + PACK_TARGET_SUBCOMMAND_PTR_OFFSET,
-                        base + PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-                        &spec.subcommand_name,
-                    )?;
-                    tw.write_usize(
-                        base + PACK_TARGET_FUNC_INDEX_OFFSET,
-                        spec.func_index as usize,
-                    );
-                }
-                tw.define(module, t_did, 8)?;
-                w.write_data_ptr(PACK_DISPATCH_TARGETS_PTR_OFFSET, t_did);
-                w.write_usize(PACK_DISPATCH_TARGET_COUNT_OFFSET, specs.len());
-            }
+            tw.write_usize(at!(T, i, func_index), func_index as usize);
         }
+        tw.define(module, t_did, 8)?;
+        w.write_data_ptr(at!(D, targets_ptr), t_did);
+        w.write_usize(at!(D, target_count), targets.len());
     }
-
     w.define(module, symbols.pack_dispatch_data, 8)
 }
 
@@ -1616,12 +1511,9 @@ fn emit_global_count<M: Module>(
     w.define(module, symbols.global_count_data, 8)
 }
 
-/// Emits `baml_unwind_table` (`UnwindTable`).
+/// Emits `baml_unwind_table`, an empty `UnwindTable`.
 fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    let mut w = StructWriter::new(UNWIND_TABLE_SIZE);
-    w.write_usize(UNWIND_TABLE_ENTRIES_PTR_OFFSET, 0);
-    w.write_usize(UNWIND_TABLE_ENTRY_COUNT_OFFSET, 0);
-    w.define(module, symbols.unwind_table_data, 8)
+    StructWriter::array::<UnwindTable>(1).define(module, symbols.unwind_table_data, 8)
 }
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by
@@ -1632,37 +1524,29 @@ pub(crate) fn emit_stack_maps<M: Module>(
     symbols: &CompiledSymbols,
     func_maps: &[FuncStackMaps],
 ) -> EmitResult<()> {
+    /// One `u64` word of `baml_stack_maps`.
+    enum Word {
+        Val(usize),
+        Func(CraneliftFuncId),
+    }
     let non_empty: Vec<&FuncStackMaps> = func_maps.iter().filter(|m| !m.sites.is_empty()).collect();
-
-    let mut total_words = 1usize; // func_count
+    let mut words = vec![Word::Val(non_empty.len())];
     for fm in &non_empty {
-        total_words += 2; // func_addr + site_count
-        for (_, slots) in &fm.sites {
-            total_words += 2 + slots.len(); // ret_offset + slot_count + slots
-        }
-    }
-
-    let mut w = StructWriter::new(total_words * 8);
-    let mut cursor = 0usize;
-    let push_word = |w: &mut StructWriter, cursor: &mut usize, val: usize| {
-        w.write_usize(*cursor * 8, val);
-        *cursor += 1;
-    };
-
-    push_word(&mut w, &mut cursor, non_empty.len());
-    for fm in &non_empty {
-        w.write_func_ptr(cursor * 8, fm.func_id);
-        cursor += 1;
-        push_word(&mut w, &mut cursor, fm.sites.len());
+        words.push(Word::Func(fm.func_id));
+        words.push(Word::Val(fm.sites.len()));
         for (ret_offset, slots) in &fm.sites {
-            push_word(&mut w, &mut cursor, *ret_offset as usize);
-            push_word(&mut w, &mut cursor, slots.len());
-            for &slot in slots {
-                push_word(&mut w, &mut cursor, slot as usize);
-            }
+            words.push(Word::Val(*ret_offset as usize));
+            words.push(Word::Val(slots.len()));
+            words.extend(slots.iter().map(|&slot| Word::Val(slot as usize)));
         }
     }
 
-    debug_assert_eq!(cursor, total_words);
+    let mut w = StructWriter::array::<u64>(words.len());
+    for (i, word) in words.into_iter().enumerate() {
+        match word {
+            Word::Val(val) => w.write_usize(i * 8, val),
+            Word::Func(func_id) => w.write_func_ptr(i * 8, func_id),
+        }
+    }
     w.define(module, symbols.stack_maps_data, 8)
 }

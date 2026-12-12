@@ -15,6 +15,7 @@ pub mod mir;
 pub mod module;
 pub mod module_text;
 pub mod text;
+pub mod validate;
 
 pub use ids::{
     BcuFileId, BcuSpan, Func, FuncId, Global, GlobalId, GlobalRef, Id, SymbolTable, TableEntry,
@@ -32,7 +33,8 @@ pub use meta::{
 };
 pub use mir::RustFnMeta;
 pub use module::{
-    BcuModule, BcuValidationError, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl,
-    LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField,
-    LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
+    BcuModule, FuncKey, LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant,
+    LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
+    LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
 };
+pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

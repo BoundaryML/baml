@@ -114,11 +114,6 @@ impl<K> WireRef<K> {
     pub const fn wire_name(&self) -> &WireName {
         &self.0
     }
-
-    /// Unwrap the underlying [`WireName`].
-    pub fn into_wire_name(self) -> WireName {
-        self.0
-    }
 }
 
 impl<K> Clone for WireRef<K> {
@@ -295,11 +290,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         &self.imports
     }
 
-    /// Mutably borrow all imported entries in index order.
-    pub fn imports_mut(&mut self) -> &mut [Import] {
-        &mut self.imports
-    }
-
     /// Number of local definitions in this table.
     pub fn local_len(&self) -> usize {
         self.locals.len()
@@ -351,11 +341,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
     /// Look up `id` only if it is a local definition.
     pub fn get_local(&self, id: Id<K>) -> Option<&Local> {
         self.locals.get(id.as_usize())
-    }
-
-    /// Mutably look up `id` only if it is a local definition.
-    pub fn get_local_mut(&mut self, id: Id<K>) -> Option<&mut Local> {
-        self.locals.get_mut(id.as_usize())
     }
 
     /// Look up `id` only if it is an imported entry.

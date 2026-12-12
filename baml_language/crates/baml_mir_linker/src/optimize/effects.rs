@@ -8,12 +8,10 @@ use std::collections::VecDeque;
 
 use baml_bcu::mir::{
     BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
-    Rvalue, StatementKind, Terminator, UnaryOp,
+    Rvalue, StatementKind, Terminator, UnaryOp, memory,
 };
 use baml_type::Literal;
 use rustc_hash::{FxHashMap, FxHashSet};
-
-use crate::memory;
 
 const MIN: i64 = baml_type::int::MIN;
 const MAX: i64 = baml_type::int::MAX;
@@ -553,7 +551,7 @@ impl Analysis {
     pub(super) fn new(body: &MirFunctionBody) -> Self {
         let handler_list: Vec<_> = body.handlers().map(|(handler, _)| handler).collect();
         let handlers: FxHashSet<_> = handler_list.iter().copied().collect();
-        let clobber_model = memory::ClobberModel::for_body(body);
+        let clobber_model = super::clobber_model(body);
         let mut entries = vec![None; body.blocks.len()];
         let mut work = VecDeque::new();
         // Seed in deterministic order: entry first, then handlers in block order.

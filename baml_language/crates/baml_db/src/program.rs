@@ -141,16 +141,6 @@ impl<'db> CheckedWorld<'db> {
         Self::check(&ProjectDiagnostics::collect(db), root)
     }
 
-    /// The database the world was checked in.
-    pub fn db(&self) -> &'db ProjectDatabase {
-        self.db
-    }
-
-    /// The package the world is rooted at: its program's viewpoint.
-    pub fn root(&self) -> SourceRoot {
-        self.root
-    }
-
     /// The program of the world: every package lowered to pure per-package O0
     /// `.bmeta` + `.bcu`, linked and optimized by `baml_mir_linker`, and
     /// emitted Salsa-free via `emit_linked_program`.

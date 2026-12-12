@@ -30,26 +30,26 @@ use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Tr
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
     lower::lower_mir_function,
-    reach::{self, CompiledFuncId},
+    reach::{self, CompiledFuncId, HookKind},
     rodata::{self, FuncStackMaps, instance_value_header},
-    symbols::CompiledSymbols,
-    trampoline::{self, HookSelfKind},
+    symbols::{CompiledSymbols, RuntimeCallSpec},
+    trampoline::{self, HookSelfKind, TrampolineKind},
 };
 
-enum CompileJob {
+/// What to build for a [`ScheduledJob`]'s `cl_func_id`.
+enum CompileJob<'a> {
     MirFunc(CompiledFuncId),
-    Trampoline(CompiledFuncId, CraneliftFuncId),
-    AnchorStub(usize),
-    ClassHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, usize),
-    CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
+    Trampoline(CompiledFuncId, TrampolineKind),
+    AnchorStub(&'a RuntimeCallSpec),
+    CleanupHook(CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
-    CMain,
+    CMain { rt_main: CraneliftFuncId },
 }
 
-struct ScheduledJob {
+struct ScheduledJob<'a> {
     cl_func_id: CraneliftFuncId,
     weight: usize,
-    job: CompileJob,
+    job: CompileJob<'a>,
 }
 
 struct CompiledUnit {
@@ -91,6 +91,12 @@ pub(crate) fn verify_tail_call_frame_invariant(
     Ok(())
 }
 
+fn set_flag(builder: &mut impl Configurable, name: &str, value: &str) -> Result<(), CompileError> {
+    builder
+        .set(name, value)
+        .map_err(|e| CompileError::Codegen(format!("failed to set {name}: {e}")))
+}
+
 /// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,
@@ -111,36 +117,26 @@ fn build_isa(
         });
     }
 
-    let mut flag_builder = settings::builder();
     let opt_str = match options.opt_level {
         OptLevel::Zero => "none",
         OptLevel::One | OptLevel::Two => "speed",
     };
-    flag_builder
-        .set("opt_level", opt_str)
-        .map_err(|e| CompileError::Codegen(format!("failed to set opt_level: {e}")))?;
-    flag_builder
-        .set("is_pic", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set is_pic: {e}")))?;
-    flag_builder
-        .set("preserve_frame_pointers", "true")
-        .map_err(|e| {
-            CompileError::Codegen(format!("failed to set preserve_frame_pointers: {e}"))
-        })?;
-    flag_builder
-        .set("enable_probestack", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set enable_probestack: {e}")))?;
-    flag_builder
-        .set("probestack_strategy", "inline")
-        .map_err(|e| CompileError::Codegen(format!("failed to set probestack_strategy: {e}")))?;
-    // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
-    // to carry `mutator: *mut Mutator` across internal BAML calls without
-    // passing it as an explicit argument. Both registers are callee-saved in
-    // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
-    // every C->BAML entry stub in `trampoline.rs`.
-    flag_builder
-        .set("enable_pinned_reg", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set enable_pinned_reg: {e}")))?;
+    let mut flag_builder = settings::builder();
+    for (name, value) in [
+        ("opt_level", opt_str),
+        ("is_pic", "true"),
+        ("preserve_frame_pointers", "true"),
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+        // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
+        // to carry `mutator: *mut Mutator` across internal BAML calls without
+        // passing it as an explicit argument. Both registers are callee-saved in
+        // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
+        // every C->BAML entry stub in `trampoline.rs`.
+        ("enable_pinned_reg", "true"),
+    ] {
+        set_flag(&mut flag_builder, name, value)?;
+    }
 
     let mut isa_builder = isa::lookup(triple.clone()).map_err(|e| CompileError::InvalidTarget {
         triple: target.0.clone(),
@@ -150,11 +146,7 @@ fn build_isa(
     // Disable pointer authentication signing on AArch64 return addresses so raw
     // saved LR values on the stack match `baml_stack_maps` return-address entries.
     if matches!(triple.architecture, Architecture::Aarch64(_)) {
-        isa_builder
-            .set("sign_return_address", "false")
-            .map_err(|e| {
-                CompileError::Codegen(format!("failed to set sign_return_address: {e}"))
-            })?;
+        set_flag(&mut isa_builder, "sign_return_address", "false")?;
 
         // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` ONLY on
         // Apple Silicon Darwin/macOS (guaranteed by Apple's arm64 ABI). All
@@ -165,9 +157,11 @@ fn build_isa(
             triple.operating_system,
             OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
         );
-        isa_builder
-            .set("has_lse2", if enable_lse2 { "true" } else { "false" })
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
+        set_flag(
+            &mut isa_builder,
+            "has_lse2",
+            if enable_lse2 { "true" } else { "false" },
+        )?;
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
@@ -175,12 +169,8 @@ fn build_isa(
     // Default `has_avx = false` (portable baseline regardless of build host,
     // `NB-73`); callers/tests may opt in explicitly via `isa_overrides`.
     if matches!(triple.architecture, Architecture::X86_64) {
-        isa_builder
-            .set("has_cmpxchg16b", "true")
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_cmpxchg16b: {e}")))?;
-        isa_builder
-            .set("has_avx", "false")
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_avx: {e}")))?;
+        set_flag(&mut isa_builder, "has_cmpxchg16b", "true")?;
+        set_flag(&mut isa_builder, "has_avx", "false")?;
     }
 
     for &(name, value) in isa_overrides {
@@ -226,11 +216,9 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     // 1. Reachability closure + deterministic symbol pre-declaration.
     let reach = reach::analyze(program, roots);
-    let symbols =
-        CompiledSymbols::declare(&mut module, program, &reach, c_conv, true, pack.is_some())?;
+    let symbols = CompiledSymbols::declare(&mut module, program, &reach, c_conv, pack.is_some())?;
 
     // 2. Build the complete list of compilation jobs.
-    let anchor_specs = symbols.all_anchor_specs(&reach);
     let mut jobs: Vec<ScheduledJob> = Vec::new();
 
     for spec in &reach.funcs {
@@ -248,16 +236,15 @@ pub(crate) fn compile_program_with_isa_overrides(
         jobs.push(ScheduledJob {
             cl_func_id: tramp_id,
             weight: 4,
-            job: CompileJob::Trampoline(compiled_func_id, tramp_id),
+            job: CompileJob::Trampoline(compiled_func_id, TrampolineKind::Function),
         });
     }
 
-    for (idx, spec) in anchor_specs.iter().enumerate() {
-        let stub_id = spec.anchor_func_id.expect("anchor spec has stub id");
+    for (stub_id, spec) in symbols.all_anchor_specs(&reach) {
         jobs.push(ScheduledJob {
             cl_func_id: stub_id,
             weight: 2,
-            job: CompileJob::AnchorStub(idx),
+            job: CompileJob::AnchorStub(spec),
         });
     }
 
@@ -277,64 +264,32 @@ pub(crate) fn compile_program_with_isa_overrides(
             }
             _ => (HookSelfKind::None, false),
         };
-        if let Some((fid, adapter_id)) = hooks.from_json {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
+        for (kind, hook) in HookKind::ALL.into_iter().zip(hooks) {
+            let Some((target, adapter_id)) = *hook else {
+                continue;
+            };
+            let hook = |self_kind, min_arity| {
+                CompileJob::Trampoline(
+                    target,
+                    TrampolineKind::ClassHook {
+                        self_kind,
+                        min_arity,
+                    },
+                )
+            };
+            let job = match kind {
                 // `from_json(j)` receives JSON, not `self`.
-                job: CompileJob::ClassHook(
-                    adapter_id,
-                    target_compiled_func_id,
-                    HookSelfKind::None,
-                    1,
-                ),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.to_json {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
+                HookKind::FromJson => hook(HookSelfKind::None, 1),
+                HookKind::Eq | HookKind::Hash => hook(self_kind, 2),
+                HookKind::ToJson | HookKind::ToString => hook(self_kind, 1),
+                HookKind::Cleanup => {
+                    CompileJob::CleanupHook(target, self_kind, instance_value_header(tid, is_panic))
+                }
+            };
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
                 weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.eq {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.hash {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.to_string {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.cleanup {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            let inst_hdr_bits = instance_value_header(tid, is_panic);
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::CleanupHook(
-                    adapter_id,
-                    target_compiled_func_id,
-                    self_kind,
-                    inst_hdr_bits,
-                ),
+                job,
             });
         }
     }
@@ -344,11 +299,11 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
-    if let Some((main_fn, _)) = symbols.c_main_fn {
+    if let Some((main_fn, rt_main)) = symbols.c_main_fn {
         jobs.push(ScheduledJob {
             cl_func_id: main_fn,
             weight: 2,
-            job: CompileJob::CMain,
+            job: CompileJob::CMain { rt_main },
         });
     }
 
@@ -390,61 +345,48 @@ pub(crate) fn compile_program_with_isa_overrides(
                         .map_err(|e| CompileError::Codegen(e.to_string()))?;
                         lowered.func
                     }
-                    CompileJob::Trampoline(compiled_func_id, tramp_id) => {
-                        let spec = &reach.funcs[compiled_func_id.as_usize()];
+                    &CompileJob::Trampoline(compiled_func_id, kind) => {
                         trampoline::build_trampoline(
-                            spec,
-                            *tramp_id,
+                            sched.cl_func_id,
+                            &reach.funcs[compiled_func_id.as_usize()],
+                            kind,
                             &reach,
                             &symbols,
                             fb_ctx,
                             frontend_config,
                         )
+                        .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::AnchorStub(idx) => trampoline::build_anchor_stub(
-                        anchor_specs[*idx],
+                    CompileJob::AnchorStub(spec) => trampoline::build_anchor_stub(
+                        sched.cl_func_id,
+                        spec,
                         &symbols,
                         fb_ctx,
                         frontend_config,
                     ),
-                    CompileJob::ClassHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        min_arity,
-                    ) => trampoline::build_class_hook_trampoline(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *min_arity,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
-                    CompileJob::CleanupHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        inst_hdr_bits,
-                    ) => trampoline::build_cleanup_hook_adapter(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *inst_hdr_bits,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
+                    &CompileJob::CleanupHook(compiled_func_id, self_kind, inst_hdr_bits) => {
+                        trampoline::build_cleanup_hook_adapter(
+                            sched.cl_func_id,
+                            &reach.funcs[compiled_func_id.as_usize()],
+                            self_kind,
+                            inst_hdr_bits,
+                            &reach,
+                            &symbols,
+                            fb_ctx,
+                            frontend_config,
+                        )
+                        .map_err(CompileError::UnsupportedMir)?
+                    }
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
                     }
-                    CompileJob::CMain => {
-                        trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
-                    }
+                    &CompileJob::CMain { rt_main } => trampoline::build_c_main(
+                        sched.cl_func_id,
+                        rt_main,
+                        &symbols,
+                        fb_ctx,
+                        frontend_config,
+                    ),
                 };
 
                 let clif = options.emit_clif.then(|| format!("{}", ir_func.display()));
@@ -555,7 +497,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         static_meta_bytes: symbols.static_meta_plan.meta_bytes,
         target: target.clone(),
         functions: function_count,
-        needs_io_runtime: reach.needs_io_runtime,
+        needs_io_runtime: reach.needs_io_runtime(),
         needed_rust_crates: reach.needed_rust_crates,
         clif: clif_buf,
         disassembly: disasm_buf,
