@@ -1183,11 +1183,7 @@ impl Rvalue {
     }
 
     /// Whether an unused evaluation can be erased, including its operand reads.
-    pub fn can_discard(&self) -> bool {
-        self.can_discard_with(|_| false)
-    }
-
-    /// Like [`Self::can_discard`], with a caller-provided bounds-check predicate.
+    /// `in_bounds` decides whether an indexed place is known to be in bounds.
     pub fn can_discard_with(&self, in_bounds: impl Fn(&Place) -> bool) -> bool {
         fn read(place: &Place, in_bounds: &impl Fn(&Place) -> bool) -> bool {
             match place {

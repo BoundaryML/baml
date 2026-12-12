@@ -449,16 +449,6 @@ impl BcuModule {
     pub fn format_text(&self) -> String {
         crate::module_text::format_bcu_module(self)
     }
-
-    /// Look up a local function by its [`FuncId`].
-    pub fn local_func(&self, id: FuncId) -> Option<&LocalFunc> {
-        self.funcs.get_local(id)
-    }
-
-    /// Find a local function matching `key`.
-    pub fn find_local_func(&self, key: &FuncKey) -> Option<(FuncId, &LocalFunc)> {
-        self.funcs.iter_locals().find(|(_, lf)| &lf.key == key)
-    }
 }
 
 impl fmt::Display for BcuModule {
