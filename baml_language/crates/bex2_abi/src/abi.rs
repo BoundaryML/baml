@@ -98,6 +98,14 @@ pub const HOOK_STEP_DONE: u8 = 0;
 pub const HOOK_STEP_CALL: u8 = 1;
 pub const HOOK_STEP_TAIL_CALL: u8 = 2;
 
+/// `mode` of `baml_rt_map_read_leaf`: `map.get(key)`, the value or `null`.
+pub const MAP_READ_LEAF_GET: usize = 0;
+/// `mode` of `baml_rt_map_read_leaf`: `map[key]`, the value; an absent key
+/// takes the general path, which throws.
+pub const MAP_READ_LEAF_INDEX: usize = 1;
+/// `mode` of `baml_rt_map_read_leaf`: `map.has(key)`, a `bool`.
+pub const MAP_READ_LEAF_HAS: usize = 2;
+
 /// Step output written by resumable runtime helpers (`baml_rt_*_start` /
 /// `baml_rt_driver_resume`) into a caller-allocated 112-byte stack slot.
 ///

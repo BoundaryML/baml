@@ -32,16 +32,17 @@ use bex2_abi::{
     HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
     HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
     INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
-    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, OBJECT_HEADER_LAYOUT_OFFSET,
-    OS_WORKER_ALLOCATION_CURSOR_OFFSET, OS_WORKER_ALLOCATION_LIMIT_OFFSET,
-    OS_WORKER_ASYNC_FAST_RESULT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET,
-    OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET, OS_WORKER_HAS_EXCEPTION_OFFSET,
-    OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET, OS_WORKER_THROWN_VALUE_OFFSET,
-    PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
-    PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
-    PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
-    RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
-    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
+    LARGE_OBJECT_THRESHOLD, MAP_LEN_OFFSET, MAP_READ_LEAF_GET, MAP_READ_LEAF_HAS,
+    MAP_READ_LEAF_INDEX, OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_ALLOCATION_CURSOR_OFFSET,
+    OS_WORKER_ALLOCATION_LIMIT_OFFSET, OS_WORKER_ASYNC_FAST_RESULT_OFFSET,
+    OS_WORKER_CARD_TABLE_BIAS_OFFSET, OS_WORKER_GLOBALS_PTR_OFFSET, OS_WORKER_HANDLING_CTX_OFFSET,
+    OS_WORKER_HAS_EXCEPTION_OFFSET, OS_WORKER_STACK_LIMIT_OFFSET, OS_WORKER_THROWN_CONTEXT_OFFSET,
+    OS_WORKER_THROWN_VALUE_OFFSET, PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET,
+    PREPARED_CALL_ARGS_ARGS_OFFSET, PREPARED_CALL_ARGS_SIZE,
+    PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
+    RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET, RtTrap, TAG_OBJ_CELL,
+    TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET,
+    TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
@@ -614,6 +615,22 @@ mod gc_guard {
         } else {
             builder.ins().call(fref, &raw)
         }
+    }
+
+    /// Calls a non-safepoint helper taking `args` and an `out: *mut Value`
+    /// and returning a `u8` status. Returns the status and the slot, which
+    /// holds a value only where the status is non-zero (nothing scans it).
+    pub(super) fn emit_leaf_call_out(
+        builder: &mut FunctionBuilder<'_>,
+        fref: ir::FuncRef,
+        args: &[RtArg<'_>],
+    ) -> (ir::Value, ir::StackSlot) {
+        let out_slot = alloc_value_slot(builder);
+        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        let mut raw = expand_rt_args(builder, args);
+        raw.push(out_addr);
+        let call = builder.ins().call(fref, &raw);
+        (builder.inst_results(call)[0], out_slot)
     }
 
     pub(super) fn emit_call_out(
@@ -1435,6 +1452,39 @@ impl<'a> FuncLowerer<'a, '_> {
             args_without_step,
         );
         self.emit_exception_check(unwind);
+        res
+    }
+
+    /// Calls the non-safepoint `leaf` helper (`leaf_args` then an `out: *mut
+    /// Value`, returning `u8`) and, when it returns 0, the resumable `start`
+    /// op in a cold block. The leaf never throws, so only the slow path
+    /// checks for an exception.
+    fn emit_leaf_or_resumable_op(
+        &mut self,
+        leaf: CraneliftFuncId,
+        leaf_args: &[RtArg<'_>],
+        start: CraneliftFuncId,
+        start_args: &[RtArg<'_>],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
+        let leaf_fref = self.func_ref(leaf);
+        let (done, out_slot) = gc_guard::emit_leaf_call_out(self.builder, leaf_fref, leaf_args);
+        let fast_bb = self.builder.create_block();
+        let slow_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        self.builder.set_cold_block(slow_bb);
+        let res = self.append_gc_block_param(merge_bb);
+        self.builder.ins().brif(done, fast_bb, &[], slow_bb, &[]);
+
+        self.builder.switch_to_block(fast_bb);
+        let fast = gc_guard::load_value_from_slot(self.builder, out_slot);
+        self.builder.ins().jump(merge_bb, &[fast.as_block_arg()]);
+
+        self.builder.switch_to_block(slow_bb);
+        let slow = self.emit_resumable_op_loop(start, start_args, unwind);
+        self.builder.ins().jump(merge_bb, &[slow.as_block_arg()]);
+
+        self.builder.switch_to_block(merge_bb);
         res
     }
 
@@ -7044,29 +7094,23 @@ impl<'a> FuncLowerer<'a, '_> {
                     unwind,
                 ))
             }
-            FallibleHeapOp::MapHas => {
+            FallibleHeapOp::MapHas | FallibleHeapOp::MapGet | FallibleHeapOp::MapIndex => {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_has.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapGet => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_null.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapIndex => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_get.call_target(),
+                let (mode, start) = match sub {
+                    FallibleHeapOp::MapHas => (MAP_READ_LEAF_HAS, rt.map_has.call_target()),
+                    FallibleHeapOp::MapGet => (MAP_READ_LEAF_GET, rt.map_get_or_null.call_target()),
+                    _ => (MAP_READ_LEAF_INDEX, rt.map_get.call_target()),
+                };
+                let leaf = rt.map_read_leaf.call_target();
+                let mode = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, i64::try_from(mode).unwrap());
+                Ok(self.emit_leaf_or_resumable_op(
+                    leaf,
+                    &[RtArg::Val(m), RtArg::Val(k), RtArg::Raw(mode)],
+                    start,
                     &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
                     unwind,
                 ))
@@ -7076,23 +7120,29 @@ impl<'a> FuncLowerer<'a, '_> {
                 let map = self.heap_arg(name, args, 0)?;
                 let key = self.heap_arg(name, args, 1)?;
                 let val = self.heap_arg(name, args, 2)?;
-                Ok(self.emit_resumable_op_loop(
+                let args = [
+                    RtArg::Mutator,
+                    RtArg::Val(map),
+                    RtArg::Val(key),
+                    RtArg::Val(val),
+                ];
+                Ok(self.emit_leaf_or_resumable_op(
+                    rt.map_set_leaf.call_target(),
+                    &args,
                     rt.map_set.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(map),
-                        RtArg::Val(key),
-                        RtArg::Val(val),
-                    ],
+                    &args,
                     unwind,
                 ))
             }
             FallibleHeapOp::MapDelete => {
                 let m = self.heap_arg(name, args, 0)?;
                 let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
+                let args = [RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)];
+                Ok(self.emit_leaf_or_resumable_op(
+                    rt.map_remove_leaf.call_target(),
+                    &args,
                     rt.map_remove.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
+                    &args,
                     unwind,
                 ))
             }
