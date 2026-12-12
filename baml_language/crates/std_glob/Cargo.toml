@@ -12,6 +12,9 @@ license.workspace = true
 [lib]
 crate-type = [ "rlib", "staticlib" ]
 
+[dev-dependencies]
+bex2_runtime = { workspace = true }
+
 [lints]
 workspace = true
 

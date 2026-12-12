@@ -1050,7 +1050,10 @@ pub mod wasm_host {
             if p.is_null() {
                 return Err("out of memory reserving module data".to_owned());
             }
-            Ok(p as usize as u32)
+            // Addresses are 32 bits wide on wasm32, the only target of this host.
+            #[allow(clippy::cast_possible_truncation)]
+            let addr = p as usize as u32;
+            Ok(addr)
         }
 
         fn grow_table(&self, n: u32) -> Result<u32, String> {

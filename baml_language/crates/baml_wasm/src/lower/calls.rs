@@ -35,8 +35,6 @@ use super::{
 };
 use crate::ir::{Callee, Effects, LocalId, Operand, Terminator, ValueLocal};
 
-/// Capacity of the bound type-argument buffer for indirect calls.
-
 impl<'a> FnCx<'_, 'a> {
     /// Runs `f` with the current unwind target replaced by `u`.
     fn with_unwind<T>(&mut self, u: Option<Unwind>, f: impl FnOnce(&mut Self) -> R<T>) -> R<T> {
@@ -1110,7 +1108,7 @@ impl<'a> FnCx<'_, 'a> {
                     self.get(a.payload);
                     match k {
                         Bep092ScalarKind::Int | Bep092ScalarKind::Null => {
-                            ops.push(Operand::Local(self.pop_i64()))
+                            ops.push(Operand::Local(self.pop_i64()));
                         }
                         Bep092ScalarKind::Float => {
                             self.i(I::F64ReinterpretI64);

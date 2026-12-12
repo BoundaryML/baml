@@ -394,6 +394,10 @@ fn extract_to_vfs(data: &[u8], format: &str, destination: &str) -> Result<(), St
     Ok(())
 }
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;

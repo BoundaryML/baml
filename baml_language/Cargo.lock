@@ -8067,6 +8067,7 @@ name = "std_archive"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "flate2",
  "std_common_bindings",
  "tar",
@@ -8137,6 +8138,7 @@ name = "std_glob"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "regex",
  "std_common_bindings",
  "walkdir",
@@ -8225,6 +8227,7 @@ name = "std_random"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "getrandom 0.2.17",
  "rand_chacha 0.3.1",
  "rand_core 0.6.4",

@@ -4,6 +4,10 @@ pub mod bindings;
 #[cfg(not(test))]
 mod glue;
 
+// Links the definitions of the `baml_native_rt_*` hooks into the test binary.
+#[cfg(all(test, not(target_family = "wasm")))]
+extern crate bex2_runtime;
+
 #[cfg(test)]
 mod test_backing {
     impl ::baml_native_rt::RustClassBacking for crate::glob::Glob {
