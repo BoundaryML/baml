@@ -17,11 +17,11 @@
 //!
 //! 2. **No unrooted `ExplicitSlot` holding a tainted value is live across a
 //!    subsequent safepoint call.**
-//!    - Store-populated `ExplicitSlot`s (e.g. `alloc_value_array_slot` argument
+//!    - Store-populated `ExplicitSlot`s (e.g. `value_array_slot` argument
 //!      buffers) become live at their call/load consumer and are killed at offset-0
 //!      stores; any safepoint between a store into the slot and the consuming call
 //!      fails verification.
-//!    - Call-populated `ExplicitSlot`s (e.g. `call_rt_out` / `out_type_args`
+//!    - Call-populated `ExplicitSlot`s (e.g. an `Out` helper's / `out_type_args`
 //!      buffers) are defined by their writing call and consumed by their subsequent
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.

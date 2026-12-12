@@ -1,6 +1,8 @@
 //! Pre-declared Cranelift function/data symbols, runtime helper imports,
 //! anchor stubs, and read-only declaration snapshots for parallel codegen.
 
+use std::{marker::PhantomData, ops::Deref};
+
 use baml_bcu::{FuncId, LocalTypeDecl, TypeDefId};
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use bex2_abi::{
@@ -56,6 +58,7 @@ pub(crate) struct RuntimeCallSpec {
     pub rt_func_id: CraneliftFuncId,
     pub link: RtLink,
     pub sig: Signature,
+    pub ret: RtRet,
 }
 
 impl RuntimeCallSpec {
@@ -66,6 +69,75 @@ impl RuntimeCallSpec {
             RtLink::Anchored { stub } => stub,
             RtLink::Leaf | RtLink::Naked => self.rt_func_id,
         }
+    }
+}
+
+/// What a runtime helper returns. `Out`, `Resumable` and `Prepared` helpers
+/// also take a trailing pointer that the call fills.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RtRet {
+    Void,
+    /// An `i64`.
+    Int,
+    /// A `bool` (`I8`).
+    Bool,
+    /// A `bool` returned as a `0`/`1` word.
+    WordBool,
+    /// An `f64`.
+    Float,
+    /// A `(header, payload)` `Value` (naked scheduler stubs).
+    Pair,
+    /// A `Value` written through a trailing `out: *mut Value`.
+    Out,
+    /// A `*_start` step: an `I8` status, with the step written through a
+    /// trailing `*mut HookStepOut`.
+    Resumable,
+    /// A `TrampolineFn` pointer, with its arguments written through a trailing
+    /// `*mut PreparedCallArgs`.
+    Prepared,
+}
+
+impl RtRet {
+    const fn trailing_params(self) -> &'static [ir::Type] {
+        match self {
+            Self::Out | Self::Resumable | Self::Prepared => &[P],
+            Self::Void | Self::Int | Self::Bool | Self::WordBool | Self::Float | Self::Pair => &[],
+        }
+    }
+
+    const fn returns(self) -> &'static [ir::Type] {
+        match self {
+            Self::Void | Self::Out => &[],
+            Self::Int | Self::WordBool | Self::Prepared => &[P],
+            Self::Bool | Self::Resumable => &[types::I8],
+            Self::Float => &[types::F64],
+            Self::Pair => &[P, P],
+        }
+    }
+}
+
+/// Return-shape markers for [`Rt`], one per [`RtRet`] variant.
+pub(crate) mod ret {
+    macro_rules! markers {
+        ($($name:ident),*) => {$(
+            #[derive(Debug, Clone, Copy)]
+            pub(crate) struct $name;
+        )*};
+    }
+    markers!(
+        Void, Int, Bool, WordBool, Float, Pair, Out, Resumable, Prepared
+    );
+}
+
+/// A runtime helper whose [`RtRet`] is the marker `R`.
+#[derive(Debug, Clone)]
+pub(crate) struct Rt<R>(RuntimeCallSpec, PhantomData<R>);
+
+impl<R> Deref for Rt<R> {
+    type Target = RuntimeCallSpec;
+
+    fn deref(&self) -> &RuntimeCallSpec {
+        &self.0
     }
 }
 
@@ -88,12 +160,14 @@ fn declare_rt_fn<M: Module>(
     c_conv: CallConv,
     name: &str,
     params: &[ir::Type],
-    rets: &[ir::Type],
+    ret: RtRet,
     kind: RtKind,
 ) -> EmitResult<RuntimeCallSpec> {
     let mut sig = Signature::new(c_conv);
-    sig.params.extend(params.iter().map(|&p| c_abi_param(p)));
-    sig.returns.extend(rets.iter().map(|&r| c_abi_param(r)));
+    let params = params.iter().chain(ret.trailing_params());
+    sig.params.extend(params.map(|&p| c_abi_param(p)));
+    sig.returns
+        .extend(ret.returns().iter().map(|&r| c_abi_param(r)));
     let rt_func_id = module.declare_function(name, Linkage::Import, &sig)?;
     let link = match kind {
         RtKind::Anchored => RtLink::Anchored {
@@ -110,6 +184,7 @@ fn declare_rt_fn<M: Module>(
         rt_func_id,
         link,
         sig,
+        ret,
     })
 }
 
@@ -117,21 +192,21 @@ fn declare_rt_fn<M: Module>(
 const P: ir::Type = types::I64;
 
 /// Generates [`RuntimeFuncs`] from one row per helper, `field: kind "symbol"
-/// [params] -> [returns];`, in declaration order (which fixes the imports'
+/// [params] -> ret;` ([`RtRet`]), in declaration order (which fixes the imports'
 /// `FuncId`s). A row marked `if native_async` is declared only when reach found
 /// a BEP-092 `//rust:async` function.
 macro_rules! runtime_funcs {
-    (@ty) => { RuntimeCallSpec };
-    (@ty $flag:ident) => { Option<RuntimeCallSpec> };
+    (@ty $ret:ident) => { Rt<ret::$ret> };
+    (@ty $ret:ident $flag:ident) => { Option<Rt<ret::$ret>> };
     (@decl $cond:ident, $decl:expr) => { $decl };
     (@decl $cond:ident, $decl:expr, $flag:ident) => { if $cond { Some($decl) } else { None } };
-    (@get $e:expr) => { Some(&$e) };
-    (@get $e:expr, $flag:ident) => { $e.as_ref() };
-    ($($field:ident: $kind:ident $(if $flag:ident)? $sym:literal [$($p:expr),*] -> [$($r:expr),*];)*) => {
+    (@get $e:expr) => { Some(&*$e) };
+    (@get $e:expr, $flag:ident) => { $e.as_deref() };
+    ($($field:ident: $kind:ident $(if $flag:ident)? $sym:literal [$($p:expr),*] -> $ret:ident;)*) => {
         /// All `baml_rt_*` C-ABI runtime helpers imported by compiled code.
         #[derive(Debug, Clone)]
         pub(crate) struct RuntimeFuncs {
-            $(pub $field: runtime_funcs!(@ty $($flag)?),)*
+            $(pub $field: runtime_funcs!(@ty $ret $($flag)?),)*
         }
 
         impl RuntimeFuncs {
@@ -145,7 +220,8 @@ macro_rules! runtime_funcs {
                 needs_native_async: bool,
             ) -> EmitResult<Self> {
                 $(let $field = runtime_funcs!(@decl needs_native_async,
-                    declare_rt_fn(module, c_conv, $sym, &[$($p),*], &[$($r),*], RtKind::$kind)?
+                    Rt(declare_rt_fn(module, c_conv, $sym, &[$($p),*], RtRet::$ret, RtKind::$kind)?,
+                        PhantomData)
                     $(, $flag)?);)*
                 Ok(Self { $($field),* })
             }
@@ -158,135 +234,135 @@ macro_rules! runtime_funcs {
 }
 
 runtime_funcs! {
-    yield_task: Naked "baml_rt_yield" [] -> [];
-    await_slow: Naked "baml_rt_await_slow" [P, P, P] -> [P, P];
-    await_any: Naked "baml_rt_await_any" [P, P, P] -> [P, P];
-    sleep: Naked "baml_rt_sleep" [P, P, P] -> [P, P];
-    collect_garbage: Naked "baml_rt_collect_garbage" [P] -> [];
-    sync_atomic_wait: Naked "baml_rt_sync_atomic_wait" [P, P, P] -> [P, P];
-    semaphore_wait_permit: Naked "baml_rt_semaphore_wait_permit" [P, P, P] -> [P, P];
-    unimplemented_native_stdlib: Anchored "baml_rt_unimplemented_native_stdlib" [P, P, P, P] -> [];
-    async_await: Naked if native_async "baml_rt_async_await" [P, P] -> [P, P];
+    yield_task: Naked "baml_rt_yield" [] -> Void;
+    await_slow: Naked "baml_rt_await_slow" [P, P, P] -> Pair;
+    await_any: Naked "baml_rt_await_any" [P, P, P] -> Pair;
+    sleep: Naked "baml_rt_sleep" [P, P, P] -> Pair;
+    collect_garbage: Naked "baml_rt_collect_garbage" [P] -> Void;
+    sync_atomic_wait: Naked "baml_rt_sync_atomic_wait" [P, P, P] -> Pair;
+    semaphore_wait_permit: Naked "baml_rt_semaphore_wait_permit" [P, P, P] -> Pair;
+    unimplemented_native_stdlib: Anchored "baml_rt_unimplemented_native_stdlib" [P, P, P] -> Out;
+    async_await: Naked if native_async "baml_rt_async_await" [P, P] -> Pair;
     // Called directly from C inside `baml_program_init` before any BAML frame
     // exists (`anchor_head == NULL`); `install_well_known` roots its allocations
     // explicitly on `OSWorker::root_stack`.
-    init_static_metadata: Leaf "baml_rt_init_static_metadata" [P, P, P, P, P, P] -> [];
-    alloc: Anchored "baml_rt_alloc" [P, P] -> [P];
-    alloc_instance: Anchored "baml_rt_alloc_instance" [P, P, P] -> [];
-    alloc_string: Anchored "baml_rt_alloc_string" [P, P, P, P] -> [];
-    alloc_array: Anchored "baml_rt_alloc_array" [P, P, P, P] -> [];
-    alloc_map: Anchored "baml_rt_alloc_map" [P, P, P, P, P] -> [];
-    alloc_tuple: Anchored "baml_rt_alloc_tuple" [P, P, P, P, P] -> [];
-    alloc_closure: Anchored "baml_rt_alloc_closure" [P, P, P, P, P, P, P, P, P] -> [];
-    alloc_cell: Anchored "baml_rt_alloc_cell" [P, P, P, P] -> [];
-    alloc_bound_method: Anchored "baml_rt_alloc_bound_method" [P, P, P, P, P, P, P] -> [];
-    safepoint_or_overflow: Anchored "baml_rt_safepoint_or_overflow" [P] -> [types::I8];
-    safepoint_poll: Anchored "baml_rt_safepoint_poll" [P] -> [types::I8];
-    driver_resume: Anchored "baml_rt_driver_resume" [P, P, P, P, P, P, P, P] -> [types::I8];
-    string_concat: Anchored "baml_rt_string_concat" [P, P, P, P, P, P] -> [];
-    string_len: Leaf "baml_rt_string_len" [P, P] -> [P];
-    string_byte_len: Leaf "baml_rt_string_byte_len" [P, P] -> [P];
-    string_slice: Anchored "baml_rt_string_slice" [P, P, P, P, P, P] -> [];
-    string_chars: Anchored "baml_rt_string_chars" [P, P, P, P] -> [];
-    string_eq: Leaf "baml_rt_string_eq" [P, P, P, P] -> [types::I8];
-    string_cmp: Leaf "baml_rt_string_cmp" [P, P, P, P] -> [P];
-    string_to_utf8: Anchored "baml_rt_string_to_utf8" [P, P, P, P] -> [];
-    string_from_utf8: Anchored "baml_rt_string_from_utf8" [P, P, P, P] -> [];
-    value_to_string: Anchored "baml_rt_value_to_string_start" [P, P, P, P] -> [types::I8];
-    value_to_string_default: Anchored "baml_rt_value_to_string_default_start" [P, P, P, P] -> [types::I8];
-    stack_trace_to_string: Anchored "baml_rt_stack_trace_to_string" [P, P, P, P] -> [];
-    error_context_to_string: Anchored "baml_rt_error_context_to_string_start" [P, P, P, P] -> [types::I8];
-    bytes_from_raw: Anchored "baml_rt_bytes_from_raw" [P, P, P, P] -> [];
-    bytes_zeroes: Anchored "baml_rt_bytes_zeroes" [P, P, P] -> [];
-    bytes_concat: Anchored "baml_rt_bytes_concat" [P, P, P, P, P, P] -> [];
-    bytes_slice: Anchored "baml_rt_bytes_slice" [P, P, P, P, P, P] -> [];
-    bytes_to_string_lossy: Anchored "baml_rt_bytes_to_string_lossy" [P, P, P, P] -> [];
-    bytes_sort: Anchored "baml_rt_bytes_sort" [P, P, P] -> [];
-    array_get: Anchored "baml_rt_array_get" [P, P, P, P, P] -> [];
-    array_set: Anchored "baml_rt_array_set" [P, P, P, P, P, P] -> [];
-    array_push: Anchored "baml_rt_array_push" [P, P, P, P, P] -> [P];
-    task_report: Anchored "baml_rt_task_report" [P] -> [];
-    task_stack: Anchored "baml_rt_task_stack" [P] -> [];
-    array_pop: Anchored "baml_rt_array_pop" [P, P, P, P] -> [];
-    array_clear: Anchored "baml_rt_array_clear" [P, P, P] -> [];
-    array_slice: Anchored "baml_rt_array_slice" [P, P, P, P, P, P] -> [];
-    array_join: Anchored "baml_rt_array_join_start" [P, P, P, P, P, P] -> [types::I8];
-    array_reverse: Anchored "baml_rt_array_reverse" [P, P, P, P] -> [];
-    array_concat: Anchored "baml_rt_array_concat" [P, P, P, P, P, P] -> [];
-    array_filled: Anchored "baml_rt_array_filled" [P, P, P, P, P, P] -> [];
-    array_is_primitive: Leaf "baml_rt_array_is_primitive" [P, P] -> [P];
-    cleanup_begin: Leaf "baml_rt_cleanup_begin" [P, P] -> [P];
-    array_primitive_sort: Anchored "baml_rt_array_primitive_sort" [P, P, P, P] -> [];
-    array_remove_at: Anchored "baml_rt_array_remove_at" [P, P, P, P, P] -> [];
-    array_insert: Anchored "baml_rt_array_insert" [P, P, P, P, P, P] -> [P];
-    array_splice: Anchored "baml_rt_array_splice" [P, P, P, P, P, P, P] -> [];
-    map_has: Anchored "baml_rt_map_has_start" [P, P, P, P, P, P] -> [types::I8];
-    map_get_or_null: Anchored "baml_rt_map_get_or_null_start" [P, P, P, P, P, P] -> [types::I8];
-    map_get: Anchored "baml_rt_map_get_start" [P, P, P, P, P, P] -> [types::I8];
-    map_set: Anchored "baml_rt_map_set_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    map_remove: Anchored "baml_rt_map_remove_start" [P, P, P, P, P, P] -> [types::I8];
-    map_clear: Anchored "baml_rt_map_clear" [P, P, P] -> [];
-    map_entries: Anchored "baml_rt_map_entries" [P, P, P, P] -> [];
-    map_entry_at: Anchored "baml_rt_map_entry_at" [P, P, P, P, P] -> [];
-    map_get_or_insert: Anchored "baml_rt_map_get_or_insert_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    value_eq: Anchored "baml_rt_value_eq_start" [P, P, P, P, P, P] -> [types::I8];
-    compare_structural_default: Anchored "baml_rt_compare_structural_default_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    hash_structural_default: Anchored "baml_rt_hash_structural_default_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    dispatch_binary_op: Anchored "baml_rt_dispatch_binary_op_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    deep_copy: Anchored "baml_rt_deep_copy" [P, P, P, P] -> [];
-    is_truthy: Leaf "baml_rt_is_truthy" [P, P] -> [types::I8];
-    is_type: Leaf "baml_rt_is_type" [P, P, P, P] -> [types::I8];
-    eval_type_template: Anchored "baml_rt_eval_type_template" [P, P, P, P, P] -> [];
-    current_package: Anchored "baml_rt_current_package" [P, P, P] -> [];
-    call_any_prepare: Anchored "baml_rt_call_any_prepare" [P, P, P, P, P, P] -> [P];
-    call_value_prepare: Anchored "baml_rt_call_value_prepare" [P, P, P, P, P, P, P, P] -> [P];
-    call_any_check_ret: Anchored "baml_rt_call_any_check_ret" [P, P, P, P, P] -> [];
-    alloc_realized_func: Anchored "baml_rt_alloc_realized_func" [P, P, P, P, P] -> [];
-    callable_type_args: Leaf "baml_rt_callable_type_args" [P, P, P, P] -> [P];
-    make_virtual_func: Anchored "baml_rt_make_virtual_func" [P, P, P, P, P, P, types::I32, P, P, P] -> [];
-    make_virtual_bound_method: Anchored "baml_rt_make_virtual_bound_method" [P, P, P, P, P, P, types::I32, P, P, P] -> [];
-    alloc_bound_method_typed: Anchored "baml_rt_alloc_bound_method_typed" [P, P, P, P, P, P, types::I8, P] -> [];
-    specialize_callable: Anchored "baml_rt_specialize_callable" [P, P, P, P, P, P] -> [];
-    satisfies_bound: Leaf "baml_rt_satisfies_bound" [P, P, P, P, P] -> [types::I8];
-    virtual_resolve: Anchored "baml_rt_virtual_resolve" [P, P, P, P, P, P, types::I32, P, P, P] -> [P];
-    virtual_field_get: Anchored "baml_rt_virtual_field_get" [P, P, P, P, types::I32, P] -> [];
-    virtual_field_set: Anchored "baml_rt_virtual_field_set" [P, P, P, P, types::I32, P, P] -> [];
-    throw: Anchored "baml_rt_throw" [P, P, P] -> [];
-    rethrow: Anchored "baml_rt_rethrow" [P, P, P, P, P] -> [];
-    preserve_error_context: Leaf "baml_rt_preserve_error_context" [P, P, P, P, P] -> [];
-    trap: Anchored "baml_rt_trap" [P, types::I8, P, P] -> [];
-    eprintln: Anchored "baml_rt_eprintln_start" [P, P, P, P] -> [types::I8];
-    fmod: Leaf "baml_rt_fmod" [types::F64, types::F64] -> [types::F64];
-    json_parse: Anchored "baml_rt_json_parse_start" [P, P, P, P, P, P] -> [types::I8];
-    json_to: Anchored "baml_rt_json_to_start" [P, P, P, P, P, P, P] -> [types::I8];
-    json_stringify: Anchored "baml_rt_json_stringify_start" [P, P, P, P, P, P, P, P] -> [types::I8];
-    json_from: Anchored "baml_rt_json_from_start" [P, P, P, P, P, P, P] -> [types::I8];
-    bigint_from_i64: Anchored "baml_rt_bigint_from_i64" [P, P, P] -> [];
-    bigint_from_le_bytes: Anchored "baml_rt_bigint_from_le_bytes" [P, P, P, P] -> [];
-    bigint_binop: Anchored "baml_rt_bigint_binop" [P, types::I32, P, P, P, P, P] -> [];
-    bigint_cmp: Leaf "baml_rt_bigint_cmp" [P, P, P, P] -> [P];
-    bigint_neg: Anchored "baml_rt_bigint_neg" [P, P, P, P] -> [];
-    shield_enter: Leaf "baml_rt_shield_enter" [P] -> [];
-    shield_exit: Leaf "baml_rt_shield_exit" [P] -> [];
-    spawn_closure: Anchored "baml_rt_spawn_closure_typed" [P, P, P, P, P, P] -> [];
-    spawn_plan_direct: Anchored "baml_rt_spawn_plan_direct" [P, P, P, P, P] -> [];
-    future_cancel: Leaf "baml_rt_future_cancel" [P, P, P] -> [types::I8];
-    future_state: Leaf "baml_rt_future_state" [P, P, P, P, P] -> [];
-    future_id: Leaf "baml_rt_future_id" [P, P] -> [P];
-    cancel_token_new: Anchored "baml_rt_cancel_token_new" [P, P, P] -> [];
-    cancel_token_any: Anchored "baml_rt_cancel_token_any" [P, P, P, P, P] -> [];
-    cancel_token_cancel: Leaf "baml_rt_cancel_token_cancel" [P, P, P] -> [P];
-    cancel_token_is_cancelled: Leaf "baml_rt_cancel_token_is_cancelled" [P, P] -> [types::I8];
-    semaphore_new: Anchored "baml_rt_semaphore_new" [P, P, P, P] -> [];
-    semaphore_capacity: Leaf "baml_rt_semaphore_capacity" [P, P] -> [P];
-    semaphore_active_count: Leaf "baml_rt_semaphore_active_count" [P, P] -> [P];
-    semaphore_queued_count: Leaf "baml_rt_semaphore_queued_count" [P, P] -> [P];
-    semaphore_admit: Anchored "baml_rt_semaphore_admit_permit" [P, P, P, P, P] -> [];
-    semaphore_admitted: Leaf "baml_rt_semaphore_admitted" [P, P] -> [types::I8];
-    permit_release: Leaf "baml_rt_permit_release" [P, P, P] -> [];
-    sync_held: Anchored "baml_rt_sync_held" [P, P, P, P] -> [];
-    sync_enter: Anchored "baml_rt_sync_enter" [P, P, P, P] -> [];
-    sync_exit: Leaf "baml_rt_sync_exit" [P, P, P] -> [];
+    init_static_metadata: Leaf "baml_rt_init_static_metadata" [P, P, P, P, P, P] -> Void;
+    alloc: Anchored "baml_rt_alloc" [P, P] -> Int;
+    alloc_instance: Anchored "baml_rt_alloc_instance" [P, P] -> Out;
+    alloc_string: Anchored "baml_rt_alloc_string" [P, P, P] -> Out;
+    alloc_array: Anchored "baml_rt_alloc_array" [P, P, P] -> Out;
+    alloc_map: Anchored "baml_rt_alloc_map" [P, P, P, P] -> Out;
+    alloc_tuple: Anchored "baml_rt_alloc_tuple" [P, P, P, P] -> Out;
+    alloc_closure: Anchored "baml_rt_alloc_closure" [P, P, P, P, P, P, P, P] -> Out;
+    alloc_cell: Anchored "baml_rt_alloc_cell" [P, P, P] -> Out;
+    alloc_bound_method: Anchored "baml_rt_alloc_bound_method" [P, P, P, P, P, P] -> Out;
+    safepoint_or_overflow: Anchored "baml_rt_safepoint_or_overflow" [P] -> Bool;
+    safepoint_poll: Anchored "baml_rt_safepoint_poll" [P] -> Bool;
+    driver_resume: Anchored "baml_rt_driver_resume" [P, P, P, P, P, P, P, P] -> Bool;
+    string_concat: Anchored "baml_rt_string_concat" [P, P, P, P, P] -> Out;
+    string_len: Leaf "baml_rt_string_len" [P, P] -> Int;
+    string_byte_len: Leaf "baml_rt_string_byte_len" [P, P] -> Int;
+    string_slice: Anchored "baml_rt_string_slice" [P, P, P, P, P] -> Out;
+    string_chars: Anchored "baml_rt_string_chars" [P, P, P] -> Out;
+    string_eq: Leaf "baml_rt_string_eq" [P, P, P, P] -> Bool;
+    string_cmp: Leaf "baml_rt_string_cmp" [P, P, P, P] -> Int;
+    string_to_utf8: Anchored "baml_rt_string_to_utf8" [P, P, P] -> Out;
+    string_from_utf8: Anchored "baml_rt_string_from_utf8" [P, P, P] -> Out;
+    value_to_string: Anchored "baml_rt_value_to_string_start" [P, P, P] -> Resumable;
+    value_to_string_default: Anchored "baml_rt_value_to_string_default_start" [P, P, P] -> Resumable;
+    stack_trace_to_string: Anchored "baml_rt_stack_trace_to_string" [P, P, P] -> Out;
+    error_context_to_string: Anchored "baml_rt_error_context_to_string_start" [P, P, P] -> Resumable;
+    bytes_from_raw: Anchored "baml_rt_bytes_from_raw" [P, P, P] -> Out;
+    bytes_zeroes: Anchored "baml_rt_bytes_zeroes" [P, P] -> Out;
+    bytes_concat: Anchored "baml_rt_bytes_concat" [P, P, P, P, P] -> Out;
+    bytes_slice: Anchored "baml_rt_bytes_slice" [P, P, P, P, P] -> Out;
+    bytes_to_string_lossy: Anchored "baml_rt_bytes_to_string_lossy" [P, P, P] -> Out;
+    bytes_sort: Anchored "baml_rt_bytes_sort" [P, P, P] -> Void;
+    array_get: Anchored "baml_rt_array_get" [P, P, P, P] -> Out;
+    array_set: Anchored "baml_rt_array_set" [P, P, P, P, P, P] -> Void;
+    array_push: Anchored "baml_rt_array_push" [P, P, P, P, P] -> Int;
+    task_report: Anchored "baml_rt_task_report" [P] -> Void;
+    task_stack: Anchored "baml_rt_task_stack" [P] -> Void;
+    array_pop: Anchored "baml_rt_array_pop" [P, P, P] -> Out;
+    array_clear: Anchored "baml_rt_array_clear" [P, P, P] -> Void;
+    array_slice: Anchored "baml_rt_array_slice" [P, P, P, P, P] -> Out;
+    array_join: Anchored "baml_rt_array_join_start" [P, P, P, P, P] -> Resumable;
+    array_reverse: Anchored "baml_rt_array_reverse" [P, P, P] -> Out;
+    array_concat: Anchored "baml_rt_array_concat" [P, P, P, P, P] -> Out;
+    array_filled: Anchored "baml_rt_array_filled" [P, P, P, P, P] -> Out;
+    array_is_primitive: Leaf "baml_rt_array_is_primitive" [P, P] -> WordBool;
+    cleanup_begin: Leaf "baml_rt_cleanup_begin" [P, P] -> WordBool;
+    array_primitive_sort: Anchored "baml_rt_array_primitive_sort" [P, P, P] -> Out;
+    array_remove_at: Anchored "baml_rt_array_remove_at" [P, P, P, P] -> Out;
+    array_insert: Anchored "baml_rt_array_insert" [P, P, P, P, P, P] -> Int;
+    array_splice: Anchored "baml_rt_array_splice" [P, P, P, P, P, P, P] -> Void;
+    map_has: Anchored "baml_rt_map_has_start" [P, P, P, P, P] -> Resumable;
+    map_get_or_null: Anchored "baml_rt_map_get_or_null_start" [P, P, P, P, P] -> Resumable;
+    map_get: Anchored "baml_rt_map_get_start" [P, P, P, P, P] -> Resumable;
+    map_set: Anchored "baml_rt_map_set_start" [P, P, P, P, P, P, P] -> Resumable;
+    map_remove: Anchored "baml_rt_map_remove_start" [P, P, P, P, P] -> Resumable;
+    map_clear: Anchored "baml_rt_map_clear" [P, P, P] -> Void;
+    map_entries: Anchored "baml_rt_map_entries" [P, P, P] -> Out;
+    map_entry_at: Anchored "baml_rt_map_entry_at" [P, P, P, P] -> Out;
+    map_get_or_insert: Anchored "baml_rt_map_get_or_insert_start" [P, P, P, P, P, P, P] -> Resumable;
+    value_eq: Anchored "baml_rt_value_eq_start" [P, P, P, P, P] -> Resumable;
+    compare_structural_default: Anchored "baml_rt_compare_structural_default_start" [P, P, P, P, P, P, P] -> Resumable;
+    hash_structural_default: Anchored "baml_rt_hash_structural_default_start" [P, P, P, P, P, P, P] -> Resumable;
+    dispatch_binary_op: Anchored "baml_rt_dispatch_binary_op_start" [P, P, P, P, P, P, P] -> Resumable;
+    deep_copy: Anchored "baml_rt_deep_copy" [P, P, P] -> Out;
+    is_truthy: Leaf "baml_rt_is_truthy" [P, P] -> Bool;
+    is_type: Leaf "baml_rt_is_type" [P, P, P, P] -> Bool;
+    eval_type_template: Anchored "baml_rt_eval_type_template" [P, P, P, P] -> Out;
+    current_package: Anchored "baml_rt_current_package" [P, P] -> Out;
+    call_any_prepare: Anchored "baml_rt_call_any_prepare" [P, P, P, P, P] -> Prepared;
+    call_value_prepare: Anchored "baml_rt_call_value_prepare" [P, P, P, P, P, P, P] -> Prepared;
+    call_any_check_ret: Anchored "baml_rt_call_any_check_ret" [P, P, P, P, P] -> Void;
+    alloc_realized_func: Anchored "baml_rt_alloc_realized_func" [P, P, P, P] -> Out;
+    callable_type_args: Leaf "baml_rt_callable_type_args" [P, P, P, P] -> Int;
+    make_virtual_func: Anchored "baml_rt_make_virtual_func" [P, P, P, P, P, P, types::I32, P, P] -> Out;
+    make_virtual_bound_method: Anchored "baml_rt_make_virtual_bound_method" [P, P, P, P, P, P, types::I32, P, P] -> Out;
+    alloc_bound_method_typed: Anchored "baml_rt_alloc_bound_method_typed" [P, P, P, P, P, P, types::I8] -> Out;
+    specialize_callable: Anchored "baml_rt_specialize_callable" [P, P, P, P, P] -> Out;
+    satisfies_bound: Leaf "baml_rt_satisfies_bound" [P, P, P, P, P] -> Bool;
+    virtual_resolve: Anchored "baml_rt_virtual_resolve" [P, P, P, P, P, P, types::I32, P, P, P] -> Int;
+    virtual_field_get: Anchored "baml_rt_virtual_field_get" [P, P, P, P, types::I32] -> Out;
+    virtual_field_set: Anchored "baml_rt_virtual_field_set" [P, P, P, P, types::I32, P, P] -> Void;
+    throw: Anchored "baml_rt_throw" [P, P, P] -> Void;
+    rethrow: Anchored "baml_rt_rethrow" [P, P, P, P, P] -> Void;
+    preserve_error_context: Leaf "baml_rt_preserve_error_context" [P, P, P, P, P] -> Void;
+    trap: Anchored "baml_rt_trap" [P, types::I8, P, P] -> Void;
+    eprintln: Anchored "baml_rt_eprintln_start" [P, P, P] -> Resumable;
+    fmod: Leaf "baml_rt_fmod" [types::F64, types::F64] -> Float;
+    json_parse: Anchored "baml_rt_json_parse_start" [P, P, P, P, P] -> Resumable;
+    json_to: Anchored "baml_rt_json_to_start" [P, P, P, P, P, P] -> Resumable;
+    json_stringify: Anchored "baml_rt_json_stringify_start" [P, P, P, P, P, P, P] -> Resumable;
+    json_from: Anchored "baml_rt_json_from_start" [P, P, P, P, P, P] -> Resumable;
+    bigint_from_i64: Anchored "baml_rt_bigint_from_i64" [P, P] -> Out;
+    bigint_from_le_bytes: Anchored "baml_rt_bigint_from_le_bytes" [P, P, P] -> Out;
+    bigint_binop: Anchored "baml_rt_bigint_binop" [P, types::I32, P, P, P, P] -> Out;
+    bigint_cmp: Leaf "baml_rt_bigint_cmp" [P, P, P, P] -> Int;
+    bigint_neg: Anchored "baml_rt_bigint_neg" [P, P, P] -> Out;
+    shield_enter: Leaf "baml_rt_shield_enter" [P] -> Void;
+    shield_exit: Leaf "baml_rt_shield_exit" [P] -> Void;
+    spawn_closure: Anchored "baml_rt_spawn_closure_typed" [P, P, P, P, P] -> Out;
+    spawn_plan_direct: Anchored "baml_rt_spawn_plan_direct" [P, P, P, P] -> Out;
+    future_cancel: Leaf "baml_rt_future_cancel" [P, P, P] -> Bool;
+    future_state: Leaf "baml_rt_future_state" [P, P, P, P] -> Out;
+    future_id: Leaf "baml_rt_future_id" [P, P] -> Int;
+    cancel_token_new: Anchored "baml_rt_cancel_token_new" [P, P] -> Out;
+    cancel_token_any: Anchored "baml_rt_cancel_token_any" [P, P, P, P] -> Out;
+    cancel_token_cancel: Leaf "baml_rt_cancel_token_cancel" [P, P, P] -> Int;
+    cancel_token_is_cancelled: Leaf "baml_rt_cancel_token_is_cancelled" [P, P] -> Bool;
+    semaphore_new: Anchored "baml_rt_semaphore_new" [P, P, P] -> Out;
+    semaphore_capacity: Leaf "baml_rt_semaphore_capacity" [P, P] -> Int;
+    semaphore_active_count: Leaf "baml_rt_semaphore_active_count" [P, P] -> Int;
+    semaphore_queued_count: Leaf "baml_rt_semaphore_queued_count" [P, P] -> Int;
+    semaphore_admit: Anchored "baml_rt_semaphore_admit_permit" [P, P, P, P] -> Out;
+    semaphore_admitted: Leaf "baml_rt_semaphore_admitted" [P, P] -> Bool;
+    permit_release: Leaf "baml_rt_permit_release" [P, P, P] -> Void;
+    sync_held: Anchored "baml_rt_sync_held" [P, P, P] -> Out;
+    sync_enter: Anchored "baml_rt_sync_enter" [P, P, P] -> Out;
+    sync_exit: Leaf "baml_rt_sync_exit" [P, P, P] -> Void;
 }
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
@@ -587,21 +663,23 @@ impl CompiledSymbols {
         // 3b. BEP-092 external `rust function` symbols (+ anchor stubs).
         let mut bep092_rust_funcs = FxHashMap::default();
         for spec in reach.rust_fns() {
-            let (params, rets, kind) = match &spec.abi {
+            let (params, ret, kind) = match &spec.abi {
                 Bep092CallAbi::BareScalar { params, ret } => (
                     params.iter().map(|&k| bep092_scalar_clif_type(k)).collect(),
-                    (*ret != Bep092ScalarKind::Null)
-                        .then(|| bep092_scalar_clif_type(*ret))
-                        .into_iter()
-                        .collect(),
+                    match ret {
+                        Bep092ScalarKind::Int => RtRet::Int,
+                        Bep092ScalarKind::Float => RtRet::Float,
+                        Bep092ScalarKind::Bool => RtRet::Bool,
+                        Bep092ScalarKind::Null => RtRet::Void,
+                    },
                     RtKind::Leaf,
                 ),
                 // `(ctx, argv, out)`
-                Bep092CallAbi::MarshaledSync { .. } => (vec![P; 3], vec![], RtKind::Anchored),
+                Bep092CallAbi::MarshaledSync { .. } => (vec![P; 2], RtRet::Out, RtKind::Anchored),
                 // `(ctx, argv) -> *mut NativeAsyncOp`
-                Bep092CallAbi::Async { .. } => (vec![P; 2], vec![P], RtKind::Anchored),
+                Bep092CallAbi::Async { .. } => (vec![P; 2], RtRet::Int, RtKind::Anchored),
             };
-            let call = declare_rt_fn(module, c_conv, &spec.symbol_name, &params, &rets, kind)?;
+            let call = declare_rt_fn(module, c_conv, &spec.symbol_name, &params, ret, kind)?;
             bep092_rust_funcs.insert(spec.fid, call);
         }
 

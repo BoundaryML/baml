@@ -61,13 +61,16 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
-    heap_ops::{HeapLowering, Lowering, Opnd, Ret},
+    heap_ops::{HeapLowering, Lowering, Opnd},
     reach::{
         BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, Bep092ScalarKind, BuiltinCallee, CallValAbi,
         CompiledFuncKey, CompiledFuncSpec, NamedType, ReachableSet, TypeKey, template_to_type_key,
     },
     rodata::{instance_value_header, nominal_type_tag},
-    symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
+    symbols::{
+        CompiledSymbols, Rt, RtRet, RuntimeCallSpec, RuntimeFuncs, internal_baml_sig, ret,
+        trampoline_sig,
+    },
 };
 
 /// An ABI offset or size as a CLIF memory offset.
@@ -88,12 +91,45 @@ enum ExcCheck {
     AfterBox,
 }
 
-/// A runtime helper's result before it is boxed.
+/// What a runtime helper call produced, by its [`RtRet`].
+#[derive(Clone, Copy)]
 enum Called {
-    Boxed(GcVal),
-    Int(ir::Value),
-    Bool(ir::Value),
     Void,
+    Val(LoweredVal),
+    /// A `TrampolineFn` pointer and the `PreparedCallArgs` slot it reads.
+    Prepared(ir::Value, ir::StackSlot),
+}
+
+/// The Rust type a call to a helper with return-shape marker `Self` yields.
+trait RtVal: 'static {
+    type Val;
+    fn take(called: Called) -> Self::Val;
+}
+
+macro_rules! rt_vals {
+    ($($ret:ident: $val:ty = $pat:pat => $e:expr;)*) => {$(
+        impl RtVal for ret::$ret {
+            type Val = $val;
+            fn take(called: Called) -> $val {
+                match called {
+                    $pat => $e,
+                    _ => unreachable!(concat!("helper declared `", stringify!($ret), "` returned another shape")),
+                }
+            }
+        }
+    )*};
+}
+
+rt_vals! {
+    Void: () = Called::Void => ();
+    Int: ir::Value = Called::Val(LoweredVal::Int(v)) => v;
+    Bool: ir::Value = Called::Val(LoweredVal::Bool(v)) => v;
+    WordBool: ir::Value = Called::Val(LoweredVal::Bool(v)) => v;
+    Float: ir::Value = Called::Val(LoweredVal::Float(v)) => v;
+    Pair: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
+    Out: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
+    Resumable: GcVal = Called::Val(LoweredVal::Boxed(v)) => v;
+    Prepared: (ir::Value, ir::StackSlot) = Called::Prepared(p, slot) => (p, slot);
 }
 
 /// Zero-cost witness that an allocated heap pointer resides strictly in the
@@ -333,63 +369,53 @@ enum LocalVar {
 /// Type-level GC-rooting guard for MIR -> CLIF lowering.
 ///
 /// [`GcVal`] wraps a GC-tracked 16-byte `Value` (`types::I128`) whose inner
-/// `ir::Value` is private to this module, preventing `FuncLowerer` from
-/// directly emitting `isplit` or retaining raw heap pointers across safepoints:
+/// `ir::Value` is private to this module, preventing the rest of `FuncLowerer`
+/// from directly emitting `isplit` or retaining raw heap pointers across
+/// safepoints. Every call instruction is emitted here:
 ///
-/// - Passing GC values or slices of GC values to calls goes through
-///   `FuncLowerer::call_rt_*` / [`RtArg`], which performs every `isplit` and
-///   `ExplicitSlot` spill back-to-back *immediately* before `ins().call` /
-///   `ins().call_indirect`.
+/// - Passing GC values or slices of GC values to calls goes through [`RtArg`]
+///   (`call_rt_spec`, `call_baml`, `call_trampoline`), which performs every
+///   `isplit` and `ExplicitSlot` spill back-to-back *immediately* before
+///   `ins().call` / `ins().call_indirect`.
 /// - Inline non-allocating IR fast paths enter [`FuncLowerer::no_safepoint`],
 ///   whose [`NoSafepoint`] handle does not expose allocating or safepoint ops.
 /// - Known-scalar (`int`/`float`/`bool`) unboxes go through
 ///   `FuncLowerer::unpack_known_scalar`, which also registers the exempted
 ///   payload with [`crate::gc_verify::verify_gc_safepoints`].
 mod gc_guard {
-    #[cfg(any(debug_assertions, test))]
-    use super::FxHashSet;
     use super::{
-        ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, FreshNurseryPtr, FunctionBuilder,
-        HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET,
-        HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET, HOOK_STEP_STATE_OR_RESULT_OFFSET,
-        HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET, HOOK_STEP_TYPE_ARGS_ARR_OFFSET,
-        InstBuilder, IntCC, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET,
-        OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout, PREPARED_CALL_ARGS_SIZE, StackSlotData,
-        StackSlotKind, TYPE_ID_MASK, TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET,
-        VALUE_SIZE, Variable, imm, ir, off, types,
+        ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, CARD_SHIFT, Called, FreshNurseryPtr,
+        FuncLowerer, FunctionBuilder, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
+        HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+        HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
+        HOOK_STEP_TYPE_ARGS_ARR_OFFSET, InstBuilder, IntCC, LoweredVal, MemFlagsData,
+        OBJECT_HEADER_LAYOUT_OFFSET, OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout,
+        PREPARED_CALL_ARGS_SIZE, RtRet, RuntimeCallSpec, StackSlotData, StackSlotKind,
+        TYPE_ID_MASK, TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+        Variable, imm, ir, off, trampoline_sig, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
-    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    #[derive(Clone, Copy)]
     #[repr(transparent)]
     pub(super) struct GcVal(ir::Value);
 
     impl GcVal {
         /// Wraps a newly produced `I128` `ir::Value` and registers it with
         /// Cranelift's GC stack-map tracker.
-        #[inline]
-        pub(super) fn from_tracked(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> Self {
+        fn from_tracked(builder: &mut FunctionBuilder<'_>, val: ir::Value) -> Self {
             debug_assert_eq!(builder.func.dfg.value_type(val), types::I128);
             builder.declare_value_needs_stack_map(val);
             Self(val)
         }
 
-        /// Wraps an already GC-tracked `I128` SSA value (from a stack-mapped
-        /// `I128` `Variable` or `I128` block parameter).
-        #[inline]
-        pub(super) fn from_existing(val: ir::Value) -> Self {
-            Self(val)
-        }
-
         /// Converts to a `BlockArg` for jumping to an `I128` block parameter.
-        #[inline]
         pub(super) fn as_block_arg(self) -> ir::BlockArg {
             self.0.into()
         }
 
         /// Returns the raw `I128` `ir::Value` for storing into a stack-mapped
         /// `I128` `Variable` or `select.i128`.
-        #[inline]
         pub(super) fn as_tracked_i128(self) -> ir::Value {
             self.0
         }
@@ -413,59 +439,60 @@ mod gc_guard {
         Raw(ir::Value),
     }
 
-    #[inline]
-    pub(super) fn pack_val(
-        builder: &mut FunctionBuilder<'_>,
-        hdr: ir::Value,
-        pay: ir::Value,
-    ) -> GcVal {
+    /// The `(argv, argc)` of a `TrampolineFn` call.
+    #[derive(Clone, Copy)]
+    pub(super) enum Argv<'a> {
+        /// Spilled right before the call.
+        Vals(&'a [GcVal]),
+        Raw(ir::Value, ir::Value),
+    }
+
+    /// The `(type_args, type_arg_count)` of a `TrampolineFn` call.
+    #[derive(Clone, Copy)]
+    pub(super) enum TypeArgv<'a> {
+        Raw(ir::Value, ir::Value),
+        /// The callee's bound type arguments when it has any (a non-zero count),
+        /// else these call-site ones, spilled right before the call.
+        BoundOr(Option<(ir::Value, ir::Value)>, &'a [GcVal]),
+    }
+
+    fn pack_val(builder: &mut FunctionBuilder<'_>, hdr: ir::Value, pay: ir::Value) -> GcVal {
         let v = builder.ins().iconcat(hdr, pay);
         GcVal::from_tracked(builder, v)
     }
 
-    #[inline]
-    pub(super) fn unpack_known_scalar(
-        builder: &mut FunctionBuilder<'_>,
-        val: GcVal,
-        #[cfg(any(debug_assertions, test))] known_scalar_values: &mut FxHashSet<ir::Value>,
-    ) -> ir::Value {
-        let (_, pay) = builder.ins().isplit(val.0);
-        #[cfg(any(debug_assertions, test))]
-        known_scalar_values.insert(pay);
-        pay
-    }
-
-    #[inline]
-    fn alloc_value_slot(builder: &mut FunctionBuilder<'_>) -> ir::StackSlot {
-        builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            u32::try_from(VALUE_SIZE).unwrap(),
-            4,
-        ))
-    }
-
-    /// Allocates a 16-byte-aligned `ExplicitSlot` buffer for call-populated
-    /// `out: *mut Value` arrays (`virtual_resolve`).
-    #[inline]
-    pub(super) fn alloc_out_value_array_slot(
-        builder: &mut FunctionBuilder<'_>,
-        count: usize,
-    ) -> ir::StackSlot {
+    /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
+    fn value_array_slot(builder: &mut FunctionBuilder<'_>, count: usize) -> ir::StackSlot {
         let bytes = u32::try_from(count.max(1) * VALUE_SIZE).expect("stack buffer fits u32");
         builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, bytes, 4))
     }
 
-    #[inline]
-    pub(super) fn load_value_from_slot(
-        builder: &mut FunctionBuilder<'_>,
-        slot: ir::StackSlot,
-    ) -> GcVal {
+    /// A `Value` slot for a call's `out` pointer, zeroed because a helper that
+    /// raises may leave it unwritten.
+    fn zeroed_out_slot(builder: &mut FunctionBuilder<'_>) -> (ir::StackSlot, ir::Value) {
+        let slot = value_array_slot(builder, 1);
+        let addr = builder.ins().stack_addr(types::I64, slot, 0);
+        zero_value_slot(builder, addr);
+        (slot, addr)
+    }
+
+    fn zero_value_slot(builder: &mut FunctionBuilder<'_>, addr: ir::Value) {
+        let zero = builder.ins().iconst(types::I64, 0);
+        let mem = MemFlagsData::trusted();
+        builder
+            .ins()
+            .store(mem, zero, addr, off(VALUE_HEADER_OFFSET));
+        builder
+            .ins()
+            .store(mem, zero, addr, off(VALUE_PAYLOAD_OFFSET));
+    }
+
+    fn load_out(builder: &mut FunctionBuilder<'_>, slot: ir::StackSlot) -> GcVal {
         let addr = builder.ins().stack_addr(types::I64, slot, 0);
         load_value_at(builder, addr, 0)
     }
 
-    #[inline]
-    pub(super) fn load_value_at(
+    fn load_value_at(
         builder: &mut FunctionBuilder<'_>,
         base: ir::Value,
         byte_offset: i32,
@@ -486,19 +513,6 @@ mod gc_guard {
         pack_val(builder, h, p)
     }
 
-    #[inline]
-    fn zero_value_slot(builder: &mut FunctionBuilder<'_>, addr: ir::Value) {
-        let zero = builder.ins().iconst(types::I64, 0);
-        let mem = MemFlagsData::trusted();
-        builder
-            .ins()
-            .store(mem, zero, addr, off(VALUE_HEADER_OFFSET));
-        builder
-            .ins()
-            .store(mem, zero, addr, off(VALUE_PAYLOAD_OFFSET));
-    }
-
-    #[inline]
     fn store_value_at(
         builder: &mut FunctionBuilder<'_>,
         base: ir::Value,
@@ -515,345 +529,318 @@ mod gc_guard {
             .store(mem, p, base, byte_offset + off(VALUE_PAYLOAD_OFFSET));
     }
 
+    /// Spills `vals` into a fresh slot and returns its address, or `0` when empty.
+    fn spill_vals(builder: &mut FunctionBuilder<'_>, vals: &[GcVal]) -> ir::Value {
+        if vals.is_empty() {
+            return builder.ins().iconst(types::I64, 0);
+        }
+        let slot = value_array_slot(builder, vals.len());
+        let base = builder.ins().stack_addr(types::I64, slot, 0);
+        for (i, &v) in vals.iter().enumerate() {
+            store_value_at(builder, base, off(i * VALUE_SIZE), v);
+        }
+        base
+    }
+
+    /// [`spill_vals`] followed by the count (the same `0` when empty).
+    fn spill_vals_with_len(
+        builder: &mut FunctionBuilder<'_>,
+        vals: &[GcVal],
+    ) -> (ir::Value, ir::Value) {
+        let base = spill_vals(builder, vals);
+        if vals.is_empty() {
+            (base, base)
+        } else {
+            (base, builder.ins().iconst(types::I64, imm(vals.len())))
+        }
+    }
+
     fn expand_rt_args(builder: &mut FunctionBuilder<'_>, args: &[RtArg<'_>]) -> Vec<ir::Value> {
         let mut raw = Vec::with_capacity(args.len() * 2);
         for &arg in args {
             match arg {
-                RtArg::Mutator => {
-                    raw.push(builder.ins().get_pinned_reg(types::I64));
-                }
+                RtArg::Mutator => raw.push(builder.ins().get_pinned_reg(types::I64)),
                 RtArg::Val(v) => {
                     let (h, p) = builder.ins().isplit(v.0);
-                    raw.push(h);
-                    raw.push(p);
+                    raw.extend([h, p]);
                 }
-                RtArg::Payload(v) => {
-                    let (_, p) = builder.ins().isplit(v.0);
-                    raw.push(p);
-                }
-                RtArg::ValSlice(vs) => {
-                    if vs.is_empty() {
-                        raw.push(builder.ins().iconst(types::I64, 0));
-                    } else {
-                        let slot = alloc_out_value_array_slot(builder, vs.len());
-                        let base = builder.ins().stack_addr(types::I64, slot, 0);
-                        for (i, &v) in vs.iter().enumerate() {
-                            store_value_at(
-                                builder,
-                                base,
-                                i32::try_from(i * VALUE_SIZE).expect("slice offset fits i32"),
-                                v,
-                            );
-                        }
-                        raw.push(base);
-                    }
-                }
+                RtArg::Payload(v) => raw.push(builder.ins().isplit(v.0).1),
+                RtArg::ValSlice(vs) => raw.push(spill_vals(builder, vs)),
                 RtArg::ValSliceWithLen(vs) => {
-                    if vs.is_empty() {
-                        let z = builder.ins().iconst(types::I64, 0);
-                        raw.push(z);
-                        raw.push(z);
-                    } else {
-                        let slot = alloc_out_value_array_slot(builder, vs.len());
-                        let base = builder.ins().stack_addr(types::I64, slot, 0);
-                        for (i, &v) in vs.iter().enumerate() {
-                            store_value_at(
-                                builder,
-                                base,
-                                i32::try_from(i * VALUE_SIZE).expect("slice offset fits i32"),
-                                v,
-                            );
-                        }
-                        let n = builder
-                            .ins()
-                            .iconst(types::I64, i64::try_from(vs.len()).unwrap());
-                        raw.push(base);
-                        raw.push(n);
-                    }
+                    let (base, len) = spill_vals_with_len(builder, vs);
+                    raw.extend([base, len]);
                 }
-                RtArg::Raw(r) => {
-                    raw.push(r);
-                }
+                RtArg::Raw(r) => raw.push(r),
             }
         }
         raw
     }
 
-    pub(super) fn emit_call(
+    /// Calls `fn_ptr` as a `TrampolineFn` whose result lands in the zeroed `out` slot.
+    fn emit_trampoline_call(
         builder: &mut FunctionBuilder<'_>,
-        fref: ir::FuncRef,
-        args: &[RtArg<'_>],
-        is_tail: bool,
-    ) -> ir::Inst {
-        let raw = expand_rt_args(builder, args);
-        if is_tail {
-            builder.ins().return_call(fref, &raw)
-        } else {
-            builder.ins().call(fref, &raw)
-        }
-    }
-
-    pub(super) fn emit_call_out(
-        builder: &mut FunctionBuilder<'_>,
-        fref: ir::FuncRef,
-        args_without_out: &[RtArg<'_>],
-    ) -> GcVal {
-        let out_slot = alloc_value_slot(builder);
-        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-        zero_value_slot(builder, out_addr);
-        let mut raw = expand_rt_args(builder, args_without_out);
-        raw.push(out_addr);
-        let _ = builder.ins().call(fref, &raw);
-        load_value_from_slot(builder, out_slot)
-    }
-
-    /// Calls `baml_rt_call_{any,value}_prepare`, returning the trampoline pointer and the
-    /// `PreparedCallArgs` slot it filled (only written when no exception was raised).
-    pub(super) fn emit_call_prepare(
-        builder: &mut FunctionBuilder<'_>,
-        fref: ir::FuncRef,
-        args_without_out: &[RtArg<'_>],
-    ) -> (ir::Value, ir::StackSlot) {
-        let slot = builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            u32::try_from(PREPARED_CALL_ARGS_SIZE).unwrap(),
-            3,
-        ));
-        let mut raw = expand_rt_args(builder, args_without_out);
-        raw.push(builder.ins().stack_addr(types::I64, slot, 0));
-        let call = builder.ins().call(fref, &raw);
-        (builder.inst_results(call)[0], slot)
-    }
-
-    pub(super) fn emit_call_indirect_trampoline(
-        builder: &mut FunctionBuilder<'_>,
-        sig_ref: ir::SigRef,
+        sig: ir::SigRef,
+        (out_slot, out_addr): (ir::StackSlot, ir::Value),
         fn_ptr: ir::Value,
-        args_slice: &[GcVal],
-        ta_ptr: ir::Value,
-        nta: ir::Value,
+        argv: Argv<'_>,
+        type_argv: TypeArgv<'_>,
     ) -> GcVal {
-        let out_slot = alloc_value_slot(builder);
-        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-        zero_value_slot(builder, out_addr);
-        let raw = expand_rt_args(
-            builder,
-            &[
-                RtArg::Mutator,
-                RtArg::ValSliceWithLen(args_slice),
-                RtArg::Raw(out_addr),
-                RtArg::Raw(ta_ptr),
-                RtArg::Raw(nta),
-            ],
-        );
-        let _ = builder.ins().call_indirect(sig_ref, fn_ptr, &raw);
-        load_value_from_slot(builder, out_slot)
-    }
-
-    pub(super) fn emit_call_indirect_trampoline_raw(
-        builder: &mut FunctionBuilder<'_>,
-        sig_ref: ir::SigRef,
-        fn_ptr: ir::Value,
-        argv_ptr: ir::Value,
-        argc: ir::Value,
-        ta_ptr: ir::Value,
-        nta: ir::Value,
-    ) -> GcVal {
-        let out_slot = alloc_value_slot(builder);
-        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-        zero_value_slot(builder, out_addr);
-        let raw = expand_rt_args(
-            builder,
-            &[
-                RtArg::Mutator,
-                RtArg::Raw(argv_ptr),
-                RtArg::Raw(argc),
-                RtArg::Raw(out_addr),
-                RtArg::Raw(ta_ptr),
-                RtArg::Raw(nta),
-            ],
-        );
-        let _ = builder.ins().call_indirect(sig_ref, fn_ptr, &raw);
-        load_value_from_slot(builder, out_slot)
-    }
-
-    pub(super) fn emit_call_indirect_trampoline_with_targs(
-        builder: &mut FunctionBuilder<'_>,
-        sig_ref: ir::SigRef,
-        fn_ptr: ir::Value,
-        args_slice: &[GcVal],
-        bound_ta: Option<(ir::Value, ir::Value)>,
-        fallback_targs: &[GcVal],
-    ) -> GcVal {
-        let out_slot = alloc_value_slot(builder);
-        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-        zero_value_slot(builder, out_addr);
-        let (ta_ptr, nta) = if fallback_targs.is_empty() {
-            bound_ta.unwrap_or_else(|| {
-                let z = builder.ins().iconst(types::I64, 0);
-                (z, z)
-            })
-        } else {
-            let fb_slot = alloc_out_value_array_slot(builder, fallback_targs.len());
-            let fb_base = builder.ins().stack_addr(types::I64, fb_slot, 0);
-            for (i, &tv) in fallback_targs.iter().enumerate() {
-                store_value_at(
-                    builder,
-                    fb_base,
-                    i32::try_from(i * VALUE_SIZE).expect("targ offset fits i32"),
-                    tv,
-                );
-            }
-            let fb_len = builder
-                .ins()
-                .iconst(types::I64, i64::try_from(fallback_targs.len()).unwrap());
-            if let Some((b_ptr, b_len)) = bound_ta {
-                let has_bound = builder.ins().icmp_imm_s(IntCC::NotEqual, b_len, 0);
-                let ptr = builder.ins().select(has_bound, b_ptr, fb_base);
-                let len = builder.ins().select(has_bound, b_len, fb_len);
-                (ptr, len)
-            } else {
-                (fb_base, fb_len)
+        let (ta_ptr, nta) = match type_argv {
+            TypeArgv::Raw(ptr, len) | TypeArgv::BoundOr(Some((ptr, len)), []) => (ptr, len),
+            TypeArgv::BoundOr(bound, fallback) => {
+                let (fb_base, fb_len) = spill_vals_with_len(builder, fallback);
+                match bound {
+                    Some((b_ptr, b_len)) => {
+                        let has_bound = builder.ins().icmp_imm_s(IntCC::NotEqual, b_len, 0);
+                        let ptr = builder.ins().select(has_bound, b_ptr, fb_base);
+                        let len = builder.ins().select(has_bound, b_len, fb_len);
+                        (ptr, len)
+                    }
+                    None => (fb_base, fb_len),
+                }
             }
         };
-        let raw = expand_rt_args(
-            builder,
-            &[
-                RtArg::Mutator,
-                RtArg::ValSliceWithLen(args_slice),
-                RtArg::Raw(out_addr),
-                RtArg::Raw(ta_ptr),
-                RtArg::Raw(nta),
-            ],
-        );
-        let _ = builder.ins().call_indirect(sig_ref, fn_ptr, &raw);
-        load_value_from_slot(builder, out_slot)
+        let mut args = vec![RtArg::Mutator];
+        match argv {
+            Argv::Vals(vs) => args.push(RtArg::ValSliceWithLen(vs)),
+            Argv::Raw(ptr, len) => args.extend([RtArg::Raw(ptr), RtArg::Raw(len)]),
+        }
+        args.extend([RtArg::Raw(out_addr), RtArg::Raw(ta_ptr), RtArg::Raw(nta)]);
+        let raw = expand_rt_args(builder, &args);
+        builder.ins().call_indirect(sig, fn_ptr, &raw);
+        load_out(builder, out_slot)
     }
 
-    pub(super) fn emit_resumable_op_loop(
-        builder: &mut FunctionBuilder<'_>,
-        start_fref: ir::FuncRef,
-        resume_fref: ir::FuncRef,
-        trampoline_sig_ref: ir::SigRef,
-        args_without_step: &[RtArg<'_>],
-    ) -> GcVal {
-        let mem = MemFlagsData::trusted();
-        let step_slot = builder.create_sized_stack_slot(StackSlotData::new(
-            StackSlotKind::ExplicitSlot,
-            u32::try_from(HOOK_STEP_OUT_SIZE).unwrap(),
-            4,
-        ));
-        let hook_out_slot = alloc_value_slot(builder);
-        let step_addr = builder.ins().stack_addr(types::I64, step_slot, 0);
-        let hook_out_addr = builder.ins().stack_addr(types::I64, hook_out_slot, 0);
-        zero_value_slot(builder, hook_out_addr);
+    impl FuncLowerer<'_, '_> {
+        /// Packs `(header: I64, payload: I64)` into a GC-tracked `I128` `Value`.
+        pub(super) fn pack_val(&mut self, hdr: ir::Value, pay: ir::Value) -> GcVal {
+            pack_val(self.builder, hdr, pay)
+        }
 
-        let mut start_args = expand_rt_args(builder, args_without_step);
-        start_args.push(step_addr);
-        let start_call = builder.ins().call(start_fref, &start_args);
-        let status0 = builder.inst_results(start_call)[0];
+        /// Unboxes the scalar payload (`I64`) of a known-scalar (`int`/`float`/`bool`)
+        /// `I128` `Value`, marking it exempt from GC-pointer taint in the debug CLIF
+        /// safepoint verifier.
+        pub(super) fn unpack_known_scalar(&mut self, val: GcVal) -> ir::Value {
+            let (_, pay) = self.builder.ins().isplit(val.0);
+            #[cfg(any(debug_assertions, test))]
+            self.known_scalar_values.insert(pay);
+            pay
+        }
 
-        let check_bb = builder.create_block();
-        let done_load_bb = builder.create_block();
-        let call_bb = builder.create_block();
-        let ta_load_bb = builder.create_block();
-        let ta_merge_bb = builder.create_block();
-        let resume_bb = builder.create_block();
-        let done_bb = builder.create_block();
-        builder.set_cold_block(call_bb);
-        builder.set_cold_block(ta_load_bb);
-        builder.set_cold_block(ta_merge_bb);
-        builder.set_cold_block(resume_bb);
+        pub(super) fn use_gc_var(&mut self, var: Variable) -> GcVal {
+            GcVal(self.builder.use_var(var))
+        }
 
-        let status = builder.append_block_param(check_bb, types::I8);
-        let ta_ptr_param = builder.append_block_param(ta_merge_bb, types::I64);
-        let result_raw = builder.append_block_param(done_bb, types::I128);
-        let result_val = GcVal::from_tracked(builder, result_raw);
+        pub(super) fn append_gc_block_param(&mut self, block: ir::Block) -> GcVal {
+            let p = self.builder.append_block_param(block, types::I128);
+            GcVal::from_tracked(self.builder, p)
+        }
 
-        builder.ins().jump(check_bb, &[status0.into()]);
+        /// A 16-byte-aligned `ExplicitSlot` for `count` (at least one) `Value`s.
+        pub(super) fn value_array_slot(&mut self, count: usize) -> ir::StackSlot {
+            value_array_slot(self.builder, count)
+        }
 
-        builder.switch_to_block(check_bb);
-        let is_done = builder
-            .ins()
-            .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_DONE));
-        builder.ins().brif(is_done, done_load_bb, &[], call_bb, &[]);
+        fn trampoline_sig_ref(&mut self) -> ir::SigRef {
+            if let Some(sr) = self.trampoline_sig_ref {
+                return sr;
+            }
+            let sr = self
+                .builder
+                .import_signature(trampoline_sig(self.symbols.c_conv));
+            self.trampoline_sig_ref = Some(sr);
+            sr
+        }
 
-        builder.switch_to_block(done_load_bb);
-        let done_val = load_value_at(builder, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
-        builder.ins().jump(done_bb, &[done_val.as_block_arg()]);
+        /// Calls a runtime helper the way its [`RtRet`] says: `Out` helpers
+        /// write into a zeroed slot, `Resumable` ones run the `HookStepOut`
+        /// driver loop. Exception checks are the caller's.
+        pub(super) fn call_rt_spec(
+            &mut self,
+            spec: &RuntimeCallSpec,
+            args: &[RtArg<'_>],
+        ) -> Called {
+            let fref = self.func_ref(spec.call_target());
+            match spec.ret {
+                RtRet::Out => {
+                    let (slot, addr) = zeroed_out_slot(self.builder);
+                    let mut raw = expand_rt_args(self.builder, args);
+                    raw.push(addr);
+                    self.builder.ins().call(fref, &raw);
+                    Called::Val(LoweredVal::Boxed(load_out(self.builder, slot)))
+                }
+                RtRet::Resumable => Called::Val(LoweredVal::Boxed(self.resumable_loop(fref, args))),
+                RtRet::Prepared => {
+                    let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                        StackSlotKind::ExplicitSlot,
+                        u32::try_from(PREPARED_CALL_ARGS_SIZE).unwrap(),
+                        3,
+                    ));
+                    let mut raw = expand_rt_args(self.builder, args);
+                    raw.push(self.builder.ins().stack_addr(types::I64, slot, 0));
+                    let call = self.builder.ins().call(fref, &raw);
+                    Called::Prepared(self.builder.inst_results(call)[0], slot)
+                }
+                ret => {
+                    let raw = expand_rt_args(self.builder, args);
+                    let call = self.builder.ins().call(fref, &raw);
+                    let res = self.builder.inst_results(call);
+                    match ret {
+                        RtRet::Int => Called::Val(LoweredVal::Int(res[0])),
+                        RtRet::Bool | RtRet::WordBool => Called::Val(LoweredVal::Bool(res[0])),
+                        RtRet::Float => Called::Val(LoweredVal::Float(res[0])),
+                        RtRet::Pair => {
+                            let (h, p) = (res[0], res[1]);
+                            Called::Val(LoweredVal::Boxed(self.pack_val(h, p)))
+                        }
+                        _ => Called::Void,
+                    }
+                }
+            }
+        }
 
-        builder.switch_to_block(call_bb);
-        let state_val = load_value_at(builder, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
-        let roots_val = load_value_at(builder, step_addr, off(HOOK_STEP_ROOTS_OFFSET));
-        let fn_ptr = builder
-            .ins()
-            .load(types::I64, mem, step_addr, off(HOOK_STEP_FN_PTR_OFFSET));
-        let argc = builder
-            .ins()
-            .load(types::I64, mem, step_addr, off(HOOK_STEP_ARGC_OFFSET));
-        let args_ptr = builder
-            .ins()
-            .iadd_imm_s(step_addr, imm(HOOK_STEP_ARGS_OFFSET));
-        let ntypeargs = builder.ins().load(
-            types::I64,
-            mem,
-            step_addr,
-            off(HOOK_STEP_TYPE_ARG_COUNT_OFFSET),
-        );
-        let type_args_arr = load_value_at(builder, step_addr, off(HOOK_STEP_TYPE_ARGS_ARR_OFFSET));
-        let has_ta = builder.ins().icmp_imm_s(IntCC::NotEqual, ntypeargs, 0);
-        let zero = builder.ins().iconst(types::I64, 0);
-        builder
-            .ins()
-            .brif(has_ta, ta_load_bb, &[], ta_merge_bb, &[zero.into()]);
+        /// Calls an internal `CallConv::Tail` BAML function, or tail-calls it.
+        pub(super) fn call_baml(
+            &mut self,
+            cl_id: super::CraneliftFuncId,
+            args: &[RtArg<'_>],
+            tail: bool,
+        ) -> ir::Inst {
+            let fref = self.func_ref(cl_id);
+            let raw = expand_rt_args(self.builder, args);
+            if tail {
+                self.builder.ins().return_call(fref, &raw)
+            } else {
+                self.builder.ins().call(fref, &raw)
+            }
+        }
 
-        builder.switch_to_block(ta_load_bb);
-        let (_, ta_arr_ptr) = builder.ins().isplit(type_args_arr.0);
-        let ta_storage = builder
-            .ins()
-            .load(types::I64, mem, ta_arr_ptr, off(ARRAY_PTR_OFFSET));
-        let ta_data = builder
-            .ins()
-            .iadd_imm_s(ta_storage, imm(ARRAY_STORAGE_DATA_OFFSET));
-        builder.ins().jump(ta_merge_bb, &[ta_data.into()]);
+        /// Calls `fn_ptr` as a 6-argument `TrampolineFn` and loads its result.
+        pub(super) fn call_trampoline(
+            &mut self,
+            fn_ptr: ir::Value,
+            argv: Argv<'_>,
+            type_argv: TypeArgv<'_>,
+        ) -> GcVal {
+            let sig = self.trampoline_sig_ref();
+            let out = zeroed_out_slot(self.builder);
+            emit_trampoline_call(self.builder, sig, out, fn_ptr, argv, type_argv)
+        }
 
-        builder.switch_to_block(ta_merge_bb);
-        zero_value_slot(builder, hook_out_addr);
-        let m_call = builder.ins().get_pinned_reg(types::I64);
-        let _ = builder.ins().call_indirect(
-            trampoline_sig_ref,
-            fn_ptr,
-            &[
-                m_call,
-                args_ptr,
-                argc,
-                hook_out_addr,
-                ta_ptr_param,
-                ntypeargs,
-            ],
-        );
-        let hook_ret = load_value_from_slot(builder, hook_out_slot);
-        let is_tail =
-            builder
+        /// Runs a resumable runtime operation (`baml_rt_*_start`) and, while it
+        /// asks for a BAML hook or interface method, calls that method through
+        /// its `TrampolineFn` and resumes with `baml_rt_driver_resume`, all on
+        /// the compiled BAML stack frame (zero Rust frames).
+        fn resumable_loop(&mut self, start: ir::FuncRef, args: &[RtArg<'_>]) -> GcVal {
+            let resume = self.func_ref(self.symbols.runtime.driver_resume.call_target());
+            let sig = self.trampoline_sig_ref();
+            let b = &mut *self.builder;
+            let mem = MemFlagsData::trusted();
+            let step_slot = b.create_sized_stack_slot(StackSlotData::new(
+                StackSlotKind::ExplicitSlot,
+                u32::try_from(HOOK_STEP_OUT_SIZE).unwrap(),
+                4,
+            ));
+            let hook_out_slot = value_array_slot(b, 1);
+            let step_addr = b.ins().stack_addr(types::I64, step_slot, 0);
+            let hook_out_addr = b.ins().stack_addr(types::I64, hook_out_slot, 0);
+            zero_value_slot(b, hook_out_addr);
+
+            let mut start_args = expand_rt_args(b, args);
+            start_args.push(step_addr);
+            let start_call = b.ins().call(start, &start_args);
+            let status0 = b.inst_results(start_call)[0];
+
+            let check_bb = b.create_block();
+            let done_load_bb = b.create_block();
+            let call_bb = b.create_block();
+            let ta_load_bb = b.create_block();
+            let ta_merge_bb = b.create_block();
+            let resume_bb = b.create_block();
+            let done_bb = b.create_block();
+            for cold in [call_bb, ta_load_bb, ta_merge_bb, resume_bb] {
+                b.set_cold_block(cold);
+            }
+
+            let status = b.append_block_param(check_bb, types::I8);
+            let ta_ptr_param = b.append_block_param(ta_merge_bb, types::I64);
+            let result_raw = b.append_block_param(done_bb, types::I128);
+            let result_val = GcVal::from_tracked(b, result_raw);
+
+            b.ins().jump(check_bb, &[status0.into()]);
+
+            b.switch_to_block(check_bb);
+            let is_done = b
+                .ins()
+                .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_DONE));
+            b.ins().brif(is_done, done_load_bb, &[], call_bb, &[]);
+
+            b.switch_to_block(done_load_bb);
+            let done_val = load_value_at(b, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
+            b.ins().jump(done_bb, &[done_val.as_block_arg()]);
+
+            b.switch_to_block(call_bb);
+            let state_val = load_value_at(b, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
+            let roots_val = load_value_at(b, step_addr, off(HOOK_STEP_ROOTS_OFFSET));
+            let fn_ptr = b
+                .ins()
+                .load(types::I64, mem, step_addr, off(HOOK_STEP_FN_PTR_OFFSET));
+            let argc = b
+                .ins()
+                .load(types::I64, mem, step_addr, off(HOOK_STEP_ARGC_OFFSET));
+            let args_ptr = b.ins().iadd_imm_s(step_addr, imm(HOOK_STEP_ARGS_OFFSET));
+            let ntypeargs = b.ins().load(
+                types::I64,
+                mem,
+                step_addr,
+                off(HOOK_STEP_TYPE_ARG_COUNT_OFFSET),
+            );
+            let type_args_arr = load_value_at(b, step_addr, off(HOOK_STEP_TYPE_ARGS_ARR_OFFSET));
+            let has_ta = b.ins().icmp_imm_s(IntCC::NotEqual, ntypeargs, 0);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins()
+                .brif(has_ta, ta_load_bb, &[], ta_merge_bb, &[zero.into()]);
+
+            b.switch_to_block(ta_load_bb);
+            let (_, ta_arr_ptr) = b.ins().isplit(type_args_arr.0);
+            let ta_storage = b
+                .ins()
+                .load(types::I64, mem, ta_arr_ptr, off(ARRAY_PTR_OFFSET));
+            let ta_data = b
+                .ins()
+                .iadd_imm_s(ta_storage, imm(ARRAY_STORAGE_DATA_OFFSET));
+            b.ins().jump(ta_merge_bb, &[ta_data.into()]);
+
+            b.switch_to_block(ta_merge_bb);
+            zero_value_slot(b, hook_out_addr);
+            let hook_ret = emit_trampoline_call(
+                b,
+                sig,
+                (hook_out_slot, hook_out_addr),
+                fn_ptr,
+                Argv::Raw(args_ptr, argc),
+                TypeArgv::Raw(ta_ptr_param, ntypeargs),
+            );
+            let is_tail = b
                 .ins()
                 .icmp_imm_s(IntCC::Equal, status, i64::from(HOOK_STEP_TAIL_CALL));
-        builder
-            .ins()
-            .brif(is_tail, done_bb, &[hook_ret.as_block_arg()], resume_bb, &[]);
+            b.ins()
+                .brif(is_tail, done_bb, &[hook_ret.as_block_arg()], resume_bb, &[]);
 
-        builder.switch_to_block(resume_bb);
-        let (sh, sp) = builder.ins().isplit(state_val.0);
-        let (rh, rp) = builder.ins().isplit(roots_val.0);
-        let (reth, retp) = builder.ins().isplit(hook_ret.0);
-        let m_res = builder.ins().get_pinned_reg(types::I64);
-        let resume_call = builder
-            .ins()
-            .call(resume_fref, &[m_res, sh, sp, rh, rp, reth, retp, step_addr]);
-        let next_status = builder.inst_results(resume_call)[0];
-        builder.ins().jump(check_bb, &[next_status.into()]);
+            b.switch_to_block(resume_bb);
+            let (sh, sp) = b.ins().isplit(state_val.0);
+            let (rh, rp) = b.ins().isplit(roots_val.0);
+            let (reth, retp) = b.ins().isplit(hook_ret.0);
+            let m_res = b.ins().get_pinned_reg(types::I64);
+            let resume_call = b
+                .ins()
+                .call(resume, &[m_res, sh, sp, rh, rp, reth, retp, step_addr]);
+            let next_status = b.inst_results(resume_call)[0];
+            b.ins().jump(check_bb, &[next_status.into()]);
 
-        builder.switch_to_block(done_bb);
-        result_val
+            b.switch_to_block(done_bb);
+            result_val
+        }
     }
 
     /// Non-allocating IR scope handle passed to [`FuncLowerer::no_safepoint`].
@@ -865,43 +852,35 @@ mod gc_guard {
     }
 
     impl<'a, 'b> NoSafepoint<'a, 'b> {
-        #[inline]
         pub(super) fn new(builder: &'b mut FunctionBuilder<'a>) -> Self {
             Self { builder }
         }
 
-        #[inline]
         pub(super) fn unpack_val(&mut self, val: GcVal) -> (ir::Value, ir::Value) {
             self.builder.ins().isplit(val.0)
         }
 
-        #[inline]
         pub(super) fn pack_val(&mut self, hdr: ir::Value, pay: ir::Value) -> GcVal {
             pack_val(self.builder, hdr, pay)
         }
 
-        #[inline]
         pub(super) fn mutator(&mut self) -> ir::Value {
             self.builder.ins().get_pinned_reg(types::I64)
         }
 
-        #[inline]
         pub(super) fn ins(&mut self) -> cranelift_frontend::FuncInstBuilder<'_, 'a> {
             self.builder.ins()
         }
 
-        #[inline]
         pub(super) fn load_value_at(&mut self, base: ir::Value, byte_offset: i32) -> GcVal {
             load_value_at(self.builder, base, byte_offset)
         }
 
-        #[inline]
         pub(super) fn store_value_at(&mut self, base: ir::Value, byte_offset: i32, val: GcVal) {
             store_value_at(self.builder, base, byte_offset, val);
         }
 
         /// Unbarriered slot initialization gated on [`FreshNurseryPtr`] (`NB-06`).
-        #[inline]
         pub(super) fn store_fresh_nursery_slot(
             &mut self,
             base: FreshNurseryPtr,
@@ -911,13 +890,16 @@ mod gc_guard {
             store_value_at(self.builder, base.0, byte_offset, val);
         }
 
-        #[inline]
-        pub(super) fn load_value_atomic(&mut self, base: ir::Value, byte_offset: i32) -> GcVal {
-            let addr = if byte_offset == 0 {
+        fn value_addr(&mut self, base: ir::Value, byte_offset: i32) -> ir::Value {
+            if byte_offset == 0 {
                 base
             } else {
                 self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
-            };
+            }
+        }
+
+        pub(super) fn load_value_atomic(&mut self, base: ir::Value, byte_offset: i32) -> GcVal {
+            let addr = self.value_addr(base, byte_offset);
             let val = self.builder.ins().atomic_load(
                 types::I128,
                 MemFlagsData::trusted().with_relaxed(true),
@@ -926,41 +908,38 @@ mod gc_guard {
             GcVal::from_tracked(self.builder, val)
         }
 
-        #[inline]
+        /// Relaxed atomic store followed by a card mark (the write barrier).
         pub(super) fn store_value_atomic(&mut self, base: ir::Value, byte_offset: i32, val: GcVal) {
-            let addr = if byte_offset == 0 {
-                base
-            } else {
-                self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
-            };
-            self.builder.ins().atomic_store(
-                MemFlagsData::trusted().with_relaxed(true),
-                val.0,
-                addr,
-            );
+            let addr = self.store_value_atomic_unbarriered(base, byte_offset, val);
             self.emit_card_mark(addr);
         }
 
-        #[inline]
+        /// Relaxed atomic store into a global slot: globals are roots, so no card mark.
         pub(super) fn store_value_atomic_global(
             &mut self,
             base: ir::Value,
             byte_offset: i32,
             val: GcVal,
         ) {
-            let addr = if byte_offset == 0 {
-                base
-            } else {
-                self.builder.ins().iadd_imm_s(base, i64::from(byte_offset))
-            };
+            self.store_value_atomic_unbarriered(base, byte_offset, val);
+        }
+
+        fn store_value_atomic_unbarriered(
+            &mut self,
+            base: ir::Value,
+            byte_offset: i32,
+            val: GcVal,
+        ) -> ir::Value {
+            let addr = self.value_addr(base, byte_offset);
             self.builder.ins().atomic_store(
                 MemFlagsData::trusted().with_relaxed(true),
                 val.0,
                 addr,
             );
+            addr
         }
 
-        pub(super) fn emit_card_mark(&mut self, slot_addr: ir::Value) {
+        fn emit_card_mark(&mut self, slot_addr: ir::Value) {
             let mem = MemFlagsData::trusted();
             let m = self.mutator();
             let ct_bias =
@@ -1044,6 +1023,11 @@ mod gc_guard {
             self.builder.append_block_param(block, ty)
         }
 
+        pub(super) fn append_gc_block_param(&mut self, block: ir::Block) -> GcVal {
+            let p = self.builder.append_block_param(block, types::I128);
+            GcVal::from_tracked(self.builder, p)
+        }
+
         pub(super) fn block_params(&self, block: ir::Block) -> &[ir::Value] {
             self.builder.block_params(block)
         }
@@ -1054,7 +1038,7 @@ mod gc_guard {
     }
 }
 
-use gc_guard::{GcVal, NoSafepoint, RtArg};
+use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
 /// SSA result of lowering a MIR expression before deciding whether the destination
 /// needs a boxed GC-tracked `I128` `Value` or an unboxed scalar register.
@@ -1251,47 +1235,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.def_var(var, val.as_tracked_i128());
     }
 
-    #[inline]
-    fn use_gc_var(&mut self, var: Variable) -> GcVal {
-        GcVal::from_existing(self.builder.use_var(var))
-    }
-
-    #[inline]
-    fn append_gc_block_param(&mut self, block: ir::Block) -> GcVal {
-        let p = self.builder.append_block_param(block, types::I128);
-        GcVal::from_tracked(self.builder, p)
-    }
-
-    fn trampoline_sig_ref(&mut self) -> ir::SigRef {
-        if let Some(sr) = self.trampoline_sig_ref {
-            return sr;
-        }
-        let sr = self
-            .builder
-            .import_signature(trampoline_sig(self.symbols.c_conv));
-        self.trampoline_sig_ref = Some(sr);
-        sr
-    }
-
-    /// Packs `(header: I64, payload: I64)` into a GC-tracked `I128` `Value`.
-    #[inline]
-    fn pack_val(&mut self, hdr: ir::Value, pay: ir::Value) -> GcVal {
-        gc_guard::pack_val(self.builder, hdr, pay)
-    }
-
-    /// Unboxes the scalar payload (`I64`) of a known-scalar (`int`/`float`/`bool`)
-    /// `I128` `Value`, marking it exempt from GC-pointer taint in the debug CLIF
-    /// safepoint verifier.
-    #[inline]
-    fn unpack_known_scalar(&mut self, val: GcVal) -> ir::Value {
-        gc_guard::unpack_known_scalar(
-            self.builder,
-            val,
-            #[cfg(any(debug_assertions, test))]
-            &mut self.known_scalar_values,
-        )
-    }
-
     fn null_val(&mut self) -> GcVal {
         let z = self.builder.ins().iconst(types::I64, 0);
         self.pack_val(z, z)
@@ -1344,129 +1287,42 @@ impl<'a> FuncLowerer<'a, '_> {
         self.pack_val(h, ptr)
     }
 
-    /// Allocates a 16-byte-aligned `ExplicitSlot` for call-populated `out: *mut Value`
-    /// arrays (`virtual_resolve`).
-    #[inline]
-    fn alloc_out_value_array_slot(&mut self, count: usize) -> ir::StackSlot {
-        gc_guard::alloc_out_value_array_slot(self.builder, count)
-    }
-
-    /// Calls a runtime `out: *mut Value` helper via its anchor stub and loads the result.
-    fn call_rt_out(&mut self, cl_id: CraneliftFuncId, args_without_out: &[RtArg<'_>]) -> GcVal {
-        let fref = self.func_ref(cl_id);
-        gc_guard::emit_call_out(self.builder, fref, args_without_out)
-    }
-
-    /// Invokes a resumable runtime operation (`baml_rt_*_start`) and, when a
-    /// BAML hook or interface method must run, drives the zero-Rust-frame
-    /// `call_indirect(TrampolineFn)` + `baml_rt_driver_resume` loop directly on
-    /// the compiled BAML stack frame.
-    fn emit_resumable_op_loop(
+    /// Calls the runtime helper `f` selects; what it returns follows from its row.
+    fn call_rt<R: RtVal>(
         &mut self,
-        start_sym: CraneliftFuncId,
-        args_without_step: &[RtArg<'_>],
+        f: impl FnOnce(&'a RuntimeFuncs) -> &'a Rt<R>,
+        args: &[RtArg<'_>],
+    ) -> R::Val {
+        let spec = f(&self.symbols.runtime);
+        R::take(self.call_rt_spec(spec, args))
+    }
+
+    /// [`Self::call_rt`] followed by an exception check.
+    fn call_rt_checked<R: RtVal>(
+        &mut self,
+        f: impl FnOnce(&'a RuntimeFuncs) -> &'a Rt<R>,
+        args: &[RtArg<'_>],
         unwind: Option<ValidUnwindTarget>,
-    ) -> GcVal {
-        let start_fref = self.func_ref(start_sym);
-        let resume_fref = self.func_ref(self.symbols.runtime.driver_resume.call_target());
-        let sig_ref = self.trampoline_sig_ref();
-        let res = gc_guard::emit_resumable_op_loop(
-            self.builder,
-            start_fref,
-            resume_fref,
-            sig_ref,
-            args_without_step,
-        );
+    ) -> R::Val {
+        let val = self.call_rt(f, args);
         self.emit_exception_check(unwind);
-        res
+        val
     }
 
-    /// Calls a void-returning runtime helper via `RtArg`.
-    fn call_rt_void(&mut self, cl_id: CraneliftFuncId, args: &[RtArg<'_>]) {
-        let fref = self.func_ref(cl_id);
-        let _ = gc_guard::emit_call(self.builder, fref, args, false);
+    /// Boxes a runtime helper's result (`null` for `Void`).
+    fn box_called(&mut self, called: Called) -> GcVal {
+        match called {
+            Called::Val(v) => self.box_lowered_val(v),
+            Called::Void => self.null_val(),
+            Called::Prepared(..) => unreachable!("a prepared call has no value"),
+        }
     }
 
-    /// Calls a runtime helper returning a single scalar (`I8`/`I64`/`F64`).
-    fn call_rt_scalar(&mut self, cl_id: CraneliftFuncId, args: &[RtArg<'_>]) -> ir::Value {
-        let fref = self.func_ref(cl_id);
-        let call = gc_guard::emit_call(self.builder, fref, args, false);
-        self.builder.inst_results(call)[0]
-    }
-
-    /// Calls a runtime helper returning `(header: I64, payload: I64)` and packs a `GcVal`.
-    fn call_rt_pair(&mut self, cl_id: CraneliftFuncId, args: &[RtArg<'_>]) -> GcVal {
-        let fref = self.func_ref(cl_id);
-        let call = gc_guard::emit_call(self.builder, fref, args, false);
-        let results = self.builder.inst_results(call);
-        let (h, p) = (results[0], results[1]);
-        self.pack_val(h, p)
-    }
-
-    /// Calls an internal `CallConv::Tail` BAML function (or tail-calls it) via `RtArg`.
-    fn call_baml(&mut self, cl_id: CraneliftFuncId, args: &[RtArg<'_>], is_tail: bool) -> ir::Inst {
-        let fref = self.func_ref(cl_id);
-        gc_guard::emit_call(self.builder, fref, args, is_tail)
-    }
-
-    /// Calls a 6-arg `TrampolineFn` via `call_indirect`, spilling `args_slice` right before the call.
-    fn call_indirect_trampoline(
-        &mut self,
-        fn_ptr: ir::Value,
-        args_slice: &[GcVal],
-        ta_ptr: ir::Value,
-        nta: ir::Value,
-    ) -> GcVal {
-        let sig_ref = self.trampoline_sig_ref();
-        gc_guard::emit_call_indirect_trampoline(
-            self.builder,
-            sig_ref,
-            fn_ptr,
-            args_slice,
-            ta_ptr,
-            nta,
-        )
-    }
-
-    /// Calls a 6-arg `TrampolineFn` via `call_indirect`, spilling `args_slice` and optional
-    /// call-site fallback `type_arg_vals` right before the call.
-    fn call_indirect_trampoline_with_targs(
-        &mut self,
-        fn_ptr: ir::Value,
-        args_slice: &[GcVal],
-        bound_ta: Option<(ir::Value, ir::Value)>,
-        fallback_targs: &[GcVal],
-    ) -> GcVal {
-        let sig_ref = self.trampoline_sig_ref();
-        gc_guard::emit_call_indirect_trampoline_with_targs(
-            self.builder,
-            sig_ref,
-            fn_ptr,
-            args_slice,
-            bound_ta,
-            fallback_targs,
-        )
-    }
-
-    /// Calls a 6-arg `TrampolineFn` via `call_indirect` using an existing raw `(argv_ptr, argc)` slice.
-    fn call_indirect_trampoline_raw(
-        &mut self,
-        fn_ptr: ir::Value,
-        argv_ptr: ir::Value,
-        argc: ir::Value,
-        ta_ptr: ir::Value,
-        nta: ir::Value,
-    ) -> GcVal {
-        let sig_ref = self.trampoline_sig_ref();
-        gc_guard::emit_call_indirect_trampoline_raw(
-            self.builder,
-            sig_ref,
-            fn_ptr,
-            argv_ptr,
-            argc,
-            ta_ptr,
-            nta,
-        )
+    /// Whether the current block is shielded from cancellation, as an `I64` flag.
+    fn shielded_flag(&mut self) -> ir::Value {
+        self.builder
+            .ins()
+            .iconst(types::I64, i64::from(self.current_block_shielded))
     }
 
     fn box_lowered_val(&mut self, val: LoweredVal) -> GcVal {
@@ -1756,10 +1612,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let local_idx = 1 + p_idx;
             if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
                 let incoming = self.read_local_boxed(Local(local_idx));
-                let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(incoming)],
-                );
+                let cell = self.call_rt(|r| &r.alloc_cell, &[RtArg::Mutator, RtArg::Val(incoming)]);
                 self.write_local_boxed(Local(local_idx), cell);
             }
         }
@@ -1859,11 +1712,8 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.ins().brif(tripped, slow_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(slow_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_or_overflow.call_target(),
-            &[RtArg::Mutator],
-        );
-        self.emit_exception_check(None);
+        let should_yield =
+            self.call_rt_checked(|r| &r.safepoint_or_overflow, &[RtArg::Mutator], None);
         let do_yield = self
             .builder
             .ins()
@@ -1875,7 +1725,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt(|r| &r.yield_task, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -1908,10 +1758,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(poisoned, poll_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(poll_bb);
-        let should_yield = self.call_rt_scalar(
-            self.symbols.runtime.safepoint_poll.call_target(),
-            &[RtArg::Mutator],
-        );
+        let should_yield = self.call_rt(|r| &r.safepoint_poll, &[RtArg::Mutator]);
         let do_yield = self
             .builder
             .ins()
@@ -1923,7 +1770,7 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(do_yield, yield_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(yield_bb);
-        self.call_rt_void(self.symbols.runtime.yield_task.call_target(), &[]);
+        self.call_rt(|r| &r.yield_task, &[]);
         self.builder.ins().jump(cont_bb, &[]);
 
         self.builder.switch_to_block(cont_bb);
@@ -2024,12 +1871,12 @@ impl<'a> FuncLowerer<'a, '_> {
             .brif(needs_toggle, toggle_bb, &[], cont_bb, &[]);
 
         self.builder.switch_to_block(toggle_bb);
-        let target = if want_shielded {
-            self.symbols.runtime.shield_enter.call_target()
+        let target: fn(&RuntimeFuncs) -> &Rt<ret::Void> = if want_shielded {
+            |r| &r.shield_enter
         } else {
-            self.symbols.runtime.shield_exit.call_target()
+            |r| &r.shield_exit
         };
-        self.call_rt_void(target, &[RtArg::Mutator]);
+        self.call_rt(target, &[RtArg::Mutator]);
         let new_val = self.builder.ins().iconst(types::I8, want_imm);
         self.builder.def_var(svar, new_val);
         self.builder.ins().jump(cont_bb, &[]);
@@ -2138,15 +1985,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     self.null_val()
                 };
-                let cell = self.call_rt_out(
-                    self.symbols.runtime.alloc_cell.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(init_val)],
-                );
+                let cell = self.call_rt(|r| &r.alloc_cell, &[RtArg::Mutator, RtArg::Val(init_val)]);
                 self.write_local_boxed(*local, cell);
             }
             StatementKind::StoreGlobal { global, value } => {
                 let val = self.lower_operand(value, unwind)?;
-                let slot_off = i32::try_from(global.as_usize() * VALUE_SIZE).unwrap();
+                let slot_off = off(global.as_usize() * VALUE_SIZE);
                 self.no_safepoint(|ns| {
                     let mem = MemFlagsData::trusted();
                     let m = ns.mutator();
@@ -2170,8 +2014,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
-                self.call_rt_void(
-                    self.symbols.runtime.virtual_field_set.call_target(),
+                self.call_rt(
+                    |r| &r.virtual_field_set,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
@@ -2188,8 +2032,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     baml_bcu::mir::IntrinsicOp::Log(_) => {
                         if let Some(first) = args.first() {
                             let val = self.lower_operand(first, unwind)?;
-                            let _ = self.emit_resumable_op_loop(
-                                self.symbols.runtime.eprintln.call_target(),
+                            let _ = self.call_rt_checked(
+                                |r| &r.eprintln,
                                 &[RtArg::Mutator, RtArg::Val(val)],
                                 unwind,
                             );
@@ -2398,8 +2242,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         let tptr = self.load_type_ptr(&key);
                         ta_vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
                     }
-                    Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_realized_func.call_target(),
+                    Ok(self.call_rt(
+                        |r| &r.alloc_realized_func,
                         &[
                             RtArg::Mutator,
                             RtArg::Raw(ptr),
@@ -2409,7 +2253,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
             }
             Constant::GlobalItem(gid) => {
-                let slot_off = i32::try_from(gid.as_usize() * VALUE_SIZE).unwrap();
+                let slot_off = off(gid.as_usize() * VALUE_SIZE);
                 Ok(self.no_safepoint(|ns| {
                     let mem = MemFlagsData::trusted();
                     let m = ns.mutator();
@@ -2426,20 +2270,14 @@ impl<'a> FuncLowerer<'a, '_> {
             Constant::Bigint(bi) => {
                 if let Ok(n_i64) = i64::try_from(bi) {
                     let imm = self.builder.ins().iconst(types::I64, n_i64);
-                    Ok(self.call_rt_out(
-                        self.symbols.runtime.bigint_from_i64.call_target(),
-                        &[RtArg::Mutator, RtArg::Raw(imm)],
-                    ))
+                    Ok(self.call_rt(|r| &r.bigint_from_i64, &[RtArg::Mutator, RtArg::Raw(imm)]))
                 } else {
                     let le_bytes = bi.to_signed_bytes_le();
                     let idx = self.reach.raw_bytes.index(&le_bytes);
                     let data_ptr = self.data_addr(self.symbols.raw_bytes_data[idx]);
-                    let len_v = self
-                        .builder
-                        .ins()
-                        .iconst(types::I64, i64::try_from(le_bytes.len()).unwrap());
-                    Ok(self.call_rt_out(
-                        self.symbols.runtime.bigint_from_le_bytes.call_target(),
+                    let len_v = self.builder.ins().iconst(types::I64, imm(le_bytes.len()));
+                    Ok(self.call_rt(
+                        |r| &r.bigint_from_le_bytes,
                         &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len_v)],
                     ))
                 }
@@ -2499,10 +2337,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.switch_to_block(other_bb);
             let tup_off = ns.ins().iconst(
                 types::I64,
-                i64::try_from(
-                    TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET,
-                )
-                .unwrap(),
+                imm(TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET),
             );
             ns.ins().jump(merge_bb, &[tup_off.into()]);
 
@@ -2629,8 +2464,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
-                        Ok(self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_get.call_target(),
+                        Ok(self.call_rt_checked(
+                            |r| &r.map_get,
                             &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Val(idx_val)],
                             unwind,
                         ))
@@ -2677,7 +2512,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let slow_bb = ns.create_block();
             let merge_bb = ns.create_block();
             ns.set_cold_block(slow_bb);
-            let merge_val = GcVal::from_existing(ns.append_block_param(merge_bb, types::I128));
+            let merge_val = ns.append_gc_block_param(merge_bb);
 
             ns.ins().brif(is_array, bounds_bb, &[], slow_bb, &[]);
 
@@ -2707,16 +2542,14 @@ impl<'a> FuncLowerer<'a, '_> {
 
             (slow_bb, merge_bb, merge_val)
         });
-        self.builder
-            .declare_value_needs_stack_map(merge_val.as_tracked_i128());
 
         // Cold fallback: negative indices, OOB panics, `uint8array`, non-array layouts.
         self.builder.switch_to_block(slow_bb);
-        let slow_val = self.call_rt_out(
-            self.symbols.runtime.array_get.call_target(),
+        let slow_val = self.call_rt_checked(
+            |r| &r.array_get,
             &[RtArg::Mutator, RtArg::Val(base_val), RtArg::Raw(idx_i64)],
+            unwind,
         );
-        self.emit_exception_check(unwind);
         self.builder
             .ins()
             .jump(merge_bb, &[slow_val.as_block_arg()]);
@@ -2733,7 +2566,7 @@ impl<'a> FuncLowerer<'a, '_> {
         const _: () = assert!(VALUE_SIZE == 16);
 
         let null_val = self.null_val();
-        let merge_val = self.no_safepoint(|ns| {
+        self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(arr_val);
             let is_array = ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array);
 
@@ -2741,7 +2574,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let load_bb = ns.create_block();
             let oob_bb = ns.create_block();
             let merge_bb = ns.create_block();
-            let merge_val = GcVal::from_existing(ns.append_block_param(merge_bb, types::I128));
+            let merge_val = ns.append_gc_block_param(merge_bb);
 
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
@@ -2778,10 +2611,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.switch_to_block(merge_bb);
             merge_val
-        });
-        self.builder
-            .declare_value_needs_stack_map(merge_val.as_tracked_i128());
-        merge_val
+        })
     }
 
     fn write_place_val(
@@ -2826,8 +2656,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 match kind {
                     IndexKind::Array => {
                         let idx_i64 = self.read_local_i64(*index);
-                        self.call_rt_void(
-                            self.symbols.runtime.array_set.call_target(),
+                        self.call_rt(
+                            |r| &r.array_set,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Val(base_val),
@@ -2840,8 +2670,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     IndexKind::Map => {
                         let idx_val = self.read_local_boxed(*index);
-                        let _ = self.emit_resumable_op_loop(
-                            self.symbols.runtime.map_set.call_target(),
+                        let _ = self.call_rt_checked(
+                            |r| &r.map_set,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Val(base_val),
@@ -2903,8 +2733,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 operand,
             } => {
                 let pay = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Boxed(self.call_rt_out(
-                    self.symbols.runtime.bigint_from_i64.call_target(),
+                Ok(LoweredVal::Boxed(self.call_rt(
+                    |r| &r.bigint_from_i64,
                     &[RtArg::Mutator, RtArg::Raw(pay)],
                 )))
             }
@@ -3012,10 +2842,12 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                     (OperandKind::Int, OperandKind::Bigint) => {
                         let pay = self.unpack_known_scalar(v);
-                        Ok(self.call_rt_out(
-                            self.symbols.runtime.bigint_from_i64.call_target(),
-                            &[RtArg::Mutator, RtArg::Raw(pay)],
-                        ))
+                        Ok(
+                            self.call_rt(
+                                |r| &r.bigint_from_i64,
+                                &[RtArg::Mutator, RtArg::Raw(pay)],
+                            ),
+                        )
                     }
                     _ => Err(self.unsupported(
                         "Rvalue::Convert",
@@ -3026,8 +2858,8 @@ impl<'a> FuncLowerer<'a, '_> {
             Rvalue::ConcatStrings(operands) => {
                 if operands.is_empty() {
                     let empty = self.builder.ins().iconst(types::I64, 0);
-                    return Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_string.call_target(),
+                    return Ok(self.call_rt(
+                        |r| &r.alloc_string,
                         &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
                     ));
                 }
@@ -3037,8 +2869,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 let mut acc = vals[0];
                 for &rhs in &vals[1..] {
-                    acc = self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
+                    acc = self.call_rt(
+                        |r| &r.string_concat,
                         &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
                     );
                 }
@@ -3050,17 +2882,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 for op in elems {
                     eval_elems.push(self.lower_operand(op, unwind)?);
                 }
-                let cap = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let arr = self.call_rt_out(
-                    self.symbols.runtime.alloc_array.call_target(),
+                let cap = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
+                let arr = self.call_rt(
+                    |r| &r.alloc_array,
                     &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
                 );
                 for elem in eval_elems {
-                    let _ = self.call_rt_scalar(
-                        self.symbols.runtime.array_push.call_target(),
+                    let _ = self.call_rt(
+                        |r| &r.array_push,
                         &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
                     );
                 }
@@ -3078,9 +2907,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cap = self
                     .builder
                     .ins()
-                    .iconst(types::I64, i64::try_from(eval_entries.len()).unwrap());
-                let map = self.call_rt_out(
-                    self.symbols.runtime.alloc_map.call_target(),
+                    .iconst(types::I64, imm(eval_entries.len()));
+                let map = self.call_rt(
+                    |r| &r.alloc_map,
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(cap),
@@ -3089,8 +2918,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     ],
                 );
                 for (kv, vv) in eval_entries {
-                    let _ = self.emit_resumable_op_loop(
-                        self.symbols.runtime.map_set.call_target(),
+                    let _ = self.call_rt_checked(
+                        |r| &r.map_set,
                         &[
                             RtArg::Mutator,
                             RtArg::Val(map),
@@ -3234,8 +3063,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     i64::from(u16::try_from(bound_type_args_count).unwrap_or(u16::MAX))
                         | (1i64 << 16);
                 let layout_id = self.builder.ins().iconst(types::I64, encoded_layout);
-                Ok(self.call_rt_out(
-                    self.symbols.runtime.alloc_closure.call_target(),
+                Ok(self.call_rt(
+                    |r| &r.alloc_closure,
                     &[
                         RtArg::Mutator,
                         RtArg::Raw(fn_ptr),
@@ -3277,8 +3106,8 @@ impl<'a> FuncLowerer<'a, '_> {
                                 .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeBoundMethod")?);
                         }
                         let use_recv = self.builder.ins().iconst(types::I8, 0);
-                        Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                        Ok(self.call_rt(
+                            |r| &r.alloc_bound_method_typed,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(raw_fn_ptr),
@@ -3291,8 +3120,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     baml_bcu::mir::BoundFrame::Receiver if target_spec.type_arity > 0 => {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
-                        Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method_typed.call_target(),
+                        Ok(self.call_rt(
+                            |r| &r.alloc_bound_method_typed,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(raw_fn_ptr),
@@ -3308,8 +3137,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         let tramp_fref = self.func_ref(tramp_cl_id);
                         let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
                         let layout_id = self.builder.ins().iconst(types::I64, 0);
-                        Ok(self.call_rt_out(
-                            self.symbols.runtime.alloc_bound_method.call_target(),
+                        Ok(self.call_rt(
+                            |r| &r.alloc_bound_method,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(fn_ptr),
@@ -3333,16 +3162,16 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
-                let res = self.call_rt_out(
-                    self.symbols.runtime.virtual_field_get.call_target(),
+                let res = self.call_rt_checked(
+                    |r| &r.virtual_field_get,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
                         RtArg::Raw(fidx),
                     ],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 Ok(res)
             }
             Rvalue::LoadType { template: tmpl, .. } => {
@@ -3366,8 +3195,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         eval_tas
                             .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeGenericFunction")?);
                     }
-                    Ok(self.call_rt_out(
-                        self.symbols.runtime.alloc_realized_func.call_target(),
+                    Ok(self.call_rt(
+                        |r| &r.alloc_realized_func,
                         &[
                             RtArg::Mutator,
                             RtArg::Raw(ptr),
@@ -3393,31 +3222,28 @@ impl<'a> FuncLowerer<'a, '_> {
                             )?,
                         );
                     }
-                    let res = self.call_rt_out(
-                        self.symbols.runtime.specialize_callable.call_target(),
+                    let res = self.call_rt_checked(
+                        |r| &r.specialize_callable,
                         &[
                             RtArg::Mutator,
                             RtArg::Val(val),
                             RtArg::ValSliceWithLen(&eval_tas),
                         ],
+                        unwind,
                     );
-                    self.emit_exception_check(unwind);
                     Ok(res)
                 }
             }
             Rvalue::Uint8Array(bytes) => {
-                let len = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(bytes.len()).unwrap());
+                let len = self.builder.ins().iconst(types::I64, imm(bytes.len()));
                 let data_ptr = if bytes.is_empty() {
                     self.builder.ins().iconst(types::I64, 0)
                 } else {
                     let idx = self.reach.raw_bytes.index(bytes);
                     self.data_addr(self.symbols.raw_bytes_data[idx])
                 };
-                Ok(self.call_rt_out(
-                    self.symbols.runtime.bytes_from_raw.call_target(),
+                Ok(self.call_rt(
+                    |r| &r.bytes_from_raw,
                     &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len)],
                 ))
             }
@@ -3429,8 +3255,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     bound.associated_types.clone(),
                 );
                 let bound_val = self.eval_ty_template_val(&bound_tmpl, "Rvalue::SatisfiesBound")?;
-                let res_b = self.call_rt_scalar(
-                    self.symbols.runtime.satisfies_bound.call_target(),
+                let res_b = self.call_rt(
+                    |r| &r.satisfies_bound,
                     &[RtArg::Mutator, RtArg::Val(ty_val), RtArg::Val(bound_val)],
                 );
                 Ok(self.bool_val(res_b))
@@ -3457,8 +3283,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualBoundMethod")?);
                 }
 
-                let val = self.call_rt_out(
-                    self.symbols.runtime.make_virtual_bound_method.call_target(),
+                let val = self.call_rt_checked(
+                    |r| &r.make_virtual_bound_method,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
@@ -3467,8 +3293,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Raw(midx_val),
                         RtArg::ValSliceWithLen(&eval_tas),
                     ],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 Ok(val)
             }
             Rvalue::MakeVirtualFunction {
@@ -3493,8 +3319,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     eval_tas.push(self.lower_operand(op, unwind)?);
                 }
 
-                let val = self.call_rt_out(
-                    self.symbols.runtime.make_virtual_func.call_target(),
+                let val = self.call_rt_checked(
+                    |r| &r.make_virtual_func,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(self_ty_val),
@@ -3503,8 +3329,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Raw(midx_val),
                         RtArg::ValSliceWithLen(&eval_tas),
                     ],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 Ok(val)
             }
             Rvalue::CurrentPackage => {
@@ -3517,11 +3343,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(pkg_idx.raw()));
-                let val = self.call_rt_out(
-                    self.symbols.runtime.current_package.call_target(),
+                let val = self.call_rt_checked(
+                    |r| &r.current_package,
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
                 Ok(val)
             }
             Rvalue::Heap { op, args } => {
@@ -3625,8 +3451,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     || alloc_size > LARGE_OBJECT_THRESHOLD
                     || self.profile == RuntimeProfile::Checked
                 {
-                    let val = self.call_rt_out(
-                        self.symbols.runtime.alloc_instance.call_target(),
+                    let val = self.call_rt(
+                        |r| &r.alloc_instance,
                         &[RtArg::Mutator, RtArg::Raw(class_ptr)],
                     );
                     InstAlloc::RuntimeAllocated { val }
@@ -3675,10 +3501,8 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
 
                     self.builder.switch_to_block(slow_bb);
-                    let slow_ptr = self.call_rt_scalar(
-                        self.symbols.runtime.alloc.call_target(),
-                        &[RtArg::Mutator, RtArg::Raw(alloc_sz_val)],
-                    );
+                    let slow_ptr =
+                        self.call_rt(|r| &r.alloc, &[RtArg::Mutator, RtArg::Raw(alloc_sz_val)]);
                     self.builder.ins().jump(done_bb, &[slow_ptr.into()]);
 
                     self.builder.switch_to_block(done_bb);
@@ -3774,12 +3598,9 @@ impl<'a> FuncLowerer<'a, '_> {
                     };
                     eval_tys.push(tv);
                 }
-                let len_val = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                Ok(self.call_rt_out(
-                    self.symbols.runtime.alloc_tuple.call_target(),
+                let len_val = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
+                Ok(self.call_rt(
+                    |r| &r.alloc_tuple,
                     &[
                         RtArg::Mutator,
                         RtArg::ValSlice(&eval_elems),
@@ -3795,17 +3616,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 for f in fields {
                     eval_elems.push(self.lower_operand(f, unwind)?);
                 }
-                let cap = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::try_from(eval_elems.len()).unwrap());
-                let arr = self.call_rt_out(
-                    self.symbols.runtime.alloc_array.call_target(),
+                let cap = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
+                let arr = self.call_rt(
+                    |r| &r.alloc_array,
                     &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
                 );
                 for ev in eval_elems {
-                    let _ = self.call_rt_scalar(
-                        self.symbols.runtime.array_push.call_target(),
+                    let _ = self.call_rt(
+                        |r| &r.array_push,
                         &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(ev)],
                     );
                 }
@@ -3963,10 +3781,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     BinOp::Mul => Ok(LoweredVal::Float(self.builder.ins().fmul(l, r))),
                     BinOp::Div => Ok(LoweredVal::Float(self.builder.ins().fdiv(l, r))),
                     BinOp::Mod => {
-                        let rem = self.call_rt_scalar(
-                            self.symbols.runtime.fmod.call_target(),
-                            &[RtArg::Raw(l), RtArg::Raw(r)],
-                        );
+                        let rem = self.call_rt(|r| &r.fmod, &[RtArg::Raw(l), RtArg::Raw(r)]);
                         Ok(LoweredVal::Float(rem))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
@@ -4031,30 +3846,22 @@ impl<'a> FuncLowerer<'a, '_> {
                 let lv = self.lower_operand(left, unwind)?;
                 let rv = self.lower_operand(right, unwind)?;
                 match op {
-                    BinOp::Add => Ok(LoweredVal::Boxed(self.call_rt_out(
-                        self.symbols.runtime.string_concat.call_target(),
+                    BinOp::Add => Ok(LoweredVal::Boxed(self.call_rt(
+                        |r| &r.string_concat,
                         &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
                     ))),
                     BinOp::Eq => {
-                        let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
+                        let eq = self.call_rt(|r| &r.string_eq, &[RtArg::Val(lv), RtArg::Val(rv)]);
                         Ok(LoweredVal::Bool(eq))
                     }
                     BinOp::Ne => {
-                        let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
+                        let eq = self.call_rt(|r| &r.string_eq, &[RtArg::Val(lv), RtArg::Val(rv)]);
                         let ne = self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0);
                         Ok(LoweredVal::Bool(ne))
                     }
                     BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let ord = self.call_rt_scalar(
-                            self.symbols.runtime.string_cmp.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
+                        let ord =
+                            self.call_rt(|r| &r.string_cmp, &[RtArg::Val(lv), RtArg::Val(rv)]);
                         let cc = match op {
                             BinOp::Lt => IntCC::SignedLessThan,
                             BinOp::Le => IntCC::SignedLessThanOrEqual,
@@ -4099,8 +3906,8 @@ impl<'a> FuncLowerer<'a, '_> {
                             .builder
                             .ins()
                             .iconst(types::I32, i64::from(op_tag as u8));
-                        let res = self.call_rt_out(
-                            self.symbols.runtime.bigint_binop.call_target(),
+                        let res = self.call_rt(
+                            |r| &r.bigint_binop,
                             &[
                                 RtArg::Mutator,
                                 RtArg::Raw(op_i32),
@@ -4114,10 +3921,8 @@ impl<'a> FuncLowerer<'a, '_> {
                         Ok(LoweredVal::Boxed(res))
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                        let ord = self.call_rt_scalar(
-                            self.symbols.runtime.bigint_cmp.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
+                        let ord =
+                            self.call_rt(|r| &r.bigint_cmp, &[RtArg::Val(lv), RtArg::Val(rv)]);
                         let cc = match op {
                             BinOp::Eq => IntCC::Equal,
                             BinOp::Ne => IntCC::NotEqual,
@@ -4235,10 +4040,7 @@ impl<'a> FuncLowerer<'a, '_> {
         });
 
         self.builder.switch_to_block(obj_bb);
-        let obj_t = self.call_rt_scalar(
-            self.symbols.runtime.is_truthy.call_target(),
-            &[RtArg::Val(val)],
-        );
+        let obj_t = self.call_rt(|r| &r.is_truthy, &[RtArg::Val(val)]);
         self.builder.ins().jump(merge_bb, &[obj_t.into()]);
 
         self.builder.switch_to_block(merge_bb);
@@ -4271,8 +4073,8 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             UnaryOp::Neg(OperandKind::Bigint) => {
                 let v = self.lower_operand(operand, unwind)?;
-                Ok(LoweredVal::Boxed(self.call_rt_out(
-                    self.symbols.runtime.bigint_neg.call_target(),
+                Ok(LoweredVal::Boxed(self.call_rt(
+                    |r| &r.bigint_neg,
                     &[RtArg::Mutator, RtArg::Val(v)],
                 )))
             }
@@ -4326,8 +4128,8 @@ impl<'a> FuncLowerer<'a, '_> {
         unwind: Option<ValidUnwindTarget>,
     ) {
         let code = self.builder.ins().iconst(types::I8, i64::from(trap as u8));
-        self.call_rt_void(
-            self.symbols.runtime.trap.call_target(),
+        self.call_rt(
+            |r| &r.trap,
             &[
                 RtArg::Mutator,
                 RtArg::Raw(code),
@@ -4482,8 +4284,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 .builder
                 .ins()
                 .iconst(types::I64, i64::try_from(ty_idx).expect("ty_idx fits i64"));
-            return Ok(self.call_rt_out(
-                self.symbols.runtime.eval_type_template.call_target(),
+            return Ok(self.call_rt(
+                |r| &r.eval_type_template,
                 &[
                     RtArg::Mutator,
                     RtArg::Raw(idx_v),
@@ -4543,10 +4345,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 RtArg::Payload(ty_val)
             }
         };
-        Ok(self.call_rt_scalar(
-            self.symbols.runtime.is_type.call_target(),
-            &[RtArg::Mutator, RtArg::Val(val), ty_arg],
-        ))
+        Ok(self.call_rt(|r| &r.is_type, &[RtArg::Mutator, RtArg::Val(val), ty_arg]))
     }
 
     fn emit_len_i64(&mut self, val: GcVal) -> ir::Value {
@@ -4613,10 +4412,7 @@ impl<'a> FuncLowerer<'a, '_> {
         });
 
         self.builder.switch_to_block(str_bb);
-        let slen = self.call_rt_scalar(
-            self.symbols.runtime.string_len.call_target(),
-            &[RtArg::Val(val)],
-        );
+        let slen = self.call_rt(|r| &r.string_len, &[RtArg::Val(val)]);
         self.builder.ins().jump(merge_bb, &[slen.into()]);
 
         self.builder.switch_to_block(merge_bb);
@@ -4743,17 +4539,14 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             Terminator::Throw { value } => {
                 let val = self.lower_operand(value, block_unwind)?;
-                self.call_rt_void(
-                    self.symbols.runtime.throw.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(val)],
-                );
+                self.call_rt(|r| &r.throw, &[RtArg::Mutator, RtArg::Val(val)]);
                 self.emit_unwind_transfer(block_unwind);
             }
             Terminator::Rethrow { value, context } => {
                 let val = self.lower_operand(value, block_unwind)?;
                 let ctx = self.lower_operand(context, block_unwind)?;
-                self.call_rt_void(
-                    self.symbols.runtime.rethrow.call_target(),
+                self.call_rt(
+                    |r| &r.rethrow,
                     &[RtArg::Mutator, RtArg::Val(val), RtArg::Val(ctx)],
                 );
                 self.emit_unwind_transfer(block_unwind);
@@ -5093,11 +4886,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, packed_slots.cast_signed());
-                let fut_val = self.call_rt_out(
-                    self.symbols.runtime.spawn_plan_direct.call_target(),
+                let fut_val = self.call_rt_checked(
+                    |r| &r.spawn_plan_direct,
                     &[RtArg::Mutator, RtArg::Val(plan_val), RtArg::Raw(packed_val)],
+                    eff_unwind,
                 );
-                self.emit_exception_check(eff_unwind);
                 self.write_place(future, fut_val, eff_unwind)?;
                 self.builder.ins().jump(self.blocks[resume.0], &[]);
             }
@@ -5128,8 +4921,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     let slow_bb = ns.create_block();
                     let merge_bb = ns.create_block();
                     ns.set_cold_block(slow_bb);
-                    let merge_res =
-                        GcVal::from_existing(ns.append_block_param(merge_bb, types::I128));
+                    let merge_res = ns.append_gc_block_param(merge_bb);
 
                     ns.ins().brif(is_ready, fast_bb, &[], slow_bb, &[]);
 
@@ -5140,20 +4932,15 @@ impl<'a> FuncLowerer<'a, '_> {
 
                     (slow_bb, merge_bb, merge_res)
                 });
-                self.builder
-                    .declare_value_needs_stack_map(merge_res.as_tracked_i128());
 
                 // Cold slow path: call naked `baml_rt_await_slow(fh, fp, shielded_flag)`.
                 self.builder.switch_to_block(slow_bb);
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let slow_val = self.call_rt_pair(
-                    self.symbols.runtime.await_slow.call_target(),
-                    &[RtArg::Val(fut_val), RtArg::Raw(shielded_imm)],
+                let shielded = self.shielded_flag();
+                let slow_val = self.call_rt_checked(
+                    |r| &r.await_slow,
+                    &[RtArg::Val(fut_val), RtArg::Raw(shielded)],
+                    eff_unwind,
                 );
-                self.emit_exception_check(eff_unwind);
                 self.builder
                     .ins()
                     .jump(merge_bb, &[slow_val.as_block_arg()]);
@@ -5461,11 +5248,11 @@ impl<'a> FuncLowerer<'a, '_> {
         } else {
             self.null_val()
         };
-        let fut_val = self.call_rt_out(
-            self.symbols.runtime.spawn_closure.call_target(),
+        let fut_val = self.call_rt_checked(
+            |r| &r.spawn_closure,
             &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
+            eff_unwind,
         );
-        self.emit_exception_check(eff_unwind);
         self.write_place(future, fut_val, eff_unwind)?;
         self.builder.ins().jump(self.blocks[resume.0], &[]);
         Ok(())
@@ -5925,13 +5712,13 @@ impl<'a> FuncLowerer<'a, '_> {
         });
 
         let ret_val = self.prepare_and_call_trampoline(
-            self.symbols.runtime.call_any_prepare.call_target(),
+            |r| &r.call_any_prepare,
             &[RtArg::Mutator, RtArg::Val(f_val), RtArg::Val(args_val)],
             unwind,
         );
 
-        self.call_rt_void(
-            self.symbols.runtime.call_any_check_ret.call_target(),
+        self.call_rt(
+            |r| &r.call_any_check_ret,
             &[RtArg::Mutator, RtArg::Val(ret_val), RtArg::Val(expected_r)],
         );
         self.emit_exception_check(unwind);
@@ -5944,13 +5731,11 @@ impl<'a> FuncLowerer<'a, '_> {
     /// not GC-traced, so nothing that can allocate or suspend may go between the two calls.
     fn prepare_and_call_trampoline(
         &mut self,
-        prepare: CraneliftFuncId,
+        prepare: fn(&RuntimeFuncs) -> &Rt<ret::Prepared>,
         prepare_args: &[RtArg<'_>],
         unwind: Option<ValidUnwindTarget>,
     ) -> GcVal {
-        let fref = self.func_ref(prepare);
-        let (trampoline_ptr, slot) = gc_guard::emit_call_prepare(self.builder, fref, prepare_args);
-        self.emit_exception_check(unwind);
+        let (trampoline_ptr, slot) = self.call_rt_checked(prepare, prepare_args, unwind);
         let slot_addr = self.builder.ins().stack_addr(types::I64, slot, 0);
         let [argv_ptr, argc, ta_ptr, nta] = [
             PREPARED_CALL_ARGS_ARGS_OFFSET,
@@ -5963,8 +5748,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), slot_addr, off(o))
         });
-        let ret_val =
-            self.call_indirect_trampoline_raw(trampoline_ptr, argv_ptr, argc, ta_ptr, nta);
+        let ret_val = self.call_trampoline(
+            trampoline_ptr,
+            Argv::Raw(argv_ptr, argc),
+            TypeArgv::Raw(ta_ptr, nta),
+        );
         self.emit_exception_check(unwind);
         ret_val
     }
@@ -5975,8 +5763,8 @@ impl<'a> FuncLowerer<'a, '_> {
         callee_val: GcVal,
         len_addr: ir::Value,
     ) -> (ir::Value, ir::Value) {
-        let ptr = self.call_rt_scalar(
-            self.symbols.runtime.callable_type_args.call_target(),
+        let ptr = self.call_rt(
+            |r| &r.callable_type_args,
             &[RtArg::Mutator, RtArg::Val(callee_val), RtArg::Raw(len_addr)],
         );
         let len = self
@@ -6036,12 +5824,12 @@ impl<'a> FuncLowerer<'a, '_> {
             let zero = self.builder.ins().iconst(types::I64, 0);
             (zero, zero, zero)
         } else if max_frame_type_args == 0 {
-            let type_buf_slot = self.alloc_out_value_array_slot(eval_type_args.len());
+            let type_buf_slot = self.value_array_slot(eval_type_args.len());
             let base = self.builder.ins().stack_addr(types::I64, type_buf_slot, 0);
             let zero = self.builder.ins().iconst(types::I64, 0);
             (base, zero, zero)
         } else {
-            let type_buf_slot = self.alloc_out_value_array_slot(total_type_buf_slots);
+            let type_buf_slot = self.value_array_slot(total_type_buf_slots);
             let base = self.builder.ins().stack_addr(types::I64, type_buf_slot, 0);
             let cap = self
                 .builder
@@ -6056,8 +5844,8 @@ impl<'a> FuncLowerer<'a, '_> {
             (base, cap, n_frame_ptr)
         };
 
-        let fn_ptr = self.call_rt_scalar(
-            self.symbols.runtime.virtual_resolve.call_target(),
+        let fn_ptr = self.call_rt_checked(
+            |r| &r.virtual_resolve,
             &[
                 RtArg::Mutator,
                 RtArg::Val(recv),
@@ -6068,8 +5856,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 RtArg::Raw(cap_val),
                 RtArg::Raw(n_frame_addr),
             ],
+            unwind,
         );
-        self.emit_exception_check(unwind);
 
         let total_ntypeargs = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
@@ -6079,7 +5867,7 @@ impl<'a> FuncLowerer<'a, '_> {
             });
             self.builder
                 .ins()
-                .iconst(types::I64, i64::try_from(eval_type_args.len()).unwrap())
+                .iconst(types::I64, imm(eval_type_args.len()))
         } else {
             let n_frame =
                 self.builder
@@ -6094,15 +5882,18 @@ impl<'a> FuncLowerer<'a, '_> {
                     for (i, &tv) in eval_type_args.iter().enumerate() {
                         ns.store_value_at(method_base, off(i * VALUE_SIZE), tv);
                     }
-                    ns.ins()
-                        .iadd_imm_s(n_frame, i64::try_from(eval_type_args.len()).unwrap())
+                    ns.ins().iadd_imm_s(n_frame, imm(eval_type_args.len()))
                 })
             }
         };
 
         // Pass `eval_args` in their original positional order matching the
         // callee's declared signature (`NB-47`: `Self` need not be parameter 0).
-        let res = self.call_indirect_trampoline(fn_ptr, eval_args, type_buf_base, total_ntypeargs);
+        let res = self.call_trampoline(
+            fn_ptr,
+            Argv::Vals(eval_args),
+            TypeArgv::Raw(type_buf_base, total_ntypeargs),
+        );
         self.emit_exception_check(unwind);
         res
     }
@@ -6124,13 +5915,10 @@ impl<'a> FuncLowerer<'a, '_> {
         let encoded = crate::reach::encode_call_layout(layout);
         let blob_idx = self.reach.raw_bytes.index(&encoded);
         let layout_ptr = self.data_addr(self.symbols.raw_bytes_data[blob_idx]);
-        let layout_len = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::try_from(encoded.len()).unwrap());
+        let layout_len = self.builder.ins().iconst(types::I64, imm(encoded.len()));
 
         Ok(self.prepare_and_call_trampoline(
-            self.symbols.runtime.call_value_prepare.call_target(),
+            |r| &r.call_value_prepare,
             &[
                 RtArg::Mutator,
                 RtArg::Val(callee_val),
@@ -6207,8 +5995,11 @@ impl<'a> FuncLowerer<'a, '_> {
         let mut clo_args = Vec::with_capacity(eval_args.len() + 1);
         clo_args.push(callee_val);
         clo_args.extend_from_slice(&eval_args);
-        let clo_res =
-            self.call_indirect_trampoline_with_targs(clo_fn, &clo_args, None, type_arg_vals);
+        let clo_res = self.call_trampoline(
+            clo_fn,
+            Argv::Vals(&clo_args),
+            TypeArgv::BoundOr(None, type_arg_vals),
+        );
         self.builder.ins().jump(done_bb, &[clo_res.as_block_arg()]);
 
         // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + arbitrary-length bound `type_args`
@@ -6228,11 +6019,10 @@ impl<'a> FuncLowerer<'a, '_> {
         let mut bm_args = Vec::with_capacity(eval_args.len() + 1);
         bm_args.push(recv);
         bm_args.extend_from_slice(&eval_args);
-        let bm_res = self.call_indirect_trampoline_with_targs(
+        let bm_res = self.call_trampoline(
             bm_fn,
-            &bm_args,
-            Some((bm_ta_ptr, bm_nta)),
-            type_arg_vals,
+            Argv::Vals(&bm_args),
+            TypeArgv::BoundOr(Some((bm_ta_ptr, bm_nta)), type_arg_vals),
         );
         self.builder.ins().jump(done_bb, &[bm_res.as_block_arg()]);
 
@@ -6248,11 +6038,10 @@ impl<'a> FuncLowerer<'a, '_> {
             )
         });
         let (raw_ta_ptr, raw_nta) = self.bound_type_args(callee_val, nta_addr);
-        let raw_res = self.call_indirect_trampoline_with_targs(
+        let raw_res = self.call_trampoline(
             raw_fn,
-            &eval_args,
-            Some((raw_ta_ptr, raw_nta)),
-            type_arg_vals,
+            Argv::Vals(&eval_args),
+            TypeArgv::BoundOr(Some((raw_ta_ptr, raw_nta)), type_arg_vals),
         );
         self.builder.ins().jump(done_bb, &[raw_res.as_block_arg()]);
 
@@ -6271,19 +6060,12 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> GcVal {
         let idx = self.reach.raw_bytes.index(op_name.as_bytes());
         let data_ptr = self.data_addr(self.symbols.raw_bytes_data[idx]);
-        let len_v = self
-            .builder
-            .ins()
-            .iconst(types::I64, i64::try_from(op_name.len()).unwrap());
-        let val = self.call_rt_out(
-            self.symbols
-                .runtime
-                .unimplemented_native_stdlib
-                .call_target(),
+        let len_v = self.builder.ins().iconst(types::I64, imm(op_name.len()));
+        self.call_rt_checked(
+            |r| &r.unimplemented_native_stdlib,
             &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len_v)],
-        );
-        self.emit_exception_check(unwind);
-        val
+            unwind,
+        )
     }
 
     /// Rejects heap op `name` when it has fewer value arguments than its
@@ -6323,8 +6105,8 @@ impl<'a> FuncLowerer<'a, '_> {
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let (rt, opnds, ret) = match lowering {
-            Lowering::Rt { rt, args, ret, .. } => (rt, args, ret),
+        let (rt, opnds) = match lowering {
+            Lowering::Rt { rt, args, .. } => (rt, args),
             Lowering::ArrayAtFast => {
                 let idx = self.unpack_known_scalar(args[1]);
                 return Ok(self.emit_array_at_fast(args[0], idx));
@@ -6414,27 +6196,15 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         }
 
-        let target = rt(&self.symbols.runtime).call_target();
-        let called = match ret {
-            Ret::Out => Called::Boxed(self.call_rt_out(target, &rt_args)),
-            Ret::Pair => Called::Boxed(self.call_rt_pair(target, &rt_args)),
-            Ret::Resumable => Called::Boxed(self.emit_resumable_op_loop(target, &rt_args, unwind)),
-            Ret::Int => Called::Int(self.call_rt_scalar(target, &rt_args)),
-            Ret::Bool => Called::Bool(self.call_rt_scalar(target, &rt_args)),
-            Ret::Void => {
-                self.call_rt_void(target, &rt_args);
-                Called::Void
-            }
-        };
+        let spec = rt(&self.symbols.runtime);
+        let called = self.call_rt_spec(spec, &rt_args);
+        if spec.ret == RtRet::Resumable {
+            self.emit_exception_check(unwind);
+        }
         if check == ExcCheck::BeforeBox {
             self.emit_exception_check(unwind);
         }
-        let val = match called {
-            Called::Boxed(v) => v,
-            Called::Int(n) => self.int_val(n),
-            Called::Bool(b) => self.bool_val(b),
-            Called::Void => self.null_val(),
-        };
+        let val = self.box_called(called);
         if check == ExcCheck::AfterBox {
             self.emit_exception_check(unwind);
         }
@@ -6451,13 +6221,11 @@ impl<'a> FuncLowerer<'a, '_> {
         eval_args: &[GcVal],
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let spec = spec.clone();
-        let call_target = self.symbols.bep092_rust_funcs[&spec.fid].call_target();
-
-        match spec.abi {
-            Bep092CallAbi::BareScalar { params, ret } => {
+        let rt = &self.symbols.bep092_rust_funcs[&spec.fid];
+        let type_arity = match &spec.abi {
+            Bep092CallAbi::BareScalar { params, .. } => {
                 let mut rt_args = Vec::with_capacity(params.len());
-                for (i, kind) in params.into_iter().enumerate() {
+                for (i, &kind) in params.iter().enumerate() {
                     let av = eval_args.get(i).copied().ok_or_else(|| {
                         self.unsupported(
                             "Bep092RustCall",
@@ -6468,143 +6236,92 @@ impl<'a> FuncLowerer<'a, '_> {
                         )
                     })?;
                     let pay = self.unpack_known_scalar(av);
-                    match kind {
-                        Bep092ScalarKind::Int => rt_args.push(RtArg::Raw(pay)),
+                    rt_args.push(RtArg::Raw(match kind {
+                        Bep092ScalarKind::Int => pay,
                         Bep092ScalarKind::Float => {
-                            let f =
-                                self.builder
-                                    .ins()
-                                    .bitcast(types::F64, MemFlagsData::new(), pay);
-                            rt_args.push(RtArg::Raw(f));
+                            self.builder
+                                .ins()
+                                .bitcast(types::F64, MemFlagsData::new(), pay)
                         }
-                        Bep092ScalarKind::Bool => {
-                            let b = self.builder.ins().ireduce(types::I8, pay);
-                            rt_args.push(RtArg::Raw(b));
-                        }
+                        Bep092ScalarKind::Bool => self.builder.ins().ireduce(types::I8, pay),
                         Bep092ScalarKind::Null => unreachable!("Null excluded from bare params"),
-                    }
+                    }));
                 }
-                let res = match ret {
-                    Bep092ScalarKind::Int => {
-                        let p = self.call_rt_scalar(call_target, &rt_args);
-                        self.int_val(p)
-                    }
-                    Bep092ScalarKind::Float => {
-                        let f = self.call_rt_scalar(call_target, &rt_args);
-                        self.float_val(f)
-                    }
-                    Bep092ScalarKind::Bool => {
-                        let b = self.call_rt_scalar(call_target, &rt_args);
-                        self.bool_val(b)
-                    }
-                    Bep092ScalarKind::Null => {
-                        self.call_rt_void(call_target, &rt_args);
-                        self.null_val()
-                    }
-                };
-                Ok(res)
+                let called = self.call_rt_spec(rt, &rt_args);
+                return Ok(self.box_called(called));
             }
-            Bep092CallAbi::MarshaledSync { type_arity } => {
-                let argv = self.collect_bep092_argv(
-                    &spec.symbol_name,
-                    eval_args,
-                    type_arg_vals,
-                    type_arity,
-                )?;
-                let res = self.call_rt_out(call_target, &[RtArg::Mutator, RtArg::ValSlice(&argv)]);
-                self.emit_exception_check(unwind);
-                Ok(res)
+            Bep092CallAbi::MarshaledSync { type_arity } | Bep092CallAbi::Async { type_arity } => {
+                *type_arity
             }
-            Bep092CallAbi::Async { type_arity } => {
-                let argv = self.collect_bep092_argv(
-                    &spec.symbol_name,
-                    eval_args,
-                    type_arg_vals,
-                    type_arity,
-                )?;
-                let op_ptr =
-                    self.call_rt_scalar(call_target, &[RtArg::Mutator, RtArg::ValSlice(&argv)]);
-                self.emit_exception_check(unwind);
+        };
+        // `argv` is `[args..., type_args...]`, spilled right before the call.
+        let targs = self.checked_call_type_args(
+            "Bep092TypeArgs",
+            &spec.symbol_name,
+            type_arity,
+            type_arg_vals,
+        )?;
+        let argv = [eval_args, &targs[..type_arity]].concat();
+        let args = [RtArg::Mutator, RtArg::ValSlice(&argv)];
+        if let Bep092CallAbi::MarshaledSync { .. } = spec.abi {
+            let called = self.call_rt_spec(rt, &args);
+            let res = self.box_called(called);
+            self.emit_exception_check(unwind);
+            return Ok(res);
+        }
+        let Called::Val(LoweredVal::Int(op_ptr)) = self.call_rt_spec(rt, &args) else {
+            unreachable!("an async rust function returns its operation pointer")
+        };
+        self.emit_exception_check(unwind);
 
-                // Optimistic immediate-completion fast path: if the start shim completed
-                // synchronously (e.g., ready non-blocking `TcpStream._write_some` or
-                // keep-alive `TcpStream._read`), it writes the result to
-                // `worker.ext.async_fast_result` and returns null `op_ptr`, bypassing
-                // `baml_rt_async_await` and `SwitchFrame` entirely!
-                let fast_blk = self.builder.create_block();
-                let slow_blk = self.builder.create_block();
-                let done_blk = self.builder.create_block();
-                let done_res = self.append_gc_block_param(done_blk);
+        // Optimistic immediate-completion fast path: if the start shim completed
+        // synchronously (e.g., ready non-blocking `TcpStream._write_some` or
+        // keep-alive `TcpStream._read`), it writes the result to
+        // `worker.ext.async_fast_result` and returns null `op_ptr`, bypassing
+        // `baml_rt_async_await` and `SwitchFrame` entirely!
+        let fast_blk = self.builder.create_block();
+        let slow_blk = self.builder.create_block();
+        let done_blk = self.builder.create_block();
+        let done_res = self.append_gc_block_param(done_blk);
 
-                self.builder
-                    .ins()
-                    .brif(op_ptr, slow_blk, &[], fast_blk, &[]);
+        self.builder
+            .ins()
+            .brif(op_ptr, slow_blk, &[], fast_blk, &[]);
 
-                self.builder.switch_to_block(fast_blk);
-                self.builder.seal_block(fast_blk);
-                let null_val = self.null_val();
-                let fast_off = off(OS_WORKER_ASYNC_FAST_RESULT_OFFSET);
-                let fast_val = self.no_safepoint(|ns| {
-                    let w = ns.mutator();
-                    let fv = ns.load_value_at(w, fast_off);
-                    ns.store_value_at(w, fast_off, null_val);
-                    fv
-                });
-                self.builder
-                    .ins()
-                    .jump(done_blk, &[fast_val.as_block_arg()]);
+        self.builder.switch_to_block(fast_blk);
+        self.builder.seal_block(fast_blk);
+        let null_val = self.null_val();
+        let fast_off = off(OS_WORKER_ASYNC_FAST_RESULT_OFFSET);
+        let fast_val = self.no_safepoint(|ns| {
+            let w = ns.mutator();
+            let fv = ns.load_value_at(w, fast_off);
+            ns.store_value_at(w, fast_off, null_val);
+            fv
+        });
+        self.builder
+            .ins()
+            .jump(done_blk, &[fast_val.as_block_arg()]);
 
-                self.builder.switch_to_block(slow_blk);
-                self.builder.seal_block(slow_blk);
-                // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
-                // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
-                // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
-                let async_await = self
-                    .symbols
-                    .runtime
-                    .async_await
+        self.builder.switch_to_block(slow_blk);
+        self.builder.seal_block(slow_blk);
+        // Single stack-safe naked call: immediately switches to `OSWorker.scheduler_sp`
+        // (8 MiB OS stack) BEFORE polling the Rust `Future` so `BexTaskStack` stays
+        // 100% free of Rust frames and re-polls directly on `scheduler_sp` across wakeups!
+        let shielded = self.shielded_flag();
+        let res_val = self.call_rt_checked(
+            |r| {
+                r.async_await
                     .as_ref()
                     .expect("async_await declared when an async rust function is reachable")
-                    .call_target();
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let res_val =
-                    self.call_rt_pair(async_await, &[RtArg::Raw(op_ptr), RtArg::Raw(shielded_imm)]);
-                self.emit_exception_check(unwind);
-                self.builder.ins().jump(done_blk, &[res_val.as_block_arg()]);
+            },
+            &[RtArg::Raw(op_ptr), RtArg::Raw(shielded)],
+            unwind,
+        );
+        self.builder.ins().jump(done_blk, &[res_val.as_block_arg()]);
 
-                self.builder.switch_to_block(done_blk);
-                self.builder.seal_block(done_blk);
-                Ok(done_res)
-            }
-        }
-    }
-
-    /// Collects `[eval_args..., type_arg_vals[..type_arity]...]` as `GcVal`s so
-    /// [`RtArg::ValSlice`] spills them immediately before the BEP-092 call.
-    fn collect_bep092_argv(
-        &mut self,
-        symbol_name: &str,
-        eval_args: &[GcVal],
-        type_arg_vals: &[GcVal],
-        type_arity: usize,
-    ) -> Result<Vec<GcVal>, UnsupportedMir> {
-        let checked_targs = if type_arity > 0 {
-            &self.checked_call_type_args(
-                "Bep092TypeArgs",
-                symbol_name,
-                type_arity,
-                type_arg_vals,
-            )?[..type_arity]
-        } else {
-            &[]
-        };
-        let mut argv = Vec::with_capacity(eval_args.len() + checked_targs.len());
-        argv.extend_from_slice(eval_args);
-        argv.extend_from_slice(checked_targs);
-        Ok(argv)
+        self.builder.switch_to_block(done_blk);
+        self.builder.seal_block(done_blk);
+        Ok(done_res)
     }
 }
 

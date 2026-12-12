@@ -93,23 +93,6 @@ impl Opnd {
     }
 }
 
-/// What a runtime helper returns and how it becomes a `Value`.
-#[derive(Debug, Clone, Copy)]
-pub(crate) enum Ret {
-    /// Nothing; the op yields `null`.
-    Void,
-    /// An `i64` boxed as `int`.
-    Int,
-    /// A `bool` boxed as `bool`.
-    Bool,
-    /// A `Value` written through a trailing `out` pointer.
-    Out,
-    /// A `(header, payload)` pair (naked scheduler stubs).
-    Pair,
-    /// A `*_start` step driven by the `HookStepOut` loop.
-    Resumable,
-}
-
 /// Declarations an op needs that none of its operands name.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ReachHint {
@@ -124,7 +107,6 @@ pub(crate) enum Lowering {
     Rt {
         rt: fn(&RuntimeFuncs) -> &RuntimeCallSpec,
         args: &'static [Opnd],
-        ret: Ret,
         hint: Option<ReachHint>,
     },
     /// The inline wait-free `array_at` fast path.
@@ -146,11 +128,10 @@ macro_rules! lowering {
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))
     };
-    ($name:ident [$rt:ident($($arg:expr),*) -> $ret:ident $(+ $hint:ident)?]) => {
+    ($name:ident [$rt:ident($($arg:expr),*) $(+ $hint:ident)?]) => {
         Lowering::Rt {
             rt: |r| &r.$rt,
             args: &[$($arg),*],
-            ret: Ret::$ret,
             hint: None $(.or(Some(ReachHint::$hint)))?,
         }
     };

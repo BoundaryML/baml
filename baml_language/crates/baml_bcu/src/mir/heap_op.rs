@@ -42,7 +42,8 @@ use borsh::{BorshDeserialize, BorshSerialize};
 /// `Variant = mir_name<type_params>(params) [escape EFFECT] => [lowering];`.
 /// Variant order within a tier is the Borsh discriminant. The `[lowering]`
 /// column is interpreted only by `baml_cranelift::heap_ops`: a `baml_rt_*`
-/// helper `field(operands) -> result`, or a special case.
+/// helper `field(operands)` (whose `runtime_funcs!` row declares what it
+/// returns), or a special case.
 #[doc(hidden)]
 #[macro_export]
 macro_rules! heap_op_table {
@@ -54,63 +55,63 @@ macro_rules! heap_op_table {
             /// Statically never allocates, never mutates, and never throws (even when
             /// the program defines `baml.Cleanup` hooks).
             Pure(PureHeapOp) {
-                StringLen = string_len(s) escape READS => [string_len(V(0)) -> Int];
-                StringByteLen = string_byte_len(s) escape READS => [string_byte_len(V(0)) -> Int];
-                ArrayIsPrimitive = array_is_primitive(arr) => [array_is_primitive(V(0)) -> Bool];
+                StringLen = string_len(s) escape READS => [string_len(V(0))];
+                StringByteLen = string_byte_len(s) escape READS => [string_byte_len(V(0))];
+                ArrayIsPrimitive = array_is_primitive(arr) => [array_is_primitive(V(0))];
                 ArrayAt = array_at(arr, idx) escape ELEMENT => [array_at_fast];
-                FutureState = future_state(fut) => [future_state(M, Enum(FutureState), V(0)) -> Out];
-                FutureId = future_id(fut) => [future_id(V(0)) -> Int];
-                CancelTokenIsCancelled = cancel_token_is_cancelled(tok) => [cancel_token_is_cancelled(V(0)) -> Bool];
-                SemaphoreCapacity = semaphore_capacity(sem) => [semaphore_capacity(V(0)) -> Int];
-                SemaphoreActiveCount = semaphore_active_count(sem) => [semaphore_active_count(V(0)) -> Int];
-                SemaphoreQueuedCount = semaphore_queued_count(sem) => [semaphore_queued_count(V(0)) -> Int];
-                SyncAdmitted = sync_admitted(permit) => [semaphore_admitted(V(0)) -> Bool];
+                FutureState = future_state(fut) => [future_state(M, Enum(FutureState), V(0))];
+                FutureId = future_id(fut) => [future_id(V(0))];
+                CancelTokenIsCancelled = cancel_token_is_cancelled(tok) => [cancel_token_is_cancelled(V(0))];
+                SemaphoreCapacity = semaphore_capacity(sem) => [semaphore_capacity(V(0))];
+                SemaphoreActiveCount = semaphore_active_count(sem) => [semaphore_active_count(V(0))];
+                SemaphoreQueuedCount = semaphore_queued_count(sem) => [semaphore_queued_count(V(0))];
+                SyncAdmitted = sync_admitted(permit) => [semaphore_admitted(V(0))];
             }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
             /// May trigger GC (and thus `baml.Cleanup` hooks if the program defines any).
             Alloc(AllocHeapOp) {
-                StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0)) -> Out];
-                StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2)) -> Out];
-                StringToUtf8 = string_to_utf8(s) escape FRESH => [string_to_utf8(M, V(0)) -> Out];
-                ArrayConcat = array_concat(arr, other) escape CONCAT => [array_concat(M, V(0), V(1)) -> Out];
-                ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0)) -> Out];
-                ArraySlice = array_slice(arr, start, end) escape FRESH => [array_slice(M, V(0), I(1), I(2)) -> Out];
-                ArrayFilled = array_filled(len, value) => [array_filled(M, I(0), V(1), DestListElemTy) -> Out];
-                MapEntries = map_entries(map) => [map_entries(M, V(0)) -> Out];
-                MapEntryAt = map_entry_at(map, idx) => [map_entry_at(M, V(0), I(1)) -> Out];
-                BytesConcat = bytes_concat(bytes, other) escape CONCAT => [bytes_concat(M, V(0), V(1)) -> Out];
-                BytesSlice = bytes_slice(bytes, start, end) escape FRESH => [bytes_slice(M, V(0), I(1), I(2)) -> Out];
-                BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0)) -> Out];
-                CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken)) -> Out];
-                CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0)) -> Out];
-                SyncHeld = sync_held(key) => [sync_held(M, V(0)) -> Out];
-                DeepCopy = deep_copy(val) => [deep_copy(M, V(0)) -> Out];
+                StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0))];
+                StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2))];
+                StringToUtf8 = string_to_utf8(s) escape FRESH => [string_to_utf8(M, V(0))];
+                ArrayConcat = array_concat(arr, other) escape CONCAT => [array_concat(M, V(0), V(1))];
+                ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0))];
+                ArraySlice = array_slice(arr, start, end) escape FRESH => [array_slice(M, V(0), I(1), I(2))];
+                ArrayFilled = array_filled(len, value) => [array_filled(M, I(0), V(1), DestListElemTy)];
+                MapEntries = map_entries(map) => [map_entries(M, V(0))];
+                MapEntryAt = map_entry_at(map, idx) => [map_entry_at(M, V(0), I(1))];
+                BytesConcat = bytes_concat(bytes, other) escape CONCAT => [bytes_concat(M, V(0), V(1))];
+                BytesSlice = bytes_slice(bytes, start, end) escape FRESH => [bytes_slice(M, V(0), I(1), I(2))];
+                BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0))];
+                CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken))];
+                CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0))];
+                SyncHeld = sync_held(key) => [sync_held(M, V(0))];
+                DeepCopy = deep_copy(val) => [deep_copy(M, V(0))];
             }
             /// In-place mutation, zero GC allocation, infallible.
             ///
             /// Has observable side effects (cannot be eliminated or reordered), but never
             /// allocates or throws.
             InPlaceMut(InPlaceMutHeapOp) {
-                ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0)) -> Out];
-                ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0)) -> Void];
-                ArrayRemoveAt = array_remove_at(arr, idx) escape ELEMENT => [array_remove_at(M, V(0), I(1)) -> Out];
-                MapClear = map_clear(map) escape READS => [map_clear(M, V(0)) -> Void];
-                BytesSort = bytes_sort(bytes) escape READS => [bytes_sort(M, V(0)) -> Void];
-                FutureCancel = future_cancel(fut) => [future_cancel(M, V(0)) -> Bool];
-                CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0)) -> Int];
-                PermitRelease = permit_release(permit) => [permit_release(M, V(0)) -> Void];
-                SyncExit = sync_exit(key) => [sync_exit(M, V(0)) -> Void];
-                CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0)) -> Bool];
-                PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1)) -> Void];
+                ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0))];
+                ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0))];
+                ArrayRemoveAt = array_remove_at(arr, idx) escape ELEMENT => [array_remove_at(M, V(0), I(1))];
+                MapClear = map_clear(map) escape READS => [map_clear(M, V(0))];
+                BytesSort = bytes_sort(bytes) escape READS => [bytes_sort(M, V(0))];
+                FutureCancel = future_cancel(fut) => [future_cancel(M, V(0))];
+                CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0))];
+                PermitRelease = permit_release(permit) => [permit_release(M, V(0))];
+                SyncExit = sync_exit(key) => [sync_exit(M, V(0))];
+                CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0))];
+                PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1))];
             }
             /// In-place mutation that may also allocate on the GC heap; never throws on its own.
             ///
             /// Has observable side effects and may trigger GC (and thus `baml.Cleanup` hooks).
             InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
-                ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1)) -> Int];
-                SyncEnter = sync_enter(key) => [sync_enter(M, V(0)) -> Out];
-                SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0)) -> Out];
+                ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
+                SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
+                SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
             }
         }
         /// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
@@ -119,46 +120,46 @@ macro_rules! heap_op_table {
             ///
             /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
             Fallible(FallibleHeapOp) {
-                StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0)) -> Out];
-                ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2)) -> Int];
-                ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3)) -> Void];
-                ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1)) -> Resumable];
-                ArrayPrimitiveSort = array_primitive_sort(arr) => [array_primitive_sort(M, V(0)) -> Out];
-                MapHas = map_has(map, key) escape KEY_LOOKUP => [map_has(M, V(0), V(1)) -> Resumable];
-                MapGet = map_get(map, key) escape KEY_ELEMENT => [map_get_or_null(M, V(0), V(1)) -> Resumable];
-                MapIndex = map_index(map, key) escape KEY_ELEMENT => [map_get(M, V(0), V(1)) -> Resumable];
-                MapSet = map_set(map, key, value) escape KEY_STORE => [map_set(M, V(0), V(1), V(2)) -> Resumable];
-                MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1)) -> Resumable];
-                MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2)) -> Resumable];
-                BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0)) -> Out];
-                JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), IOr0(1), TypeArg) -> Resumable + JsonErrors];
-                JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), IOr0(1), VOr0(2), IOr0(3)) -> Resumable + JsonErrors];
-                JsonFrom = json_from(val, opts, target) => [json_from(M, V(0), IOr0(1), IOr0(2), K(0)) -> Resumable + JsonErrors];
-                JsonTo = json_to<T>(val, opts) => [json_to(M, V(0), IOr0(1), TypeArg, K(0)) -> Resumable + JsonErrors];
-                ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) -> Resumable + JsonErrors];
-                FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), LateTypeArg, K(1)) -> Resumable + JsonErrors];
-                SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0)) -> Out];
-                ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0)) -> Resumable];
-                ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0)) -> Resumable];
-                EqualsStructuralDefault = equals_structural_default(lhs, rhs) => [value_eq(M, V(0), V(1)) -> Resumable];
-                CompareStructuralDefault = compare_structural_default(lhs, rhs) => [compare_structural_default(M, OrderingEnum, Iface(Compare, "cmp"), V(0), V(1)) -> Resumable];
-                HashStructuralDefault = hash_structural_default(val, hasher) => [hash_structural_default(M, DefaultHasher, Iface(Equals, "hash"), V(0), V(1)) -> Resumable];
-                StackTraceToString = stack_trace_to_string(trace) => [stack_trace_to_string(M, V(0)) -> Out];
-                ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0)) -> Resumable];
-                EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1)) -> Resumable];
-                DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2)) -> Resumable];
+                StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
+                ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2))];
+                ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
+                ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1))];
+                ArrayPrimitiveSort = array_primitive_sort(arr) => [array_primitive_sort(M, V(0))];
+                MapHas = map_has(map, key) escape KEY_LOOKUP => [map_has(M, V(0), V(1))];
+                MapGet = map_get(map, key) escape KEY_ELEMENT => [map_get_or_null(M, V(0), V(1))];
+                MapIndex = map_index(map, key) escape KEY_ELEMENT => [map_get(M, V(0), V(1))];
+                MapSet = map_set(map, key, value) escape KEY_STORE => [map_set(M, V(0), V(1), V(2))];
+                MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1))];
+                MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2))];
+                BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0))];
+                JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), IOr0(1), TypeArg) + JsonErrors];
+                JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), IOr0(1), VOr0(2), IOr0(3)) + JsonErrors];
+                JsonFrom = json_from(val, opts, target) => [json_from(M, V(0), IOr0(1), IOr0(2), K(0)) + JsonErrors];
+                JsonTo = json_to<T>(val, opts) => [json_to(M, V(0), IOr0(1), TypeArg, K(0)) + JsonErrors];
+                ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) + JsonErrors];
+                FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), LateTypeArg, K(1)) + JsonErrors];
+                SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0))];
+                ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0))];
+                ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0))];
+                EqualsStructuralDefault = equals_structural_default(lhs, rhs) => [value_eq(M, V(0), V(1))];
+                CompareStructuralDefault = compare_structural_default(lhs, rhs) => [compare_structural_default(M, OrderingEnum, Iface(Compare, "cmp"), V(0), V(1))];
+                HashStructuralDefault = hash_structural_default(val, hasher) => [hash_structural_default(M, DefaultHasher, Iface(Equals, "hash"), V(0), V(1))];
+                StackTraceToString = stack_trace_to_string(trace) => [stack_trace_to_string(M, V(0))];
+                ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0))];
+                EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1))];
+                DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2))];
             }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///
             /// May also throw or observe cancellation. Always lives in [`super::Terminator::HeapCall`].
             Suspend(SuspendHeapOp) {
-                TaskReport = task_report(fut) => [task_report(M) -> Void];
-                TaskStack = task_stack(fut) => [task_stack(M) -> Void];
-                AwaitAny = await_any(futures) => [await_any(V(0), Shielded) -> Pair];
-                SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded) -> Pair];
-                SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded) -> Pair];
-                SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded) -> Pair];
-                SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded) -> Void];
+                TaskReport = task_report(fut) => [task_report(M)];
+                TaskStack = task_stack(fut) => [task_stack(M)];
+                AwaitAny = await_any(futures) => [await_any(V(0), Shielded)];
+                SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded)];
+                SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded)];
+                SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded)];
+                SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded)];
                 CallHostValue = call_host_value(handle, args) => [unimplemented];
             }
         }
