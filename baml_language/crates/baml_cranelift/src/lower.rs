@@ -1040,6 +1040,15 @@ mod gc_guard {
 
 use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
+/// The value arguments of a direct call.
+#[derive(Clone, Copy)]
+enum DirectArgs<'x> {
+    /// MIR operands, evaluated straight into each parameter's ABI.
+    Operands(&'x [Operand]),
+    /// Already-boxed values, unpacked into each parameter's ABI.
+    Boxed(&'x [GcVal]),
+}
+
 /// SSA result of lowering a MIR expression before deciding whether the destination
 /// needs a boxed GC-tracked `I128` `Value` or an unboxed scalar register.
 #[derive(Clone, Copy)]
@@ -4567,53 +4576,35 @@ impl<'a> FuncLowerer<'a, '_> {
                 let tail_ctx = eff_unwind.is_none().then_some((destination, *target));
 
                 let maybe_res = match callee {
-                    Operand::Constant(Constant::GenericFunction {
-                        func: fid,
-                        type_args,
-                    }) => {
-                        let type_vals = if type_arg_ops.is_empty() && !type_args.is_empty() {
-                            let mut vals = Vec::with_capacity(type_args.len());
-                            for ta in type_args {
-                                let key = template_to_type_key(ta.as_ty_template());
-                                let tptr = self.load_type_ptr(&key);
-                                vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
+                    Operand::Constant(
+                        Constant::GenericFunction { func: fid, .. }
+                        | Constant::Function(fid)
+                        | Constant::GlobalInitializer(fid),
+                    ) => {
+                        let type_vals = match callee {
+                            Operand::Constant(Constant::GenericFunction { type_args, .. })
+                                if type_arg_ops.is_empty() && !type_args.is_empty() =>
+                            {
+                                let mut vals = Vec::with_capacity(type_args.len());
+                                for ta in type_args {
+                                    let key = template_to_type_key(ta.as_ty_template());
+                                    let tptr = self.load_type_ptr(&key);
+                                    vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
+                                }
+                                vals
                             }
-                            vals
-                        } else {
-                            let mut vals = Vec::with_capacity(type_arg_ops.len());
-                            for op in type_arg_ops {
-                                vals.push(self.lower_operand(op, eff_unwind)?);
-                            }
-                            vals
+                            _ => self.lower_operands(type_arg_ops, eff_unwind)?,
                         };
                         self.lower_direct_call(
                             *fid,
                             &type_vals,
-                            value_arg_ops,
-                            eff_unwind,
-                            tail_ctx,
-                        )?
-                    }
-                    Operand::Constant(
-                        Constant::Function(fid) | Constant::GlobalInitializer(fid),
-                    ) => {
-                        let mut type_vals = Vec::with_capacity(type_arg_ops.len());
-                        for op in type_arg_ops {
-                            type_vals.push(self.lower_operand(op, eff_unwind)?);
-                        }
-                        self.lower_direct_call(
-                            *fid,
-                            &type_vals,
-                            value_arg_ops,
+                            DirectArgs::Operands(value_arg_ops),
                             eff_unwind,
                             tail_ctx,
                         )?
                     }
                     other => {
-                        let mut type_vals = Vec::with_capacity(type_arg_ops.len());
-                        for op in type_arg_ops {
-                            type_vals.push(self.lower_operand(op, eff_unwind)?);
-                        }
+                        let type_vals = self.lower_operands(type_arg_ops, eff_unwind)?;
                         let callee_val = self.lower_operand(other, eff_unwind)?;
                         Some(LoweredVal::Boxed(self.lower_indirect_call(
                             callee_val,
@@ -4680,10 +4671,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let type_arg_ops = &args[..split];
                 let value_arg_ops = &args[split..effective_len];
 
-                let mut eval_type_args = Vec::with_capacity(type_arg_ops.len());
-                for op in type_arg_ops {
-                    eval_type_args.push(self.lower_operand(op, eff_unwind)?);
-                }
+                let eval_type_args = self.lower_operands(type_arg_ops, eff_unwind)?;
 
                 let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
                 for tmpl in &iface.generics {
@@ -4691,10 +4679,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         .push(self.eval_ty_template_val(tmpl, "Terminator::VirtualCall")?);
                 }
 
-                let mut eval_args = Vec::with_capacity(value_arg_ops.len());
-                for op in value_arg_ops {
-                    eval_args.push(self.lower_operand(op, eff_unwind)?);
-                }
+                let eval_args = self.lower_operands(value_arg_ops, eff_unwind)?;
 
                 let method_idx = self.resolve_interface_method_index(iface.name, method)?;
                 let recv = *eval_args.get(*self_arg).ok_or_else(|| {
@@ -4836,11 +4821,19 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.builder.ins().brif(matched, hit_bb, &[], next_bb, &[]);
 
                         self.builder.switch_to_block(hit_bb);
-                        if let Some(hit_val) =
-                            self.lower_direct_call_values(tfid, &[], &eval_args, eff_unwind, None)?
-                        {
-                            self.builder.ins().jump(merge_bb, &[hit_val.as_block_arg()]);
-                        }
+                        let Some(LoweredVal::Boxed(hit_val)) = self.lower_direct_call(
+                            tfid,
+                            &[],
+                            DirectArgs::Boxed(&eval_args),
+                            eff_unwind,
+                            None,
+                        )?
+                        else {
+                            unreachable!(
+                                "a non-tail call with boxed arguments returns a boxed value"
+                            )
+                        };
+                        self.builder.ins().jump(merge_bb, &[hit_val.as_block_arg()]);
 
                         self.builder.switch_to_block(next_bb);
                     }
@@ -4958,14 +4951,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
-                let mut type_arg_vals = Vec::with_capacity(type_args.len());
-                for ta in type_args {
-                    type_arg_vals.push(self.lower_operand(ta, eff_unwind)?);
-                }
-                let mut eval_args = Vec::with_capacity(args.len());
-                for a in args {
-                    eval_args.push(self.lower_operand(a, eff_unwind)?);
-                }
+                let type_arg_vals = self.lower_operands(type_args, eff_unwind)?;
+                let eval_args = self.lower_operands(args, eff_unwind)?;
                 // A fallible op's result is boxed before the check; a suspending
                 // op checks first.
                 let check = match op {
@@ -5382,17 +5369,19 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Enforces that every incoming type parameter required by the callee is
-    /// explicitly supplied at the call boundary (`NB-25` / `NB-100`).
-    /// Trailing `BindType` local type slots (`>= required_incoming`) are padded
-    /// with `TypeKey::Unknown` by the caller and overwritten inside the callee;
-    /// extra trailing MIR type arguments beyond `type_arity` are ignored.
-    fn checked_call_type_args<'b>(
-        &self,
+    /// explicitly supplied at the call boundary (`NB-25` / `NB-100`), then
+    /// returns the callee's `type_arity` type arguments. Trailing `BindType`
+    /// local type slots (`>= required_incoming`) are padded with
+    /// `TypeKey::Unknown` and overwritten inside the callee; extra trailing MIR
+    /// type arguments beyond `type_arity` are ignored.
+    fn padded_type_args(
+        &mut self,
         construct: &str,
         callee_name: &str,
         required_incoming: usize,
-        provided: &'b [GcVal],
-    ) -> Result<&'b [GcVal], UnsupportedMir> {
+        type_arity: usize,
+        provided: &[GcVal],
+    ) -> Result<Vec<GcVal>, UnsupportedMir> {
         if provided.len() < required_incoming {
             return Err(self.unsupported(
                 construct,
@@ -5402,288 +5391,210 @@ impl<'a> FuncLowerer<'a, '_> {
                 ),
             ));
         }
-        Ok(provided)
+        let mut unknown_ty: Option<GcVal> = None;
+        Ok((0..type_arity)
+            .map(|ti| {
+                provided
+                    .get(ti)
+                    .copied()
+                    .unwrap_or_else(|| *unknown_ty.get_or_insert_with(|| self.unknown_type_val()))
+            })
+            .collect())
     }
 
-    /// Lowers a direct `Terminator::Call`, keeping unboxed scalar arguments and
-    /// return values in native registers without boxing. Returns `Ok(None)` if
-    /// lowered via `return_call` (which terminates the current block).
+    fn lower_operands(
+        &mut self,
+        ops: &[Operand],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<Vec<GcVal>, UnsupportedMir> {
+        ops.iter()
+            .map(|op| self.lower_operand(op, unwind))
+            .collect()
+    }
+
+    /// Lowers a direct call to `fid`. Bytecode callees take unboxed scalar
+    /// arguments and return values in native registers; with
+    /// [`DirectArgs::Boxed`] the result is boxed before the exception check.
+    /// Returns `Ok(None)` if lowered via `return_call` (which terminates the
+    /// current block).
     fn lower_direct_call(
         &mut self,
         fid: FuncId,
         type_arg_vals: &[GcVal],
-        value_arg_ops: &[Operand],
+        args: DirectArgs<'_>,
         unwind: Option<ValidUnwindTarget>,
         tail_ctx: Option<(&Place, BlockId)>,
     ) -> Result<Option<LoweredVal>, UnsupportedMir> {
-        let (_, lf) = self.program.func(fid);
-        match &lf.body.kind {
-            MirFunctionKind::Bytecode(_) => {
-                let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
-                    self.unsupported(
-                        "Terminator::Call",
-                        format!("callee FuncId({}) missing from reachable set", fid.raw()),
-                    )
-                })?;
-                let callee_spec = &self.reach.funcs[cfid.as_usize()];
-                // Evaluate ALL value operands FIRST while `type_arg_vals` and earlier
-                // boxed arguments remain `GcVal`s tracked in Cranelift GC stack maps.
-                let mut evaluated_args: Vec<LoweredVal> = Vec::with_capacity(callee_spec.arity());
-                let mut omitted_cached: Option<GcVal> = None;
-                for i in 0..callee_spec.arity() {
-                    match callee_spec.param_abis[i] {
-                        CallValAbi::Boxed => {
-                            let av = if let Some(op) = value_arg_ops.get(i) {
-                                self.lower_operand(op, unwind)?
-                            } else {
-                                *omitted_cached.get_or_insert_with(|| self.omitted_val())
-                            };
-                            evaluated_args.push(LoweredVal::Boxed(av));
-                        }
-                        abi => {
-                            let Some(op) = value_arg_ops.get(i) else {
-                                return Err(self.unsupported(
-                                    "Terminator::Call",
-                                    format!(
-                                        "omitted argument {i} for unboxed parameter of `{}`",
-                                        callee_spec.display_name
-                                    ),
-                                ));
-                            };
-                            match abi {
-                                CallValAbi::Int => {
-                                    evaluated_args
-                                        .push(LoweredVal::Int(self.eval_operand_i64(op, unwind)?));
-                                }
-                                CallValAbi::Float => {
-                                    evaluated_args.push(LoweredVal::Float(
-                                        self.eval_operand_f64(op, unwind)?,
-                                    ));
-                                }
-                                CallValAbi::Bool => {
-                                    evaluated_args.push(LoweredVal::Bool(
-                                        self.eval_operand_bool_i8(op, unwind)?,
-                                    ));
-                                }
-                                CallValAbi::Boxed => unreachable!(),
-                            }
-                        }
-                    }
-                }
-
-                let mut rt_args = Vec::with_capacity(
-                    usize::from(callee_spec.is_closure())
-                        + callee_spec.type_arity
-                        + callee_spec.arity(),
-                );
-                if callee_spec.is_closure() {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    rt_args.push(RtArg::Raw(zero));
-                }
-                if callee_spec.type_arity > 0 {
-                    let targs = self.checked_call_type_args(
-                        "DirectCallTypeArgs",
-                        &callee_spec.display_name,
-                        callee_spec.required_incoming_type_args,
-                        type_arg_vals,
-                    )?;
-                    let mut unknown_ty: Option<GcVal> = None;
-                    for ti in 0..callee_spec.type_arity {
-                        let tv = targs.get(ti).copied().unwrap_or_else(|| {
-                            *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
-                        });
-                        rt_args.push(RtArg::Val(tv));
-                    }
-                }
-                for ev in evaluated_args {
-                    match ev {
-                        LoweredVal::Boxed(av) => rt_args.push(RtArg::Val(av)),
-                        LoweredVal::Int(v) | LoweredVal::Float(v) | LoweredVal::Bool(v) => {
-                            rt_args.push(RtArg::Raw(v));
-                        }
-                    }
-                }
-                let cl_id = self.symbols.internal_func_id(cfid);
-                let is_tail = tail_ctx.is_some_and(|(dest, target)| {
-                    self.is_eligible_tail_call(callee_spec, dest, target, unwind)
-                });
-                let call = self.call_baml(cl_id, &rt_args, is_tail);
-                if is_tail {
-                    return Ok(None);
-                }
-
-                let res = match callee_spec.ret_abi {
-                    CallValAbi::Boxed => {
-                        let rh = self.builder.inst_results(call)[0];
-                        let rp = self.builder.inst_results(call)[1];
-                        LoweredVal::Boxed(self.pack_val(rh, rp))
-                    }
-                    CallValAbi::Int => LoweredVal::Int(self.builder.inst_results(call)[0]),
-                    CallValAbi::Float => LoweredVal::Float(self.builder.inst_results(call)[0]),
-                    CallValAbi::Bool => LoweredVal::Bool(self.builder.inst_results(call)[0]),
-                };
-                if callee_spec.can_throw {
-                    self.emit_exception_check(unwind);
-                }
-                Ok(Some(res))
-            }
-            MirFunctionKind::Builtin { .. } => {
-                let mut eval_args = Vec::with_capacity(value_arg_ops.len());
-                for op in value_arg_ops {
-                    eval_args.push(self.lower_operand(op, unwind)?);
-                }
-                self.lower_direct_call_values(fid, type_arg_vals, &eval_args, unwind, tail_ctx)
-                    .map(|opt| opt.map(LoweredVal::Boxed))
-            }
+        if let MirFunctionKind::Builtin { .. } = self.program.func(fid).1.body.kind {
+            let eval_args = match args {
+                DirectArgs::Operands(ops) => self.lower_operands(ops, unwind)?,
+                DirectArgs::Boxed(vals) => vals.to_vec(),
+            };
+            let val = self.lower_builtin_call(fid, type_arg_vals, &eval_args, unwind)?;
+            return Ok(Some(LoweredVal::Boxed(val)));
         }
+        let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
+            self.unsupported(
+                "Terminator::Call",
+                format!("callee FuncId({}) missing from reachable set", fid.raw()),
+            )
+        })?;
+        let reach = self.reach;
+        let callee = &reach.funcs[cfid.as_usize()];
+        let omitted_unboxed = |this: &Self, i: usize| {
+            this.unsupported(
+                "Terminator::Call",
+                format!(
+                    "omitted argument {i} for unboxed parameter of `{}`",
+                    callee.display_name
+                ),
+            )
+        };
+        let rt_args = match args {
+            // Evaluate ALL value operands FIRST while `type_arg_vals` and earlier
+            // boxed arguments remain `GcVal`s tracked in Cranelift GC stack maps.
+            DirectArgs::Operands(ops) => {
+                let mut vals = Vec::with_capacity(callee.arity());
+                let mut omitted: Option<GcVal> = None;
+                for (i, &abi) in callee.param_abis.iter().enumerate() {
+                    vals.push(match (abi, ops.get(i)) {
+                        (CallValAbi::Boxed, None) => {
+                            RtArg::Val(*omitted.get_or_insert_with(|| self.omitted_val()))
+                        }
+                        (_, None) => return Err(omitted_unboxed(self, i)),
+                        (CallValAbi::Boxed, Some(op)) => {
+                            RtArg::Val(self.lower_operand(op, unwind)?)
+                        }
+                        (CallValAbi::Int, Some(op)) => {
+                            RtArg::Raw(self.eval_operand_i64(op, unwind)?)
+                        }
+                        (CallValAbi::Float, Some(op)) => {
+                            RtArg::Raw(self.eval_operand_f64(op, unwind)?)
+                        }
+                        (CallValAbi::Bool, Some(op)) => {
+                            RtArg::Raw(self.eval_operand_bool_i8(op, unwind)?)
+                        }
+                    });
+                }
+                let mut rt_args = self.internal_call_header(callee, type_arg_vals)?;
+                rt_args.extend(vals);
+                rt_args
+            }
+            DirectArgs::Boxed(vals) => {
+                let mut rt_args = self.internal_call_header(callee, type_arg_vals)?;
+                let omitted = self.omitted_val();
+                for (i, &abi) in callee.param_abis.iter().enumerate() {
+                    let av = match (abi, vals.get(i)) {
+                        (CallValAbi::Boxed, av) => {
+                            rt_args.push(RtArg::Val(av.copied().unwrap_or(omitted)));
+                            continue;
+                        }
+                        (_, None) => return Err(omitted_unboxed(self, i)),
+                        (_, Some(&av)) => self.unpack_known_scalar(av),
+                    };
+                    rt_args.push(RtArg::Raw(match abi {
+                        CallValAbi::Float => {
+                            self.builder
+                                .ins()
+                                .bitcast(types::F64, MemFlagsData::new(), av)
+                        }
+                        CallValAbi::Bool => self.builder.ins().ireduce(types::I8, av),
+                        CallValAbi::Int | CallValAbi::Boxed => av,
+                    }));
+                }
+                rt_args
+            }
+        };
+        let cl_id = self.symbols.internal_func_id(cfid);
+        let is_tail = tail_ctx
+            .is_some_and(|(dest, target)| self.is_eligible_tail_call(callee, dest, target, unwind));
+        let call = self.call_baml(cl_id, &rt_args, is_tail);
+        if is_tail {
+            return Ok(None);
+        }
+        let r0 = self.builder.inst_results(call)[0];
+        let mut res = match callee.ret_abi {
+            CallValAbi::Boxed => {
+                let rp = self.builder.inst_results(call)[1];
+                LoweredVal::Boxed(self.pack_val(r0, rp))
+            }
+            CallValAbi::Int => LoweredVal::Int(r0),
+            CallValAbi::Float => LoweredVal::Float(r0),
+            CallValAbi::Bool => LoweredVal::Bool(r0),
+        };
+        if let DirectArgs::Boxed(_) = args {
+            res = LoweredVal::Boxed(self.box_lowered_val(res));
+        }
+        if callee.can_throw {
+            self.emit_exception_check(unwind);
+        }
+        Ok(Some(res))
     }
 
-    /// Lowers a direct call to `fid` with already-evaluated `eval_args`.
-    fn lower_direct_call_values(
+    /// The closure-environment and type-argument prefix of an internal call.
+    fn internal_call_header(
+        &mut self,
+        callee: &CompiledFuncSpec,
+        type_arg_vals: &[GcVal],
+    ) -> Result<Vec<RtArg<'static>>, UnsupportedMir> {
+        let mut rt_args = Vec::with_capacity(
+            usize::from(callee.is_closure()) + callee.type_arity + callee.arity(),
+        );
+        if callee.is_closure() {
+            let zero = self.builder.ins().iconst(types::I64, 0);
+            rt_args.push(RtArg::Raw(zero));
+        }
+        if callee.type_arity > 0 {
+            let targs = self.padded_type_args(
+                "DirectCallTypeArgs",
+                &callee.display_name,
+                callee.required_incoming_type_args,
+                callee.type_arity,
+                type_arg_vals,
+            )?;
+            rt_args.extend(targs.into_iter().map(RtArg::Val));
+        }
+        Ok(rt_args)
+    }
+
+    /// Lowers a direct call to the builtin `fid` with already-evaluated `eval_args`.
+    fn lower_builtin_call(
         &mut self,
         fid: FuncId,
         type_arg_vals: &[GcVal],
         eval_args: &[GcVal],
         unwind: Option<ValidUnwindTarget>,
-        tail_ctx: Option<(&Place, BlockId)>,
-    ) -> Result<Option<GcVal>, UnsupportedMir> {
-        let (_, lf) = self.program.func(fid);
-        match &lf.body.kind {
-            MirFunctionKind::Bytecode(_) => {
-                let cfid = self.reach.compiled_func_id(fid).ok_or_else(|| {
-                    self.unsupported(
-                        "Terminator::Call",
-                        format!("callee FuncId({}) missing from reachable set", fid.raw()),
-                    )
-                })?;
-                let callee_spec = &self.reach.funcs[cfid.as_usize()];
-                let mut rt_args = Vec::with_capacity(
-                    usize::from(callee_spec.is_closure())
-                        + callee_spec.type_arity
-                        + callee_spec.arity(),
-                );
-                if callee_spec.is_closure() {
-                    let zero = self.builder.ins().iconst(types::I64, 0);
-                    rt_args.push(RtArg::Raw(zero));
-                }
-                if callee_spec.type_arity > 0 {
-                    let targs = self.checked_call_type_args(
-                        "DirectCallTypeArgs",
-                        &callee_spec.display_name,
-                        callee_spec.required_incoming_type_args,
-                        type_arg_vals,
-                    )?;
-                    let mut unknown_ty: Option<GcVal> = None;
-                    for ti in 0..callee_spec.type_arity {
-                        let tv = targs.get(ti).copied().unwrap_or_else(|| {
-                            *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
-                        });
-                        rt_args.push(RtArg::Val(tv));
-                    }
-                }
-                let omitted = self.omitted_val();
-                for i in 0..callee_spec.arity() {
-                    match callee_spec.param_abis[i] {
-                        CallValAbi::Boxed => {
-                            let av = eval_args.get(i).copied().unwrap_or(omitted);
-                            rt_args.push(RtArg::Val(av));
-                        }
-                        abi => {
-                            let Some(&av) = eval_args.get(i) else {
-                                return Err(self.unsupported(
-                                    "Terminator::Call",
-                                    format!(
-                                        "omitted argument {i} for unboxed parameter of `{}`",
-                                        callee_spec.display_name
-                                    ),
-                                ));
-                            };
-                            let ap = self.unpack_known_scalar(av);
-                            match abi {
-                                CallValAbi::Int => rt_args.push(RtArg::Raw(ap)),
-                                CallValAbi::Float => {
-                                    let f = self.builder.ins().bitcast(
-                                        types::F64,
-                                        MemFlagsData::new(),
-                                        ap,
-                                    );
-                                    rt_args.push(RtArg::Raw(f));
-                                }
-                                CallValAbi::Bool => {
-                                    let b = self.builder.ins().ireduce(types::I8, ap);
-                                    rt_args.push(RtArg::Raw(b));
-                                }
-                                CallValAbi::Boxed => unreachable!(),
-                            }
-                        }
-                    }
-                }
-                let cl_id = self.symbols.internal_func_id(cfid);
-                let is_tail = tail_ctx.is_some_and(|(dest, target)| {
-                    self.is_eligible_tail_call(callee_spec, dest, target, unwind)
-                });
-                let call = self.call_baml(cl_id, &rt_args, is_tail);
-                if is_tail {
-                    return Ok(None);
-                }
-
-                let res = match callee_spec.ret_abi {
-                    CallValAbi::Boxed => {
-                        let rh = self.builder.inst_results(call)[0];
-                        let rp = self.builder.inst_results(call)[1];
-                        self.pack_val(rh, rp)
-                    }
-                    CallValAbi::Int => {
-                        let p = self.builder.inst_results(call)[0];
-                        self.int_val(p)
-                    }
-                    CallValAbi::Float => {
-                        let f = self.builder.inst_results(call)[0];
-                        self.float_val(f)
-                    }
-                    CallValAbi::Bool => {
-                        let b = self.builder.inst_results(call)[0];
-                        self.bool_val(b)
-                    }
-                };
-                if callee_spec.can_throw {
-                    self.emit_exception_check(unwind);
-                }
-                Ok(Some(res))
+    ) -> Result<GcVal, UnsupportedMir> {
+        let reach = self.reach;
+        let key = || &self.program.func(fid).1.key;
+        match &reach.builtins[&fid] {
+            BuiltinCallee::NativeIntrinsic => {
+                self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)
             }
-            MirFunctionKind::Builtin { .. } => {
-                let reach = self.reach;
-                match &reach.builtins[&fid] {
-                    BuiltinCallee::NativeIntrinsic => self
-                        .lower_reflect_call_any(type_arg_vals, eval_args, unwind)
-                        .map(Some),
-                    BuiltinCallee::Rust(spec) => self
-                        .lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
-                        .map(Some),
-                    BuiltinCallee::UnmappedRust => Err(self.unsupported(
-                        "Bep092RustCall",
-                        format!(
-                            "BEP-092 rust function FuncId({}) has unsupported key `{:?}`",
-                            fid.raw(),
-                            lf.key
-                        ),
-                    )),
-                    BuiltinCallee::Unimplemented(sym) => {
-                        // Reach registers no panic-message blob for an empty
-                        // native key.
-                        if reach.raw_bytes.get(sym.as_bytes()).is_none() {
-                            return Err(self.unsupported(
-                                "BuiltinCall",
-                                format!(
-                                    "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
-                                    fid.raw(),
-                                    lf.key
-                                ),
-                            ));
-                        }
-                        Ok(Some(self.emit_unimplemented_native_stdlib(sym, unwind)))
-                    }
-                }
+            BuiltinCallee::Rust(spec) => {
+                self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
+            }
+            BuiltinCallee::UnmappedRust => Err(self.unsupported(
+                "Bep092RustCall",
+                format!(
+                    "BEP-092 rust function FuncId({}) has unsupported key `{:?}`",
+                    fid.raw(),
+                    key()
+                ),
+            )),
+            // Reach registers no panic-message blob for an empty native key.
+            BuiltinCallee::Unimplemented(sym) if reach.raw_bytes.get(sym.as_bytes()).is_none() => {
+                Err(self.unsupported(
+                    "BuiltinCall",
+                    format!(
+                        "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
+                        fid.raw(),
+                        key()
+                    ),
+                ))
+            }
+            BuiltinCallee::Unimplemented(sym) => {
+                Ok(self.emit_unimplemented_native_stdlib(sym, unwind))
             }
         }
     }
@@ -5706,10 +5617,10 @@ impl<'a> FuncLowerer<'a, '_> {
         let args_val = *eval_args
             .get(1)
             .ok_or_else(|| self.unsupported("reflect.call_any", "missing `args` map argument"))?;
-        let expected_r = type_arg_vals.first().copied().unwrap_or_else(|| {
-            let up = self.load_type_ptr(&TypeKey::Unknown);
-            self.ptr_val(TAG_OBJ_TYPE.raw(), up)
-        });
+        let expected_r = type_arg_vals
+            .first()
+            .copied()
+            .unwrap_or_else(|| self.unknown_type_val());
 
         let ret_val = self.prepare_and_call_trampoline(
             |r| &r.call_any_prepare,
@@ -5907,10 +5818,7 @@ impl<'a> FuncLowerer<'a, '_> {
         layout: &baml_type::CallLayout,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let mut eval_args = Vec::with_capacity(value_arg_ops.len());
-        for op in value_arg_ops {
-            eval_args.push(self.lower_operand(op, unwind)?);
-        }
+        let eval_args = self.lower_operands(value_arg_ops, unwind)?;
 
         let encoded = crate::reach::encode_call_layout(layout);
         let blob_idx = self.reach.raw_bytes.index(&encoded);
@@ -5937,10 +5845,7 @@ impl<'a> FuncLowerer<'a, '_> {
         value_arg_ops: &[Operand],
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let mut eval_args = Vec::with_capacity(value_arg_ops.len());
-        for op in value_arg_ops {
-            eval_args.push(self.lower_operand(op, unwind)?);
-        }
+        let eval_args = self.lower_operands(value_arg_ops, unwind)?;
 
         let nta_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
             StackSlotKind::ExplicitSlot,
@@ -6255,13 +6160,14 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         };
         // `argv` is `[args..., type_args...]`, spilled right before the call.
-        let targs = self.checked_call_type_args(
+        let targs = self.padded_type_args(
             "Bep092TypeArgs",
             &spec.symbol_name,
             type_arity,
+            type_arity,
             type_arg_vals,
         )?;
-        let argv = [eval_args, &targs[..type_arity]].concat();
+        let argv = [eval_args, &targs].concat();
         let args = [RtArg::Mutator, RtArg::ValSlice(&argv)];
         if let Bep092CallAbi::MarshaledSync { .. } = spec.abi {
             let called = self.call_rt_spec(rt, &args);
