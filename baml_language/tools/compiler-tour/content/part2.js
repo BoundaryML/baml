@@ -1,5 +1,6 @@
 // Modules 3 to 5: linking and artifacts, Cranelift, and the runtime.
 import { code, note, bridge, quiz, widget, fig, flow, layers, table } from "../js/h.js";
+import { ARCH_BUILD } from "./data.js";
 
 export const linking = {
   id: "link",
@@ -29,6 +30,7 @@ payload              the module, serialised with Borsh`)}
 <h2>The problem linking solves</h2>
 <p>Inside one <code>.bcu</code>, things are referred to by small integer IDs: function 3, type 7. Those numbers are local to the package. Package A's function 3 and package B's function 3 are unrelated, and a call from A into B is recorded as "import number 2, whose name is <code>b.parse</code>".</p>
 ${fig(flow([{ t: "a.bcu", s: "funcs 0..5" }, { t: "b.bcu", s: "funcs 0..9" }, { t: "MIR linker", s: "renumber + resolve", tone: "accent" }, { t: "LinkedMirProgram", s: "funcs 0..15", tone: "good" }], { w: 160 }), "After linking there is one ID space. A's function 3 is still 3; B's function 3 is now 9.")}
+${widget("renumber")}
 <p><code>baml_mir_linker</code> does this in three phases:</p>
 <ol>
   <li><b>Plan</b> (sequential). Check that each module matches the interface digest its dependents were compiled against. Decide the order in which package initialisers run, so a package's globals are set up before anything that uses them. Compute each package's offset into the global ID space.</li>
@@ -192,6 +194,135 @@ ${quiz("spill")}`,
       },
     },
     {
+      id: "binary",
+      title: "Inside the finished binary",
+      lede: "Your code and the runtime end up in one executable file. This page shows where each part comes from, how control passes between them, and what \"the C calling convention\" means.",
+      html: `
+<h2>1. The picture</h2>
+<p>A native BAML binary has two authors. One half is produced on your machine from your <code>.baml</code> files. The other half was compiled from Rust by the BAML team and ships with the CLI as library files. The linker copies both into one file.</p>
+${fig(ARCH_BUILD, "Two build pipelines that meet at the linker. Only the bottom row runs when you pack a program.")}
+<p>Once they are in the same file, there is nothing between them. Both halves are machine code at fixed addresses, and they call each other with ordinary call instructions. Step through one complete run:</p>
+${widget("binmap")}
+<h2>2. The precise version</h2>
+${table([
+  ["Part of the file", "Produced by", "When", "Contains"],
+  ["Generated code", "Cranelift, from linked MIR", "<code>baml pack --native</code>", "<code>main</code>, <code>baml_program_init</code>, one trampoline per exported function, your functions, runtime-call stubs"],
+  ["Generated tables", "Cranelift, from linked MIR", "<code>baml pack --native</code>", "export table, pack dispatch, stack maps, unwind table, type metadata, string literals"],
+  ["Runtime", "<code>rustc</code>, from the <code>bex2_*</code> and <code>std_*</code> crates", "when BAML itself was released", "<code>baml_rt_main</code>, scheduler, heap and collector, about 127 <code>baml_rt_*</code> functions"],
+  ["libc", "your operating system", "loaded when the process starts", "the code that calls <code>main</code>, plus threads, memory mapping, sockets"],
+])}
+<p>Three rules describe every interaction between the halves:</p>
+<ol>
+  <li><b>The runtime knows nothing about your program at compile time.</b> Everything it learns, it learns from pointers passed to <code>baml_rt_main</code>.</li>
+  <li><b>Generated code reaches the runtime only by calling functions named <code>baml_rt_*</code>.</b> The linker fills in their addresses.</li>
+  <li><b>The runtime reaches generated code only through function pointers</b> it was given: the init function and the trampolines in the export table.</li>
+</ol>
+<h2>3. What a calling convention is</h2>
+<p>Rule 2 and rule 3 have a problem. The caller and the callee were produced by different compilers at different times. A call instruction only jumps. It does not say where the arguments are.</p>
+<p>A <b>calling convention</b> is the agreement that fills that gap. It answers four questions: which registers hold the arguments, which register holds the result, which registers the callee is allowed to overwrite, and where the return address is kept.</p>
+${widget("frames", { id: "callconv" })}
+<p>Each platform publishes one such agreement and every compiler on that platform can follow it. It is called the <b>C calling convention</b> for historical reasons. No C code is involved in a BAML binary: it is a Rust function and a Cranelift-generated function agreeing to use the platform's rules.</p>
+${table([
+  ["Platform", "Name of the convention", "First integer arguments", "Result"],
+  ["arm64 (macOS, Linux)", "AAPCS64", "<code>x0</code> … <code>x7</code>", "<code>x0</code>"],
+  ["x86-64 (Linux, macOS)", "System V", "<code>rdi, rsi, rdx, rcx, r8, r9</code>", "<code>rax</code>"],
+  ["x86-64 (Windows)", "Microsoft x64", "<code>rcx, rdx, r8, r9</code>", "<code>rax</code>"],
+])}
+<p>BAML uses two conventions, and the generated trampolines and stubs are the adapters between them:</p>
+${table([
+  ["Call", "Convention", "Why"],
+  ["your function → your function", "Cranelift's <code>tail</code>", "Both sides are generated by the same compiler, so it can use its own rules, including ones that allow tail calls."],
+  ["your function → <code>baml_rt_*</code>", "the platform's C convention", "The callee was compiled by <code>rustc</code>, which only promises a layout for <code>extern \"C\"</code> functions."],
+  ["runtime → trampoline → your function", "C into the trampoline, <code>tail</code> out of it", "The runtime can only speak C; the trampoline translates."],
+])}
+<h2>4. Real code: four crossings</h2>
+<p><b>Example 1: the hand-over at start-up.</b> This is the runtime's side of the one call that generated <code>main</code> makes. Eight arguments, so on arm64 they arrive in <code>x0</code> to <code>x7</code>.</p>
+${code("crates/bex2_runtime/src/cli_entry.rs", `
+pub unsafe extern "C" fn baml_rt_main(
+    argc: c_int,
+    argv: *const *const c_char,
+    export_table: *const ExportTable,     // names and pointers for your functions
+    pack_dispatch: *const PackDispatch,   // which function the command line runs
+    stack_maps: *const usize,             // where references live in each frame
+    unwind_table: *const UnwindTable,
+    init_fn: Option<ProgramInitFn>,       // pointer to generated baml_program_init
+    global_count: usize,
+) -> c_int`)}
+<p>And the generator's side, in the compiler. It declares <code>baml_rt_main</code> as an import and <code>main</code> as an export, then emits the call:</p>
+${code("crates/baml_cranelift/src/symbols.rs and trampoline.rs (abridged)", `
+let rt_main_id = module.declare_function("baml_rt_main", Linkage::Import, &rt_sig)?;
+let main_id    = module.declare_function("main",         Linkage::Export, &main_sig)?;
+...
+let call = builder.ins().call(rt_main_ref, &[
+    argc, argv, export_table, pack_dispatch,
+    stack_maps, unwind_table, init_fn, global_count,
+]);`)}
+<p><code>Linkage::Import</code> is what becomes an undefined symbol and a relocation in <code>module.o</code>. <code>Linkage::Export</code> is what lets libc find <code>main</code>.</p>
+<p><b>Example 2: generated code calls the runtime to allocate.</b> The slow path of every allocation. Two arguments in, one pointer out. The first argument is the worker, which generated code always has at hand in the pinned register.</p>
+${code("crates/bex2_runtime/src/alloc_abi.rs", `
+/// Slow-path raw bump allocation called from Cranelift-compiled code when the
+/// worker's private TLAB is exhausted.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn baml_rt_alloc(worker: *mut OSWorker, size: usize) -> *mut u8 {
+    unsafe { (*worker).alloc_raw(size) }
+}`)}
+<p>Two attributes make this callable from code <code>rustc</code> never saw. <code>extern "C"</code> fixes the calling convention. <code>#[no_mangle]</code> keeps the symbol name exactly <code>baml_rt_alloc</code>, so the linker can match it to the hole in <code>module.o</code>.</p>
+<p><b>Example 3: generated code raises an error.</b> A BAML value is 16 bytes, which does not fit the "one register per argument" rule neatly, so values cross the boundary by pointer:</p>
+${code("crates/bex2_runtime/src/native_abi.rs", `
+pub unsafe extern "C" fn baml_native_rt_set_exception(
+    worker: *mut OSWorker,
+    val: *const Value,      // pointer to the 16-byte value being thrown
+    is_panic: bool,
+)`)}
+<p><b>Example 4: the runtime calls your function.</b> The other direction. Every exported BAML function gets a trampoline with the same shape, whatever its real parameters are, so the runtime can call any of them without knowing their types:</p>
+${code("crates/bex2_abi/src/abi.rs", `
+pub type TrampolineFn = unsafe extern "C" fn(
+    worker: *mut c_void,
+    args: *const Value,      // an array of 16-byte values
+    arg_count: usize,
+    out: *mut Value,         // where to write the result
+    type_args: *const Value,
+    type_arg_count: usize,
+);
+
+pub struct ExportedFunc {
+    pub name_ptr: *const u8,
+    pub name_len: usize,
+    ...
+    pub trampoline: TrampolineFn,       // <- the runtime calls this
+    pub params_ptr: *const ExportedParam,
+    pub param_count: usize,
+    pub return_ty: *const TypeObject,
+}`)}
+<p>The trampoline unpacks <code>args</code>, loads the worker pointer into the one register generated code always expects it in (the "pinned register", explained on the next page), calls your function in the <code>tail</code> convention, and writes the result through <code>out</code>.</p>
+${bridge(`<p>A calling convention is a wire protocol between two services written in different languages: field order, who owns what, how errors come back. The C convention is plain HTTP and JSON: not the best protocol, but the one every implementation speaks. <code>baml_rt_main</code>'s argument list is service discovery done once at start-up, and the export table is the route table.</p>`)}
+${quiz("who-main")}
+${quiz("why-conv")}
+${quiz("tramp")}`,
+      quizzes: {
+        "who-main": {
+          type: "mc",
+          q: "A packed native binary has a symbol called <code>main</code> that the operating system's start-up code calls. Where did that function come from?",
+          options: ["It is the BAML function named main, compiled as-is", "It is written in Rust inside libbex2_runtime.a", "Cranelift generated it: a small C-convention function that calls baml_rt_main with pointers to your program's tables", "The linker synthesises it"],
+          answer: 2,
+          explain: "Generated <code>main</code> exists to hand the runtime the export table, pack dispatch, stack maps, unwind table, init function, and global count. Your BAML entry function is reached later, through a trampoline.",
+          hints: { 1: "The runtime contains baml_rt_main, which is what the generated main calls." },
+        },
+        "why-conv": {
+          type: "text",
+          q: "Generated BAML code calls <code>baml_rt_alloc</code>, which was compiled by <code>rustc</code> months earlier. Explain what a calling convention is and why this call needs one. Why is it the \"C\" convention when there is no C code?",
+          rubric: "A call instruction only saves a return address and jumps; it does not describe arguments. A calling convention is the agreement between caller and callee on where arguments are placed (which registers, then stack), where the result is returned, which registers the callee may overwrite (caller-saved) versus must preserve (callee-saved), and how the stack and return address are handled. The caller here was generated by Cranelift and the callee by rustc at a different time, so neither compiler could see the other's choices; they must both follow a fixed published rule set. The platform's C ABI (AAPCS64, System V, Microsoft x64) is the one every compiler can target; Rust opts in with extern \"C\" (and no_mangle for a stable symbol name), Cranelift is told to use the same convention for those calls. It is called C for historical reasons: it is the platform's standard, not code written in C. Bonus: Rust's default ABI is unspecified, which is why extern \"C\" is required; the pinned register is callee-saved in that convention so runtime calls preserve it.",
+        },
+        tramp: {
+          type: "mc",
+          q: "Why does every exported BAML function get a generated trampoline with the same six-parameter signature?",
+          options: ["To make the binary larger", "So the runtime can call any exported function through one function-pointer type without knowing its real parameter list, with the trampoline translating to the internal convention", "Because Cranelift cannot compile functions with other signatures", "To encrypt the arguments"],
+          answer: 1,
+          explain: "The runtime was compiled before your program existed, so it cannot contain a call shaped for your particular function. A uniform shape (array of values in, pointer for the result) works for all of them.",
+        },
+      },
+    },
+    {
       id: "baml-lowering",
       title: "How BAML uses Cranelift",
       lede: "The interesting decisions are in the lowering: how a BAML value is represented in registers and how generated code talks to the runtime.",
@@ -213,6 +344,31 @@ struct Value {
     header:  ValueHeader,   // type tag (u32) + flag bits
     payload: u64,           // the int, the float's bits, or a pointer
 }`)}
+<p>The header's eight bytes are laid out like this:</p>
+${table([
+  ["Bytes", "Field", "Meaning"],
+  ["0–3", "type tag (<code>u32</code>)", "What kind of value this is: null, bool, int, float, or which kind of heap object the payload points to."],
+  ["4–6", "three more header bytes", "Not part of the tag or the flags."],
+  ["7", "flags (<code>u8</code>)", "Single bits that are true or false independently of the type. Two are defined today."],
+])}
+<p>A <b>flag</b> is one bit used as a yes/no marker. The two that exist:</p>
+<ul>
+  <li><code>IS_PANIC</code> (bit 6). Set on a value that is being thrown as a panic, so the runtime can tell a panic from an ordinary thrown error while it travels.</li>
+  <li><code>BUSY</code> (bit 7). A lock bit for a shared 16-byte slot, used on targets that cannot read or write 16 bytes atomically: whoever touches the slot sets the bit first and clears it afterwards. Where a real 128-bit atomic operation is available it is not needed. The atomics page covers why either mechanism has to exist.</li>
+</ul>
+${code("crates/bex2_heap_types/src/value.rs", `
+pub struct ValueHeader {
+    type_tag: TruncatedTypeTag,   // u32
+    payload: [u8; 3],
+    flags: ValueHeaderFlags,      // u8
+}
+
+bitflags! {
+    pub struct ValueHeaderFlags: u8 {
+        const IS_PANIC = 1 << 6;
+        const BUSY = 1 << 7;
+    }
+}`)}
 <p>Carrying 16 bytes for every integer would be slow. So the lowering consults the MIR type of each local and picks the cheapest representation:</p>
 ${table([
   ["MIR type", "Cranelift variable", "Cost"],
@@ -222,13 +378,45 @@ ${table([
   ["anything else (objects, strings, unions…)", "one <code>i128</code> (header + payload), registered with the stack map", "two registers, and the collector tracks it"],
 ])}
 <p>This is the pay-off for keeping types after type checking. The <code>fib</code> loop from earlier compiles to integer adds on raw registers.</p>
-<h2>Conventions the generated code follows</h2>
+<h2>What happens when the CPU reaches your function</h2>
+<p>Start from the run on the previous page. You type <code>./my_program</code>. The OS calls generated <code>main</code>, the runtime boots, and it starts a few <b>worker threads</b>: ordinary OS threads whose job is to execute BAML code. One of them jumps into the machine code for your function.</p>
+<p>From that instruction on, nobody is supervising. There is no interpreter loop around your code. The CPU just executes what Cranelift wrote. So every generated function has to solve four practical problems by itself, and the "conventions" are simply the four solutions that all generated functions share.</p>
+
+<h3>Problem 1: where is the state for the thread I am running on?</h3>
+<p>Your function runs <code>User { name: "ada" }</code>. To allocate, it needs this thread's allocation cursor. Each worker thread owns a block of memory, the <b>worker struct</b>, holding its cursor, its pending error, and its stack limit. But the same machine code runs on every worker thread, so the address of "my" worker struct cannot be baked into the code.</p>
+<p>BAML's answer: reserve one CPU register that always holds the address of the current thread's worker struct. It is <code>x21</code> on arm64 and <code>r15</code> on x86-64. Cranelift's register allocator is told the register is taken (this is what <b>pinned</b> means), and the runtime sets it before entering generated code.</p>
+${code("reading a worker field (arm64, simplified)", `
+ldr  x9, [x21, #cursor_offset]     ; x9 = worker.alloc_cursor
+ldr  x10, [x21, #limit_offset]     ; x10 = worker.alloc_limit`)}
+<p>One instruction per field, no function call. The alternatives would be passing the worker as a hidden argument to every function, or asking the OS for thread-local storage each time; both cost more on every allocation.</p>
+
+<h3>Problem 2: how do I call another function?</h3>
+<p>Covered on the previous page. In short: your functions call each other using Cranelift's <code>tail</code> convention, and call the Rust runtime using the platform's C convention, because that is the only one <code>rustc</code> guarantees.</p>
+
+<h3>Problem 3: the function I called threw an error. Now what?</h3>
+<p>BAML has <code>throw</code> and <code>catch</code>. If <code>parse_user()</code> throws, the code after the call must not run as if nothing happened. But a call instruction always comes back to the next instruction. Something has to redirect it.</p>
+<p>BAML's answer is the one Go uses for <code>if err != nil</code>, except the compiler writes it for you. The thrower stores the error value in the worker struct, sets a field called <code>has_exception</code>, and returns normally. After every call that can throw, generated code looks at that field:</p>
+${code("after a call that can throw (arm64, simplified)", `
+bl    parse_user                        ; returns normally even if it threw
+ldrb  w9, [x21, #has_exception_offset]  ; did it throw?
+cbnz  w9, on_error                      ; yes: go to the handler block
+...                                     ; no: carry on`)}
+<p><code>on_error</code> is the block MIR named as the <code>unwind</code> target of that call (every MIR call has a normal <code>target</code> and an <code>unwind</code>). If your function has a <code>catch</code>, that block is the handler. If it has none, the block cleans up and returns, and <em>its</em> caller performs the same check. That is how an error travels up the stack: one ordinary return and one check per frame.</p>
+<p>The compiler also emits a small table for the runtime, listing for each call site the address of its handler (<code>UnwindEntry { call_ret_pc, handler_pc }</code>).</p>
+
+<h3>Problem 4: how can anything ever stop me?</h3>
+<p>Two different needs, one mechanism.</p>
 <ul>
-  <li><b>A pinned register.</b> One CPU register (x21 on arm64, r15 on x86-64) permanently holds a pointer to the current worker's state. Allocation, the exception flag, and the stack limit are all one load away. Cranelift is told never to use that register for anything else.</li>
-  <li><b>Calling convention.</b> BAML functions call each other with Cranelift's <code>tail</code> convention. Calls into the Rust runtime use the platform's C convention.</li>
-  <li><b>Errors are a flag, not unwinding.</b> After a call that can fail, generated code loads <code>has_exception</code> from the worker and branches to the MIR <code>unwind</code> block if it is set. No C++-style unwind tables are involved.</li>
-  <li><b>Stack checks.</b> Each function's prologue compares the stack position against the worker's limit. Loop back edges poll the same field. Setting the limit to an impossible value is how the runtime asks a running task to stop for a collection or to yield.</li>
+  <li><b>Runaway recursion.</b> Each task has a fixed-size stack. A function that recurses too deep must produce an error, not write past the end of its stack.</li>
+  <li><b>Being paused.</b> The garbage collector needs every thread to stop for a moment. The scheduler wants a long-running task to give others a turn. But a CPU running your loop will not stop because someone would like it to.</li>
 </ul>
+<p>BAML's answer: generated code checks one worker field, <code>stack_limit</code>, in two places. First, at the start of every function (the <b>prologue</b>, the few instructions that set up a function's stack frame). Second, at every <b>loop back edge</b>, the jump from the bottom of a loop body back to its top.</p>
+${code("the check (arm64, simplified)", `
+ldr  x9, [x21, #stack_limit_offset]
+cmp  sp, x9
+b.lo slow_path          ; stack pointer is below the limit: call the runtime`)}
+<p>Normally the stack pointer is above the limit and the branch is not taken. Recurse too deep and it is taken: stack overflow. And when the runtime wants the task to stop, it writes an impossibly high value into <code>stack_limit</code>, so the very next check fails and the task walks into the runtime by itself. Try it:</p>
+${widget("safepoint")}
 <h2>Data that rides along</h2>
 <p>Besides code, the object file carries data the runtime reads at start-up: a serialised description of every type (<code>__baml_static_meta</code>), string literals laid out as ready-made heap objects, an export table, and the stack maps. The next module shows what the stack maps are for.</p>
 ${quiz("unboxed")}
@@ -452,6 +640,7 @@ ${table([
   <li>Timers live in per-worker heaps. Network readiness comes from <code>epoll</code> on Linux and <code>kqueue</code> on macOS (<code>bex2_netpoll</code>).</li>
   <li>Calls that really block, such as file I/O, run on a separate pool of threads (<code>bex2_blocking</code>) so they cannot stall a worker.</li>
 </ul>
+${widget("sched")}
 <p>There is no Tokio in this path. Tokio is available only as an opt-in bridge for standard-library crates that need it.</p>
 <h2>Preemption</h2>
 <p>A task that never awaits would hog its worker. The stack-limit check you met on the Cranelift page handles this too: the runtime sets the task's limit to an impossible value, the next function prologue or loop back edge notices, and the task calls into the runtime and yields.</p>

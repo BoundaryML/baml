@@ -31,6 +31,19 @@ const gens = (nursery, old, cards) =>
    <div><h6>Old generation</h6>${old.map((o) => `<div class="memobj ${o.tone || ""}"><b>${esc(o.id)}</b> ${o.body}</div>`).join("")}<h6 style="margin-top:10px">Card table</h6><div class="cards">${cards.map((c) => `<span class="${c ? "dirty" : ""}">${c ? "dirty" : "clean"}</span>`).join("")}</div></div></div>`;
 const qrow = (rows) => `<div class="qgraph">${rows.map(([name, state, why]) => `<div class="q ${state}"><b>${esc(name)}</b><span>${esc(why)}</span></div>`).join("")}</div>`;
 
+// Hand-placed architecture diagram: who builds which part of a native binary, and when.
+const B = (x, y, w, t, sub, tone = "") => `<g class="box ${tone}"><rect x="${x}" y="${y}" width="${w}" height="56" rx="8"/><text x="${x + w / 2}" y="${y + 24}" class="bt">${esc(t)}</text><text x="${x + w / 2}" y="${y + 42}" class="bs">${esc(sub)}</text></g>`;
+const A = (d) => `<path class="arrow flowing" d="${d}" marker-end="url(#arch-h)"/>`;
+export const ARCH_BUILD = `<svg class="dia" viewBox="0 0 932 244" role="img">
+  <defs><marker id="arch-h" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path class="head" d="M0 0L10 5L0 10z"/></marker></defs>
+  <text class="lbl" x="2" y="14">MONTHS EARLIER, WHEN THE BAML TEAM BUILDS A RELEASE</text>
+  ${B(2, 24, 210, "Runtime source (Rust)", "bex2_heap, bex2_scheduler, std_*")}${A("M212 52 H256")}${B(260, 24, 100, "rustc", "Rust compiler")}${A("M360 52 H404")}${B(408, 24, 226, "libbex2_runtime.a, libstd_*.a", "machine code, shipped with the CLI")}
+  <text class="lbl" x="2" y="162">ON YOUR MACHINE, WHEN YOU RUN baml pack --native</text>
+  ${B(2, 172, 110, "Your code", ".baml files", "accent")}${A("M112 200 H146")}${B(150, 172, 150, "Front end + MIR", "parse, check, link MIR", "accent")}${A("M300 200 H334")}${B(338, 172, 110, "Cranelift", "baml_cranelift", "accent")}${A("M448 200 H482")}${B(486, 172, 148, "module.o", "your code + its tables", "accent")}
+  ${A("M634 52 C670 52 660 108 694 112")}${A("M634 200 C670 200 660 140 694 134")}
+  ${B(698, 96, 96, "Linker", "cc")}${A("M794 124 H814")}${B(818, 96, 112, "my_program", "one executable", "good")}
+</svg>`;
+
 export const STAGES = [
   {
     name: "Lex", crate: "baml_syntax",
@@ -120,7 +133,33 @@ symbols defined:    baml_rt_alloc
                     baml_rt_http_get
                     ...`;
 
+
+const CALLER = `
+; your function (from Cranelift)
+mov  x0, x21         ; arg 1: worker
+mov  x1, #32         ; arg 2: size
+bl   baml_rt_alloc   ; call
+str  x0, [sp, #8]    ; use result`;
+const CALLEE = `
+; the runtime (from rustc)
+baml_rt_alloc:
+  stp  x29, x30, [sp, #-16]!  ; save fp, lr
+  ...                         ; the work
+  mov  x0, x8                 ; result
+  ldp  x29, x30, [sp], #16
+  ret                         ; jump to x30`;
 export const FRAMES = {
+  callconv: {
+    title: "One call from your code into the runtime, register by register (arm64, simplified)",
+    frames: [
+      { title: "Two compilers that never met", note: "Cranelift generated the caller today. <code>rustc</code> compiled <code>baml_rt_alloc</code> months ago. Neither saw the other's output. For the call to work they must agree on four things: where the arguments are, where the result will be, which registers the callee may overwrite, and how to get back. That agreement is a <b>calling convention</b>.", html: two("Caller: your code", pre(CALLER, []), "Callee: the runtime", pre(CALLEE, [])) },
+      { title: "Arguments go in x0, x1, x2, … in order", note: "The convention says the first eight integer or pointer arguments travel in registers <code>x0</code> to <code>x7</code>. The caller puts them there; the callee will look there. Nothing else tells the callee what it was given.", html: two("Caller", pre(CALLER, [1, 2]), "Registers", kv({ x0: "→ Worker", x1: "32", "x9..x15": "caller's temporaries", x21: "→ Worker (pinned)", x30: "?" }, "x1")) },
+      { title: "The call instruction records where to come back", note: "<code>bl</code> (branch with link) does two things: it writes the address of the next instruction into <code>x30</code>, and it jumps. A call is just a jump that leaves a note.", html: two("Caller", pre(CALLER, [3]), "Registers", kv({ x0: "→ Worker", x1: "32", "x9..x15": "caller's temporaries", x21: "→ Worker (pinned)", x30: "address of the str line" }, "x30")) },
+      { title: "The callee may destroy some registers, and must preserve others", note: "The convention splits the registers. <code>x9</code>–<code>x15</code> are <b>caller-saved</b>: the callee can use them freely, so the caller must have stored anything it still needs. <code>x19</code>–<code>x28</code> are <b>callee-saved</b>: the callee must hand them back unchanged. BAML's pinned register, <code>x21</code>, was chosen from the second group, so every runtime function preserves it without knowing it is special.", html: two("Callee", pre(CALLEE, [2, 3]), "Registers", kv({ x0: "(in use)", x1: "(in use)", "x9..x15": "overwritten", x21: "→ Worker (untouched)", x30: "saved on the stack" }, "x9..x15")) },
+      { title: "The result comes back in x0", note: "The callee puts its answer in <code>x0</code> and executes <code>ret</code>, which jumps to the address in <code>x30</code>.", html: two("Callee", pre(CALLEE, [4, 5, 6]), "Registers", kv({ x0: "0x104a81c0 (the new object)", x1: "garbage", "x9..x15": "garbage", x21: "→ Worker", x30: "address of the str line" }, "x0")) },
+      { title: "Back in your code", note: "The caller reads <code>x0</code> and carries on. That was the whole protocol. It is called the <b>C calling convention</b> only because C compilers were the first to follow the platform's published rules; no C code ran here. Rust opts in by declaring the function <code>extern \"C\"</code>, and Cranelift is told to emit calls in the same convention.", html: two("Caller", pre(CALLER, [4]), "Registers", kv({ x0: "0x104a81c0", x21: "→ Worker", x30: "(free again)" }, "x0")) },
+    ],
+  },
   memory: {
     title: "Stack and heap while a function runs",
     frames: [

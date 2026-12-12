@@ -48,6 +48,7 @@ ${table([
   ["<b>JIT</b>", "Source or bytecode plus a compiler inside the runtime", "Warm-up while hot code is compiled at run time", "V8, the JVM"],
   ["<b>AOT (ahead of time)</b>", "Machine code plus a runtime library with no compiler in it", "All compilation happens at build time", "Go, Rust, <code>baml pack --native</code>"],
 ])}
+${widget("modes")}
 <p>BAML has two of these. Plain <code>baml pack</code> appends your compiled bytecode to a prebuilt host binary that contains the VM. <code>baml pack --native</code> runs Cranelift and the system linker and produces a binary with no interpreter in it. This tour is about the second path.</p>
 <h2>Cranelift is used as an AOT compiler here</h2>
 <p>Cranelift is best known as the JIT inside Wasmtime. It is a library: you hand it a function in its IR and it returns machine code bytes. Whether those bytes are executed immediately (JIT) or written to a file (AOT) is up to the caller. BAML's <code>baml_cranelift</code> crate writes them to an object file.</p>
@@ -174,6 +175,8 @@ ${quiz("lossless")}`,
       lede: "A tree says what was written. The next stages work out what it means: which declaration each name points to, and what type each expression has.",
       html: `
 ${fig(flow([{ t: "Syntax tree", s: "lossless" }, { t: "AST", s: "meaning only" }, { t: "HIR", s: "names resolved", tone: "accent" }, { t: "Types", s: "every expr typed", tone: "accent" }], { w: 150 }), "Each step answers one more question about the program.")}
+<p>Watch the last two steps happen on a five-line function before reading how each stage is built:</p>
+${widget("infer")}
 <h2>AST: forget the punctuation</h2>
 <p><code>baml_compiler2_ast</code> lowers the syntax tree into plain data: <code>Item</code> (function, class, enum, interface, type alias, let), <code>Expr</code>, and <code>Stmt</code>. It also removes syntactic sugar. The most BAML-specific case: a function with a prompt and a client is rewritten into an ordinary expression that constructs an <code>ai.FunctionSpec</code>. After this point an LLM function is not special syntax any more.</p>
 <h2>HIR: resolve names</h2>

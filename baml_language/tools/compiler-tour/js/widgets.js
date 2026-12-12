@@ -1,6 +1,7 @@
 // Interactive diagrams. Each widget is a function (element, dataset) that fills the element.
 import { esc, highlight } from "./h.js";
 import { FRAMES, CLASSIFY, STAGES } from "../content/data.js";
+import { registerAnimated } from "./anim.js";
 
 const WIDGETS = {};
 const timers = new Set();
@@ -68,6 +69,7 @@ WIDGETS.frames = (el, d) => {
   stepper(head, () => set.frames.length, (i) => {
     const f = set.frames[i];
     body.innerHTML = f.html;
+    body.animate?.([{ opacity: 0.35, transform: "translateY(3px)" }, { opacity: 1, transform: "none" }], { duration: 260, easing: "ease-out" });
     note.innerHTML = `<b>${esc(f.title)}.</b> ${f.note}`;
   }, { interval: 2600 });
 };
@@ -643,3 +645,5 @@ WIDGETS.tear = (el) => {
   tabs.onclick = (e) => e.target.dataset.m && ((mode = e.target.dataset.m), (w = 0), (r = 0), (seen = {}), draw());
   draw();
 };
+
+registerAnimated(WIDGETS, { shell, stepper, timers });
