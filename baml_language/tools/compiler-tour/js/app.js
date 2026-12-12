@@ -155,11 +155,12 @@ function renderQuiz(slot, page) {
   // Redraw whichever copy of this quiz is on screen now (the reader may have left and come back).
   const remount = () => {
     const live = [...document.querySelectorAll("[data-quiz]")].find((n) => n.dataset.key === key && n.isConnected);
-    if (!live || live === slot) return;
+    if (!live || live === slot) return live;
     const draft = live.querySelector("textarea.answer")?.value; // keep what the reader has typed since
     renderQuiz(live, page);
     const ta = live.querySelector("textarea.answer");
     if (ta && draft != null) ta.value = draft;
+    return live;
   };
   const kind = { mc: "Pick one", order: "Put in order", text: "Explain it" }[q.type];
   slot.className = `quiz ${state.done ? "solved" : ""}`;
@@ -258,7 +259,8 @@ function cleanGrade(g) {
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
   // A list field that is present but is not a list of strings means the reply is malformed: reject it whole.
   if (["right", "missing", "misconceptions"].some((k) => g[k] != null && !(Array.isArray(g[k]) && g[k].every((x) => typeof x === "string")))) return null;
-  const score = Number.isInteger(g.score) && g.score >= 0 && g.score <= 100 ? g.score : null;
+  const n = typeof g.score === "string" && /^\d{1,3}$/.test(g.score.trim()) ? Number(g.score) : g.score; // graders sometimes quote the number
+  const score = Number.isInteger(n) && n >= 0 && n <= 100 ? n : null;
   const verdict = ["correct", "partial", "incorrect"].includes(g.verdict) && score !== null ? g.verdict : "unparsed";
   const out = { verdict, score, feedback: text(g.feedback), right: list(g.right), missing: list(g.missing), misconceptions: list(g.misconceptions), model_answer: text(g.model_answer), code_notes: text(g.code_notes) };
   return out.feedback || out.model_answer || verdict !== "unparsed" ? out : null;
@@ -274,6 +276,8 @@ function gradeHtml(g) {
     ${g.model_answer ? `<h6>A full answer</h6><p>${esc(g.model_answer)}</p>` : ""}
     ${g.code_notes ? `<h6>Checked in the code</h6><p>${esc(g.code_notes)}</p>` : ""}</div>`;
 }
+
+const gradeSeq = new WeakMap(); // quiz state -> number of the latest check started for it
 
 function renderText(main, q, state, finish, remount) {
   state.grade = state.grade ? cleanGrade(state.grade) : undefined;
@@ -302,12 +306,14 @@ function renderText(main, q, state, finish, remount) {
     }
     const deep = $("[data-deep]", main).checked;
     e.target.disabled = true;
+    const seq = (gradeSeq.set(state, (gradeSeq.get(state) || 0) + 1), gradeSeq.get(state));
     const t0 = Date.now();
     const tick = setInterval(() => {
       status.innerHTML = `<span class="spinner"></span>${deep ? "an agent is reading the code" : "checking"} · ${Math.round((Date.now() - t0) / 1000)}s`;
     }, 250);
     try {
       const g = cleanGrade(await grader.grade({ question: q.q.replace(/<[^>]+>/g, ""), rubric: q.rubric, answer, deep }));
+      if (seq !== gradeSeq.get(state)) return; // a newer check of this quiz is running; its reply wins
       if (!g) throw new Error("the grader's reply could not be read");
       const html = gradeHtml(g);
       state.grade = g;
@@ -319,7 +325,10 @@ function renderText(main, q, state, finish, remount) {
       else save();
       if (!main.isConnected) remount();
     } catch (err) {
-      status.textContent = `Could not check: ${err.message}`;
+      if (seq !== gradeSeq.get(state)) return;
+      // If the reader left and came back, report the failure on the quiz that is on screen now.
+      const shown = main.isConnected ? status : remount()?.querySelector(".status");
+      if (shown) shown.textContent = `Could not check: ${err.message}`;
     } finally {
       clearInterval(tick);
       e.target.disabled = false;

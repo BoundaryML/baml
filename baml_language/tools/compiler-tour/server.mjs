@@ -192,6 +192,8 @@ async function handleApi(req, res, url) {
   // These endpoints spend the signed-in user's quota, so refuse anything another site could send:
   // a cross-origin page cannot set a JSON content type without a preflight, which is never answered.
   if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "send application/json" });
+  // Only answer when addressed by a loopback name, so a hostname rebound to 127.0.0.1 cannot pose as this origin.
+  if (!/^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?$/i.test(req.headers.host || "")) return send(res, 403, { error: "use a loopback address" });
   const origin = req.headers.origin;
   if (origin && origin !== `http://${req.headers.host}`) return send(res, 403, { error: "cross-origin requests are not allowed" });
   let body;
