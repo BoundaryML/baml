@@ -1129,6 +1129,21 @@ mod gc_guard {
 use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
 impl NoSafepoint<'_, '_> {
+    /// The `typetag` paired with `key`'s value in `pairs`, else `typetag::UNKNOWN`.
+    fn select_typetag(
+        &mut self,
+        key: ir::Value,
+        pairs: impl IntoIterator<Item = (i64, i64)>,
+    ) -> ir::Value {
+        let mut res = self.ins().iconst(types::I64, typetag::UNKNOWN);
+        for (k, mir_tag) in pairs {
+            let m = self.ins().icmp_imm_s(IntCC::Equal, key, k);
+            let c = self.ins().iconst(types::I64, mir_tag);
+            res = self.ins().select(m, c, res);
+        }
+        res
+    }
+
     /// `worker.globals_ptr`, the base of the global `Value` slots.
     fn globals_ptr(&mut self) -> ir::Value {
         let m = self.mutator();
@@ -2602,7 +2617,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     IndexKind::Array => {
                         let idx_i64 = self.read_local_val(*index);
                         let idx_i64 = self.lowered_i64(idx_i64);
-                        self.call_rt(
+                        self.call_rt_checked(
                             |r| &r.array_set,
                             &[
                                 RtArg::Mutator,
@@ -2610,8 +2625,8 @@ impl<'a> FuncLowerer<'a, '_> {
                                 RtArg::Raw(idx_i64),
                                 RtArg::Val(val),
                             ],
+                            unwind,
                         );
-                        self.emit_exception_check(unwind);
                         Ok(())
                     }
                     IndexKind::Map => {
@@ -3768,18 +3783,16 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Immediate scalar (`<= TAG_OMITTED`): map `TruncatedTypeTag` -> `typetag::*`.
             ns.switch_to_block(imm_bb);
-            let mut imm_res = ns.ins().iconst(types::I64, typetag::UNKNOWN);
-            let imm_pairs: &[(u32, i64)] = &[
-                (TruncatedTypeTag::NULL.raw(), typetag::NULL),
-                (TruncatedTypeTag::BOOL.raw(), typetag::BOOL),
-                (TruncatedTypeTag::INT.raw(), typetag::INT),
-                (TruncatedTypeTag::FLOAT.raw(), typetag::FLOAT),
-            ];
-            for &(rt_tag, mir_tag) in imm_pairs {
-                let m = ns.ins().icmp_imm_s(IntCC::Equal, tid, i64::from(rt_tag));
-                let c = ns.ins().iconst(types::I64, mir_tag);
-                imm_res = ns.ins().select(m, c, imm_res);
-            }
+            let imm_res = ns.select_typetag(
+                tid,
+                [
+                    (TruncatedTypeTag::NULL, typetag::NULL),
+                    (TruncatedTypeTag::BOOL, typetag::BOOL),
+                    (TruncatedTypeTag::INT, typetag::INT),
+                    (TruncatedTypeTag::FLOAT, typetag::FLOAT),
+                ]
+                .map(|(rt_tag, mir_tag)| (i64::from(rt_tag.raw()), mir_tag)),
+            );
             ns.ins().jump(merge_bb, &[imm_res.into()]);
 
             // Heap object: inspect `ObjectHeader::layout` at `[ptr + 0]`.
@@ -3813,32 +3826,28 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Other heap objects: map `ObjectLayout` -> `baml_type::typetag::*`.
             ns.switch_to_block(other_obj_bb);
-            let mut res = ns.ins().iconst(types::I64, typetag::UNKNOWN);
-            let obj_pairs: &[(ObjectLayout, i64)] = &[
-                (ObjectLayout::String, typetag::STRING),
-                (ObjectLayout::SmallString, typetag::STRING),
-                (ObjectLayout::StringSlice, typetag::STRING),
-                (ObjectLayout::EnumVariant, typetag::ENUM),
-                (ObjectLayout::Array, typetag::LIST),
-                (ObjectLayout::Map, typetag::MAP),
-                (ObjectLayout::Closure, typetag::FUNCTION),
-                (ObjectLayout::BoundMethod, typetag::FUNCTION),
-                (ObjectLayout::RawFunction, typetag::FUNCTION),
-                (ObjectLayout::RealizedFunction, typetag::FUNCTION),
-                (ObjectLayout::HostClosure, typetag::FUNCTION),
-                (ObjectLayout::Future, typetag::FUTURE),
-                (ObjectLayout::Type, typetag::TYPE),
-                (ObjectLayout::Bytes, typetag::UINT8ARRAY),
-                (ObjectLayout::BigInt, typetag::BIGINT),
-                (ObjectLayout::Tuple, typetag::TUPLE),
-            ];
-            for &(obj_layout, mir_tag) in obj_pairs {
-                let m = ns
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(obj_layout as u8));
-                let c = ns.ins().iconst(types::I64, mir_tag);
-                res = ns.ins().select(m, c, res);
-            }
+            let res = ns.select_typetag(
+                layout,
+                [
+                    (ObjectLayout::String, typetag::STRING),
+                    (ObjectLayout::SmallString, typetag::STRING),
+                    (ObjectLayout::StringSlice, typetag::STRING),
+                    (ObjectLayout::EnumVariant, typetag::ENUM),
+                    (ObjectLayout::Array, typetag::LIST),
+                    (ObjectLayout::Map, typetag::MAP),
+                    (ObjectLayout::Closure, typetag::FUNCTION),
+                    (ObjectLayout::BoundMethod, typetag::FUNCTION),
+                    (ObjectLayout::RawFunction, typetag::FUNCTION),
+                    (ObjectLayout::RealizedFunction, typetag::FUNCTION),
+                    (ObjectLayout::HostClosure, typetag::FUNCTION),
+                    (ObjectLayout::Future, typetag::FUTURE),
+                    (ObjectLayout::Type, typetag::TYPE),
+                    (ObjectLayout::Bytes, typetag::UINT8ARRAY),
+                    (ObjectLayout::BigInt, typetag::BIGINT),
+                    (ObjectLayout::Tuple, typetag::TUPLE),
+                ]
+                .map(|(obj_layout, mir_tag)| (i64::from(obj_layout as u8), mir_tag)),
+            );
             ns.ins().jump(merge_bb, &[res.into()]);
 
             ns.switch_to_block(merge_bb);
