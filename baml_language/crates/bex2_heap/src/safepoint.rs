@@ -833,6 +833,10 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     owner_thread: std::cell::Cell<Option<std::thread::ThreadId>>,
 }
 
+/// Closures with at most this many type arguments plus captures are built
+/// without a heap-allocated scratch buffer.
+pub const CLOSURE_INLINE_CAPTURES: usize = 8;
+
 const _: () = assert!(offset_of!(Mutator<()>, header) == 0);
 const _: () = assert!(offset_of!(Mutator<()>, ext) == 48);
 const _: () = assert!(align_of::<Mutator<()>>() == 128);
@@ -2011,21 +2015,29 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
         let ext_mark = self.external_root_mark();
         let mut fn_word = function.addr().as_ptr() as usize;
-        let mut ty_words: Vec<usize> = type_args
-            .iter()
-            .map(|t| t.addr().as_ptr() as usize)
-            .collect();
-        let mut cell_words: Vec<usize> = cells.iter().map(|c| c.addr().as_ptr() as usize).collect();
+        // Type-argument words then cell words, rooted by address across the
+        // allocation below. Small closures keep them on the stack.
+        let total_captures = type_args.len() + cells.len();
+        let mut inline_words = [0usize; CLOSURE_INLINE_CAPTURES];
+        let mut heap_words = Vec::new();
+        let words: &mut [usize] = if total_captures <= CLOSURE_INLINE_CAPTURES {
+            &mut inline_words[..total_captures]
+        } else {
+            heap_words.resize(total_captures, 0);
+            &mut heap_words
+        };
+        for (w, t) in words.iter_mut().zip(type_args) {
+            *w = t.addr().as_ptr() as usize;
+        }
+        for (w, c) in words[type_args.len()..].iter_mut().zip(cells) {
+            *w = c.addr().as_ptr() as usize;
+        }
 
         unsafe { self.push_external_word_root(&raw mut fn_word) };
-        for w in &mut ty_words {
-            unsafe { self.push_external_word_root(&raw mut *w) };
-        }
-        for w in &mut cell_words {
+        for w in words.iter_mut() {
             unsafe { self.push_external_word_root(&raw mut *w) };
         }
 
-        let total_captures = ty_words.len() + cell_words.len();
         let alloc_sz = closure_alloc_size(total_captures);
         let raw = self.alloc_raw_for_layout(alloc_sz, ObjectLayout::Closure);
         self.pop_external_roots_to(ext_mark);
@@ -2041,6 +2053,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             let clo = thin_from_raw::<ClosureObject>(raw);
             let mut clo_mut = clo.as_mut();
             let dst = clo_mut.captures_mut();
+            let (ty_words, cell_words) = words.split_at(type_args.len());
             for (i, &w) in ty_words.iter().enumerate() {
                 dst[i] = ClosureCapture {
                     generic: ThinPtr::from_addr(NonNull::new_unchecked(w as *mut ())),
