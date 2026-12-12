@@ -646,8 +646,6 @@ opt-level = "z"
 opt-level = "z"
 [profile.wasm-runtime.package.baml_compiler2_emit]
 opt-level = "z"
-[profile.wasm-runtime.package.baml_diagnostics]
-opt-level = "z"
 
 # The profile that 'cargo dist' will build with.
 [profile.dist]
