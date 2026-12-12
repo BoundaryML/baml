@@ -18,10 +18,11 @@ use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
     CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE,
-    WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
-    instance_slots_ptr, lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
-    map_index_slots_ptr, small_string_as_str, string_object_as_str, string_slice_as_str,
-    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
+    VirtualCacheEntry, WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr,
+    enum_variant_to_value, fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr,
+    map_entries_hashes_ptr_raw, map_entries_records_ptr, map_index_slots_ptr, small_string_as_str,
+    string_object_as_str, string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts,
+    value_layout, value_raw_payload,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -4785,8 +4786,202 @@ unsafe fn try_fill_direct_impl_frame_args(
 /// zero-allocation fast path for simple `TypeArgRef` frames and default methods.
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.
+///
+/// A resolution on a class instance, an array or a map is remembered per worker (see
+/// `WorkerRuntimeHeader::virtual_cache`) and answered from there next time:
+///
+/// - What is cached is a pure function of the key. Resolution reads the
+///   receiver's type (its class and the type objects in its type-argument
+///   slots, which `value_concrete_ty` reads), the interface's type arguments,
+///   the method index and the frame capacity, and the program's impl rules.
+///   The rules do not change: a package arena's static rules are fixed, and
+///   nothing in the native runtime installs a dynamic rule (the table is
+///   created empty and never written).
+/// - An address names one object while the entry lives. Classes with a static
+///   type tag, interfaces and functions live in package arenas; type objects
+///   are interned until the heap drops, static, or sentinels. The worker keeps
+///   the heap alive. Instances of dynamically created classes are not cached.
+///   An array's or map's element types are fixed when it is made.
+/// - The cached frame is what a fresh resolution writes: type objects taken
+///   from the receiver's slots or the interface arguments (the same addresses
+///   as in the key), sentinels, or interned results, and interning gives one
+///   object per type.
+/// - Entries hold no GC values; the cache starts over past
+///   `VIRTUAL_CACHE_LIMIT` entries.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn resolve_virtual_trampoline(
+    w: &mut OSWorker,
+    receiver: Value,
+    iface: Option<ThinPtr<InterfaceObject>>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
+    method_idx: u32,
+    out_type_args: *mut Value,
+    type_arg_cap: usize,
+    out_n_frame: *mut usize,
+) -> *const c_void {
+    let n_iface_args = if iface_type_args.is_null() {
+        0
+    } else {
+        n_iface_args
+    };
+    let mut key = [0usize; VIRTUAL_CACHE_KEY_WORDS];
+    let key_len = match (iface, out_n_frame.is_null() && type_arg_cap != 0) {
+        (Some(iface_ptr), false) => unsafe {
+            virtual_cache_key(
+                w,
+                receiver,
+                iface_ptr,
+                iface_type_args,
+                n_iface_args,
+                method_idx,
+                type_arg_cap,
+                &mut key,
+            )
+        },
+        _ => None,
+    };
+    if let Some(len) = key_len
+        && let Some(VirtualCacheEntry { entry, frame }) = w.ext.virtual_cache.get(&key[..len])
+    {
+        for (i, &ty) in frame.iter().enumerate() {
+            let ty =
+                unsafe { ThinPtr::<TypeObject>::from_addr(NonNull::new_unchecked(ty as *mut ())) };
+            unsafe { *out_type_args.add(i) = type_obj_val(ty) };
+        }
+        if !out_n_frame.is_null() {
+            unsafe { *out_n_frame = frame.len() };
+        }
+        return *entry as *const c_void;
+    }
+    let entry = unsafe {
+        resolve_virtual_uncached(
+            w,
+            receiver,
+            iface,
+            iface_type_args,
+            n_iface_args,
+            method_idx,
+            out_type_args,
+            type_arg_cap,
+            out_n_frame,
+        )
+    };
+    if let Some(len) = key_len
+        && !entry.is_null()
+        && !w.has_exception()
+    {
+        let n_frame = if out_n_frame.is_null() {
+            0
+        } else {
+            unsafe { *out_n_frame }
+        };
+        let frame: Option<Box<[usize]>> = (0..n_frame)
+            .map(|i| {
+                crate::reflect::type_val_to_ptr(unsafe { *out_type_args.add(i) })
+                    .map(|ty| ty.addr().as_ptr() as usize)
+            })
+            .collect();
+        if let Some(frame) = frame {
+            let cache = &mut w.ext.virtual_cache;
+            if cache.len() >= VIRTUAL_CACHE_LIMIT {
+                cache.clear();
+            }
+            cache.insert(
+                key[..len].into(),
+                VirtualCacheEntry {
+                    entry: entry as usize,
+                    frame,
+                },
+            );
+        }
+    }
+    entry
+}
+
+/// The most words a [`resolve_virtual_trampoline`] cache key holds: the
+/// program, interface, method and capacity, then the receiver and interface
+/// type arguments.
+const VIRTUAL_CACHE_KEY_WORDS: usize = 16;
+/// The most resolutions a worker caches; past it the cache starts over.
+const VIRTUAL_CACHE_LIMIT: usize = 4096;
+
+/// Writes the cache key of a virtual call into `key` and returns its length,
+/// when the receiver's type is a class with a static type tag, an array or a
+/// map, and every type argument it carries and every interface type argument
+/// is a type object. The receiver part is the class's address followed by the
+/// type objects in the instance's type-argument slots, or [`ARRAY_RECEIVER`]
+/// and the element type, or [`MAP_RECEIVER`] and the key and value types:
+/// everything `value_concrete_ty` and the frame fill read from the receiver.
+#[allow(clippy::too_many_arguments)]
+unsafe fn virtual_cache_key(
+    w: &OSWorker,
+    receiver: Value,
+    iface: ThinPtr<InterfaceObject>,
+    iface_type_args: *const Value,
+    n_iface_args: usize,
+    method_idx: u32,
+    type_arg_cap: usize,
+    key: &mut [usize; VIRTUAL_CACHE_KEY_WORDS],
+) -> Option<usize> {
+    let raw = value_as_raw_ptr(receiver);
+    let mut len = 4;
+    let mut push = |word: usize| {
+        let slot = key.get_mut(len)?;
+        *slot = word;
+        len += 1;
+        Some(())
+    };
+    match unsafe { value_layout(receiver) }? {
+        ObjectLayout::Instance => {
+            let inst =
+                unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
+            let inst_ref = unsafe { inst.as_ref() };
+            let class = *inst_ref.class();
+            if unsafe { class.as_ref() }.type_tag().raw()
+                >= baml_type::typetag::DYNAMIC_BASE.cast_unsigned()
+            {
+                return None;
+            }
+            push(class.addr().as_ptr() as usize)?;
+            let slots = unsafe { instance_slots_ptr(raw) };
+            for i in 0..usize::from(*inst_ref.type_args()) {
+                let arg = unsafe { (*slots.add(i)).get_relaxed() };
+                push(crate::reflect::type_val_to_ptr(arg)?.addr().as_ptr() as usize)?;
+            }
+        }
+        ObjectLayout::Array => {
+            let arr = raw.cast::<ArrayObject>();
+            push(ARRAY_RECEIVER)?;
+            push(unsafe { (*arr).ty }.addr().as_ptr() as usize)?;
+        }
+        ObjectLayout::Map => {
+            let map = raw.cast::<MapObject>();
+            push(MAP_RECEIVER)?;
+            push(unsafe { (*map).key_ty }.addr().as_ptr() as usize)?;
+            push(unsafe { (*map).value_ty }.addr().as_ptr() as usize)?;
+        }
+        _ => return None,
+    }
+    for i in 0..n_iface_args {
+        let arg = unsafe { *iface_type_args.add(i) };
+        push(crate::reflect::type_val_to_ptr(arg)?.addr().as_ptr() as usize)?;
+    }
+    key[0] = w.runtime().static_program() as usize;
+    key[1] = iface.addr().as_ptr() as usize;
+    key[2] = method_idx as usize;
+    key[3] = type_arg_cap;
+    Some(len)
+}
+
+/// Stands for an array receiver in a virtual-call cache key, where a class
+/// receiver has its class's address (never this small).
+const ARRAY_RECEIVER: usize = 1;
+/// Stands for a map receiver in a virtual-call cache key.
+const MAP_RECEIVER: usize = 2;
+
+#[allow(clippy::too_many_arguments)]
+unsafe fn resolve_virtual_uncached(
     w: &mut OSWorker,
     receiver: Value,
     iface: Option<ThinPtr<InterfaceObject>>,
