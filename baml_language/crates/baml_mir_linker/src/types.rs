@@ -237,4 +237,7 @@ pub enum MirLinkError {
 
     #[error("linked MIR validation failed: {0}")]
     ValidationFailed(String),
+
+    #[error("linked MIR validation failed: {0}")]
+    InvalidProgram(BcuValidationError),
 }
