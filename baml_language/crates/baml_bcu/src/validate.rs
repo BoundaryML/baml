@@ -225,10 +225,13 @@ struct BodyScope {
 
 /// Checks that every id, span, local, capture, block, lambda and inline scope
 /// a declaration or MIR body refers to is in bounds for its space, that inline
-/// scopes are acyclic, heap ops have their arity, and function constants name
-/// functions of the right kind.
+/// scopes are acyclic, and function constants name functions of the right
+/// kind; with `check_heap_arity`, also that heap ops have their arity.
 struct Validator<'s, S: ?Sized> {
     space: &'s S,
+    /// Only a linked program's heap ops are checked for their arity; a
+    /// module's are not.
+    check_heap_arity: bool,
     context: String,
     function: FunctionScope,
     body: BodyScope,
@@ -237,9 +240,10 @@ struct Validator<'s, S: ?Sized> {
 }
 
 impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
-    fn new(space: &'s S) -> Self {
+    fn new(space: &'s S, check_heap_arity: bool) -> Self {
         Self {
             space,
+            check_heap_arity,
             context: String::new(),
             function: FunctionScope::default(),
             body: BodyScope::default(),
@@ -349,7 +353,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         expected: usize,
         got: usize,
     ) -> Flow {
-        if expected == got {
+        if !self.check_heap_arity || expected == got {
             ControlFlow::Continue(())
         } else {
             self.fail(|context| BcuValidationError::HeapArity {
@@ -629,7 +633,7 @@ impl BcuModule {
             Ok(())
         };
 
-        let mut v = Validator::new(self);
+        let mut v = Validator::new(self, false);
         for &(file_id, dep_slot) in &self.foreign_file_owners {
             let ctx = format!("foreign_file_owner file {}", file_id.raw());
             v.check(ctx.clone(), |v| v.file(file_id))?;
@@ -720,7 +724,8 @@ impl BcuModule {
 }
 
 /// Check every local declaration and MIR body of a whole space whose tables
-/// are all local, as a linked program's are.
+/// are all local, as a linked program's are, and that its heap ops have
+/// their arity.
 pub fn validate_local_tables<'m, S: IdSpace + ?Sized>(
     space: &S,
     type_defs: impl IntoIterator<Item = &'m crate::LocalTypeDef>,
@@ -728,7 +733,7 @@ pub fn validate_local_tables<'m, S: IdSpace + ?Sized>(
     funcs: impl IntoIterator<Item = &'m crate::LocalFunc>,
     impl_rules: impl IntoIterator<Item = &'m crate::mir::ImplRule>,
 ) -> Result<(), BcuValidationError> {
-    let mut v = Validator::new(space);
+    let mut v = Validator::new(space, true);
     for (idx, def) in type_defs.into_iter().enumerate() {
         v.check(format!("type_def {idx}"), |v| v.visit_local_type_def(def))?;
     }

@@ -1530,12 +1530,12 @@ mod tests {
         LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
         LocalTypeDecl, LocalTypeDef, SymbolTable, TypeDefId, TypeDefRef,
         mir::{
-            AggregateKind, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CellId, Constant,
-            FunctionMeta, FunctionOrigin, ImplKey, ImplRule, InlineCallee, InlineScope,
-            InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl, LogLevel, MirFunction,
-            MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, RealizedTy,
-            RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy, Rvalue,
-            Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
+            AggregateKind, AllocHeapOp, BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallHeapOp,
+            CellId, Constant, FunctionMeta, FunctionOrigin, ImplKey, ImplRule, InlineCallee,
+            InlineHeapOp, InlineScope, InlineScopeId, IntrinsicOp, Landing, Local, LocalDecl,
+            LogLevel, MirFunction, MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place,
+            RealizedTy, RuntimeInterface, RuntimeInterfaceBound, RuntimeSignature, RuntimeTy,
+            Rvalue, Statement, StatementKind, SwitchKey, SyntheticKind, Terminator, TyTemplate,
             TyTemplateInterface, TypeTest, UnaryOp,
         },
     };
@@ -2589,6 +2589,53 @@ mod tests {
             bad_init_const.validate(false),
             Err(BcuValidationError::InvalidConstantFuncKind { .. })
         ));
+    }
+
+    /// Heap-op arity is a linked-program check: a module with a wrong-arity
+    /// heap op validates, and the same body fails `validate_local_tables`.
+    #[test]
+    fn heap_arity_is_checked_for_linked_programs_only() {
+        let wrong_rvalue: fn(&mut MirFunctionBody) = |body| {
+            let op = InlineHeapOp::Alloc(AllocHeapOp::ArrayFilled);
+            body.blocks[0].statements[3].kind = StatementKind::Assign {
+                destination: Place::Local(Local(4)),
+                value: Rvalue::Heap {
+                    op,
+                    args: vec![Operand::Constant(Constant::Null); op.value_arity() + 1],
+                },
+            };
+        };
+        let wrong_call: fn(&mut MirFunctionBody) = |body| {
+            let op = CallHeapOp::all().next().expect("a call heap op exists");
+            body.blocks[0].terminator = Some(Terminator::HeapCall {
+                op,
+                type_args: vec![Operand::Constant(Constant::Null); op.type_arity() + 1],
+                args: vec![Operand::Constant(Constant::Null); op.value_arity()],
+                destination: Place::Local(Local(4)),
+                target: BlockId(0),
+                unwind: None,
+            });
+        };
+        for (name, corrupt) in [
+            ("Rvalue::Heap", wrong_rvalue),
+            ("Terminator::HeapCall", wrong_call),
+        ] {
+            let mut module = sample_module();
+            let MirFunctionKind::Bytecode(body) = &mut module.funcs.locals_mut()[0].body.kind
+            else {
+                panic!("expected bytecode");
+            };
+            corrupt(body);
+            module
+                .validate(false)
+                .unwrap_or_else(|err| panic!("{name}: module validation checks no arity: {err}"));
+            let linked =
+                crate::validate_local_tables(&module, [], [], [&module.funcs.locals()[0]], []);
+            assert!(
+                matches!(linked, Err(BcuValidationError::HeapArity { .. })),
+                "{name}: {linked:?}"
+            );
+        }
     }
 
     #[test]
