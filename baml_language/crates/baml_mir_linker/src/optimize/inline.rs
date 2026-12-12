@@ -1691,16 +1691,11 @@ fn substitute_runtime_ty(
                     .iter()
                     .map(|g| RealizedTy::try_from(g.clone()).ok())
                     .collect::<Option<Vec<_>>>()
-                && let Some(realized_assoc) = new_assoc
-                    .iter()
-                    .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-                    .collect::<Option<Vec<_>>>()
             {
                 if let Some(reduced) = impl_index.reduce_projection(
                     &realized_base,
                     interface.name,
                     &realized_generics,
-                    &realized_assoc,
                     member,
                 ) {
                     return RuntimeTy::from(reduced);
