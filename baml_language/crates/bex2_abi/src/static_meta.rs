@@ -18,66 +18,38 @@ pub enum StaticPackageKind {
     Ordinary,
 }
 
-/// Borsh-serializable mirror of [`LangPackage`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
-pub enum StaticLangPackage {
-    Baml,
-    Reflect,
-    Ai,
-    Log,
-    Trace,
-    Testing,
-    Assert,
-    Openai,
-    Anthropic,
-    Typesafeai,
-    Google,
-    Aws,
-    Vercel,
-    ClaudeCode,
+/// Declares [`StaticLangPackage`] with the given variants of [`LangPackage`],
+/// in Borsh variant order, and the conversions both ways.
+macro_rules! static_lang_package {
+    ($($variant:ident),* $(,)?) => {
+        /// Borsh-serializable mirror of [`LangPackage`].
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+        pub enum StaticLangPackage {
+            $($variant,)*
+        }
+
+        impl From<LangPackage> for StaticLangPackage {
+            fn from(value: LangPackage) -> Self {
+                match value {
+                    $(LangPackage::$variant => Self::$variant,)*
+                }
+            }
+        }
+
+        impl From<StaticLangPackage> for LangPackage {
+            fn from(value: StaticLangPackage) -> Self {
+                match value {
+                    $(StaticLangPackage::$variant => Self::$variant,)*
+                }
+            }
+        }
+    };
 }
 
-impl From<LangPackage> for StaticLangPackage {
-    fn from(value: LangPackage) -> Self {
-        match value {
-            LangPackage::Baml => Self::Baml,
-            LangPackage::Reflect => Self::Reflect,
-            LangPackage::Ai => Self::Ai,
-            LangPackage::Log => Self::Log,
-            LangPackage::Trace => Self::Trace,
-            LangPackage::Testing => Self::Testing,
-            LangPackage::Assert => Self::Assert,
-            LangPackage::Openai => Self::Openai,
-            LangPackage::Anthropic => Self::Anthropic,
-            LangPackage::Typesafeai => Self::Typesafeai,
-            LangPackage::Google => Self::Google,
-            LangPackage::Aws => Self::Aws,
-            LangPackage::Vercel => Self::Vercel,
-            LangPackage::ClaudeCode => Self::ClaudeCode,
-        }
-    }
-}
-
-impl From<StaticLangPackage> for LangPackage {
-    fn from(value: StaticLangPackage) -> Self {
-        match value {
-            StaticLangPackage::Baml => Self::Baml,
-            StaticLangPackage::Reflect => Self::Reflect,
-            StaticLangPackage::Ai => Self::Ai,
-            StaticLangPackage::Log => Self::Log,
-            StaticLangPackage::Trace => Self::Trace,
-            StaticLangPackage::Testing => Self::Testing,
-            StaticLangPackage::Assert => Self::Assert,
-            StaticLangPackage::Openai => Self::Openai,
-            StaticLangPackage::Anthropic => Self::Anthropic,
-            StaticLangPackage::Typesafeai => Self::Typesafeai,
-            StaticLangPackage::Google => Self::Google,
-            StaticLangPackage::Aws => Self::Aws,
-            StaticLangPackage::Vercel => Self::Vercel,
-            StaticLangPackage::ClaudeCode => Self::ClaudeCode,
-        }
-    }
-}
+static_lang_package!(
+    Baml, Reflect, Ai, Log, Trace, Testing, Assert, Openai, Anthropic, Typesafeai, Google, Aws,
+    Vercel, ClaudeCode,
+);
 
 impl From<PackageKind> for StaticPackageKind {
     fn from(value: PackageKind) -> Self {
@@ -101,71 +73,75 @@ impl From<StaticPackageKind> for PackageKind {
 /// is absent from `StaticProgramMetadata::classes`.
 pub const STATIC_WELL_KNOWN_NONE: u32 = u32::MAX;
 
-/// Compile-time BCU-identity table of well-known `baml.*` builtin classes.
-///
-/// Populated once by Cranelift from `PackageKind::Language(LangPackage::Baml)`
-/// and materialized directly by index into [`crate::WellKnownClasses`] with
-/// zero runtime string matching.
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum WellKnownClass {
+/// Declares [`WellKnownClass`] from one row per class:
+/// `Variant = discriminant => ("namespace", "ClassName"), [fields...]`.
+macro_rules! well_known_classes {
+    ($($variant:ident = $disc:literal => ($ns:literal, $name:literal), [$($field:literal),*];)*) => {
+        /// Compile-time BCU-identity table of well-known `baml.*` builtin classes.
+        ///
+        /// Populated once by Cranelift from `PackageKind::Language(LangPackage::Baml)`
+        /// and materialized directly by index into [`crate::WellKnownClasses`] with
+        /// zero runtime string matching.
+        #[repr(u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum WellKnownClass {
+            $($variant = $disc,)*
+        }
+
+        impl WellKnownClass {
+            pub const ALL: [Self; Self::COUNT] = [$(Self::$variant,)*];
+
+            /// Returns `(namespace, class_name)` inside `LangPackage::Baml`.
+            pub const fn baml_path(self) -> (&'static str, &'static str) {
+                match self {
+                    $(Self::$variant => ($ns, $name),)*
+                }
+            }
+
+            /// Ordered field names matching the BAML stdlib class declaration.
+            pub const fn field_names(self) -> &'static [&'static str] {
+                match self {
+                    $(Self::$variant => &[$($field),*],)*
+                }
+            }
+        }
+    };
+}
+
+well_known_classes! {
     // ── 15 `baml.panics.*` classes (`is_panic() == true`) ────────────────
-    DivisionByZero = 0,
-    IndexOutOfBounds = 1,
-    InvalidFieldAccess = 2,
-    MapKeyNotFound = 3,
-    StackOverflow = 4,
-    AssertionFailed = 5,
-    Unreachable = 6,
-    Cancelled = 7,
-    UserPanic = 8,
-    Exit = 9,
-    AllocFailure = 10,
-    HostUnavailable = 11,
-    NegativeBitShift = 12,
-    SdkPanic = 13,
-    HostContractViolation = 14,
+    DivisionByZero = 0 => ("panics", "DivisionByZero"), ["dividend"];
+    IndexOutOfBounds = 1 => ("panics", "IndexOutOfBounds"), ["index", "length"];
+    InvalidFieldAccess = 2 => ("panics", "InvalidFieldAccess"), ["field_index", "field_count"];
+    MapKeyNotFound = 3 => ("panics", "MapKeyNotFound"), ["key"];
+    StackOverflow = 4 => ("panics", "StackOverflow"), ["message"];
+    AssertionFailed = 5 => ("panics", "AssertionFailed"), ["message"];
+    Unreachable = 6 => ("panics", "Unreachable"), ["message"];
+    Cancelled = 7 => ("panics", "Cancelled"), ["message"];
+    UserPanic = 8 => ("panics", "UserPanic"), ["message"];
+    Exit = 9 => ("panics", "Exit"), ["code"];
+    AllocFailure = 10 => ("panics", "AllocFailure"), ["message"];
+    HostUnavailable = 11 => ("panics", "HostUnavailable"), ["resource", "message"];
+    NegativeBitShift = 12 => ("panics", "NegativeBitShift"), ["message"];
+    SdkPanic = 13 => ("panics", "SdkPanic"), ["message"];
+    HostContractViolation = 14 => ("panics", "HostContractViolation"),
+        ["message", "class_name", "language"];
     // ── 4 `baml.errors.*` classes ────────────────────────────────────────
-    InvalidArgument = 15,
-    ErrorContext = 16,
-    StackTrace = 17,
-    StackFrame = 18,
+    InvalidArgument = 15 => ("errors", "InvalidArgument"), ["message"];
+    ErrorContext = 16 => ("errors", "Context"), ["error", "stack_trace", "cause"];
+    StackTrace = 17 => ("errors", "StackTrace"), ["frames"];
+    StackFrame = 18 => ("errors", "StackFrame"), ["file", "line", "function_name"];
     // ── 3 `baml.json.*` error classes ────────────────────────────────────
-    JsonParseError = 19,
-    JsonDecodeError = 20,
-    JsonSerializationError = 21,
+    JsonParseError = 19 => ("json", "ParseError"), ["message"];
+    JsonDecodeError = 20 => ("json", "DecodeError"), ["message", "path"];
+    JsonSerializationError = 21 => ("json", "SerializationError"),
+        ["message", "path", "reason"];
     // ── 1 `baml.hash.*` class ────────────────────────────────────────────
-    DefaultHasher = 22,
+    DefaultHasher = 22 => ("hash", "DefaultHasher"), [];
 }
 
 impl WellKnownClass {
     pub const COUNT: usize = 23;
-
-    pub const ALL: [Self; Self::COUNT] = [
-        Self::DivisionByZero,
-        Self::IndexOutOfBounds,
-        Self::InvalidFieldAccess,
-        Self::MapKeyNotFound,
-        Self::StackOverflow,
-        Self::AssertionFailed,
-        Self::Unreachable,
-        Self::Cancelled,
-        Self::UserPanic,
-        Self::Exit,
-        Self::AllocFailure,
-        Self::HostUnavailable,
-        Self::NegativeBitShift,
-        Self::SdkPanic,
-        Self::HostContractViolation,
-        Self::InvalidArgument,
-        Self::ErrorContext,
-        Self::StackTrace,
-        Self::StackFrame,
-        Self::JsonParseError,
-        Self::JsonDecodeError,
-        Self::JsonSerializationError,
-        Self::DefaultHasher,
-    ];
 
     /// The 19 core panic, error, and catch-context classes unconditionally
     /// enqueued whenever `LangPackage::Baml` is linked.
@@ -184,64 +160,6 @@ impl WellKnownClass {
     #[inline]
     pub const fn is_rust(self) -> bool {
         matches!(self, Self::DefaultHasher)
-    }
-
-    /// Returns `(namespace, class_name)` inside `LangPackage::Baml`.
-    pub const fn baml_path(self) -> (&'static str, &'static str) {
-        match self {
-            Self::DivisionByZero => ("panics", "DivisionByZero"),
-            Self::IndexOutOfBounds => ("panics", "IndexOutOfBounds"),
-            Self::InvalidFieldAccess => ("panics", "InvalidFieldAccess"),
-            Self::MapKeyNotFound => ("panics", "MapKeyNotFound"),
-            Self::StackOverflow => ("panics", "StackOverflow"),
-            Self::AssertionFailed => ("panics", "AssertionFailed"),
-            Self::Unreachable => ("panics", "Unreachable"),
-            Self::Cancelled => ("panics", "Cancelled"),
-            Self::UserPanic => ("panics", "UserPanic"),
-            Self::Exit => ("panics", "Exit"),
-            Self::AllocFailure => ("panics", "AllocFailure"),
-            Self::HostUnavailable => ("panics", "HostUnavailable"),
-            Self::NegativeBitShift => ("panics", "NegativeBitShift"),
-            Self::SdkPanic => ("panics", "SdkPanic"),
-            Self::HostContractViolation => ("panics", "HostContractViolation"),
-            Self::InvalidArgument => ("errors", "InvalidArgument"),
-            Self::ErrorContext => ("errors", "Context"),
-            Self::StackTrace => ("errors", "StackTrace"),
-            Self::StackFrame => ("errors", "StackFrame"),
-            Self::JsonParseError => ("json", "ParseError"),
-            Self::JsonDecodeError => ("json", "DecodeError"),
-            Self::JsonSerializationError => ("json", "SerializationError"),
-            Self::DefaultHasher => ("hash", "DefaultHasher"),
-        }
-    }
-
-    /// Ordered field names matching the BAML stdlib class declaration.
-    pub const fn field_names(self) -> &'static [&'static str] {
-        match self {
-            Self::DivisionByZero => &["dividend"],
-            Self::IndexOutOfBounds => &["index", "length"],
-            Self::InvalidFieldAccess => &["field_index", "field_count"],
-            Self::MapKeyNotFound => &["key"],
-            Self::StackOverflow
-            | Self::AssertionFailed
-            | Self::Unreachable
-            | Self::Cancelled
-            | Self::UserPanic
-            | Self::AllocFailure
-            | Self::NegativeBitShift
-            | Self::SdkPanic
-            | Self::InvalidArgument
-            | Self::JsonParseError => &["message"],
-            Self::Exit => &["code"],
-            Self::HostUnavailable => &["resource", "message"],
-            Self::HostContractViolation => &["message", "class_name", "language"],
-            Self::ErrorContext => &["error", "stack_trace", "cause"],
-            Self::StackTrace => &["frames"],
-            Self::StackFrame => &["file", "line", "function_name"],
-            Self::JsonDecodeError => &["message", "path"],
-            Self::JsonSerializationError => &["message", "path", "reason"],
-            Self::DefaultHasher => &[],
-        }
     }
 }
 
