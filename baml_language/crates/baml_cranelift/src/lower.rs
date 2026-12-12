@@ -3942,6 +3942,15 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.emit_exception_check(unwind);
                 Ok(val)
             }
+            // `push` sees the pushed value unboxed, to know when it is a scalar.
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args,
+            } if args.len() == 2 => {
+                let arr = self.lower_operand(&args[0], unwind)?;
+                let val = self.lower_operand_val(&args[1], unwind)?;
+                Ok(self.emit_array_push(arr, val))
+            }
             Rvalue::Heap { op, args } => {
                 let mut eval_args = Vec::with_capacity(args.len());
                 for a in args {
@@ -7472,9 +7481,15 @@ impl<'a> FuncLowerer<'a, '_> {
     /// array's cards, unlike the runtime's: a card must be dirty when an
     /// object on it points into the nursery, and the publication stores the
     /// storage pointer the array already holds, so it adds no such pointer.
-    fn emit_array_push(&mut self, arr_val: GcVal, val: GcVal) -> GcVal {
+    /// An unboxed `int`, `float` or `bool` is stored without the publication
+    /// barrier and the card mark: it points to nothing, so there is no earlier
+    /// write to publish before it and no pointer for a card to record.
+    fn emit_array_push(&mut self, arr_val: GcVal, val: LoweredVal) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
         const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+
+        let may_be_object = matches!(val, LoweredVal::Boxed(_));
+        let val = self.box_lowered_val(val);
 
         let (slow_bb, merge_bb, merge_len) = self.no_safepoint(|ns| {
             let mem = MemFlagsData::trusted();
@@ -7526,7 +7541,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(storage, i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap());
             let slot = ns.ins().iadd(data, byte_off);
-            ns.store_value_atomic(slot, 0, val);
+            if may_be_object {
+                ns.store_value_atomic(slot, 0, val);
+            } else {
+                ns.store_scalar_atomic(slot, val);
+            }
             let new_len = ns.ins().iadd_imm_s(len, 1);
             let published = ns.ins().iconcat(new_len, storage);
             ns.ins()
@@ -7569,7 +7588,7 @@ impl<'a> FuncLowerer<'a, '_> {
             InPlaceMutAllocHeapOp::ArrayPush => {
                 let arr = self.heap_arg(name, args, 0)?;
                 let val = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_array_push(arr, val))
+                Ok(self.emit_array_push(arr, LoweredVal::Boxed(val)))
             }
             InPlaceMutAllocHeapOp::SyncEnter => {
                 let k = self.heap_arg(name, args, 0)?;
