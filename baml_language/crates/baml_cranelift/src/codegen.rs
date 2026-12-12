@@ -91,6 +91,12 @@ pub(crate) fn verify_tail_call_frame_invariant(
     Ok(())
 }
 
+fn set_flag(builder: &mut impl Configurable, name: &str, value: &str) -> Result<(), CompileError> {
+    builder
+        .set(name, value)
+        .map_err(|e| CompileError::Codegen(format!("failed to set {name}: {e}")))
+}
+
 /// Builds the Cranelift [`OwnedTargetIsa`] for `target` and `options`.
 fn build_isa(
     target: &TargetTriple,
@@ -111,36 +117,26 @@ fn build_isa(
         });
     }
 
-    let mut flag_builder = settings::builder();
     let opt_str = match options.opt_level {
         OptLevel::Zero => "none",
         OptLevel::One | OptLevel::Two => "speed",
     };
-    flag_builder
-        .set("opt_level", opt_str)
-        .map_err(|e| CompileError::Codegen(format!("failed to set opt_level: {e}")))?;
-    flag_builder
-        .set("is_pic", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set is_pic: {e}")))?;
-    flag_builder
-        .set("preserve_frame_pointers", "true")
-        .map_err(|e| {
-            CompileError::Codegen(format!("failed to set preserve_frame_pointers: {e}"))
-        })?;
-    flag_builder
-        .set("enable_probestack", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set enable_probestack: {e}")))?;
-    flag_builder
-        .set("probestack_strategy", "inline")
-        .map_err(|e| CompileError::Codegen(format!("failed to set probestack_strategy: {e}")))?;
-    // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
-    // to carry `mutator: *mut Mutator` across internal BAML calls without
-    // passing it as an explicit argument. Both registers are callee-saved in
-    // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
-    // every C->BAML entry stub in `trampoline.rs`.
-    flag_builder
-        .set("enable_pinned_reg", "true")
-        .map_err(|e| CompileError::Codegen(format!("failed to set enable_pinned_reg: {e}")))?;
+    let mut flag_builder = settings::builder();
+    for (name, value) in [
+        ("opt_level", opt_str),
+        ("is_pic", "true"),
+        ("preserve_frame_pointers", "true"),
+        ("enable_probestack", "true"),
+        ("probestack_strategy", "inline"),
+        // Reserve the target pinned register (`x21` on AArch64, `r15` on x86_64)
+        // to carry `mutator: *mut Mutator` across internal BAML calls without
+        // passing it as an explicit argument. Both registers are callee-saved in
+        // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
+        // every C->BAML entry stub in `trampoline.rs`.
+        ("enable_pinned_reg", "true"),
+    ] {
+        set_flag(&mut flag_builder, name, value)?;
+    }
 
     let mut isa_builder = isa::lookup(triple.clone()).map_err(|e| CompileError::InvalidTarget {
         triple: target.0.clone(),
@@ -150,11 +146,7 @@ fn build_isa(
     // Disable pointer authentication signing on AArch64 return addresses so raw
     // saved LR values on the stack match `baml_stack_maps` return-address entries.
     if matches!(triple.architecture, Architecture::Aarch64(_)) {
-        isa_builder
-            .set("sign_return_address", "false")
-            .map_err(|e| {
-                CompileError::Codegen(format!("failed to set sign_return_address: {e}"))
-            })?;
+        set_flag(&mut isa_builder, "sign_return_address", "false")?;
 
         // Enable `FEAT_LSE2` single-copy 128-bit atomic `ldp`/`stp` ONLY on
         // Apple Silicon Darwin/macOS (guaranteed by Apple's arm64 ABI). All
@@ -165,9 +157,11 @@ fn build_isa(
             triple.operating_system,
             OperatingSystem::Darwin(_) | OperatingSystem::MacOSX(_)
         );
-        isa_builder
-            .set("has_lse2", if enable_lse2 { "true" } else { "false" })
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_lse2: {e}")))?;
+        set_flag(
+            &mut isa_builder,
+            "has_lse2",
+            if enable_lse2 { "true" } else { "false" },
+        )?;
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
@@ -175,12 +169,8 @@ fn build_isa(
     // Default `has_avx = false` (portable baseline regardless of build host,
     // `NB-73`); callers/tests may opt in explicitly via `isa_overrides`.
     if matches!(triple.architecture, Architecture::X86_64) {
-        isa_builder
-            .set("has_cmpxchg16b", "true")
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_cmpxchg16b: {e}")))?;
-        isa_builder
-            .set("has_avx", "false")
-            .map_err(|e| CompileError::Codegen(format!("failed to set has_avx: {e}")))?;
+        set_flag(&mut isa_builder, "has_cmpxchg16b", "true")?;
+        set_flag(&mut isa_builder, "has_avx", "false")?;
     }
 
     for &(name, value) in isa_overrides {
