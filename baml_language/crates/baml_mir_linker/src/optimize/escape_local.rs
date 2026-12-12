@@ -642,6 +642,15 @@ impl<'a> Graph<'a> {
     }
 
     fn apply_builtin(&mut self, effect: HeapEscapeEffect, args: &[Operand]) -> Option<usize> {
+        if let HeapEscapeReturn::FreshHolding(elements) = effect.returns {
+            let holder = self.fresh();
+            let contents = Some(self.contents_of(Some(holder)));
+            for &element in elements {
+                let element = self.operand(&args[element]);
+                self.flow(contents, element);
+            }
+            return Some(holder);
+        }
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
         if effect.leaks_contents
@@ -660,6 +669,7 @@ impl<'a> Graph<'a> {
         match effect.returns {
             HeapEscapeReturn::Nothing => None,
             HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::FreshHolding(_) => unreachable!("returned above"),
             HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));
