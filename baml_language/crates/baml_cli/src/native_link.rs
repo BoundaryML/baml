@@ -76,14 +76,11 @@ pub fn host_target_triple() -> String {
 ///    when linking for the host target.
 pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
     let env_val = non_empty_os_var(RUNTIME_LIB_ENV);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let host = host_target_triple();
     resolve_runtime_lib_with(
         explicit,
         env_val.as_deref(),
-        exe_dir.as_deref(),
+        current_exe_dir().as_deref(),
         target_triple,
         &host,
     )
@@ -106,33 +103,15 @@ fn resolve_runtime_lib_with(
     }
 
     let filename = runtime_lib_filename(target_triple);
-    let is_host = target_triple == host_triple;
     let mut searched = vec![format!(
         "environment variable `{RUNTIME_LIB_ENV}` (not set)"
     )];
-
-    if is_host {
-        if let Some(dir) = exe_dir {
-            let sibling = dir.join(filename);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-            searched.push(format!(
-                "sibling of current executable (`{}`)",
-                sibling.display()
-            ));
-        }
-    } else {
-        searched.push(format!(
-            "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
-        ));
+    if let Some(sibling) =
+        host_exe_sibling(exe_dir, filename, target_triple, host_triple, &mut searched)
+    {
+        return Ok(sibling);
     }
-
-    let searched_list = searched
-        .into_iter()
-        .map(|entry| format!("  - {entry}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let searched_list = bullet_list(searched);
 
     anyhow::bail!(
         "could not locate `{filename}` for target `{target_triple}`.\n\
@@ -180,16 +159,13 @@ pub(crate) fn resolve_std_libs<'a>(
         return Ok(Vec::new());
     }
     let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
     let host = host_target_triple();
     resolve_std_libs_with(
         &crates,
         explicit_dir,
         env_dir.as_deref(),
         runtime_lib.parent(),
-        exe_dir.as_deref(),
+        current_exe_dir().as_deref(),
         target_triple,
         &host,
     )
@@ -208,32 +184,20 @@ fn resolve_std_libs_with(
         return Ok(Vec::new());
     }
 
-    if let Some(dir) = explicit_dir {
-        validate_std_lib_dir(dir, "--std-lib-dir")?;
+    let configured = explicit_dir
+        .map(|dir| (dir.to_path_buf(), "--std-lib-dir"))
+        .or_else(|| env_dir.map(|raw| (PathBuf::from(raw), STD_LIB_DIR_ENV)));
+    if let Some((dir, source)) = configured {
+        validate_std_lib_dir(&dir, source)?;
         return needed_crates
             .iter()
             .map(|crate_name| {
-                let filename = std_lib_filename(crate_name, target_triple);
-                let path = dir.join(&filename);
-                validate_std_lib_file(&path, crate_name, "--std-lib-dir")
+                let path = dir.join(std_lib_filename(crate_name, target_triple));
+                validate_std_lib_file(&path, crate_name, source)
             })
             .collect();
     }
 
-    if let Some(raw) = env_dir {
-        let dir = PathBuf::from(raw);
-        validate_std_lib_dir(&dir, STD_LIB_DIR_ENV)?;
-        return needed_crates
-            .iter()
-            .map(|crate_name| {
-                let filename = std_lib_filename(crate_name, target_triple);
-                let path = dir.join(&filename);
-                validate_std_lib_file(&path, crate_name, STD_LIB_DIR_ENV)
-            })
-            .collect();
-    }
-
-    let is_host = target_triple == host_triple;
     let mut resolved = Vec::with_capacity(needed_crates.len());
     for crate_name in needed_crates {
         let filename = std_lib_filename(crate_name, target_triple);
@@ -253,29 +217,17 @@ fn resolve_std_libs_with(
             ));
         }
 
-        if is_host {
-            if let Some(dir) = exe_dir {
-                let sibling = dir.join(&filename);
-                if sibling.is_file() {
-                    resolved.push(sibling);
-                    continue;
-                }
-                searched.push(format!(
-                    "sibling of current executable (`{}`)",
-                    sibling.display()
-                ));
-            }
-        } else {
-            searched.push(format!(
-                "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
-            ));
+        if let Some(sibling) = host_exe_sibling(
+            exe_dir,
+            &filename,
+            target_triple,
+            host_triple,
+            &mut searched,
+        ) {
+            resolved.push(sibling);
+            continue;
         }
-
-        let searched_list = searched
-            .into_iter()
-            .map(|entry| format!("  - {entry}"))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let searched_list = bullet_list(searched);
 
         anyhow::bail!(
             "program requires native stdlib crate `{crate_name}`, but could not locate `{filename}` for target `{target_triple}`.\n\
@@ -287,6 +239,48 @@ fn resolve_std_libs_with(
     }
 
     Ok(resolved)
+}
+
+fn current_exe_dir() -> Option<PathBuf> {
+    std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf))
+}
+
+/// `filename` beside the current executable when it exists and the link is
+/// for the host; otherwise `None`, with what was searched added to
+/// `searched`.
+fn host_exe_sibling(
+    exe_dir: Option<&Path>,
+    filename: &str,
+    target_triple: &str,
+    host_triple: &str,
+    searched: &mut Vec<String>,
+) -> Option<PathBuf> {
+    if target_triple != host_triple {
+        searched.push(format!(
+            "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
+        ));
+        return None;
+    }
+    let sibling = exe_dir?.join(filename);
+    if sibling.is_file() {
+        return Some(sibling);
+    }
+    searched.push(format!(
+        "sibling of current executable (`{}`)",
+        sibling.display()
+    ));
+    None
+}
+
+/// `entries` as an indented `  - ` list, one per line.
+fn bullet_list(entries: Vec<String>) -> String {
+    entries
+        .into_iter()
+        .map(|entry| format!("  - {entry}"))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 fn validate_std_lib_dir(dir: &Path, source: &str) -> Result<()> {
