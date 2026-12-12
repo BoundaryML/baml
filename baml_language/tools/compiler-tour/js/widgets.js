@@ -389,6 +389,11 @@ WIDGETS.lab = (el, d) => {
   input.onpaste = (e) => {
     const kept = input.value.length - (input.selectionEnd - input.selectionStart);
     pasteCut = (e.clipboardData?.getData("text") || "").length > 120 - kept;
+    // A paste into a full field changes nothing and fires no input event: show the notice now and disarm.
+    setTimeout(() => {
+      if (pasteCut) cut.hidden = false;
+      pasteCut = false;
+    });
   };
   input.oninput = () => {
     cut.hidden = !pasteCut;

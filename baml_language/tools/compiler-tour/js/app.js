@@ -327,7 +327,8 @@ function renderText(main, q, state, finish, remount) {
     } catch (err) {
       if (seq !== gradeSeq.get(state)) return;
       // If the reader left and came back, report the failure on the quiz that is on screen now.
-      const shown = main.isConnected ? status : remount()?.querySelector(".status");
+      const live = [...document.querySelectorAll("[data-quiz]")].find((n) => n.isConnected && n.dataset.key === main.closest("[data-quiz]")?.dataset.key);
+      const shown = main.isConnected ? status : live?.querySelector(".status");
       if (shown) shown.textContent = `Could not check: ${err.message}`;
     } finally {
       clearInterval(tick);
