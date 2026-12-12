@@ -10,6 +10,10 @@
 //! a direct `Constant::Function(target_func_id)` call or direct `Place::Field`
 //! access.
 //!
+//! A receiver, or a local it was copied or widened from, declared with a
+//! class type whose arguments are concrete is devirtualized the same way:
+//! classes have no subclasses, so the declared class is the receiver's class.
+//!
 //! Receivers whose concrete type is unknown or parameterized (e.g., generic
 //! `TypeVar` parameters, interface parameters, or classes with non-concrete
 //! `TypeArgRef` templates) are **never** devirtualized, preserving open-world
@@ -577,6 +581,28 @@ pub(crate) fn trace_concrete_class(
     only_class(body, arity, *start_local)
 }
 
+/// The class `local` is declared to hold, when that type names one class with
+/// concrete type arguments. A class has no subclasses, so every value the
+/// local holds is an instance of exactly that class: the same fact a class
+/// literal gives. A parameter the caller may omit can hold the omitted
+/// marker instead, which no method takes.
+fn declared_class(local: &LocalDecl) -> Option<KnownClass> {
+    if local.maybe_omitted {
+        return None;
+    }
+    let RuntimeTy::Class(class, args) = &local.ty else {
+        return None;
+    };
+    let args = args
+        .iter()
+        .map(|arg| RealizedTy::try_from(arg.clone()).ok())
+        .collect::<Option<_>>()?;
+    Some(KnownClass {
+        class: *class,
+        args,
+    })
+}
+
 fn concrete_class_from_rvalue(value: &Rvalue) -> Option<KnownClass> {
     let Rvalue::Aggregate {
         kind:
@@ -608,6 +634,9 @@ fn trace_along_chain(
 ) -> Option<KnownClass> {
     let mut visited = vec![block];
     for _ in 0..MAX_TRACE {
+        if let Some(class) = declared_class(&body.locals[local.0]) {
+            return Some(class);
+        }
         let statements = &body.blocks[block.0].statements[..end];
         if let Some(index) = statements
             .iter()
@@ -673,6 +702,9 @@ fn trace_along_chain(
 /// concrete class. Handles receivers constructed before a loop.
 fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<KnownClass> {
     for _ in 0..MAX_COPIES {
+        if let Some(class) = declared_class(&body.locals[local.0]) {
+            return Some(class);
+        }
         if local.0 <= arity || body.locals[local.0].is_captured {
             return None;
         }
