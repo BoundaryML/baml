@@ -1674,20 +1674,14 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.lower_statement(&stmt.kind, unwind)?;
             }
 
-            if let Some(term) = &mir_bb.terminator {
-                if let (Some(ps), Terminator::Spawn { future, resume, .. }) = (&plain_spawn, term) {
-                    self.lower_plain_spawn_closure(
-                        &ps.body_operand,
-                        ps.future_ty_template.as_ref(),
-                        future,
-                        *resume,
-                        unwind,
-                    )?;
-                } else {
-                    self.lower_terminator(bb_idx, term, unwind)?;
+            match (&plain_spawn, &mir_bb.terminator) {
+                (Some(ps), Some(Terminator::Spawn { future, resume, .. })) => {
+                    self.lower_spawn(SpawnSource::Closure(ps), future, *resume, unwind)?;
                 }
-            } else {
-                self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
+                (_, Some(term)) => self.lower_terminator(bb_idx, term, unwind)?,
+                (_, None) => {
+                    self.builder.ins().trap(ir::TrapCode::unwrap_user(1));
+                }
             }
         }
 
@@ -4841,22 +4835,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 plan,
                 future,
                 resume,
-            } => {
-                let eff_unwind = block_unwind;
-                let plan_val = self.lower_operand(plan, eff_unwind)?;
-                let packed_slots = self.resolve_plan_packed_slots()?;
-                let packed_val = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, packed_slots.cast_signed());
-                let fut_val = self.call_rt_checked(
-                    |r| &r.spawn_plan_direct,
-                    &[RtArg::Mutator, RtArg::Val(plan_val), RtArg::Raw(packed_val)],
-                    eff_unwind,
-                );
-                self.write_place(future, fut_val, eff_unwind)?;
-                self.builder.ins().jump(self.blocks[resume.0], &[]);
-            }
+            } => self.lower_spawn(SpawnSource::Plan(plan), future, *resume, block_unwind)?,
             Terminator::Await {
                 future,
                 destination,
@@ -4946,10 +4925,9 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(())
     }
 
-    /// Dynamically resolves `baml.spawn.Plan<T, E>` slot indices (`body`,
-    /// `semaphores`, `cancel_tokens`, `root`) from its `LocalClassDecl`, packing
-    /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan_direct`.
-    fn resolve_plan_packed_slots(&self) -> Result<u64, UnsupportedMir> {
+    /// Resolves `baml.spawn.Plan`'s class and generic parameter count and the
+    /// field indices of `[body, semaphores, cancel_tokens, root]`.
+    fn plan_layout(&self) -> Result<(TypeDefId, usize, [usize; 4]), UnsupportedMir> {
         let Some(plan_tid) = self.reach.lang.named(NamedType::Plan) else {
             return Err(self.unsupported(
                 "Terminator::Spawn",
@@ -4963,27 +4941,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 "`baml.spawn.Plan` is not a class declaration",
             ));
         };
-        let gen_offset = cls.generic_param_count as usize;
-        let find_slot = |field_name: &str| -> Result<u64, UnsupportedMir> {
-            cls.fields
+        let mut fields = [0; 4];
+        for (slot, name) in fields
+            .iter_mut()
+            .zip(["body", "semaphores", "cancel_tokens", "root"])
+        {
+            *slot = cls
+                .fields
                 .iter()
-                .position(|f| f.name.as_str() == field_name)
-                .map(|i| u64::try_from(gen_offset + i).expect("slot index fits u64"))
+                .position(|f| f.name.as_str() == name)
                 .ok_or_else(|| {
                     self.unsupported(
                         "Terminator::Spawn",
-                        format!("field `{field_name}` missing on `baml.spawn.Plan`"),
+                        format!("field `{name}` missing on `baml.spawn.Plan`"),
                     )
-                })
-        };
-        let body_slot = find_slot("body")?;
-        let sem_slot = find_slot("semaphores")?;
-        let tok_slot = find_slot("cancel_tokens")?;
-        let root_slot = find_slot("root")?;
-        Ok((body_slot & 0xFFFF)
-            | ((sem_slot & 0xFFFF) << 16)
-            | ((tok_slot & 0xFFFF) << 32)
-            | ((root_slot & 0xFFFF) << 48))
+                })?;
+        }
+        Ok((plan_tid, cls.generic_param_count as usize, fields))
     }
 
     /// Detects a modifier-free `spawn { body }` where `Plan.new` was inlined in
@@ -5000,21 +4974,7 @@ impl<'a> FuncLowerer<'a, '_> {
             _ => return None,
         };
 
-        let plan_tid = self.reach.lang.named(NamedType::Plan)?;
-        let (_, td) = self.program.type_def(plan_tid);
-        let LocalTypeDecl::Class(cls) = &td.decl else {
-            return None;
-        };
-        let body_idx = cls.fields.iter().position(|f| f.name.as_str() == "body")?;
-        let sem_idx = cls
-            .fields
-            .iter()
-            .position(|f| f.name.as_str() == "semaphores")?;
-        let tok_idx = cls
-            .fields
-            .iter()
-            .position(|f| f.name.as_str() == "cancel_tokens")?;
-        let root_idx = cls.fields.iter().position(|f| f.name.as_str() == "root")?;
+        let (plan_tid, _, [body_idx, sem_idx, tok_idx, root_idx]) = self.plan_layout().ok()?;
 
         // Find the `Plan` construction statement in `bb_idx`, ensuring only `Nop`/`Drop`
         // statements follow it so evaluating `body_operand` at terminator time is exact.
@@ -5066,34 +5026,32 @@ impl<'a> FuncLowerer<'a, '_> {
         if self.count_local_non_drop_mentions(plan_local) != 2 {
             return None;
         }
+        let single_use_def = |op: &Operand, pred: fn(&Rvalue) -> bool| {
+            let (Operand::Copy(Place::Local(l)) | Operand::Move(Place::Local(l))) = op else {
+                return None;
+            };
+            self.find_single_use_def(bb_idx, plan_stmt_idx, *l, pred)
+        };
 
         // Verify `root == false`.
         let mut skip_stmts = vec![plan_stmt_idx];
-        let is_root_false = match &fields[root_idx] {
-            Operand::Constant(Constant::Bool(false)) => true,
-            Operand::Copy(Place::Local(rl)) | Operand::Move(Place::Local(rl)) => {
-                if let Some(s_idx) =
-                    self.find_single_use_bool_false_stmt(bb_idx, plan_stmt_idx, *rl)
-                {
-                    skip_stmts.push(s_idx);
-                    true
-                } else {
-                    false
-                }
-            }
-            _ => false,
-        };
-        if !is_root_false {
-            return None;
+        match &fields[root_idx] {
+            Operand::Constant(Constant::Bool(false)) => {}
+            op => skip_stmts.push(single_use_def(op, |v| {
+                matches!(v, Rvalue::Use(Operand::Constant(Constant::Bool(false))))
+            })?),
         }
 
         // Verify `semaphores == []` and `cancel_tokens == []`.
         for arr_op in [&fields[sem_idx], &fields[tok_idx]] {
-            let (Operand::Copy(Place::Local(al)) | Operand::Move(Place::Local(al))) = arr_op else {
-                return None;
-            };
-            let arr_stmt_idx = self.find_single_use_empty_array_stmt(bb_idx, plan_stmt_idx, *al)?;
-            skip_stmts.push(arr_stmt_idx);
+            skip_stmts.push(single_use_def(arr_op, |v| match v {
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Array,
+                    fields,
+                } => fields.is_empty(),
+                Rvalue::Array(_, elems) => elems.is_empty(),
+                _ => false,
+            })?);
         }
 
         Some(PlainSpawnMatch {
@@ -5103,57 +5061,24 @@ impl<'a> FuncLowerer<'a, '_> {
         })
     }
 
-    fn find_single_use_empty_array_stmt(
+    /// Finds the last assignment to `target` before `before_stmt` in `bb_idx`
+    /// whose value satisfies `pred`, when `target` has exactly two mentions.
+    fn find_single_use_def(
         &self,
         bb_idx: usize,
         before_stmt: usize,
         target: Local,
+        pred: fn(&Rvalue) -> bool,
     ) -> Option<usize> {
         if self.count_local_non_drop_mentions(target) != 2 {
             return None;
         }
-        let mir_bb = &self.body.blocks[bb_idx];
-        for i in (0..before_stmt).rev() {
-            match &mir_bb.statements[i].kind {
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value:
-                        Rvalue::Aggregate {
-                            kind: AggregateKind::Array,
-                            fields,
-                        },
-                } if *l == target && fields.is_empty() => return Some(i),
-                StatementKind::Assign {
-                    destination: Place::Local(l),
-                    value: Rvalue::Array(_, elems),
-                } if *l == target && elems.is_empty() => return Some(i),
-                _ => {}
-            }
-        }
-        None
-    }
-
-    fn find_single_use_bool_false_stmt(
-        &self,
-        bb_idx: usize,
-        before_stmt: usize,
-        target: Local,
-    ) -> Option<usize> {
-        if self.count_local_non_drop_mentions(target) != 2 {
-            return None;
-        }
-        let mir_bb = &self.body.blocks[bb_idx];
-        for i in (0..before_stmt).rev() {
-            if let StatementKind::Assign {
-                destination: Place::Local(l),
-                value: Rvalue::Use(Operand::Constant(Constant::Bool(false))),
-            } = &mir_bb.statements[i].kind
-                && *l == target
-            {
-                return Some(i);
-            }
-        }
-        None
+        self.body.blocks[bb_idx].statements[..before_stmt]
+            .iter()
+            .rposition(|st| {
+                matches!(&st.kind, StatementKind::Assign { destination: Place::Local(l), value }
+                    if *l == target && pred(value))
+            })
     }
 
     fn count_local_non_drop_mentions(&self, target: Local) -> usize {
@@ -5181,29 +5106,49 @@ impl<'a> FuncLowerer<'a, '_> {
         v.count
     }
 
-    /// Lowers a modifier-free `spawn { body }` directly to C-ABI
-    /// `baml_rt_spawn_closure_typed(worker, body_hdr, body_pay, ty_hdr, ty_pay, out_ptr)`
-    /// (zero `Plan` allocation, zero `SwitchFrame` context switch!).
-    fn lower_plain_spawn_closure(
+    /// Lowers a `spawn`: a [`SpawnSource::Plan`] via `baml_rt_spawn_plan_direct`,
+    /// or a modifier-free `spawn { body }` directly via
+    /// `baml_rt_spawn_closure_typed` (zero `Plan` allocation, zero `SwitchFrame`
+    /// context switch).
+    fn lower_spawn(
         &mut self,
-        body_operand: &Operand,
-        future_ty_template: Option<&TyTemplate>,
+        source: SpawnSource<'_>,
         future: &Place,
         resume: BlockId,
-        eff_unwind: Option<ValidUnwindTarget>,
+        unwind: Option<ValidUnwindTarget>,
     ) -> Result<(), UnsupportedMir> {
-        let body_val = self.lower_operand(body_operand, eff_unwind)?;
-        let ty_val = if let Some(tmpl) = future_ty_template {
-            self.eval_ty_template_val(tmpl, "Terminator::Spawn")?
-        } else {
-            self.null_val()
+        let fut_val = match source {
+            SpawnSource::Plan(plan) => {
+                let plan_val = self.lower_operand(plan, unwind)?;
+                let (_, generics, fields) = self.plan_layout()?;
+                let packed_slots = fields.iter().enumerate().fold(0u64, |acc, (k, &i)| {
+                    acc | ((u64::try_from(generics + i).expect("slot index fits u64") & 0xFFFF)
+                        << (16 * k))
+                });
+                let packed_val = self
+                    .builder
+                    .ins()
+                    .iconst(types::I64, packed_slots.cast_signed());
+                self.call_rt_checked(
+                    |r| &r.spawn_plan_direct,
+                    &[RtArg::Mutator, RtArg::Val(plan_val), RtArg::Raw(packed_val)],
+                    unwind,
+                )
+            }
+            SpawnSource::Closure(ps) => {
+                let body_val = self.lower_operand(&ps.body_operand, unwind)?;
+                let ty_val = match &ps.future_ty_template {
+                    Some(tmpl) => self.eval_ty_template_val(tmpl, "Terminator::Spawn")?,
+                    None => self.null_val(),
+                };
+                self.call_rt_checked(
+                    |r| &r.spawn_closure,
+                    &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
+                    unwind,
+                )
+            }
         };
-        let fut_val = self.call_rt_checked(
-            |r| &r.spawn_closure,
-            &[RtArg::Mutator, RtArg::Val(body_val), RtArg::Val(ty_val)],
-            eff_unwind,
-        );
-        self.write_place(future, fut_val, eff_unwind)?;
+        self.write_place(future, fut_val, unwind)?;
         self.builder.ins().jump(self.blocks[resume.0], &[]);
         Ok(())
     }
@@ -6132,6 +6077,13 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.seal_block(done_blk);
         Ok(done_res)
     }
+}
+
+/// What a `Terminator::Spawn` spawns.
+#[derive(Clone, Copy)]
+enum SpawnSource<'p> {
+    Plan(&'p Operand),
+    Closure(&'p PlainSpawnMatch),
 }
 
 struct PlainSpawnMatch {
