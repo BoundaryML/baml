@@ -442,6 +442,7 @@ dependencies = [
  "baml_ide",
  "baml_lsp_server",
  "baml_mir_linker",
+ "baml_native_compile",
  "baml_parser",
  "baml_query_btel",
  "baml_release",
@@ -1451,6 +1452,7 @@ dependencies = [
 name = "bex2_wasm"
 version = "0.0.0-beta"
 dependencies = [
+ "baml_native_compile",
  "baml_native_plan",
  "baml_native_rt",
  "baml_wasm",

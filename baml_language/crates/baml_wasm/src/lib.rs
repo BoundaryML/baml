@@ -120,6 +120,6 @@ pub use ir::{
 pub use lower::{
     CompileError, CompileOptions, DynamicSpec, ImportedFunction, PackMode, PackTargetSpec,
     RuntimeProfile, UnsupportedMir, WasmObject, compile, compile_dynamic, compile_with_image,
-    runtime_import_signature, worker_layout,
+    reaches_runtime_compile, runtime_import_signature, worker_layout,
 };
 pub use module::{EncodedModule, FinishValue, FunctionInfo, ModuleBuilder, validate_module};

@@ -843,3 +843,204 @@ fn pack_wasm_lite_flavor_names_missing_module() {
         sizes[0]
     );
 }
+
+// ============================================================================
+// Runtime compilation (`reflect.Package.compile`)
+// ============================================================================
+
+/// Asserts the `compiler` runtime flavour is built (`build-runtime.sh
+/// --flavor compiler`); `baml pack --wasm` picks it for a program that
+/// reaches `reflect.Package.compile`.
+fn require_compiler_runtime() {
+    let p = runtime_dir().join("compiler").join("runtime.relocs.wasm");
+    assert!(
+        p.is_file(),
+        "the wasm runtime module {} is missing. Build it with \
+         `crates/bex2_wasm/build-runtime.sh --flavor compiler`.",
+        p.display()
+    );
+}
+
+/// Packs `source` for wasm only and returns the `.mjs` path.
+fn pack_wasm_only(dir: &Path, source: &str, name: &str) -> PathBuf {
+    common::write_project(dir, source);
+    let out = dir.join(name);
+    pack(&[
+        "pack",
+        "--wasm",
+        "--project-dir",
+        dir.to_str().unwrap(),
+        "main",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    out.with_extension("mjs")
+}
+
+/// A packed program compiles source at run time, loads the module, and
+/// calls into it: functions, classes, top-level initialization, and
+/// diagnostics for source that does not compile.
+#[test]
+fn pack_wasm_package_compile_runs_compiled_code() {
+    require_compiler_runtime();
+    let project = tempfile::tempdir().unwrap();
+    let mjs = pack_wasm_only(
+        project.path(),
+        r####"
+function main(n: int = 5) -> string throws unknown {
+    let pkg = reflect.Package.compile({ "math.baml": `
+const BASE = 100
+
+class Pair {
+  left int
+  right int
+}
+
+function add(a: int, b: int) -> int { a + b + BASE }
+
+function fib(n: int) -> int {
+  if (n < 2) { n } else { fib(n - 1) + fib(n - 2) }
+}
+
+function describe(n: int) -> string {
+  let p = Pair { left: n, right: fib(n) };
+  "pair " + p.left.to_string() + "," + p.right.to_string()
+}
+` });
+    let add = pkg.get_function<(int, int) -> int>("add");
+    let fib = pkg.get_function<(int) -> int>("fib");
+    let describe = pkg.get_function<(int) -> string>("describe");
+    baml.io.println("classes " + pkg.classes().length().to_string());
+    add(1, 2).to_string() + " " + fib(20).to_string() + " " + describe(n)
+}
+"####,
+        "compiler",
+    );
+    let r = run_mjs(&mjs, &[], &[]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "classes 1\n103 6765 pair 5,5\n", "{r:?}");
+
+    let r = run_mjs(&mjs, &["--n", "10"], &[]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "classes 1\n103 6765 pair 10,55\n", "{r:?}");
+
+    // The same under collector stress: compiled code's frames and the new
+    // module's site table must be walked correctly.
+    let r = run_mjs(&mjs, &[], &[("BAML_GC_STRESS", "1")]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "classes 1\n103 6765 pair 5,5\n", "{r:?}");
+}
+
+/// A compiled package mounts the packed program (`Package.current()`), uses
+/// its classes and functions, and implements its interface; a second
+/// compiled package mounts the first.
+#[test]
+fn pack_wasm_package_compile_mounts_host_and_dynamic_packages() {
+    require_compiler_runtime();
+    let project = tempfile::tempdir().unwrap();
+    let mjs = pack_wasm_only(
+        project.path(),
+        r####"
+class AgentState {
+  goal string
+  history string[]
+}
+
+interface AgentAction {
+  summary string
+}
+
+function Plan(state: AgentState) -> string {
+  "packed plan: " + state.goal
+}
+
+function main() -> string throws unknown {
+  let skill = reflect.Package.compile(
+    { "skill.baml": `
+class PlanThenAct {
+  summary string
+  steps string[]
+  implements app.AgentAction {}
+}
+
+function Run(state: app.AgentState) -> PlanThenAct {
+  PlanThenAct { summary: app.Plan(state), steps: [] }
+}
+
+function Twice(n: int) -> int { n * 2 }
+` },
+    packages = { "app": reflect.Package.current() },
+  )
+  let run = skill.get_function<(AgentState) -> AgentAction>("root.Run")
+  let outer = reflect.Package.compile(
+    { "outer.baml": `function Quad(n: int) -> int { skill.Twice(skill.Twice(n)) }` },
+    packages = { "skill": skill },
+  )
+  let quad = outer.get_function<(int) -> int>("Quad")
+  run(AgentState { goal: "wasm", history: [] }).summary + " / " + quad(3).to_string()
+}
+"####,
+        "mounts",
+    );
+    let r = run_mjs(&mjs, &[], &[]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "packed plan: wasm / 12\n", "{r:?}");
+}
+
+/// Source that does not compile throws `reflect.errors.CompilationError`,
+/// which the program can catch, and the runtime keeps working afterwards.
+#[test]
+fn pack_wasm_package_compile_reports_diagnostics() {
+    require_compiler_runtime();
+    let project = tempfile::tempdir().unwrap();
+    let mjs = pack_wasm_only(
+        project.path(),
+        r####"
+function main() -> string throws unknown {
+    let first = try {
+        reflect.Package.compile({ "bad.baml": "function broken() -> int { \"not an int\" }" });
+        "compiled"
+    } catch (e: reflect.errors.CompilationError) {
+        "error " + e.severity
+    };
+    let pkg = reflect.Package.compile({ "ok.baml": "function one() -> int { 1 }" });
+    let one = pkg.get_function<() -> int>("one");
+    first + " then " + one().to_string()
+}
+"####,
+        "diagnostics",
+    );
+    let r = run_mjs(&mjs, &[], &[]);
+    assert_eq!(r.code, 0, "{r:?}");
+    assert_eq!(r.stdout, "error error then 1\n", "{r:?}");
+}
+
+/// A program that reaches `reflect.Package.compile` cannot be linked against
+/// a runtime module without the compiler; the error says what to do.
+#[test]
+fn pack_wasm_package_compile_needs_the_compiler_flavor() {
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"
+function main() -> int throws unknown {
+    let pkg = reflect.Package.compile({ "a.baml": "function one() -> int { 1 }" });
+    pkg.get_function<() -> int>("one")()
+}
+"#,
+    );
+    let out = project.path().join("nocompiler");
+    let (_, msg) = pack_fails(&[
+        "pack",
+        "--wasm",
+        "--wasm-flavor",
+        "full",
+        "--project-dir",
+        project.path().to_str().unwrap(),
+        "main",
+        "-o",
+        out.to_str().unwrap(),
+    ]);
+    assert!(msg.contains("reflect.Package.compile"), "{msg}");
+    assert!(msg.contains("--wasm-flavor compiler"), "{msg}");
+}

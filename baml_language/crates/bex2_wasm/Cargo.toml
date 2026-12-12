@@ -21,6 +21,9 @@ doctest = false
 default = [ "archive", "crypto", "data-formats", "http", "regex" ]
 # `baml.archive` (zip and tar extraction into the VFS).
 archive = [ "dep:std_archive" ]
+# `reflect.Package.compile`: links the compiler front end and the wasm
+# emitter into the runtime module. Large; off by default.
+compiler = [ "dep:baml_native_compile" ]
 # `baml.crypto` (hashes, HMAC).
 crypto = [ "dep:std_crypto" ]
 # `baml.csv`, `baml.toml`, and `baml.yaml`.
@@ -34,6 +37,7 @@ regex = [ "dep:std_regex" ]
 workspace = true
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+baml_native_compile = { workspace = true, features = [ "codegen" ], optional = true }
 baml_native_rt = { workspace = true }
 bex2_abi = { workspace = true }
 bex2_heap = { workspace = true }

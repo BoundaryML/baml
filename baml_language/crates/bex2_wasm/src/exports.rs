@@ -245,11 +245,15 @@ unsafe fn program_desc(desc: *const u32) -> Result<ProgramDesc, String> {
     }
     // SAFETY: the caller guarantees `d::WORDS` readable words.
     let w = unsafe { std::slice::from_raw_parts(desc, d::WORDS) };
-    if w[d::W_VERSION] != d::VERSION {
+    // Version 2 appends words (flags, link keys, host image) that
+    // `runtime_compile::enable_for_host` reads; the first `d::WORDS` words
+    // are the same in both versions.
+    if bex2_abi::ProgramDescriptor::words_for(w[d::W_VERSION]).is_none() {
         return Err(format!(
-            "unsupported program descriptor version {} (expected {})",
+            "unsupported program descriptor version {} (expected {} or {})",
             w[d::W_VERSION],
-            d::VERSION
+            d::VERSION,
+            bex2_abi::PROGRAM_DESCRIPTOR_VERSION_2
         ));
     }
     let addr = |i: usize| w[i] as usize;
@@ -321,6 +325,29 @@ pub(crate) unsafe extern "C" fn baml_wasm_register_program(descriptor: *const u3
                             bytes(meta.meta_ptr, meta.meta_len),
                             meta.tables,
                         );
+                    }
+                }
+                let mut emb = emb;
+                if !descriptor.is_null() {
+                    // Runtime compilation (`reflect.Package.compile`): record
+                    // the host program's id extents, link keys, and image,
+                    // and route instantiation completions to `_finish`.
+                    // SAFETY: `program_desc` checked the descriptor, which
+                    // describes the program just registered on this worker.
+                    if let Err(e) = unsafe {
+                        bex2_runtime::runtime_compile::enable_for_host(
+                            emb.worker(),
+                            descriptor as usize,
+                        )
+                    } {
+                        return fail(state, status::INVALID, e.to_string());
+                    }
+                    host::set_foreign_completion_handler(
+                        bex2_runtime::runtime_compile::complete_foreign,
+                    );
+                    #[cfg(feature = "compiler")]
+                    if let Some(install) = compiler_install() {
+                        install();
                     }
                 }
                 state.embedding = Some(emb);
@@ -772,3 +799,33 @@ unsafe impl std::alloc::GlobalAlloc for RecordingAlloc {
 
 #[global_allocator]
 static GLOBAL: RecordingAlloc = RecordingAlloc;
+
+/// The compiler's install function, held as a weak reference (the
+/// `__BAML_WEAK_` name marker, see `baml_wasm::link::WEAK_MARKER`), as
+/// `bex2_runtime::embed` holds the argument decoder. The compiler is most of
+/// a compiler-flavoured runtime module, and only a program that calls
+/// `reflect.Package.compile` needs it. When a module is linked, this
+/// reference does not keep the compiler; the feature export
+/// [`baml_feature_compiler`] does. If the linker removes the compiler, it
+/// zeroes this static, and `Package._compile` then throws
+/// `E_RUNTIME_COMPILER_UNAVAILABLE`.
+#[cfg(feature = "compiler")]
+static __BAML_WEAK_COMPILER_INSTALL: Option<fn()> =
+    Some(baml_native_compile::emit::install_compiler_hooks);
+
+#[cfg(feature = "compiler")]
+fn compiler_install() -> Option<fn()> {
+    // SAFETY: reads an initialized static. The volatile read keeps the
+    // compiler from folding the load into a direct reference.
+    unsafe { std::ptr::read_volatile(&raw const __BAML_WEAK_COMPILER_INSTALL) }
+}
+
+/// Feature export that keeps the compiler ([`compiler_install`]) in a linked
+/// module. Present only in a runtime module built with `--features compiler`.
+/// `baml pack --wasm` keeps it when the program reaches
+/// `reflect.Package.compile`.
+#[cfg(feature = "compiler")]
+#[unsafe(no_mangle)]
+pub(crate) extern "C" fn baml_feature_compiler() -> usize {
+    std::hint::black_box(baml_native_compile::emit::install_compiler_hooks as fn()) as usize
+}

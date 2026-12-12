@@ -293,23 +293,10 @@ pub fn runtime_compile(job: CompileJob<'_>) -> Result<CompiledModule, Vec<Compil
     })
 }
 
-/// The symbol of the `reflect.Package._compile` native.
-const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
-
 /// Whether `program` can call `reflect.Package.compile`, so that a static
 /// build of it must embed a host image.
 pub fn needs_host_image(program: &baml_mir_linker::LinkedMirProgram, roots: &CompileRoots) -> bool {
-    let reach = baml_native_plan::reach::analyze_with(
-        program,
-        roots,
-        baml_native_plan::reach::ReachOptions {
-            runtime_compile_natives: true,
-        },
-    );
-    reach
-        .bep092_rust_fns
-        .iter()
-        .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+    baml_wasm::reaches_runtime_compile(program, roots)
 }
 
 /// Builds the static program module for `world`: with an embedded compressed

@@ -317,6 +317,26 @@ pub fn compile_with_image(
     )
 }
 
+/// The symbol of the `reflect.Package._compile` native.
+const COMPILE_NATIVE_SYMBOL: &str = "__baml_rust_M_7_reflect_0_7_Package_9__ucompile";
+
+/// Whether the code reachable from `roots` can call
+/// `reflect.Package.compile`. A static build of such a program needs
+/// [`compile_with_image`] and a runtime module that contains the compiler.
+pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots) -> bool {
+    let reach = baml_native_plan::reach::analyze_with(
+        program,
+        roots,
+        ReachOptions {
+            runtime_compile_natives: true,
+        },
+    );
+    reach
+        .bep092_rust_fns
+        .iter()
+        .any(|f| f.symbol_name == COMPILE_NATIVE_SYMBOL)
+}
+
 /// Compiles a package for loading into a running program.
 ///
 /// `program` is the package linked against the packages it uses, with its

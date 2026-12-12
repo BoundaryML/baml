@@ -28,6 +28,7 @@ baml_fmt = { workspace = true }
 baml_ide = { workspace = true }
 baml_lsp_server = { workspace = true }
 baml_mir_linker = { workspace = true }
+baml_native_compile = { workspace = true }
 baml_parser = { workspace = true }
 baml_query_btel = { workspace = true }
 baml_release = { workspace = true }

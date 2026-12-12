@@ -48,6 +48,10 @@ pub enum WasmFlavor {
     Full,
     /// The standard library without the optional modules that `full` adds.
     Lite,
+    /// `full` plus the compiler, for programs that call
+    /// `reflect.Package.compile`. Chosen automatically for such programs
+    /// when no flavor is named.
+    Compiler,
 }
 
 impl WasmFlavor {
@@ -55,6 +59,7 @@ impl WasmFlavor {
         match self {
             WasmFlavor::Full => "full",
             WasmFlavor::Lite => "lite",
+            WasmFlavor::Compiler => "compiler",
         }
     }
 }
@@ -308,14 +313,33 @@ pub(crate) fn explain_link_error(
 /// Link options for `baml pack --wasm`. `features` names the runtime's
 /// feature exports (`baml_feature_<name>`) the program needs; the others are
 /// dropped, which lets the linker remove the subsystems they keep.
+/// `runtime_compile` also keeps every export a module compiled at run time
+/// (`reflect.Package.compile`) imports.
 pub(crate) fn link_options(
     keep_names: bool,
     tree_shake: bool,
     roots: WasmTableRoots,
     features: &[&str],
+    runtime_compile: bool,
 ) -> LinkOptions {
+    let mut exports = baml_wasm::link::ExportFilter::with_features(features.iter().copied());
+    if runtime_compile {
+        // Modules instantiated at run time import these from the linked
+        // module (`ExportFilter::for_runtime_compile`).
+        let dynamic = baml_wasm::link::ExportFilter::for_runtime_compile();
+        for name in dynamic.names {
+            if !exports.names.contains(&name) {
+                exports.names.push(name);
+            }
+        }
+        for prefix in dynamic.prefixes {
+            if prefix != baml_wasm::link::FEATURE_PREFIX && !exports.prefixes.contains(&prefix) {
+                exports.prefixes.push(prefix);
+            }
+        }
+    }
     LinkOptions {
-        exports: baml_wasm::link::ExportFilter::with_features(features.iter().copied()),
+        exports,
         tree_shake,
         table_roots: match roots {
             WasmTableRoots::Relocs => TableRoots::Relocations,
@@ -793,4 +817,25 @@ mod tests {
         assert_eq!(group(1000), "1,000");
         assert_eq!(group(4_354_922), "4,354,922");
     }
+}
+
+/// The feature export of a runtime module that contains the compiler.
+pub(crate) const COMPILER_FEATURE: &str = "compiler";
+
+/// Fails if `info` describes a runtime module without the compiler, which a
+/// program that calls `reflect.Package.compile` needs.
+pub(crate) fn check_runtime_has_compiler(
+    info: &baml_wasm::link::RuntimeModuleInfo,
+    runtime: &RuntimeModulePath,
+) -> Result<()> {
+    let export = format!("{}{COMPILER_FEATURE}", baml_wasm::link::FEATURE_PREFIX);
+    if info.functions.contains_key(&export) {
+        return Ok(());
+    }
+    anyhow::bail!(
+        "the program calls `reflect.Package.compile`, which needs a wasm runtime module that \
+         contains the compiler, and `{}` does not. Pack with `--wasm-flavor compiler` (build it \
+         with `crates/bex2_wasm/build-runtime.sh --flavor compiler`).",
+        runtime.path.display()
+    )
 }

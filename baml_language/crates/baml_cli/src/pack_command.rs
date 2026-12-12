@@ -430,7 +430,8 @@ impl PackArgs {
     fn run_wasm(&self, reporter: &Reporter) -> Result<()> {
         use crate::pack_wasm;
 
-        let (linked, needs_format_hint) = self.load_and_compile_linked_mir()?;
+        let (linked, needs_format_hint, host_image) =
+            self.load_and_compile_linked_mir_with_image(true)?;
         if needs_format_hint {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
@@ -455,7 +456,20 @@ impl PackArgs {
             .unwrap_or_else(|| PathBuf::from(&basename));
         let (wasm_path, mjs_path) = pack_wasm::output_paths(&output);
 
-        let flavor = self.wasm_flavor.unwrap_or_default();
+        let roots = baml_cranelift::CompileRoots {
+            funcs: targets.iter().map(|t| t.func_id).collect(),
+            types: Vec::new(),
+            globals: Vec::new(),
+        };
+        // A program that reaches `reflect.Package.compile` carries its host
+        // image and needs a runtime module that contains the compiler.
+        let host_image =
+            host_image.filter(|_| baml_wasm::reaches_runtime_compile(&linked, &roots));
+        let flavor = self.wasm_flavor.unwrap_or(if host_image.is_some() {
+            pack_wasm::WasmFlavor::Compiler
+        } else {
+            pack_wasm::WasmFlavor::default()
+        });
         let runtime = pack_wasm::resolve_runtime_module(self.wasm_runtime.as_deref(), flavor)?;
         if runtime.flavor.is_none() && self.wasm_flavor.is_some() {
             reporter.warning(format_args!(
@@ -476,11 +490,9 @@ impl PackArgs {
             )
         })?;
 
-        let roots = baml_cranelift::CompileRoots {
-            funcs: targets.iter().map(|t| t.func_id).collect(),
-            types: Vec::new(),
-            globals: Vec::new(),
-        };
+        if host_image.is_some() {
+            pack_wasm::check_runtime_has_compiler(&info, &runtime)?;
+        }
         let options = baml_wasm::CompileOptions {
             opt_level: crate::project_session::CLI_OPT_LEVEL,
             profile: baml_wasm::RuntimeProfile::Release,
@@ -488,8 +500,19 @@ impl PackArgs {
             ..baml_wasm::CompileOptions::default()
         };
         let wasm_mode = wasm_pack_mode(&pack_mode);
-        let obj = baml_wasm::compile(&linked, &roots, Some(&wasm_mode), info.bases, &options)
-            .map_err(|e| anyhow!("WebAssembly compilation failed: {e}"))?;
+        let runtime_compile = host_image.is_some();
+        let obj = match host_image {
+            Some(image) => baml_wasm::compile_with_image(
+                &linked,
+                &roots,
+                Some(&wasm_mode),
+                info.bases,
+                &options,
+                image,
+            ),
+            None => baml_wasm::compile(&linked, &roots, Some(&wasm_mode), info.bases, &options),
+        }
+        .map_err(|e| anyhow!("WebAssembly compilation failed: {e}"))?;
         pack_wasm::check_rust_crates(&obj.needed_rust_crates)?;
 
         // Runtime feature exports the program needs. Argument decoding is
@@ -502,16 +525,20 @@ impl PackArgs {
                 .as_ref()
                 .is_none_or(|sig| !sig.param_names.is_empty())
         });
-        let features: Vec<&str> = if takes_args {
+        let mut features: Vec<&str> = if takes_args {
             vec!["json_args"]
         } else {
             Vec::new()
         };
+        if runtime_compile {
+            features.push(pack_wasm::COMPILER_FEATURE);
+        }
         let link_options = pack_wasm::link_options(
             self.wasm_names,
             !self.wasm_no_tree_shake,
             self.wasm_table_roots.unwrap_or_default(),
             &features,
+            runtime_compile,
         );
         let module = if let Some(path) = &self.wasm_link_report {
             let (module, report) =
@@ -795,6 +822,38 @@ impl PackArgs {
     }
 
     fn load_and_compile_linked_mir(&self) -> Result<(LinkedMirProgram, bool)> {
+        let (linked, hint, _) = self.load_and_compile_linked_mir_with_image(false)?;
+        Ok((linked, hint))
+    }
+
+    /// [`Self::load_and_compile_linked_mir`], plus the program's compressed
+    /// host image (`baml_native_compile::HostImage`) when `want_image` is set
+    /// and some function of the root package reaches
+    /// `reflect.Package.compile`. The image is what the compiler inside a
+    /// packed wasm module compiles new source against.
+    fn load_and_compile_linked_mir_with_image(
+        &self,
+        want_image: bool,
+    ) -> Result<(LinkedMirProgram, bool, Option<Vec<u8>>)> {
+        let image_of = |world: &baml_db::CheckedWorld<'_>,
+                        linked: &LinkedMirProgram|
+         -> Result<Option<Vec<u8>>> {
+            if !want_image
+                || !baml_wasm::reaches_runtime_compile(
+                    linked,
+                    &baml_cranelift::CompileRoots::root_package(linked),
+                )
+            {
+                return Ok(None);
+            }
+            let image = baml_native_compile::HostImage::build(
+                world,
+                crate::project_session::CLI_OPT_LEVEL,
+            )
+            .and_then(|image| image.to_compressed_bytes())
+            .map_err(|e| anyhow!("failed to build the host image for runtime compilation: {e}"))?;
+            Ok(Some(image))
+        };
         if let Some(file) = self.file.as_deref() {
             let (mut db, package, needs_format_hint) = self.load_standalone(file)?;
             db.exclude_tests(package);
@@ -807,7 +866,8 @@ impl PackArgs {
             let linked = world
                 .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
                 .map_err(|e| anyhow!("compilation failed: {e}"))?;
-            return Ok((linked, needs_format_hint));
+            let image = image_of(&world, &linked)?;
+            return Ok((linked, needs_format_hint, image));
         }
 
         let mut session =
@@ -827,7 +887,8 @@ impl PackArgs {
         let linked = world
             .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
             .map_err(|e| anyhow!("compilation failed: {e}"))?;
-        Ok((linked, needs_format_hint))
+        let image = image_of(&world, &linked)?;
+        Ok((linked, needs_format_hint, image))
     }
 
     /// Resolve native targets directly against [`LinkedMirProgram`], matching

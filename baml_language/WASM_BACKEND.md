@@ -1466,6 +1466,23 @@ The JS loader and the runtime `cdylib` must also:
 
 None of this changes loading of a program with a version 1 descriptor.
 
+`bex2_wasm` does steps 2 to 4 in `baml_wasm_register_program`, which accepts
+descriptors of both versions. Step 4 needs the cargo feature `compiler`
+(`build-runtime.sh --flavor compiler`: `full` plus `baml_native_compile` with
+`codegen`). The module holds the compiler through a weak reference
+(`__BAML_WEAK_COMPILER_INSTALL`) and keeps it with the feature export
+`baml_feature_compiler`, like argument decoding, so a program that never
+compiles can be linked against the compiler flavour without carrying the
+compiler. Without the compiler, `Package._compile` throws
+`E_RUNTIME_COMPILER_UNAVAILABLE`.
+
+`baml pack --wasm` checks `baml_wasm::reaches_runtime_compile` for the
+packed entry points. When it holds, pack builds the `HostImage` from the
+checked world, emits with `compile_with_image`, defaults `--wasm-flavor` to
+`compiler`, refuses a runtime module without `baml_feature_compiler`, and
+links with the `baml_rt_*`, `__baml_rust_*`, and `BAML_WASM_WORKER` exports
+kept (`pack_wasm::link_options(.., runtime_compile = true)`).
+
 ## Linking and size
 
 `baml pack --wasm` (see [`baml pack --wasm`](#baml-pack---wasm)) links each

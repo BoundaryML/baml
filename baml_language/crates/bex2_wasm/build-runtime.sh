@@ -4,8 +4,10 @@
 # Usage: crates/bex2_wasm/build-runtime.sh [--flavor NAME] [--features LIST]
 #                                           [--out DIR] [--debug]
 #
-#   --flavor NAME     `full` (default: every standard-library crate) or `lite`
-#                     (no HTTP, regex, crypto, archive, or CSV/TOML/YAML).
+#   --flavor NAME     `full` (default: every standard-library crate), `lite`
+#                     (no HTTP, regex, crypto, archive, or CSV/TOML/YAML), or
+#                     `compiler` (`full` plus the compiler, for programs that
+#                     call `reflect.Package.compile`).
 #   --features LIST   Explicit cargo features (comma-separated); overrides the
 #                     flavor. `--features ""` builds the smallest module.
 #   --out DIR         Output directory (default: $CARGO_TARGET_DIR or
@@ -60,7 +62,8 @@ if [[ $features_set -eq 0 ]]; then
   case "$flavor" in
     full) features="archive,crypto,data-formats,http,regex" ;;
     lite) features="" ;;
-    *) echo "unknown flavor: $flavor (expected full or lite)" >&2; exit 2 ;;
+    compiler) features="archive,crypto,data-formats,http,regex,compiler" ;;
+    *) echo "unknown flavor: $flavor (expected full, lite, or compiler)" >&2; exit 2 ;;
   esac
 fi
 
