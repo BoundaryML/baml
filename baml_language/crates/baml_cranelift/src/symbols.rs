@@ -871,6 +871,7 @@ mod tests {
         "baml_rt_bytes_zeroes",
         "baml_rt_call_any_check_ret",
         "baml_rt_call_any_prepare",
+        "baml_rt_call_value_prepare",
         "baml_rt_cancel_token_any",
         "baml_rt_cancel_token_new",
         "baml_rt_compare_structural_default_start",

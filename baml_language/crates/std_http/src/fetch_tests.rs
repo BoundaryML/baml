@@ -1,6 +1,10 @@
 //! Host-fetch behaviour against an in-process fake host. Each test runs in
 //! its own process under nextest, so the installed host is per test.
 
+// Links the definitions of the `baml_native_rt_*` hooks this code reaches.
+#[cfg(not(target_family = "wasm"))]
+extern crate bex2_runtime;
+
 use std::{
     future::Future,
     pin::pin,
