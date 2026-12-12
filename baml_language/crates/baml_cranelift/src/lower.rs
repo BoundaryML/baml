@@ -1160,7 +1160,7 @@ enum LoweredVal {
 /// snapshot. Every writer stores the elements, then `(len, storage)` as one
 /// 16-byte store that rewrites both halves behind a publication barrier
 /// (`dmb ishst; stp`, `stlxp`, or a TSO store). The element address depends on
-/// the storage half of the snapshot, so on AArch64 the address dependency, and
+/// the storage half of the snapshot, so on `AArch64` the address dependency, and
 /// on x86-64 TSO, orders the element access after the snapshot. When only the
 /// length changed, the storage half still comes from the same single-copy-atomic
 /// 16-byte write as the length half, which the bounds check already relies on.
