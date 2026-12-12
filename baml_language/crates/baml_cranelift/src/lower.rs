@@ -6741,6 +6741,9 @@ impl<'a> FuncLowerer<'a, '_> {
                     ],
                 ))
             }
+            // Native code has no runtime function for this op yet, and no
+            // standard-library body uses it.
+            AllocHeapOp::StringReplaceAll => Err(self.unsupported("heap op", name)),
             AllocHeapOp::StringToUtf8 => {
                 let s = self.heap_arg(name, args, 0)?;
                 Ok(self.call_rt_out(

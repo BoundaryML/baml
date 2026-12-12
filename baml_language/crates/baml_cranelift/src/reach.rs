@@ -2676,6 +2676,7 @@ impl<'a> ReachState<'a> {
                 }
                 AllocHeapOp::StringChars
                 | AllocHeapOp::StringSlice
+                | AllocHeapOp::StringReplaceAll
                 | AllocHeapOp::StringToUtf8
                 | AllocHeapOp::ArrayConcat
                 | AllocHeapOp::ArrayReverse
