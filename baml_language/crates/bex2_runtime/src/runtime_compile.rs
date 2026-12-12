@@ -318,7 +318,7 @@ pub trait ModuleHost: Send + Sync {
 
 static MODULE_HOST: Mutex<Option<Arc<dyn ModuleHost>>> = Mutex::new(None);
 
-/// Installs the module host (wasm installs [`wasm_host::WasmModuleHost`]
+/// Installs the module host (wasm installs `wasm_host::WasmModuleHost`
 /// on first use).
 pub fn set_module_host(host: Arc<dyn ModuleHost>) {
     *lock(&MODULE_HOST) = Some(host);
