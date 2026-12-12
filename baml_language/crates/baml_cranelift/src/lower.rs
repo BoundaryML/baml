@@ -1051,6 +1051,17 @@ fn split_call_args(
     args.split_at(ntypeargs.min(args.len()))
 }
 
+/// Where an indirect call's leading receiver argument comes from.
+#[derive(Clone, Copy)]
+enum Receiver {
+    /// The closure object itself.
+    Callee,
+    /// The bound method's receiver.
+    Bound,
+    /// No receiver.
+    None,
+}
+
 /// The value arguments of a direct call.
 #[derive(Clone, Copy)]
 enum DirectArgs<'x> {
@@ -5876,69 +5887,38 @@ impl<'a> FuncLowerer<'a, '_> {
             (clo_bb, bm_bb, raw_bb)
         });
 
-        // CLOSURE: `args = [callee_val, eval_args...]`
-        self.builder.switch_to_block(clo_bb);
-        let clo_fn = self.no_safepoint(|ns| {
-            let (_, cp) = ns.unpack_val(callee_val);
-            ns.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                cp,
-                off(CLOSURE_ENTRY_OFFSET),
-            )
-        });
-        let mut clo_args = Vec::with_capacity(eval_args.len() + 1);
-        clo_args.push(callee_val);
-        clo_args.extend_from_slice(&eval_args);
-        let clo_res = self.call_trampoline(
-            clo_fn,
-            Argv::Vals(&clo_args),
-            TypeArgv::BoundOr(None, type_arg_vals),
-        );
-        self.builder.ins().jump(done_bb, &[clo_res.as_block_arg()]);
-
-        // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + arbitrary-length bound `type_args`
-        self.builder.switch_to_block(bm_bb);
-        let (recv, bm_fn) = self.no_safepoint(|ns| {
-            let (_, cp) = ns.unpack_val(callee_val);
-            let recv = ns.load_value_atomic(cp, off(BOUND_METHOD_RECEIVER_OFFSET));
-            let bm_fn = ns.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                cp,
-                off(BOUND_METHOD_ENTRY_OFFSET),
+        // CLOSURE: `args = [callee_val, eval_args...]`.
+        // BOUND_METHOD: `args = [bm.receiver, eval_args...]` + bound `type_args`.
+        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]` + bound `type_args`.
+        for (bb, entry_offset, recv, bound) in [
+            (clo_bb, CLOSURE_ENTRY_OFFSET, Receiver::Callee, false),
+            (bm_bb, BOUND_METHOD_ENTRY_OFFSET, Receiver::Bound, true),
+            (raw_bb, RAW_FUNCTION_ENTRY_OFFSET, Receiver::None, true),
+        ] {
+            self.builder.switch_to_block(bb);
+            let (recv, fn_ptr) = self.no_safepoint(|ns| {
+                let (_, cp) = ns.unpack_val(callee_val);
+                let recv = match recv {
+                    Receiver::Callee => Some(callee_val),
+                    Receiver::Bound => {
+                        Some(ns.load_value_atomic(cp, off(BOUND_METHOD_RECEIVER_OFFSET)))
+                    }
+                    Receiver::None => None,
+                };
+                let fn_ptr =
+                    ns.ins()
+                        .load(types::I64, MemFlagsData::trusted(), cp, off(entry_offset));
+                (recv, fn_ptr)
+            });
+            let bound = bound.then(|| self.bound_type_args(callee_val, nta_addr));
+            let args = [recv.as_slice(), &eval_args].concat();
+            let res = self.call_trampoline(
+                fn_ptr,
+                Argv::Vals(&args),
+                TypeArgv::BoundOr(bound, type_arg_vals),
             );
-            (recv, bm_fn)
-        });
-        let (bm_ta_ptr, bm_nta) = self.bound_type_args(callee_val, nta_addr);
-        let mut bm_args = Vec::with_capacity(eval_args.len() + 1);
-        bm_args.push(recv);
-        bm_args.extend_from_slice(&eval_args);
-        let bm_res = self.call_trampoline(
-            bm_fn,
-            Argv::Vals(&bm_args),
-            TypeArgv::BoundOr(Some((bm_ta_ptr, bm_nta)), type_arg_vals),
-        );
-        self.builder.ins().jump(done_bb, &[bm_res.as_block_arg()]);
-
-        // RAW_FUNCTION / REALIZED_FUNCTION: `args = [eval_args...]` + arbitrary-length bound `type_args`
-        self.builder.switch_to_block(raw_bb);
-        let raw_fn = self.no_safepoint(|ns| {
-            let (_, cp) = ns.unpack_val(callee_val);
-            ns.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                cp,
-                off(RAW_FUNCTION_ENTRY_OFFSET),
-            )
-        });
-        let (raw_ta_ptr, raw_nta) = self.bound_type_args(callee_val, nta_addr);
-        let raw_res = self.call_trampoline(
-            raw_fn,
-            Argv::Vals(&eval_args),
-            TypeArgv::BoundOr(Some((raw_ta_ptr, raw_nta)), type_arg_vals),
-        );
-        self.builder.ins().jump(done_bb, &[raw_res.as_block_arg()]);
+            self.builder.ins().jump(done_bb, &[res.as_block_arg()]);
+        }
 
         self.builder.switch_to_block(done_bb);
         self.emit_exception_check(unwind);
