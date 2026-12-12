@@ -194,7 +194,7 @@ fn resolve_and_register_stack_map_values(builder: &mut FunctionBuilder<'_>) {
 
 /// Computed safepoint instrumentation plan for a single MIR function.
 pub(crate) struct SafepointPlan {
-    /// Emit `fp < worker.stack_limit` prologue check (skipped only for tiny pure
+    /// Emit `sp < worker.stack_limit` prologue check (skipped only for tiny pure
     /// leaf functions that contain no calls and no loops).
     pub(crate) needs_prologue_check: bool,
     /// All loop backedges `(src_bb, target_bb)` requiring an unconditional
@@ -1912,11 +1912,14 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Combined function-prologue stack-limit & Stop-The-World safepoint check:
-    /// `if fp < worker.stack_limit` (unsigned) -> cold call `baml_rt_safepoint_or_overflow`.
+    /// `if sp < worker.stack_limit` (unsigned) -> cold call `baml_rt_safepoint_or_overflow`.
     ///
-    /// Normally `stack_limit == 0` (or `task.stack_lo + 16 KiB` in Phase 2), so
-    /// `fp < stack_limit` is false. Poisoning `stack_limit = usize::MAX` triggers
-    /// the cold safepoint handler with zero extra instructions on the fast path.
+    /// `sp` is read after the prologue has allocated the whole frame, so the
+    /// check covers the frame, however large; the runtime raises the limit by
+    /// the program's largest frame so that the prologue's own writes before
+    /// this check stay in bounds (`bex2_scheduler::reserve_compiled_frame`).
+    /// Poisoning `stack_limit = usize::MAX` triggers the cold safepoint handler
+    /// with zero extra instructions on the fast path.
     fn emit_prologue_safepoint_check(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
@@ -1926,8 +1929,8 @@ impl<'a> FuncLowerer<'a, '_> {
             w,
             i32::try_from(OS_WORKER_STACK_LIMIT_OFFSET).unwrap(),
         );
-        let fp = self.builder.ins().get_frame_pointer(types::I64);
-        let tripped = self.builder.ins().icmp(IntCC::UnsignedLessThan, fp, limit);
+        let sp = self.builder.ins().get_stack_pointer(types::I64);
+        let tripped = self.builder.ins().icmp(IntCC::UnsignedLessThan, sp, limit);
 
         let slow_bb = self.builder.create_block();
         let cont_bb = self.builder.create_block();

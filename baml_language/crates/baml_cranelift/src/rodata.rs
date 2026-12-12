@@ -1626,15 +1626,18 @@ fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> Em
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by
 /// `bex2_heap::StackMaps::decode`:
-/// `[func_count, (func_addr, site_count, (ret_offset, slot_count, slot_0, ...)*)*]`.
+/// `[max_frame_bytes, func_count, (func_addr, site_count, (ret_offset, slot_count, slot_0, ...)*)*]`,
+/// where `max_frame_bytes` is the largest frame of any function in the
+/// program, measured below its frame pointer.
 pub(crate) fn emit_stack_maps<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
     func_maps: &[FuncStackMaps],
+    max_frame_bytes: u32,
 ) -> EmitResult<()> {
     let non_empty: Vec<&FuncStackMaps> = func_maps.iter().filter(|m| !m.sites.is_empty()).collect();
 
-    let mut total_words = 1usize; // func_count
+    let mut total_words = 2usize; // max_frame_bytes + func_count
     for fm in &non_empty {
         total_words += 2; // func_addr + site_count
         for (_, slots) in &fm.sites {
@@ -1649,6 +1652,7 @@ pub(crate) fn emit_stack_maps<M: Module>(
         *cursor += 1;
     };
 
+    push_word(&mut w, &mut cursor, max_frame_bytes as usize);
     push_word(&mut w, &mut cursor, non_empty.len());
     for fm in &non_empty {
         w.write_func_ptr(cursor * 8, fm.func_id);

@@ -1664,11 +1664,11 @@ mod tests {
             .find(|chunk| chunk.contains(" tail {"))
             .expect("leaf tail function in CLIF");
         assert!(
-            !leaf_tail_fn.contains("get_frame_pointer") && !leaf_tail_fn.contains("call fn"),
+            !leaf_tail_fn.contains("get_stack_pointer") && !leaf_tail_fn.contains("call fn"),
             "tiny call-free, loop-free leaf should skip safepoint poll:\nfunction {leaf_tail_fn}"
         );
 
-        // 2. Loop function must emit BOTH prologue (`get_frame_pointer` + `ult`,
+        // 2. Loop function must emit BOTH prologue (`get_stack_pointer` + `ult`,
         //    calling `baml_rt_safepoint_or_overflow`) and backedge (`slt ..., 0`,
         //    calling `baml_rt_safepoint_poll`).
         let mut bb0 = BasicBlock::new(BlockId(0));
@@ -1769,8 +1769,8 @@ mod tests {
             .filter(|l| l.trim().starts_with("call fn"))
             .count();
         assert!(
-            loop_tail_fn.contains("get_frame_pointer.i64"),
-            "expected prologue frame pointer check in tight_loop CLIF:\nfunction {loop_tail_fn}"
+            loop_tail_fn.contains("get_stack_pointer.i64"),
+            "expected prologue stack pointer check in tight_loop CLIF:\nfunction {loop_tail_fn}"
         );
         assert!(
             loop_tail_fn.contains("icmp ult "),

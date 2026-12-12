@@ -9277,3 +9277,46 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+// ============================================================================
+// A frame larger than the runtime stack reserve near the stack limit
+// ============================================================================
+
+/// `big` builds a 1500-element list literal, which gives it a frame of about
+/// 36 KiB: more than the runtime's 32 KiB stack reserve. Recursing toward the
+/// limit and calling `big` on the way must end in a catchable `StackOverflow`,
+/// not a write below the bottom of the stack (which crashed with SIGBUS).
+#[test]
+fn e2e_frame_larger_than_stack_reserve_overflows_cleanly() {
+    let items = ["\"x\""; 1500].join(", ");
+    let src = format!(
+        r#"
+function big(k: int) -> int {{
+    let xs = [{items}];
+    return xs.length() + k;
+}}
+
+function down(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let here = if (n % 64 == 0) {{ big(n) - n }} else {{ 0 }};
+    return here + down(n - 1);
+}}
+
+function main_test() -> string throws never {{
+    let small = down(640);
+    let deep = {{
+        let _ = down(100000000);
+        "missed"
+    }} catch_all_panics (e) {{
+        let so: baml.panics.StackOverflow => "overflow",
+        _ => "other",
+    }};
+    `${{small}}|${{deep}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "15000|overflow");
+}

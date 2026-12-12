@@ -57,14 +57,18 @@ pub type StackMapFunc<'a> = (usize, &'a [StackMapSite<'a>]);
 /// Decoded stack-map table sorted by return address for binary-search lookup.
 ///
 /// Binary table encoding (64-bit `usize` words):
-/// `[func_count, (func_addr, site_count, (ret_offset, slot_count, slot_0, ...)*)*]`
-/// where each `slot_i` is `sp_offset | (STACK_MAP_VALUE if 16B Value)`.
+/// `[max_frame_bytes, func_count, (func_addr, site_count, (ret_offset, slot_count, slot_0, ...)*)*]`
+/// where each `slot_i` is `sp_offset | (STACK_MAP_VALUE if 16B Value)` and
+/// `max_frame_bytes` is the largest frame of any compiled function, measured
+/// below its frame pointer.
 #[derive(Debug, Default, Clone)]
 pub struct StackMaps {
     /// `(return_address, first_offset_idx, slot_count)`, sorted by `return_address`.
     sites: Vec<(usize, u32, u32)>,
     /// Flat array of encoded stack-frame slot offsets.
     offsets: Vec<u32>,
+    /// Largest frame of any compiled function, below its frame pointer.
+    max_frame_bytes: usize,
 }
 
 impl StackMaps {
@@ -90,6 +94,7 @@ impl StackMaps {
             v
         };
 
+        let max_frame_bytes = read_word(&mut cursor);
         let func_count = read_word(&mut cursor);
         let mut sites = Vec::new();
         let mut offsets = Vec::new();
@@ -112,12 +117,17 @@ impl StackMaps {
         }
 
         sites.sort_unstable_by_key(|site| site.0);
-        Self { sites, offsets }
+        Self {
+            sites,
+            offsets,
+            max_frame_bytes,
+        }
     }
 
-    /// Encodes stack-map entries into the flat word table format (for tests & tooling).
+    /// Encodes stack-map entries into the flat word table format, with a zero
+    /// `max_frame_bytes` (for tests & tooling).
     pub fn encode(funcs: &[StackMapFunc<'_>]) -> Vec<usize> {
-        let mut out = Vec::new();
+        let mut out = vec![0];
         out.push(funcs.len());
         for &(func_addr, sites) in funcs {
             out.push(func_addr);
@@ -148,6 +158,11 @@ impl StackMaps {
             }
             Err(_) => None,
         }
+    }
+
+    /// Largest frame of any compiled function, below its frame pointer.
+    pub fn max_frame_bytes(&self) -> usize {
+        self.max_frame_bytes
     }
 
     /// Returns the number of decoded call sites.

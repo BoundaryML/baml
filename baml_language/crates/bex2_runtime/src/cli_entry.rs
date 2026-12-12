@@ -247,6 +247,7 @@ pub unsafe fn run_packed_cli(
     }
 
     let maps = unsafe { StackMaps::decode(stack_maps) };
+    bex2_scheduler::reserve_compiled_frame(maps.max_frame_bytes());
     let mut worker = OSWorker::new_standalone(global_count, maps, unwind_table);
     worker.runtime().set_argv(args.to_vec());
     let scheduler = SchedulerDetachGuard(Scheduler::new(Arc::clone(worker.runtime())));

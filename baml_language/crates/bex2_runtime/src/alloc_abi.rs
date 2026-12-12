@@ -305,7 +305,7 @@ pub unsafe extern "C" fn baml_rt_collect(worker: *mut OSWorker) {
     unsafe { (*worker).collect(0) };
 }
 
-/// Cold slow-path handler invoked from compiled function prologues (`fp < worker.stack_limit`).
+/// Cold slow-path handler invoked from compiled function prologues (`sp < worker.stack_limit`).
 ///
 /// 1. If a Stop-The-World GC has been requested (`stw_requested`), enters the
 ///    STW safepoint and blocks until GC finishes and restores `stack_limit`.
