@@ -17,11 +17,12 @@ use std::{
 use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     BigintOp, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_TYPE,
-    WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value, fnv1a_32,
-    instance_slots_ptr, lookup_class_hook_ptr, map_entries_hashes_ptr_raw, map_entries_records_ptr,
-    map_index_slots_ptr, small_string_as_str, string_object_as_str, string_slice_as_str,
-    tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout, value_raw_payload,
+    CLASS_HOOK_TO_STRING, OSWorker, RtError, RtPanic, RtTrap, TAG_OBJ_GENERIC, TAG_OBJ_STRING,
+    TAG_OBJ_TYPE, WellKnownClass, array_storage_data_ptr, bigint_limbs_ptr, enum_variant_to_value,
+    fnv1a_32, instance_slots_ptr, lookup_class_hook_ptr, map_entries_hashes_ptr_raw,
+    map_entries_records_ptr, map_index_slots_ptr, small_string_as_str, string_object_as_str,
+    string_slice_as_str, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
+    value_raw_payload,
 };
 use bex2_heap::ImmediateValue;
 use bex2_heap_types::{
@@ -1102,6 +1103,29 @@ pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
     let r_str = w.push_root(val);
     let arr_val = w.alloc_array_val(char_count, str_ty);
     let r_arr = w.push_root(arr_val);
+
+    if let Some(s) = unsafe { read_str(w.get_root(r_str)) }
+        && s.len() == char_count
+    {
+        // ASCII: every character is one of the heap's `ascii_strings`, so
+        // filling the array allocates nothing and `s` stays valid.
+        let arr_obj = value_as_raw_ptr(w.get_root(r_arr)).cast::<ArrayObject>();
+        let st_ptr = unsafe { (*arr_obj).ptr };
+        let dst = unsafe { array_storage_data_ptr(st_ptr.addr().as_ptr().cast::<u8>()) };
+        let ascii = &w.sentinels().ascii_strings;
+        for (i, byte) in s.bytes().enumerate() {
+            let ch_val =
+                unsafe { Value::object(TAG_OBJ_STRING, ascii[usize::from(byte)].cast::<Object>()) };
+            w.heap()
+                .store_slot(w.no_gc(), unsafe { &*dst.add(i) }, ch_val);
+        }
+        unsafe {
+            (*arr_obj).len = char_count as u64;
+        }
+        let out = w.get_root(r_arr);
+        w.pop_roots_to(mark);
+        return out;
+    }
 
     let mut byte_off = 0usize;
     let mut i = 0usize;
