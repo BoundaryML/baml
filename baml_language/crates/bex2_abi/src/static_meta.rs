@@ -332,6 +332,10 @@ pub struct StaticClassDesc {
     pub methods: Vec<(String, u32)>,
     /// Optional index into [`Self::methods`] for `ClassObject::cleanup`.
     pub cleanup: Option<u32>,
+    /// The fields the class's `Equals.hash` hook hands, in order, to
+    /// `_hash_structural_default` with its hasher, when that is all the hook
+    /// does. Each is an `int` or `string` field.
+    pub hash_fields: Option<Vec<u32>>,
 }
 
 /// Static descriptor for a [`bex2_heap_types::ClassField`].

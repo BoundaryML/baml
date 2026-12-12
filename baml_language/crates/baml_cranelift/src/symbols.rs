@@ -111,7 +111,8 @@ pub(crate) struct RuntimeFuncs {
     pub map_get: RuntimeCallSpec,
     pub map_set: RuntimeCallSpec,
     pub map_remove: RuntimeCallSpec,
-    /// Non-safepoint `int`/string-key fast paths, tried before the `_start` ops.
+    /// Non-safepoint fast paths for `int`, string and field-hashed keys, tried
+    /// before the `_start` ops.
     pub map_read_leaf: RuntimeCallSpec,
     pub map_set_leaf: RuntimeCallSpec,
     pub map_remove_leaf: RuntimeCallSpec,
@@ -480,7 +481,7 @@ impl RuntimeFuncs {
             )?,
             map_read_leaf: decl(
                 "baml_rt_map_read_leaf",
-                &[p, p, p, p, p, p],
+                &[p, p, p, p, p, p, p],
                 Some(i8_t),
                 false,
             )?,

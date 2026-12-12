@@ -13,8 +13,8 @@ use baml_type::{
 };
 use bex2_abi::{
     CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON, CLASS_HOOK_TO_STRING,
-    STATIC_WELL_KNOWN_NONE, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
-    WellKnownClass, fnv1a_32,
+    STATIC_WELL_KNOWN_NONE, StaticClassDesc, StaticProgramMetadata, StaticRuntimeTables,
+    StaticTypeDesc, WellKnownClass, fnv1a_32,
 };
 use bex2_heap::{
     PackageArenaBuilder, PackageArenaSizer, class_alloc_size, enum_alloc_size, interface_alloc_size,
@@ -58,6 +58,9 @@ pub struct ClassHooks {
     pub to_string: Option<*const u8>,
     pub to_json: Option<*const u8>,
     pub from_json: Option<*const u8>,
+    /// `(start, len)` in [`MaterializedProgram::hash_hook_fields`]: the fields
+    /// `hash` hands to `_hash_structural_default`, when that is all it does.
+    pub hash_fields: Option<(u32, u32)>,
 }
 
 // SAFETY: Hook entry pointers are immutable JIT/AOT code addresses for the
@@ -124,19 +127,33 @@ enum ClassHooksIndex {
 }
 
 impl ClassHooksIndex {
-    fn build(class_ptrs: &[ThinPtr<ClassObject>]) -> Self {
+    fn build(
+        class_ptrs: &[ThinPtr<ClassObject>],
+        descs: &[StaticClassDesc],
+        hash_field_pool: &mut Vec<u32>,
+    ) -> Self {
         if class_ptrs.is_empty() {
             return Self::Empty;
         }
         let mut min_tag = u64::MAX;
         let mut max_tag = 0u64;
         let mut entries: Vec<(u64, ClassHooks)> = Vec::with_capacity(class_ptrs.len());
-        for &cls_ptr in class_ptrs {
+        for (&cls_ptr, desc) in class_ptrs.iter().zip(descs) {
             let cls_ref = unsafe { cls_ptr.as_ref() };
             let tag = cls_ref.type_tag().raw();
             min_tag = min_tag.min(tag);
             max_tag = max_tag.max(tag);
-            entries.push((tag, ClassHooks::from_class(cls_ref)));
+            let mut hooks = ClassHooks::from_class(cls_ref);
+            if hooks.hash.is_some()
+                && let Some(fields) = &desc.hash_fields
+            {
+                let start =
+                    u32::try_from(hash_field_pool.len()).expect("hash field count fits u32");
+                let len = u32::try_from(fields.len()).expect("hash field count fits u32");
+                hash_field_pool.extend_from_slice(fields);
+                hooks.hash_fields = Some((start, len));
+            }
+            entries.push((tag, hooks));
         }
         if entries.iter().all(|(_, h)| h.is_empty()) {
             return Self::Empty;
@@ -190,6 +207,8 @@ pub struct MaterializedProgram {
     packages: Vec<ThinPtr<PackageObject>>,
     classes: Vec<ThinPtr<ClassObject>>,
     class_hooks: ClassHooksIndex,
+    /// Field index lists that [`ClassHooks::hash_fields`] points into.
+    hash_hook_fields: Box<[u32]>,
     enums: Vec<ThinPtr<EnumObject>>,
     variants: Vec<ThinPtr<EnumVariantObject>>,
     interfaces: Vec<ThinPtr<InterfaceObject>>,
@@ -305,6 +324,14 @@ impl MaterializedProgram {
     #[inline]
     pub fn class_hooks(&self, tag: TypeTag) -> ClassHooks {
         self.class_hooks.get(tag)
+    }
+
+    /// The fields `hooks.hash` hands to `_hash_structural_default`, in order,
+    /// when that is all the hook does.
+    pub fn hash_hook_fields(&self, hooks: ClassHooks) -> Option<&[u32]> {
+        let (start, len) = hooks.hash_fields?;
+        self.hash_hook_fields
+            .get(start as usize..start as usize + len as usize)
     }
 
     pub fn enums(&self) -> &[ThinPtr<EnumObject>] {
@@ -1553,7 +1580,8 @@ pub unsafe fn materialize_static_metadata(
         })
         .collect();
 
-    let class_hooks = ClassHooksIndex::build(&class_ptrs);
+    let mut hash_hook_fields = Vec::new();
+    let class_hooks = ClassHooksIndex::build(&class_ptrs, &meta.classes, &mut hash_hook_fields);
 
     MaterializedProgram {
         arena,
@@ -1562,6 +1590,7 @@ pub unsafe fn materialize_static_metadata(
         packages: pkg_ptrs,
         classes: class_ptrs,
         class_hooks,
+        hash_hook_fields: hash_hook_fields.into_boxed_slice(),
         enums: enum_ptrs,
         variants: variant_ptrs,
         interfaces: iface_ptrs,
