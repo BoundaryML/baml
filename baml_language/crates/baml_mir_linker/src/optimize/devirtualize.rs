@@ -92,8 +92,11 @@ impl<'a> ImplIndex<'a> {
         self.func_metas.get(id.as_usize()).map(|m| &m.layout)
     }
 
-    /// Match a fully concrete class instantiation against `iface`, discharging
-    /// all generic parameter bounds on the rule.
+    /// The impl rule the runtime dispatches a call on `iface` to for a
+    /// receiver of type `concrete`, when exactly one rule applies (see
+    /// [`Self::resolve_unique_rule`]). Dispatch looks at the interface's type
+    /// arguments only: the associated-type bindings in `iface` are a static
+    /// fact about the call site, not part of the selection.
     pub(crate) fn resolve_rule(
         &self,
         concrete: &RealizedTy,
@@ -104,14 +107,67 @@ impl<'a> ImplIndex<'a> {
             .iter()
             .map(|t| RealizedTy::try_from(t.clone()).ok())
             .collect::<Option<_>>()?;
-        let req_assoc: Vec<(Name, RealizedTy)> = iface
-            .associated_types
-            .iter()
-            .map(|(n, t)| Some((n.clone(), RealizedTy::try_from(t.clone()).ok()?)))
-            .collect::<Option<_>>()?;
-        self.resolve_rule_realized(concrete, iface.name, &req_args, &req_assoc, 0)
+        self.resolve_unique_rule(concrete, iface.name, &req_args)
     }
 
+    /// The impl rule of `iface_id` the runtime selects for `concrete` and
+    /// `req_args`, when no other rule could be selected instead.
+    ///
+    /// The runtime (`RuntimeTypeContext::resolve_implements_rule`) takes the
+    /// first rule, in program order, whose pattern matches, whose interface
+    /// arguments match `req_args` and whose bounds hold; it does not look at
+    /// associated-type bindings. Its matcher accepts more than
+    /// [`match_template`] (it expands aliases, matches unions in any order and
+    /// compares by structural equivalence), and two rules can both apply where
+    /// the checker misses an overlap (a type alias inside an `implements`
+    /// pattern). So the answer is the rule that applies here, and only when
+    /// every other rule fails [`may_match`] on the pattern or an interface
+    /// argument: the runtime then selects it whatever the order.
+    pub(crate) fn resolve_unique_rule(
+        &self,
+        concrete: &RealizedTy,
+        iface_id: TypeDefId,
+        req_args: &[RealizedTy],
+    ) -> Option<(&'a ImplRule, Vec<RealizedTy>)> {
+        let mut found = None;
+        for &rule in self.by_interface.get(&iface_id)? {
+            if let Some(bound_args) = self.rule_applies(rule, concrete, req_args, &[], 0) {
+                if found.is_some() {
+                    return None;
+                }
+                found = Some((rule, bound_args));
+            } else if may_match(&rule.for_ty_pattern, concrete)
+                && rule
+                    .interface_args
+                    .iter()
+                    .zip(req_args)
+                    .all(|(pat, req)| may_match(pat, req))
+            {
+                return None;
+            }
+        }
+        found
+    }
+
+    /// Whether `rule`, instantiated at `bound_args`, binds every associated
+    /// type in `req_assoc` to the requested type.
+    fn assoc_bindings_hold(
+        rule: &ImplRule,
+        bound_args: &[RealizedTy],
+        req_assoc: &[(Name, RealizedTy)],
+    ) -> bool {
+        req_assoc.iter().all(|(req_name, req_ty)| {
+            rule.interface_assoc
+                .iter()
+                .find(|(n, _)| n == req_name)
+                .and_then(|(_, pat)| substitute_template_realized(pat, bound_args))
+                .is_some_and(|r| r == *req_ty)
+        })
+    }
+
+    /// Whether some impl rule of `iface_id` gives `concrete` the interface
+    /// with `req_args` and `req_assoc`. The first applicable rule answers;
+    /// this is an existence question, used for bounds and subtyping.
     pub(crate) fn resolve_rule_realized(
         &self,
         concrete: &RealizedTy,
@@ -123,62 +179,54 @@ impl<'a> ImplIndex<'a> {
         if depth >= MAX_BOUND_DEPTH {
             return None;
         }
-        let candidates = self.by_interface.get(&iface_id)?;
-        for &rule in candidates {
-            let slot_count = rule.generic_arity.max(rule.generic_param_bounds.len());
-            let mut bindings: Vec<Option<RealizedTy>> = vec![None; slot_count];
-            if !match_template(&rule.for_ty_pattern, concrete, &mut bindings) {
-                continue;
-            }
-            if rule.interface_args.len() != req_args.len() {
-                continue;
-            }
-            if bindings.iter().any(Option::is_none) && !req_args.is_empty() {
-                let mut ok = true;
-                for (pat, actual) in rule.interface_args.iter().zip(req_args) {
-                    if !match_template(pat, actual, &mut bindings) {
-                        ok = false;
-                        break;
-                    }
-                }
-                if !ok {
-                    continue;
-                }
-            }
-            let Some(bound_args): Option<Vec<RealizedTy>> = bindings.into_iter().collect() else {
-                continue;
-            };
+        self.by_interface.get(&iface_id)?.iter().find_map(|&rule| {
+            self.rule_applies(rule, concrete, req_args, req_assoc, depth)
+                .map(|bound_args| (rule, bound_args))
+        })
+    }
 
-            // Verify requested interface generic args match the instantiated rule.
-            if !req_args.is_empty() {
-                let args_match = rule.interface_args.iter().zip(req_args).all(|(pat, req)| {
-                    substitute_template_realized(pat, &bound_args).is_some_and(|r| r == *req)
-                });
-                if !args_match {
-                    continue;
-                }
-            }
-
-            // Verify requested associated-type bindings match.
-            let assoc_match = req_assoc.iter().all(|(req_name, req_ty)| {
-                rule.interface_assoc
-                    .iter()
-                    .find(|(n, _)| n == req_name)
-                    .and_then(|(_, pat)| substitute_template_realized(pat, &bound_args))
-                    .is_some_and(|r| r == *req_ty)
-            });
-            if !assoc_match {
-                continue;
-            }
-
-            // Discharge all generic parameter bounds on the rule.
-            if !self.discharge_bounds(rule, &bound_args, depth) {
-                continue;
-            }
-
-            return Some((rule, bound_args));
+    /// The rule's type parameters when `rule` gives `concrete` the interface
+    /// with `req_args` and `req_assoc`, with every bound discharged.
+    fn rule_applies(
+        &self,
+        rule: &ImplRule,
+        concrete: &RealizedTy,
+        req_args: &[RealizedTy],
+        req_assoc: &[(Name, RealizedTy)],
+        depth: usize,
+    ) -> Option<Vec<RealizedTy>> {
+        let slot_count = rule.generic_arity.max(rule.generic_param_bounds.len());
+        let mut bindings: Vec<Option<RealizedTy>> = vec![None; slot_count];
+        if !match_template(&rule.for_ty_pattern, concrete, &mut bindings) {
+            return None;
         }
-        None
+        if rule.interface_args.len() != req_args.len() {
+            return None;
+        }
+        if bindings.iter().any(Option::is_none) && !req_args.is_empty() {
+            for (pat, actual) in rule.interface_args.iter().zip(req_args) {
+                if !match_template(pat, actual, &mut bindings) {
+                    return None;
+                }
+            }
+        }
+        let bound_args: Vec<RealizedTy> = bindings.into_iter().collect::<Option<_>>()?;
+
+        // Verify requested interface generic args match the instantiated rule.
+        if !req_args.is_empty() {
+            let args_match = rule.interface_args.iter().zip(req_args).all(|(pat, req)| {
+                substitute_template_realized(pat, &bound_args).is_some_and(|r| r == *req)
+            });
+            if !args_match {
+                return None;
+            }
+        }
+        if !Self::assoc_bindings_hold(rule, &bound_args, req_assoc) {
+            return None;
+        }
+        // Discharge all generic parameter bounds on the rule.
+        self.discharge_bounds(rule, &bound_args, depth)
+            .then_some(bound_args)
     }
 
     fn discharge_bounds(&self, rule: &ImplRule, bound_args: &[RealizedTy], depth: usize) -> bool {
@@ -237,18 +285,20 @@ impl<'a> ImplIndex<'a> {
         true
     }
 
-    /// Attempt to reduce a ground associated-type projection
-    /// `(base as iface).member` via `program.impl_rules`.
+    /// Reduce the ground associated-type projection `(base as iface).member`
+    /// to the type the runtime gives it: `TyTemplate::substitute` asks
+    /// `RuntimeTypeContext::project`, which selects the rule for `base` and
+    /// `iface_args` (associated-type bindings on the interface play no part)
+    /// and instantiates that rule's binding for `member`. `None` when no
+    /// single rule applies or the binding is not concrete.
     pub(crate) fn reduce_projection(
         &self,
         base: &RealizedTy,
         iface_id: TypeDefId,
         iface_args: &[RealizedTy],
-        iface_assoc: &[(Name, RealizedTy)],
         member: &Name,
     ) -> Option<RealizedTy> {
-        let (rule, bound_args) =
-            self.resolve_rule_realized(base, iface_id, iface_args, iface_assoc, 0)?;
+        let (rule, bound_args) = self.resolve_unique_rule(base, iface_id, iface_args)?;
         let (_, assoc_tmpl) = rule.interface_assoc.iter().find(|(n, _)| n == member)?;
         substitute_template_realized(assoc_tmpl, &bound_args)
     }
@@ -298,6 +348,11 @@ impl<'a> ImplIndex<'a> {
     }
 
     /// Resolve the physical class field slot for an interface field access.
+    ///
+    /// The runtime (`RuntimeTypeContext::resolve_rule_for_field`) reads the
+    /// field links of the first rule whose pattern matches the receiver,
+    /// whatever the interface arguments and bounds. This takes the rule whose
+    /// pattern matches when no other rule's pattern [`may_match`].
     pub(crate) fn resolve_field_slot(
         &self,
         class: &KnownClass,
@@ -306,7 +361,21 @@ impl<'a> ImplIndex<'a> {
         field: &Name,
     ) -> Option<usize> {
         let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
-        let (rule, _) = self.resolve_rule(&concrete, iface)?;
+        let mut rule = None;
+        for &candidate in self.by_interface.get(&iface.name)? {
+            let slots = candidate
+                .generic_arity
+                .max(candidate.generic_param_bounds.len());
+            if match_template(&candidate.for_ty_pattern, &concrete, &mut vec![None; slots]) {
+                if rule.is_some() {
+                    return None;
+                }
+                rule = Some(candidate);
+            } else if may_match(&candidate.for_ty_pattern, &concrete) {
+                return None;
+            }
+        }
+        let rule = rule?;
 
         // Verify the interface declaration's field_index matches `field` when present.
         if let Some((_, td)) = self.type_defs.get(iface.name.as_usize())
@@ -748,6 +817,69 @@ fn only_class(body: &MirFunctionBody, arity: usize, mut local: Local) -> Option<
         return concrete_class_from_rvalue(value);
     }
     None
+}
+
+/// Whether the runtime's pattern match (`RuntimeTypeContext::match_template`)
+/// could accept `concrete` for `pattern`. `false` only where it cannot: two
+/// classes or enums with different heads, two of the structural kinds below
+/// with different shapes, or a pattern and a concrete type of different plain
+/// kinds. Anything else (an alias, a union, a literal, a function, an
+/// interface, a repeated type parameter) counts as a possible match.
+fn may_match(pattern: &TyTemplate, concrete: &RealizedTy) -> bool {
+    match (pattern, concrete) {
+        (TyTemplate::TypeArgRef(_), _) | (_, RealizedTy::TypeAlias(_)) => true,
+        (TyTemplate::Class(p_id, p_args), RealizedTy::Class(c_id, c_args)) => {
+            p_id == c_id
+                && p_args.len() == c_args.len()
+                && p_args
+                    .iter()
+                    .zip(c_args.iter())
+                    .all(|(p, c)| may_match(p, c))
+        }
+        (TyTemplate::List(p), RealizedTy::List(c)) => may_match(p, c),
+        (TyTemplate::Map { key: pk, value: pv }, RealizedTy::Map { key: ck, value: cv }) => {
+            may_match(pk, ck) && may_match(pv, cv)
+        }
+        (TyTemplate::Tuple(ps), RealizedTy::Tuple(cs)) => {
+            ps.len() == cs.len() && ps.iter().zip(cs.iter()).all(|(p, c)| may_match(p, c))
+        }
+        (TyTemplate::Future(pv, pe), RealizedTy::Future(cv, ce)) => {
+            may_match(pv, cv) && may_match(pe, ce)
+        }
+        (TyTemplate::Enum(p_id), RealizedTy::Enum(c_id)) => p_id == c_id,
+        (
+            TyTemplate::Class(..)
+            | TyTemplate::Enum(_)
+            | TyTemplate::List(_)
+            | TyTemplate::Map { .. }
+            | TyTemplate::Tuple(_)
+            | TyTemplate::Future(..),
+            c,
+        ) => !is_plain_kind(c),
+        _ => RealizedTy::try_from(pattern.clone()).map_or(true, |ground| {
+            ground == *concrete || !(is_plain_kind(&ground) && is_plain_kind(concrete))
+        }),
+    }
+}
+
+/// Kinds the runtime matcher only ever matches against the same kind.
+fn is_plain_kind(ty: &RealizedTy) -> bool {
+    matches!(
+        ty,
+        RealizedTy::Null
+            | RealizedTy::Bool
+            | RealizedTy::Int
+            | RealizedTy::Float
+            | RealizedTy::String
+            | RealizedTy::Uint8Array
+            | RealizedTy::Bigint
+            | RealizedTy::Class(..)
+            | RealizedTy::Enum(_)
+            | RealizedTy::List(_)
+            | RealizedTy::Map { .. }
+            | RealizedTy::Tuple(_)
+            | RealizedTy::Future(..)
+    )
 }
 
 /// Match a `TyTemplate` pattern against a concrete `RealizedTy`, binding
