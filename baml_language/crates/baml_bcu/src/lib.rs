@@ -37,6 +37,4 @@ pub use module::{
     LocalFunc, LocalGlobal, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
     LocalTypeDecl, LocalTypeDef, RustClassMeta, WellKnownType,
 };
-pub use validate::{
-    BcuValidationError, Bounds, IdSpace, Locality, Validator, validate_local_tables,
-};
+pub use validate::{BcuValidationError, Bounds, IdSpace, validate_local_tables};

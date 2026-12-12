@@ -203,7 +203,7 @@ type Flow = ControlFlow<BcuValidationError>;
 
 /// Whether an id must be one the space defines itself.
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub enum Locality {
+enum Locality {
     Any,
     Local,
 }
@@ -227,7 +227,7 @@ struct BodyScope {
 /// a declaration or MIR body refers to is in bounds for its space, that inline
 /// scopes are acyclic, heap ops have their arity, and function constants name
 /// functions of the right kind.
-pub struct Validator<'s, S: ?Sized> {
+struct Validator<'s, S: ?Sized> {
     space: &'s S,
     context: String,
     function: FunctionScope,
@@ -237,7 +237,7 @@ pub struct Validator<'s, S: ?Sized> {
 }
 
 impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
-    pub fn new(space: &'s S) -> Self {
+    fn new(space: &'s S) -> Self {
         Self {
             space,
             context: String::new(),
@@ -248,7 +248,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
     }
 
     /// Run `walk`, naming the declaration it checks `context` in errors.
-    pub fn check(
+    fn check(
         &mut self,
         context: impl Into<String>,
         walk: impl FnOnce(&mut Self) -> Flow,
@@ -278,7 +278,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         }
     }
 
-    pub fn type_def(&self, id: TypeDefId) -> Flow {
+    fn type_def(&self, id: TypeDefId) -> Flow {
         let len = self.space.type_defs().len;
         self.within(id.as_usize(), len, |context| {
             BcuValidationError::TypeDefOutOfBounds {
@@ -289,7 +289,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         })
     }
 
-    pub fn global(&self, id: GlobalId, locality: Locality) -> Flow {
+    fn global(&self, id: GlobalId, locality: Locality) -> Flow {
         let Bounds { local, len } = self.space.globals();
         self.within(id.as_usize(), len, |context| {
             BcuValidationError::GlobalOutOfBounds {
@@ -310,7 +310,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         ControlFlow::Continue(())
     }
 
-    pub fn func(&self, id: FuncId, locality: Locality) -> Flow {
+    fn func(&self, id: FuncId, locality: Locality) -> Flow {
         let Bounds { local, len } = self.space.funcs();
         self.within(id.as_usize(), len, |context| {
             BcuValidationError::FuncOutOfBounds {
@@ -331,7 +331,7 @@ impl<'s, S: IdSpace + ?Sized> Validator<'s, S> {
         ControlFlow::Continue(())
     }
 
-    pub fn file(&self, id: BcuFileId) -> Flow {
+    fn file(&self, id: BcuFileId) -> Flow {
         let len = self.space.files();
         self.within(id.as_usize(), len, |context| {
             BcuValidationError::FileOutOfBounds {
