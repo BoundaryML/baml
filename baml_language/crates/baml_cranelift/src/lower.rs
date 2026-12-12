@@ -1172,13 +1172,9 @@ fn emit_bytes_set(
         .ins()
         .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
     let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-    let before = ns.ins().atomic_rmw(
-        types::I8,
-        mem.with_acquire(true),
-        AtomicRmwOp::Or,
-        flags_addr,
-        lock_bit,
-    );
+    let before = ns
+        .ins()
+        .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
     let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
     ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -1217,24 +1213,14 @@ fn emit_bytes_set(
     let byte8 = ns.ins().ireduce(types::I8, byte);
     ns.ins().atomic_store(mem, byte8, byte_addr);
     let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-    ns.ins().atomic_rmw(
-        types::I8,
-        mem.with_release(true),
-        AtomicRmwOp::And,
-        flags_addr,
-        unlock_mask,
-    );
+    ns.ins()
+        .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
     ns.ins().jump(done_bb, &[]);
 
     ns.switch_to_block(unlock_slow_bb);
     let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-    ns.ins().atomic_rmw(
-        types::I8,
-        mem.with_release(true),
-        AtomicRmwOp::And,
-        flags_addr,
-        unlock_mask,
-    );
+    ns.ins()
+        .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
     ns.ins().jump(slow_bb, &[]);
 }
 
