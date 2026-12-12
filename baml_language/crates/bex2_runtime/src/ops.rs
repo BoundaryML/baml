@@ -1771,17 +1771,33 @@ pub unsafe fn array_push(w: &mut OSWorker, arr: Value, val: Value) -> i64 {
             };
             let v = w.get_root(r_val);
             let new_len = cur_len + 1;
-            let no_gc = w.no_gc();
+            // The new storage is reachable only from this worker's roots
+            // until the publication below, so the copy is plain stores: no
+            // other thread can read a slot of it before then, and the
+            // publication store orders every slot before the new pointer.
+            // Each copied value is the one read from the old storage, so a
+            // reader that finds an object through the new storage also sees
+            // that object's initialization, as it did through the old one.
+            // Storage outside the nursery has clean cards unless something
+            // dirtied them, so the copied range is dirtied once when any
+            // slot holds an object, which covers every card the per-slot
+            // barrier would have dirtied.
             unsafe {
                 let dst = array_storage_data_ptr(prealloc_raw);
+                let mut has_object = v.is_object();
                 if cur_len > 0 {
                     let src = array_storage_data_ptr(cur_st.addr().as_ptr().cast::<u8>());
                     for i in 0..cur_len {
-                        w.heap()
-                            .store_slot(no_gc, &*dst.add(i), (*src.add(i)).get_relaxed());
+                        let x = (*src.add(i)).get_relaxed();
+                        has_object |= x.is_object();
+                        (*dst.add(i)).as_ptr().write(x);
                     }
                 }
-                w.heap().store_slot(no_gc, &*dst.add(cur_len), v);
+                (*dst.add(cur_len)).as_ptr().write(v);
+                if has_object && !w.heap().in_nursery(dst as usize) {
+                    w.heap()
+                        .dirty_card_range(dst as usize, new_len * size_of::<Value>());
+                }
                 publish_array_len_and_storage(w, obj, new_len, prealloc);
                 unlock_container(obj);
             }
