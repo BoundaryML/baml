@@ -4787,8 +4787,9 @@ unsafe fn try_fill_direct_impl_frame_args(
 ///
 /// Returns null (with `w.has_exception() == true`) if no implementation exists.
 ///
-/// A resolution on a class instance, an array or a map is remembered per worker (see
-/// `WorkerRuntimeHeader::virtual_cache`) and answered from there next time:
+/// A resolution on a primitive, a class instance, an array or a map is
+/// remembered per worker (see `WorkerRuntimeHeader::virtual_cache`) and
+/// answered from there next time:
 ///
 /// - What is cached is a pure function of the key. Resolution reads the
 ///   receiver's type (its class and the type objects in its type-argument
@@ -4907,12 +4908,20 @@ const VIRTUAL_CACHE_KEY_WORDS: usize = 16;
 const VIRTUAL_CACHE_LIMIT: usize = 4096;
 
 /// Writes the cache key of a virtual call into `key` and returns its length,
-/// when the receiver's type is a class with a static type tag, an array or a
-/// map, and every type argument it carries and every interface type argument
-/// is a type object. The receiver part is the class's address followed by the
+/// when the receiver's type is a primitive, a class with a static type tag,
+/// an array or a map, and every type argument it carries and every interface
+/// type argument is a type object. The receiver part is [`PRIMITIVE_RECEIVER`]
+/// and the primitive's sentinel type, or the class's address followed by the
 /// type objects in the instance's type-argument slots, or [`ARRAY_RECEIVER`]
 /// and the element type, or [`MAP_RECEIVER`] and the key and value types:
 /// everything `value_concrete_ty` and the frame fill read from the receiver.
+///
+/// A primitive receiver (`null`, `bool`, `int`, `float`, a string, a
+/// `uint8array`, a `bigint` or a `type`) contributes only its kind: for these
+/// `value_concrete_ty` returns a fixed type with no arguments, the frame fill
+/// reads the receiver only through `sentinel_type_val_for_value` (the same
+/// sentinel as in the key) or a layout test that a primitive never passes, and
+/// no rule pattern can see the value itself.
 #[allow(clippy::too_many_arguments)]
 unsafe fn virtual_cache_key(
     w: &OSWorker,
@@ -4932,8 +4941,8 @@ unsafe fn virtual_cache_key(
         len += 1;
         Some(())
     };
-    match unsafe { value_layout(receiver) }? {
-        ObjectLayout::Instance => {
+    match unsafe { value_layout(receiver) } {
+        Some(ObjectLayout::Instance) => {
             let inst =
                 unsafe { ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(raw.cast())) };
             let inst_ref = unsafe { inst.as_ref() };
@@ -4950,18 +4959,22 @@ unsafe fn virtual_cache_key(
                 push(crate::reflect::type_val_to_ptr(arg)?.addr().as_ptr() as usize)?;
             }
         }
-        ObjectLayout::Array => {
+        Some(ObjectLayout::Array) => {
             let arr = raw.cast::<ArrayObject>();
             push(ARRAY_RECEIVER)?;
             push(unsafe { (*arr).ty }.addr().as_ptr() as usize)?;
         }
-        ObjectLayout::Map => {
+        Some(ObjectLayout::Map) => {
             let map = raw.cast::<MapObject>();
             push(MAP_RECEIVER)?;
             push(unsafe { (*map).key_ty }.addr().as_ptr() as usize)?;
             push(unsafe { (*map).value_ty }.addr().as_ptr() as usize)?;
         }
-        _ => return None,
+        _ => {
+            let self_ty = unsafe { sentinel_type_val_for_value(w.sentinels(), receiver) }?;
+            push(PRIMITIVE_RECEIVER)?;
+            push(crate::reflect::type_val_to_ptr(self_ty)?.addr().as_ptr() as usize)?;
+        }
     }
     for i in 0..n_iface_args {
         let arg = unsafe { *iface_type_args.add(i) };
@@ -4979,6 +4992,9 @@ unsafe fn virtual_cache_key(
 const ARRAY_RECEIVER: usize = 1;
 /// Stands for a map receiver in a virtual-call cache key.
 const MAP_RECEIVER: usize = 2;
+/// Stands for a primitive receiver in a virtual-call cache key; the next word
+/// is its sentinel type object.
+const PRIMITIVE_RECEIVER: usize = 3;
 
 #[allow(clippy::too_many_arguments)]
 unsafe fn resolve_virtual_uncached(
