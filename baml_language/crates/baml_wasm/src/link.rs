@@ -39,6 +39,8 @@ mod parse;
 mod relocs;
 mod report;
 
+use std::fmt;
+
 pub use info::{
     FuncSig, GlobalSig, RuntimeImportMismatch, RuntimeModuleInfo, check_runtime_imports,
     format_import_mismatches, runtime_import_signature,
@@ -46,8 +48,6 @@ pub use info::{
 pub use merge::{link, link_with_report};
 pub use relocs::WEAK_MARKER;
 pub use report::{DataEntry, FuncEntry, LinkReport, Node, Reason};
-
-use std::fmt;
 
 /// Which input a problem was found in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

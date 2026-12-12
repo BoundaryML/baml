@@ -14,7 +14,7 @@
 //!    the call, the status checks, and reloads, and adds the prologue, the
 //!    resume dispatch, the resume landings, and the shared unwind exit.
 //!
-//! The result is a [`PlannedFunction`]: a CFG whose terminators are plain
+//! The result is a `PlannedFunction`: a CFG whose terminators are plain
 //! jumps, ready for [`crate::structure`].
 
 use wasm_encoder::{Instruction, MemArg, ValType};

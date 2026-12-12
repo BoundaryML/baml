@@ -20,9 +20,9 @@
 )]
 
 pub mod alloc_abi;
-pub mod dynamic;
 #[cfg(not(stackless))]
 pub mod cli_entry;
+pub mod dynamic;
 #[cfg(stackless)]
 pub mod embed;
 pub mod json;

@@ -227,7 +227,10 @@ impl<'a> FnCx<'_, 'a> {
         self.assign_val(res, v);
         self.goto(merge);
         self.switch_to(slow);
-        let v = self.rt_out_check(RtImport::ArrayGet, &[A::W, A::V(arr), A::I64(Operand::Local(idx))])?;
+        let v = self.rt_out_check(
+            RtImport::ArrayGet,
+            &[A::W, A::V(arr), A::I64(Operand::Local(idx))],
+        )?;
         self.assign_val(res, v);
         self.goto(merge);
         self.switch_to(merge);
@@ -319,7 +322,8 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     IndexKind::Map => {
                         let k = self.read_local_boxed(*index);
-                        let _ = self.resumable_op(RtImport::MapSet, &[A::W, A::V(bv), A::V(k), A::V(v)])?;
+                        let _ = self
+                            .resumable_op(RtImport::MapSet, &[A::W, A::V(bv), A::V(k), A::V(v)])?;
                     }
                 }
             }
@@ -392,10 +396,15 @@ impl<'a> FnCx<'_, 'a> {
                     .collect();
                 if runtime_alloc {
                     let cp = self.class_ptr(*class)?;
-                    let inst = self.rt_out(RtImport::AllocInstance, &[A::W, A::P(Operand::Local(cp))])?;
+                    let inst =
+                        self.rt_out(RtImport::AllocInstance, &[A::W, A::P(Operand::Local(cp))])?;
                     let p = self.derived_ptr(inst);
                     for (i, s) in slots.iter().enumerate() {
-                        self.store_val_barrier(p, u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE), *s);
+                        self.store_val_barrier(
+                            p,
+                            u32_of(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE),
+                            *s,
+                        );
                     }
                     return Ok(inst);
                 }
@@ -403,10 +412,16 @@ impl<'a> FnCx<'_, 'a> {
                 let raw = self.new_derived();
                 let cur = self.new_i32();
                 self.worker();
-                self.i(I::I32Load(mem(u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET), 2)));
+                self.i(I::I32Load(mem(
+                    u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                    2,
+                )));
                 self.set(cur);
                 self.worker();
-                self.i(I::I32Load(mem(u32_of(OS_WORKER_ALLOCATION_LIMIT_OFFSET), 2)));
+                self.i(I::I32Load(mem(
+                    u32_of(OS_WORKER_ALLOCATION_LIMIT_OFFSET),
+                    2,
+                )));
                 self.get(cur);
                 self.i(I::I32Sub);
                 self.i32c(len32(size));
@@ -420,7 +435,10 @@ impl<'a> FnCx<'_, 'a> {
                 self.get(cur);
                 self.i32c(len32(size));
                 self.i(I::I32Add);
-                self.i(I::I32Store(mem(u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET), 2)));
+                self.i(I::I32Store(mem(
+                    u32_of(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
+                    2,
+                )));
                 self.get(cur);
                 self.set(raw);
                 self.goto(done);
@@ -469,7 +487,12 @@ impl<'a> FnCx<'_, 'a> {
                 let ts = self.val_slice(&tys);
                 self.rt_out(
                     RtImport::AllocTuple,
-                    &[A::W, A::P(es), A::P(ts), A::P(Operand::I32(len32(elems.len())))],
+                    &[
+                        A::W,
+                        A::P(es),
+                        A::P(ts),
+                        A::P(Operand::I32(len32(elems.len()))),
+                    ],
                 )
             }
             AggregateKind::Array => {

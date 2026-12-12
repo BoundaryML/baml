@@ -2,8 +2,8 @@
 //! exception transfer.
 
 use baml_bcu::mir::{
-    BlockId as MirBlockId, CellId, IntrinsicOp, Landing, Local, MirFunctionBody, Place, Rvalue,
-    RuntimeTy, StatementKind, Terminator as MirTerminator,
+    BlockId as MirBlockId, CellId, IntrinsicOp, Landing, Local, MirFunctionBody, Place, RuntimeTy,
+    Rvalue, StatementKind, Terminator as MirTerminator,
 };
 use baml_native_plan::{
     patterns::match_plain_spawn,
@@ -380,7 +380,10 @@ impl FnCx<'_, '_> {
         self.store_val_plain(base, off, v);
         // card = card_table_bias + ((base + off) >> CARD_SHIFT); *card = 0.
         self.worker();
-        self.i(I::I32Load(mem(u32_of(bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET), 2)));
+        self.i(I::I32Load(mem(
+            u32_of(bex2_abi::OS_WORKER_CARD_TABLE_BIAS_OFFSET),
+            2,
+        )));
         self.get(base);
         if off != 0 {
             self.i32c(off.cast_signed());
@@ -685,10 +688,7 @@ impl FnCx<'_, '_> {
 }
 
 /// Lowers one compiled function.
-pub(crate) fn lower_function<'a>(
-    m: &mut ModCx<'a>,
-    spec: &'a CompiledFuncSpec,
-) -> R<Function> {
+pub(crate) fn lower_function<'a>(m: &mut ModCx<'a>, spec: &'a CompiledFuncSpec) -> R<Function> {
     let body = spec.mir_body(m.program);
     let fid = m.internal[spec.id.as_usize()];
     let f = m.mb.new_function(fid);
@@ -931,7 +931,9 @@ impl FnCx<'_, '_> {
                         A::W,
                         A::V(recv),
                         A::P(ip),
-                        A::I32(Operand::I32(i32::try_from(*field_index).unwrap_or(i32::MAX))),
+                        A::I32(Operand::I32(
+                            i32::try_from(*field_index).unwrap_or(i32::MAX),
+                        )),
                         A::V(v),
                     ],
                 )?;
@@ -974,7 +976,10 @@ impl FnCx<'_, '_> {
     /// `worker.globals_ptr` as a derived `i32`.
     pub(crate) fn globals_ptr(&mut self) -> LocalId {
         self.worker();
-        self.i(I::I32Load(mem(u32_of(bex2_abi::OS_WORKER_GLOBALS_PTR_OFFSET), 2)));
+        self.i(I::I32Load(mem(
+            u32_of(bex2_abi::OS_WORKER_GLOBALS_PTR_OFFSET),
+            2,
+        )));
         self.pop_derived()
     }
 

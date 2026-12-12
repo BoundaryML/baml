@@ -463,8 +463,7 @@ impl PackArgs {
         };
         // A program that reaches `reflect.Package.compile` carries its host
         // image and needs a runtime module that contains the compiler.
-        let host_image =
-            host_image.filter(|_| baml_wasm::reaches_runtime_compile(&linked, &roots));
+        let host_image = host_image.filter(|_| baml_wasm::reaches_runtime_compile(&linked, &roots));
         let flavor = self.wasm_flavor.unwrap_or(if host_image.is_some() {
             pack_wasm::WasmFlavor::Compiler
         } else {
@@ -846,12 +845,12 @@ impl PackArgs {
             {
                 return Ok(None);
             }
-            let image = baml_native_compile::HostImage::build(
-                world,
-                crate::project_session::CLI_OPT_LEVEL,
-            )
-            .and_then(|image| image.to_compressed_bytes())
-            .map_err(|e| anyhow!("failed to build the host image for runtime compilation: {e}"))?;
+            let image =
+                baml_native_compile::HostImage::build(world, crate::project_session::CLI_OPT_LEVEL)
+                    .and_then(|image| image.to_compressed_bytes())
+                    .map_err(|e| {
+                        anyhow!("failed to build the host image for runtime compilation: {e}")
+                    })?;
             Ok(Some(image))
         };
         if let Some(file) = self.file.as_deref() {

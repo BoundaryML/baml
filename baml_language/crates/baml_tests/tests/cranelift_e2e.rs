@@ -5840,8 +5840,7 @@ fn e2e_static_metadata_fidelity_from_real_baml() {
 
     use baml_type::{HeadDisplay, StructuralInterface, TyTemplate};
     use bex2_abi::{StaticProgramMetadata, StaticRuntimeTables};
-    use bex2_heap_types::Word64;
-    use bex2_heap_types::{Object, TypeHead, Value};
+    use bex2_heap_types::{Object, TypeHead, Value, Word64};
 
     let src = r#"
 /// A generic box container.

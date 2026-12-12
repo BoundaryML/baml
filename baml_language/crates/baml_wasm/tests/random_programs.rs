@@ -44,7 +44,11 @@ fn check(programs: &[(u64, Program)], stress: &[bool]) -> usize {
             continue;
         }
         let module = lower(p);
-        assert_eq!(lower(p).bytes, module.bytes, "seed {seed}: output is not deterministic");
+        assert_eq!(
+            lower(p).bytes,
+            module.bytes,
+            "seed {seed}: output is not deterministic"
+        );
         for &gc_stress in stress {
             cases.push(Case {
                 module: module.clone(),

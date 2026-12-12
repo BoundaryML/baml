@@ -88,8 +88,8 @@ pub struct DataEntry {
     pub live: bool,
 }
 
-/// What a link kept, how large it is, and why. See the [module
-/// documentation](self).
+/// What a link kept, how large it is, and why. See the module
+/// documentation.
 #[derive(Clone, Debug)]
 pub struct LinkReport {
     /// Every function in the linker's unified index space: runtime imports

@@ -182,7 +182,11 @@ fn compile_and_emit(
         },
     )
     .map_err(|d| {
-        let errors: Vec<_> = d.iter().filter(|d| d.is_error()).map(|d| d.code.clone()).collect();
+        let errors: Vec<_> = d
+            .iter()
+            .filter(|d| d.is_error())
+            .map(|d| d.code.clone())
+            .collect();
         format!("front end: {errors:?}")
     })?;
     let (obj, _) = emit(&compiled)?;
@@ -312,11 +316,7 @@ fn extract_compile_sources(text: &str) -> Vec<CompileCall> {
                 break;
             };
             let key = before[..colon].trim_end();
-            let path = key
-                .rsplit('"')
-                .nth(1)
-                .unwrap_or("file.baml")
-                .to_owned();
+            let path = key.rsplit('"').nth(1).unwrap_or("file.baml").to_owned();
             let after = &c[k + 1..];
             let Some(close) = after.find('`') else {
                 break;
@@ -378,7 +378,10 @@ fn corpus_package_compile_sources_pass_the_pipeline() {
             let (image, packages) = match &alias {
                 None => (&stdlib, vec![]),
                 Some(alias) => match own_host.get_or_init(|| host_image(&text, &[])) {
-                    Ok(image) => (image, vec![(alias.clone(), PackageRef::Host(image.root().raw()))]),
+                    Ok(image) => (
+                        image,
+                        vec![(alias.clone(), PackageRef::Host(image.root().raw()))],
+                    ),
                     Err(_) => {
                         skipped_mounts += 1;
                         continue;
@@ -386,8 +389,10 @@ fn corpus_package_compile_sources_pass_the_pipeline() {
                 },
             };
             attempted += 1;
-            let refs: Vec<(&str, &str)> =
-                sources.iter().map(|(p, t)| (p.as_str(), t.as_str())).collect();
+            let refs: Vec<(&str, &str)> = sources
+                .iter()
+                .map(|(p, t)| (p.as_str(), t.as_str()))
+                .collect();
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 compile_and_emit(image, &refs, packages)
             }));
@@ -396,7 +401,10 @@ fn corpus_package_compile_sources_pass_the_pipeline() {
                 Ok(Err(e)) if e.starts_with("front end") => front_end_rejected += 1,
                 Ok(Err(e)) => {
                     let key: String = e.chars().take(80).collect();
-                    failures.entry(key).or_default().push(format!("{label}#{i}"));
+                    failures
+                        .entry(key)
+                        .or_default()
+                        .push(format!("{label}#{i}"));
                 }
                 Err(_) => failures
                     .entry("PANIC".to_owned())
@@ -411,7 +419,11 @@ fn corpus_package_compile_sources_pass_the_pipeline() {
          {skipped_mounts} skipped: their mounting file does not check standalone) =="
     );
     for (k, v) in &failures {
-        println!("-- {} x {k}: {:?}", v.len(), v.iter().take(4).collect::<Vec<_>>());
+        println!(
+            "-- {} x {k}: {:?}",
+            v.len(),
+            v.iter().take(4).collect::<Vec<_>>()
+        );
     }
     assert!(
         !failures.contains_key("PANIC"),
@@ -434,7 +446,10 @@ function main() -> bool {
   pkg.find_class("root.Ready") != null
 }
 "#;
-    for (source, expect_image) in [(calls_compile, true), ("function main() -> int { 1 }", false)] {
+    for (source, expect_image) in [
+        (calls_compile, true),
+        ("function main() -> int { 1 }", false),
+    ] {
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
         let app = db
@@ -478,12 +493,16 @@ function main() -> bool {
         let desc = ProgramDescriptor::from_words(&words).expect("v2");
         assert!(desc.flags & bex2_abi::PD_FLAG_CAN_COMPILE != 0);
         assert_eq!(desc.flags & PD_FLAG_DYNAMIC, 0);
-        let image = data_at(&obj.bytes, desc.host_image_addr, desc.host_image_len as usize)
-            .expect("image in a data segment");
+        let image = data_at(
+            &obj.bytes,
+            desc.host_image_addr,
+            desc.host_image_len as usize,
+        )
+        .expect("image in a data segment");
         let decoded = HostImage::from_bytes(&image).expect("decodes");
         assert!(decoded.packages().len() > 1);
-        let keys = data_at(&obj.bytes, desc.link_keys_addr, desc.link_keys_len as usize)
-            .expect("keys");
+        let keys =
+            data_at(&obj.bytes, desc.link_keys_addr, desc.link_keys_len as usize).expect("keys");
         let keys: StaticLinkKeys = borsh::from_slice(&keys).expect("link keys");
         assert_eq!(keys.packages.len(), program.packages.len());
     }

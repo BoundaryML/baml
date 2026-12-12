@@ -25,7 +25,11 @@ impl FnCx<'_, '_> {
         args.get(i).copied().ok_or_else(|| {
             self.unsupported(
                 &format!("HeapOp({op})"),
-                format!("expected at least {} argument(s), got {}", i + 1, args.len()),
+                format!(
+                    "expected at least {} argument(s), got {}",
+                    i + 1,
+                    args.len()
+                ),
             )
         })
     }
@@ -88,8 +92,12 @@ impl FnCx<'_, '_> {
                         self.int_box(l)
                     }
                     PureHeapOp::FutureState => {
-                        let e = self.optional_enum_ptr(self.m.reach.concurrency_types.future_state_enum);
-                        self.rt_out(RtImport::FutureState, &[A::W, A::P(Operand::Local(e)), A::V(a0)])?
+                        let e = self
+                            .optional_enum_ptr(self.m.reach.concurrency_types.future_state_enum);
+                        self.rt_out(
+                            RtImport::FutureState,
+                            &[A::W, A::P(Operand::Local(e)), A::V(a0)],
+                        )?
                     }
                     PureHeapOp::FutureId => {
                         let l = scalar(self, RtImport::FutureId);
@@ -133,8 +141,10 @@ impl FnCx<'_, '_> {
                 let n = sub.name();
                 match sub {
                     AllocHeapOp::CancelTokenNew => {
-                        let c = self.optional_class_ptr(self.m.reach.concurrency_types.cancel_token_class);
-                        return self.rt_out(RtImport::CancelTokenNew, &[A::W, A::P(Operand::Local(c))]);
+                        let c = self
+                            .optional_class_ptr(self.m.reach.concurrency_types.cancel_token_class);
+                        return self
+                            .rt_out(RtImport::CancelTokenNew, &[A::W, A::P(Operand::Local(c))]);
                     }
                     AllocHeapOp::ArrayFilled => {
                         let len = self.heap_pay(n, args, 0)?;
@@ -164,17 +174,27 @@ impl FnCx<'_, '_> {
                 }
                 let a0 = self.heap_arg(n, args, 0)?;
                 match sub {
-                    AllocHeapOp::StringChars => self.rt_out(RtImport::StringChars, &[A::W, A::V(a0)]),
-                    AllocHeapOp::StringToUtf8 => self.rt_out(RtImport::StringToUtf8, &[A::W, A::V(a0)]),
-                    AllocHeapOp::ArrayReverse => self.rt_out(RtImport::ArrayReverse, &[A::W, A::V(a0)]),
+                    AllocHeapOp::StringChars => {
+                        self.rt_out(RtImport::StringChars, &[A::W, A::V(a0)])
+                    }
+                    AllocHeapOp::StringToUtf8 => {
+                        self.rt_out(RtImport::StringToUtf8, &[A::W, A::V(a0)])
+                    }
+                    AllocHeapOp::ArrayReverse => {
+                        self.rt_out(RtImport::ArrayReverse, &[A::W, A::V(a0)])
+                    }
                     AllocHeapOp::BytesToString => {
                         self.rt_out(RtImport::BytesToStringLossy, &[A::W, A::V(a0)])
                     }
                     AllocHeapOp::SyncHeld => self.rt_out(RtImport::SyncHeld, &[A::W, A::V(a0)]),
                     AllocHeapOp::MapEntries => self.rt_out(RtImport::MapEntries, &[A::W, A::V(a0)]),
                     // Rehashing the copied maps can panic.
-                    AllocHeapOp::DeepCopy => self.rt_out_check(RtImport::DeepCopy, &[A::W, A::V(a0)]),
-                    AllocHeapOp::StringSlice | AllocHeapOp::ArraySlice | AllocHeapOp::BytesSlice => {
+                    AllocHeapOp::DeepCopy => {
+                        self.rt_out_check(RtImport::DeepCopy, &[A::W, A::V(a0)])
+                    }
+                    AllocHeapOp::StringSlice
+                    | AllocHeapOp::ArraySlice
+                    | AllocHeapOp::BytesSlice => {
                         let s = self.heap_pay(n, args, 1)?;
                         let e = self.heap_pay(n, args, 2)?;
                         let imp = match sub {
@@ -194,8 +214,12 @@ impl FnCx<'_, '_> {
                         self.rt_out(imp, &[A::W, A::V(a0), A::V(b)])
                     }
                     AllocHeapOp::CancelTokenAny => {
-                        let c = self.optional_class_ptr(self.m.reach.concurrency_types.cancel_token_class);
-                        self.rt_out(RtImport::CancelTokenAny, &[A::W, A::P(Operand::Local(c)), A::V(a0)])
+                        let c = self
+                            .optional_class_ptr(self.m.reach.concurrency_types.cancel_token_class);
+                        self.rt_out(
+                            RtImport::CancelTokenAny,
+                            &[A::W, A::P(Operand::Local(c)), A::V(a0)],
+                        )
                     }
                     AllocHeapOp::MapEntryAt => {
                         let i = self.heap_pay(n, args, 1)?;
@@ -216,7 +240,9 @@ impl FnCx<'_, '_> {
                     s.null_val()
                 };
                 Ok(match sub {
-                    InPlaceMutHeapOp::ArrayPop => self.rt_out(RtImport::ArrayPop, &[A::W, A::V(a0)])?,
+                    InPlaceMutHeapOp::ArrayPop => {
+                        self.rt_out(RtImport::ArrayPop, &[A::W, A::V(a0)])?
+                    }
                     InPlaceMutHeapOp::ArrayClear => void(self, RtImport::ArrayClear, &[]),
                     InPlaceMutHeapOp::ArrayRemoveAt => {
                         let i = self.heap_pay(n, args, 1)?;
@@ -257,10 +283,16 @@ impl FnCx<'_, '_> {
                         let r = self.rt_nocheck(RtImport::ArrayPush, &[A::W, A::V(a0), A::V(v)])[0];
                         Ok(self.int_box(r))
                     }
-                    InPlaceMutAllocHeapOp::SyncEnter => self.rt_out(RtImport::SyncEnter, &[A::W, A::V(a0)]),
+                    InPlaceMutAllocHeapOp::SyncEnter => {
+                        self.rt_out(RtImport::SyncEnter, &[A::W, A::V(a0)])
+                    }
                     InPlaceMutAllocHeapOp::SemaphoreAdmit => {
-                        let c = self.optional_class_ptr(self.m.reach.concurrency_types.permit_class);
-                        self.rt_out(RtImport::SemaphoreAdmit, &[A::W, A::P(Operand::Local(c)), A::V(a0)])
+                        let c =
+                            self.optional_class_ptr(self.m.reach.concurrency_types.permit_class);
+                        self.rt_out(
+                            RtImport::SemaphoreAdmit,
+                            &[A::W, A::P(Operand::Local(c)), A::V(a0)],
+                        )
                     }
                 }
             }
@@ -333,7 +365,8 @@ impl FnCx<'_, '_> {
     ) -> R<ValueLocal> {
         let n = sub.name();
         let opt_pay = |args: &[ValueLocal], i: usize| -> Operand {
-            args.get(i).map_or(Operand::I64(0), |v| Operand::Local(v.payload))
+            args.get(i)
+                .map_or(Operand::I64(0), |v| Operand::Local(v.payload))
         };
         match sub {
             FallibleHeapOp::BytesZeroes => {
@@ -354,7 +387,14 @@ impl FnCx<'_, '_> {
                 let r = self.heap_arg(n, args, 2)?;
                 // An array of ten `i32` interface pointers (wasm32 pointer width).
                 let tbl = self.scratch(40);
-                for (i, tid) in self.m.reach.ops_types.binary_op_ifaces.into_iter().enumerate() {
+                for (i, tid) in self
+                    .m
+                    .reach
+                    .ops_types
+                    .binary_op_ifaces
+                    .into_iter()
+                    .enumerate()
+                {
                     let p = self.optional_interface_ptr(tid);
                     self.frame_addr(tbl);
                     self.get(p);
@@ -362,25 +402,37 @@ impl FnCx<'_, '_> {
                 }
                 return self.resumable_op(
                     RtImport::DispatchBinaryOp,
-                    &[A::W, A::P(Operand::FrameAddr(tbl)), A::I64(tag), A::V(l), A::V(r)],
+                    &[
+                        A::W,
+                        A::P(Operand::FrameAddr(tbl)),
+                        A::I64(tag),
+                        A::V(l),
+                        A::V(r),
+                    ],
                 );
             }
             _ => {}
         }
         let a0 = self.heap_arg(n, args, 0)?;
         match sub {
-            FallibleHeapOp::StringFromUtf8 => self.rt_out_check(RtImport::StringFromUtf8, &[A::W, A::V(a0)]),
+            FallibleHeapOp::StringFromUtf8 => {
+                self.rt_out_check(RtImport::StringFromUtf8, &[A::W, A::V(a0)])
+            }
             FallibleHeapOp::StackTraceToString => {
                 self.rt_out_check(RtImport::StackTraceToString, &[A::W, A::V(a0)])
             }
             FallibleHeapOp::ArrayPrimitiveSort => {
                 self.rt_out_check(RtImport::ArrayPrimitiveSort, &[A::W, A::V(a0)])
             }
-            FallibleHeapOp::ToStringDefault => self.resumable_op(RtImport::ValueToStringDefault, &[A::W, A::V(a0)]),
+            FallibleHeapOp::ToStringDefault => {
+                self.resumable_op(RtImport::ValueToStringDefault, &[A::W, A::V(a0)])
+            }
             FallibleHeapOp::ErrorContextToString => {
                 self.resumable_op(RtImport::ErrorContextToString, &[A::W, A::V(a0)])
             }
-            FallibleHeapOp::ToStringPrimitive => self.resumable_op(RtImport::ValueToString, &[A::W, A::V(a0)]),
+            FallibleHeapOp::ToStringPrimitive => {
+                self.resumable_op(RtImport::ValueToString, &[A::W, A::V(a0)])
+            }
             FallibleHeapOp::ArrayJoin
             | FallibleHeapOp::MapHas
             | FallibleHeapOp::MapGet
@@ -419,7 +471,9 @@ impl FnCx<'_, '_> {
             FallibleHeapOp::JsonStringify => {
                 let indent = match args.get(2) {
                     Some(&v) => v,
-                    None => self.const_val(i64::from(bex2_heap_types::TruncatedTypeTag::INT.raw()), 0),
+                    None => {
+                        self.const_val(i64::from(bex2_heap_types::TruncatedTypeTag::INT.raw()), 0)
+                    }
                 };
                 self.resumable_op(
                     RtImport::JsonStringify,
@@ -461,13 +515,22 @@ impl FnCx<'_, '_> {
                 };
                 self.resumable_op(
                     RtImport::JsonTo,
-                    &[A::W, A::V(a0), A::I64(aliased), A::P(ty), A::I64(Operand::I64(skip_top))],
+                    &[
+                        A::W,
+                        A::V(a0),
+                        A::I64(aliased),
+                        A::P(ty),
+                        A::I64(Operand::I64(skip_top)),
+                    ],
                 )
             }
             FallibleHeapOp::ArrayInsert => {
                 let item = self.heap_arg(n, args, 1)?;
                 let idx = self.heap_pay(n, args, 2)?;
-                let r = self.rt_check(RtImport::ArrayInsert, &[A::W, A::V(a0), A::V(item), A::I64(idx)])?[0];
+                let r = self.rt_check(
+                    RtImport::ArrayInsert,
+                    &[A::W, A::V(a0), A::V(item), A::I64(idx)],
+                )?[0];
                 Ok(self.int_box(r))
             }
             FallibleHeapOp::ArraySplice => {
@@ -486,7 +549,13 @@ impl FnCx<'_, '_> {
                 let c = self.optional_interface_ptr(self.m.reach.ops_types.compare_iface);
                 self.resumable_op(
                     RtImport::CompareStructuralDefault,
-                    &[A::W, A::P(Operand::Local(e)), A::P(Operand::Local(c)), A::V(a0), A::V(r)],
+                    &[
+                        A::W,
+                        A::P(Operand::Local(e)),
+                        A::P(Operand::Local(c)),
+                        A::V(a0),
+                        A::V(r),
+                    ],
                 )
             }
             FallibleHeapOp::HashStructuralDefault => {
@@ -495,10 +564,18 @@ impl FnCx<'_, '_> {
                 let e = self.optional_interface_ptr(self.m.reach.ops_types.equals_iface);
                 self.resumable_op(
                     RtImport::HashStructuralDefault,
-                    &[A::W, A::P(Operand::Local(h)), A::P(Operand::Local(e)), A::V(a0), A::V(s)],
+                    &[
+                        A::W,
+                        A::P(Operand::Local(h)),
+                        A::P(Operand::Local(e)),
+                        A::V(a0),
+                        A::V(s),
+                    ],
                 )
             }
-            FallibleHeapOp::BytesZeroes | FallibleHeapOp::SemaphoreNew | FallibleHeapOp::DispatchBinaryOp => {
+            FallibleHeapOp::BytesZeroes
+            | FallibleHeapOp::SemaphoreNew
+            | FallibleHeapOp::DispatchBinaryOp => {
                 unreachable!("handled above")
             }
         }

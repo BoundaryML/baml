@@ -174,9 +174,14 @@ fn build_and_run(
     let name = format!("{entry}_{backend:?}_{opt:?}").to_lowercase();
     let built = std::panic::catch_unwind(AssertUnwindSafe(|| match backend {
         Backend::Native => {
-            let obj =
-                baml_cranelift::compile(program, &roots, Some(&pack), &TargetTriple::host(), &options)
-                    .map_err(|e| format!("{e:?}"))?;
+            let obj = baml_cranelift::compile(
+                program,
+                &roots,
+                Some(&pack),
+                &TargetTriple::host(),
+                &options,
+            )
+            .map_err(|e| format!("{e:?}"))?;
             Ok(native_exec::link_native_executable(dir, &name, &obj))
         }
         Backend::Wasm => {
@@ -509,7 +514,12 @@ fn dependency_files(name: &str) -> Vec<String> {
         .filter_map(|e| e.ok())
         .map(|e| e.path())
         .filter(|p| p.extension().is_some_and(|x| x == "baml"))
-        .map(|p| p.strip_prefix(&root).expect("under baml_src").to_string_lossy().into_owned())
+        .map(|p| {
+            p.strip_prefix(&root)
+                .expect("under baml_src")
+                .to_string_lossy()
+                .into_owned()
+        })
         .collect();
     files.sort();
     files
@@ -522,7 +532,10 @@ fn unresolved_namespaces(msg: &str) -> Vec<String> {
     for line in msg.lines().filter(|l| l.contains("unresolved")) {
         if let Some(i) = line.find("root.") {
             let rest = &line[i + 5..];
-            let name: String = rest.chars().take_while(|c| c.is_alphanumeric() || *c == '_').collect();
+            let name: String = rest
+                .chars()
+                .take_while(|c| c.is_alphanumeric() || *c == '_')
+                .collect();
             if rest[name.len()..].starts_with('.') && !out.contains(&name) {
                 out.push(name);
             }
@@ -538,7 +551,9 @@ fn corpus_row(ns: &str) -> String {
     let mut deps: Vec<String> = Vec::new();
     let program = loop {
         let rel: Vec<&str> = files.iter().map(String::as_str).collect();
-        match std::panic::catch_unwind(|| link_baml_src_files_with_driver(ns, &rel, CORPUS_DRIVER, opt)) {
+        match std::panic::catch_unwind(|| {
+            link_baml_src_files_with_driver(ns, &rel, CORPUS_DRIVER, opt)
+        }) {
             Ok(p) => break p,
             Err(p) => {
                 let msg = panic_text(&p);
@@ -570,15 +585,41 @@ fn corpus_row(ns: &str) -> String {
     let ns = ns_label.as_str();
     let tmp = tempfile::tempdir().expect("tempdir");
     let stress = [("BAML_GC_STRESS", "1")];
-    let native = build_and_run(Backend::Native, &program, "__diff_run_tests", opt, tmp.path(), &stress);
-    let wasm = build_and_run(Backend::Wasm, &program, "__diff_run_tests", opt, tmp.path(), &stress);
+    let native = build_and_run(
+        Backend::Native,
+        &program,
+        "__diff_run_tests",
+        opt,
+        tmp.path(),
+        &stress,
+    );
+    let wasm = build_and_run(
+        Backend::Wasm,
+        &program,
+        "__diff_run_tests",
+        opt,
+        tmp.path(),
+        &stress,
+    );
     if std::env::var("BAML_DIFF_VERBOSE").is_ok_and(|v| v == "1") {
-        eprintln!("===== {ns} native\n{}\n===== {ns} wasm\n{}", native.render(), wasm.render());
+        eprintln!(
+            "===== {ns} native\n{}\n===== {ns} wasm\n{}",
+            native.render(),
+            wasm.render()
+        );
     }
     let short = |o: &Outcome| {
-        let text = if o.stderr.is_empty() { &o.stdout } else { &o.stderr };
+        let text = if o.stderr.is_empty() {
+            &o.stdout
+        } else {
+            &o.stderr
+        };
         let t: String = text.lines().take(4).collect::<Vec<_>>().join(" | ");
-        format!("status {}: {}", o.status, t.chars().take(400).collect::<String>())
+        format!(
+            "status {}: {}",
+            o.status,
+            t.chars().take(400).collect::<String>()
+        )
     };
     match (parse_suite(&native), parse_suite(&wasm)) {
         (None, None) => {
@@ -590,8 +631,16 @@ fn corpus_row(ns: &str) -> String {
                 short(&wasm)
             )
         }
-        (None, Some(w)) => format!("{ns}\tNATIVE-ONLY-ERROR\tnative {}\twasm {}\n", short(&native), w.summary),
-        (Some(n), None) => format!("{ns}\tWASM-ONLY-ERROR\tnative {}\n\twasm {}\n", n.summary, short(&wasm)),
+        (None, Some(w)) => format!(
+            "{ns}\tNATIVE-ONLY-ERROR\tnative {}\twasm {}\n",
+            short(&native),
+            w.summary
+        ),
+        (Some(n), None) => format!(
+            "{ns}\tWASM-ONLY-ERROR\tnative {}\n\twasm {}\n",
+            n.summary,
+            short(&wasm)
+        ),
         (Some(n), Some(w)) => {
             let mut row = String::new();
             let diffs: Vec<String> = n
@@ -619,18 +668,27 @@ fn corpus_row(ns: &str) -> String {
             } else {
                 "SAME-VERDICTS-DIFFERENT-MESSAGES"
             };
-            row.push_str(&format!("{ns}\t{kind}\tnative {}\twasm {}\n", n.summary, w.summary));
+            row.push_str(&format!(
+                "{ns}\t{kind}\tnative {}\twasm {}\n",
+                n.summary, w.summary
+            ));
             for d in diffs {
                 row.push_str(&d);
                 row.push('\n');
             }
             if kind != "BOTH-PASS" {
                 for m in n.messages.iter().take(8) {
-                    row.push_str(&format!("\t  native msg: {}\n", m.chars().take(300).collect::<String>()));
+                    row.push_str(&format!(
+                        "\t  native msg: {}\n",
+                        m.chars().take(300).collect::<String>()
+                    ));
                 }
                 if n.messages != w.messages {
                     for m in w.messages.iter().take(8) {
-                        row.push_str(&format!("\t  wasm msg: {}\n", m.chars().take(300).collect::<String>()));
+                        row.push_str(&format!(
+                            "\t  wasm msg: {}\n",
+                            m.chars().take(300).collect::<String>()
+                        ));
                     }
                 }
             }
@@ -649,8 +707,10 @@ fn corpus_matrix() {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(6);
-    let report_path = std::env::var_os("BAML_DIFF_REPORT")
-        .map_or_else(|| workspace_target_dir().join("wasm-diff-corpus.txt"), PathBuf::from);
+    let report_path = std::env::var_os("BAML_DIFF_REPORT").map_or_else(
+        || workspace_target_dir().join("wasm-diff-corpus.txt"),
+        PathBuf::from,
+    );
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(threads)
         .build()

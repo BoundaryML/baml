@@ -39,9 +39,9 @@ pub type OpId = u32;
 /// [`set_foreign_completion_handler`].
 pub const FOREIGN_OP_BASE: OpId = 0x8000_0000;
 
-/// Standard output, for [`write`].
+/// Standard output, for [`write()`].
 pub const FD_STDOUT: u32 = 1;
-/// Standard error, for [`write`].
+/// Standard error, for [`write()`].
 pub const FD_STDERR: u32 = 2;
 
 /// Kind of a completion message.

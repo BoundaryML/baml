@@ -2599,9 +2599,7 @@ mod tests {
 
         let roots = CompileRoots::root_package(&program);
         let reach = reach::analyze(&program, &roots);
-        let plan = baml_native_plan::static_meta::prepare_static_metadata::<
-            cranelift_module::FuncId,
-        >(
+        let plan = baml_native_plan::static_meta::prepare_static_metadata::<cranelift_module::FuncId>(
             &program,
             &reach,
             &rustc_hash::FxHashMap::default(),

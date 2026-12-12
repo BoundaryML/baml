@@ -3,8 +3,8 @@
 use baml_bcu::{
     LocalTypeDecl,
     mir::{
-        MirFunctionKind, BlockId as MirBlockId, Constant, IntrinsicOp, Operand as MOp, Place, Rvalue,
-        StatementKind, Terminator as MirTerminator, TyTemplate,
+        BlockId as MirBlockId, Constant, IntrinsicOp, MirFunctionKind, Operand as MOp, Place,
+        Rvalue, StatementKind, Terminator as MirTerminator, TyTemplate,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -68,7 +68,11 @@ pub(crate) fn analyze_may_suspend(
     for (i, spec) in reach.funcs.iter().enumerate() {
         let body = spec.mir_body(program);
         let mut local = forced.contains(&i);
-        if polls && !analyze_safepoint_points(body).backedge_poll_edges.is_empty() {
+        if polls
+            && !analyze_safepoint_points(body)
+                .backedge_poll_edges
+                .is_empty()
+        {
             local = true;
         }
         for bb in &body.blocks {

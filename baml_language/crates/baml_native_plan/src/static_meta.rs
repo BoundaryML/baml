@@ -38,10 +38,12 @@ use bex2_abi::{
 use bex2_heap_types::{SmallStringObject, TypeTag};
 use rustc_hash::FxHashMap;
 
-use crate::reloc::IdRelocation;
-use crate::reach::{
-    CompiledFuncId, CompiledFuncKey, ReachableSet, TypeKey, format_func_display_name,
-    interface_req_ty_to_type_key, realized_ty_to_type_key, template_to_type_key,
+use crate::{
+    reach::{
+        CompiledFuncId, CompiledFuncKey, ReachableSet, TypeKey, format_func_display_name,
+        interface_req_ty_to_type_key, realized_ty_to_type_key, template_to_type_key,
+    },
+    reloc::IdRelocation,
 };
 
 /// Class hook adapter entry points declared by the backend for one class.

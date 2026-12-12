@@ -52,7 +52,10 @@ pub(crate) fn alloc_package_val(w: &mut OSWorker, pkg_ptr: ThinPtr<PackageObject
     alloc_instance_with_fields(w, pkg_cls, &[], &[inner])
 }
 
-pub(crate) fn read_package_ptr(w: &mut OSWorker, self_val: Value) -> Option<ThinPtr<PackageObject>> {
+pub(crate) fn read_package_ptr(
+    w: &mut OSWorker,
+    self_val: Value,
+) -> Option<ThinPtr<PackageObject>> {
     if unsafe { value_layout(self_val) } != Some(ObjectLayout::Instance) {
         throw_user_panic(w, "reflect.Package receiver is not a Package instance");
         return None;

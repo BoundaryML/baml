@@ -388,7 +388,7 @@ const FUTURE_SETTLE_SEQ_SHIFT: u32 = 16;
 static FUTURE_SETTLE_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 /// The settlement sequence number of a settled `future` (see
-/// [`FUTURE_SETTLE_SEQ_SHIFT`]); smaller numbers settled earlier, `0` is
+/// `FUTURE_SETTLE_SEQ_SHIFT`); smaller numbers settled earlier, `0` is
 /// unknown.
 ///
 /// # Safety

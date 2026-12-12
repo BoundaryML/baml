@@ -145,7 +145,11 @@ pub(crate) fn throw_compilation_errors(
     let message = if diags.len() == 1 {
         first.message.clone()
     } else {
-        format!("{} (and {} more diagnostics)", first.message, diags.len() - 1)
+        format!(
+            "{} (and {} more diagnostics)",
+            first.message,
+            diags.len() - 1
+        )
     };
     let mark = w.root_mark();
     let msg_val = w.alloc_string_val(&message);
@@ -204,8 +208,7 @@ pub(crate) fn throw_compilation_errors(
         unsafe { array_push(w, w.get_root(r_arr), w.get_root(r_diag)) };
         w.pop_roots_to(inner);
     }
-    let err =
-        alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_arr)]);
+    let err = alloc_instance_with_fields(w, err_cls, &[], &[w.get_root(r_msg), w.get_root(r_arr)]);
     w.pop_roots_to(mark);
     w.raise_exception(err);
 }

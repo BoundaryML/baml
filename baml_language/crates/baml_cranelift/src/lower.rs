@@ -6775,8 +6775,10 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             AllocHeapOp::DeepCopy => {
                 let v = self.heap_arg(name, args, 0)?;
-                let res =
-                    self.call_rt_out(rt[RtImport::DeepCopy].call_target(), &[RtArg::Mutator, RtArg::Val(v)]);
+                let res = self.call_rt_out(
+                    rt[RtImport::DeepCopy].call_target(),
+                    &[RtArg::Mutator, RtArg::Val(v)],
+                );
                 self.emit_exception_check(unwind);
                 Ok(res)
             }

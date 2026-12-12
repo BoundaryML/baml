@@ -3,14 +3,13 @@
 
 use std::ops::Index;
 
-use baml_bcu::{FuncId, TypeDefId};
+use baml_bcu::{FuncId, LocalTypeDecl, TypeDefId};
+use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use baml_native_plan::{
     runtime_imports::{AbiType, Availability, RUNTIME_IMPORTS, RtImport, RuntimeImport},
     static_meta::prepare_static_metadata,
     symbol_names::{ClassHookKind, class_hook_symbol, trampoline_symbol},
 };
-use baml_bcu::LocalTypeDecl;
-use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
 use bex2_abi::{
     EXPORT_TABLE_SYMBOL, GLOBAL_COUNT_SYMBOL, PACK_DISPATCH_SYMBOL, PROGRAM_INIT_SYMBOL,
     STACK_MAPS_SYMBOL, STATIC_FN_PTRS_SYMBOL, STATIC_META_SYMBOL, STATIC_TABLES_SYMBOL,

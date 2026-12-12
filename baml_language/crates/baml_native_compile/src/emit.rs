@@ -242,7 +242,10 @@ pub fn runtime_compile(job: CompileJob<'_>) -> Result<CompiledModule, Vec<Compil
     for origin in &compiled.origins {
         if let PackageOrigin::Dynamic(id) = origin {
             let p = reserve.placement(*id).ok_or_else(|| {
-                diag("E_RUNTIME_INTERNAL", format!("dynamic package {id} has no placement"))
+                diag(
+                    "E_RUNTIME_INTERNAL",
+                    format!("dynamic package {id} has no placement"),
+                )
             })?;
             dynamic.push((
                 *id,

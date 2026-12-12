@@ -31,8 +31,8 @@ use super::{
     u32_of,
 };
 use crate::ir::{
-    BlockId, Callee, Effects, FuncId, Function, Inst, LocalClass, LocalId, Operand,
-    OverflowAction, ResultBox, ResumeDelivery, SafepointCall, Terminator,
+    BlockId, Callee, Effects, FuncId, Function, Inst, LocalClass, LocalId, Operand, OverflowAction,
+    ResultBox, ResumeDelivery, SafepointCall, Terminator,
 };
 
 pub(crate) const TRAMPOLINE_PARAMS: [ValType; 6] = [ValType::I32; 6];
@@ -132,7 +132,12 @@ pub(crate) fn declare_stubs(cx: &mut ModCx<'_>) -> Stubs {
             _ => (HookSelfKind::None, false),
         };
         for (kind, fid, sk, min_arity) in [
-            (ClassHookKind::FromJson, hooks.from_json, HookSelfKind::None, 1),
+            (
+                ClassHookKind::FromJson,
+                hooks.from_json,
+                HookSelfKind::None,
+                1,
+            ),
             (ClassHookKind::ToJson, hooks.to_json, self_kind, 1),
             (ClassHookKind::Eq, hooks.eq, self_kind, 2),
             (ClassHookKind::Hash, hooks.hash, self_kind, 2),
@@ -180,9 +185,9 @@ pub(crate) fn declare_stubs(cx: &mut ModCx<'_>) -> Stubs {
         let f = cx
             .mb
             .declare_function("__baml_program_init", &[], &[ValType::I64, ValType::I64]);
-        let t = cx
-            .mb
-            .declare_raw_function("__baml_program_init_trampoline", &TRAMPOLINE_PARAMS, &[]);
+        let t =
+            cx.mb
+                .declare_raw_function("__baml_program_init_trampoline", &TRAMPOLINE_PARAMS, &[]);
         (Some(f), Some(t))
     } else {
         (None, None)
@@ -364,7 +369,10 @@ fn push_type_args(
             TypeArgSource::Trampoline => {
                 if let Some(clo) = closure {
                     e.get(clo);
-                    e.i(I::I64Load32U(mem(u32_of(CLOSURE_CAPTURES_OFFSET + t * WORD_SIZE), 2)));
+                    e.i(I::I64Load32U(mem(
+                        u32_of(CLOSURE_CAPTURES_OFFSET + t * WORD_SIZE),
+                        2,
+                    )));
                     e.set(p);
                 }
             }
@@ -445,7 +453,13 @@ fn push_type_args(
 
 /// Calls the internal function inline, checks the status word, reboxes the
 /// result, stores it to `out`, restores `worker.top_fp`, and returns.
-fn call_and_finish(e: &mut E, callee: &Callee2<'_>, ops: Vec<Operand>, fp: LocalId, out: Option<LocalId>) {
+fn call_and_finish(
+    e: &mut E,
+    callee: &Callee2<'_>,
+    ops: Vec<Operand>,
+    fp: LocalId,
+    out: Option<LocalId>,
+) {
     for o in ops {
         match o {
             Operand::Local(l) => e.get(l),
@@ -534,7 +548,13 @@ fn load_fp(e: &mut E) -> LocalId {
     fp
 }
 
-fn build_trampoline(cx: &ModCx<'_>, func: FuncId, callee: &Callee2<'_>, src: TypeArgSource, min_arity: usize) -> Function {
+fn build_trampoline(
+    cx: &ModCx<'_>,
+    func: FuncId,
+    callee: &Callee2<'_>,
+    src: TypeArgSource,
+    min_arity: usize,
+) -> Function {
     let f = cx.mb.new_function(func);
     let cur = f.entry();
     let mut e = E { f, cur };
@@ -568,7 +588,16 @@ fn build_trampoline(cx: &ModCx<'_>, func: FuncId, callee: &Callee2<'_>, src: Typ
         }
         _ => None,
     };
-    push_type_args(cx, &mut e, src, callee.type_arity, Some((ta, nta)), closure, self_ptr, &mut ops);
+    push_type_args(
+        cx,
+        &mut e,
+        src,
+        callee.type_arity,
+        Some((ta, nta)),
+        closure,
+        self_ptr,
+        &mut ops,
+    );
     let _ = min_arity;
     for (i, &abi) in callee.param_abis.iter().enumerate() {
         push_value_arg(&mut e, abi, args, argc, base + i, &mut ops);
@@ -734,7 +763,13 @@ pub(crate) fn define_stubs(cx: &mut ModCx<'_>, stubs: &Stubs) -> Result<(), Comp
         let f = if h.kind == ClassHookKind::Cleanup {
             build_cleanup_adapter(cx, h, &callee)
         } else {
-            build_trampoline(cx, h.func, &callee, TypeArgSource::Hook(h.self_kind), h.min_arity)
+            build_trampoline(
+                cx,
+                h.func,
+                &callee,
+                TypeArgSource::Hook(h.self_kind),
+                h.min_arity,
+            )
         };
         cx.mb.define_function(h.func, f)?;
     }

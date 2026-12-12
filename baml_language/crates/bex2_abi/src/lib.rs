@@ -11,11 +11,11 @@ pub mod program_descriptor;
 pub mod static_meta;
 pub mod worker;
 
-/// The site table format, for the wasm emitter (see [`bex2_heap_types::site_table`]).
-pub use bex2_heap_types::site_table;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub use abi::*;
+/// The site table format, for the wasm emitter (see [`bex2_heap_types::site_table`]).
+pub use bex2_heap_types::site_table;
 pub use exceptions::*;
 pub use layout::*;
 pub use program_descriptor::*;

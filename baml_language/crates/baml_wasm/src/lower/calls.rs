@@ -4,8 +4,7 @@
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        MirFunctionKind,
-        BlockId as MirBlockId, Constant, Operand as MOp, Place, SwitchKey,
+        BlockId as MirBlockId, Constant, MirFunctionKind, Operand as MOp, Place, SwitchKey,
         Terminator as MirTerminator, TyTemplate,
     },
 };
@@ -132,7 +131,9 @@ impl<'a> FnCx<'_, 'a> {
                             }
                             s.lower_direct_call(*func, &tv, va_ops, tail)?
                         }
-                        MOp::Constant(Constant::Function(fid) | Constant::GlobalInitializer(fid)) => {
+                        MOp::Constant(
+                            Constant::Function(fid) | Constant::GlobalInitializer(fid),
+                        ) => {
                             let mut tv = Vec::new();
                             for o in ta_ops {
                                 tv.push(s.lower_operand(o)?);
@@ -255,7 +256,8 @@ impl<'a> FnCx<'_, 'a> {
                     }
                     s.goto(fallback);
                     s.switch_to(fallback);
-                    let v = s.virtual_resolve_and_invoke(recv, &vals, &tas, &ias, iface.name, midx)?;
+                    let v =
+                        s.virtual_resolve_and_invoke(recv, &vals, &tas, &ias, iface.name, midx)?;
                     s.assign_val(res, v);
                     s.goto(merge);
                     s.switch_to(merge);
@@ -278,7 +280,9 @@ impl<'a> FnCx<'_, 'a> {
             } => {
                 let eu = self.eff_unwind(*unwind)?;
                 let shielded = self.body.blocks[bb].shielded;
-                self.with_unwind(eu, |s| s.lower_await(future, destination, *target, shielded))?;
+                self.with_unwind(eu, |s| {
+                    s.lower_await(future, destination, *target, shielded)
+                })?;
             }
             MirTerminator::HeapCall {
                 op,
@@ -489,7 +493,14 @@ impl<'a> FnCx<'_, 'a> {
                 ty,
                 index: Operand::Local(fn_idx),
             },
-            vec![Operand::Worker, argv, argc, Operand::FrameAddr(out), ta, nta],
+            vec![
+                Operand::Worker,
+                argv,
+                argc,
+                Operand::FrameAddr(out),
+                ta,
+                nta,
+            ],
             &[],
             Effects::ALL,
             Some(out),
@@ -775,7 +786,11 @@ impl<'a> FnCx<'_, 'a> {
     }
 
     /// Type arguments padded to the callee's arity with `unknown`.
-    fn padded_type_args(&mut self, callee: &CompiledFuncSpec, provided: &[ValueLocal]) -> R<Vec<ValueLocal>> {
+    fn padded_type_args(
+        &mut self,
+        callee: &CompiledFuncSpec,
+        provided: &[ValueLocal],
+    ) -> R<Vec<ValueLocal>> {
         if callee.type_arity == 0 {
             return Ok(Vec::new());
         }
@@ -979,7 +994,9 @@ impl<'a> FnCx<'_, 'a> {
                         }
                     }
                 }
-                Ok(self.emit_baml_call(callee, ops, tail)?.map(|v| self.boxed(v)))
+                Ok(self
+                    .emit_baml_call(callee, ops, tail)?
+                    .map(|v| self.boxed(v)))
             }
             MirFunctionKind::Builtin {
                 native_key__vm_only,
@@ -1030,7 +1047,11 @@ impl<'a> FnCx<'_, 'a> {
         )
     }
 
-    fn lower_reflect_call_any(&mut self, type_args: &[ValueLocal], args: &[ValueLocal]) -> R<ValueLocal> {
+    fn lower_reflect_call_any(
+        &mut self,
+        type_args: &[ValueLocal],
+        args: &[ValueLocal],
+    ) -> R<ValueLocal> {
         let (Some(&f), Some(&map)) = (args.first(), args.get(1)) else {
             return Err(self.unsupported("reflect.call_any", "missing callee or args argument"));
         };
@@ -1038,13 +1059,21 @@ impl<'a> FnCx<'_, 'a> {
             Some(&t) => t,
             None => self.unknown_type_val(),
         };
-        let ret =
-            self.prepare_and_call_trampoline(RtImport::CallAnyPrepare, &[A::W, A::V(f), A::V(map)])?;
-        self.rt_check(RtImport::CallAnyCheckRet, &[A::W, A::V(ret), A::V(expected)])?;
+        let ret = self
+            .prepare_and_call_trampoline(RtImport::CallAnyPrepare, &[A::W, A::V(f), A::V(map)])?;
+        self.rt_check(
+            RtImport::CallAnyCheckRet,
+            &[A::W, A::V(ret), A::V(expected)],
+        )?;
         Ok(ret)
     }
 
-    fn lower_bep092_call(&mut self, fid: MirFuncId, type_args: &[ValueLocal], args: &[ValueLocal]) -> R<ValueLocal> {
+    fn lower_bep092_call(
+        &mut self,
+        fid: MirFuncId,
+        type_args: &[ValueLocal],
+        args: &[ValueLocal],
+    ) -> R<ValueLocal> {
         let reach = self.m.reach;
         let spec = &reach.bep092_rust_fns[reach.bep092_rust_fn_map[&fid]];
         let Some(&import) = self.m.named_imports.get(&spec.symbol_name) else {
@@ -1072,12 +1101,17 @@ impl<'a> FnCx<'_, 'a> {
                     let Some(&a) = args.get(i) else {
                         return Err(self.unsupported(
                             "Bep092RustCall",
-                            format!("missing argument {i} for bare-scalar rust fn `{}`", spec.symbol_name),
+                            format!(
+                                "missing argument {i} for bare-scalar rust fn `{}`",
+                                spec.symbol_name
+                            ),
                         ));
                     };
                     self.get(a.payload);
                     match k {
-                        Bep092ScalarKind::Int | Bep092ScalarKind::Null => ops.push(Operand::Local(self.pop_i64())),
+                        Bep092ScalarKind::Int | Bep092ScalarKind::Null => {
+                            ops.push(Operand::Local(self.pop_i64()))
+                        }
                         Bep092ScalarKind::Float => {
                             self.i(I::F64ReinterpretI64);
                             ops.push(Operand::Local(self.pop_f64()));
@@ -1094,7 +1128,8 @@ impl<'a> FnCx<'_, 'a> {
                     Bep092ScalarKind::Bool => vec![ValType::I32],
                     Bep092ScalarKind::Null => vec![],
                 };
-                let r = self.emit_call(Callee::Direct(import), ops, &rt, Effects::default(), None)?;
+                let r =
+                    self.emit_call(Callee::Direct(import), ops, &rt, Effects::default(), None)?;
                 Ok(match ret {
                     Bep092ScalarKind::Int => self.boxed(Val::Int(r[0])),
                     Bep092ScalarKind::Float => self.boxed(Val::Float(r[0])),
@@ -1175,7 +1210,10 @@ fn tail_call_stack_growth_ok(caller: &CompiledFuncSpec, callee: &CompiledFuncSpe
         for k in super::func::internal_signature(spec).0 {
             k.push_wasm_types(&mut types);
         }
-        let fp = types.iter().filter(|t| matches!(t, ValType::F32 | ValType::F64)).count();
+        let fp = types
+            .iter()
+            .filter(|t| matches!(t, ValType::F32 | ValType::F64))
+            .count();
         (types.len() - fp, fp)
     }
     let (caller_gp, caller_fp) = counts(caller);

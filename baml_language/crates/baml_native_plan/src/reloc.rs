@@ -86,7 +86,11 @@ pub fn link_keys<F>(
     defines: &[PackageIdx],
 ) -> StaticLinkKeys {
     let packages = (0..program.packages.len())
-        .map(|i| reloc.package(PackageIdx(u32::try_from(i).expect("package count fits u32"))))
+        .map(|i| {
+            reloc.package(PackageIdx(
+                u32::try_from(i).expect("package count fits u32"),
+            ))
+        })
         .collect();
     let mut functions = vec![None; plan.func_count];
     for (&fid, &idx) in &plan.raw_func_idx {

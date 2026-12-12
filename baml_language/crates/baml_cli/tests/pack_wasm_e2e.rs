@@ -1082,5 +1082,8 @@ function main() -> int {
     let last = r.stderr.lines().last().unwrap_or_default();
     assert!(last.starts_with("error: out of memory: the "), "{r:?}");
     assert!(last.contains("the heap limit is 67108864 bytes"), "{r:?}");
-    assert!(last.ends_with("Set BAML_MAX_HEAP_BYTES to raise it."), "{r:?}");
+    assert!(
+        last.ends_with("Set BAML_MAX_HEAP_BYTES to raise it."),
+        "{r:?}"
+    );
 }

@@ -10,8 +10,8 @@
 use rustc_hash::FxHashMap;
 use wasm_encoder::{
     CodeSection, ConstExpr, DataSection, ElementSection, Elements, EntityType, ExportKind,
-    ExportSection, FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction, MemoryType, Module,
-    NameMap, NameSection, RefType, TableType, TypeSection, ValType,
+    ExportSection, FunctionSection, GlobalSection, GlobalType, ImportSection, Instruction,
+    MemoryType, Module, NameMap, NameSection, RefType, TableType, TypeSection, ValType,
 };
 
 use crate::{
@@ -598,7 +598,8 @@ impl ModuleBuilder {
         }
         module.section(&functions);
 
-        let imported_globals = u32::from(matches!(self.config.worker, WorkerAddr::ImportedGlobal(_)));
+        let imported_globals =
+            u32::from(matches!(self.config.worker, WorkerAddr::ImportedGlobal(_)));
         if !self.global_exports.is_empty() {
             let mut globals = GlobalSection::new();
             for (_, v) in &self.global_exports {

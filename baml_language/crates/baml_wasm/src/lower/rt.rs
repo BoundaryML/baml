@@ -16,8 +16,9 @@ use bex2_abi::{
 use wasm_encoder::{Instruction as I, ValType};
 
 use super::{
-    ImportedFunction, ModCx, u32_of,
+    ImportedFunction, ModCx,
     func::{FnCx, R, mem},
+    u32_of,
 };
 use crate::ir::{
     Callee, Effects, FuncId, Inst, LocalId, Operand, ResumeDelivery, SafepointCall, Terminator,
@@ -246,7 +247,10 @@ impl FnCx<'_, '_> {
 
     /// A call to an import with no effects.
     pub(crate) fn rt_inline(&mut self, imp: RtImport, args: &[A]) -> Vec<LocalId> {
-        debug_assert_eq!(imp.effects(), baml_native_plan::runtime_imports::Effects::NONE);
+        debug_assert_eq!(
+            imp.effects(),
+            baml_native_plan::runtime_imports::Effects::NONE
+        );
         self.rt_call(imp, args, false)
             .expect("effect-free runtime calls cannot fail to lower")
     }

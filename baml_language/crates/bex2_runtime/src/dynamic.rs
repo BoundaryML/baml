@@ -34,8 +34,8 @@ use bex2_abi::{OSWorker, StaticLinkKeys, StaticProgramMetadata, StaticRuntimeTab
 use bex2_heap::impl_rule_table_alloc_size;
 use bex2_heap_types::{
     ClassObject, EnumObject, ImplRuleObject, ImplRuleTableObject, InterfaceObject, ObjectLayout,
-    PackageObject, PackageSurface, RawFunctionObject, ThinPtr, TombstoneObject,
-    TypeAliasObject, TypeHead, TypeObject, TypeTag, write_header,
+    PackageObject, PackageSurface, RawFunctionObject, ThinPtr, TombstoneObject, TypeAliasObject,
+    TypeHead, TypeObject, TypeTag, write_header,
 };
 
 use crate::static_materialize::{
@@ -244,7 +244,8 @@ impl Inner {
                 .insert(unsafe { cls.as_ref() }.type_tag().raw(), cls);
         }
         for &en in host.enums() {
-            self.enums.insert(unsafe { en.as_ref() }.type_tag().raw(), en);
+            self.enums
+                .insert(unsafe { en.as_ref() }.type_tag().raw(), en);
         }
         for &iface in host.interfaces() {
             self.interfaces
@@ -339,8 +340,8 @@ pub unsafe fn register_dynamic_program(
     module: DynamicModule<'_>,
 ) -> Result<LoadedPackage, LoadError> {
     let host = crate::reflect::program_of(worker).ok_or(LoadError::NoHostProgram)?;
-    let meta: StaticProgramMetadata = borsh::from_slice(module.meta_bytes)
-        .map_err(|e| LoadError::BadMetadata(e.to_string()))?;
+    let meta: StaticProgramMetadata =
+        borsh::from_slice(module.meta_bytes).map_err(|e| LoadError::BadMetadata(e.to_string()))?;
     if !module.keys.defines.contains(&module.package_id) {
         return Err(LoadError::PackageNotDefined(module.package_id));
     }

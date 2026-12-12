@@ -12,8 +12,8 @@ use baml_bcu::{FuncId as MirFuncId, LocalTypeDecl, TypeDefId};
 use baml_mir_linker::PackageIdx;
 use baml_native_plan::{
     CompileRoots,
-    reloc::link_keys,
     reach::{TypeKey, format_func_display_name, runtime_ty_to_type_key, template_to_type_key},
+    reloc::link_keys,
     static_meta::{ClassHookFuncs, StaticMetadataPlan, prepare_static_metadata_relocated},
 };
 use bex2_abi::{
@@ -34,24 +34,24 @@ use bex2_abi::{
     PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
     PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
     PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PD_DATA_BASE, PD_DATA_LEN, PD_EXPORT_TABLE_ADDR,
-    PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT, PD_GLOBAL_COUNT, PD_INIT_TRAMPOLINE,
-    PD_PACK_DISPATCH_ADDR, PD_SITE_BASE, PD_SITE_COUNT, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR,
-    PD_STATIC_META_LEN, PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_VERSION,
-    PD_FLAG_CAN_COMPILE, PD_FLAG_DYNAMIC, PD_FLAGS, PD_GLOBAL_BASE, PD_GLOBAL_DEF_COUNT,
-    PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN, PD_LINK_KEYS_ADDR, PD_LINK_KEYS_LEN, PD_PACKAGE_ID,
-    PD_TYPE_DEF_BASE, PD_TYPE_DEF_COUNT, PD_TYPE_INDEX_BASE, PD_TYPE_INDEX_COUNT,
-    PROGRAM_DESCRIPTOR_V2_WORDS, PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2,
-    PROGRAM_DESCRIPTOR_WORDS, SMALL_STRING_HEADER_OFFSET,
-    SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET,
-    STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
-    STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
-    STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
-    STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET, STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET,
-    STATIC_TABLES_FUNC_COUNT_OFFSET, STATIC_TABLES_FUNCS_PTR_OFFSET,
-    STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
-    STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
-    STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
-    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET,
+    PD_FLAG_CAN_COMPILE, PD_FLAG_DYNAMIC, PD_FLAGS, PD_FN_PTRS_ADDR, PD_FN_PTRS_COUNT,
+    PD_GLOBAL_BASE, PD_GLOBAL_COUNT, PD_GLOBAL_DEF_COUNT, PD_HOST_IMAGE_ADDR, PD_HOST_IMAGE_LEN,
+    PD_INIT_TRAMPOLINE, PD_LINK_KEYS_ADDR, PD_LINK_KEYS_LEN, PD_PACK_DISPATCH_ADDR, PD_PACKAGE_ID,
+    PD_SITE_BASE, PD_SITE_COUNT, PD_SITE_TABLE_ADDR, PD_STATIC_META_ADDR, PD_STATIC_META_LEN,
+    PD_STATIC_TABLES_ADDR, PD_TABLE_BASE, PD_TABLE_LEN, PD_TYPE_DEF_BASE, PD_TYPE_DEF_COUNT,
+    PD_TYPE_INDEX_BASE, PD_TYPE_INDEX_COUNT, PD_VERSION, PROGRAM_DESCRIPTOR_V2_WORDS,
+    PROGRAM_DESCRIPTOR_VERSION, PROGRAM_DESCRIPTOR_VERSION_2, PROGRAM_DESCRIPTOR_WORDS,
+    SMALL_STRING_HEADER_OFFSET, SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE,
+    SMALL_STRING_TEXT_OFFSET, STATIC_TABLES_CLASS_COUNT_OFFSET,
+    STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_CLASSES_PTR_OFFSET,
+    STATIC_TABLES_ENUM_COUNT_OFFSET, STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET,
+    STATIC_TABLES_ENUMS_PTR_OFFSET, STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET,
+    STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET, STATIC_TABLES_FUNC_COUNT_OFFSET,
+    STATIC_TABLES_FUNCS_PTR_OFFSET, STATIC_TABLES_INTERFACE_COUNT_OFFSET,
+    STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE, STATIC_TABLES_STRING_COUNT_OFFSET,
+    STATIC_TABLES_STRINGS_PTR_OFFSET, STATIC_TABLES_TYPE_COUNT_OFFSET,
+    STATIC_TABLES_TYPES_PTR_OFFSET, STATIC_TABLES_VARIANT_COUNT_OFFSET,
+    STATIC_TABLES_VARIANTS_PTR_OFFSET,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject};
 use rustc_hash::FxHashMap;
@@ -90,9 +90,7 @@ struct StructWriter {
 
 impl StructWriter {
     fn new(size: usize) -> Self {
-        StructWriter {
-            buf: vec![0; size],
-        }
+        StructWriter { buf: vec![0; size] }
     }
 
     fn u8(&mut self, off: usize, v: u8) {
@@ -152,10 +150,7 @@ impl BytesPool {
 
 /// Runs the backend-independent static metadata planner with wasm function
 /// ids for trampolines, class hooks, and BEP-092 functions.
-pub(crate) fn prepare_plan(
-    cx: &mut ModCx<'_>,
-    stubs: &Stubs,
-) -> StaticMetadataPlan<FuncId> {
+pub(crate) fn prepare_plan(cx: &mut ModCx<'_>, stubs: &Stubs) -> StaticMetadataPlan<FuncId> {
     let mut hooks: FxHashMap<TypeDefId, ClassHookFuncs<FuncId>> = FxHashMap::default();
     for h in &stubs.class_hooks {
         let e = hooks.entry(h.class).or_default();
@@ -169,7 +164,8 @@ pub(crate) fn prepare_plan(
             baml_native_plan::symbol_names::ClassHookKind::Cleanup => e.cleanup = slot,
         }
     }
-    let bep092: FxHashMap<MirFuncId, FuncId> = stubs.bep092.iter().map(|b| (b.fid, b.import)).collect();
+    let bep092: FxHashMap<MirFuncId, FuncId> =
+        stubs.bep092.iter().map(|b| (b.fid, b.import)).collect();
     prepare_static_metadata_relocated(
         cx.program,
         cx.reach,
@@ -288,13 +284,48 @@ pub(crate) fn emit_statics(
     let mut t = StructWriter::new(STATIC_TABLES_SIZE);
     let st = &cx.statics;
     for (addr, ptr_off, count_off, count) in [
-        (st.classes, STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_CLASS_COUNT_OFFSET, plan.class_count),
-        (st.enums, STATIC_TABLES_ENUMS_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET, plan.enum_count),
-        (st.variants, STATIC_TABLES_VARIANTS_PTR_OFFSET, STATIC_TABLES_VARIANT_COUNT_OFFSET, plan.variant_count),
-        (st.interfaces, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_INTERFACE_COUNT_OFFSET, plan.interface_count),
-        (st.types, STATIC_TABLES_TYPES_PTR_OFFSET, STATIC_TABLES_TYPE_COUNT_OFFSET, plan.type_count),
-        (st.funcs, STATIC_TABLES_FUNCS_PTR_OFFSET, STATIC_TABLES_FUNC_COUNT_OFFSET, plan.func_count),
-        (st.strings, STATIC_TABLES_STRINGS_PTR_OFFSET, STATIC_TABLES_STRING_COUNT_OFFSET, plan.long_string_count),
+        (
+            st.classes,
+            STATIC_TABLES_CLASSES_PTR_OFFSET,
+            STATIC_TABLES_CLASS_COUNT_OFFSET,
+            plan.class_count,
+        ),
+        (
+            st.enums,
+            STATIC_TABLES_ENUMS_PTR_OFFSET,
+            STATIC_TABLES_ENUM_COUNT_OFFSET,
+            plan.enum_count,
+        ),
+        (
+            st.variants,
+            STATIC_TABLES_VARIANTS_PTR_OFFSET,
+            STATIC_TABLES_VARIANT_COUNT_OFFSET,
+            plan.variant_count,
+        ),
+        (
+            st.interfaces,
+            STATIC_TABLES_INTERFACES_PTR_OFFSET,
+            STATIC_TABLES_INTERFACE_COUNT_OFFSET,
+            plan.interface_count,
+        ),
+        (
+            st.types,
+            STATIC_TABLES_TYPES_PTR_OFFSET,
+            STATIC_TABLES_TYPE_COUNT_OFFSET,
+            plan.type_count,
+        ),
+        (
+            st.funcs,
+            STATIC_TABLES_FUNCS_PTR_OFFSET,
+            STATIC_TABLES_FUNC_COUNT_OFFSET,
+            plan.func_count,
+        ),
+        (
+            st.strings,
+            STATIC_TABLES_STRINGS_PTR_OFFSET,
+            STATIC_TABLES_STRING_COUNT_OFFSET,
+            plan.long_string_count,
+        ),
     ] {
         if addr != 0 {
             t.ptr(ptr_off, addr);
@@ -554,7 +585,10 @@ fn emit_export_table(
                 base + EXPORTED_GLOBAL_NAME_LEN_OFFSET,
                 lg.name.as_str(),
             );
-            gw.usize(base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, cx.reloc.global_slot(gid));
+            gw.usize(
+                base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
+                cx.reloc.global_slot(gid),
+            );
             let k = runtime_ty_to_type_key(program, &lg.ty);
             rel.push((base + EXPORTED_GLOBAL_TY_OFFSET, type_idx(&k)));
         }

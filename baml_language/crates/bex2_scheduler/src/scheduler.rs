@@ -25,8 +25,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(not(stackless))]
-use crate::pkg_init::RustTaskTrampolineFn;
 #[cfg(all(
     not(stackless),
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))
@@ -45,6 +43,8 @@ use bex2_heap_types::{
     RawFunctionObject, RealizedFunctionObject, RustInstanceObject, ThinPtr, Value,
 };
 
+#[cfg(not(stackless))]
+use crate::pkg_init::RustTaskTrampolineFn;
 #[cfg(all(
     not(stackless),
     not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))

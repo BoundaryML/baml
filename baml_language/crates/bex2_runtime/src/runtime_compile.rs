@@ -39,8 +39,9 @@ use crate::{
     },
     ops::{array_get, array_len, map_keys, map_values, read_str},
     reflect::{
-        arg_at, package::alloc_package_val, package::read_package_ptr, program_of,
-        throw_compilation_errors, throw_user_panic,
+        arg_at,
+        package::{alloc_package_val, read_package_ptr},
+        program_of, throw_compilation_errors, throw_user_panic,
     },
 };
 
@@ -130,12 +131,10 @@ pub unsafe fn set_host_descriptor(worker: &OSWorker, desc: &ProgramDescriptor) {
         }
     });
     let program = program_of(worker);
-    let packages = keys
-        .as_ref()
-        .map_or_else(
-            || program.map_or(0, |p| p.packages().len()),
-            |k| k.packages.len(),
-        );
+    let packages = keys.as_ref().map_or_else(
+        || program.map_or(0, |p| p.packages().len()),
+        |k| k.packages.len(),
+    );
     let types = program.map_or(0, |p| p.types().len());
     if let (Some(program), Some(keys)) = (program, keys) {
         program.dynamic_packages().set_host_link_keys(keys);
@@ -146,7 +145,9 @@ pub unsafe fn set_host_descriptor(worker: &OSWorker, desc: &ProgramDescriptor) {
         desc.type_def_count,
         desc.global_count,
         desc.site_base + desc.site_count,
-        u32::try_from(types).unwrap_or(u32::MAX).max(desc.type_index_count),
+        u32::try_from(types)
+            .unwrap_or(u32::MAX)
+            .max(desc.type_index_count),
     );
 }
 
@@ -204,7 +205,10 @@ fn bump(field: &mut u32, n: u32) -> Option<u32> {
 
 /// The placement of a package loaded at run time, by runtime id.
 pub fn placement(package: u32) -> Option<IdPlacement> {
-    lock(&PLACEMENTS).iter().copied().find(|p| p.package == package)
+    lock(&PLACEMENTS)
+        .iter()
+        .copied()
+        .find(|p| p.package == package)
 }
 
 // ============================================================================
@@ -479,7 +483,10 @@ fn read_string_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, String)>
         let v = unsafe { array_get(w, w.get_root(r_values), i) };
         let (Some(k), Some(v)) = (unsafe { read_str(k) }, unsafe { read_str(v) }) else {
             w.pop_roots_to(mark);
-            throw_user_panic(w, "reflect.Package.compile: files must map strings to strings");
+            throw_user_panic(
+                w,
+                "reflect.Package.compile: files must map strings to strings",
+            );
             return None;
         };
         out.push((k.to_owned(), v.to_owned()));
@@ -502,7 +509,10 @@ fn read_package_map(w: &mut OSWorker, map: Value) -> Option<Vec<(String, Package
         let k = unsafe { array_get(w, w.get_root(r_keys), i) };
         let Some(alias) = (unsafe { read_str(k) }).map(str::to_owned) else {
             w.pop_roots_to(mark);
-            throw_user_panic(w, "reflect.Package.compile: package aliases must be strings");
+            throw_user_panic(
+                w,
+                "reflect.Package.compile: package aliases must be strings",
+            );
             return None;
         };
         let v = unsafe { array_get(w, w.get_root(r_values), i) };
@@ -699,12 +709,7 @@ pub unsafe extern "C" fn reflect_package_finish(
         package: None,
     });
     unsafe {
-        baml_native_rt_async_start(
-            worker,
-            Box::into_raw(op).cast(),
-            finish_poll,
-            finish_drop,
-        )
+        baml_native_rt_async_start(worker, Box::into_raw(op).cast(), finish_poll, finish_drop)
     }
 }
 
@@ -931,7 +936,11 @@ static NEXT_OP: Mutex<u32> = Mutex::new(FOREIGN_OP_BASE);
 pub fn start_foreign_op(done: InstantiateDone) -> u32 {
     let mut next = lock(&NEXT_OP);
     let op = *next;
-    *next = if op == u32::MAX { FOREIGN_OP_BASE } else { op + 1 };
+    *next = if op == u32::MAX {
+        FOREIGN_OP_BASE
+    } else {
+        op + 1
+    };
     lock(&PENDING).push((op, done));
     op
 }
@@ -978,11 +987,9 @@ pub unsafe fn describe_instantiated(addr: u32) -> Result<InstantiatedModule, Str
             unsafe { std::slice::from_raw_parts(a as usize as *const u8, len) }
         }
     };
-    let keys: StaticLinkKeys = borsh::from_slice(slice(
-        desc.link_keys_addr,
-        desc.link_keys_len as usize,
-    ))
-    .map_err(|e| format!("link keys: {e}"))?;
+    let keys: StaticLinkKeys =
+        borsh::from_slice(slice(desc.link_keys_addr, desc.link_keys_len as usize))
+            .map_err(|e| format!("link keys: {e}"))?;
     // Function pointers are table indices in 8-byte slots; reading them as
     // `*const u8` on wasm32 needs the 4-byte value from each slot.
     let fn_ptrs: &'static [*const u8] = if desc.fn_ptrs_count == 0 {

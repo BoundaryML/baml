@@ -441,7 +441,7 @@ pub struct ReachableSet {
     pub raw_bytes: Vec<Vec<u8>>,
     pub raw_bytes_map: FxHashMap<Vec<u8>, usize>,
 
-    /// Sorted deduplicated static [`TypeObject`] keys.
+    /// Sorted deduplicated static [`bex2_heap_types::TypeObject`] keys.
     pub static_types: Vec<TypeKey>,
     pub static_type_map: FxHashMap<TypeKey, usize>,
 }

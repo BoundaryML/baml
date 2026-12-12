@@ -7,14 +7,13 @@ use std::{ffi::c_void, ptr};
 
 use bex2_abi::{
     CLASS_HOOK_TO_STRING, OSWorker, Runtime, StaticClassDesc, StaticFuncDesc, StaticGlobalDesc,
-    StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage, StaticLinkKeys,
-    StaticPackageDesc, StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables,
-    StaticTypeDesc,
+    StaticImplRuleDesc, StaticInterfaceDesc, StaticLangPackage, StaticLinkKeys, StaticPackageDesc,
+    StaticPackageKind, StaticProgramMetadata, StaticRuntimeTables, StaticTypeDesc,
 };
 use bex2_heap::StackMaps;
 use bex2_heap_types::{
-    ClassObject, EnumObject, InterfaceObject, PackageObject, RawFunctionObject,
-    StringObject, ThinPtr, TypeObject, Value, Word64,
+    ClassObject, EnumObject, InterfaceObject, PackageObject, RawFunctionObject, StringObject,
+    ThinPtr, TypeObject, Value, Word64,
 };
 use bex2_runtime::{
     dynamic::{DynamicModule, LoadError, register_dynamic_program},
@@ -400,7 +399,10 @@ fn merge_registration_binds_shared_declarations_and_creates_new_ones() {
     let rule = unsafe { resolve_interface_rule(w, a_val, host.describe) }
         .expect("NewA implements the host interface Describe");
     let rule = unsafe { &*rule };
-    assert_eq!(unsafe { rule.owner.as_ref() }.claimed_name.to_string(), "dyn_a");
+    assert_eq!(
+        unsafe { rule.owner.as_ref() }.claimed_name.to_string(),
+        "dyn_a"
+    );
     let shared_val = new_instance(w, host.shared);
     assert!(unsafe { resolve_interface_rule(w, shared_val, host.describe) }.is_some());
     let greet = a.tables.ifaces[1].expect("Greet");
@@ -473,7 +475,11 @@ fn independent_packages_do_not_collide_and_a_third_mounts_one() {
         impl_rules: vec![],
         type_index_base: base + 2,
     };
-    let d = Module::new(&meta, keys, vec![dummy_b as *const u8, dummy_c as *const u8]);
+    let d = Module::new(
+        &meta,
+        keys,
+        vec![dummy_b as *const u8, dummy_c as *const u8],
+    );
     let pkg_d = d.load(w, 5, 1).expect("d loads");
     assert_eq!(d.tables.classes[0], Some(thing_b));
     assert_eq!(d.tables.funcs[0], b.tables.funcs[0]);

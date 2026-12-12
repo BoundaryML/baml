@@ -30,19 +30,17 @@ mod stubs;
 mod suspend;
 mod values;
 
-pub use rt::import_signature as runtime_import_signature;
-
 use std::collections::BTreeSet;
 
 use baml_bcu::mir::OptLevel;
-use baml_mir_linker::LinkedMirProgram;
-use baml_mir_linker::PackageIdx;
+use baml_mir_linker::{LinkedMirProgram, PackageIdx};
 use baml_native_plan::{
     CompileRoots,
     reach::{CompiledFuncId, ReachOptions, ReachableSet},
     reloc::IdRelocation,
     runtime_imports::RtImport,
 };
+pub use rt::import_signature as runtime_import_signature;
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
@@ -381,7 +379,9 @@ fn compile_target(
     // finds one in a function marked non-suspending, mark it and start over.
     let mut forced = FxHashSet::default();
     loop {
-        match compile_reachable(program, roots, &reach, pack, bases, options, &forced, target) {
+        match compile_reachable(
+            program, roots, &reach, pack, bases, options, &forced, target,
+        ) {
             Err(Attempt::Retry(f)) => {
                 forced.insert(f);
             }
@@ -480,10 +480,8 @@ fn compile_reachable(
             cx.mb.export_function(cx.internal[i], &spec.symbol_name);
         }
     }
-    cx.mb.export_global_i32(
-        bex2_abi::PROGRAM_DESCRIPTOR_EXPORT,
-        descriptor_addr,
-    );
+    cx.mb
+        .export_global_i32(bex2_abi::PROGRAM_DESCRIPTOR_EXPORT, descriptor_addr);
 
     let defined_functions = cx.internal.len() + stubs.count();
     let imports = std::mem::take(&mut cx.imports);

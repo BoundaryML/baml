@@ -142,7 +142,10 @@ impl core::fmt::Display for DescriptorError {
         match self {
             Self::UnknownVersion(v) => write!(f, "unknown program descriptor version {v}"),
             Self::Truncated { needed, got } => {
-                write!(f, "program descriptor has {got} words, version needs {needed}")
+                write!(
+                    f,
+                    "program descriptor has {got} words, version needs {needed}"
+                )
             }
         }
     }
@@ -165,10 +168,9 @@ impl ProgramDescriptor {
     ///
     /// An unknown version or too few words.
     pub fn from_words(words: &[u32]) -> Result<Self, DescriptorError> {
-        let version = *words.first().ok_or(DescriptorError::Truncated {
-            needed: 1,
-            got: 0,
-        })?;
+        let version = *words
+            .first()
+            .ok_or(DescriptorError::Truncated { needed: 1, got: 0 })?;
         let needed = Self::words_for(version).ok_or(DescriptorError::UnknownVersion(version))?;
         if words.len() < needed {
             return Err(DescriptorError::Truncated {

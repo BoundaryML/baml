@@ -21,8 +21,15 @@ use aot_link::{find_root_func, link_baml_src_suite, link_single_package};
 
 /// A program to compile.
 enum Program {
-    Inline { index: usize, source: String },
-    Suite { name: String, files: Vec<String>, excludes: Vec<String> },
+    Inline {
+        index: usize,
+        source: String,
+    },
+    Suite {
+        name: String,
+        files: Vec<String>,
+        excludes: Vec<String>,
+    },
 }
 
 impl Program {
@@ -167,7 +174,10 @@ fn check_imports(label: &str, obj: &WasmObject, errors: &mut Vec<String>) {
                 }
             }
             None if imp.name.starts_with("baml_rt_") => {
-                errors.push(format!("{label}: `{}` is not in the runtime import table", imp.name));
+                errors.push(format!(
+                    "{label}: `{}` is not in the runtime import table",
+                    imp.name
+                ));
             }
             None => {}
         }
@@ -229,7 +239,12 @@ fn wasm_compiles_cranelift_e2e_programs() {
             Ok(Ok(obj)) => {
                 ok += 1;
                 bytes_total += obj.bytes.len();
-                sizes.push((obj.bytes.len(), obj.data_len, obj.defined_functions, obj.site_count));
+                sizes.push((
+                    obj.bytes.len(),
+                    obj.data_len,
+                    obj.defined_functions,
+                    obj.site_count,
+                ));
                 check_imports(&label, &obj, &mut import_errors);
             }
             Ok(Err(CompileError::UnsupportedMir(u))) => {
@@ -286,8 +301,16 @@ fn wasm_compiles_cranelift_e2e_programs() {
     for e in &import_errors {
         println!("-- IMPORT {e}");
     }
-    assert!(panics.is_empty(), "baml_wasm::compile panicked on {} program(s)", panics.len());
-    assert!(import_errors.is_empty(), "{} import mismatch(es)", import_errors.len());
+    assert!(
+        panics.is_empty(),
+        "baml_wasm::compile panicked on {} program(s)",
+        panics.len()
+    );
+    assert!(
+        import_errors.is_empty(),
+        "{} import mismatch(es)",
+        import_errors.len()
+    );
 }
 
 /// BAML programs whose functions the mock runtime (`baml_wasm/tests/
@@ -420,14 +443,19 @@ fn wasm_mock_runtime_runs_mir_programs() {
     let mut errors = Vec::new();
     for (i, (f, args, want, exc)) in calls.iter().enumerate() {
         let o = &outcomes[i];
-        let ok = o.get("error").is_none()
-            && o["results"] == *want
-            && o["exception"].as_str() == *exc;
+        let ok =
+            o.get("error").is_none() && o["results"] == *want && o["exception"].as_str() == *exc;
         if !ok {
-            errors.push(format!("{f}{args:?}: want {want} exception {exc:?}, got {o}"));
+            errors.push(format!(
+                "{f}{args:?}: want {want} exception {exc:?}, got {o}"
+            ));
         }
     }
-    assert!(errors.is_empty(), "mock runtime mismatches:\n{}", errors.join("\n"));
+    assert!(
+        errors.is_empty(),
+        "mock runtime mismatches:\n{}",
+        errors.join("\n")
+    );
     // The loop suspends once per iteration and resumes in place.
     assert_eq!(outcomes[8]["stats"]["suspends"], 3, "{}", outcomes[8]);
 }

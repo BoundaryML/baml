@@ -22,9 +22,6 @@ use bex2_runtime::embed::{
 };
 use bex2_scheduler::{DriverStatus, StacklessConfig};
 use serde_json::json;
-
-use crate::{descriptor as d, status};
-
 // The standard-library crates are reached only through their exported
 // `__baml_rust_*` symbols, so nothing else names them. Naming each crate here
 // makes rustc link it into the cdylib, which keeps those exports.
@@ -55,6 +52,8 @@ use std_toml as _;
 use std_ws as _;
 #[cfg(feature = "data-formats")]
 use std_yaml as _;
+
+use crate::{descriptor as d, status};
 
 /// A call handle: a running call, or a call that failed before it started.
 enum Handle {

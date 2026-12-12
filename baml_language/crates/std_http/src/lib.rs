@@ -50,12 +50,11 @@ pub use native::{Natives, http};
 #[cfg(any(test, target_family = "wasm"))]
 #[cfg_attr(not(target_family = "wasm"), allow(unreachable_pub))]
 mod fetch;
-#[cfg(target_family = "wasm")]
-pub use fetch::{Natives, http};
-
 use std::time::Duration;
 
 use baml_native_rt::BigInt;
+#[cfg(target_family = "wasm")]
+pub use fetch::{Natives, http};
 
 use crate::bindings::time::Duration as BamlDuration;
 

@@ -3,8 +3,8 @@
 use baml_bcu::{
     FuncId as MirFuncId, LocalTypeDecl, TypeDefId,
     mir::{
-        BinOp, BoundFrame, Constant, Operand as MOp, OperandKind,
-        Place, RuntimeTy, Rvalue, TyTemplate, TypeTest, UnaryOp,
+        BinOp, BoundFrame, Constant, Operand as MOp, OperandKind, Place, RuntimeTy, Rvalue,
+        TyTemplate, TypeTest, UnaryOp,
     },
 };
 use baml_native_plan::{
@@ -46,7 +46,10 @@ impl FnCx<'_, '_> {
 
     pub(crate) fn class_ptr(&mut self, tid: TypeDefId) -> R<LocalId> {
         let Some(&idx) = self.m.statics.class_idx.get(&tid) else {
-            return Err(self.unsupported("ClassPtr", format!("class {} not in static tables", tid.raw())));
+            return Err(self.unsupported(
+                "ClassPtr",
+                format!("class {} not in static tables", tid.raw()),
+            ));
         };
         let t = self.m.statics.classes;
         self.push_table_ptr(t, idx as usize);
@@ -211,7 +214,9 @@ impl FnCx<'_, '_> {
         Ok(match c {
             Constant::Null => self.null_val(),
             Constant::OmittedArg => self.const_val(i64::from(TruncatedTypeTag::OMITTED.raw()), 0),
-            Constant::Bool(b) => self.const_val(i64::from(TruncatedTypeTag::BOOL.raw()), i64::from(*b)),
+            Constant::Bool(b) => {
+                self.const_val(i64::from(TruncatedTypeTag::BOOL.raw()), i64::from(*b))
+            }
             Constant::Int(n) => self.const_val(i64::from(TruncatedTypeTag::INT.raw()), *n),
             Constant::Float(f) => self.const_val(
                 i64::from(TruncatedTypeTag::FLOAT.raw()),
@@ -260,7 +265,12 @@ impl FnCx<'_, '_> {
                     let s = self.val_slice(&tas);
                     self.rt_out(
                         RtImport::AllocRealizedFunc,
-                        &[A::W, A::P(Operand::Local(p)), A::P(s), A::P(Operand::I32(len32(tas.len())))],
+                        &[
+                            A::W,
+                            A::P(Operand::Local(p)),
+                            A::P(s),
+                            A::P(Operand::I32(len32(tas.len()))),
+                        ],
                     )?
                 }
             }
@@ -329,7 +339,9 @@ impl FnCx<'_, '_> {
                 }
                 (OperandKind::Int, OperandKind::Bigint) => {
                     let n = self.eval_i64(operand)?;
-                    Val::Boxed(self.rt_out(RtImport::BigintFromI64, &[A::W, A::I64(Operand::Local(n))])?)
+                    Val::Boxed(
+                        self.rt_out(RtImport::BigintFromI64, &[A::W, A::I64(Operand::Local(n))])?,
+                    )
                 }
                 _ => {
                     return Err(self.unsupported(
@@ -384,11 +396,14 @@ impl FnCx<'_, '_> {
                     ],
                 )?;
                 for (kv, vv) in es {
-                    let _ = self.resumable_op(RtImport::MapSet, &[A::W, A::V(map), A::V(kv), A::V(vv)])?;
+                    let _ = self
+                        .resumable_op(RtImport::MapSet, &[A::W, A::V(map), A::V(kv), A::V(vv)])?;
                 }
                 Val::Boxed(map)
             }
-            Rvalue::Aggregate { kind, fields } => Val::Boxed(self.lower_aggregate(kind, fields, dest)?),
+            Rvalue::Aggregate { kind, fields } => {
+                Val::Boxed(self.lower_aggregate(kind, fields, dest)?)
+            }
             Rvalue::Discriminant(place) => {
                 let v = self.read_place(place)?;
                 self.push_ptr(v);
@@ -447,7 +462,9 @@ impl FnCx<'_, '_> {
                         A::W,
                         A::V(recv),
                         A::P(ip),
-                        A::I32(Operand::I32(i32::try_from(*field_index).unwrap_or(i32::MAX))),
+                        A::I32(Operand::I32(
+                            i32::try_from(*field_index).unwrap_or(i32::MAX),
+                        )),
                     ],
                 )?)
             }
@@ -475,7 +492,12 @@ impl FnCx<'_, '_> {
                     let s = self.val_slice(&tas);
                     Val::Boxed(self.rt_out(
                         RtImport::AllocRealizedFunc,
-                        &[A::W, A::P(Operand::Local(p)), A::P(s), A::P(Operand::I32(len32(tas.len())))],
+                        &[
+                            A::W,
+                            A::P(Operand::Local(p)),
+                            A::P(s),
+                            A::P(Operand::I32(len32(tas.len()))),
+                        ],
                     )?)
                 }
             }
@@ -489,7 +511,9 @@ impl FnCx<'_, '_> {
                 } else {
                     let mut tas = Vec::new();
                     for t in type_arg_templates {
-                        tas.push(self.eval_ty_template_val(t, "Rvalue::MakeGenericFunctionFromValue")?);
+                        tas.push(
+                            self.eval_ty_template_val(t, "Rvalue::MakeGenericFunctionFromValue")?,
+                        );
                     }
                     let s = self.val_slice(&tas);
                     Val::Boxed(self.rt_out_check(
@@ -613,11 +637,19 @@ impl FnCx<'_, '_> {
     }
 
     /// `alloc_array(len, elem_ty)` followed by `array_push` of each value.
-    pub(crate) fn alloc_array_with(&mut self, elem_ty: ValueLocal, vals: &[ValueLocal]) -> R<ValueLocal> {
+    pub(crate) fn alloc_array_with(
+        &mut self,
+        elem_ty: ValueLocal,
+        vals: &[ValueLocal],
+    ) -> R<ValueLocal> {
         let ep = self.derived_ptr(elem_ty);
         let arr = self.rt_out(
             RtImport::AllocArray,
-            &[A::W, A::P(Operand::I32(len32(vals.len()))), A::P(Operand::Local(ep))],
+            &[
+                A::W,
+                A::P(Operand::I32(len32(vals.len()))),
+                A::P(Operand::Local(ep)),
+            ],
         )?;
         for &v in vals {
             let _ = self.rt_nocheck(RtImport::ArrayPush, &[A::W, A::V(arr), A::V(v)]);
@@ -653,7 +685,11 @@ impl FnCx<'_, '_> {
                 {
                     self.get(l);
                     self.i64c(*k);
-                    self.i(if op == BinOp::Shl { I::I64Shl } else { I::I64ShrS });
+                    self.i(if op == BinOp::Shl {
+                        I::I64Shl
+                    } else {
+                        I::I64ShrS
+                    });
                     return Ok(Val::Int(self.pop_i64()));
                 }
                 let r = self.eval_i64(right)?;
@@ -709,7 +745,11 @@ impl FnCx<'_, '_> {
                         self.switch_to(sh);
                         self.get(l);
                         self.get(r);
-                        self.i(if op == BinOp::Shl { I::I64Shl } else { I::I64ShrS });
+                        self.i(if op == BinOp::Shl {
+                            I::I64Shl
+                        } else {
+                            I::I64ShrS
+                        });
                         self.set(res);
                         self.goto(merge);
                         self.switch_to(sat);
@@ -751,7 +791,11 @@ impl FnCx<'_, '_> {
                         self.switch_to(norm);
                         self.get(l);
                         self.get(r);
-                        self.i(if op == BinOp::Div { I::I64DivS } else { I::I64RemS });
+                        self.i(if op == BinOp::Div {
+                            I::I64DivS
+                        } else {
+                            I::I64RemS
+                        });
                         self.set(res);
                         self.goto(merge);
                         self.switch_to(merge);
@@ -864,10 +908,9 @@ impl FnCx<'_, '_> {
                 let l = self.lower_operand(left)?;
                 let r = self.lower_operand(right)?;
                 match op {
-                    BinOp::Add => Ok(Val::Boxed(self.rt_out(
-                        RtImport::StringConcat,
-                        &[A::W, A::V(l), A::V(r)],
-                    )?)),
+                    BinOp::Add => Ok(Val::Boxed(
+                        self.rt_out(RtImport::StringConcat, &[A::W, A::V(l), A::V(r)])?,
+                    )),
                     BinOp::Eq | BinOp::Ne => {
                         let eq = self.rt_inline(RtImport::StringEq, &[A::V(l), A::V(r)])[0];
                         self.get(eq);
@@ -1051,7 +1094,9 @@ impl FnCx<'_, '_> {
             UnaryOp::Neg(OperandKind::Float) => f64_op(self, I::F64Neg),
             UnaryOp::Neg(OperandKind::Bigint) => {
                 let v = self.lower_operand(operand)?;
-                Ok(Val::Boxed(self.rt_out(RtImport::BigintNeg, &[A::W, A::V(v)])?))
+                Ok(Val::Boxed(
+                    self.rt_out(RtImport::BigintNeg, &[A::W, A::V(v)])?,
+                ))
             }
             UnaryOp::Neg(other) => Err(self.unsupported("UnaryOp::Neg", format!("{other}"))),
             UnaryOp::FloatAbs => f64_op(self, I::F64Abs),
@@ -1178,7 +1223,11 @@ impl FnCx<'_, '_> {
     }
 
     /// Materializes a type template as a `TYPE` value.
-    pub(crate) fn eval_ty_template_val(&mut self, tmpl: &TyTemplate, construct: &str) -> R<ValueLocal> {
+    pub(crate) fn eval_ty_template_val(
+        &mut self,
+        tmpl: &TyTemplate,
+        construct: &str,
+    ) -> R<ValueLocal> {
         if let TyTemplate::TypeArgRef(slot) = tmpl {
             let idx = *slot as usize;
             let Some(&v) = self.type_args.get(idx) else {
@@ -1347,7 +1396,11 @@ impl FnCx<'_, '_> {
         let mut tas = Vec::new();
         if lam.type_arity > 0 {
             let from_templates = !templates.is_empty();
-            let available = if from_templates { templates.len() } else { self.type_args.len() };
+            let available = if from_templates {
+                templates.len()
+            } else {
+                self.type_args.len()
+            };
             if available < lam.required_incoming_type_args {
                 return Err(self.unsupported(
                     "Rvalue::MakeClosure",
@@ -1403,7 +1456,12 @@ impl FnCx<'_, '_> {
         )
     }
 
-    fn make_bound_method(&mut self, func: MirFuncId, receiver: &MOp, frame: &BoundFrame) -> R<ValueLocal> {
+    fn make_bound_method(
+        &mut self,
+        func: MirFuncId,
+        receiver: &MOp,
+        frame: &BoundFrame,
+    ) -> R<ValueLocal> {
         let reach = self.m.reach;
         let Some(cfid) = reach.compiled_func_id(func) else {
             return Err(self.unsupported(
@@ -1454,7 +1512,9 @@ impl FnCx<'_, '_> {
             ),
             _ => {
                 let Some(&tramp) = self.m.trampolines.get(&cfid) else {
-                    return Err(self.unsupported("Rvalue::MakeBoundMethod", "method has no trampoline"));
+                    return Err(
+                        self.unsupported("Rvalue::MakeBoundMethod", "method has no trampoline")
+                    );
                 };
                 self.inst(crate::ir::Inst::FuncTableIndex(tramp));
                 let tidx = self.pop_i32();
@@ -1476,4 +1536,3 @@ impl FnCx<'_, '_> {
 pub(crate) fn len32(n: usize) -> i32 {
     i32::try_from(n).expect("length fits i32")
 }
-
