@@ -4,151 +4,61 @@
 //! -> link `.o` + `libbex2_runtime.a` via `cc` -> execute native binary.
 
 use std::{
-    collections::HashMap,
     path::{Path, PathBuf},
     process::{Command, Output},
 };
 
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
-use baml_bcu::{BcuMeta, BcuModule, FuncId, FuncKey, mir::OptLevel};
+use baml_bcu::{BcuMeta, FuncId, FuncKey, mir::OptLevel};
 use baml_compiler_diagnostics::Severity;
-use baml_compiler2_hir::package::{edge_table, lang_roots, program_order, world_roots};
 use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
 use baml_compiler2_mir::lower_package_local;
 use baml_cranelift::{
     CompileOptions, CompileRoots, NativeObject, PackMode, PackTargetSpec, RuntimeProfile,
     TargetTriple,
 };
-use baml_db::{ProjectDatabase, SourceRootSpec, collect_compiler2_diagnostics};
-use baml_mir_linker::{LinkedMirProgram, MirPackageInput, PackageEdge, PackageIdx, PackageKind};
+use baml_db::{
+    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SerializedProgram, SourceRootSpec,
+};
+use baml_mir_linker::LinkedMirProgram;
 use baml_tests::engine::TestDbExt;
-
-/// Pure POD serialized package carried across `drop(db)`.
-struct SerializedPackage {
-    kind: PackageKind,
-    name: Name,
-    edges: Vec<PackageEdge>,
-    meta_bytes: Vec<u8>,
-    bcu_bytes: Vec<u8>,
-}
 
 /// Compiles a single-package BAML source string through the full drop-Salsa
 /// `.bmeta` + `.bcu` -> `baml_mir_linker::link` + `optimize` pipeline.
 fn link_single_package(source: &str, opt: OptLevel) -> LinkedMirProgram {
-    let (serialized, root_idx) = {
-        let mut db = ProjectDatabase::new();
-        let app = db.workspace(Path::new("/cranelift-e2e-app"));
-        db.file("main.baml", source);
+    let mut db = ProjectDatabase::new();
+    let app = db.workspace(Path::new("/cranelift-e2e-app"));
+    db.file("main.baml", source);
+    decode_and_link(&serialize_world_and_drop_db(db, app), opt)
+}
 
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
+/// Asserts `db` has no error diagnostics, serializes `app`'s world to raw
+/// `.bmeta` + `.bcu` artifact bytes and drops `db` before returning.
+fn serialize_world_and_drop_db(db: ProjectDatabase, app: SourceRoot) -> SerializedProgram {
+    let serialized = {
+        let diagnostics = ProjectDiagnostics::collect(&db);
+        let errors: Vec<_> = diagnostics
+            .iter()
             .filter(|d| d.severity == Severity::Error)
             .collect();
         assert!(
             errors.is_empty(),
             "BAML fixture should have zero diagnostics:\n{errors:#?}"
         );
-
-        serialize_world_and_drop_db(db, app)
+        CheckedWorld::check(&diagnostics, app)
+            .expect("world checks clean")
+            .serialize()
+            .expect("serialize the world")
     };
-    decode_and_link(serialized, root_idx, opt)
-}
-
-/// Serializes all packages in `db` to raw `.bmeta` + `.bcu` artifact bytes and
-/// drops `db` before returning.
-fn serialize_world_and_drop_db(
-    db: ProjectDatabase,
-    app: SourceRoot,
-) -> (Vec<SerializedPackage>, PackageIdx) {
-    let mut raw_roots: Vec<SourceRoot> = Vec::new();
-    for &pkg in world_roots(&db, app) {
-        if pkg != app && pkg.files(&db).is_empty() && pkg.interface(&db).is_none() {
-            continue;
-        }
-        raw_roots.push(pkg);
-    }
-    let ordered_roots = program_order(&db, app, &raw_roots);
-    let root_to_idx: HashMap<SourceRoot, PackageIdx> = ordered_roots
-        .iter()
-        .enumerate()
-        .map(|(i, &r)| (r, PackageIdx::new(u32::try_from(i).expect("idx fits u32"))))
-        .collect();
-    let root_idx = root_to_idx[&app];
-
-    let lang = lang_roots(&db);
-    let viewpoint = Viewpoint::user_facing(&db, app);
-
-    let mut serialized = Vec::with_capacity(ordered_roots.len());
-    for &pkg in &ordered_roots {
-        let meta = export_interface(&db, pkg);
-        let module = lower_package_local(&db, pkg, OptLevel::Zero)
-            .as_ref()
-            .unwrap_or_else(|e| panic!("O0 MIR lowering failed: {e:?}"));
-
-        let meta_bytes = meta.encode_artifact().expect("encode BcuMeta");
-        let bcu_bytes = module.encode_artifact().expect("encode BcuModule");
-
-        let kind = match lang.package_of(pkg) {
-            Some(language) => PackageKind::Language(language),
-            None => PackageKind::Ordinary,
-        };
-        let name = viewpoint.display_label(pkg);
-        let mut edges = Vec::new();
-        for (edge_name, target_root) in edge_table(&db, pkg) {
-            if let Some(&target) = root_to_idx.get(target_root) {
-                edges.push(PackageEdge {
-                    name: edge_name.clone(),
-                    target,
-                });
-            }
-        }
-
-        serialized.push(SerializedPackage {
-            kind,
-            name,
-            edges,
-            meta_bytes,
-            bcu_bytes,
-        });
-    }
-
     drop(db);
-    (serialized, root_idx)
+    serialized
 }
 
 /// 100% Salsa-free decoding, MIR linking, and post-link optimization.
-fn decode_and_link(
-    serialized: Vec<SerializedPackage>,
-    root_idx: PackageIdx,
-    opt: OptLevel,
-) -> LinkedMirProgram {
-    let decoded: Vec<(PackageKind, Name, Vec<PackageEdge>, BcuMeta, BcuModule)> = serialized
-        .into_iter()
-        .map(|pkg| {
-            let meta = BcuMeta::decode_artifact(&pkg.meta_bytes).expect("decode BcuMeta");
-            let module = BcuModule::decode_artifact(&pkg.bcu_bytes).expect("decode BcuModule");
-            (pkg.kind, pkg.name, pkg.edges, meta, module)
-        })
-        .collect();
-
-    let inputs: Vec<MirPackageInput<'_>> = decoded
-        .iter()
-        .map(
-            |(kind, display_name, edges, meta, module)| MirPackageInput {
-                display_name: display_name.clone(),
-                kind: *kind,
-                edges: edges.clone(),
-                meta,
-                module,
-            },
-        )
-        .collect();
-
-    let mut linked = baml_mir_linker::link(&inputs, root_idx).expect("MIR link succeeds");
-    if opt != OptLevel::Zero {
-        baml_mir_linker::optimize(&mut linked, opt);
-    }
-    linked
+fn decode_and_link(serialized: &SerializedProgram, opt: OptLevel) -> LinkedMirProgram {
+    serialized
+        .decode_and_link(opt, false)
+        .expect("MIR link succeeds")
 }
 
 /// Finds the `FuncId` of a root-package free function by short name.
@@ -736,7 +646,7 @@ function main_test() -> int throws never {
 }
 "#;
 
-    let (serialized, root_idx) = {
+    let serialized = {
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-multipkg-app"));
 
@@ -782,17 +692,11 @@ function main_test() -> int throws never {
         db.file("<builtin>/cl_lib/lib.baml", lib_src);
         db.file("app.baml", app_src);
 
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(errors.is_empty(), "diagnostics: {errors:#?}");
-
         serialize_world_and_drop_db(db, app)
     };
 
     // 100% Salsa-free from here!
-    let program = decode_and_link(serialized, root_idx, OptLevel::Two);
+    let program = decode_and_link(&serialized, OptLevel::Two);
     let obj = compile_root(
         &program,
         Some(&single(&program, "main_test", "multipkg")),
@@ -3176,7 +3080,7 @@ function main() -> string throws never {
 "#;
 
     // 1. Compile BAML source (`bep092_pkg` native package + `workspace` caller) -> `.bmeta` + `.bcu`.
-    let (pkg_name, root_bcu, dep_metas, serialized, root_idx) = {
+    let (pkg_name, root_bcu, dep_metas, serialized) = {
         let mut db = ProjectDatabase::new();
         let workspace = db.workspace(Path::new("/cranelift-bep092-ws"));
         let native_pkg = db
@@ -3203,15 +3107,6 @@ function run_entry() -> string throws never {
 "#,
         );
 
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BEP-092 BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
-
         let root_bcu = lower_package_local(&db, native_pkg, OptLevel::Zero)
             .as_ref()
             .expect("lower native_pkg BCU")
@@ -3230,8 +3125,8 @@ function run_entry() -> string throws never {
             .display_label(native_pkg)
             .as_str()
             .to_string();
-        let (serialized, root_idx) = serialize_world_and_drop_db(db, workspace);
-        (pkg_name, root_bcu, dep_metas, serialized, root_idx)
+        let serialized = serialize_world_and_drop_db(db, workspace);
+        (pkg_name, root_bcu, dep_metas, serialized)
     };
 
     // 2. Generate the multi-crate `baml_native/` workspace via `baml_rust_workspace`.
@@ -3547,7 +3442,7 @@ impl baml_bindings::Counter::Rust for Counter {
     );
 
     // 5. Link MIR + compile BAML -> `program.o` via `baml_cranelift`.
-    let prog = decode_and_link(serialized, root_idx, OptLevel::Two);
+    let prog = decode_and_link(&serialized, OptLevel::Two);
     let obj = compile_root(
         &prog,
         Some(&single(&prog, "run_entry", "run_entry")),
@@ -5782,23 +5677,14 @@ function entry_point(b: Box<int>, t: Tree, bag: IntBag, h: baml.ops.Equals, c: C
 }
 "#;
 
-    let (serialized, root_idx) = {
+    let serialized = {
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-e2e-app"));
         db.file("main.baml", src);
         db.file("ns_sub/sub.baml", "function ns_helper() -> int { 7 }\n");
-
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML fixture should have zero diagnostics:\n{errors:#?}"
-        );
         serialize_world_and_drop_db(db, app)
     };
-    let linked = decode_and_link(serialized, root_idx, OptLevel::Two);
+    let linked = decode_and_link(&serialized, OptLevel::Two);
     // Deliberately make ONLY `entry_point`, `phantom`, `sig_only_generic`,
     // `body_reads_first`, `body_reads_second`, `ns_helper`, and `Box.describe_with`
     // compile roots — leaving `non_root_sig_user`, the lambda, `SigOnlyParam`,
@@ -6722,7 +6608,7 @@ function __cranelift_run_tests() -> string {{
 "#
     );
 
-    let (serialized, root_idx) = {
+    let serialized = {
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-baml-suite"));
         for &rel in rel_files {
@@ -6732,20 +6618,11 @@ function __cranelift_run_tests() -> string {{
             db.file(rel, &content);
         }
         db.file("__cranelift_test_driver.baml", &driver);
-
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "BAML suite `{suite_name}` should have zero compile diagnostics:\n{errors:#?}"
-        );
         serialize_world_and_drop_db(db, app)
     };
 
     let options = CompileOptions::default();
-    let program = decode_and_link(serialized, root_idx, options.opt_level);
+    let program = decode_and_link(&serialized, options.opt_level);
     let obj = compile_root(
         &program,
         Some(&single(
@@ -7480,7 +7357,7 @@ function main_test() -> string {
     `${app_sees_app}:${dep_sees_dep}:${dep_root_sees_app}:${cross_ty_ok}`
 }
 "#;
-    let (serialized, root_idx) = {
+    let serialized = {
         let mut db = ProjectDatabase::new();
         let app = db.workspace(Path::new("/cranelift-reflect-multipkg-app"));
         let dep = db
@@ -7499,20 +7376,11 @@ function main_test() -> string {
         .expect("app -> dep");
         db.file("<builtin>/cl_reflect_dep/dep.baml", dep_src);
         db.file("main.baml", app_src);
-
-        let errors: Vec<_> = collect_compiler2_diagnostics(&db)
-            .into_iter()
-            .filter(|d| d.severity == Severity::Error)
-            .collect();
-        assert!(
-            errors.is_empty(),
-            "multi-package reflect fixture should have zero diagnostics:\n{errors:#?}"
-        );
         serialize_world_and_drop_db(db, app)
     };
 
     let options = CompileOptions::default();
-    let program = decode_and_link(serialized, root_idx, options.opt_level);
+    let program = decode_and_link(&serialized, options.opt_level);
     let obj = compile_root(
         &program,
         Some(&single(&program, "main_test", "main_test")),
