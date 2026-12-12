@@ -2949,22 +2949,100 @@ pub(crate) unsafe fn map_rehash_locked(
     true
 }
 
+/// Slides the live records of locked `obj` down over its dead ones, in
+/// order, inside the same backing; nulls the records freed at the end;
+/// rebuilds the index (no tombstones) when there is one; and sets `used` to
+/// `len`. Returns the new `used`. Leaves `obj` locked; the caller bumps the
+/// epoch when it unlocks.
+///
+/// Readers stay safe and correct under the seqlock as for any in-place
+/// write: every record and index slot read is a tear-free atomic load, the
+/// backing objects and their capacities do not change (so every reader
+/// bound check still holds), a probe is bounded by the slot count, and a
+/// reader that saw any of these writes fails its epoch check and retries.
+/// Allocates nothing.
+unsafe fn map_compact_locked(w: &OSWorker, obj: *mut MapObject) -> u32 {
+    let no_gc = w.no_gc();
+    unsafe {
+        let entries_ptr = (*obj).entries;
+        let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
+        #[allow(clippy::cast_possible_truncation)]
+        let cap = *entries_ptr.as_ref().capacity() as usize;
+        let records = map_entries_records_ptr(entries_raw);
+        let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
+        let used = ((*obj).used as usize).min(cap);
+
+        let mut live = 0usize;
+        for i in 0..used {
+            let h = *hashes.add(i);
+            if h == 0 {
+                continue;
+            }
+            if i != live {
+                let src = &*records.add(i);
+                let dst = &*records.add(live);
+                w.heap().store_slot(no_gc, &dst.key, src.key.get_relaxed());
+                w.heap()
+                    .store_slot(no_gc, &dst.value, src.value.get_relaxed());
+                (&*hashes.add(live).cast::<AtomicU32>()).store(h, Ordering::Relaxed);
+            }
+            live += 1;
+        }
+        for i in live..used {
+            let rec = &*records.add(i);
+            w.heap()
+                .store_immediate(no_gc, &rec.key, ImmediateValue::NULL);
+            w.heap()
+                .store_immediate(no_gc, &rec.value, ImmediateValue::NULL);
+            (&*hashes.add(i).cast::<AtomicU32>()).store(0, Ordering::Relaxed);
+        }
+
+        if let Some(idx_ptr) = (*obj).index {
+            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+            #[allow(clippy::cast_possible_truncation)]
+            let slot_count = *idx_ptr.as_ref().slot_count() as usize;
+            let mask = slot_count - 1;
+            for b in 0..slot_count {
+                (&*slots.add(b).cast::<AtomicU64>()).store(MAP_SLOT_EMPTY, Ordering::Relaxed);
+            }
+            for i in 0..live {
+                let h = *hashes.add(i);
+                let mut b = (h as usize) & mask;
+                while (&*slots.add(b).cast::<AtomicU64>()).load(Ordering::Relaxed) != MAP_SLOT_EMPTY
+                {
+                    b = (b + 1) & mask;
+                }
+                #[allow(clippy::cast_possible_truncation)]
+                (&*slots.add(b).cast::<AtomicU64>())
+                    .store(pack_map_slot(h, i as u32), Ordering::Relaxed);
+            }
+        }
+
+        debug_assert_eq!(live, (*obj).len as usize);
+        #[allow(clippy::cast_possible_truncation)]
+        let live_u32 = live as u32;
+        (&*(&raw const (*obj).used).cast::<AtomicU32>()).store(live_u32, Ordering::Release);
+        live_u32
+    }
+}
+
 /// Inserts a new `(key, val, hash)` entry into locked `obj` at `bucket_opt`.
 /// Returns `Ok(())` after unlocking `obj`, or `Err(next_cap)` with `obj` still
-/// locked and unchanged when a rehash is required first. Never allocates,
-/// polls a safepoint or throws.
+/// locked and unchanged when the backing must grow first. A full backing that
+/// is at least half dead is compacted in place ([`map_compact_locked`]).
+/// Never allocates, polls a safepoint or throws.
 pub(crate) unsafe fn map_insert_new_locked(
     w: &OSWorker,
     obj: *mut MapObject,
     cur_key: Value,
     cur_val: Value,
     hash: u32,
-    bucket_opt: Option<usize>,
+    mut bucket_opt: Option<usize>,
 ) -> Result<(), usize> {
     let entries_ptr = unsafe { (*obj).entries };
     #[allow(clippy::cast_possible_truncation)]
     let cap = unsafe { *entries_ptr.as_ref().capacity() } as usize;
-    let used_u32 = unsafe { (*obj).used };
+    let mut used_u32 = unsafe { (*obj).used };
     let used = used_u32 as usize;
     let live = unsafe { (*obj).len } as usize;
     let index_opt = unsafe { (*obj).index };
@@ -2982,17 +3060,34 @@ pub(crate) unsafe fn map_insert_new_locked(
         } else {
             cap.max(4)
         };
-        return Err(next_cap);
+        if next_cap != cap {
+            return Err(next_cap);
+        }
+        // Same capacity: at least half the records are dead. Compact in
+        // place instead of copying into a new backing of the same size.
+        used_u32 = unsafe { map_compact_locked(w, obj) };
+        // The probe's bucket was in the old index. The key is absent, and
+        // the rebuilt index has no tombstones: the first empty slot.
+        bucket_opt = index_opt.map(|idx_ptr| unsafe {
+            let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
+            #[allow(clippy::cast_possible_truncation)]
+            let mask = *idx_ptr.as_ref().slot_count() as usize - 1;
+            let mut b = (hash as usize) & mask;
+            while *slots.add(b) != MAP_SLOT_EMPTY {
+                b = (b + 1) & mask;
+            }
+            b
+        });
     }
 
     let entries_raw = entries_ptr.addr().as_ptr().cast::<u8>();
     let no_gc = w.no_gc();
     unsafe {
-        let rec = &*map_entries_records_ptr(entries_raw).add(used);
+        let rec = &*map_entries_records_ptr(entries_raw).add(used_u32 as usize);
         let hashes = map_entries_hashes_ptr_raw(entries_raw, cap);
         w.heap().store_slot(no_gc, &rec.key, cur_key);
         w.heap().store_slot(no_gc, &rec.value, cur_val);
-        (&*hashes.add(used).cast::<AtomicU32>()).store(hash, Ordering::Release);
+        (&*hashes.add(used_u32 as usize).cast::<AtomicU32>()).store(hash, Ordering::Release);
         if let (Some(idx_ptr), Some(bucket)) = (index_opt, bucket_opt) {
             fence(Ordering::Release);
             let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
@@ -3458,7 +3553,7 @@ unsafe fn map_leaf_lock_and_probe(
 /// the previous value (or `null`) to `out` and returns 1, or returns 0 with
 /// the map unchanged when the general path must run: as for
 /// [`baml_rt_map_read_leaf`], or another writer holds the map, or it is empty
-/// or needs a rehash.
+/// or must grow.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_rt_map_set_leaf(
     worker: *const OSWorker,

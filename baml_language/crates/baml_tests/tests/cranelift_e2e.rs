@@ -5654,6 +5654,53 @@ function main_test() -> string throws never {
     assert_eq!(out, "40,false,700,5,false,39|2542,6,false,1000");
 }
 
+/// Insert/delete churn at a steady size makes a full map compact in place
+/// (small maps without an index and indexed maps). Order, lookups, deleted
+/// keys and length must survive every compaction.
+#[test]
+fn e2e_map_churn_compacts_in_place() {
+    let src = r#"
+function churn(window: int, steps: int) -> string throws never {
+    let m: map<string, int> = {};
+    let n: map<int, int> = {};
+    let i = 0;
+    while (i < steps) {
+        m[`k${i}`] = i;
+        n[i] = i * 3;
+        if (i >= window) {
+            let gone = m.delete(`k${i - window}`) ?? -1;
+            let gone_n = n.delete(i - window) ?? -1;
+            if (gone != i - window || gone_n != (i - window) * 3) { return `bad delete ${i}`; }
+        }
+        i += 1;
+    }
+    let ks = m.keys().collect();
+    let ns = n.keys().collect();
+    let j = 0;
+    while (j < window) {
+        let want = steps - window + j;
+        if (ks[j] != `k${want}` || ns[j] != want) { return `bad order ${j}`; }
+        if (m[`k${want}`] != want || n[want] != want * 3) { return `bad value ${want}`; }
+        j += 1;
+    }
+    if (m.has(`k${steps - window - 1}`) || n.has(steps - window - 1)) { return "stale key"; }
+    `${m.length()}/${n.length()}`
+}
+
+function main_test() -> string throws never {
+    `${churn(3, 200)},${churn(100, 3000)}`
+}
+"#;
+    let out = compile_and_run_single(
+        src,
+        "main_test",
+        &[],
+        &[("BAML_GC_STRESS", "1")],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "3/3,100/100");
+}
+
 #[test]
 fn e2e_truthy_and_not_vm_parity() {
     let src = r#"
