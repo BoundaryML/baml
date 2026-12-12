@@ -19,8 +19,8 @@ use baml_bcu::{
     mir::{
         AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, Landing, Local,
         LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place,
-        PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
-        UnaryOp,
+        PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
+        TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -971,13 +971,31 @@ mod gc_guard {
             self.builder.switch_to_block(done_bb);
         }
 
+        /// The type id (`TYPE_ID_MASK` bits) of a `Value` header.
+        pub(super) fn type_id(&mut self, hdr: ir::Value) -> ir::Value {
+            self.builder.ins().band_imm_u(hdr, imm(TYPE_ID_MASK))
+        }
+
+        /// Whether type id `tid` is `tag`.
+        pub(super) fn tid_is(&mut self, tid: ir::Value, tag: TruncatedTypeTag) -> ir::Value {
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, tid, i64::from(tag.raw()))
+        }
+
+        /// Whether the `Value` with header `hdr` has type tag `tag`.
+        pub(super) fn has_tag(&mut self, hdr: ir::Value, tag: TruncatedTypeTag) -> ir::Value {
+            let tid = self.type_id(hdr);
+            self.tid_is(tid, tag)
+        }
+
         pub(super) fn emit_is_object_with_layout(
             &mut self,
             hdr: ir::Value,
             ptr: ir::Value,
             layout: ObjectLayout,
         ) -> ir::Value {
-            let tid = self.builder.ins().band_imm_u(hdr, imm(TYPE_ID_MASK));
+            let tid = self.type_id(hdr);
             let is_obj = self.builder.ins().icmp_imm_s(
                 IntCC::UnsignedGreaterThan,
                 tid,
@@ -1236,6 +1254,32 @@ impl<'a> FuncLowerer<'a, '_> {
         let idx = *self.symbols.static_meta_plan.raw_func_idx.get(&fid)? as usize;
         let did = self.symbols.funcs_table_data?;
         Some(self.load_table_ptr(did, idx))
+    }
+
+    /// The `RawFunctionObject` pointer of `fid`, which must have one.
+    fn raw_func_ptr(&mut self, fid: FuncId, construct: &str) -> Result<ir::Value, UnsupportedMir> {
+        match self.load_raw_func_ptr(fid) {
+            Some(ptr) => Ok(ptr),
+            None => Err(self.unsupported(
+                construct,
+                format!("function FuncId({}) has no RawFunctionObject", fid.raw()),
+            )),
+        }
+    }
+
+    /// A function value: the raw function, or it realized with `type_args`.
+    fn func_val(&mut self, ptr: ir::Value, type_args: &[GcVal]) -> GcVal {
+        if type_args.is_empty() {
+            return self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr);
+        }
+        self.call_rt(
+            |r| &r.alloc_realized_func,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(ptr),
+                RtArg::ValSliceWithLen(type_args),
+            ],
+        )
     }
 
     fn load_lambda_func_ptr(&mut self, cfid: crate::reach::CompiledFuncId) -> Option<ir::Value> {
@@ -1954,7 +1998,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         match kind {
             StatementKind::Assign { destination, value } => {
-                let val = self.lower_rvalue_val(value, Some(destination), unwind)?;
+                let val = self.lower_rvalue(value, Some(destination), unwind)?;
                 self.write_place_val(destination, val, unwind)?;
             }
             StatementKind::FreshCell { local, carry_value } => {
@@ -2183,43 +2227,22 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.ptr_val(tag.raw(), ptr))
             }
             Constant::Function(fid) => {
-                if let Some(ptr) = self.load_raw_func_ptr(*fid) {
-                    Ok(self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr))
-                } else {
-                    Err(self.unsupported(
-                        "Constant::Function",
-                        format!("function FuncId({}) has no RawFunctionObject", fid.raw()),
-                    ))
-                }
+                let ptr = self.raw_func_ptr(*fid, "Constant::Function")?;
+                Ok(self.func_val(ptr, &[]))
             }
             Constant::GenericFunction {
                 func: fid,
                 type_args,
             } => {
-                let Some(ptr) = self.load_raw_func_ptr(*fid) else {
-                    return Err(self.unsupported(
-                        "Constant::GenericFunction",
-                        format!("function FuncId({}) has no RawFunctionObject", fid.raw()),
-                    ));
-                };
-                if type_args.is_empty() {
-                    Ok(self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr))
-                } else {
-                    let mut ta_vals = Vec::with_capacity(type_args.len());
-                    for ty in type_args {
-                        let key = template_to_type_key(ty.as_ty_template());
-                        let tptr = self.load_type_ptr(&key);
-                        ta_vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
-                    }
-                    Ok(self.call_rt(
-                        |r| &r.alloc_realized_func,
-                        &[
-                            RtArg::Mutator,
-                            RtArg::Raw(ptr),
-                            RtArg::ValSliceWithLen(&ta_vals),
-                        ],
-                    ))
-                }
+                let ptr = self.raw_func_ptr(*fid, "Constant::GenericFunction")?;
+                let ta_vals: Vec<GcVal> = type_args
+                    .iter()
+                    .map(|ty| {
+                        let tptr = self.load_type_ptr(&template_to_type_key(ty.as_ty_template()));
+                        self.ptr_val(TAG_OBJ_TYPE.raw(), tptr)
+                    })
+                    .collect();
+                Ok(self.func_val(ptr, &ta_vals))
             }
             Constant::GlobalItem(gid) => {
                 let slot_off = off(gid.as_usize() * VALUE_SIZE);
@@ -2658,57 +2681,58 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    fn lower_rvalue_val(
+    /// Lowers `rvalue`: scalar results stay unboxed, everything else is a
+    /// boxed `Value`.
+    fn lower_rvalue(
         &mut self,
         rvalue: &Rvalue,
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<LoweredVal, UnsupportedMir> {
-        match rvalue {
+        let boxed = match rvalue {
             Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
-                self.lower_operand_val(op, unwind)
+                return self.lower_operand_val(op, unwind);
             }
-            Rvalue::Take(Place::Local(l)) => Ok(self.read_local_val(*l)),
+            Rvalue::Take(Place::Local(l)) => return Ok(self.read_local_val(*l)),
+            Rvalue::Take(place) => self.read_place(place, unwind)?,
+            // Native backend does not yet run tracing hooks. Returning `null` matches the
+            // exact VM disabled-tracing contract (`baml_compiler2_mir/src/lower.rs`:
+            // `settings = trace_hook_settings(...); if settings == null { goto body }`);
+            // throwing here would crash every traced function (`NB-35`).
+            Rvalue::TraceHookSettings { .. } => self.null_val(),
             Rvalue::IsOmitted(place) => {
                 let v = self.read_place(place, unwind)?;
                 let is_om = self.no_safepoint(|ns| {
                     let (h, _) = ns.unpack_val(v);
-                    let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
-                    ns.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        tid,
-                        i64::from(TruncatedTypeTag::OMITTED.raw()),
-                    )
+                    ns.has_tag(h, TruncatedTypeTag::OMITTED)
                 });
-                Ok(LoweredVal::Bool(is_om))
+                return Ok(LoweredVal::Bool(is_om));
             }
             Rvalue::BinaryOp {
                 op,
                 kind,
                 left,
                 right,
-            } => self.lower_binop(*op, *kind, left, right, unwind),
-            Rvalue::UnaryOp { op, operand } => self.lower_unary(*op, operand, unwind),
-            Rvalue::Convert {
-                from: OperandKind::Int,
-                to: OperandKind::Float,
-                operand,
-            } => {
-                let pay = self.eval_operand_i64(operand, unwind)?;
-                let f = self.builder.ins().fcvt_from_sint(types::F64, pay);
-                Ok(LoweredVal::Float(f))
-            }
-            Rvalue::Convert {
-                from: OperandKind::Int,
-                to: OperandKind::Bigint,
-                operand,
-            } => {
-                let pay = self.eval_operand_i64(operand, unwind)?;
-                Ok(LoweredVal::Boxed(self.call_rt(
-                    |r| &r.bigint_from_i64,
-                    &[RtArg::Mutator, RtArg::Raw(pay)],
-                )))
-            }
+            } => return self.lower_binop(*op, *kind, left, right, unwind),
+            Rvalue::UnaryOp { op, operand } => return self.lower_unary(*op, operand, unwind),
+            Rvalue::Convert { from, to, operand } => match (from, to) {
+                (OperandKind::Int, OperandKind::Float) => {
+                    let pay = self.eval_operand_i64(operand, unwind)?;
+                    let f = self.builder.ins().fcvt_from_sint(types::F64, pay);
+                    return Ok(LoweredVal::Float(f));
+                }
+                (OperandKind::Int, OperandKind::Bigint) => {
+                    let pay = self.eval_operand_i64(operand, unwind)?;
+                    self.call_rt(|r| &r.bigint_from_i64, &[RtArg::Mutator, RtArg::Raw(pay)])
+                }
+                _ => {
+                    self.lower_operand(operand, unwind)?;
+                    return Err(self.unsupported(
+                        "Rvalue::Convert",
+                        format!("unsupported conversion {from} -> {to}"),
+                    ));
+                }
+            },
             Rvalue::Discriminant(place) => {
                 let val = self.read_place(place, unwind)?;
                 let disc64 = self.no_safepoint(|ns| {
@@ -2721,12 +2745,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     );
                     ns.ins().uextend(types::I64, disc32)
                 });
-                Ok(LoweredVal::Int(disc64))
+                return Ok(LoweredVal::Int(disc64));
             }
             Rvalue::TypeTag(place) => {
                 let val = self.read_place(place, unwind)?;
-                let t = self.emit_type_tag_i64(val);
-                Ok(LoweredVal::Int(t))
+                return Ok(LoweredVal::Int(self.emit_type_tag_i64(val)));
             }
             Rvalue::IsTypeTag {
                 operand,
@@ -2734,137 +2757,56 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let val = self.lower_operand(operand, unwind)?;
                 if *target_tag == typetag::PANIC {
-                    let is_panic = self.emit_is_panic_bool(val);
-                    Ok(LoweredVal::Bool(is_panic))
-                } else {
-                    let actual = self.emit_type_tag_i64(val);
-                    let eq = self
-                        .builder
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, actual, *target_tag);
-                    Ok(LoweredVal::Bool(eq))
+                    return Ok(LoweredVal::Bool(self.emit_is_panic_bool(val)));
                 }
+                let actual = self.emit_type_tag_i64(val);
+                let eq = self
+                    .builder
+                    .ins()
+                    .icmp_imm_s(IntCC::Equal, actual, *target_tag);
+                return Ok(LoweredVal::Bool(eq));
             }
             Rvalue::IsType { operand, test } => {
                 let val = self.lower_operand(operand, unwind)?;
-                let res_b = self.emit_type_test_bool(val, test)?;
-                Ok(LoweredVal::Bool(res_b))
+                return Ok(LoweredVal::Bool(self.emit_type_test_bool(val, test)?));
             }
             Rvalue::Len(place) => {
                 let val = self.read_place(place, unwind)?;
-                let len_i64 = self.emit_len_i64(val);
-                Ok(LoweredVal::Int(len_i64))
+                return Ok(LoweredVal::Int(self.emit_len_i64(val)));
             }
-            _ => self
-                .lower_rvalue(rvalue, dest_place, unwind)
-                .map(LoweredVal::Boxed),
-        }
-    }
-
-    fn lower_rvalue(
-        &mut self,
-        rvalue: &Rvalue,
-        dest_place: Option<&Place>,
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        match rvalue {
-            Rvalue::Use(op) | Rvalue::Narrow(op) | Rvalue::Widen(op) => {
-                self.lower_operand(op, unwind)
-            }
-            // Native backend does not yet run tracing hooks. Returning `null` matches the
-            // exact VM disabled-tracing contract (`baml_compiler2_mir/src/lower.rs`:
-            // `settings = trace_hook_settings(...); if settings == null { goto body }`);
-            // throwing here would crash every traced function (`NB-35`).
-            Rvalue::TraceHookSettings { .. } => Ok(self.null_val()),
-            Rvalue::IsOmitted(place) => {
-                let v = self.read_place(place, unwind)?;
-                let is_om = self.no_safepoint(|ns| {
-                    let (h, _) = ns.unpack_val(v);
-                    let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
-                    ns.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        tid,
-                        i64::from(TruncatedTypeTag::OMITTED.raw()),
-                    )
-                });
-                Ok(self.bool_val(is_om))
-            }
-            Rvalue::Take(place) => self.read_place(place, unwind),
-            Rvalue::BinaryOp {
-                op,
-                kind,
-                left,
-                right,
-            } => {
-                let lv = self.lower_binop(*op, *kind, left, right, unwind)?;
-                Ok(self.box_lowered_val(lv))
-            }
-            Rvalue::UnaryOp { op, operand } => {
-                let lv = self.lower_unary(*op, operand, unwind)?;
-                Ok(self.box_lowered_val(lv))
-            }
-            Rvalue::Convert { from, to, operand } => {
-                let v = self.lower_operand(operand, unwind)?;
-                match (from, to) {
-                    (OperandKind::Int, OperandKind::Float) => {
-                        let pay = self.unpack_known_scalar(v);
-                        let f = self.builder.ins().fcvt_from_sint(types::F64, pay);
-                        Ok(self.float_val(f))
-                    }
-                    (OperandKind::Int, OperandKind::Bigint) => {
-                        let pay = self.unpack_known_scalar(v);
-                        Ok(
-                            self.call_rt(
-                                |r| &r.bigint_from_i64,
-                                &[RtArg::Mutator, RtArg::Raw(pay)],
-                            ),
-                        )
-                    }
-                    _ => Err(self.unsupported(
-                        "Rvalue::Convert",
-                        format!("unsupported conversion {from} -> {to}"),
-                    )),
-                }
+            Rvalue::SatisfiesBound { ty, bound } => {
+                let ty_val = self.lower_operand(ty, unwind)?;
+                let bound_tmpl = TyTemplate::Interface(
+                    bound.name,
+                    bound.generics.clone(),
+                    bound.associated_types.clone(),
+                );
+                let bound_val = self.eval_ty_template_val(&bound_tmpl, "Rvalue::SatisfiesBound")?;
+                let res_b = self.call_rt(
+                    |r| &r.satisfies_bound,
+                    &[RtArg::Mutator, RtArg::Val(ty_val), RtArg::Val(bound_val)],
+                );
+                self.bool_val(res_b)
             }
             Rvalue::ConcatStrings(operands) => {
-                if operands.is_empty() {
+                let vals = self.lower_operands(operands, unwind)?;
+                let Some((&first, rest)) = vals.split_first() else {
                     let empty = self.builder.ins().iconst(types::I64, 0);
-                    return Ok(self.call_rt(
+                    return Ok(LoweredVal::Boxed(self.call_rt(
                         |r| &r.alloc_string,
                         &[RtArg::Mutator, RtArg::Raw(empty), RtArg::Raw(empty)],
-                    ));
-                }
-                let mut vals = Vec::with_capacity(operands.len());
-                for op in operands {
-                    vals.push(self.lower_operand(op, unwind)?);
-                }
-                let mut acc = vals[0];
-                for &rhs in &vals[1..] {
-                    acc = self.call_rt(
+                    )));
+                };
+                rest.iter().fold(first, |acc, &rhs| {
+                    self.call_rt(
                         |r| &r.string_concat,
                         &[RtArg::Mutator, RtArg::Val(acc), RtArg::Val(rhs)],
-                    );
-                }
-                Ok(acc)
+                    )
+                })
             }
             Rvalue::Array(elem_ty, elems) => {
                 let elem_ty_val = self.eval_ty_template_val(elem_ty, "Rvalue::Array")?;
-                let mut eval_elems = Vec::with_capacity(elems.len());
-                for op in elems {
-                    eval_elems.push(self.lower_operand(op, unwind)?);
-                }
-                let cap = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
-                let arr = self.call_rt(
-                    |r| &r.alloc_array,
-                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
-                );
-                for elem in eval_elems {
-                    let _ = self.call_rt(
-                        |r| &r.array_push,
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
-                    );
-                }
-                Ok(arr)
+                self.lower_array_literal(elem_ty_val, elems, unwind)?
             }
             Rvalue::Map(key_ty, val_ty, entries) => {
                 let k_val = self.eval_ty_template_val(key_ty, "Rvalue::Map")?;
@@ -2900,184 +2842,39 @@ impl<'a> FuncLowerer<'a, '_> {
                         unwind,
                     );
                 }
-                Ok(map)
+                map
             }
             Rvalue::Aggregate { kind, fields } => {
-                self.lower_aggregate(kind, fields, dest_place, unwind)
-            }
-            Rvalue::Discriminant(place) => {
-                let val = self.read_place(place, unwind)?;
-                let disc64 = self.no_safepoint(|ns| {
-                    let (_, ptr) = ns.unpack_val(val);
-                    let disc32 = ns.ins().load(
-                        types::I32,
-                        MemFlagsData::trusted(),
-                        ptr,
-                        off(ENUM_VARIANT_INDEX_OFFSET),
-                    );
-                    ns.ins().uextend(types::I64, disc32)
-                });
-                Ok(self.int_val(disc64))
-            }
-            Rvalue::TypeTag(place) => {
-                let val = self.read_place(place, unwind)?;
-                let t = self.emit_type_tag_i64(val);
-                Ok(self.int_val(t))
-            }
-            Rvalue::IsTypeTag {
-                operand,
-                tag: target_tag,
-            } => {
-                let val = self.lower_operand(operand, unwind)?;
-                if *target_tag == typetag::PANIC {
-                    let is_panic = self.emit_is_panic_bool(val);
-                    Ok(self.bool_val(is_panic))
-                } else {
-                    let actual = self.emit_type_tag_i64(val);
-                    let eq = self
-                        .builder
-                        .ins()
-                        .icmp_imm_s(IntCC::Equal, actual, *target_tag);
-                    Ok(self.bool_val(eq))
-                }
-            }
-            Rvalue::IsType { operand, test } => {
-                let val = self.lower_operand(operand, unwind)?;
-                let res_b = self.emit_type_test_bool(val, test)?;
-                Ok(self.bool_val(res_b))
-            }
-            Rvalue::Len(place) => {
-                let val = self.read_place(place, unwind)?;
-                let len_i64 = self.emit_len_i64(val);
-                Ok(self.int_val(len_i64))
+                self.lower_aggregate(kind, fields, dest_place, unwind)?
             }
             Rvalue::MakeClosure {
                 lambda_idx,
                 captures,
                 type_arg_templates,
-            } => {
-                let (root_fid, mut child_path) = match &self.spec.key {
-                    CompiledFuncKey::TopLevel(fid) => (*fid, Vec::new()),
-                    CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
-                };
-                child_path.push(*lambda_idx);
-                let lam_cfid = self
-                    .reach
-                    .lambda_func_id(root_fid, &child_path)
-                    .ok_or_else(|| {
-                        self.unsupported(
-                            "Rvalue::MakeClosure",
-                            format!("lambda {child_path:?} not found in reachable set"),
-                        )
-                    })?;
-                let lam_spec = &self.reach.funcs[lam_cfid.0 as usize];
-                let lam_type_arity = lam_spec.type_arity;
-                let lam_required_incoming = lam_spec.required_incoming_type_args;
-                let tramp_cl_id = self.symbols.trampolines[&lam_cfid];
-                let tramp_fref = self.func_ref(tramp_cl_id);
-                let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
-
-                let mut eval_caps = Vec::with_capacity(captures.len());
-                for c in captures {
-                    eval_caps.push(self.lower_operand(c, unwind)?);
-                }
-
-                let mut eval_type_args = Vec::with_capacity(lam_type_arity);
-                let mut bound_type_args_count: usize = 0;
-                if lam_type_arity > 0 {
-                    if !type_arg_templates.is_empty() {
-                        if type_arg_templates.len() < lam_required_incoming {
-                            return Err(self.unsupported(
-                                "Rvalue::MakeClosure",
-                                format!(
-                                    "closure expects at least {lam_required_incoming} type argument(s), got {}",
-                                    type_arg_templates.len()
-                                ),
-                            ));
-                        }
-                        bound_type_args_count = type_arg_templates.len().min(lam_type_arity);
-                        let mut unknown_ty: Option<GcVal> = None;
-                        for ti in 0..lam_type_arity {
-                            let tv = if let Some(tmpl) = type_arg_templates.get(ti) {
-                                self.eval_ty_template_val(tmpl, "Rvalue::MakeClosure")?
-                            } else {
-                                *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
-                            };
-                            eval_type_args.push(tv);
-                        }
-                    } else if self.type_arg_vars.len() >= lam_required_incoming {
-                        bound_type_args_count = self.type_arg_vars.len().min(lam_type_arity);
-                        let mut unknown_ty: Option<GcVal> = None;
-                        for ti in 0..lam_type_arity {
-                            let tv = if let Some(&var) = self.type_arg_vars.get(ti) {
-                                self.use_gc_var(var)
-                            } else {
-                                *unknown_ty.get_or_insert_with(|| self.unknown_type_val())
-                            };
-                            eval_type_args.push(tv);
-                        }
-                    } else {
-                        return Err(self.unsupported(
-                            "Rvalue::MakeClosure",
-                            format!(
-                                "closure expects at least {lam_required_incoming} type argument(s), but enclosing frame only has {}",
-                                self.type_arg_vars.len()
-                            ),
-                        ));
-                    }
-                }
-
-                let raw_fn_ptr = self
-                    .load_lambda_func_ptr(lam_cfid)
-                    .unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
-                let encoded_layout =
-                    i64::from(u16::try_from(bound_type_args_count).unwrap_or(u16::MAX))
-                        | (1i64 << 16);
-                let layout_id = self.builder.ins().iconst(types::I64, encoded_layout);
-                Ok(self.call_rt(
-                    |r| &r.alloc_closure,
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Raw(fn_ptr),
-                        RtArg::Raw(raw_fn_ptr),
-                        RtArg::Raw(layout_id),
-                        RtArg::ValSliceWithLen(&eval_type_args),
-                        RtArg::ValSliceWithLen(&eval_caps),
-                    ],
-                ))
-            }
+            } => self.lower_make_closure(*lambda_idx, captures, type_arg_templates, unwind)?,
             Rvalue::MakeBoundMethod {
                 func,
                 receiver,
                 frame,
             } => {
+                const CONSTRUCT: &str = "Rvalue::MakeBoundMethod";
                 let cfid = self.reach.compiled_func_id(*func).ok_or_else(|| {
                     self.unsupported(
-                        "Rvalue::MakeBoundMethod",
+                        CONSTRUCT,
                         format!(
                             "target method FuncId({}) is not a compiled bytecode function",
                             func.raw()
                         ),
                     )
                 })?;
-                let target_spec = &self.reach.funcs[cfid.0 as usize];
-                let raw_fn_ptr = self.load_raw_func_ptr(*func).ok_or_else(|| {
-                    self.unsupported(
-                        "Rvalue::MakeBoundMethod",
-                        format!("function FuncId({}) has no RawFunctionObject", func.raw()),
-                    )
-                })?;
+                let target_type_arity = self.reach.funcs[cfid.0 as usize].type_arity;
+                let raw_fn_ptr = self.raw_func_ptr(*func, CONSTRUCT)?;
                 let recv = self.lower_operand(receiver, unwind)?;
-
                 match frame {
                     baml_bcu::mir::BoundFrame::Explicit(ts) if !ts.is_empty() => {
-                        let mut eval_tas = Vec::with_capacity(ts.len());
-                        for tmpl in ts {
-                            eval_tas
-                                .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeBoundMethod")?);
-                        }
+                        let eval_tas = self.eval_ty_templates(ts, CONSTRUCT)?;
                         let use_recv = self.builder.ins().iconst(types::I8, 0);
-                        Ok(self.call_rt(
+                        self.call_rt(
                             |r| &r.alloc_bound_method_typed,
                             &[
                                 RtArg::Mutator,
@@ -3086,12 +2883,12 @@ impl<'a> FuncLowerer<'a, '_> {
                                 RtArg::ValSliceWithLen(&eval_tas),
                                 RtArg::Raw(use_recv),
                             ],
-                        ))
+                        )
                     }
-                    baml_bcu::mir::BoundFrame::Receiver if target_spec.type_arity > 0 => {
+                    baml_bcu::mir::BoundFrame::Receiver if target_type_arity > 0 => {
                         let zero = self.builder.ins().iconst(types::I64, 0);
                         let use_recv = self.builder.ins().iconst(types::I8, 1);
-                        Ok(self.call_rt(
+                        self.call_rt(
                             |r| &r.alloc_bound_method_typed,
                             &[
                                 RtArg::Mutator,
@@ -3101,14 +2898,13 @@ impl<'a> FuncLowerer<'a, '_> {
                                 RtArg::Raw(zero),
                                 RtArg::Raw(use_recv),
                             ],
-                        ))
+                        )
                     }
                     _ => {
-                        let tramp_cl_id = self.symbols.trampolines[&cfid];
-                        let tramp_fref = self.func_ref(tramp_cl_id);
+                        let tramp_fref = self.func_ref(self.symbols.trampolines[&cfid]);
                         let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
                         let layout_id = self.builder.ins().iconst(types::I64, 0);
-                        Ok(self.call_rt(
+                        self.call_rt(
                             |r| &r.alloc_bound_method,
                             &[
                                 RtArg::Mutator,
@@ -3117,7 +2913,7 @@ impl<'a> FuncLowerer<'a, '_> {
                                 RtArg::Raw(layout_id),
                                 RtArg::Val(recv),
                             ],
-                        ))
+                        )
                     }
                 }
             }
@@ -3133,7 +2929,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
-                let res = self.call_rt_checked(
+                self.call_rt_checked(
                     |r| &r.virtual_field_get,
                     &[
                         RtArg::Mutator,
@@ -3142,39 +2938,19 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Raw(fidx),
                     ],
                     unwind,
-                );
-                Ok(res)
+                )
             }
             Rvalue::LoadType { template: tmpl, .. } => {
-                self.eval_ty_template_val(tmpl, "Rvalue::LoadType")
+                self.eval_ty_template_val(tmpl, "Rvalue::LoadType")?
             }
             Rvalue::MakeGenericFunction {
                 func,
                 type_arg_templates,
             } => {
-                let Some(ptr) = self.load_raw_func_ptr(*func) else {
-                    return Err(self.unsupported(
-                        "Rvalue::MakeGenericFunction",
-                        format!("function FuncId({}) has no RawFunctionObject", func.raw()),
-                    ));
-                };
-                if type_arg_templates.is_empty() {
-                    Ok(self.ptr_val(TAG_OBJ_FUNCTION.raw(), ptr))
-                } else {
-                    let mut eval_tas = Vec::with_capacity(type_arg_templates.len());
-                    for tmpl in type_arg_templates {
-                        eval_tas
-                            .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeGenericFunction")?);
-                    }
-                    Ok(self.call_rt(
-                        |r| &r.alloc_realized_func,
-                        &[
-                            RtArg::Mutator,
-                            RtArg::Raw(ptr),
-                            RtArg::ValSliceWithLen(&eval_tas),
-                        ],
-                    ))
-                }
+                const CONSTRUCT: &str = "Rvalue::MakeGenericFunction";
+                let ptr = self.raw_func_ptr(*func, CONSTRUCT)?;
+                let eval_tas = self.eval_ty_templates(type_arg_templates, CONSTRUCT)?;
+                self.func_val(ptr, &eval_tas)
             }
             Rvalue::MakeGenericFunctionFromValue {
                 value,
@@ -3182,18 +2958,13 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let val = self.lower_operand(value, unwind)?;
                 if type_arg_templates.is_empty() {
-                    Ok(val)
+                    val
                 } else {
-                    let mut eval_tas = Vec::with_capacity(type_arg_templates.len());
-                    for tmpl in type_arg_templates {
-                        eval_tas.push(
-                            self.eval_ty_template_val(
-                                tmpl,
-                                "Rvalue::MakeGenericFunctionFromValue",
-                            )?,
-                        );
-                    }
-                    let res = self.call_rt_checked(
+                    let eval_tas = self.eval_ty_templates(
+                        type_arg_templates,
+                        "Rvalue::MakeGenericFunctionFromValue",
+                    )?;
+                    self.call_rt_checked(
                         |r| &r.specialize_callable,
                         &[
                             RtArg::Mutator,
@@ -3201,8 +2972,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             RtArg::ValSliceWithLen(&eval_tas),
                         ],
                         unwind,
-                    );
-                    Ok(res)
+                    )
                 }
             }
             Rvalue::Uint8Array(bytes) => {
@@ -3213,24 +2983,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     let idx = self.reach.raw_bytes.index(bytes);
                     self.data_addr(self.symbols.raw_bytes_data[idx])
                 };
-                Ok(self.call_rt(
+                self.call_rt(
                     |r| &r.bytes_from_raw,
                     &[RtArg::Mutator, RtArg::Raw(data_ptr), RtArg::Raw(len)],
-                ))
-            }
-            Rvalue::SatisfiesBound { ty, bound } => {
-                let ty_val = self.lower_operand(ty, unwind)?;
-                let bound_tmpl = TyTemplate::Interface(
-                    bound.name,
-                    bound.generics.clone(),
-                    bound.associated_types.clone(),
-                );
-                let bound_val = self.eval_ty_template_val(&bound_tmpl, "Rvalue::SatisfiesBound")?;
-                let res_b = self.call_rt(
-                    |r| &r.satisfies_bound,
-                    &[RtArg::Mutator, RtArg::Val(ty_val), RtArg::Val(bound_val)],
-                );
-                Ok(self.bool_val(res_b))
+                )
             }
             Rvalue::MakeVirtualBoundMethod {
                 iface,
@@ -3238,35 +2994,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 receiver,
                 type_args,
             } => {
+                const CONSTRUCT: &str = "Rvalue::MakeVirtualBoundMethod";
                 let recv = self.lower_operand(receiver, unwind)?;
-                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
-                let method_idx = self.resolve_interface_method_index(iface.name, method)?;
-                let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
-
-                let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
-                for tmpl in &iface.generics {
-                    eval_iface_args
-                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualBoundMethod")?);
-                }
-                let mut eval_tas = Vec::with_capacity(type_args.len());
-                for tmpl in type_args {
-                    eval_tas
-                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualBoundMethod")?);
-                }
-
-                let val = self.call_rt_checked(
+                let (iface_ptr, midx, iface_args) =
+                    self.virtual_method_ref(iface, method, CONSTRUCT)?;
+                let eval_tas = self.eval_ty_templates(type_args, CONSTRUCT)?;
+                self.call_rt_checked(
                     |r| &r.make_virtual_bound_method,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(recv),
                         RtArg::Raw(iface_ptr),
-                        RtArg::ValSliceWithLen(&eval_iface_args),
-                        RtArg::Raw(midx_val),
+                        RtArg::ValSliceWithLen(&iface_args),
+                        RtArg::Raw(midx),
                         RtArg::ValSliceWithLen(&eval_tas),
                     ],
                     unwind,
-                );
-                Ok(val)
+                )
             }
             Rvalue::MakeVirtualFunction {
                 self_ty,
@@ -3274,35 +3018,23 @@ impl<'a> FuncLowerer<'a, '_> {
                 method,
                 type_args,
             } => {
-                let self_ty_val =
-                    self.eval_ty_template_val(self_ty, "Rvalue::MakeVirtualFunction")?;
-                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
-                let method_idx = self.resolve_interface_method_index(iface.name, method)?;
-                let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
-
-                let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
-                for tmpl in &iface.generics {
-                    eval_iface_args
-                        .push(self.eval_ty_template_val(tmpl, "Rvalue::MakeVirtualFunction")?);
-                }
-                let mut eval_tas = Vec::with_capacity(type_args.len());
-                for op in type_args {
-                    eval_tas.push(self.lower_operand(op, unwind)?);
-                }
-
-                let val = self.call_rt_checked(
+                const CONSTRUCT: &str = "Rvalue::MakeVirtualFunction";
+                let self_ty_val = self.eval_ty_template_val(self_ty, CONSTRUCT)?;
+                let (iface_ptr, midx, iface_args) =
+                    self.virtual_method_ref(iface, method, CONSTRUCT)?;
+                let eval_tas = self.lower_operands(type_args, unwind)?;
+                self.call_rt_checked(
                     |r| &r.make_virtual_func,
                     &[
                         RtArg::Mutator,
                         RtArg::Val(self_ty_val),
                         RtArg::Raw(iface_ptr),
-                        RtArg::ValSliceWithLen(&eval_iface_args),
-                        RtArg::Raw(midx_val),
+                        RtArg::ValSliceWithLen(&iface_args),
+                        RtArg::Raw(midx),
                         RtArg::ValSliceWithLen(&eval_tas),
                     ],
                     unwind,
-                );
-                Ok(val)
+                )
             }
             Rvalue::CurrentPackage => {
                 let root_fid = match &self.spec.key {
@@ -3314,18 +3046,14 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I64, i64::from(pkg_idx.raw()));
-                let val = self.call_rt_checked(
+                self.call_rt_checked(
                     |r| &r.current_package,
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
                     unwind,
-                );
-                Ok(val)
+                )
             }
             Rvalue::Heap { op, args } => {
-                let mut eval_args = Vec::with_capacity(args.len());
-                for a in args {
-                    eval_args.push(self.lower_operand(a, unwind)?);
-                }
+                let eval_args = self.lower_operands(args, unwind)?;
                 let check = if op.may_throw() {
                     ExcCheck::AfterBox
                 } else {
@@ -3333,9 +3061,126 @@ impl<'a> FuncLowerer<'a, '_> {
                 };
                 let lowering = op.lowering();
                 self.check_heap_args(op.name(), lowering, &eval_args)?;
-                self.lower_heap_op(lowering, check, &[], &eval_args, dest_place, unwind)
+                self.lower_heap_op(lowering, check, &[], &eval_args, dest_place, unwind)?
             }
+        };
+        Ok(LoweredVal::Boxed(boxed))
+    }
+
+    /// The interface metadata pointer, the method index (`I32`) and the
+    /// interface's type arguments of `iface.method`.
+    fn virtual_method_ref(
+        &mut self,
+        iface: &TyTemplateInterface,
+        method: &str,
+        construct: &str,
+    ) -> Result<(ir::Value, ir::Value, Vec<GcVal>), UnsupportedMir> {
+        let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
+        let method_idx = self.resolve_interface_method_index(iface.name, method)?;
+        let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
+        let iface_args = self.eval_ty_templates(&iface.generics, construct)?;
+        Ok((iface_ptr, midx_val, iface_args))
+    }
+
+    fn lower_make_closure(
+        &mut self,
+        lambda_idx: usize,
+        captures: &[Operand],
+        type_arg_templates: &[TyTemplate],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<GcVal, UnsupportedMir> {
+        const CONSTRUCT: &str = "Rvalue::MakeClosure";
+        let (root_fid, mut child_path) = match &self.spec.key {
+            CompiledFuncKey::TopLevel(fid) => (*fid, Vec::new()),
+            CompiledFuncKey::Lambda { root, path } => (*root, path.clone()),
+        };
+        child_path.push(lambda_idx);
+        let lam_cfid = self
+            .reach
+            .lambda_func_id(root_fid, &child_path)
+            .ok_or_else(|| {
+                self.unsupported(
+                    CONSTRUCT,
+                    format!("lambda {child_path:?} not found in reachable set"),
+                )
+            })?;
+        let lam_spec = &self.reach.funcs[lam_cfid.0 as usize];
+        let (arity, required) = (lam_spec.type_arity, lam_spec.required_incoming_type_args);
+        let tramp_fref = self.func_ref(self.symbols.trampolines[&lam_cfid]);
+        let fn_ptr = self.builder.ins().func_addr(types::I64, tramp_fref);
+
+        let eval_caps = self.lower_operands(captures, unwind)?;
+
+        // The closure binds the explicit type arguments, else the enclosing frame's.
+        let bound = if arity == 0 {
+            Vec::new()
+        } else if !type_arg_templates.is_empty() {
+            if type_arg_templates.len() < required {
+                return Err(self.unsupported(
+                    CONSTRUCT,
+                    format!(
+                        "closure expects at least {required} type argument(s), got {}",
+                        type_arg_templates.len()
+                    ),
+                ));
+            }
+            let n = type_arg_templates.len().min(arity);
+            self.eval_ty_templates(&type_arg_templates[..n], CONSTRUCT)?
+        } else if self.type_arg_vars.len() >= required {
+            let n = self.type_arg_vars.len().min(arity);
+            (0..n)
+                .map(|i| self.use_gc_var(self.type_arg_vars[i]))
+                .collect()
+        } else {
+            return Err(self.unsupported(
+                CONSTRUCT,
+                format!(
+                    "closure expects at least {required} type argument(s), but enclosing frame only has {}",
+                    self.type_arg_vars.len()
+                ),
+            ));
+        };
+        let eval_type_args = self.pad_type_args(&bound, arity);
+
+        let raw_fn_ptr = self
+            .load_lambda_func_ptr(lam_cfid)
+            .unwrap_or_else(|| self.builder.ins().iconst(types::I64, 0));
+        let encoded_layout =
+            i64::from(u16::try_from(bound.len()).unwrap_or(u16::MAX)) | (1i64 << 16);
+        let layout_id = self.builder.ins().iconst(types::I64, encoded_layout);
+        Ok(self.call_rt(
+            |r| &r.alloc_closure,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(fn_ptr),
+                RtArg::Raw(raw_fn_ptr),
+                RtArg::Raw(layout_id),
+                RtArg::ValSliceWithLen(&eval_type_args),
+                RtArg::ValSliceWithLen(&eval_caps),
+            ],
+        ))
+    }
+
+    /// An array literal of `elems`, with element type `elem_ty`.
+    fn lower_array_literal(
+        &mut self,
+        elem_ty: GcVal,
+        elems: &[Operand],
+        unwind: Option<ValidUnwindTarget>,
+    ) -> Result<GcVal, UnsupportedMir> {
+        let eval_elems = self.lower_operands(elems, unwind)?;
+        let cap = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
+        let arr = self.call_rt(
+            |r| &r.alloc_array,
+            &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty)],
+        );
+        for elem in eval_elems {
+            let _ = self.call_rt(
+                |r| &r.array_push,
+                &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(elem)],
+            );
         }
+        Ok(arr)
     }
 
     fn eval_dest_list_elem_type_val(
@@ -3369,15 +3214,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 type_arg_templates,
                 finalizable,
             } => {
-                let mut eval_type_args = Vec::with_capacity(type_arg_templates.len());
-                for tmpl in type_arg_templates {
-                    eval_type_args.push(self.eval_ty_template_val(tmpl, "AggregateKind::Class")?);
-                }
-
-                let mut eval_fields = Vec::with_capacity(fields.len());
-                for f in fields {
-                    eval_fields.push(self.lower_operand(f, unwind)?);
-                }
+                let eval_type_args =
+                    self.eval_ty_templates(type_arg_templates, "AggregateKind::Class")?;
+                let eval_fields = self.lower_operands(fields, unwind)?;
 
                 let (generic_count, field_count, has_cleanup, is_panic) =
                     match &self.program.type_def(*class).1.decl {
@@ -3556,19 +3395,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(inst_val)
             }
             AggregateKind::Tuple { element_templates } => {
-                let mut eval_elems = Vec::with_capacity(fields.len());
-                for f in fields {
-                    eval_elems.push(self.lower_operand(f, unwind)?);
-                }
-                let mut eval_tys = Vec::with_capacity(fields.len());
-                for i in 0..fields.len() {
-                    let tv = if let Some(tmpl) = element_templates.get(i) {
-                        self.eval_ty_template_val(tmpl, "AggregateKind::Tuple")?
-                    } else {
-                        self.eval_ty_template_val(&TyTemplate::Unknown, "AggregateKind::Tuple")?
-                    };
-                    eval_tys.push(tv);
-                }
+                let eval_elems = self.lower_operands(fields, unwind)?;
+                let eval_tys = (0..fields.len())
+                    .map(|i| {
+                        let tmpl = element_templates.get(i).unwrap_or(&TyTemplate::Unknown);
+                        self.eval_ty_template_val(tmpl, "AggregateKind::Tuple")
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
                 let len_val = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
                 Ok(self.call_rt(
                     |r| &r.alloc_tuple,
@@ -3583,22 +3416,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AggregateKind::Array => {
                 let elem_ty_val =
                     self.eval_dest_list_elem_type_val(dest_place, false, "AggregateKind::Array")?;
-                let mut eval_elems = Vec::with_capacity(fields.len());
-                for f in fields {
-                    eval_elems.push(self.lower_operand(f, unwind)?);
-                }
-                let cap = self.builder.ins().iconst(types::I64, imm(eval_elems.len()));
-                let arr = self.call_rt(
-                    |r| &r.alloc_array,
-                    &[RtArg::Mutator, RtArg::Raw(cap), RtArg::Payload(elem_ty_val)],
-                );
-                for ev in eval_elems {
-                    let _ = self.call_rt(
-                        |r| &r.array_push,
-                        &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(ev)],
-                    );
-                }
-                Ok(arr)
+                self.lower_array_literal(elem_ty_val, fields, unwind)
             }
         }
     }
@@ -4610,11 +4428,8 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 let eval_type_args = self.lower_operands(type_arg_ops, eff_unwind)?;
 
-                let mut eval_iface_args = Vec::with_capacity(iface.generics.len());
-                for tmpl in &iface.generics {
-                    eval_iface_args
-                        .push(self.eval_ty_template_val(tmpl, "Terminator::VirtualCall")?);
-                }
+                let eval_iface_args =
+                    self.eval_ty_templates(&iface.generics, "Terminator::VirtualCall")?;
 
                 let eval_args = self.lower_operands(value_arg_ops, eff_unwind)?;
 
@@ -5246,15 +5061,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 ),
             ));
         }
+        Ok(self.pad_type_args(provided, type_arity))
+    }
+
+    /// The first `type_arity` of `provided`, padded with one shared `Unknown`.
+    fn pad_type_args(&mut self, provided: &[GcVal], type_arity: usize) -> Vec<GcVal> {
         let mut unknown_ty: Option<GcVal> = None;
-        Ok((0..type_arity)
+        (0..type_arity)
             .map(|ti| {
                 provided
                     .get(ti)
                     .copied()
                     .unwrap_or_else(|| *unknown_ty.get_or_insert_with(|| self.unknown_type_val()))
             })
-            .collect())
+            .collect()
     }
 
     fn lower_operands(
@@ -5264,6 +5084,17 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<Vec<GcVal>, UnsupportedMir> {
         ops.iter()
             .map(|op| self.lower_operand(op, unwind))
+            .collect()
+    }
+
+    fn eval_ty_templates(
+        &mut self,
+        tmpls: &[TyTemplate],
+        construct: &str,
+    ) -> Result<Vec<GcVal>, UnsupportedMir> {
+        tmpls
+            .iter()
+            .map(|tmpl| self.eval_ty_template_val(tmpl, construct))
             .collect()
     }
 
