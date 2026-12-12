@@ -58,8 +58,6 @@ struct CompiledUnit {
     bytes: Vec<u8>,
     relocs: Vec<ModuleReloc>,
     stack_maps: Vec<(u32, Vec<u32>)>,
-    /// Bytes of this function's frame below its frame pointer.
-    frame_bytes: u32,
     clif: Option<String>,
     disasm: Option<String>,
 }
@@ -462,11 +460,6 @@ pub(crate) fn compile_program_with_isa_overrides(
                     .compiled_code()
                     .expect("compiled_code populated after compile");
                 verify_tail_call_frame_invariant(&ctx.func, compiled)?;
-                let frame_bytes = compiled
-                    .buffer
-                    .frame_layout()
-                    .expect("Cranelift populates MachBufferFrameLayout on every compiled function")
-                    .frame_to_fp_offset;
 
                 let alignment = u64::from(compiled.buffer.min_alignment);
                 let bytes = compiled.buffer.data().to_vec();
@@ -512,7 +505,6 @@ pub(crate) fn compile_program_with_isa_overrides(
                     bytes,
                     relocs,
                     stack_maps,
-                    frame_bytes,
                     clif,
                     disasm,
                 })
@@ -525,12 +517,10 @@ pub(crate) fn compile_program_with_isa_overrides(
 
     let function_count = compiled_units.len();
     let mut all_stack_maps = Vec::new();
-    let mut max_frame_bytes = 0u32;
     let mut clif_buf = options.emit_clif.then(String::new);
     let mut disasm_buf = options.emit_disassembly.then(String::new);
 
     for unit in compiled_units {
-        max_frame_bytes = max_frame_bytes.max(unit.frame_bytes);
         module
             .define_function_bytes(unit.cl_func_id, unit.alignment, &unit.bytes, &unit.relocs)
             .map_err(|e| CompileError::Module(e.to_string()))?;
@@ -552,7 +542,7 @@ pub(crate) fn compile_program_with_isa_overrides(
     }
 
     // 5. Emit `baml_stack_maps` and all static `.rodata` descriptors.
-    rodata::emit_stack_maps(&mut module, &symbols, &all_stack_maps, max_frame_bytes)?;
+    rodata::emit_stack_maps(&mut module, &symbols, &all_stack_maps)?;
     rodata::emit_all_rodata(&mut module, program, roots, pack, &reach, &symbols)?;
 
     let product = module.finish();

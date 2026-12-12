@@ -617,6 +617,104 @@ mod tests {
         }
     }
 
+    /// `atomic_slots_program` with its function replaced by one that builds a
+    /// 2000-element `int` tuple, whose stack buffer gives it a frame of about
+    /// 32 KiB.
+    fn large_frame_program() -> LinkedMirProgram {
+        let mut program = atomic_slots_program();
+        let local_decl = |ty: RuntimeTy| LocalDecl {
+            name: None,
+            ty,
+            span: None,
+            scope_span: None,
+            is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
+        };
+        let elems = 2000;
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.statements = vec![
+            StatementKind::Assign {
+                destination: Place::Local(Local(1)),
+                value: Rvalue::Aggregate {
+                    kind: AggregateKind::Tuple {
+                        element_templates: Vec::new(),
+                    },
+                    fields: (0..elems)
+                        .map(|i| Operand::Constant(Constant::Int(i)))
+                        .collect(),
+                },
+            },
+            StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Copy(Place::Field {
+                    base: Box::new(Place::Local(Local(1))),
+                    field: 7,
+                })),
+            },
+        ]
+        .into_iter()
+        .map(|kind| Statement { kind, span: None })
+        .collect();
+        bb0.terminator = Some(Terminator::Return);
+        let MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind else {
+            unreachable!("atomic_slots_program has a bytecode body")
+        };
+        *body = MirFunctionBody {
+            blocks: vec![bb0],
+            entry: BlockId(0),
+            locals: vec![
+                local_decl(RuntimeTy::Int),
+                local_decl(RuntimeTy::Tuple(
+                    (0..elems).map(|_| RuntimeTy::Int).collect(),
+                )),
+            ],
+            captures: Vec::new(),
+        };
+        program
+    }
+
+    /// A frame larger than `UNCHECKED_FRAME_BYTES` is checked against the
+    /// unpoisoned stack limit before the prologue probes or allocates it; a
+    /// small frame is not checked.
+    #[test]
+    fn checks_a_large_frame_before_its_prologue_writes_it() {
+        let opts = CompileOptions {
+            opt_level: OptLevel::Two,
+            profile: RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: true,
+        };
+        for triple in ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu"] {
+            let target = TargetTriple(triple.to_string());
+            let program = large_frame_program();
+            let roots = CompileRoots::root_package(&program);
+            let native = compile(&program, &roots, None, &target, &opts)
+                .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
+            let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+            let check = disasm
+                .find("stack_bound_exit")
+                .unwrap_or_else(|| panic!("no stack bound check for {triple}\n{disasm}"));
+            let probe = disasm
+                .find("stack_probe_loop")
+                .unwrap_or_else(|| panic!("no probe loop for {triple}\n{disasm}"));
+            assert!(
+                check < probe,
+                "the stack bound check must precede the probes for {triple}\n{disasm}"
+            );
+
+            let program = atomic_slots_program();
+            let roots = CompileRoots::root_package(&program);
+            let native = compile(&program, &roots, None, &target, &opts)
+                .unwrap_or_else(|e| panic!("failed to compile for {triple}: {e}"));
+            let disasm = native.disassembly.as_deref().expect("disassembly emitted");
+            assert!(
+                !disasm.contains("stack_bound_exit"),
+                "a small frame must not be checked for {triple}\n{disasm}"
+            );
+        }
+    }
+
     #[test]
     fn compiles_i128_atomics_across_all_three_targets_and_verifies_clif() {
         let program = atomic_slots_program();

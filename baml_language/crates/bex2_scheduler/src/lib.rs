@@ -86,8 +86,8 @@ pub use scheduler::{
 pub use stack::{
     BexStackArena, BexStackArenaPool, BexTaskStack, DEFAULT_TASK_STACK_USABLE,
     LOCAL_STACK_CACHE_BATCH, LOCAL_STACK_CACHE_CAP, MAIN_STACK_USABLE, MAX_POOLED_STACKS,
-    RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, StackPool, reserve_compiled_frame,
-    stack_guard_pages_enabled, task_stack_usable_bytes,
+    RUNTIME_STACK_RESERVE, STACKS_PER_ARENA, StackPool, stack_guard_pages_enabled,
+    task_stack_usable_bytes,
 };
 pub use switch::{
     baml_rt_async_await, baml_rt_await_any, baml_rt_await_slow, baml_rt_collect_garbage,

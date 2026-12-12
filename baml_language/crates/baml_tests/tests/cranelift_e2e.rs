@@ -9320,3 +9320,72 @@ function main_test() -> string throws never {{
     let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "15000|overflow");
 }
+
+/// Large frames in spawned tasks, whose stacks are arena slices with no guard
+/// page below them; `BAML_STACK_GUARD_PAGES=1` gives every task stack one, so a
+/// write below the bottom faults instead of corrupting a neighbor, and
+/// `BAML_TASK_STACK_KB=64` keeps the frames small. `rmid` recurses with a
+/// 7 KiB frame, which the prologue checks; the body of `first` is the first
+/// frame on its fresh stack and, at 72 KiB, larger than the whole stack. Both
+/// must end in `StackOverflow` before their prologue writes the frame. `small`
+/// shows that ordinary calls still run in a task.
+#[test]
+fn e2e_task_stack_frames_larger_than_reserve_and_stack_overflow_cleanly() {
+    let mid = ["\"x\""; 300].join(", ");
+    let huge = ["\"x\""; 3000].join(", ");
+    let src = format!(
+        r#"
+function count(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    return 1 + count(n - 1);
+}}
+
+function rmid(n: int) -> int {{
+    if (n == 0) {{
+        return 0;
+    }}
+    let xs = [{mid}];
+    return xs.length() - xs.length() + 1 + rmid(n - 1);
+}}
+
+function main_test() -> string {{
+    let small = spawn {{ count(100) }};
+    let deep = spawn {{
+        let r = {{
+            let _ = rmid(100000000);
+            "missed"
+        }} catch_all_panics (e) {{
+            let so: baml.panics.StackOverflow => "overflow",
+            _ => "other",
+        }};
+        r
+    }};
+    let first = spawn {{
+        let xs = [{huge}];
+        xs.length()
+    }};
+    let alone = {{
+        let _ = await first;
+        "missed"
+    }} catch_all_panics (e) {{
+        let so: baml.panics.StackOverflow => "overflow",
+        _ => "other",
+    }};
+    `${{await small}}|${{await deep}}|${{alone}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(
+        &src,
+        "main_test",
+        &[],
+        &[
+            ("BAML_STACK_GUARD_PAGES", "1"),
+            ("BAML_TASK_STACK_KB", "64"),
+        ],
+        CompileOptions::default(),
+    );
+    assert_eq!(out, "100|overflow|overflow");
+}

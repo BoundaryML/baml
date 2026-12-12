@@ -5,7 +5,7 @@
 //! Standard spawned-task stacks (`256 KiB` default) are carved out of contiguous
 //! `64 MiB` virtual arenas (`256 × 256 KiB` stacks = **1 single OS VMA** per
 //! 256 concurrent `BexTask`s). Stack overflow safety relies on Cranelift's
-//! existing prologue `sp < worker.stack_limit` software check with
+//! existing prologue `fp < worker.stack_limit` software check with
 //! [`RUNTIME_STACK_RESERVE`] (`32 KiB`), while all heavy Rust `Future` polling
 //! runs on `OSWorker.scheduler_sp` (8 MiB OS thread stack).
 //!
@@ -35,26 +35,6 @@ use bex2_heap::os_page_size;
 /// Stack reserve below `stack_limit` for leaf/runtime calls on `BexTaskStack`
 /// before switching to `OSWorker.scheduler_sp` (32 KiB).
 pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
-
-/// Stack kept above [`RUNTIME_STACK_RESERVE`] for the largest compiled frame,
-/// plus the 16-byte frame record its prologue pushes: see
-/// [`reserve_compiled_frame`].
-static COMPILED_FRAME_RESERVE: AtomicUsize = AtomicUsize::new(0);
-
-/// Raises every task's stack limit by `max_frame_bytes + 16`, where
-/// `max_frame_bytes` is the largest frame of any compiled function below its
-/// frame pointer (the `baml_stack_maps` header).
-///
-/// Compiled code checks `sp < stack_limit` once its frame is allocated, so
-/// before that check a function has written at most its own frame plus its
-/// frame record below a caller that passed the check. With this reserve those
-/// writes (stack probes, register saves, early spills) stay above
-/// `stack_lo + RUNTIME_STACK_RESERVE`, and the runtime call that a failed check
-/// makes still has the whole runtime reserve below it, for any frame size.
-/// Takes the maximum over calls; call it before any task stack is initialized.
-pub fn reserve_compiled_frame(max_frame_bytes: usize) {
-    COMPILED_FRAME_RESERVE.fetch_max(max_frame_bytes + 16, Ordering::Relaxed);
-}
 
 /// Default usable virtual size for spawned `BexTask` stacks (256 KiB).
 pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
@@ -268,13 +248,18 @@ impl BexTaskStack {
     }
 
     /// Overflow threshold written into `OSWorkerHeader.stack_limit` while running
-    /// (`stack_lo + RUNTIME_STACK_RESERVE` plus the compiled-frame reserve, see
-    /// [`reserve_compiled_frame`]). A program whose largest frame does not fit
-    /// gets a limit at or above `stack_hi`, so its first checked call overflows.
+    /// (`stack_lo + RUNTIME_STACK_RESERVE + UNCHECKED_FRAME_BYTES`): a compiled
+    /// function whose frame is too small to be checked in its prologue writes at
+    /// most [`bex2_abi::UNCHECKED_FRAME_BYTES`] below a caller that passed its
+    /// stack check, and still leaves the runtime reserve below it.
     #[inline]
     pub fn stack_limit(&self) -> *mut u8 {
-        let reserve = RUNTIME_STACK_RESERVE + COMPILED_FRAME_RESERVE.load(Ordering::Relaxed);
-        self.stack_lo().wrapping_add(reserve)
+        // SAFETY: `usable_size >= RUNTIME_STACK_RESERVE + page` and a page is at
+        // least `UNCHECKED_FRAME_BYTES`, so the sum is in bounds.
+        unsafe {
+            self.stack_lo()
+                .add(RUNTIME_STACK_RESERVE + bex2_abi::UNCHECKED_FRAME_BYTES)
+        }
     }
 
     /// Usable byte size of this stack (excluding any guard page).

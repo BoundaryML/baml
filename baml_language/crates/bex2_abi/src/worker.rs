@@ -17,9 +17,10 @@ use std::{
 use baml_type::TyTemplate;
 use bex2_heap::{
     Heap, INITIAL_SPACE_SIZE, MUTATOR_ANCHOR_HEAD_OFFSET, MUTATOR_CARD_TABLE_BIAS_OFFSET,
-    MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
-    MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
-    StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
+    MUTATOR_SAVED_STACK_LIMIT_OFFSET, MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET,
+    MUTATOR_TLAB_LIMIT_OFFSET, Mutator, MutatorExt, PackageArenaBuilder, PackageArenaSizer,
+    RootVisitor, SafepointCoordinator, StackMaps, class_alloc_size, instance_to_value,
+    rust_instance_to_value,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
@@ -638,6 +639,15 @@ pub use bex2_heap::{CARD_SHIFT, LARGE_OBJECT_THRESHOLD};
 pub const OS_WORKER_ALLOCATION_CURSOR_OFFSET: usize = MUTATOR_TLAB_BUMP_OFFSET;
 pub const OS_WORKER_ALLOCATION_LIMIT_OFFSET: usize = MUTATOR_TLAB_LIMIT_OFFSET;
 pub const OS_WORKER_STACK_LIMIT_OFFSET: usize = MUTATOR_STACK_LIMIT_OFFSET;
+pub const OS_WORKER_SAVED_STACK_LIMIT_OFFSET: usize = MUTATOR_SAVED_STACK_LIMIT_OFFSET;
+
+/// Largest number of bytes a compiled function's prologue may write below its
+/// caller's stack pointer without checking that its frame fits; a larger frame
+/// is checked against `saved_stack_limit` before the prologue writes anything
+/// below its frame record. Every stack keeps this much between its
+/// `stack_limit` and the runtime reserve below it, so an unchecked frame whose
+/// caller passed its stack check stays above the runtime reserve.
+pub const UNCHECKED_FRAME_BYTES: usize = 4096;
 pub const OS_WORKER_ANCHOR_HEAD_OFFSET: usize = MUTATOR_ANCHOR_HEAD_OFFSET;
 pub const OS_WORKER_CARD_TABLE_BIAS_OFFSET: usize = MUTATOR_CARD_TABLE_BIAS_OFFSET;
 

@@ -64,6 +64,9 @@ pub(crate) struct RuntimeFuncs {
     pub alloc_bound_method: RuntimeCallSpec,
     pub safepoint_or_overflow: RuntimeCallSpec,
     pub safepoint_poll: RuntimeCallSpec,
+    /// Called from the prologue of a function whose frame does not fit (see
+    /// `ir::StackBoundCheck`); runs no safepoint, so it needs no anchor.
+    pub frame_overflow: RuntimeCallSpec,
     pub driver_resume: RuntimeCallSpec,
 
     pub string_concat: RuntimeCallSpec,
@@ -367,6 +370,7 @@ impl RuntimeFuncs {
             )?,
             safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
+            frame_overflow: decl("baml_rt_frame_overflow", &[p], None, false)?,
             driver_resume: decl(
                 "baml_rt_driver_resume",
                 &[p, p, p, p, p, p, p, p],
