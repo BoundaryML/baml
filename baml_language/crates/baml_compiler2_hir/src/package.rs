@@ -891,11 +891,6 @@ impl DependencyTable {
         }
     }
 
-    /// The package the table belongs to: slot [`DepSlot::SELF`].
-    pub fn owner(&self) -> SourceRoot {
-        self.owner
-    }
-
     /// The package bound to `slot` (`DepSlot::SELF` is [`Self::owner`]).
     pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
         match slot.dependency_index() {

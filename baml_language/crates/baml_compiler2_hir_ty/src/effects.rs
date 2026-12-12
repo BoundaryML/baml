@@ -134,13 +134,6 @@ pub struct Effects<'db> {
 unsafe impl salsa::SalsaValue for Effects<'_> {}
 
 impl<'db> Effects<'db> {
-    pub fn tag(tag: EffectTag) -> Self {
-        Self {
-            tags: EffectTags::NONE.with(tag),
-            holes: HashSet::new(),
-        }
-    }
-
     pub fn hole(hole: Hole<'db>) -> Self {
         Self {
             tags: EffectTags::NONE,
@@ -336,8 +329,7 @@ pub fn builtin_effect_tags<'db>(
                 .unwrap_or(EffectTags::IO);
             Some(if is_sync_wait(db, func) {
                 // `baml.sync._wait` parks on a lock another task holds. `$init`
-                // runs with no other task alive, so the wait never runs there
-                // (`baml_base::qualified_name::BAML_SYNC_WAIT`).
+                // runs with no other task alive, so the wait never runs there.
                 declared
             } else {
                 declared.with(EffectTag::RustIo)
@@ -425,14 +417,6 @@ pub fn function_effects<'db>(
     function: FunctionLoc<'db>,
 ) -> &'db Effects<'db> {
     &function_analysis(db, function).effects
-}
-
-/// What evaluating a top-level `let`'s initializer can do.
-pub fn let_effects<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    binding: LetLoc<'db>,
-) -> &'db Effects<'db> {
-    &let_analysis(db, binding).effects
 }
 
 /// The analysis of `owner`'s body.

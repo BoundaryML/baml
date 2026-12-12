@@ -67,13 +67,6 @@ impl ObjectHeader {
         }
     }
 
-    pub const fn with_flags(layout: ObjectLayout, flags: ObjectHeaderFlags) -> Self {
-        Self {
-            layout,
-            flags: AtomicObjectHeaderFlags::new(flags),
-        }
-    }
-
     pub fn flags(&self) -> ObjectHeaderFlags {
         self.flags.load(Ordering::Relaxed)
     }
@@ -221,10 +214,6 @@ impl AtomicObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.load(ordering))
     }
 
-    pub fn store(&self, flags: ObjectHeaderFlags, ordering: Ordering) {
-        self.0.store(flags.bits(), ordering);
-    }
-
     pub fn fetch_or(&self, flags: ObjectHeaderFlags, ordering: Ordering) -> ObjectHeaderFlags {
         ObjectHeaderFlags::from_bits_retain(self.0.fetch_or(flags.bits(), ordering))
     }
@@ -262,10 +251,6 @@ impl crate::Mut<'_, Object> {
 
     pub const fn layout(&self) -> ObjectLayout {
         self.header().layout
-    }
-
-    pub fn flags(&self) -> ObjectHeaderFlags {
-        self.header().flags()
     }
 }
 

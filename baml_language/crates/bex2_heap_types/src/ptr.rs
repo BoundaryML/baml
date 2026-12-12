@@ -113,16 +113,7 @@ impl<T: ?Sized> Clone for Ref<'_, T> {
 }
 impl<T: ?Sized> Copy for Ref<'_, T> {}
 
-impl<'h, T: ?Sized> Ref<'h, T> {
-    /// # Safety
-    ///
-    /// What this refers to is a `C`, of which everything [`ThinPtr::as_ref`]
-    /// asks is true for all of `'h`.
-    #[expect(unsafe_code)]
-    pub const unsafe fn cast<C: ?Sized>(self) -> Ref<'h, C> {
-        Ref(self.0.cast())
-    }
-
+impl<T: ?Sized> Ref<'_, T> {
     /// The address of what this refers to.
     pub const fn addr(self) -> NonNull<()> {
         self.0.cast()
@@ -416,14 +407,6 @@ impl<T: Pointee + ?Sized> ThinArc<T> {
         } else {
             None
         }
-    }
-
-    /// Returns a raw pointer to the inner `T` data.
-    #[expect(unsafe_code)]
-    pub fn data_ptr(&self) -> *mut T {
-        let inner = self.inner();
-        // SAFETY: `inner` is valid for reads/address calculation for as long as `self` is live.
-        unsafe { &raw mut (*inner).data }
     }
 }
 
