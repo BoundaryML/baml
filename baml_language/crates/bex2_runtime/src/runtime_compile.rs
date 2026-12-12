@@ -866,16 +866,23 @@ unsafe fn spawn_init(
     let scheduler = bex2_scheduler::Scheduler::from_worker(w)?;
     lock(shared).set_waker(waker);
     let shared = Arc::clone(shared);
-    Some(unsafe {
-        scheduler.spawn_package_init(
-            init,
-            Box::new(move || {
-                let mut s = lock(&shared);
-                s.init_done = true;
-                s.wake();
-            }),
+    let on_done = Box::new(move || {
+        let mut s = lock(&shared);
+        s.init_done = true;
+        s.wake();
+    });
+    // A wasm program module's init entry point is a `TrampolineFn`; the
+    // descriptor word is the same either way.
+    #[cfg(target_family = "wasm")]
+    let id = unsafe {
+        scheduler.spawn_package_init_trampoline(
+            std::mem::transmute::<ProgramInitFn, bex2_abi::TrampolineFn>(init),
+            on_done,
         )
-    })
+    };
+    #[cfg(not(target_family = "wasm"))]
+    let id = unsafe { scheduler.spawn_package_init(init, on_done) };
+    Some(id)
 }
 
 #[cfg(not(stackless))]

@@ -329,6 +329,7 @@ pub fn reaches_runtime_compile(program: &LinkedMirProgram, roots: &CompileRoots)
         roots,
         ReachOptions {
             runtime_compile_natives: true,
+            open_world: false,
         },
     );
     reach
@@ -372,6 +373,7 @@ fn compile_target(
         roots,
         ReachOptions {
             runtime_compile_natives: true,
+            open_world: matches!(target, Target::Dynamic(_)),
         },
     );
     // The may-suspend analysis is conservative except for suspending runtime

@@ -475,6 +475,36 @@ impl BexScheduler {
                 None,
             )
         };
+        self.set_root_on_done(id, on_done);
+        id
+    }
+
+    /// Like [`Self::spawn_package_init`] for an `init` that is a
+    /// `TrampolineFn` with no arguments (the init entry point of a wasm
+    /// program module).
+    ///
+    /// # Safety
+    /// `init` must be the init entry point of a loaded program module.
+    pub unsafe fn spawn_package_init_trampoline(
+        &self,
+        init: TrampolineFn,
+        on_done: Box<dyn FnOnce() + Send>,
+    ) -> RootTaskId {
+        let id = unsafe {
+            self.spawn_root_entry(
+                RootKind::Function,
+                init as *const () as usize,
+                Box::new([]),
+                Box::new([]),
+                None,
+                None,
+            )
+        };
+        self.set_root_on_done(id, on_done);
+        id
+    }
+
+    fn set_root_on_done(&self, id: RootTaskId, on_done: Box<dyn FnOnce() + Send>) {
         let mut table = self
             .roots
             .lock()
@@ -482,7 +512,6 @@ impl BexScheduler {
         if let Some(entry) = table.entries.iter_mut().find(|e| e.id == id.0) {
             entry.on_done = Some(on_done);
         }
-        id
     }
 
     /// Starts static program initialization as a root task, unless it already

@@ -486,10 +486,17 @@ pub struct ReachOptions {
     /// hook) instead of the unimplemented-builtin stub. The wasm backend sets
     /// this; native code keeps the stub.
     pub runtime_compile_natives: bool,
+    /// The module is loaded into a running program, whose code can ask
+    /// whether one of the module's types implements an interface that the
+    /// module itself never mentions. Keep every impl rule that a package in
+    /// `init_order` declares for a reachable class or enum, and describe its
+    /// interface, instead of only the rules whose interface is reachable.
+    pub open_world: bool,
 }
 
 std::thread_local! {
     static RUNTIME_COMPILE_NATIVES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static OPEN_WORLD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 /// [`analyze`] with options.
@@ -498,13 +505,17 @@ pub fn analyze_with(
     roots: &CompileRoots,
     options: ReachOptions,
 ) -> ReachableSet {
-    struct Reset(bool);
+    struct Reset(bool, bool);
     impl Drop for Reset {
         fn drop(&mut self) {
             RUNTIME_COMPILE_NATIVES.set(self.0);
+            OPEN_WORLD.set(self.1);
         }
     }
-    let _reset = Reset(RUNTIME_COMPILE_NATIVES.replace(options.runtime_compile_natives));
+    let _reset = Reset(
+        RUNTIME_COMPILE_NATIVES.replace(options.runtime_compile_natives),
+        OPEN_WORLD.replace(options.open_world),
+    );
     analyze(program, roots)
 }
 
@@ -2235,17 +2246,21 @@ impl<'a> ReachState<'a> {
     }
 
     fn activate_impl_rules_for_nominal(&mut self, nominal_tid: TypeDefId) {
+        let open_world = OPEN_WORLD.get();
         let matching: Vec<(TypeDefId, usize)> = self
             .program
             .impl_rules
             .iter()
             .enumerate()
-            .filter_map(|(idx, (_, rule))| {
+            .filter_map(|(idx, (owner, rule))| {
                 let targets_nominal = matches!(
                     &rule.for_ty_pattern,
                     TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) if *cid == nominal_tid
                 );
-                if targets_nominal && self.seen_types.contains(&rule.interface) {
+                // Rules of the packages being loaded (`init_order`) are new
+                // to the running program; the rest it already has.
+                let new_rule = open_world && self.program.init_order.contains(owner);
+                if targets_nominal && (new_rule || self.seen_types.contains(&rule.interface)) {
                     Some((rule.interface, idx))
                 } else {
                     None
@@ -2253,6 +2268,10 @@ impl<'a> ReachState<'a> {
             })
             .collect();
         for (iface_id, rule_idx) in matching {
+            if open_world {
+                // Describe the interface so the rule has somewhere to live.
+                self.enqueue_type(iface_id);
+            }
             self.visit_impl_rule(iface_id, rule_idx);
         }
     }
