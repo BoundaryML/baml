@@ -35,297 +35,260 @@ use borsh::{BorshDeserialize, BorshSerialize};
 //      GC write barriers, callback re-entry)?       -> `fallible` (`FallibleHeapOp`, capability boundary — NOT a speed win).
 //   6. Is it a core Tokio-free scheduler yield?     -> `suspend` (`SuspendHeapOp` + `//baml:trust_me_bro(suspend)`).
 
-macro_rules! define_heap_ops {
-    (
-        $(
-            group $group:ident {
-                $(
-                    $tier:ident $variant:ident = $mir_name:ident $(< $($tparam:ident),+ >)? ( $($param:ident),* );
-                )*
-            }
-        )*
-    ) => {
-        define_heap_ops!(@partition
-            pure: []
-            alloc: []
-            in_place_mut: []
-            in_place_mut_alloc: []
-            fallible: []
-            suspend: []
-            rest: [
-                $(
-                    $(
-                        ($tier, $variant, $mir_name, [ $($($tparam),+)? ], [ $($param),* ])
-                    )*
-                )*
-            ]
-        );
-    };
-
-    // Partition step: route each op into its effect bucket.
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(pure, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)* ($($entry)*)]
-            alloc: [$($a)*]
-            in_place_mut: [$($m)*]
-            in_place_mut_alloc: [$($ma)*]
-            fallible: [$($f)*]
-            suspend: [$($s)*]
-            rest: [$($rest)*]
-        );
-    };
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(alloc, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)*]
-            alloc: [$($a)* ($($entry)*)]
-            in_place_mut: [$($m)*]
-            in_place_mut_alloc: [$($ma)*]
-            fallible: [$($f)*]
-            suspend: [$($s)*]
-            rest: [$($rest)*]
-        );
-    };
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(in_place_mut, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)*]
-            alloc: [$($a)*]
-            in_place_mut: [$($m)* ($($entry)*)]
-            in_place_mut_alloc: [$($ma)*]
-            fallible: [$($f)*]
-            suspend: [$($s)*]
-            rest: [$($rest)*]
-        );
-    };
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(in_place_mut_alloc, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)*]
-            alloc: [$($a)*]
-            in_place_mut: [$($m)*]
-            in_place_mut_alloc: [$($ma)* ($($entry)*)]
-            fallible: [$($f)*]
-            suspend: [$($s)*]
-            rest: [$($rest)*]
-        );
-    };
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(fallible, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)*]
-            alloc: [$($a)*]
-            in_place_mut: [$($m)*]
-            in_place_mut_alloc: [$($ma)*]
-            fallible: [$($f)* ($($entry)*)]
-            suspend: [$($s)*]
-            rest: [$($rest)*]
-        );
-    };
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: [(suspend, $($entry:tt)*) $($rest:tt)*]
-    ) => {
-        define_heap_ops!(@partition
-            pure: [$($p)*]
-            alloc: [$($a)*]
-            in_place_mut: [$($m)*]
-            in_place_mut_alloc: [$($ma)*]
-            fallible: [$($f)*]
-            suspend: [$($s)* ($($entry)*)]
-            rest: [$($rest)*]
-        );
-    };
-
-    // Base case: emit the 6 typed effect enums.
-    (@partition
-        pure: [$($p:tt)*]
-        alloc: [$($a:tt)*]
-        in_place_mut: [$($m:tt)*]
-        in_place_mut_alloc: [$($ma:tt)*]
-        fallible: [$($f:tt)*]
-        suspend: [$($s:tt)*]
-        rest: []
-    ) => {
-        define_heap_ops!(@emit_inline_enum
+/// The heap-op table, handed to `$callback` (an X-macro): this module builds
+/// the tier enums from it and `baml_cranelift` builds its lowering from it.
+///
+/// Each wrapper (`InlineHeapOp`, `CallHeapOp`) lists its tiers; each row is
+/// `Variant = mir_name<type_params>(params) [escape EFFECT] => [lowering];`.
+/// Variant order within a tier is the Borsh discriminant. The `[lowering]`
+/// column is interpreted only by `baml_cranelift::heap_ops`: a `baml_rt_*`
+/// helper `field(operands) -> result`, or a special case.
+#[doc(hidden)]
+#[macro_export]
+macro_rules! heap_op_table {
+    ($callback:ident) => { $callback! {
+        /// Non-throwing, non-suspending heap operation permitted inside [`super::Rvalue::Heap`].
+        InlineHeapOp {
             /// Read-only, zero-allocation, infallible heap operation.
             ///
             /// Statically never allocates, never mutates, and never throws (even when
             /// the program defines `baml.Cleanup` hooks).
-            PureHeapOp, [$($p)*]
-        );
-        define_heap_ops!(@emit_inline_enum
+            Pure(PureHeapOp) {
+                StringLen = string_len(s) escape READS => [string_len(V(0)) -> Int];
+                StringByteLen = string_byte_len(s) escape READS => [string_byte_len(V(0)) -> Int];
+                ArrayIsPrimitive = array_is_primitive(arr) => [array_is_primitive(V(0)) -> Bool];
+                ArrayAt = array_at(arr, idx) escape ELEMENT => [array_at_fast];
+                FutureState = future_state(fut) => [future_state(M, Enum(FutureState), V(0)) -> Out];
+                FutureId = future_id(fut) => [future_id(V(0)) -> Int];
+                CancelTokenIsCancelled = cancel_token_is_cancelled(tok) => [cancel_token_is_cancelled(V(0)) -> Bool];
+                SemaphoreCapacity = semaphore_capacity(sem) => [semaphore_capacity(V(0)) -> Int];
+                SemaphoreActiveCount = semaphore_active_count(sem) => [semaphore_active_count(V(0)) -> Int];
+                SemaphoreQueuedCount = semaphore_queued_count(sem) => [semaphore_queued_count(V(0)) -> Int];
+                SyncAdmitted = sync_admitted(permit) => [semaphore_admitted(V(0)) -> Bool];
+            }
             /// Read-only on inputs, allocates on the GC heap, never throws on its own.
             ///
             /// May trigger GC (and thus `baml.Cleanup` hooks if the program defines any).
-            AllocHeapOp, [$($a)*]
-        );
-        define_heap_ops!(@emit_inline_enum
+            Alloc(AllocHeapOp) {
+                StringChars = string_chars(s) escape FRESH => [string_chars(M, V(0)) -> Out];
+                StringSlice = string_slice(s, start, end) escape FRESH => [string_slice(M, V(0), I(1), I(2)) -> Out];
+                StringToUtf8 = string_to_utf8(s) escape FRESH => [string_to_utf8(M, V(0)) -> Out];
+                ArrayConcat = array_concat(arr, other) escape CONCAT => [array_concat(M, V(0), V(1)) -> Out];
+                ArrayReverse = array_reverse(arr) escape FRESH => [array_reverse(M, V(0)) -> Out];
+                ArraySlice = array_slice(arr, start, end) escape FRESH => [array_slice(M, V(0), I(1), I(2)) -> Out];
+                ArrayFilled = array_filled(len, value) => [array_filled(M, I(0), V(1), DestListElemTy) -> Out];
+                MapEntries = map_entries(map) => [map_entries(M, V(0)) -> Out];
+                MapEntryAt = map_entry_at(map, idx) => [map_entry_at(M, V(0), I(1)) -> Out];
+                BytesConcat = bytes_concat(bytes, other) escape CONCAT => [bytes_concat(M, V(0), V(1)) -> Out];
+                BytesSlice = bytes_slice(bytes, start, end) escape FRESH => [bytes_slice(M, V(0), I(1), I(2)) -> Out];
+                BytesToString = bytes_to_string(bytes) escape FRESH => [bytes_to_string_lossy(M, V(0)) -> Out];
+                CancelTokenNew = cancel_token_new() => [cancel_token_new(M, Class(CancelToken)) -> Out];
+                CancelTokenAny = cancel_token_any(tokens) => [cancel_token_any(M, Class(CancelToken), V(0)) -> Out];
+                SyncHeld = sync_held(key) => [sync_held(M, V(0)) -> Out];
+                DeepCopy = deep_copy(val) => [deep_copy(M, V(0)) -> Out];
+            }
             /// In-place mutation, zero GC allocation, infallible.
             ///
             /// Has observable side effects (cannot be eliminated or reordered), but never
             /// allocates or throws.
-            InPlaceMutHeapOp, [$($m)*]
-        );
-        define_heap_ops!(@emit_inline_enum
+            InPlaceMut(InPlaceMutHeapOp) {
+                ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0)) -> Out];
+                ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0)) -> Void];
+                ArrayRemoveAt = array_remove_at(arr, idx) escape ELEMENT => [array_remove_at(M, V(0), I(1)) -> Out];
+                MapClear = map_clear(map) escape READS => [map_clear(M, V(0)) -> Void];
+                BytesSort = bytes_sort(bytes) escape READS => [bytes_sort(M, V(0)) -> Void];
+                FutureCancel = future_cancel(fut) => [future_cancel(M, V(0)) -> Bool];
+                CancelTokenCancel = cancel_token_cancel(tok) => [cancel_token_cancel(M, V(0)) -> Int];
+                PermitRelease = permit_release(permit) => [permit_release(M, V(0)) -> Void];
+                SyncExit = sync_exit(key) => [sync_exit(M, V(0)) -> Void];
+                CleanupBegin = cleanup_begin(obj) => [cleanup_begin(V(0)) -> Bool];
+                PreserveErrorContext = preserve_error_context(err, ctx) => [preserve_error_context(M, V(0), V(1)) -> Void];
+            }
             /// In-place mutation that may also allocate on the GC heap; never throws on its own.
             ///
             /// Has observable side effects and may trigger GC (and thus `baml.Cleanup` hooks).
-            InPlaceMutAllocHeapOp, [$($ma)*]
-        );
-        define_heap_ops!(@emit_call_enum
+            InPlaceMutAlloc(InPlaceMutAllocHeapOp) {
+                ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1)) -> Int];
+                SyncEnter = sync_enter(key) => [sync_enter(M, V(0)) -> Out];
+                SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0)) -> Out];
+            }
+        }
+        /// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
+        CallHeapOp {
             /// Fallible heap/runtime operation that may throw, panic, or invoke user BAML callbacks.
             ///
             /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
-            FallibleHeapOp, [$($f)*]
-        );
-        define_heap_ops!(@emit_call_enum
+            Fallible(FallibleHeapOp) {
+                StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0)) -> Out];
+                ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2)) -> Int];
+                ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3)) -> Void];
+                ArrayJoin = array_join(arr, sep) escape LEAKS_CONTENTS => [array_join(M, V(0), V(1)) -> Resumable];
+                ArrayPrimitiveSort = array_primitive_sort(arr) => [array_primitive_sort(M, V(0)) -> Out];
+                MapHas = map_has(map, key) escape KEY_LOOKUP => [map_has(M, V(0), V(1)) -> Resumable];
+                MapGet = map_get(map, key) escape KEY_ELEMENT => [map_get_or_null(M, V(0), V(1)) -> Resumable];
+                MapIndex = map_index(map, key) escape KEY_ELEMENT => [map_get(M, V(0), V(1)) -> Resumable];
+                MapSet = map_set(map, key, value) escape KEY_STORE => [map_set(M, V(0), V(1), V(2)) -> Resumable];
+                MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1)) -> Resumable];
+                MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2)) -> Resumable];
+                BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0)) -> Out];
+                JsonDecode = json_decode<T>(input, aliased) => [json_parse(M, V(0), I(1), TypeArg) -> Resumable + JsonErrors];
+                JsonStringify = json_stringify(value, aliased, indent, omit_nulls) => [json_stringify(M, V(0), I(1), V(2), I(3)) -> Resumable + JsonErrors];
+                JsonFrom = json_from(value, aliased, omit_nulls) => [json_from(M, V(0), I(1), I(2), K(0)) -> Resumable + JsonErrors];
+                JsonTo = json_to<T>(value, aliased) => [json_to(M, V(0), I(1), TypeArg, K(0)) -> Resumable + JsonErrors];
+                ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) -> Resumable + JsonErrors];
+                FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), TypeArg, K(1)) -> Resumable + JsonErrors];
+                SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0)) -> Out];
+                ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0)) -> Resumable];
+                ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0)) -> Resumable];
+                EqualsStructuralDefault = equals_structural_default(lhs, rhs) => [value_eq(M, V(0), V(1)) -> Resumable];
+                CompareStructuralDefault = compare_structural_default(lhs, rhs) => [compare_structural_default(M, OrderingEnum, Iface(Compare, "cmp"), V(0), V(1)) -> Resumable];
+                HashStructuralDefault = hash_structural_default(val, hasher) => [hash_structural_default(M, DefaultHasher, Iface(Equals, "hash"), V(0), V(1)) -> Resumable];
+                StackTraceToString = stack_trace_to_string(trace) => [stack_trace_to_string(M, V(0)) -> Out];
+                ErrorContextToString = error_context_to_string(ctx) => [error_context_to_string(M, V(0)) -> Resumable];
+                EqualsEquals = equals_equals(lhs, rhs) => [value_eq(M, V(0), V(1)) -> Resumable];
+                DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs) => [dispatch_binary_op(M, BinaryOps, I(0), V(1), V(2)) -> Resumable];
+            }
             /// Suspending heap/scheduler operation that may yield the current task.
             ///
             /// May also throw or observe cancellation. Always lives in [`super::Terminator::HeapCall`].
-            SuspendHeapOp, [$($s)*]
-        );
-    };
+            Suspend(SuspendHeapOp) {
+                TaskReport = task_report(fut) => [task_report(M) -> Void];
+                TaskStack = task_stack(fut) => [task_stack(M) -> Void];
+                AwaitAny = await_any(futures) => [await_any(V(0), Shielded) -> Pair];
+                SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded) -> Pair];
+                SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded) -> Pair];
+                SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded) -> Pair];
+                SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded) -> Void];
+                CallHostValue = call_host_value(handle, args) => [unimplemented];
+            }
+        }
+    } };
+}
 
-    (@emit_inline_enum
-        $(#[$meta:meta])*
-        $enum_name:ident,
-        [ $( ($variant:ident, $mir_name:ident, [], [ $($param:ident),* ]) )* ]
-    ) => {
-        $(#[$meta])*
+macro_rules! define_heap_ops {
+    (@escape) => { None };
+    (@escape $effect:ident) => { Some(escape::$effect) };
+    ($(
+        $(#[$wmeta:meta])*
+        $wrapper:ident {$(
+            $(#[$tmeta:meta])*
+            $tier:ident($tenum:ident) {$(
+                $variant:ident = $mir_name:ident $(< $($tparam:ident),+ >)? ( $($param:ident),* )
+                    $(escape $effect:ident)? => $lowering:tt;
+            )*}
+        )*}
+    )*) => {$(
+        $(
+            $(#[$tmeta])*
+            #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
+            pub enum $tenum {
+                $( $variant, )*
+            }
+
+            impl $tenum {
+                /// Every variant of this effect tier, in declaration order.
+                pub const ALL: &'static [Self] = &[$( Self::$variant, )*];
+
+                /// Canonical MIR text identifier (e.g. `"string_len"`).
+                pub const fn name(self) -> &'static str {
+                    match self {
+                        $( Self::$variant => stringify!($mir_name), )*
+                    }
+                }
+
+                /// 1-to-1 inverse of [`Self::name`].
+                pub fn from_name(name: &str) -> Option<Self> {
+                    Some(match name {
+                        $( stringify!($mir_name) => Self::$variant, )*
+                        _ => return None,
+                    })
+                }
+
+                /// Declared type-parameter names (empty when non-generic).
+                pub const fn type_params(self) -> &'static [&'static str] {
+                    match self {
+                        $( Self::$variant => &[ $($( stringify!($tparam), )+)? ], )*
+                    }
+                }
+
+                /// Declared value-parameter names (used for arity checks and diagnostics).
+                pub const fn params(self) -> &'static [&'static str] {
+                    match self {
+                        $( Self::$variant => &[ $( stringify!($param), )* ], )*
+                    }
+                }
+
+                /// Points-to / thread-locality escape effect for MIR optimization passes.
+                ///
+                /// Returns `None` for opaque ops (conservatively treated as escaping).
+                pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
+                    match self {
+                        $( Self::$variant => define_heap_ops!(@escape $($effect)?), )*
+                    }
+                }
+            }
+        )*
+
+        $(#[$wmeta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
-        pub enum $enum_name {
-            $( $variant, )*
+        pub enum $wrapper {
+            $( $tier($tenum), )*
         }
 
-        impl $enum_name {
-            /// Every variant of this effect tier, in declaration order.
-            pub const ALL: &'static [Self] = &[
-                $( Self::$variant, )*
-            ];
-
+        impl $wrapper {
             /// Canonical MIR text identifier (e.g. `"string_len"`).
             pub const fn name(self) -> &'static str {
                 match self {
-                    $( Self::$variant => stringify!($mir_name), )*
+                    $( Self::$tier(op) => op.name(), )*
                 }
             }
 
             /// 1-to-1 inverse of [`Self::name`].
             pub fn from_name(name: &str) -> Option<Self> {
-                Some(match name {
-                    $( stringify!($mir_name) => Self::$variant, )*
-                    _ => return None,
-                })
+                $( if let Some(op) = $tenum::from_name(name) {
+                    return Some(Self::$tier(op));
+                } )*
+                None
             }
 
-            /// Declared value-parameter names (used for arity checks and diagnostics).
-            pub const fn params(self) -> &'static [&'static str] {
-                match self {
-                    $( Self::$variant => &[ $( stringify!($param), )* ], )*
-                }
-            }
-
-            /// Required number of value `(args)`.
-            pub const fn value_arity(self) -> usize {
-                self.params().len()
-            }
-        }
-
-        impl fmt::Display for $enum_name {
-            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.name())
-            }
-        }
-    };
-
-    (@emit_call_enum
-        $(#[$meta:meta])*
-        $enum_name:ident,
-        [ $( ($variant:ident, $mir_name:ident, [ $($tparam:ident),* ], [ $($param:ident),* ]) )* ]
-    ) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
-        pub enum $enum_name {
-            $( $variant, )*
-        }
-
-        impl $enum_name {
-            /// Every variant of this effect tier, in declaration order.
-            pub const ALL: &'static [Self] = &[
-                $( Self::$variant, )*
-            ];
-
-            /// Canonical MIR text identifier (e.g. `"string_len"`).
-            pub const fn name(self) -> &'static str {
-                match self {
-                    $( Self::$variant => stringify!($mir_name), )*
-                }
-            }
-
-            /// 1-to-1 inverse of [`Self::name`].
-            pub fn from_name(name: &str) -> Option<Self> {
-                Some(match name {
-                    $( stringify!($mir_name) => Self::$variant, )*
-                    _ => return None,
-                })
-            }
-
-            /// Declared type-parameter names (empty when non-generic).
+            /// Declared type-parameter names.
             pub const fn type_params(self) -> &'static [&'static str] {
                 match self {
-                    $( Self::$variant => &[ $( stringify!($tparam), )* ], )*
+                    $( Self::$tier(op) => op.type_params(), )*
                 }
             }
 
-            /// Declared value-parameter names (used for arity checks and diagnostics).
+            /// Declared value-parameter names.
             pub const fn params(self) -> &'static [&'static str] {
                 match self {
-                    $( Self::$variant => &[ $( stringify!($param), )* ], )*
+                    $( Self::$tier(op) => op.params(), )*
                 }
             }
 
+            /// Points-to / thread-locality escape effect for MIR optimization passes.
+            ///
+            /// Returns `None` for opaque ops (conservatively treated as escaping).
+            pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
+                match self {
+                    $( Self::$tier(op) => op.escape_effect(), )*
+                }
+            }
+
+            /// Iterate over every variant, tier by tier.
+            pub fn all() -> impl Iterator<Item = Self> {
+                let mut all = Vec::new();
+                $( all.extend($tenum::ALL.iter().copied().map(Self::$tier)); )*
+                all.into_iter()
+            }
+        }
+    )*
+        heap_op_arity_and_display!($($($tenum)* $wrapper)*);
+    };
+}
+
+macro_rules! heap_op_arity_and_display {
+    ($($ty:ident)*) => {$(
+        impl $ty {
             /// Required number of `<type_args>`.
             pub const fn type_arity(self) -> usize {
                 self.type_params().len()
@@ -337,384 +300,76 @@ macro_rules! define_heap_ops {
             }
         }
 
-        impl fmt::Display for $enum_name {
+        impl fmt::Display for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 f.write_str(self.name())
             }
         }
-    };
+    )*};
 }
 
-define_heap_ops! {
-    group String {
-        pure     StringLen      = string_len(s);
-        pure     StringByteLen  = string_byte_len(s);
-        alloc    StringChars    = string_chars(s);
-        alloc    StringSlice    = string_slice(s, start, end);
-        alloc    StringToUtf8   = string_to_utf8(s);
-        fallible StringFromUtf8 = string_from_utf8(bytes);
-    }
-
-    group Array {
-        pure               ArrayIsPrimitive   = array_is_primitive(arr);
-        pure               ArrayAt            = array_at(arr, idx);
-        alloc              ArrayConcat        = array_concat(arr, other);
-        alloc              ArrayReverse       = array_reverse(arr);
-        alloc              ArraySlice         = array_slice(arr, start, end);
-        alloc              ArrayFilled        = array_filled(len, value);
-        in_place_mut       ArrayPop           = array_pop(arr);
-        in_place_mut       ArrayClear         = array_clear(arr);
-        in_place_mut       ArrayRemoveAt      = array_remove_at(arr, idx);
-        in_place_mut_alloc ArrayPush          = array_push(arr, item);
-        fallible           ArrayInsert        = array_insert(arr, item, idx);
-        fallible           ArraySplice        = array_splice(arr, start, count, replace);
-        fallible           ArrayJoin          = array_join(arr, sep);
-        fallible           ArrayPrimitiveSort = array_primitive_sort(arr);
-    }
-
-    group Map {
-        alloc        MapEntries     = map_entries(map);
-        alloc        MapEntryAt     = map_entry_at(map, idx);
-        in_place_mut MapClear       = map_clear(map);
-        fallible     MapHas         = map_has(map, key);
-        fallible     MapGet         = map_get(map, key);
-        fallible     MapIndex       = map_index(map, key);
-        fallible     MapSet         = map_set(map, key, value);
-        fallible     MapDelete      = map_delete(map, key);
-        fallible     MapGetOrInsert = map_get_or_insert(map, key, default);
-    }
-
-    group Bytes {
-        alloc        BytesConcat   = bytes_concat(bytes, other);
-        alloc        BytesSlice    = bytes_slice(bytes, start, end);
-        alloc        BytesToString = bytes_to_string(bytes);
-        in_place_mut BytesSort     = bytes_sort(bytes);
-        fallible     BytesZeroes   = bytes_zeroes(size);
-    }
-
-    group Json {
-        fallible JsonDecode                = json_decode<T>(input, opts);
-        fallible JsonStringify             = json_stringify(val, indent, non_finite, opts);
-        fallible JsonFrom                  = json_from(val, opts, target);
-        fallible JsonTo                    = json_to<T>(val, opts);
-        fallible ToJsonDefault             = to_json_default(val);
-        fallible FromJsonStructuralDefault = from_json_structural_default<T>(val);
-    }
-
-    group Scheduler {
-        pure               FutureState             = future_state(fut);
-        pure               FutureId                = future_id(fut);
-        pure               CancelTokenIsCancelled  = cancel_token_is_cancelled(tok);
-        pure               SemaphoreCapacity       = semaphore_capacity(sem);
-        pure               SemaphoreActiveCount    = semaphore_active_count(sem);
-        pure               SemaphoreQueuedCount    = semaphore_queued_count(sem);
-        pure               SyncAdmitted            = sync_admitted(permit);
-        alloc              CancelTokenNew          = cancel_token_new();
-        alloc              CancelTokenAny          = cancel_token_any(tokens);
-        alloc              SyncHeld                = sync_held(key);
-        in_place_mut       FutureCancel            = future_cancel(fut);
-        in_place_mut       CancelTokenCancel       = cancel_token_cancel(tok);
-        in_place_mut       PermitRelease           = permit_release(permit);
-        in_place_mut       SyncExit                = sync_exit(key);
-        in_place_mut_alloc SyncEnter               = sync_enter(key);
-        in_place_mut_alloc SemaphoreAdmit          = semaphore_admit(sem);
-        fallible           SemaphoreNew            = semaphore_new(capacity);
-        suspend            TaskReport              = task_report(fut);
-        suspend            TaskStack               = task_stack(fut);
-        suspend            AwaitAny                = await_any(futures);
-        suspend            SyncWait                = sync_wait(ticket);
-        suspend            SyncWaitPermit          = sync_wait_permit(permit);
-    }
-
-    group Runtime {
-        alloc        DeepCopy                 = deep_copy(val);
-        in_place_mut CleanupBegin             = cleanup_begin(obj);
-        in_place_mut PreserveErrorContext     = preserve_error_context(err, ctx);
-        fallible     ToStringDefault          = to_string_default(val);
-        fallible     ToStringPrimitive        = to_string_primitive(val);
-        fallible     EqualsStructuralDefault  = equals_structural_default(lhs, rhs);
-        fallible     CompareStructuralDefault = compare_structural_default(lhs, rhs);
-        fallible     HashStructuralDefault    = hash_structural_default(val, hasher);
-        fallible     StackTraceToString       = stack_trace_to_string(trace);
-        fallible     ErrorContextToString     = error_context_to_string(ctx);
-        suspend      SysSleep                 = sys_sleep(ms);
-        suspend      SysCollectGarbage        = sys_collect_garbage();
-        suspend      CallHostValue            = call_host_value(handle, args);
-    }
-
-    group Ops {
-        fallible EqualsEquals     = equals_equals(lhs, rhs);
-        fallible DispatchBinaryOp = dispatch_binary_op(op_tag, lhs, rhs);
-    }
-}
-
-// ============================================================================
-// Disjoint MIR Wrappers: InlineHeapOp (Rvalue::Heap) vs CallHeapOp (Terminator::HeapCall)
-// ============================================================================
-
-/// Non-throwing, non-suspending heap operation permitted inside [`super::Rvalue::Heap`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
-pub enum InlineHeapOp {
-    Pure(PureHeapOp),
-    Alloc(AllocHeapOp),
-    InPlaceMut(InPlaceMutHeapOp),
-    InPlaceMutAlloc(InPlaceMutAllocHeapOp),
-}
+heap_op_table!(define_heap_ops);
 
 impl InlineHeapOp {
-    /// Canonical MIR text identifier (e.g. `"string_len"`).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Pure(op) => op.name(),
-            Self::Alloc(op) => op.name(),
-            Self::InPlaceMut(op) => op.name(),
-            Self::InPlaceMutAlloc(op) => op.name(),
-        }
-    }
-
-    /// 1-to-1 inverse of [`Self::name`].
-    pub fn from_name(name: &str) -> Option<Self> {
-        if let Some(op) = PureHeapOp::from_name(name) {
-            return Some(Self::Pure(op));
-        }
-        if let Some(op) = AllocHeapOp::from_name(name) {
-            return Some(Self::Alloc(op));
-        }
-        if let Some(op) = InPlaceMutHeapOp::from_name(name) {
-            return Some(Self::InPlaceMut(op));
-        }
-        if let Some(op) = InPlaceMutAllocHeapOp::from_name(name) {
-            return Some(Self::InPlaceMutAlloc(op));
-        }
-        None
-    }
-
-    /// Declared value-parameter names.
-    pub const fn params(self) -> &'static [&'static str] {
-        match self {
-            Self::Pure(op) => op.params(),
-            Self::Alloc(op) => op.params(),
-            Self::InPlaceMut(op) => op.params(),
-            Self::InPlaceMutAlloc(op) => op.params(),
-        }
-    }
-
-    /// Required number of value `(args)`.
-    pub const fn value_arity(self) -> usize {
-        self.params().len()
-    }
-
     /// True iff this op can allocate on the GC heap (and thus run `baml.Cleanup` hooks).
-    ///
-    /// Purely structural on the outer variant — zero per-op table lookup.
     pub const fn may_gc(self) -> bool {
         matches!(self, Self::Alloc(_) | Self::InPlaceMutAlloc(_))
     }
 
     /// True iff this op mutates existing heap or scheduler state in place.
-    ///
-    /// Purely structural on the outer variant — zero per-op table lookup.
     pub const fn has_side_effects(self) -> bool {
         matches!(self, Self::InPlaceMut(_) | Self::InPlaceMutAlloc(_))
     }
 
-    /// Points-to / thread-locality escape effect for MIR optimization passes.
-    ///
-    /// Returns `None` for opaque ops (conservatively treated as escaping).
-    pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
-        match self {
-            Self::Pure(PureHeapOp::StringLen | PureHeapOp::StringByteLen)
-            | Self::InPlaceMut(
-                InPlaceMutHeapOp::ArrayClear
-                | InPlaceMutHeapOp::MapClear
-                | InPlaceMutHeapOp::BytesSort,
-            ) => Some(HeapEscapeEffect {
-                keeps: &[],
-                returns: HeapEscapeReturn::Nothing,
-                compares_keys: false,
-                leaks_contents: false,
-            }),
-            Self::Alloc(
-                AllocHeapOp::StringChars
-                | AllocHeapOp::StringSlice
-                | AllocHeapOp::StringToUtf8
-                | AllocHeapOp::ArrayReverse
-                | AllocHeapOp::ArraySlice
-                | AllocHeapOp::BytesSlice
-                | AllocHeapOp::BytesToString,
-            ) => Some(HeapEscapeEffect {
-                keeps: &[],
-                returns: HeapEscapeReturn::Fresh(&[]),
-                compares_keys: false,
-                leaks_contents: false,
-            }),
-            Self::Alloc(AllocHeapOp::ArrayConcat | AllocHeapOp::BytesConcat) => {
-                Some(HeapEscapeEffect {
-                    keeps: &[],
-                    returns: HeapEscapeReturn::Fresh(&[1]),
-                    compares_keys: false,
-                    leaks_contents: false,
-                })
-            }
-            Self::Pure(PureHeapOp::ArrayAt)
-            | Self::InPlaceMut(InPlaceMutHeapOp::ArrayPop | InPlaceMutHeapOp::ArrayRemoveAt) => {
-                Some(HeapEscapeEffect {
-                    keeps: &[],
-                    returns: HeapEscapeReturn::Element,
-                    compares_keys: false,
-                    leaks_contents: false,
-                })
-            }
-            Self::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush) => Some(HeapEscapeEffect {
-                keeps: &[1],
-                returns: HeapEscapeReturn::Nothing,
-                compares_keys: false,
-                leaks_contents: false,
-            }),
-            _ => None,
-        }
+    /// True iff this op can raise despite being inline: `deep_copy` panics when a
+    /// copied map key cannot be rehashed.
+    pub const fn may_throw(self) -> bool {
+        matches!(self, Self::Alloc(AllocHeapOp::DeepCopy))
     }
-
-    /// Iterate over every `InlineHeapOp` variant.
-    pub fn all() -> impl Iterator<Item = Self> {
-        PureHeapOp::ALL
-            .iter()
-            .copied()
-            .map(Self::Pure)
-            .chain(AllocHeapOp::ALL.iter().copied().map(Self::Alloc))
-            .chain(InPlaceMutHeapOp::ALL.iter().copied().map(Self::InPlaceMut))
-            .chain(
-                InPlaceMutAllocHeapOp::ALL
-                    .iter()
-                    .copied()
-                    .map(Self::InPlaceMutAlloc),
-            )
-    }
-}
-
-impl fmt::Display for InlineHeapOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
-}
-
-/// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
-pub enum CallHeapOp {
-    Fallible(FallibleHeapOp),
-    Suspend(SuspendHeapOp),
 }
 
 impl CallHeapOp {
-    /// Canonical MIR text identifier (e.g. `"json_decode"`).
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Fallible(op) => op.name(),
-            Self::Suspend(op) => op.name(),
-        }
-    }
-
-    /// 1-to-1 inverse of [`Self::name`].
-    pub fn from_name(name: &str) -> Option<Self> {
-        if let Some(op) = FallibleHeapOp::from_name(name) {
-            return Some(Self::Fallible(op));
-        }
-        if let Some(op) = SuspendHeapOp::from_name(name) {
-            return Some(Self::Suspend(op));
-        }
-        None
-    }
-
-    /// Declared type-parameter names.
-    pub const fn type_params(self) -> &'static [&'static str] {
-        match self {
-            Self::Fallible(op) => op.type_params(),
-            Self::Suspend(op) => op.type_params(),
-        }
-    }
-
-    /// Declared value-parameter names.
-    pub const fn params(self) -> &'static [&'static str] {
-        match self {
-            Self::Fallible(op) => op.params(),
-            Self::Suspend(op) => op.params(),
-        }
-    }
-
-    /// Required number of `<type_args>`.
-    pub const fn type_arity(self) -> usize {
-        self.type_params().len()
-    }
-
-    /// Required number of value `(args)`.
-    pub const fn value_arity(self) -> usize {
-        self.params().len()
-    }
-
     /// True iff this op may suspend/yield the current task on the scheduler.
-    ///
-    /// Purely structural on the outer variant — zero per-op table lookup.
     pub const fn may_suspend(self) -> bool {
         matches!(self, Self::Suspend(_))
     }
+}
 
-    /// Points-to / thread-locality escape effect for MIR optimization passes.
-    ///
-    /// Returns `None` for opaque ops (conservatively treated as escaping).
-    pub const fn escape_effect(self) -> Option<HeapEscapeEffect> {
-        match self {
-            Self::Fallible(FallibleHeapOp::ArrayInsert) => Some(HeapEscapeEffect {
-                keeps: &[1],
-                returns: HeapEscapeReturn::Nothing,
-                compares_keys: false,
-                leaks_contents: false,
-            }),
-            Self::Fallible(FallibleHeapOp::ArrayJoin) => Some(HeapEscapeEffect {
-                keeps: &[],
-                returns: HeapEscapeReturn::Nothing,
-                compares_keys: false,
-                leaks_contents: true,
-            }),
-            Self::Fallible(FallibleHeapOp::MapHas) => Some(HeapEscapeEffect {
-                keeps: &[],
-                returns: HeapEscapeReturn::Nothing,
-                compares_keys: true,
-                leaks_contents: false,
-            }),
-            Self::Fallible(
-                FallibleHeapOp::MapGet | FallibleHeapOp::MapIndex | FallibleHeapOp::MapDelete,
-            ) => Some(HeapEscapeEffect {
-                keeps: &[],
-                returns: HeapEscapeReturn::Element,
-                compares_keys: true,
-                leaks_contents: false,
-            }),
-            Self::Fallible(FallibleHeapOp::MapSet | FallibleHeapOp::MapGetOrInsert) => {
-                Some(HeapEscapeEffect {
-                    keeps: &[1, 2],
-                    returns: HeapEscapeReturn::Element,
-                    compares_keys: true,
-                    leaks_contents: false,
-                })
-            }
-            _ => None,
+/// The escape effects the table names.
+mod escape {
+    use super::{HeapEscapeEffect, HeapEscapeReturn};
+
+    const fn effect(
+        keeps: &'static [usize],
+        returns: HeapEscapeReturn,
+        compares_keys: bool,
+        leaks_contents: bool,
+    ) -> HeapEscapeEffect {
+        HeapEscapeEffect {
+            keeps,
+            returns,
+            compares_keys,
+            leaks_contents,
         }
     }
 
-    /// Iterate over every `CallHeapOp` variant.
-    pub fn all() -> impl Iterator<Item = Self> {
-        FallibleHeapOp::ALL
-            .iter()
-            .copied()
-            .map(Self::Fallible)
-            .chain(SuspendHeapOp::ALL.iter().copied().map(Self::Suspend))
-    }
-}
-
-impl fmt::Display for CallHeapOp {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.name())
-    }
+    pub(super) const READS: HeapEscapeEffect = effect(&[], HeapEscapeReturn::Nothing, false, false);
+    pub(super) const FRESH: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Fresh(&[]), false, false);
+    pub(super) const CONCAT: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Fresh(&[1]), false, false);
+    pub(super) const ELEMENT: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Element, false, false);
+    pub(super) const STORES_ARG1: HeapEscapeEffect =
+        effect(&[1], HeapEscapeReturn::Nothing, false, false);
+    pub(super) const LEAKS_CONTENTS: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Nothing, false, true);
+    pub(super) const KEY_LOOKUP: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Nothing, true, false);
+    pub(super) const KEY_ELEMENT: HeapEscapeEffect =
+        effect(&[], HeapEscapeReturn::Element, true, false);
+    pub(super) const KEY_STORE: HeapEscapeEffect =
+        effect(&[1, 2], HeapEscapeReturn::Element, true, false);
 }
 
 // ============================================================================
@@ -793,46 +448,18 @@ mod tests {
 
     #[test]
     fn escape_effect_indices_within_arity() {
-        for op in InlineHeapOp::all() {
-            if let Some(effect) = op.escape_effect() {
-                assert!(
-                    op.value_arity() >= 1,
-                    "escape effect on zero-arg op `{}`",
-                    op.name()
-                );
-                for &idx in effect.keeps {
-                    assert!(idx < op.value_arity(), "keeps index OOB on `{}`", op.name());
-                }
-                if let HeapEscapeReturn::Fresh(sources) = effect.returns {
-                    for &idx in sources {
-                        assert!(
-                            idx < op.value_arity(),
-                            "fresh source index OOB on `{}`",
-                            op.name()
-                        );
-                    }
-                }
-            }
-        }
-        for op in CallHeapOp::all() {
-            if let Some(effect) = op.escape_effect() {
-                assert!(
-                    op.value_arity() >= 1,
-                    "escape effect on zero-arg op `{}`",
-                    op.name()
-                );
-                for &idx in effect.keeps {
-                    assert!(idx < op.value_arity(), "keeps index OOB on `{}`", op.name());
-                }
-                if let HeapEscapeReturn::Fresh(sources) = effect.returns {
-                    for &idx in sources {
-                        assert!(
-                            idx < op.value_arity(),
-                            "fresh source index OOB on `{}`",
-                            op.name()
-                        );
-                    }
-                }
+        let effects = InlineHeapOp::all()
+            .map(|op| (op.name(), op.value_arity(), op.escape_effect()))
+            .chain(CallHeapOp::all().map(|op| (op.name(), op.value_arity(), op.escape_effect())));
+        for (name, arity, effect) in effects {
+            let Some(effect) = effect else { continue };
+            assert!(arity >= 1, "escape effect on zero-arg op `{name}`");
+            let fresh = match effect.returns {
+                HeapEscapeReturn::Fresh(sources) => sources,
+                _ => &[],
+            };
+            for &idx in effect.keeps.iter().chain(fresh) {
+                assert!(idx < arity, "escape index OOB on `{name}`");
             }
         }
     }

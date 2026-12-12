@@ -17,11 +17,10 @@ use std::{convert::Infallible, ops::ControlFlow};
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, AllocHeapOp, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp,
-        InPlaceMutAllocHeapOp, InPlaceMutHeapOp, IndexKind, InlineHeapOp, Landing, Local, LocalUse,
-        MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse,
-        PureHeapOp, RuntimeTy, Rvalue, StatementKind, SuspendHeapOp, SwitchKey, Terminator,
-        TyTemplate, TypeTest, UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, Landing, Local,
+        LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place,
+        PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate, TypeTest,
+        UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -62,6 +61,7 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
+    heap_ops::{HeapLowering, Lowering, Opnd, Ret},
     reach::{
         BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, Bep092ScalarKind, BuiltinCallee, CallValAbi,
         CompiledFuncKey, CompiledFuncSpec, NamedType, ReachableSet, TypeKey, template_to_type_key,
@@ -77,6 +77,22 @@ use crate::{
 /// `NoSafepoint::store_fresh_nursery_slot`; objects obtained from
 /// `baml_rt_alloc_instance` (which may live in LOS or have clean cards) must
 /// go through barriered `NoSafepoint::store_value_atomic`.
+/// Where a heap op checks for a pending exception relative to boxing its result.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ExcCheck {
+    Never,
+    BeforeBox,
+    AfterBox,
+}
+
+/// A runtime helper's result before it is boxed.
+enum Called {
+    Boxed(GcVal),
+    Int(ir::Value),
+    Bool(ir::Value),
+    Void,
+}
+
 #[derive(Clone, Copy)]
 struct FreshNurseryPtr(ir::Value);
 
@@ -3608,7 +3624,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, unwind)?);
                 }
-                self.lower_inline_heap_op(*op, &eval_args, dest_place, unwind)
+                let check = if op.may_throw() {
+                    ExcCheck::AfterBox
+                } else {
+                    ExcCheck::Never
+                };
+                self.lower_heap_op(op.lowering(), check, &[], &eval_args, dest_place, unwind)
             }
         }
     }
@@ -5293,8 +5314,20 @@ impl<'a> FuncLowerer<'a, '_> {
                 for a in args {
                     eval_args.push(self.lower_operand(a, eff_unwind)?);
                 }
-                let result =
-                    self.lower_call_heap_op(*op, &type_arg_vals, &eval_args, eff_unwind)?;
+                // A fallible op's result is boxed before the check; a suspending
+                // op checks first.
+                let check = match op {
+                    CallHeapOp::Fallible(_) => ExcCheck::AfterBox,
+                    CallHeapOp::Suspend(_) => ExcCheck::BeforeBox,
+                };
+                let result = self.lower_heap_op(
+                    op.lowering(),
+                    check,
+                    &type_arg_vals,
+                    &eval_args,
+                    None,
+                    eff_unwind,
+                )?;
                 self.write_place(destination, result, eff_unwind)?;
                 if self
                     .safepoints
@@ -6367,19 +6400,6 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(done_res)
     }
 
-    /// Helper for extracting positional arguments inside heap-op lowering.
-    fn heap_arg(&self, op_name: &str, args: &[GcVal], idx: usize) -> Result<GcVal, UnsupportedMir> {
-        args.get(idx).copied().ok_or_else(|| UnsupportedMir {
-            function: self.spec.display_name.clone(),
-            construct: format!("HeapOp({op_name})"),
-            detail: format!(
-                "expected at least {} argument(s), got {}",
-                idx + 1,
-                args.len()
-            ),
-        })
-    }
-
     /// Emits a call to `baml_rt_unimplemented_native_stdlib(worker, name_ptr, name_len, out)`
     /// for core heap ops not yet backed by a dedicated `baml_rt_*` runtime symbol,
     /// and ALWAYS immediately checks & unwinds the raised panic.
@@ -6405,885 +6425,119 @@ impl<'a> FuncLowerer<'a, '_> {
         val
     }
 
-    /// Lowers a non-suspending [`InlineHeapOp`] from `Rvalue::Heap`.
-    ///
-    /// `Pure`, `InPlaceMut`, and `InPlaceMutAlloc` are infallible; `AllocHeapOp::DeepCopy`
-    /// checks for a pending exception after calling `baml_rt_deep_copy` in case post-copy
-    /// map rehashing panics.
-    fn lower_inline_heap_op(
+    /// Lowers a heap op from its [`Lowering`], checking for a pending exception
+    /// where `check` says.
+    fn lower_heap_op(
         &mut self,
-        op: InlineHeapOp,
+        lowering: Lowering,
+        check: ExcCheck,
+        type_args: &[GcVal],
         args: &[GcVal],
         dest_place: Option<&Place>,
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        match op {
-            InlineHeapOp::Pure(sub) => self.lower_pure_heap_op(sub, args),
-            InlineHeapOp::InPlaceMut(sub) => self.lower_in_place_mut_heap_op(sub, args),
-            InlineHeapOp::Alloc(sub) => self.lower_alloc_heap_op(sub, args, dest_place, unwind),
-            InlineHeapOp::InPlaceMutAlloc(sub) => self.lower_in_place_mut_alloc_heap_op(sub, args),
-        }
-    }
-
-    /// Lowers a read-only, zero-allocation, infallible [`PureHeapOp`].
-    ///
-    /// Takes no `unwind` target and emits zero exception checks.
-    fn lower_pure_heap_op(
-        &mut self,
-        sub: PureHeapOp,
-        args: &[GcVal],
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            PureHeapOp::StringLen => {
-                let s = self.heap_arg(name, args, 0)?;
-                let len = self.call_rt_scalar(rt.string_len.call_target(), &[RtArg::Val(s)]);
-                Ok(self.int_val(len))
-            }
-            PureHeapOp::StringByteLen => {
-                let s = self.heap_arg(name, args, 0)?;
-                let len = self.call_rt_scalar(rt.string_byte_len.call_target(), &[RtArg::Val(s)]);
-                Ok(self.int_val(len))
-            }
-            PureHeapOp::FutureState => {
-                let f = self.heap_arg(name, args, 0)?;
-                let enum_ptr =
-                    self.load_optional_enum_ptr(self.reach.lang.named(NamedType::FutureState));
-                Ok(self.call_rt_out(
-                    rt.future_state.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(enum_ptr), RtArg::Val(f)],
-                ))
-            }
-            PureHeapOp::FutureId => {
-                let f = self.heap_arg(name, args, 0)?;
-                let id = self.call_rt_scalar(rt.future_id.call_target(), &[RtArg::Val(f)]);
-                Ok(self.int_val(id))
-            }
-            PureHeapOp::CancelTokenIsCancelled => {
-                let t = self.heap_arg(name, args, 0)?;
-                let b = self
-                    .call_rt_scalar(rt.cancel_token_is_cancelled.call_target(), &[RtArg::Val(t)]);
-                Ok(self.bool_val(b))
-            }
-            PureHeapOp::SemaphoreCapacity => {
-                let s = self.heap_arg(name, args, 0)?;
-                let v = self.call_rt_scalar(rt.semaphore_capacity.call_target(), &[RtArg::Val(s)]);
-                Ok(self.int_val(v))
-            }
-            PureHeapOp::SemaphoreActiveCount => {
-                let s = self.heap_arg(name, args, 0)?;
-                let v =
-                    self.call_rt_scalar(rt.semaphore_active_count.call_target(), &[RtArg::Val(s)]);
-                Ok(self.int_val(v))
-            }
-            PureHeapOp::SemaphoreQueuedCount => {
-                let s = self.heap_arg(name, args, 0)?;
-                let v =
-                    self.call_rt_scalar(rt.semaphore_queued_count.call_target(), &[RtArg::Val(s)]);
-                Ok(self.int_val(v))
-            }
-            PureHeapOp::SyncAdmitted => {
-                let h = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.semaphore_admitted.call_target(), &[RtArg::Val(h)]);
-                Ok(self.bool_val(b))
-            }
-            PureHeapOp::ArrayIsPrimitive => {
-                let a = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.array_is_primitive.call_target(), &[RtArg::Val(a)]);
-                Ok(self.bool_val(b))
-            }
-            PureHeapOp::ArrayAt => {
-                let a = self.heap_arg(name, args, 0)?;
-                let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                Ok(self.emit_array_at_fast(a, idx))
-            }
-        }
-    }
-
-    /// Lowers a GC-allocating [`AllocHeapOp`].
-    fn lower_alloc_heap_op(
-        &mut self,
-        sub: AllocHeapOp,
-        args: &[GcVal],
-        dest_place: Option<&Place>,
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            AllocHeapOp::StringChars => {
-                let s = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.string_chars.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s)],
-                ))
-            }
-            AllocHeapOp::StringSlice => {
-                let s = self.heap_arg(name, args, 0)?;
-                let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
-                Ok(self.call_rt_out(
-                    rt.string_slice.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(s),
-                        RtArg::Raw(start),
-                        RtArg::Raw(end),
-                    ],
-                ))
-            }
-            AllocHeapOp::StringToUtf8 => {
-                let s = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.string_to_utf8.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s)],
-                ))
-            }
-            AllocHeapOp::ArrayConcat => {
-                let a = self.heap_arg(name, args, 0)?;
-                let b = self.heap_arg(name, args, 1)?;
-                Ok(self.call_rt_out(
-                    rt.array_concat.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(b)],
-                ))
-            }
-            AllocHeapOp::ArrayReverse => {
-                let a = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.array_reverse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a)],
-                ))
-            }
-            AllocHeapOp::ArraySlice => {
-                let a = self.heap_arg(name, args, 0)?;
-                let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
-                Ok(self.call_rt_out(
-                    rt.array_slice.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(a),
-                        RtArg::Raw(start),
-                        RtArg::Raw(end),
-                    ],
-                ))
-            }
-            AllocHeapOp::BytesConcat => {
-                let a = self.heap_arg(name, args, 0)?;
-                let b = self.heap_arg(name, args, 1)?;
-                Ok(self.call_rt_out(
-                    rt.bytes_concat.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(b)],
-                ))
-            }
-            AllocHeapOp::BytesSlice => {
-                let b = self.heap_arg(name, args, 0)?;
-                let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                let end = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
-                Ok(self.call_rt_out(
-                    rt.bytes_slice.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(b),
-                        RtArg::Raw(start),
-                        RtArg::Raw(end),
-                    ],
-                ))
-            }
-            AllocHeapOp::BytesToString => {
-                let v = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.bytes_to_string_lossy.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v)],
-                ))
-            }
-            AllocHeapOp::CancelTokenNew => {
-                let cls_ptr =
-                    self.optional_class_ptr(self.reach.lang.named(NamedType::CancelToken));
-                Ok(self.call_rt_out(
-                    rt.cancel_token_new.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(cls_ptr)],
-                ))
-            }
-            AllocHeapOp::CancelTokenAny => {
-                let t = self.heap_arg(name, args, 0)?;
-                let cls_ptr =
-                    self.optional_class_ptr(self.reach.lang.named(NamedType::CancelToken));
-                Ok(self.call_rt_out(
-                    rt.cancel_token_any.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(cls_ptr), RtArg::Val(t)],
-                ))
-            }
-            AllocHeapOp::SyncHeld => {
-                let k = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(rt.sync_held.call_target(), &[RtArg::Mutator, RtArg::Val(k)]))
-            }
-            AllocHeapOp::ArrayFilled => {
-                let len = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
-                let v = self.heap_arg(name, args, 1)?;
-                let elem_ty_val = self.eval_dest_list_elem_type_val(
-                    dest_place,
-                    true,
-                    "AllocHeapOp::ArrayFilled",
-                )?;
-                Ok(self.call_rt_out(
-                    self.symbols.runtime.array_filled.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Raw(len),
-                        RtArg::Val(v),
-                        RtArg::Payload(elem_ty_val),
-                    ],
-                ))
-            }
-            AllocHeapOp::MapEntries => {
-                let m = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.map_entries.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m)],
-                ))
-            }
-            AllocHeapOp::MapEntryAt => {
-                let m = self.heap_arg(name, args, 0)?;
-                let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                Ok(self.call_rt_out(
-                    rt.map_entry_at.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Raw(idx)],
-                ))
-            }
-            AllocHeapOp::DeepCopy => {
-                let v = self.heap_arg(name, args, 0)?;
-                let res =
-                    self.call_rt_out(rt.deep_copy.call_target(), &[RtArg::Mutator, RtArg::Val(v)]);
-                self.emit_exception_check(unwind);
-                Ok(res)
-            }
-        }
-    }
-
-    /// Lowers a zero-allocation, infallible in-place mutation [`InPlaceMutHeapOp`].
-    ///
-    /// Takes no `unwind` target and emits zero exception checks.
-    fn lower_in_place_mut_heap_op(
-        &mut self,
-        sub: InPlaceMutHeapOp,
-        args: &[GcVal],
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            InPlaceMutHeapOp::ArrayPop => {
-                let a = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(rt.array_pop.call_target(), &[RtArg::Mutator, RtArg::Val(a)]))
-            }
-            InPlaceMutHeapOp::ArrayClear => {
-                let a = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(
-                    rt.array_clear.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a)],
-                );
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::ArrayRemoveAt => {
-                let a = self.heap_arg(name, args, 0)?;
-                let idx = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                Ok(self.call_rt_out(
-                    rt.array_remove_at.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a), RtArg::Raw(idx)],
-                ))
-            }
-            InPlaceMutHeapOp::MapClear => {
-                let m = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(rt.map_clear.call_target(), &[RtArg::Mutator, RtArg::Val(m)]);
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::BytesSort => {
-                let b = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(
-                    rt.bytes_sort.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(b)],
-                );
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::FutureCancel => {
-                let f = self.heap_arg(name, args, 0)?;
-                let res = self.call_rt_scalar(
-                    rt.future_cancel.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(f)],
-                );
-                Ok(self.bool_val(res))
-            }
-            InPlaceMutHeapOp::CancelTokenCancel => {
-                let t = self.heap_arg(name, args, 0)?;
-                let count = self.call_rt_scalar(
-                    rt.cancel_token_cancel.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(t)],
-                );
-                Ok(self.int_val(count))
-            }
-            InPlaceMutHeapOp::PermitRelease => {
-                let p = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(
-                    rt.permit_release.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(p)],
-                );
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::SyncExit => {
-                let k = self.heap_arg(name, args, 0)?;
-                self.call_rt_void(rt.sync_exit.call_target(), &[RtArg::Mutator, RtArg::Val(k)]);
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::PreserveErrorContext => {
-                let s = self.heap_arg(name, args, 0)?;
-                let d = self.heap_arg(name, args, 1)?;
-                self.call_rt_void(
-                    rt.preserve_error_context.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), RtArg::Val(d)],
-                );
-                Ok(self.null_val())
-            }
-            InPlaceMutHeapOp::CleanupBegin => {
-                let o = self.heap_arg(name, args, 0)?;
-                let b = self.call_rt_scalar(rt.cleanup_begin.call_target(), &[RtArg::Val(o)]);
-                Ok(self.bool_val(b))
-            }
-        }
-    }
-
-    /// Lowers an infallible GC-allocating in-place mutation [`InPlaceMutAllocHeapOp`].
-    fn lower_in_place_mut_alloc_heap_op(
-        &mut self,
-        sub: InPlaceMutAllocHeapOp,
-        args: &[GcVal],
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            InPlaceMutAllocHeapOp::ArrayPush => {
-                let arr = self.heap_arg(name, args, 0)?;
-                let val = self.heap_arg(name, args, 1)?;
-                let new_len = self.call_rt_scalar(
-                    rt.array_push.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(arr), RtArg::Val(val)],
-                );
-                Ok(self.int_val(new_len))
-            }
-            InPlaceMutAllocHeapOp::SyncEnter => {
-                let k = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.sync_enter.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(k)],
-                ))
-            }
-            InPlaceMutAllocHeapOp::SemaphoreAdmit => {
-                let s = self.heap_arg(name, args, 0)?;
-                let permit_cls = self.optional_class_ptr(self.reach.lang.named(NamedType::Permit));
-                Ok(self.call_rt_out(
-                    rt.semaphore_admit.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(permit_cls), RtArg::Val(s)],
-                ))
-            }
-        }
-    }
-
-    /// Lowers a fallible or suspending [`CallHeapOp`] from `Terminator::HeapCall`.
-    fn lower_call_heap_op(
-        &mut self,
-        op: CallHeapOp,
-        type_args: &[GcVal],
-        args: &[GcVal],
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        match op {
-            CallHeapOp::Fallible(sub) => {
-                let v = self.lower_fallible_heap_op(sub, type_args, args, unwind)?;
-                self.emit_exception_check(unwind);
-                Ok(v)
-            }
-            CallHeapOp::Suspend(sub) => self.lower_suspend_heap_op(sub, args, unwind),
-        }
-    }
-
-    /// Lowers a fallible (non-suspending) [`FallibleHeapOp`].
-    ///
-    /// The final exception check is emitted once by [`Self::lower_call_heap_op`];
-    /// multi-step ops only emit intermediate checks between calls.
-    fn lower_fallible_heap_op(
-        &mut self,
-        sub: FallibleHeapOp,
-        type_args: &[GcVal],
-        args: &[GcVal],
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            FallibleHeapOp::StringFromUtf8 => {
-                let b = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.string_from_utf8.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(b)],
-                ))
-            }
-            FallibleHeapOp::ArrayJoin => {
-                let a = self.heap_arg(name, args, 0)?;
-                let s = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.array_join.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a), RtArg::Val(s)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapHas => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_has.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapGet => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_null.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapIndex => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_get.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapSet => {
-                // Single-lookup `map_set_start` returns previous value (`NB-34`).
-                let map = self.heap_arg(name, args, 0)?;
-                let key = self.heap_arg(name, args, 1)?;
-                let val = self.heap_arg(name, args, 2)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_set.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(map),
-                        RtArg::Val(key),
-                        RtArg::Val(val),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::MapDelete => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_remove.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::BytesZeroes => {
-                let size = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
-                Ok(self.call_rt_out(
-                    rt.bytes_zeroes.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(size)],
-                ))
-            }
-            FallibleHeapOp::JsonDecode => {
-                let s = self.heap_arg(name, args, 0)?;
-                let aliased = if let Some(&a) = args.get(1) {
-                    self.unpack_known_scalar(a)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                let ty_arg = if let Some(&ta) = type_args.first() {
-                    RtArg::Payload(ta)
-                } else {
-                    RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
-                };
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_parse.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(s), RtArg::Raw(aliased), ty_arg],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::JsonStringify => {
-                let v = self.heap_arg(name, args, 0)?;
-                let aliased = if let Some(&a) = args.get(1) {
-                    self.unpack_known_scalar(a)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                let indent = if let Some(&ind) = args.get(2) {
-                    ind
-                } else {
-                    let z = self.builder.ins().iconst(types::I64, 0);
-                    self.int_val(z)
-                };
-                let omit_nulls = if let Some(&o) = args.get(3) {
-                    self.unpack_known_scalar(o)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_stringify.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(v),
-                        RtArg::Raw(aliased),
-                        RtArg::Val(indent),
-                        RtArg::Raw(omit_nulls),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::JsonFrom => {
-                let v = self.heap_arg(name, args, 0)?;
-                let aliased = if let Some(&a) = args.get(1) {
-                    self.unpack_known_scalar(a)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                let omit_nulls = if let Some(&o) = args.get(2) {
-                    self.unpack_known_scalar(o)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                let skip_top = self.builder.ins().iconst(types::I64, 0);
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(v),
-                        RtArg::Raw(aliased),
-                        RtArg::Raw(omit_nulls),
-                        RtArg::Raw(skip_top),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::ToJsonDefault => {
-                let v = self.heap_arg(name, args, 0)?;
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                let one = self.builder.ins().iconst(types::I64, 1);
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_from.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(v),
-                        RtArg::Raw(zero),
-                        RtArg::Raw(zero),
-                        RtArg::Raw(one),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::JsonTo => {
-                let j = self.heap_arg(name, args, 0)?;
-                let aliased = if let Some(&a) = args.get(1) {
-                    self.unpack_known_scalar(a)
-                } else {
-                    self.builder.ins().iconst(types::I64, 0)
-                };
-                let ty_arg = if let Some(&ta) = type_args.first() {
-                    RtArg::Payload(ta)
-                } else {
-                    RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
-                };
-                let skip_top = self.builder.ins().iconst(types::I64, 0);
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(j),
-                        RtArg::Raw(aliased),
-                        ty_arg,
-                        RtArg::Raw(skip_top),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::FromJsonStructuralDefault => {
-                let j = self.heap_arg(name, args, 0)?;
-                let zero = self.builder.ins().iconst(types::I64, 0);
-                let one = self.builder.ins().iconst(types::I64, 1);
-                let ty_arg = if let Some(&ta) = type_args.first() {
-                    RtArg::Payload(ta)
-                } else {
-                    RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown))
-                };
-                Ok(self.emit_resumable_op_loop(
-                    rt.json_to.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(j),
-                        RtArg::Raw(zero),
-                        ty_arg,
-                        RtArg::Raw(one),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::SemaphoreNew => {
-                let cap = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
-                let sem_cls = self.optional_class_ptr(self.reach.lang.named(NamedType::Semaphore));
-                Ok(self.call_rt_out(
-                    rt.semaphore_new.call_target(),
-                    &[RtArg::Mutator, RtArg::Raw(sem_cls), RtArg::Raw(cap)],
-                ))
-            }
-            FallibleHeapOp::ToStringDefault => {
-                let v = self.heap_arg(name, args, 0)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string_default.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::StackTraceToString => {
-                let v = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.stack_trace_to_string.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v)],
-                ))
-            }
-            FallibleHeapOp::ErrorContextToString => {
-                let v = self.heap_arg(name, args, 0)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.error_context_to_string.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::ToStringPrimitive => {
-                let v = self.heap_arg(name, args, 0)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.value_to_string.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(v)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::EqualsStructuralDefault | FallibleHeapOp::EqualsEquals => {
-                let l = self.heap_arg(name, args, 0)?;
-                let r = self.heap_arg(name, args, 1)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.value_eq.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(l), RtArg::Val(r)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::ArrayInsert => {
-                let a = self.heap_arg(name, args, 0)?;
-                let item = self.heap_arg(name, args, 1)?;
-                let idx = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
-                let new_len = self.call_rt_scalar(
-                    rt.array_insert.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(a),
-                        RtArg::Val(item),
-                        RtArg::Raw(idx),
-                    ],
-                );
-                Ok(self.int_val(new_len))
-            }
-            FallibleHeapOp::ArraySplice => {
-                let a = self.heap_arg(name, args, 0)?;
-                let start = self.unpack_known_scalar(self.heap_arg(name, args, 1)?);
-                let count = self.unpack_known_scalar(self.heap_arg(name, args, 2)?);
-                let repl = self.heap_arg(name, args, 3)?;
-                self.call_rt_void(
-                    rt.array_splice.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Val(a),
-                        RtArg::Raw(start),
-                        RtArg::Raw(count),
-                        RtArg::Val(repl),
-                    ],
-                );
-                Ok(self.null_val())
-            }
-            FallibleHeapOp::MapGetOrInsert => {
-                let m = self.heap_arg(name, args, 0)?;
-                let k = self.heap_arg(name, args, 1)?;
-                let d = self.heap_arg(name, args, 2)?;
-                Ok(self.emit_resumable_op_loop(
-                    rt.map_get_or_insert.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(m), RtArg::Val(k), RtArg::Val(d)],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::ArrayPrimitiveSort => {
-                let a = self.heap_arg(name, args, 0)?;
-                Ok(self.call_rt_out(
-                    rt.array_primitive_sort.call_target(),
-                    &[RtArg::Mutator, RtArg::Val(a)],
-                ))
-            }
-            FallibleHeapOp::CompareStructuralDefault => {
-                let l = self.heap_arg(name, args, 0)?;
-                let r = self.heap_arg(name, args, 1)?;
-                let ordering_enum = self.load_optional_enum_ptr(
-                    self.reach.lang.well_known(WellKnownType::OrderingEnum),
-                );
-                let compare_iface =
-                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Compare));
-                Ok(self.emit_resumable_op_loop(
-                    rt.compare_structural_default.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Raw(ordering_enum),
-                        RtArg::Raw(compare_iface),
-                        RtArg::Val(l),
-                        RtArg::Val(r),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::HashStructuralDefault => {
-                let v = self.heap_arg(name, args, 0)?;
-                let s = self.heap_arg(name, args, 1)?;
-                let hasher_iface =
-                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Hasher));
-                let equals_iface =
-                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Equals));
-                Ok(self.emit_resumable_op_loop(
-                    rt.hash_structural_default.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Raw(hasher_iface),
-                        RtArg::Raw(equals_iface),
-                        RtArg::Val(v),
-                        RtArg::Val(s),
-                    ],
-                    unwind,
-                ))
-            }
-            FallibleHeapOp::DispatchBinaryOp => {
-                let op_tag = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
-                let l = self.heap_arg(name, args, 1)?;
-                let r = self.heap_arg(name, args, 2)?;
-                let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
-                    StackSlotKind::ExplicitSlot,
-                    80,
-                    3,
-                ));
-                let op_ifaces_ptr = self.builder.ins().stack_addr(types::I64, slot, 0);
-                let mem = MemFlagsData::trusted();
-                for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
-                    let ptr = self.load_optional_interface_ptr(self.reach.lang.named(ty));
-                    #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
-                    let offset = (i * 8) as i32;
-                    self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
+        let (rt, opnds, ret) = match lowering {
+            Lowering::Rt { rt, args, ret, .. } => (rt, args, ret),
+            Lowering::ArrayAtFast => {
+                let idx = self.unpack_known_scalar(args[1]);
+                return Ok(self.emit_array_at_fast(args[0], idx));
+            }
+            Lowering::Unimplemented(name) => {
+                return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
+            }
+        };
+        let mut rt_args = vec![RtArg::Mutator; opnds.len()];
+        let mut consts: Vec<(i64, ir::Value)> = Vec::new();
+        for phase in Opnd::PHASES {
+            for (slot, &opnd) in rt_args.iter_mut().zip(opnds) {
+                if opnd.phase() != phase {
+                    continue;
                 }
-                Ok(self.emit_resumable_op_loop(
-                    rt.dispatch_binary_op.call_target(),
-                    &[
-                        RtArg::Mutator,
-                        RtArg::Raw(op_ifaces_ptr),
-                        RtArg::Raw(op_tag),
-                        RtArg::Val(l),
-                        RtArg::Val(r),
-                    ],
-                    unwind,
-                ))
+                *slot = match opnd {
+                    Opnd::M => RtArg::Mutator,
+                    Opnd::V(i) => RtArg::Val(args[i]),
+                    Opnd::I(i) => RtArg::Raw(self.unpack_known_scalar(args[i])),
+                    Opnd::TypeArg => RtArg::Payload(type_args[0]),
+                    Opnd::Class(ty) => {
+                        RtArg::Raw(self.optional_class_ptr(self.reach.lang.named(ty)))
+                    }
+                    Opnd::Enum(ty) => {
+                        RtArg::Raw(self.load_optional_enum_ptr(self.reach.lang.named(ty)))
+                    }
+                    Opnd::OrderingEnum => RtArg::Raw(self.load_optional_enum_ptr(
+                        self.reach.lang.well_known(WellKnownType::OrderingEnum),
+                    )),
+                    Opnd::Iface(ty, _) => {
+                        RtArg::Raw(self.load_optional_interface_ptr(self.reach.lang.named(ty)))
+                    }
+                    Opnd::DefaultHasher => RtArg::Raw(
+                        self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Hasher)),
+                    ),
+                    Opnd::BinaryOps => {
+                        let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
+                            StackSlotKind::ExplicitSlot,
+                            80,
+                            3,
+                        ));
+                        let table = self.builder.ins().stack_addr(types::I64, slot, 0);
+                        for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
+                            let ptr = self.load_optional_interface_ptr(self.reach.lang.named(ty));
+                            let offset = i32::try_from(i * 8).unwrap();
+                            self.builder
+                                .ins()
+                                .store(MemFlagsData::trusted(), ptr, table, offset);
+                        }
+                        RtArg::Raw(table)
+                    }
+                    Opnd::DestListElemTy => RtArg::Payload(self.eval_dest_list_elem_type_val(
+                        dest_place,
+                        true,
+                        "AllocHeapOp::ArrayFilled",
+                    )?),
+                    Opnd::K(_) | Opnd::Shielded => {
+                        let k = match opnd {
+                            Opnd::K(k) => k,
+                            _ => i64::from(self.current_block_shielded),
+                        };
+                        let v = match consts.iter().find(|(c, _)| *c == k) {
+                            Some(&(_, v)) => v,
+                            None => {
+                                let v = self.builder.ins().iconst(types::I64, k);
+                                consts.push((k, v));
+                                v
+                            }
+                        };
+                        RtArg::Raw(v)
+                    }
+                };
             }
         }
-    }
 
-    /// Lowers a suspending [`SuspendHeapOp`] that may yield the current task.
-    fn lower_suspend_heap_op(
-        &mut self,
-        sub: SuspendHeapOp,
-        args: &[GcVal],
-        unwind: Option<ValidUnwindTarget>,
-    ) -> Result<GcVal, UnsupportedMir> {
-        let name = sub.name();
-        let rt = &self.symbols.runtime;
-        match sub {
-            SuspendHeapOp::TaskReport => {
-                self.call_rt_void(rt.task_report.call_target(), &[RtArg::Mutator]);
-                self.emit_exception_check(unwind);
-                Ok(self.null_val())
+        let target = rt(&self.symbols.runtime).call_target();
+        let called = match ret {
+            Ret::Out => Called::Boxed(self.call_rt_out(target, &rt_args)),
+            Ret::Pair => Called::Boxed(self.call_rt_pair(target, &rt_args)),
+            Ret::Resumable => Called::Boxed(self.emit_resumable_op_loop(target, &rt_args, unwind)),
+            Ret::Int => Called::Int(self.call_rt_scalar(target, &rt_args)),
+            Ret::Bool => Called::Bool(self.call_rt_scalar(target, &rt_args)),
+            Ret::Void => {
+                self.call_rt_void(target, &rt_args);
+                Called::Void
             }
-            SuspendHeapOp::TaskStack => {
-                self.call_rt_void(rt.task_stack.call_target(), &[RtArg::Mutator]);
-                self.emit_exception_check(unwind);
-                Ok(self.null_val())
-            }
-            SuspendHeapOp::AwaitAny => {
-                let a = self.heap_arg(name, args, 0)?;
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let idx_val = self.call_rt_pair(
-                    rt.await_any.call_target(),
-                    &[RtArg::Val(a), RtArg::Raw(shielded_imm)],
-                );
-                self.emit_exception_check(unwind);
-                Ok(idx_val)
-            }
-            SuspendHeapOp::SyncWait => {
-                let t = self.heap_arg(name, args, 0)?;
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let res = self.call_rt_pair(
-                    rt.sync_atomic_wait.call_target(),
-                    &[RtArg::Val(t), RtArg::Raw(shielded_imm)],
-                );
-                self.emit_exception_check(unwind);
-                Ok(res)
-            }
-            SuspendHeapOp::SyncWaitPermit => {
-                let h = self.heap_arg(name, args, 0)?;
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let res = self.call_rt_pair(
-                    rt.semaphore_wait_permit.call_target(),
-                    &[RtArg::Val(h), RtArg::Raw(shielded_imm)],
-                );
-                self.emit_exception_check(unwind);
-                Ok(res)
-            }
-            SuspendHeapOp::SysSleep => {
-                let d = self.heap_arg(name, args, 0)?;
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                let res = self.call_rt_pair(
-                    rt.sleep.call_target(),
-                    &[RtArg::Val(d), RtArg::Raw(shielded_imm)],
-                );
-                self.emit_exception_check(unwind);
-                Ok(res)
-            }
-            SuspendHeapOp::SysCollectGarbage => {
-                let shielded_imm = self
-                    .builder
-                    .ins()
-                    .iconst(types::I64, i64::from(self.current_block_shielded));
-                self.call_rt_void(
-                    rt.collect_garbage.call_target(),
-                    &[RtArg::Raw(shielded_imm)],
-                );
-                self.emit_exception_check(unwind);
-                Ok(self.null_val())
-            }
-            SuspendHeapOp::CallHostValue => Ok(self.emit_unimplemented_native_stdlib(name, unwind)),
+        };
+        if check == ExcCheck::BeforeBox {
+            self.emit_exception_check(unwind);
         }
+        let val = match called {
+            Called::Boxed(v) => v,
+            Called::Int(n) => self.int_val(n),
+            Called::Bool(b) => self.bool_val(b),
+            Called::Void => self.null_val(),
+        };
+        if check == ExcCheck::AfterBox {
+            self.emit_exception_check(unwind);
+        }
+        Ok(val)
     }
 
     /// Lowers a direct call to a BEP-092 `rust function` (bare scalar C ABI,

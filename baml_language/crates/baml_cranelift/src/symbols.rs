@@ -840,31 +840,35 @@ mod tests {
 
     use super::RuntimeFuncs;
 
+    /// Every helper is called by codegen or named by a heap op's lowering
+    /// (`[field(` in the `baml_bcu` heap-op table).
     #[test]
     fn all_runtime_call_specs_are_referenced_in_cranelift() {
-        let src_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
         let combined: String = [
-            "lower.rs",
-            "codegen.rs",
-            "trampoline.rs",
-            "rodata.rs",
-            "reach.rs",
+            "baml_cranelift/src/lower.rs",
+            "baml_cranelift/src/codegen.rs",
+            "baml_cranelift/src/trampoline.rs",
+            "baml_cranelift/src/rodata.rs",
+            "baml_cranelift/src/reach.rs",
+            "baml_bcu/src/mir/heap_op.rs",
         ]
         .into_iter()
         .map(|file| {
-            std::fs::read_to_string(src_dir.join(file))
+            std::fs::read_to_string(crates.join(file))
                 .unwrap_or_else(|e| panic!("read {file}: {e}"))
         })
         .collect();
+        let bytes = combined.as_bytes();
+        let is_ident = |b: u8| b.is_ascii_alphanumeric() || b == b'_';
         let unused: Vec<&str> = RuntimeFuncs::FIELDS
             .iter()
             .copied()
             .filter(|field| {
-                let needle = format!(".{field}");
-                !combined.match_indices(&needle).any(|(at, _)| {
-                    !combined.as_bytes()[at + needle.len()..]
-                        .first()
-                        .is_some_and(|&b| b.is_ascii_alphanumeric() || b == b'_')
+                !combined.match_indices(field).any(|(at, _)| {
+                    let end = at + field.len();
+                    matches!(at.checked_sub(1).map(|i| bytes[i]), Some(b'.' | b'['))
+                        && !bytes.get(end).is_some_and(|&b| is_ident(b))
                 })
             })
             .collect();

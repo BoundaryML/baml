@@ -16,11 +16,10 @@ use baml_bcu::{
     FuncId, FuncKey, GlobalId, LocalFunc, LocalInterfaceDecl, LocalTypeDecl, TypeDefId,
     WellKnownType, mangle_rust_free_fn, mangle_rust_method,
     mir::{
-        AggregateKind, AllocHeapOp, BinOp, CallHeapOp, CellId, Constant, FallibleHeapOp, FuncUse,
-        GlobalUse, InPlaceMutAllocHeapOp, InlineHeapOp, IntrinsicOp, Local, LocalUse, MirFunction,
-        MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse,
-        PureHeapOp, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue, StatementKind, SuspendHeapOp,
-        SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        AggregateKind, AllocHeapOp, BinOp, CellId, Constant, FuncUse, GlobalUse, InlineHeapOp,
+        IntrinsicOp, Local, LocalUse, MirFunction, MirFunctionBody, MirFunctionKind, MirVisitor,
+        Operand, OperandKind, Place, PlaceUse, RealizedTy, RuntimeSignature, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
     },
 };
 use baml_mir_linker::{LinkedMirProgram, PackageIdx, PackageKind};
@@ -28,7 +27,10 @@ use baml_type::{Literal, StructuralInterface};
 use bex2_abi::WellKnownClass;
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::CompileRoots;
+use crate::{
+    CompileRoots,
+    heap_ops::{HeapLowering, Lowering, Opnd, ReachHint},
+};
 
 type Flow = ControlFlow<Infallible>;
 const CONTINUE: Flow = ControlFlow::Continue(());
@@ -1718,50 +1720,38 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    fn visit_inline_heap_op(&mut self, op: InlineHeapOp) {
-        let ty = match op {
-            InlineHeapOp::Pure(PureHeapOp::FutureState) => NamedType::FutureState,
-            InlineHeapOp::Alloc(AllocHeapOp::CancelTokenNew | AllocHeapOp::CancelTokenAny) => {
-                NamedType::CancelToken
-            }
-            InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::SemaphoreAdmit) => {
-                NamedType::Permit
-            }
-            _ => return,
+    /// Registers the declarations the lowering of a heap op loads or names.
+    fn visit_heap_op(&mut self, lowering: Lowering) {
+        let (args, hint) = match lowering {
+            Lowering::Rt { args, hint, .. } => (args, hint),
+            Lowering::ArrayAtFast => return,
+            Lowering::Unimplemented(name) => return self.register_raw_bytes(name.as_bytes()),
         };
-        self.enqueue_types(self.lang.named(ty));
-    }
-
-    fn visit_call_heap_op(&mut self, op: CallHeapOp) {
-        match op {
-            CallHeapOp::Fallible(FallibleHeapOp::SemaphoreNew) => {
-                self.enqueue_types(self.lang.named(NamedType::Semaphore));
-            }
-            CallHeapOp::Fallible(
-                FallibleHeapOp::JsonDecode
-                | FallibleHeapOp::JsonStringify
-                | FallibleHeapOp::JsonFrom
-                | FallibleHeapOp::JsonTo
-                | FallibleHeapOp::ToJsonDefault
-                | FallibleHeapOp::FromJsonStructuralDefault,
-            ) => self.enqueue_json_errors(),
-            CallHeapOp::Fallible(FallibleHeapOp::CompareStructuralDefault) => {
-                self.enqueue_types(self.lang.well_known(WellKnownType::OrderingEnum));
-                self.call_named_iface(NamedType::Compare, &["cmp"]);
-            }
-            CallHeapOp::Fallible(FallibleHeapOp::HashStructuralDefault) => {
-                self.call_named_iface(NamedType::Equals, &["hash"]);
-                self.use_default_hasher(&[0, 1, 2]);
-            }
-            CallHeapOp::Fallible(FallibleHeapOp::DispatchBinaryOp) => {
-                for (ty, method) in BINARY_OPS {
-                    self.call_named_iface(ty, &[method]);
+        for &arg in args {
+            match arg {
+                Opnd::Class(ty) | Opnd::Enum(ty) => self.enqueue_types(self.lang.named(ty)),
+                Opnd::OrderingEnum => {
+                    self.enqueue_types(self.lang.well_known(WellKnownType::OrderingEnum));
                 }
+                Opnd::Iface(ty, method) => self.call_named_iface(ty, &[method]),
+                Opnd::DefaultHasher => self.use_default_hasher(&[0, 1, 2]),
+                Opnd::BinaryOps => {
+                    for (ty, method) in BINARY_OPS {
+                        self.call_named_iface(ty, &[method]);
+                    }
+                }
+                Opnd::M
+                | Opnd::V(_)
+                | Opnd::I(_)
+                | Opnd::K(_)
+                | Opnd::Shielded
+                | Opnd::TypeArg
+                | Opnd::DestListElemTy => {}
             }
-            CallHeapOp::Suspend(op @ SuspendHeapOp::CallHostValue) => {
-                self.register_raw_bytes(op.name().as_bytes());
-            }
-            _ => {}
+        }
+        match hint {
+            Some(ReachHint::JsonErrors) => self.enqueue_json_errors(),
+            None => {}
         }
     }
 
@@ -2033,7 +2023,7 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
                 let pkg_idx = self.st.program.func(self.func().0).0;
                 self.st.seed_package_exports(pkg_idx);
             }
-            Rvalue::Heap { op, .. } => self.st.visit_inline_heap_op(*op),
+            Rvalue::Heap { op, .. } => self.st.visit_heap_op(op.lowering()),
             _ => {}
         }
         self.super_rvalue(rvalue)
@@ -2069,7 +2059,7 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
             Terminator::Spawn { .. } => {
                 self.st.enqueue_types(self.st.lang.named(NamedType::Plan));
             }
-            Terminator::HeapCall { op, .. } => self.st.visit_call_heap_op(*op),
+            Terminator::HeapCall { op, .. } => self.st.visit_heap_op(op.lowering()),
             // `arm_names` are debug labels: only the key of an executable arm
             // makes its class reachable.
             Terminator::Switch {
@@ -2247,8 +2237,7 @@ impl<'m> MirVisitor<'m, ()> for LocalThrows<'_> {
             | Rvalue::MakeVirtualBoundMethod { .. }
             | Rvalue::MakeVirtualFunction { .. }
             | Rvalue::CurrentPackage => true,
-            // `deep_copy` panics when a copied map key cannot be rehashed.
-            Rvalue::Heap { op, .. } => matches!(op, InlineHeapOp::Alloc(AllocHeapOp::DeepCopy)),
+            Rvalue::Heap { op, .. } => op.may_throw(),
             Rvalue::BinaryOp { op, kind, .. } => matches!(
                 (kind, op),
                 (

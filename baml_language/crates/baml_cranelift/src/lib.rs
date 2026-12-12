@@ -9,6 +9,7 @@
 mod codegen;
 #[cfg(any(debug_assertions, test))]
 mod gc_verify;
+mod heap_ops;
 mod lower;
 mod reach;
 mod rodata;
