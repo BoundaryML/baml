@@ -1953,7 +1953,7 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(slow_bb);
         let should_yield = self.call_rt_scalar(
             self.symbols.runtime.safepoint_or_overflow.call_target(),
-            &[RtArg::Mutator],
+            &[RtArg::Mutator, RtArg::Raw(sp)],
         );
         self.emit_exception_check(None);
         let do_yield = self

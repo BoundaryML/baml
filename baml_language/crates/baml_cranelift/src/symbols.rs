@@ -368,7 +368,12 @@ impl RuntimeFuncs {
                 None,
                 true,
             )?,
-            safepoint_or_overflow: decl("baml_rt_safepoint_or_overflow", &[p], Some(i8_t), true)?,
+            safepoint_or_overflow: decl(
+                "baml_rt_safepoint_or_overflow",
+                &[p, p],
+                Some(i8_t),
+                true,
+            )?,
             safepoint_poll: decl("baml_rt_safepoint_poll", &[p], Some(i8_t), true)?,
             frame_overflow: decl("baml_rt_frame_overflow", &[p], None, false)?,
             driver_resume: decl(
