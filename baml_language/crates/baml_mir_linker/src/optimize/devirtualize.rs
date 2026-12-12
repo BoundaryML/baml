@@ -13,6 +13,8 @@
 //! A receiver, or a local it was copied or widened from, declared with a
 //! class type whose arguments are concrete is devirtualized the same way:
 //! classes have no subclasses, so the declared class is the receiver's class.
+//! A receiver declared `int`, `float`, `bool` or `string` is devirtualized on
+//! that type.
 //!
 //! Receivers whose concrete type is unknown or parameterized (e.g., generic
 //! `TypeVar` parameters, interface parameters, or classes with non-concrete
@@ -303,16 +305,15 @@ impl<'a> ImplIndex<'a> {
         substitute_template_realized(assoc_tmpl, &bound_args)
     }
 
-    /// Resolve a concrete class's implementation of `method` on `iface`,
-    /// checking `rule.methods` first and falling back to the interface's
-    /// declared default method.
+    /// Resolve a concrete receiver type's implementation of `method` on
+    /// `iface`, checking `rule.methods` first and falling back to the
+    /// interface's declared default method.
     pub(crate) fn resolve_method(
         &self,
-        class: &KnownClass,
+        concrete: RealizedTy,
         iface: &TyTemplateInterface,
         method: &str,
     ) -> Option<ResolvedMethod> {
-        let concrete = RealizedTy::Class(class.class, class.args.clone().into_boxed_slice());
         let (rule, bound_args) = self.resolve_rule(&concrete, iface)?;
 
         if let Some(&(_, func_id)) = rule.methods.iter().find(|(n, _)| n.as_str() == method) {
@@ -560,8 +561,11 @@ pub(crate) fn devirtualize_call_terminator(
     }
     let receiver = args.get(ntypeargs.checked_add(self_arg)?)?;
     let at = (block, body.blocks[block.0].statements.len());
-    let class = trace_concrete_class(body, arity, at, receiver, preds_cache)?;
-    let resolved = index.resolve_method(&class, &iface, &method)?;
+    let concrete = match trace_concrete_class(body, arity, at, receiver, preds_cache) {
+        Some(class) => RealizedTy::Class(class.class, class.args.into_boxed_slice()),
+        None => declared_primitive(body, receiver)?,
+    };
+    let resolved = index.resolve_method(concrete, &iface, &method)?;
     let target_layout = index.func_layout(resolved.func_id)?;
 
     // Map value arguments into the target function's parameter layout.
@@ -672,6 +676,30 @@ fn declared_class(local: &LocalDecl) -> Option<KnownClass> {
         class: *class,
         args,
     })
+}
+
+/// The type of `receiver` when it is a local declared `int`, `float`, `bool`
+/// or `string`. Such a local holds only values of that type (no primitive
+/// type is a subtype of another, and a literal type is a subtype of its own
+/// base only), and the runtime gives every such value exactly that type
+/// (`value_concrete_ty`: an immediate `int`, `float` or `bool`, or a string
+/// of any string layout), so it is the type the runtime dispatches on. A
+/// parameter the caller may omit can hold the omitted marker instead.
+fn declared_primitive(body: &MirFunctionBody, receiver: &Operand) -> Option<RealizedTy> {
+    let (Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local))) = receiver else {
+        return None;
+    };
+    let decl = body.locals.get(local.0)?;
+    if decl.maybe_omitted {
+        return None;
+    }
+    match decl.ty {
+        RuntimeTy::Int => Some(RealizedTy::Int),
+        RuntimeTy::Float => Some(RealizedTy::Float),
+        RuntimeTy::Bool => Some(RealizedTy::Bool),
+        RuntimeTy::String => Some(RealizedTy::String),
+        _ => None,
+    }
 }
 
 fn concrete_class_from_rvalue(value: &Rvalue) -> Option<KnownClass> {

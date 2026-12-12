@@ -2170,6 +2170,145 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     );
 }
 
+/// Links `Show` with impls for `int` (`FuncId(0)`) and `float` (`FuncId(1)`),
+/// optionally a blanket `impl<T> Show for T` (`FuncId(2)`), and a caller whose
+/// receiver parameter is declared `int`; returns the caller's call terminator
+/// after optimization.
+fn primitive_receiver_call(blanket: bool) -> Option<Terminator> {
+    let meta = make_meta("pkg");
+    let mut module = empty_module(&meta);
+    module.files.push("main.baml".to_owned());
+    module.file_line_starts.push(vec![0]);
+    let show_id = module.type_defs.push_local(LocalTypeDef {
+        namespace: vec![],
+        name: Name::new("Show"),
+        decl: interface_decl(
+            vec![],
+            vec![("show", vec![RuntimeTy::Unknown], RuntimeTy::Int, None)],
+        ),
+    });
+    let impls: &[(i64, TyTemplate, usize)] = if blanket {
+        &[
+            (1, TyTemplate::Int, 0),
+            (2, TyTemplate::Float, 0),
+            (3, TyTemplate::TypeArgRef(0), 1),
+        ]
+    } else {
+        &[(1, TyTemplate::Int, 0), (2, TyTemplate::Float, 0)]
+    };
+    for (idx, (answer, pattern, arity)) in impls.iter().enumerate() {
+        let func = module.funcs.push_local(LocalFunc {
+            key: FuncKey::Free(WireName::own(vec![], Name::new(format!("show{idx}")))),
+            file: Some(BcuFileId(0)),
+            body: mir_func(
+                1,
+                MirFunctionBody {
+                    blocks: vec![simple_block(
+                        0,
+                        vec![stmt(StatementKind::Assign {
+                            destination: Place::Local(Local(0)),
+                            value: Rvalue::Use(Operand::Constant(Constant::Int(*answer))),
+                        })],
+                        Terminator::Return,
+                    )],
+                    entry: BlockId(0),
+                    locals: vec![
+                        local_decl(None, RuntimeTy::Int),
+                        local_decl(Some("self"), RuntimeTy::Unknown),
+                    ],
+                    captures: Vec::new(),
+                },
+            ),
+        });
+        module.impl_rules.push(ImplRule {
+            interface: show_id,
+            for_ty_pattern: pattern.clone(),
+            generic_param_bounds: vec![vec![]; *arity],
+            interface_args: vec![],
+            interface_assoc: vec![],
+            generic_arity: *arity,
+            methods: vec![(Name::new("show"), func)],
+            field_links: Box::new([]),
+        });
+    }
+    let caller = module.funcs.push_local(LocalFunc {
+        key: FuncKey::Free(WireName::own(vec![], Name::new("run"))),
+        file: Some(BcuFileId(0)),
+        body: mir_func(
+            1,
+            MirFunctionBody {
+                blocks: vec![
+                    simple_block(
+                        0,
+                        vec![],
+                        Terminator::VirtualCall {
+                            has_trace: false,
+                            layout: CallLayout::positional(1),
+                            iface: TyTemplateInterface {
+                                name: show_id,
+                                generics: Box::new([]),
+                                associated_types: Box::new([]),
+                            },
+                            method: "show".to_owned(),
+                            args: vec![Operand::Copy(Place::Local(Local(1)))],
+                            ntypeargs: 0,
+                            self_arg: 0,
+                            destination: Place::Local(Local(0)),
+                            target: BlockId(1),
+                            unwind: None,
+                        },
+                    ),
+                    simple_block(1, vec![], Terminator::Return),
+                ],
+                entry: BlockId(0),
+                locals: vec![
+                    local_decl(None, RuntimeTy::Int),
+                    local_decl(Some("x"), RuntimeTy::Int),
+                ],
+                captures: Vec::new(),
+            },
+        ),
+    });
+    let inputs = [MirPackageInput {
+        display_name: Name::new("pkg"),
+        kind: PackageKind::Ordinary,
+        edges: vec![],
+        meta: &meta,
+        module: &module,
+    }];
+    let mut program = link(&inputs, PackageIdx(0)).expect("link");
+    optimize(&mut program, OptLevel::One);
+    program.validate().expect("validated");
+    let MirFunctionKind::Bytecode(body) = &program.func(caller).1.body.kind else {
+        panic!("expected bytecode");
+    };
+    body.blocks[0].terminator.clone()
+}
+
+/// A receiver declared `int` dispatches to the `int` impl; when a blanket
+/// impl could also apply, the runtime's pick depends on rule order, so the
+/// call stays virtual.
+#[test]
+fn post_link_devirtualization_of_a_primitive_receiver() {
+    assert!(
+        matches!(
+            primitive_receiver_call(false),
+            Some(Terminator::Call {
+                callee: Operand::Constant(Constant::Function(id)),
+                ..
+            }) if id == FuncId::new(0)
+        ),
+        "an `int` receiver must call the `int` impl"
+    );
+    assert!(
+        matches!(
+            primitive_receiver_call(true),
+            Some(Terminator::VirtualCall { .. })
+        ),
+        "a blanket impl that also applies must keep the call virtual"
+    );
+}
+
 // ============================================================================
 // 5. Adversarial review regression tests (P0 & P1)
 // ============================================================================
