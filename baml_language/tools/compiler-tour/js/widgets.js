@@ -349,11 +349,12 @@ WIDGETS.lab = (el, d) => {
           if (v === null) {
             trapped = true;
             pc = prog.indexOf(ins) + 1;
-            break;
+            break; // the divide stays highlighted: execution stopped on it
           }
           stack.push(v);
         }
       }
+      const cur_ = trapped ? pc - 1 : pc; // the instruction to highlight
       opts.innerHTML = `<button class="btn" data-a="0">Reset</button><button class="btn primary" data-a="1" ${pc >= prog.length || trapped ? "disabled" : ""}>Step →</button><span class="w-label">with ${params.map((p) => `${p} = ${env[p]}`).join(", ") || "no variables"}</span>`;
       opts.onclick = (ev) => {
         const a = ev.target.dataset.a;
@@ -361,7 +362,7 @@ WIDGETS.lab = (el, d) => {
         pc = a === "0" ? 0 : pc + 1;
         draw();
       };
-      view.innerHTML = `<div class="split"><div class="panel"><h6>Instructions</h6><ol class="lines">${prog.map((ins, i) => `<li class="${i === pc ? "on" : i < pc ? "gone" : ""}">${highlight(ins.text)}</li>`).join("")}</ol></div>
+      view.innerHTML = `<div class="split"><div class="panel"><h6>Instructions</h6><ol class="lines">${prog.map((ins, i) => `<li class="${i === cur_ ? "on" : i < cur_ ? "gone" : ""}">${highlight(ins.text)}</li>`).join("")}</ol></div>
         <div class="panel"><h6>Operand stack</h6><div class="stack">${stack.map((v) => `<div>${v}</div>`).join("")}</div></div></div>`;
       note.innerHTML = trapped ? `<b>Trap.</b> <code>i64.div_s</code> by zero stops the program. Wasm defines this as a trap; it never produces a value.` : pc >= prog.length ? `<b>Done.</b> One value is left on the stack: the result, ${stack[0]}.` : `<b>No registers, no numbered temporaries.</b> Instructions push and pop an implicit stack. This is the tree walked left, right, then operator.`;
     }
