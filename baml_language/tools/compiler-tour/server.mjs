@@ -81,6 +81,8 @@ function runClaude(prompt, { deep, timeoutMs }) {
       child.kill("SIGTERM");
       reject(new Error(`claude did not answer within ${Math.round(timeoutMs / 1000)} seconds`));
     }, timeoutMs);
+    child.stdout.setEncoding("utf8"); // decode across chunk boundaries, so a split multibyte character survives
+    child.stderr.setEncoding("utf8");
     child.stdout.on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     child.on("error", (e) => {
