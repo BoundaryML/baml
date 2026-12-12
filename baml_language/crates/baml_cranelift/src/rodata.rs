@@ -3,6 +3,8 @@
 //! `SmallStringObject` literals, export tables with startup type-pointer
 //! patches, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
+use std::mem::{offset_of, size_of};
+
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
     mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
@@ -10,39 +12,14 @@ use baml_bcu::{
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
-    EXPORT_TABLE_FUNC_COUNT_OFFSET, EXPORT_TABLE_FUNCS_PTR_OFFSET,
-    EXPORT_TABLE_GLOBAL_COUNT_OFFSET, EXPORT_TABLE_GLOBALS_PTR_OFFSET, EXPORT_TABLE_SIZE,
-    EXPORT_TABLE_TYPE_COUNT_OFFSET, EXPORT_TABLE_TYPES_PTR_OFFSET, EXPORT_TABLE_VERSION,
-    EXPORT_TABLE_VERSION_OFFSET, EXPORT_TYPE_PATCH_SIZE, EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET,
-    EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, EXPORTED_FUNC_DOC_LEN_OFFSET, EXPORTED_FUNC_DOC_PTR_OFFSET,
-    EXPORTED_FUNC_NAME_LEN_OFFSET, EXPORTED_FUNC_NAME_PTR_OFFSET, EXPORTED_FUNC_PARAM_COUNT_OFFSET,
-    EXPORTED_FUNC_PARAMS_PTR_OFFSET, EXPORTED_FUNC_RETURN_TY_OFFSET, EXPORTED_FUNC_SIZE,
-    EXPORTED_FUNC_TRAMPOLINE_OFFSET, EXPORTED_GLOBAL_NAME_LEN_OFFSET,
-    EXPORTED_GLOBAL_NAME_PTR_OFFSET, EXPORTED_GLOBAL_SIZE, EXPORTED_GLOBAL_SLOT_INDEX_OFFSET,
-    EXPORTED_GLOBAL_TY_OFFSET, EXPORTED_PARAM_HAS_DEFAULT_OFFSET, EXPORTED_PARAM_NAME_LEN_OFFSET,
-    EXPORTED_PARAM_NAME_PTR_OFFSET, EXPORTED_PARAM_SIZE, EXPORTED_PARAM_TY_OFFSET,
-    EXPORTED_TYPE_NAME_LEN_OFFSET, EXPORTED_TYPE_NAME_PTR_OFFSET, EXPORTED_TYPE_SIZE,
-    EXPORTED_TYPE_TY_OFFSET, PACK_DISPATCH_MODE_OFFSET, PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-    PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET, PACK_DISPATCH_SIZE, PACK_DISPATCH_TARGET_COUNT_OFFSET,
-    PACK_DISPATCH_TARGETS_PTR_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE, PACK_MODE_SUBCOMMANDS,
-    PACK_TARGET_FUNC_INDEX_OFFSET, PACK_TARGET_SIZE, PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-    PACK_TARGET_SUBCOMMAND_PTR_OFFSET, PANIC_BIT, SMALL_STRING_HEADER_OFFSET,
-    SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE, SMALL_STRING_TEXT_OFFSET,
-    STATIC_TABLES_CLASS_COUNT_OFFSET, STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET,
-    STATIC_TABLES_CLASSES_PTR_OFFSET, STATIC_TABLES_ENUM_COUNT_OFFSET,
-    STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, STATIC_TABLES_ENUMS_PTR_OFFSET,
-    STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET, STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET,
-    STATIC_TABLES_FUNC_COUNT_OFFSET, STATIC_TABLES_FUNCS_PTR_OFFSET,
-    STATIC_TABLES_INTERFACE_COUNT_OFFSET, STATIC_TABLES_INTERFACES_PTR_OFFSET, STATIC_TABLES_SIZE,
-    STATIC_TABLES_STRING_COUNT_OFFSET, STATIC_TABLES_STRINGS_PTR_OFFSET,
-    STATIC_TABLES_TYPE_COUNT_OFFSET, STATIC_TABLES_TYPES_PTR_OFFSET,
-    STATIC_TABLES_VARIANT_COUNT_OFFSET, STATIC_TABLES_VARIANTS_PTR_OFFSET, STATIC_WELL_KNOWN_NONE,
+    EXPORT_TABLE_VERSION, ExportTable, ExportTypePatch, ExportedFunc, ExportedGlobal,
+    ExportedParam, ExportedType, OBJECT_HEADER_LAYOUT_OFFSET, PACK_MODE_LIBRARY, PACK_MODE_SINGLE,
+    PACK_MODE_SUBCOMMANDS, PANIC_BIT, PackDispatch, PackTarget, STATIC_WELL_KNOWN_NONE,
     StaticClassDesc, StaticEnumDesc, StaticEnumVariantDesc, StaticFieldDesc, StaticFnParamTypeDesc,
     StaticFuncDesc, StaticGlobalDesc, StaticImplRuleDesc, StaticInterfaceBoundDesc,
     StaticInterfaceDesc, StaticLangPackage, StaticPackageDesc, StaticPackageKind, StaticParamDesc,
-    StaticProgramMetadata, StaticTypeAliasDesc, StaticTypeDesc, StaticWellKnown,
-    UNWIND_TABLE_ENTRIES_PTR_OFFSET, UNWIND_TABLE_ENTRY_COUNT_OFFSET, UNWIND_TABLE_SIZE,
-    WellKnownClass, truncate_class_tag,
+    StaticProgramMetadata, StaticRuntimeTables, StaticTypeAliasDesc, StaticTypeDesc,
+    StaticWellKnown, UnwindTable, WellKnownClass, truncate_class_tag,
 };
 use bex2_heap_types::{ObjectLayout, SmallStringObject, TypeTag};
 use cranelift_module::{DataDescription, DataId, FuncId as CraneliftFuncId, Linkage, Module};
@@ -904,6 +881,17 @@ pub(crate) fn prepare_static_metadata(
     }
 }
 
+/// The byte offset of field `$f` of a `$T`, or of the `$T` at index `$i` of
+/// a `[$T]`.
+macro_rules! at {
+    ($T:ty, $f:ident) => {
+        offset_of!($T, $f)
+    };
+    ($T:ty, $i:expr, $f:ident) => {
+        $i * size_of::<$T>() + offset_of!($T, $f)
+    };
+}
+
 /// Helper for assembling fixed-layout C-ABI structs with relocations.
 struct StructWriter {
     buf: Vec<u8>,
@@ -918,6 +906,11 @@ impl StructWriter {
             data_relocs: Vec::new(),
             func_relocs: Vec::new(),
         }
+    }
+
+    /// A zeroed `[T; n]`.
+    fn array<T>(n: usize) -> Self {
+        Self::new(n * size_of::<T>())
     }
 
     fn write_u8(&mut self, offset: usize, val: u8) {
@@ -1026,6 +1019,16 @@ struct PendingExportPatch {
     type_idx: u32,
 }
 
+impl PendingExportPatch {
+    fn new(target_data: DataId, offset: usize, type_idx: u32) -> Self {
+        Self {
+            target_data,
+            target_offset: i64::try_from(offset).expect("offset fits i64"),
+            type_idx,
+        }
+    }
+}
+
 /// Emits all static `.rodata`, `.data`, and `.bss` descriptors (inline
 /// `SmallStringObject`s, raw byte blobs, Borsh `StaticProgramMetadata`,
 /// `__baml_static_fn_ptrs`, writable `.bss` runtime pointer tables,
@@ -1077,15 +1080,14 @@ fn emit_small_strings<M: Module>(
         };
         let bytes = text.as_bytes();
         debug_assert!(bytes.len() <= SmallStringObject::MAX_LEN);
-        let mut w = StructWriter::new(SMALL_STRING_SIZE);
-        w.write_u8(SMALL_STRING_HEADER_OFFSET, ObjectLayout::SmallString as u8);
-        w.write_u8(SMALL_STRING_HEADER_OFFSET + 1, 0);
+        let mut w = StructWriter::array::<SmallStringObject>(1);
+        w.write_u8(OBJECT_HEADER_LAYOUT_OFFSET, ObjectLayout::SmallString as u8);
         w.write_u8(
-            SMALL_STRING_LEN_OFFSET,
+            at!(SmallStringObject, len),
             u8::try_from(bytes.len()).expect("SmallString len <= 29 fits u8"),
         );
-        w.buf[SMALL_STRING_TEXT_OFFSET..SMALL_STRING_TEXT_OFFSET + bytes.len()]
-            .copy_from_slice(bytes);
+        let text = at!(SmallStringObject, text);
+        w.buf[text..text + bytes.len()].copy_from_slice(bytes);
         w.define(module, did, 16)?;
     }
     Ok(())
@@ -1198,64 +1200,61 @@ fn emit_static_runtime_tables<M: Module>(
     symbols: &CompiledSymbols,
     export_patches: &[PendingExportPatch],
 ) -> EmitResult<()> {
+    type T = StaticRuntimeTables;
     let plan = &symbols.static_meta_plan;
-    let mut w = StructWriter::new(STATIC_TABLES_SIZE);
+    let mut w = StructWriter::array::<T>(1);
 
     if let Some(did) = symbols.classes_table_data {
-        w.write_data_ptr(STATIC_TABLES_CLASSES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_CLASS_COUNT_OFFSET, plan.class_count);
+        w.write_data_ptr(at!(T, classes_ptr), did);
+        w.write_usize(at!(T, class_count), plan.class_count);
     }
     if let Some(did) = symbols.enums_table_data {
-        w.write_data_ptr(STATIC_TABLES_ENUMS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_ENUM_COUNT_OFFSET, plan.enum_count);
+        w.write_data_ptr(at!(T, enums_ptr), did);
+        w.write_usize(at!(T, enum_count), plan.enum_count);
     }
     if let Some(did) = symbols.variants_table_data {
-        w.write_data_ptr(STATIC_TABLES_VARIANTS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_VARIANT_COUNT_OFFSET, plan.variant_count);
+        w.write_data_ptr(at!(T, variants_ptr), did);
+        w.write_usize(at!(T, variant_count), plan.variant_count);
     }
     if let Some(did) = symbols.interfaces_table_data {
-        w.write_data_ptr(STATIC_TABLES_INTERFACES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_INTERFACE_COUNT_OFFSET, plan.interface_count);
+        w.write_data_ptr(at!(T, interfaces_ptr), did);
+        w.write_usize(at!(T, interface_count), plan.interface_count);
     }
     if let Some(did) = symbols.types_table_data {
-        w.write_data_ptr(STATIC_TABLES_TYPES_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_TYPE_COUNT_OFFSET, plan.type_count);
+        w.write_data_ptr(at!(T, types_ptr), did);
+        w.write_usize(at!(T, type_count), plan.type_count);
     }
     if let Some(did) = symbols.funcs_table_data {
-        w.write_data_ptr(STATIC_TABLES_FUNCS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_FUNC_COUNT_OFFSET, plan.func_count);
+        w.write_data_ptr(at!(T, funcs_ptr), did);
+        w.write_usize(at!(T, func_count), plan.func_count);
     }
     if let Some(did) = symbols.strings_table_data {
-        w.write_data_ptr(STATIC_TABLES_STRINGS_PTR_OFFSET, did);
-        w.write_usize(STATIC_TABLES_STRING_COUNT_OFFSET, plan.long_string_count);
+        w.write_data_ptr(at!(T, strings_ptr), did);
+        w.write_usize(at!(T, string_count), plan.long_string_count);
     }
 
     if !export_patches.is_empty() {
         let patches_did =
             module.declare_data("__baml_export_type_patches", Linkage::Local, false, false)?;
-        let mut pw = StructWriter::new(export_patches.len() * EXPORT_TYPE_PATCH_SIZE);
+        let mut pw = StructWriter::array::<ExportTypePatch>(export_patches.len());
         for (i, patch) in export_patches.iter().enumerate() {
-            let base = i * EXPORT_TYPE_PATCH_SIZE;
             pw.write_data_ptr_offset(
-                base + EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET,
+                at!(ExportTypePatch, i, target_slot),
                 patch.target_data,
                 patch.target_offset,
             );
-            pw.write_u32(base + EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET, patch.type_idx);
+            pw.write_u32(at!(ExportTypePatch, i, type_idx), patch.type_idx);
         }
         pw.define(module, patches_did, 8)?;
-        w.write_data_ptr(STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET, patches_did);
-        w.write_usize(
-            STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET,
-            export_patches.len(),
-        );
+        w.write_data_ptr(at!(T, export_type_patches_ptr), patches_did);
+        w.write_usize(at!(T, export_type_patch_count), export_patches.len());
     }
 
     if let Some(did) = symbols.class_symbol_slots_data {
-        w.write_data_ptr(STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET, did);
+        w.write_data_ptr(at!(T, class_symbol_slots_ptr), did);
     }
     if let Some(did) = symbols.enum_symbol_slots_data {
-        w.write_data_ptr(STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET, did);
+        w.write_data_ptr(at!(T, enum_symbol_slots_ptr), did);
     }
 
     w.define(module, symbols.static_tables_data, 8)
@@ -1272,8 +1271,12 @@ fn emit_export_table<M: Module>(
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
 ) -> EmitResult<(usize, Vec<PendingExportPatch>)> {
-    let mut table = StructWriter::new(EXPORT_TABLE_SIZE);
-    table.write_u32(EXPORT_TABLE_VERSION_OFFSET, EXPORT_TABLE_VERSION);
+    type F = ExportedFunc;
+    type P = ExportedParam;
+    type Ty = ExportedType;
+    type G = ExportedGlobal;
+    let mut table = StructWriter::array::<ExportTable>(1);
+    table.write_u32(at!(ExportTable, version), EXPORT_TABLE_VERSION);
     let mut patches: Vec<PendingExportPatch> = Vec::new();
 
     // 1. Exported functions (preserve exact `roots.funcs` order so `PackMode::func_index` matches!).
@@ -1286,92 +1289,75 @@ fn emit_export_table<M: Module>(
 
     if !exported_funcs.is_empty() {
         let funcs_did = module.declare_data("__baml_export_funcs", Linkage::Local, true, false)?;
-        let mut fw = StructWriter::new(exported_funcs.len() * EXPORTED_FUNC_SIZE);
+        let mut fw = StructWriter::array::<F>(exported_funcs.len());
 
         for (i, &fid) in exported_funcs.iter().enumerate() {
-            let base = i * EXPORTED_FUNC_SIZE;
             let (pkg_idx, lf) = program.func(fid);
+            let sig = lf.body.signature.as_ref();
             let name = format_func_display_name(program, *pkg_idx, &lf.key);
             raw_bytes.write_str_slice(
                 module,
                 &mut fw,
-                base + EXPORTED_FUNC_NAME_PTR_OFFSET,
-                base + EXPORTED_FUNC_NAME_LEN_OFFSET,
+                at!(F, i, name_ptr),
+                at!(F, i, name_len),
                 &name,
             )?;
-
-            if let Some(sig) = &lf.body.signature
-                && let Some(doc) = &sig.docstring
-            {
+            if let Some(doc) = sig.and_then(|sig| sig.docstring.as_ref()) {
                 raw_bytes.write_str_slice(
                     module,
                     &mut fw,
-                    base + EXPORTED_FUNC_DOC_PTR_OFFSET,
-                    base + EXPORTED_FUNC_DOC_LEN_OFFSET,
+                    at!(F, i, doc_ptr),
+                    at!(F, i, doc_len),
                     doc,
                 )?;
             }
 
             let tramp =
                 symbols.trampolines[&reach.compiled_func_id(fid).expect("exports are compiled")];
-            fw.write_func_ptr(base + EXPORTED_FUNC_TRAMPOLINE_OFFSET, tramp);
+            fw.write_func_ptr(at!(F, i, trampoline), tramp);
 
-            if let Some(sig) = &lf.body.signature {
-                let param_count = sig.param_names.len();
-                if param_count > 0 {
-                    let p_sym = format!("__baml_export_func_{i}_params");
-                    let p_did = module.declare_data(&p_sym, Linkage::Local, true, false)?;
-                    let mut pw = StructWriter::new(param_count * EXPORTED_PARAM_SIZE);
-                    for p_idx in 0..param_count {
-                        let pbase = p_idx * EXPORTED_PARAM_SIZE;
-                        raw_bytes.write_str_slice(
-                            module,
-                            &mut pw,
-                            pbase + EXPORTED_PARAM_NAME_PTR_OFFSET,
-                            pbase + EXPORTED_PARAM_NAME_LEN_OFFSET,
-                            &sig.param_names[p_idx],
-                        )?;
-                        let pty_key = sig
-                            .param_types
-                            .get(p_idx)
-                            .map_or(TypeKey::Unknown, template_to_type_key);
-                        let pty_idx = type_idx(reach, &pty_key);
-                        patches.push(PendingExportPatch {
-                            target_data: p_did,
-                            target_offset: i64::try_from(pbase + EXPORTED_PARAM_TY_OFFSET)
-                                .expect("offset fits i64"),
-                            type_idx: pty_idx,
-                        });
-                        let has_def = sig.param_has_default.get(p_idx).copied().unwrap_or(false);
-                        pw.write_u8(pbase + EXPORTED_PARAM_HAS_DEFAULT_OFFSET, u8::from(has_def));
-                    }
-                    pw.define(module, p_did, 8)?;
-                    fw.write_data_ptr(base + EXPORTED_FUNC_PARAMS_PTR_OFFSET, p_did);
-                    fw.write_usize(base + EXPORTED_FUNC_PARAM_COUNT_OFFSET, param_count);
+            if let Some(sig) = sig
+                && !sig.param_names.is_empty()
+            {
+                let p_sym = format!("__baml_export_func_{i}_params");
+                let p_did = module.declare_data(&p_sym, Linkage::Local, true, false)?;
+                let mut pw = StructWriter::array::<P>(sig.param_names.len());
+                for (p, pname) in sig.param_names.iter().enumerate() {
+                    raw_bytes.write_str_slice(
+                        module,
+                        &mut pw,
+                        at!(P, p, name_ptr),
+                        at!(P, p, name_len),
+                        pname,
+                    )?;
+                    let pty_key = sig
+                        .param_types
+                        .get(p)
+                        .map_or(TypeKey::Unknown, template_to_type_key);
+                    let pty_idx = type_idx(reach, &pty_key);
+                    patches.push(PendingExportPatch::new(p_did, at!(P, p, ty), pty_idx));
+                    let has_def = sig.param_has_default.get(p).copied().unwrap_or(false);
+                    pw.write_u8(at!(P, p, has_default), u8::from(has_def));
                 }
-
-                let ret_key = template_to_type_key(&sig.return_type);
-                let ret_idx = type_idx(reach, &ret_key);
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: ret_idx,
-                });
-            } else {
-                let unknown_idx = type_idx(reach, &TypeKey::Unknown);
-                patches.push(PendingExportPatch {
-                    target_data: funcs_did,
-                    target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
-                        .expect("offset fits i64"),
-                    type_idx: unknown_idx,
-                });
+                pw.define(module, p_did, 8)?;
+                fw.write_data_ptr(at!(F, i, params_ptr), p_did);
+                fw.write_usize(at!(F, i, param_count), sig.param_names.len());
             }
+
+            let ret_key = sig.map_or(TypeKey::Unknown, |sig| {
+                template_to_type_key(&sig.return_type)
+            });
+            let ret_idx = type_idx(reach, &ret_key);
+            patches.push(PendingExportPatch::new(
+                funcs_did,
+                at!(F, i, return_ty),
+                ret_idx,
+            ));
         }
 
         fw.define(module, funcs_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_FUNCS_PTR_OFFSET, funcs_did);
-        table.write_usize(EXPORT_TABLE_FUNC_COUNT_OFFSET, exported_funcs.len());
+        table.write_data_ptr(at!(ExportTable, funcs_ptr), funcs_did);
+        table.write_usize(at!(ExportTable, func_count), exported_funcs.len());
     }
 
     // 2. Exported types.
@@ -1393,56 +1379,43 @@ fn emit_export_table<M: Module>(
 
     if !exported_types.is_empty() {
         let types_did = module.declare_data("__baml_export_types", Linkage::Local, true, false)?;
-        let mut tw = StructWriter::new(exported_types.len() * EXPORTED_TYPE_SIZE);
+        let mut tw = StructWriter::array::<Ty>(exported_types.len());
         for (i, (name, ty_idx)) in exported_types.iter().enumerate() {
-            let base = i * EXPORTED_TYPE_SIZE;
             raw_bytes.write_str_slice(
                 module,
                 &mut tw,
-                base + EXPORTED_TYPE_NAME_PTR_OFFSET,
-                base + EXPORTED_TYPE_NAME_LEN_OFFSET,
+                at!(Ty, i, name_ptr),
+                at!(Ty, i, name_len),
                 name,
             )?;
-            patches.push(PendingExportPatch {
-                target_data: types_did,
-                target_offset: i64::try_from(base + EXPORTED_TYPE_TY_OFFSET)
-                    .expect("offset fits i64"),
-                type_idx: *ty_idx,
-            });
+            patches.push(PendingExportPatch::new(types_did, at!(Ty, i, ty), *ty_idx));
         }
         tw.define(module, types_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_TYPES_PTR_OFFSET, types_did);
-        table.write_usize(EXPORT_TABLE_TYPE_COUNT_OFFSET, exported_types.len());
+        table.write_data_ptr(at!(ExportTable, types_ptr), types_did);
+        table.write_usize(at!(ExportTable, type_count), exported_types.len());
     }
 
     // 3. Exported globals.
     if !roots.globals.is_empty() {
         let globals_did =
             module.declare_data("__baml_export_globals", Linkage::Local, true, false)?;
-        let mut gw = StructWriter::new(roots.globals.len() * EXPORTED_GLOBAL_SIZE);
+        let mut gw = StructWriter::array::<G>(roots.globals.len());
         for (i, &gid) in roots.globals.iter().enumerate() {
-            let base = i * EXPORTED_GLOBAL_SIZE;
             let (_, lg) = program.global(gid);
             raw_bytes.write_str_slice(
                 module,
                 &mut gw,
-                base + EXPORTED_GLOBAL_NAME_PTR_OFFSET,
-                base + EXPORTED_GLOBAL_NAME_LEN_OFFSET,
+                at!(G, i, name_ptr),
+                at!(G, i, name_len),
                 lg.name.as_str(),
             )?;
-            gw.write_usize(base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, gid.as_usize());
-            let gty_key = runtime_ty_to_type_key(&lg.ty);
-            let gty_idx = type_idx(reach, &gty_key);
-            patches.push(PendingExportPatch {
-                target_data: globals_did,
-                target_offset: i64::try_from(base + EXPORTED_GLOBAL_TY_OFFSET)
-                    .expect("offset fits i64"),
-                type_idx: gty_idx,
-            });
+            gw.write_usize(at!(G, i, slot_index), gid.as_usize());
+            let gty_idx = type_idx(reach, &runtime_ty_to_type_key(&lg.ty));
+            patches.push(PendingExportPatch::new(globals_did, at!(G, i, ty), gty_idx));
         }
         gw.define(module, globals_did, 8)?;
-        table.write_data_ptr(EXPORT_TABLE_GLOBALS_PTR_OFFSET, globals_did);
-        table.write_usize(EXPORT_TABLE_GLOBAL_COUNT_OFFSET, roots.globals.len());
+        table.write_data_ptr(at!(ExportTable, globals_ptr), globals_did);
+        table.write_usize(at!(ExportTable, global_count), roots.globals.len());
     }
 
     table.define(module, symbols.export_table_data, 8)?;
@@ -1458,20 +1431,12 @@ fn emit_pack_dispatch<M: Module>(
     exported_func_count: usize,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let mut w = StructWriter::new(PACK_DISPATCH_SIZE);
+    type D = PackDispatch;
+    type T = PackTarget;
     let root_pkg_name = program.package(program.root_package).display_name.as_str();
-
-    match pack {
-        None => {
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_LIBRARY);
-            raw_bytes.write_str_slice(
-                module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                root_pkg_name,
-            )?;
-        }
+    // `(mode, program name, (subcommand, export index) per target)`.
+    let (mode, program_name, targets): (u32, &str, Vec<(&str, u32)>) = match pack {
+        None => (PACK_MODE_LIBRARY, root_pkg_name, Vec::new()),
         Some(PackMode::Single {
             func_index,
             display_name,
@@ -1481,20 +1446,7 @@ fn emit_pack_dispatch<M: Module>(
                     "PackMode::Single func_index {func_index} out of bounds (exported functions: {exported_func_count})"
                 )));
             }
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_SINGLE);
-            raw_bytes.write_str_slice(
-                module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                display_name,
-            )?;
-            let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
-            let mut tw = StructWriter::new(PACK_TARGET_SIZE);
-            tw.write_usize(PACK_TARGET_FUNC_INDEX_OFFSET, *func_index as usize);
-            tw.define(module, t_did, 8)?;
-            w.write_data_ptr(PACK_DISPATCH_TARGETS_PTR_OFFSET, t_did);
-            w.write_usize(PACK_DISPATCH_TARGET_COUNT_OFFSET, 1);
+            (PACK_MODE_SINGLE, display_name, vec![("", *func_index)])
         }
         Some(PackMode::Subcommands(specs)) => {
             for spec in specs {
@@ -1505,39 +1457,40 @@ fn emit_pack_dispatch<M: Module>(
                     )));
                 }
             }
-            w.write_u32(PACK_DISPATCH_MODE_OFFSET, PACK_MODE_SUBCOMMANDS);
+            let targets = specs
+                .iter()
+                .map(|spec| (spec.subcommand_name.as_str(), spec.func_index))
+                .collect();
+            (PACK_MODE_SUBCOMMANDS, root_pkg_name, targets)
+        }
+    };
+
+    let mut w = StructWriter::array::<D>(1);
+    w.write_u32(at!(D, mode), mode);
+    raw_bytes.write_str_slice(
+        module,
+        &mut w,
+        at!(D, program_name_ptr),
+        at!(D, program_name_len),
+        program_name,
+    )?;
+    if !targets.is_empty() {
+        let t_did = module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
+        let mut tw = StructWriter::array::<T>(targets.len());
+        for (i, &(subcommand, func_index)) in targets.iter().enumerate() {
             raw_bytes.write_str_slice(
                 module,
-                &mut w,
-                PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET,
-                PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET,
-                root_pkg_name,
+                &mut tw,
+                at!(T, i, subcommand_ptr),
+                at!(T, i, subcommand_len),
+                subcommand,
             )?;
-            if !specs.is_empty() {
-                let t_did =
-                    module.declare_data("__baml_pack_targets", Linkage::Local, false, false)?;
-                let mut tw = StructWriter::new(specs.len() * PACK_TARGET_SIZE);
-                for (i, spec) in specs.iter().enumerate() {
-                    let base = i * PACK_TARGET_SIZE;
-                    raw_bytes.write_str_slice(
-                        module,
-                        &mut tw,
-                        base + PACK_TARGET_SUBCOMMAND_PTR_OFFSET,
-                        base + PACK_TARGET_SUBCOMMAND_LEN_OFFSET,
-                        &spec.subcommand_name,
-                    )?;
-                    tw.write_usize(
-                        base + PACK_TARGET_FUNC_INDEX_OFFSET,
-                        spec.func_index as usize,
-                    );
-                }
-                tw.define(module, t_did, 8)?;
-                w.write_data_ptr(PACK_DISPATCH_TARGETS_PTR_OFFSET, t_did);
-                w.write_usize(PACK_DISPATCH_TARGET_COUNT_OFFSET, specs.len());
-            }
+            tw.write_usize(at!(T, i, func_index), func_index as usize);
         }
+        tw.define(module, t_did, 8)?;
+        w.write_data_ptr(at!(D, targets_ptr), t_did);
+        w.write_usize(at!(D, target_count), targets.len());
     }
-
     w.define(module, symbols.pack_dispatch_data, 8)
 }
 
@@ -1552,12 +1505,9 @@ fn emit_global_count<M: Module>(
     w.define(module, symbols.global_count_data, 8)
 }
 
-/// Emits `baml_unwind_table` (`UnwindTable`).
+/// Emits `baml_unwind_table`, an empty `UnwindTable`.
 fn emit_unwind_table<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
-    let mut w = StructWriter::new(UNWIND_TABLE_SIZE);
-    w.write_usize(UNWIND_TABLE_ENTRIES_PTR_OFFSET, 0);
-    w.write_usize(UNWIND_TABLE_ENTRY_COUNT_OFFSET, 0);
-    w.define(module, symbols.unwind_table_data, 8)
+    StructWriter::array::<UnwindTable>(1).define(module, symbols.unwind_table_data, 8)
 }
 
 /// Emits `baml_stack_maps` in the exact binary format decoded by

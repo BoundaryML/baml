@@ -1,7 +1,7 @@
 //! Borsh-serialized static program metadata emitted by Cranelift and the
 //! writable runtime pointer tables populated once at program startup.
 
-use core::mem::{offset_of, size_of};
+use core::mem::size_of;
 
 use baml_type::{FunctionParamMode, StructuralInterface};
 use bex2_heap_types::{
@@ -580,58 +580,3 @@ const _: () = assert!(size_of::<*const StringObject>() == 8);
 
 // SAFETY: written once during single-threaded program startup initialization, read-only afterwards.
 unsafe impl Sync for StaticRuntimeTables {}
-
-pub const EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET: usize = offset_of!(ExportTypePatch, target_slot);
-pub const EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET: usize = offset_of!(ExportTypePatch, type_idx);
-pub const EXPORT_TYPE_PATCH_SIZE: usize = size_of::<ExportTypePatch>();
-
-const _: () = assert!(EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET == 0);
-const _: () = assert!(EXPORT_TYPE_PATCH_TYPE_IDX_OFFSET == 8);
-const _: () = assert!(EXPORT_TYPE_PATCH_SIZE == 16);
-
-pub const STATIC_TABLES_CLASSES_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, classes_ptr);
-pub const STATIC_TABLES_CLASS_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, class_count);
-pub const STATIC_TABLES_ENUMS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, enums_ptr);
-pub const STATIC_TABLES_ENUM_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, enum_count);
-pub const STATIC_TABLES_VARIANTS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, variants_ptr);
-pub const STATIC_TABLES_VARIANT_COUNT_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, variant_count);
-pub const STATIC_TABLES_INTERFACES_PTR_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, interfaces_ptr);
-pub const STATIC_TABLES_INTERFACE_COUNT_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, interface_count);
-pub const STATIC_TABLES_TYPES_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, types_ptr);
-pub const STATIC_TABLES_TYPE_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, type_count);
-pub const STATIC_TABLES_FUNCS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, funcs_ptr);
-pub const STATIC_TABLES_FUNC_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, func_count);
-pub const STATIC_TABLES_STRINGS_PTR_OFFSET: usize = offset_of!(StaticRuntimeTables, strings_ptr);
-pub const STATIC_TABLES_STRING_COUNT_OFFSET: usize = offset_of!(StaticRuntimeTables, string_count);
-pub const STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, export_type_patches_ptr);
-pub const STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, export_type_patch_count);
-pub const STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, class_symbol_slots_ptr);
-pub const STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET: usize =
-    offset_of!(StaticRuntimeTables, enum_symbol_slots_ptr);
-pub const STATIC_TABLES_SIZE: usize = size_of::<StaticRuntimeTables>();
-
-const _: () = assert!(STATIC_TABLES_CLASSES_PTR_OFFSET == 0);
-const _: () = assert!(STATIC_TABLES_CLASS_COUNT_OFFSET == 8);
-const _: () = assert!(STATIC_TABLES_ENUMS_PTR_OFFSET == 16);
-const _: () = assert!(STATIC_TABLES_ENUM_COUNT_OFFSET == 24);
-const _: () = assert!(STATIC_TABLES_VARIANTS_PTR_OFFSET == 32);
-const _: () = assert!(STATIC_TABLES_VARIANT_COUNT_OFFSET == 40);
-const _: () = assert!(STATIC_TABLES_INTERFACES_PTR_OFFSET == 48);
-const _: () = assert!(STATIC_TABLES_INTERFACE_COUNT_OFFSET == 56);
-const _: () = assert!(STATIC_TABLES_TYPES_PTR_OFFSET == 64);
-const _: () = assert!(STATIC_TABLES_TYPE_COUNT_OFFSET == 72);
-const _: () = assert!(STATIC_TABLES_FUNCS_PTR_OFFSET == 80);
-const _: () = assert!(STATIC_TABLES_FUNC_COUNT_OFFSET == 88);
-const _: () = assert!(STATIC_TABLES_STRINGS_PTR_OFFSET == 96);
-const _: () = assert!(STATIC_TABLES_STRING_COUNT_OFFSET == 104);
-const _: () = assert!(STATIC_TABLES_EXPORT_PATCHES_PTR_OFFSET == 112);
-const _: () = assert!(STATIC_TABLES_EXPORT_PATCH_COUNT_OFFSET == 120);
-const _: () = assert!(STATIC_TABLES_CLASS_SYMBOL_SLOTS_PTR_OFFSET == 128);
-const _: () = assert!(STATIC_TABLES_ENUM_SYMBOL_SLOTS_PTR_OFFSET == 136);
-const _: () = assert!(STATIC_TABLES_SIZE == 144);

@@ -606,7 +606,7 @@ impl MutatorExt for WorkerRuntimeHeader {
 
 /// Per-OS-thread execution worker: transparent newtype over
 /// [`Mutator<WorkerRuntimeHeader>`] with [`bex2_heap::MutatorHeader`] at
-/// `+0..+32` and [`WorkerRuntimeHeader`] at `+32..`.
+/// `+0..+48` and [`WorkerRuntimeHeader`] at `+48..`.
 #[repr(transparent)]
 pub struct OSWorker(pub Mutator<WorkerRuntimeHeader>);
 
@@ -644,34 +644,20 @@ pub const OS_WORKER_CARD_TABLE_BIAS_OFFSET: usize = MUTATOR_CARD_TABLE_BIAS_OFFS
 const EXT_BASE: usize = offset_of!(Mutator<WorkerRuntimeHeader>, ext);
 pub const OS_WORKER_GLOBALS_PTR_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_ptr);
-pub const OS_WORKER_GLOBALS_LEN_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, globals_len);
 pub const OS_WORKER_THROWN_VALUE_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_value);
 pub const OS_WORKER_THROWN_CONTEXT_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, thrown_context);
 pub const OS_WORKER_HAS_EXCEPTION_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, has_exception);
-pub const OS_WORKER_ID_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, worker_id);
 pub const OS_WORKER_RUST_DEPTH_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, rust_depth);
 pub const OS_WORKER_CURRENT_TASK_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, current_task);
 pub const OS_WORKER_SCHEDULER_SP_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_sp);
-pub const OS_WORKER_RUNTIME_OFFSET: usize = EXT_BASE + offset_of!(WorkerRuntimeHeader, runtime_ptr);
-pub const OS_WORKER_PARK_FLAGS_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, park_flags);
-pub const OS_WORKER_TELEMETRY_STATE_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, telemetry_state);
-pub const OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, scheduler_teb_save);
 pub const OS_WORKER_HANDLING_CTX_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, handling_ctx);
-pub const OS_WORKER_TRANSFER_TARGET_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_target);
-pub const OS_WORKER_TRANSFER_CTX_OFFSET: usize =
-    EXT_BASE + offset_of!(WorkerRuntimeHeader, transfer_ctx);
 pub const OS_WORKER_ASYNC_FAST_RESULT_OFFSET: usize =
     EXT_BASE + offset_of!(WorkerRuntimeHeader, async_fast_result);
 
@@ -686,21 +672,13 @@ const _: () = assert!(OS_WORKER_ANCHOR_HEAD_OFFSET == 24);
 // SYNC: `baml_native_rt::__glue::CARD_TABLE_BIAS_OFFSET` mirrors `+32` (asserted in `bex2_runtime/tests/runtime_tests.rs`).
 const _: () = assert!(OS_WORKER_CARD_TABLE_BIAS_OFFSET == 32);
 const _: () = assert!(OS_WORKER_GLOBALS_PTR_OFFSET == 48);
-const _: () = assert!(OS_WORKER_GLOBALS_LEN_OFFSET == 56);
 const _: () = assert!(OS_WORKER_THROWN_VALUE_OFFSET == 64);
 const _: () = assert!(OS_WORKER_THROWN_CONTEXT_OFFSET == 80);
 const _: () = assert!(OS_WORKER_HAS_EXCEPTION_OFFSET == 96);
-const _: () = assert!(OS_WORKER_ID_OFFSET == 104);
 const _: () = assert!(OS_WORKER_RUST_DEPTH_OFFSET == 108);
 const _: () = assert!(OS_WORKER_CURRENT_TASK_OFFSET == 112);
 const _: () = assert!(OS_WORKER_SCHEDULER_SP_OFFSET == 120);
-const _: () = assert!(OS_WORKER_RUNTIME_OFFSET == 128);
-const _: () = assert!(OS_WORKER_PARK_FLAGS_OFFSET == 136);
-const _: () = assert!(OS_WORKER_TELEMETRY_STATE_OFFSET == 144);
-const _: () = assert!(OS_WORKER_SCHEDULER_TEB_SAVE_OFFSET == 152);
 const _: () = assert!(OS_WORKER_HANDLING_CTX_OFFSET == 160);
-const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
-const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
 const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 224);
