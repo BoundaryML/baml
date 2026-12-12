@@ -131,12 +131,12 @@ macro_rules! heap_op_table {
                 MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1)) -> Resumable];
                 MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2)) -> Resumable];
                 BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0)) -> Out];
-                JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), I(1), TypeArg) -> Resumable + JsonErrors];
-                JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), I(1), V(2), I(3)) -> Resumable + JsonErrors];
-                JsonFrom = json_from(val, opts, target) => [json_from(M, V(0), I(1), I(2), K(0)) -> Resumable + JsonErrors];
-                JsonTo = json_to<T>(val, opts) => [json_to(M, V(0), I(1), TypeArg, K(0)) -> Resumable + JsonErrors];
+                JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), IOr0(1), TypeArg) -> Resumable + JsonErrors];
+                JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), IOr0(1), VOr0(2), IOr0(3)) -> Resumable + JsonErrors];
+                JsonFrom = json_from(val, opts, target) => [json_from(M, V(0), IOr0(1), IOr0(2), K(0)) -> Resumable + JsonErrors];
+                JsonTo = json_to<T>(val, opts) => [json_to(M, V(0), IOr0(1), TypeArg, K(0)) -> Resumable + JsonErrors];
                 ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) -> Resumable + JsonErrors];
-                FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), TypeArg, K(1)) -> Resumable + JsonErrors];
+                FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), LateTypeArg, K(1)) -> Resumable + JsonErrors];
                 SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0)) -> Out];
                 ToStringDefault = to_string_default(val) => [value_to_string_default(M, V(0)) -> Resumable];
                 ToStringPrimitive = to_string_primitive(val) => [value_to_string(M, V(0)) -> Resumable];

@@ -1747,7 +1747,10 @@ impl<'a> ReachState<'a> {
                 | Opnd::I(_)
                 | Opnd::K(_)
                 | Opnd::Shielded
+                | Opnd::IOr0(_)
+                | Opnd::VOr0(_)
                 | Opnd::TypeArg
+                | Opnd::LateTypeArg
                 | Opnd::DestListElemTy => {}
             }
         }

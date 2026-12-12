@@ -18,12 +18,18 @@ pub(crate) enum Opnd {
     V(usize),
     /// The scalar payload of value argument `i`.
     I(usize),
+    /// The scalar payload of value argument `i`, or `0` when the op has no argument `i`.
+    IOr0(usize),
+    /// Value argument `i`, boxed, or the int `0` when the op has no argument `i`.
+    VOr0(usize),
     /// An `i64` constant.
     K(i64),
     /// Whether the current block is shielded from cancellation.
     Shielded,
-    /// The payload of type argument 0.
+    /// The payload of type argument 0, or the `unknown` type when there is none.
     TypeArg,
+    /// [`Self::TypeArg`], created after the constants.
+    LateTypeArg,
     /// The `ClassObject` of a `baml.*` class, or null.
     Class(NamedType),
     /// The `EnumObject` of a `baml.*` enum, or null.
@@ -49,14 +55,19 @@ pub(crate) enum Phase {
     Metadata,
     /// Constants, each value created once.
     Constants,
+    /// Operands that follow the constants.
+    Late,
 }
 
 impl Opnd {
-    pub(crate) const PHASES: [Phase; 3] = [Phase::Args, Phase::Metadata, Phase::Constants];
+    pub(crate) const PHASES: [Phase; 4] =
+        [Phase::Args, Phase::Metadata, Phase::Constants, Phase::Late];
 
     pub(crate) const fn phase(self) -> Phase {
         match self {
-            Self::M | Self::V(_) | Self::I(_) | Self::TypeArg => Phase::Args,
+            Self::M | Self::V(_) | Self::I(_) | Self::IOr0(_) | Self::VOr0(_) | Self::TypeArg => {
+                Phase::Args
+            }
             Self::Class(_)
             | Self::Enum(_)
             | Self::OrderingEnum
@@ -65,7 +76,20 @@ impl Opnd {
             | Self::BinaryOps
             | Self::DestListElemTy => Phase::Metadata,
             Self::K(_) | Self::Shielded => Phase::Constants,
+            Self::LateTypeArg => Phase::Late,
         }
+    }
+
+    /// The number of value arguments an op with these operands requires.
+    pub(crate) fn required_args(opnds: &[Self]) -> usize {
+        opnds
+            .iter()
+            .filter_map(|opnd| match *opnd {
+                Self::V(i) | Self::I(i) => Some(i + 1),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0)
     }
 }
 

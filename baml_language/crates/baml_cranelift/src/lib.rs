@@ -2382,6 +2382,198 @@ mod tests {
         );
     }
 
+    /// `minimal_int_program` whose body first runs `op` (an inline op as a
+    /// statement, a call op as `bb0`'s terminator) on `nargs` int arguments.
+    fn heap_op_program(
+        op: Result<baml_bcu::mir::InlineHeapOp, baml_bcu::mir::CallHeapOp>,
+        nargs: usize,
+    ) -> LinkedMirProgram {
+        let args = vec![Operand::Constant(Constant::Int(0)); nargs];
+        let ret = Statement {
+            kind: StatementKind::Assign {
+                destination: Place::Local(Local(0)),
+                value: Rvalue::Use(Operand::Constant(Constant::Int(0))),
+            },
+            span: None,
+        };
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        let mut blocks = Vec::new();
+        match op {
+            Ok(op) => {
+                bb0.statements.push(Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(Local(1)),
+                        value: Rvalue::Heap { op, args },
+                    },
+                    span: None,
+                });
+                bb0.statements.push(ret);
+                bb0.terminator = Some(Terminator::Return);
+                blocks.push(bb0);
+            }
+            Err(op) => {
+                bb0.terminator = Some(Terminator::HeapCall {
+                    op,
+                    type_args: Vec::new(),
+                    args,
+                    destination: Place::Local(Local(1)),
+                    target: BlockId(1),
+                    unwind: None,
+                });
+                let mut bb1 = BasicBlock::new(BlockId(1));
+                bb1.statements.push(ret);
+                bb1.terminator = Some(Terminator::Return);
+                blocks.extend([bb0, bb1]);
+            }
+        }
+        let mut program = minimal_int_program(0);
+        let MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind else {
+            unreachable!("minimal_int_program has a bytecode body");
+        };
+        body.blocks = blocks;
+        let local = body.locals[0].clone();
+        body.locals.push(LocalDecl {
+            ty: RuntimeTy::Unknown,
+            ..local
+        });
+        program
+    }
+
+    /// The IR a JSON op's helper call reads, after its one argument: the
+    /// defaults of its missing arguments and type argument, and its constants.
+    fn json_default_operands(name: &str) -> Vec<&'static str> {
+        let (zero, one, unknown_ty, int_zero) = (
+            &["iconst.i64 0"][..],
+            &["iconst.i64 1"][..],
+            &["symbol_value.i64", "load.i64"][..],
+            &["iconst.i64 0", "iconst.i64 2", "iconcat"][..],
+        );
+        let parts: &[&[&str]] = match name {
+            "json_decode" => &[zero, unknown_ty],
+            "json_stringify" => &[zero, int_zero, zero],
+            "json_from" => &[zero, zero, zero],
+            "json_to" => &[zero, unknown_ty, zero],
+            "to_json_default" => &[zero, one],
+            "from_json_structural_default" => &[zero, one, unknown_ty],
+            _ => unreachable!("{name} is not a JSON op"),
+        };
+        parts.concat()
+    }
+
+    /// The instructions of the compiled BAML function between its boxed
+    /// argument (`iconst`, `iconst`, `iconcat`) and the resumable loop's first
+    /// `stack_addr`, as `opcode` (plus the immediate of an `iconst`).
+    fn json_default_operand_ir(clif: &str) -> Vec<String> {
+        let body = &clif[clif.find(" tail {").expect("BAML function")..];
+        let block1 = &body[body.find("\nblock1:\n").expect("block1")..];
+        block1
+            .lines()
+            .skip(5)
+            .filter_map(|line| line.split_once(" = ").map(|(_, ins)| ins))
+            .take_while(|ins| !ins.starts_with("stack_addr"))
+            .map(|ins| {
+                let mut words = ins.split_whitespace();
+                let opcode = words.next().unwrap_or_default();
+                match words.next() {
+                    Some(imm) if opcode.starts_with("iconst") => format!("{opcode} {imm}"),
+                    _ => opcode.to_owned(),
+                }
+            })
+            .collect()
+    }
+
+    /// A heap op with fewer value arguments than its lowering reads is a
+    /// compile error naming the first missing one; the JSON ops' trailing
+    /// arguments and type argument default instead.
+    #[test]
+    fn heap_op_missing_arguments() {
+        use baml_bcu::mir::{CallHeapOp, FallibleHeapOp, InlineHeapOp};
+
+        let ops = InlineHeapOp::all()
+            .map(|op| (op.name(), Ok(op)))
+            .chain(CallHeapOp::all().map(|op| (op.name(), Err(op))));
+        for (name, op) in ops {
+            let json = matches!(
+                op,
+                Err(CallHeapOp::Fallible(
+                    FallibleHeapOp::JsonDecode
+                        | FallibleHeapOp::JsonStringify
+                        | FallibleHeapOp::JsonFrom
+                        | FallibleHeapOp::JsonTo
+                        | FallibleHeapOp::ToJsonDefault
+                        | FallibleHeapOp::FromJsonStructuralDefault
+                ))
+            );
+            let (required, ok_with_none) = match name {
+                "task_report"
+                | "task_stack"
+                | "cancel_token_new"
+                | "sys_collect_garbage"
+                | "call_host_value" => (0, true),
+                _ if json => (1, false),
+                _ => (
+                    op.map_or_else(CallHeapOp::value_arity, InlineHeapOp::value_arity),
+                    false,
+                ),
+            };
+            let program = heap_op_program(op, 0);
+            let roots = CompileRoots::root_package(&program);
+            let result = compile(
+                &program,
+                &roots,
+                None,
+                &TargetTriple::host(),
+                &CompileOptions::default(),
+            );
+            if ok_with_none {
+                assert!(result.is_ok(), "{name}: {:?}", result.err());
+                continue;
+            }
+            let err = result.expect_err(name);
+            assert!(
+                matches!(&err, CompileError::UnsupportedMir(u)
+                    if u.construct == format!("HeapOp({name})")
+                        && u.detail == "expected at least 1 argument(s), got 0"),
+                "{name}: {err:?}"
+            );
+            if json {
+                let program = heap_op_program(op, 1);
+                let roots = CompileRoots::root_package(&program);
+                let opts = CompileOptions {
+                    emit_clif: true,
+                    ..CompileOptions::default()
+                };
+                let obj = compile(&program, &roots, None, &TargetTriple::host(), &opts)
+                    .unwrap_or_else(|e| panic!("{name}: {e:?}"));
+                assert_eq!(
+                    json_default_operand_ir(&obj.clif.expect("clif")),
+                    json_default_operands(name),
+                    "{name}"
+                );
+            }
+            if required > 1 {
+                let program = heap_op_program(op, required - 1);
+                let roots = CompileRoots::root_package(&program);
+                let err = compile(
+                    &program,
+                    &roots,
+                    None,
+                    &TargetTriple::host(),
+                    &CompileOptions::default(),
+                )
+                .expect_err(name);
+                let detail = format!(
+                    "expected at least {required} argument(s), got {}",
+                    required - 1
+                );
+                assert!(
+                    matches!(&err, CompileError::UnsupportedMir(u) if u.detail == detail),
+                    "{name}: {err:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn nb46_generic_class_field_metadata_preserves_type_arg_ref() {
         let class_id = TypeDefId::new(0);

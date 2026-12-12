@@ -3629,7 +3629,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     ExcCheck::Never
                 };
-                self.lower_heap_op(op.lowering(), check, &[], &eval_args, dest_place, unwind)
+                let lowering = op.lowering();
+                self.check_heap_args(op.name(), lowering, &eval_args)?;
+                self.lower_heap_op(lowering, check, &[], &eval_args, dest_place, unwind)
             }
         }
     }
@@ -5320,8 +5322,10 @@ impl<'a> FuncLowerer<'a, '_> {
                     CallHeapOp::Fallible(_) => ExcCheck::AfterBox,
                     CallHeapOp::Suspend(_) => ExcCheck::BeforeBox,
                 };
+                let lowering = op.lowering();
+                self.check_heap_args(op.name(), lowering, &eval_args)?;
                 let result = self.lower_heap_op(
-                    op.lowering(),
+                    lowering,
                     check,
                     &type_arg_vals,
                     &eval_args,
@@ -6425,6 +6429,32 @@ impl<'a> FuncLowerer<'a, '_> {
         val
     }
 
+    /// Rejects heap op `name` when it has fewer value arguments than its
+    /// [`Lowering`] reads.
+    fn check_heap_args(
+        &self,
+        name: &str,
+        lowering: Lowering,
+        args: &[GcVal],
+    ) -> Result<(), UnsupportedMir> {
+        let required = match lowering {
+            Lowering::Rt { args, .. } => Opnd::required_args(args),
+            Lowering::ArrayAtFast => 2,
+            Lowering::Unimplemented(_) => 0,
+        };
+        if args.len() < required {
+            return Err(self.unsupported(
+                format!("HeapOp({name})"),
+                format!(
+                    "expected at least {} argument(s), got {}",
+                    args.len() + 1,
+                    args.len()
+                ),
+            ));
+        }
+        Ok(())
+    }
+
     /// Lowers a heap op from its [`Lowering`], checking for a pending exception
     /// where `check` says.
     fn lower_heap_op(
@@ -6457,7 +6487,21 @@ impl<'a> FuncLowerer<'a, '_> {
                     Opnd::M => RtArg::Mutator,
                     Opnd::V(i) => RtArg::Val(args[i]),
                     Opnd::I(i) => RtArg::Raw(self.unpack_known_scalar(args[i])),
-                    Opnd::TypeArg => RtArg::Payload(type_args[0]),
+                    Opnd::IOr0(i) => RtArg::Raw(match args.get(i) {
+                        Some(&a) => self.unpack_known_scalar(a),
+                        None => self.builder.ins().iconst(types::I64, 0),
+                    }),
+                    Opnd::VOr0(i) => RtArg::Val(match args.get(i) {
+                        Some(&a) => a,
+                        None => {
+                            let z = self.builder.ins().iconst(types::I64, 0);
+                            self.int_val(z)
+                        }
+                    }),
+                    Opnd::TypeArg | Opnd::LateTypeArg => match type_args.first() {
+                        Some(&ta) => RtArg::Payload(ta),
+                        None => RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown)),
+                    },
                     Opnd::Class(ty) => {
                         RtArg::Raw(self.optional_class_ptr(self.reach.lang.named(ty)))
                     }
