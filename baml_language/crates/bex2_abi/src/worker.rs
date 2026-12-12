@@ -594,6 +594,24 @@ pub struct WorkerRuntimeHeader {
     /// unchanged, until the heap drops (interned, in a package arena, or a sentinel), and the
     /// heap outlives this worker, so an address names one type for as long as the entry lives.
     pub type_template_cache: FxHashMap<Box<[usize]>, ThinPtr<TypeObject>>,
+    /// What `resolve_virtual_trampoline` resolved: by the program's address, the interface,
+    /// method and frame capacity, the receiver's class and the address of each receiver
+    /// and interface type argument, the entry point and the address of each frame type
+    /// argument it wrote.
+    ///
+    /// Not GC-traced: classes, interfaces and functions live in package arenas, and a
+    /// [`TypeObject`] is not a GC object (interned, in a package arena, or a sentinel). Every
+    /// one lives, unmoved and unchanged, until the heap drops, and the heap outlives this
+    /// worker, so an address names one object for as long as the entry lives.
+    pub virtual_cache: FxHashMap<Box<[usize]>, VirtualCacheEntry>,
+}
+
+/// A resolution in [`WorkerRuntimeHeader::virtual_cache`].
+pub struct VirtualCacheEntry {
+    /// The entry point of the method the call resolved to.
+    pub entry: usize,
+    /// The address of each frame type argument, in order.
+    pub frame: Box<[usize]>,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -711,7 +729,7 @@ const _: () = assert!(OS_WORKER_TRANSFER_TARGET_OFFSET == 176);
 const _: () = assert!(OS_WORKER_TRANSFER_CTX_OFFSET == 192);
 const _: () = assert!(OS_WORKER_ASYNC_FAST_RESULT_OFFSET == 208);
 const _: () = assert!(align_of::<OSWorker>() == 128);
-const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 256);
+const _: () = assert!(size_of::<WorkerRuntimeHeader>() == 288);
 
 // ============================================================================
 // OSWorker Runtime Convenience Methods
@@ -747,6 +765,7 @@ impl OSWorker {
             active_async_op: ptr::null_mut(),
             call_args: Vec::new(),
             type_template_cache: FxHashMap::default(),
+            virtual_cache: FxHashMap::default(),
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();

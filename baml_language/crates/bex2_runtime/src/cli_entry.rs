@@ -673,7 +673,8 @@ unsafe fn parse_cli_scalar_or_json_ty(
                     continue;
                 }
                 // Interned, so every type object a value can name lives until the
-                // heap drops (`WorkerRuntimeHeader::type_template_cache` relies on it).
+                // heap drops (`WorkerRuntimeHeader::type_template_cache` and `virtual_cache`
+                // rely on it).
                 let member_obj = worker
                     .alloc_type(None, member.clone())
                     .addr()
