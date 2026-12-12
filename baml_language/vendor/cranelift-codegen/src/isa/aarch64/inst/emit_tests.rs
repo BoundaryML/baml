@@ -7394,6 +7394,30 @@ fn test_aarch64_binemit() {
     ));
     insns.push((
         Inst::AtomicRMW {
+            ty: I8,
+            op: AtomicRMWOp::Set,
+            rs: xreg(1),
+            rt: writable_xreg(2),
+            rn: xreg(3),
+            flags: MemFlagsData::trusted().with_acquire(true),
+        },
+        "6230A138",
+        "ldsetab w1, w2, [x3]",
+    ));
+    insns.push((
+        Inst::AtomicRMW {
+            ty: I8,
+            op: AtomicRMWOp::Clr,
+            rs: xreg(1),
+            rt: writable_xreg(2),
+            rn: xreg(3),
+            flags: MemFlagsData::trusted().with_release(true),
+        },
+        "62106138",
+        "ldclrlb w1, w2, [x3]",
+    ));
+    insns.push((
+        Inst::AtomicRMW {
             ty: I16,
             op: AtomicRMWOp::Add,
             rs: xreg(4),

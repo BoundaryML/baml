@@ -105,6 +105,23 @@ workspace so upstream formatting and lints stay isolated.
   - Under debug assertions, the pass reruns its liveness analysis on the result
     and panics if any stack-map value is still live across a safepoint.
 
+## Patch 6: `MemFlags` `acquire` and `release` bits (Bits 16, 17) for `atomic_rmw`
+
+- `vendor/cranelift-codegen/src/machinst/mod.rs`
+  - `MachMemFlags` widened from `u16` to `u32` (`MemFlagsData` stays 8 bytes:
+    the alias region is a `u32`), with `BIT_ACQUIRE = 1 << 16` and
+    `BIT_RELEASE = 1 << 17`, `acquire()`/`with_acquire()`,
+    `release()`/`with_release()`, and `Display` (`" acquire"`, `" release"`).
+- `vendor/cranelift-codegen/src/ir/memflags.rs`
+  - Forwarding accessors and `set_by_name("acquire" | "release")`.
+- `vendor/cranelift-codegen/src/isa/aarch64/inst/emit.rs`,
+  `vendor/cranelift-codegen/src/isa/aarch64/inst/mod.rs`
+  - With FEAT_LSE, `atomic_rmw` with only `acquire` emits the `A` form
+    (`ldsetab`), with only `release` the `L` form (`ldclrlb`); neither or both
+    keep the `AL` form. The LL/SC loop (no FEAT_LSE) and x86-64 `lock`
+    instructions ignore the flags and stay sequentially consistent.
+  - Emit tests for `ldsetab` and `ldclrlb`.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3
