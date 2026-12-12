@@ -3001,6 +3001,9 @@ unsafe fn map_compact_locked(w: &OSWorker, obj: *mut MapObject) -> u32 {
             let slots = map_index_slots_ptr(idx_ptr.addr().as_ptr().cast::<u8>());
             #[allow(clippy::cast_possible_truncation)]
             let slot_count = *idx_ptr.as_ref().slot_count() as usize;
+            // The rebuild's probe loops end because an indexed map has at
+            // least twice as many slots as records, so an empty slot remains.
+            debug_assert!(slot_count.is_power_of_two() && slot_count >= 2 * cap);
             let mask = slot_count - 1;
             for b in 0..slot_count {
                 (&*slots.add(b).cast::<AtomicU64>()).store(MAP_SLOT_EMPTY, Ordering::Relaxed);
