@@ -2,7 +2,7 @@
 //! into the wasm runtime module, run with Node through the generated `.mjs`).
 //!
 //! The nextest setup scripts build the runtime modules
-//! (`crates/bex2_wasm/build-runtime-all.sh`, both flavours, into
+//! (`crates/bex2_wasm/build-runtime-all.sh`, every flavour, into
 //! `target/wasm-runtime/`) and the native runtime archives
 //! (`build-runtime-lib.sh`). Where the native archives are present, each
 //! program is also packed with `--native` and the `.mjs` must print the same
@@ -856,6 +856,7 @@ fn require_compiler_runtime() {
     assert!(
         p.is_file(),
         "the wasm runtime module {} is missing. Build it with \
+         `crates/bex2_wasm/build-runtime-all.sh` (nextest runs it as the setup script) or \
          `crates/bex2_wasm/build-runtime.sh --flavor compiler`.",
         p.display()
     );
