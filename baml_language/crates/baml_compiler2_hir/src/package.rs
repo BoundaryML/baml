@@ -891,7 +891,7 @@ impl DependencyTable {
         }
     }
 
-    /// The package bound to `slot` (`DepSlot::SELF` is [`Self::owner`]).
+    /// The package bound to `slot` (`DepSlot::SELF` is the table's owner).
     pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
         match slot.dependency_index() {
             None => self.owner,
