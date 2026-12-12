@@ -138,6 +138,10 @@ workspace so upstream formatting and lints stay isolated.
 
 - `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`
   - Added priority-10 `emit_icmp` rules: `x == y * z` and `x != y * z` on `i64` lower to `msub t, y, z, x` tested against zero (`cbz`/`cbnz` under a branch) instead of `mul` and `cmp`. The mid-end rewrites `x % c == 0` for a constant `c` into `x == (x / c) * c`, so this is the shape every such test reaches the backend in.
+## Patch 10: AArch64 frame-pointer comparisons
+
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`
+  - Added a priority-9 `emit_icmp` rule: a 64-bit comparison whose left operand is `get_frame_pointer` compares `fp` (`x29`) directly instead of copying it into a fresh register first. The function prologue's stack-limit check (`fp < limit`) drops one `mov` per call.
 
 ## Hygiene
 
