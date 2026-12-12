@@ -2739,4 +2739,63 @@ mod tests {
             }
         }
     }
+
+    /// A remembered array `(len, storage)` pair is sound only if it is
+    /// forgotten after every call (`ArraySnapshot` in `lower.rs`). The
+    /// safepoint verifier proves that per function in debug builds; release
+    /// builds rely on every call instruction being emitted in `gc_guard` and
+    /// reached through a `FuncLowerer` wrapper that forgets.
+    #[test]
+    fn every_call_instruction_forgets_remembered_arrays() {
+        let source = include_str!("lower.rs");
+        let lines: Vec<&str> = source.lines().collect();
+        let guard_start = lines
+            .iter()
+            .position(|line| *line == "mod gc_guard {")
+            .expect("gc_guard module");
+        let guard_end = guard_start
+            + lines[guard_start..]
+                .iter()
+                .position(|line| *line == "}")
+                .expect("end of gc_guard");
+
+        for (index, line) in lines.iter().enumerate() {
+            let code = line.split("//").next().unwrap();
+            let emits_call = [
+                ".call(",
+                ".call_indirect(",
+                ".return_call(",
+                ".return_call_indirect(",
+                ".try_call(",
+                ".try_call_indirect(",
+            ]
+            .iter()
+            .any(|call| code.contains(call));
+            assert!(
+                !emits_call || (guard_start..guard_end).contains(&index),
+                "lower.rs:{}: a call instruction outside `gc_guard`",
+                index + 1
+            );
+
+            if code.contains("gc_guard::emit_") {
+                let wrapper_start = lines[..index]
+                    .iter()
+                    .rposition(|line| line.starts_with("    fn "))
+                    .expect("enclosing method");
+                let wrapper_end = index
+                    + lines[index..]
+                        .iter()
+                        .position(|line| *line == "    }")
+                        .expect("end of enclosing method");
+                assert!(
+                    lines[wrapper_start..wrapper_end]
+                        .iter()
+                        .any(|line| line.contains("self.forget_array_snapshots()")),
+                    "lower.rs:{}: `{}` emits a call and does not forget remembered arrays",
+                    index + 1,
+                    lines[wrapper_start].trim()
+                );
+            }
+        }
+    }
 }

@@ -7362,16 +7362,6 @@ impl BexEngine {
                         // parent's heap permit. Cooperate only after the child
                         // is registered and its future is rooted on our stack;
                         // collection can now move both VMs' reachable objects.
-                        //
-                        // BUG: parking here releases the permit before the
-                        // parent's next instruction, and the child just fired
-                        // may take it and run first. A read the parent makes
-                        // between `spawn` and its next `await` then sees the
-                        // child's writes (`cells_read_then_spawn_writes` fails
-                        // under a full-corpus load, when another thread's
-                        // collection request lands on this safepoint). The
-                        // child should become runnable only when the parent
-                        // yields at an await.
                         let gc_requested = self.heap.should_gc();
                         #[cfg(not(target_arch = "wasm32"))]
                         let gc_requested =

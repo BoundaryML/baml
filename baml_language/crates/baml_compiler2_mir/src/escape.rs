@@ -1220,6 +1220,9 @@ pub enum Returns {
     /// A new container of the receiver's elements and those of these
     /// arguments.
     Fresh(&'static [usize]),
+    /// A new container holding these arguments themselves. Argument 0 is
+    /// not a container.
+    FreshHolding(&'static [usize]),
 }
 
 impl Effect {
@@ -1231,6 +1234,7 @@ impl Effect {
                 HeapEscapeReturn::Nothing => Returns::Nothing,
                 HeapEscapeReturn::Element => Returns::Element,
                 HeapEscapeReturn::Fresh(sources) => Returns::Fresh(sources),
+                HeapEscapeReturn::FreshHolding(elements) => Returns::FreshHolding(elements),
             },
             compares_keys: effect.compares_keys,
             leaks_contents: effect.leaks_contents,
@@ -1966,6 +1970,15 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
     /// Apply a builtin's effect to arguments [`Walker::matches_builtin`]
     /// accepted, returning the node its result belongs to.
     fn apply_builtin(&mut self, effect: &Effect, args: &[Operand]) -> Option<usize> {
+        if let Returns::FreshHolding(elements) = &effect.returns {
+            let holder = self.fresh();
+            let contents = Some(self.contents_of(Some(holder)));
+            for &element in *elements {
+                let element = self.operand(&args[element]);
+                self.flow(contents, element);
+            }
+            return Some(holder);
+        }
         // An immutable receiver (a string) holds no objects: no contents.
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
@@ -1986,6 +1999,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         match &effect.returns {
             Returns::Nothing => None,
             Returns::Element => contents,
+            Returns::FreshHolding(_) => unreachable!("returned above"),
             Returns::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));
