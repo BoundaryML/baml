@@ -9277,3 +9277,43 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+#[test]
+fn e2e_string_eq_across_string_forms() {
+    // `==` on strings is decided inline for the same object, different byte
+    // lengths, and two small strings (whole-object compare); the rest goes to
+    // the runtime. Each pair below takes one of those paths.
+    let src = r#"
+function eq(a: string, b: string) -> string throws never {
+    if (a == b) { "t" } else { "f" }
+}
+function ne(a: string, b: string) -> string throws never {
+    if (a != b) { "t" } else { "f" }
+}
+function main_test() -> string throws never {
+    let abc = "abc";
+    let long = "0123456789abcdefghijklmnopqrstuvwxyz0123456789";
+    let built29 = "abcdefghijklmnopqrstuvwxyz0123".slice(0, 29);
+    let results = [
+        eq(abc, abc),
+        eq(abc.slice(0, 2) + "c", "abc"),
+        eq(abc.slice(0, 2) + "d", "abc"),
+        eq(built29, "abcdefghijklmnopqrstuvwxyz012"),
+        eq(built29, "abcdefghijklmnopqrstuvwxyz013"),
+        eq("abc".chars()[1], "b"),
+        eq("ab", "abc"),
+        eq(abc, long),
+        eq(("x" + long).slice(1, 47), long),
+        eq(long.slice(0, 45) + "8", long),
+        eq(long.slice(10, 46), "abcdefghijklmnopqrstuvwxyz0123456789"),
+        eq(long.slice(3, 3), ""),
+        eq("xhé".slice(1, 3), "hé"),
+        ne(abc.slice(0, 2) + "d", "abc"),
+        ne(abc, abc),
+    ];
+    results.join("")
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(out, "ttftftfftfttttf");
+}

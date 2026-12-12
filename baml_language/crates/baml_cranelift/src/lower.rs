@@ -40,9 +40,11 @@ use bex2_abi::{
     PANIC_BIT, PREPARED_CALL_ARGS_ARG_COUNT_OFFSET, PREPARED_CALL_ARGS_ARGS_OFFSET,
     PREPARED_CALL_ARGS_SIZE, PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
     PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET, RAW_FUNCTION_ENTRY_OFFSET, RUST_INSTANCE_TYPE_TAG_OFFSET,
-    RtTrap, TAG_OBJ_CELL, TAG_OBJ_FUNCTION, TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET,
-    TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE, TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET,
-    VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_enum_tag,
+    RtTrap, SMALL_STRING_HEADER_OFFSET, SMALL_STRING_LEN_OFFSET, SMALL_STRING_SIZE,
+    STRING_BYTE_LEN_OFFSET, STRING_SLICE_BYTE_LEN_OFFSET, TAG_OBJ_CELL, TAG_OBJ_FUNCTION,
+    TAG_OBJ_STRING, TAG_OBJ_TYPE, TUPLE_DATA_OFFSET, TUPLE_LEN_OFFSET, TUPLE_SLOT_SIZE,
+    TUPLE_SLOT_VALUE_OFFSET, TYPE_ID_MASK, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET, VALUE_SIZE,
+    WORD_SIZE, instance_alloc_size, truncate_enum_tag,
 };
 use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
 use cranelift_codegen::{
@@ -2858,6 +2860,115 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_val
     }
 
+    /// String `==` decided inline where the objects allow it: the same object
+    /// is equal, two small strings compare as four words, and otherwise
+    /// different byte lengths are unequal. Only equal-length strings with at
+    /// least one non-small side call the runtime. Returns an `i8`, 1 when
+    /// equal.
+    ///
+    /// A small string's bytes past its length are always zero
+    /// (`SmallStringObject::new` and the `.rodata` writer both start from a
+    /// zeroed buffer, and the collector copies objects whole), so two small
+    /// strings are equal exactly when their 32 bytes are, ignoring the header's
+    /// flags byte.
+    fn emit_string_eq(&mut self, lv: GcVal, rv: GcVal) -> ir::Value {
+        const _: () = assert!(SMALL_STRING_SIZE == 32);
+        const _: () = assert!(SMALL_STRING_HEADER_OFFSET == 0);
+        const _: () = assert!(OBJECT_HEADER_LAYOUT_OFFSET == 0);
+        const _: () = assert!(STRING_BYTE_LEN_OFFSET == STRING_SLICE_BYTE_LEN_OFFSET);
+
+        let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
+            let (_, lp) = ns.unpack_val(lv);
+            let (_, rp) = ns.unpack_val(rv);
+            let layouts_bb = ns.create_block();
+            let small_bb = ns.create_block();
+            let lengths_bb = ns.create_block();
+            let slow_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            let merge_val = ns.append_block_param(merge_bb, types::I8);
+            let flags = MemFlagsData::trusted();
+
+            let one = ns.ins().iconst(types::I8, 1);
+            let same = ns.ins().icmp(IntCC::Equal, lp, rp);
+            ns.ins()
+                .brif(same, merge_bb, &[one.into()], layouts_bb, &[]);
+
+            ns.switch_to_block(layouts_bb);
+            let l_layout = ns.ins().load(types::I8, flags, lp, 0);
+            let r_layout = ns.ins().load(types::I8, flags, rp, 0);
+            let small = i64::from(ObjectLayout::SmallString as u8);
+            let l_small = ns.ins().icmp_imm_s(IntCC::Equal, l_layout, small);
+            let r_small = ns.ins().icmp_imm_s(IntCC::Equal, r_layout, small);
+            let both_small = ns.ins().band(l_small, r_small);
+            ns.ins().brif(both_small, small_bb, &[], lengths_bb, &[]);
+
+            // Byte lengths, compared only to rule equality out: `u8` at +2 for
+            // a small string, else the low 32 bits at +8 (all of a
+            // `StringSliceObject`'s `u32`, the low half of a `StringObject`'s
+            // `u64` on the little-endian targets packed for). Different low bits mean different lengths; equal ones
+            // go to the runtime. Both loads are inside the 32-byte object
+            // whatever its layout.
+            ns.switch_to_block(lengths_bb);
+            let mut byte_len_low = |ptr: ir::Value, is_small: ir::Value| {
+                let small_len = ns.ins().uload8(
+                    types::I32,
+                    flags,
+                    ptr,
+                    i32::try_from(SMALL_STRING_LEN_OFFSET).unwrap(),
+                );
+                let other_len = ns.ins().load(
+                    types::I32,
+                    flags,
+                    ptr,
+                    i32::try_from(STRING_BYTE_LEN_OFFSET).unwrap(),
+                );
+                ns.ins().select(is_small, small_len, other_len)
+            };
+            let l_len = byte_len_low(lp, l_small);
+            let r_len = byte_len_low(rp, r_small);
+            let zero = ns.ins().iconst(types::I8, 0);
+            let same_len = ns.ins().icmp(IntCC::Equal, l_len, r_len);
+            ns.ins()
+                .brif(same_len, slow_bb, &[], merge_bb, &[zero.into()]);
+
+            ns.switch_to_block(small_bb);
+            let mut diff = None;
+            for offset in [0, 8, 16, 24] {
+                let l = ns
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), lp, offset);
+                let r = ns
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), rp, offset);
+                let mut x = ns.ins().bxor(l, r);
+                if offset == 0 {
+                    // Layout and flags bytes: the layouts are equal, the flags
+                    // are collector state.
+                    x = ns.ins().band_imm_u(x, !0xFFFF_i64);
+                }
+                diff = Some(match diff {
+                    Some(acc) => ns.ins().bor(acc, x),
+                    None => x,
+                });
+            }
+            let eq = ns
+                .ins()
+                .icmp_imm_s(IntCC::Equal, diff.expect("four words"), 0);
+            ns.ins().jump(merge_bb, &[eq.into()]);
+            (slow_bb, merge_bb, merge_val)
+        });
+
+        self.builder.switch_to_block(slow_bb);
+        let eq = self.call_rt_scalar(
+            self.symbols.runtime.string_eq.call_target(),
+            &[RtArg::Val(lv), RtArg::Val(rv)],
+        );
+        self.builder.ins().jump(merge_bb, &[eq.into()]);
+
+        self.builder.switch_to_block(merge_bb);
+        merge_val
+    }
+
     /// Inline wait-free lowering for `PureHeapOp::ArrayAt` (`heap.array_at(arr, idx)`):
     /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
     /// negative indices against that same `len`, and returns `storage.data[resolved]` or
@@ -4173,18 +4284,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.symbols.runtime.string_concat.call_target(),
                         &[RtArg::Mutator, RtArg::Val(lv), RtArg::Val(rv)],
                     ))),
-                    BinOp::Eq => {
-                        let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
-                        Ok(LoweredVal::Bool(eq))
-                    }
+                    BinOp::Eq => Ok(LoweredVal::Bool(self.emit_string_eq(lv, rv))),
                     BinOp::Ne => {
-                        let eq = self.call_rt_scalar(
-                            self.symbols.runtime.string_eq.call_target(),
-                            &[RtArg::Val(lv), RtArg::Val(rv)],
-                        );
+                        let eq = self.emit_string_eq(lv, rv);
                         let ne = self.builder.ins().icmp_imm_s(IntCC::Equal, eq, 0);
                         Ok(LoweredVal::Bool(ne))
                     }
