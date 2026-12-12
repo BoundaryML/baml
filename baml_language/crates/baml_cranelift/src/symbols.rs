@@ -445,9 +445,9 @@ pub(crate) struct CompiledSymbols {
     pub class_symbol_data: Vec<DataId>,
     /// Exported writable `.bss` `*const EnumObject` descriptor slots parallel to `static_meta_plan.enum_symbols`.
     pub enum_symbol_data: Vec<DataId>,
-    /// Read-only relocated pointer array `__baml_class_symbol_slots` (`length == class_count`).
+    /// Read-only relocated pointer array `__baml_class_symbol_slots` (one slot per class).
     pub class_symbol_slots_data: Option<DataId>,
-    /// Read-only relocated pointer array `__baml_enum_symbol_slots` (`length == enum_count`).
+    /// Read-only relocated pointer array `__baml_enum_symbol_slots` (one slot per enum).
     pub enum_symbol_slots_data: Option<DataId>,
 
     /// Inline static `SmallStringObject` `.rodata` keyed by `reach.strings` index

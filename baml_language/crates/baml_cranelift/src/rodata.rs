@@ -116,9 +116,9 @@ pub(crate) struct StaticMetadataPlan {
     pub fn_ptrs: Vec<CraneliftFuncId>,
     /// Slot count of each [`RuntimeTable`], indexed by `RuntimeTable as usize`.
     pub table_lens: [usize; RuntimeTable::ALL.len()],
-    /// Linker-resolved `__baml_class_*` symbol name per class (length == `class_count`).
+    /// Linker-resolved `__baml_class_*` symbol name per class.
     pub class_symbols: Vec<String>,
-    /// Linker-resolved `__baml_enum_*` symbol name per enum (length == `enum_count`).
+    /// Linker-resolved `__baml_enum_*` symbol name per enum.
     pub enum_symbols: Vec<String>,
     pub class_idx: FxHashMap<TypeDefId, u32>,
     pub enum_idx: FxHashMap<TypeDefId, u32>,
