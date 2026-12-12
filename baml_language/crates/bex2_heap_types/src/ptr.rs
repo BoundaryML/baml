@@ -180,6 +180,10 @@ struct ThinArcHeader<M> {
 /// padding after the header.
 pub const THIN_ARC_BYTES_DATA_OFFSET: usize = size_of::<ThinArcHeader<usize>>();
 
+/// Byte offset of the strong count of a `ThinArc` from the pointer `into_raw`
+/// returns.
+pub const THIN_ARC_STRONG_OFFSET: usize = ::core::mem::offset_of!(ThinArcHeader<usize>, strong);
+
 #[repr(C)]
 struct ThinArcInner<T: Pointee + ?Sized> {
     header: ThinArcHeader<T::Metadata>,
