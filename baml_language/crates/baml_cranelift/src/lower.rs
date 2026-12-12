@@ -17,10 +17,10 @@ use std::{convert::Infallible, ops::ControlFlow};
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, Landing, Local,
-        LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place,
-        PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator, TyTemplate,
-        TyTemplateInterface, TypeTest, UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, IntrinsicOp,
+        Landing, Local, LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand,
+        OperandKind, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator,
+        TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -361,6 +361,13 @@ pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan 
         needs_prologue_check: any_call || has_loop,
         backedge_poll_edges,
     }
+}
+
+/// A branch target: a MIR block, or a fresh CLIF block.
+#[derive(Clone, Copy)]
+enum Edge {
+    Mir(BlockId),
+    Block(ir::Block),
 }
 
 /// Where a safepoint poll sits: the function prologue or a loop backedge.
@@ -1035,30 +1042,54 @@ mod gc_guard {
                 tid,
                 i64::from(TruncatedTypeTag::OMITTED.raw()),
             );
-            let check_bb = self.builder.create_block();
-            let false_bb = self.builder.create_block();
-            let merge_bb = self.builder.create_block();
-            self.builder.append_block_param(merge_bb, types::I8);
-            self.builder
-                .ins()
-                .brif(is_obj, check_bb, &[], false_bb, &[]);
+            self.emit_if(
+                is_obj,
+                false,
+                types::I8,
+                |ns| ns.layout_is(ptr, layout),
+                |ns| ns.ins().iconst(types::I8, 0),
+            )
+        }
 
-            self.builder.switch_to_block(check_bb);
+        /// Whether the object at `ptr` has `layout`.
+        pub(super) fn layout_is(&mut self, ptr: ir::Value, layout: ObjectLayout) -> ir::Value {
             let obj_layout = self.builder.ins().load(
                 types::I8,
                 MemFlagsData::trusted(),
                 ptr,
                 off(OBJECT_HEADER_LAYOUT_OFFSET),
             );
-            let matched =
-                self.builder
-                    .ins()
-                    .icmp_imm_s(IntCC::Equal, obj_layout, i64::from(layout as u8));
-            self.builder.ins().jump(merge_bb, &[matched.into()]);
+            self.builder
+                .ins()
+                .icmp_imm_s(IntCC::Equal, obj_layout, i64::from(layout as u8))
+        }
 
-            self.builder.switch_to_block(false_bb);
-            let zero = self.builder.ins().iconst(types::I8, 0);
-            self.builder.ins().jump(merge_bb, &[zero.into()]);
+        /// `if cond { then } else { otherwise }` as a `ty` value, with the `then`
+        /// block cold when `cold_then`.
+        pub(super) fn emit_if(
+            &mut self,
+            cond: ir::Value,
+            cold_then: bool,
+            ty: ir::Type,
+            then: impl FnOnce(&mut Self) -> ir::Value,
+            otherwise: impl FnOnce(&mut Self) -> ir::Value,
+        ) -> ir::Value {
+            let then_bb = self.builder.create_block();
+            let else_bb = self.builder.create_block();
+            let merge_bb = self.builder.create_block();
+            if cold_then {
+                self.builder.set_cold_block(then_bb);
+            }
+            self.builder.append_block_param(merge_bb, ty);
+            self.builder.ins().brif(cond, then_bb, &[], else_bb, &[]);
+
+            self.builder.switch_to_block(then_bb);
+            let v = then(self);
+            self.builder.ins().jump(merge_bb, &[v.into()]);
+
+            self.builder.switch_to_block(else_bb);
+            let v = otherwise(self);
+            self.builder.ins().jump(merge_bb, &[v.into()]);
 
             self.builder.switch_to_block(merge_bb);
             self.builder.block_params(merge_bb)[0]
@@ -1393,18 +1424,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.pack_val(h, z)
     }
 
-    fn bool_val(&mut self, b_i8_or_i64: ir::Value) -> GcVal {
-        self.scalar_val(ScalarAbi::Bool, b_i8_or_i64)
-    }
-
-    fn int_val(&mut self, n: ir::Value) -> GcVal {
-        self.scalar_val(ScalarAbi::Int, n)
-    }
-
-    fn float_val(&mut self, f: ir::Value) -> GcVal {
-        self.scalar_val(ScalarAbi::Float, f)
-    }
-
     fn scalar_val(&mut self, s: ScalarAbi, v: ir::Value) -> GcVal {
         let pay = s.box_payload(self.builder, v);
         self.ptr_val(s.tag().raw(), pay)
@@ -1456,9 +1475,9 @@ impl<'a> FuncLowerer<'a, '_> {
     fn box_lowered_val(&mut self, val: LoweredVal) -> GcVal {
         match val {
             LoweredVal::Boxed(v) => v,
-            LoweredVal::Int(n) => self.int_val(n),
-            LoweredVal::Float(f) => self.float_val(f),
-            LoweredVal::Bool(b) => self.bool_val(b),
+            LoweredVal::Int(n) => self.scalar_val(ScalarAbi::Int, n),
+            LoweredVal::Float(f) => self.scalar_val(ScalarAbi::Float, f),
+            LoweredVal::Bool(b) => self.scalar_val(ScalarAbi::Bool, b),
         }
     }
 
@@ -1828,27 +1847,33 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(cont_bb);
     }
 
-    /// Returns `(target_block, deferred_trampoline)` for edge `(cur_bb -> target_bb)`.
-    ///
-    /// When `(cur_bb, target_bb)` is a call-free loop backedge, allocates an
-    /// intermediate trampoline block without switching away from the still-unfilled
-    /// current block; the caller MUST invoke [`Self::fill_backedge_trampoline`]
-    /// immediately after emitting the current block's terminating branch.
-    fn edge_target_block(
-        &mut self,
-        cur_bb: usize,
-        target_bb: usize,
-    ) -> (ir::Block, Option<(ir::Block, ir::Block)>) {
-        let dest = self.blocks[target_bb];
-        if !self
-            .safepoints
-            .backedge_poll_edges
-            .contains(&(cur_bb, target_bb))
-        {
-            return (dest, None);
+    /// Branches on `cond` from MIR block `cur_bb`. A loop backedge to a MIR
+    /// block goes through a fresh trampoline block that polls for a safepoint
+    /// first; trampolines are filled after the branch, `then` first.
+    fn brif_edges(&mut self, cur_bb: usize, cond: ir::Value, then: Edge, otherwise: Edge) {
+        let [(then_bb, then_tramp), (else_bb, else_tramp)] = [then, otherwise].map(|edge| {
+            let target = match edge {
+                Edge::Block(bb) => return (bb, None),
+                Edge::Mir(target) => target.0,
+            };
+            let dest = self.blocks[target];
+            if self
+                .safepoints
+                .backedge_poll_edges
+                .contains(&(cur_bb, target))
+            {
+                let tramp_bb = self.builder.create_block();
+                (tramp_bb, Some((tramp_bb, dest)))
+            } else {
+                (dest, None)
+            }
+        });
+        self.builder.ins().brif(cond, then_bb, &[], else_bb, &[]);
+        for (tramp_bb, dest) in [then_tramp, else_tramp].into_iter().flatten() {
+            self.builder.switch_to_block(tramp_bb);
+            self.emit_safepoint(SafepointSite::Backedge);
+            self.builder.ins().jump(dest, &[]);
         }
-        let tramp_bb = self.builder.create_block();
-        (tramp_bb, Some((tramp_bb, dest)))
     }
 
     /// Jumps to MIR block `target`, polling for a safepoint first when the edge
@@ -1862,17 +1887,6 @@ impl<'a> FuncLowerer<'a, '_> {
             self.emit_safepoint(SafepointSite::Backedge);
         }
         self.builder.ins().jump(self.blocks[target.0], &[]);
-    }
-
-    /// Populates a deferred backedge safepoint trampoline block created by
-    /// [`Self::edge_target_block`]. Must be called only after the current block
-    /// has been terminated.
-    fn fill_backedge_trampoline(&mut self, tramp: Option<(ir::Block, ir::Block)>) {
-        if let Some((tramp_bb, dest)) = tramp {
-            self.builder.switch_to_block(tramp_bb);
-            self.emit_safepoint(SafepointSite::Backedge);
-            self.builder.ins().jump(dest, &[]);
-        }
     }
 
     /// Validates an optional MIR unwind handler block, requiring [`Landing`]
@@ -2047,7 +2061,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     .builder
                     .ins()
                     .iconst(types::I32, i64::from(*field_index));
-                self.call_rt(
+                self.call_rt_checked(
                     |r| &r.virtual_field_set,
                     &[
                         RtArg::Mutator,
@@ -2056,48 +2070,51 @@ impl<'a> FuncLowerer<'a, '_> {
                         RtArg::Raw(fidx),
                         RtArg::Val(val),
                     ],
+                    unwind,
                 );
-                self.emit_exception_check(unwind);
             }
-            StatementKind::Drop(_) | StatementKind::Nop => {}
-            StatementKind::Intrinsic { op, args } => {
-                match op {
-                    baml_bcu::mir::IntrinsicOp::Log(_) => {
-                        if let Some(first) = args.first() {
-                            let val = self.lower_operand(first, unwind)?;
-                            let _ = self.call_rt_checked(
-                                |r| &r.eprintln,
-                                &[RtArg::Mutator, RtArg::Val(val)],
-                                unwind,
-                            );
-                        }
-                    }
-                    baml_bcu::mir::IntrinsicOp::BindType { slot, .. } => {
-                        let Some(first) = args.first() else {
-                            return Err(self.unsupported(
-                                "IntrinsicOp::BindType",
-                                "BindType missing type operand",
-                            ));
-                        };
-                        let slot_idx = *slot as usize;
-                        if slot_idx >= self.type_arg_vars.len() {
-                            return Err(self.unsupported(
-                                "IntrinsicOp::BindType",
-                                format!(
-                                    "BindType slot {slot_idx} out of bounds for frame type_arity {}",
-                                    self.type_arg_vars.len()
-                                ),
-                            ));
-                        }
-                        let tval = self.lower_operand(first, unwind)?;
-                        self.def_gc_var(self.type_arg_vars[slot_idx], tval);
-                    }
-                    baml_bcu::mir::IntrinsicOp::ApplyTraceHook
-                    | baml_bcu::mir::IntrinsicOp::BuiltinTraceHook(_) => {
-                        // No-op in AOT native mode.
-                    }
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::Log(_),
+                args,
+            } => {
+                if let Some(first) = args.first() {
+                    let val = self.lower_operand(first, unwind)?;
+                    self.call_rt_checked(
+                        |r| &r.eprintln,
+                        &[RtArg::Mutator, RtArg::Val(val)],
+                        unwind,
+                    );
                 }
             }
+            StatementKind::Intrinsic {
+                op: IntrinsicOp::BindType { slot, .. },
+                args,
+            } => {
+                let Some(first) = args.first() else {
+                    return Err(
+                        self.unsupported("IntrinsicOp::BindType", "BindType missing type operand")
+                    );
+                };
+                let slot_idx = *slot as usize;
+                if slot_idx >= self.type_arg_vars.len() {
+                    return Err(self.unsupported(
+                        "IntrinsicOp::BindType",
+                        format!(
+                            "BindType slot {slot_idx} out of bounds for frame type_arity {}",
+                            self.type_arg_vars.len()
+                        ),
+                    ));
+                }
+                let tval = self.lower_operand(first, unwind)?;
+                self.def_gc_var(self.type_arg_vars[slot_idx], tval);
+            }
+            // Trace hooks are no-ops in AOT native mode.
+            StatementKind::Drop(_)
+            | StatementKind::Nop
+            | StatementKind::Intrinsic {
+                op: IntrinsicOp::ApplyTraceHook | IntrinsicOp::BuiltinTraceHook(_),
+                ..
+            } => {}
         }
         Ok(())
     }
@@ -2213,11 +2230,11 @@ impl<'a> FuncLowerer<'a, '_> {
             Constant::OmittedArg => Ok(self.omitted_val()),
             Constant::Bool(b) => {
                 let v = self.builder.ins().iconst(types::I64, i64::from(*b));
-                Ok(self.bool_val(v))
+                Ok(self.scalar_val(ScalarAbi::Bool, v))
             }
             Constant::Int(n) => {
                 let v = self.builder.ins().iconst(types::I64, *n);
-                Ok(self.int_val(v))
+                Ok(self.scalar_val(ScalarAbi::Int, v))
             }
             Constant::Float(f) => {
                 #[allow(clippy::cast_possible_wrap)]
@@ -2281,65 +2298,58 @@ impl<'a> FuncLowerer<'a, '_> {
         }
     }
 
-    /// Computes the byte offset from `base_ptr` to field `field` on an
-    /// `InstanceObject` (accounting for `generic_count`) or `TupleObject`.
-    fn compute_field_byte_offset(
+    /// Runs `f` on the address of field `field` of the object at place `base`:
+    /// an `InstanceObject` slot (after its type arguments) or a `TupleObject` slot.
+    fn with_field_addr<R>(
         &mut self,
-        base_val: GcVal,
-        base_place: &Place,
+        base: &Place,
         field: usize,
-    ) -> ir::Value {
+        unwind: Option<ValidUnwindTarget>,
+        f: impl FnOnce(&mut NoSafepoint<'a, '_>, ir::Value) -> R,
+    ) -> Result<R, UnsupportedMir> {
+        let base_val = self.read_place(base, unwind)?;
+        let tuple_off = imm(TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET);
         // Fast path: if static MIR type tells us the exact class or tuple, avoid dynamic dispatch.
-        if let Some(ty) = self.static_place_ty(base_place) {
-            match ty {
-                RuntimeTy::Class(cid, _) => {
-                    if let LocalTypeDecl::Class(cls) = &self.program.type_def(*cid).1.decl {
-                        let slot = (cls.generic_param_count as usize) + field;
-                        let off = INSTANCE_SLOTS_OFFSET + slot * VALUE_SIZE;
-                        return self.builder.ins().iconst(types::I64, imm(off));
-                    }
+        let static_off = match self.static_place_ty(base) {
+            Some(RuntimeTy::Class(cid, _)) => match &self.program.type_def(*cid).1.decl {
+                LocalTypeDecl::Class(cls) => {
+                    let slot = (cls.generic_param_count as usize) + field;
+                    Some(imm(INSTANCE_SLOTS_OFFSET + slot * VALUE_SIZE))
                 }
-                RuntimeTy::Tuple(_) => {
-                    let off = TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET;
-                    return self.builder.ins().iconst(types::I64, imm(off));
-                }
-                _ => {}
-            }
-        }
-
-        // General path: inspect ObjectHeader::layout at runtime. If `Instance`, add `instance.type_args`.
-        self.no_safepoint(|ns| {
-            let (hdr, ptr) = ns.unpack_val(base_val);
-            let is_inst = ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance);
-
-            let inst_bb = ns.create_block();
-            let other_bb = ns.create_block();
-            let merge_bb = ns.create_block();
-            ns.append_block_param(merge_bb, types::I64);
-
-            ns.ins().brif(is_inst, inst_bb, &[], other_bb, &[]);
-
-            ns.switch_to_block(inst_bb);
-            let mem = MemFlagsData::trusted();
-            let gcount16 = ns
-                .ins()
-                .load(types::I16, mem, ptr, off(INSTANCE_TYPE_ARGS_OFFSET));
-            let gcount = ns.ins().uextend(types::I64, gcount16);
-            let slot = ns.ins().iadd_imm_s(gcount, imm(field));
-            let slot_bytes = ns.ins().imul_imm_s(slot, imm(VALUE_SIZE));
-            let inst_off = ns.ins().iadd_imm_s(slot_bytes, imm(INSTANCE_SLOTS_OFFSET));
-            ns.ins().jump(merge_bb, &[inst_off.into()]);
-
-            ns.switch_to_block(other_bb);
-            let tup_off = ns.ins().iconst(
-                types::I64,
-                imm(TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET),
-            );
-            ns.ins().jump(merge_bb, &[tup_off.into()]);
-
-            ns.switch_to_block(merge_bb);
-            ns.block_params(merge_bb)[0]
-        })
+                _ => None,
+            },
+            Some(RuntimeTy::Tuple(_)) => Some(tuple_off),
+            _ => None,
+        };
+        let off = match static_off {
+            Some(off) => self.builder.ins().iconst(types::I64, off),
+            // General path: inspect ObjectHeader::layout at runtime. If `Instance`, add `instance.type_args`.
+            None => self.no_safepoint(|ns| {
+                let (hdr, ptr) = ns.unpack_val(base_val);
+                let is_inst = ns.emit_is_object_with_layout(hdr, ptr, ObjectLayout::Instance);
+                ns.emit_if(
+                    is_inst,
+                    false,
+                    types::I64,
+                    |ns| {
+                        let mem = MemFlagsData::trusted();
+                        let gcount16 =
+                            ns.ins()
+                                .load(types::I16, mem, ptr, off(INSTANCE_TYPE_ARGS_OFFSET));
+                        let gcount = ns.ins().uextend(types::I64, gcount16);
+                        let slot = ns.ins().iadd_imm_s(gcount, imm(field));
+                        let slot_bytes = ns.ins().imul_imm_s(slot, imm(VALUE_SIZE));
+                        ns.ins().iadd_imm_s(slot_bytes, imm(INSTANCE_SLOTS_OFFSET))
+                    },
+                    |ns| ns.ins().iconst(types::I64, tuple_off),
+                )
+            }),
+        };
+        Ok(self.no_safepoint(|ns| {
+            let (_, base_ptr) = ns.unpack_val(base_val);
+            let field_addr = ns.ins().iadd(base_ptr, off);
+            f(ns, field_addr)
+        }))
     }
 
     fn static_place_ty(&self, place: &Place) -> Option<&'a RuntimeTy> {
@@ -2423,13 +2433,9 @@ impl<'a> FuncLowerer<'a, '_> {
             }),
             Place::Deref(cell) => self.load_cell_value(*cell),
             Place::Field { base, field } => {
-                let base_val = self.read_place(base, unwind)?;
-                let off = self.compute_field_byte_offset(base_val, base, *field);
-                Ok(self.no_safepoint(|ns| {
-                    let (_, base_ptr) = ns.unpack_val(base_val);
-                    let field_addr = ns.ins().iadd(base_ptr, off);
-                    ns.load_value_atomic(field_addr, 0)
-                }))
+                self.with_field_addr(base, *field, unwind, |ns, addr| {
+                    ns.load_value_atomic(addr, 0)
+                })
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -2472,14 +2478,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
             let (ah, ap) = ns.unpack_val(base_val);
             let is_array = if known_list {
-                let layout = ns.ins().load(
-                    types::I8,
-                    MemFlagsData::trusted(),
-                    ap,
-                    off(OBJECT_HEADER_LAYOUT_OFFSET),
-                );
-                ns.ins()
-                    .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Array as u8))
+                ns.layout_is(ap, ObjectLayout::Array)
             } else {
                 ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array)
             };
@@ -2593,14 +2592,9 @@ impl<'a> FuncLowerer<'a, '_> {
             Place::Capture(idx) => self.store_cell_value(CellId::Capture(*idx), val),
             Place::Deref(cell) => self.store_cell_value(*cell, val),
             Place::Field { base, field } => {
-                let base_val = self.read_place(base, unwind)?;
-                let off = self.compute_field_byte_offset(base_val, base, *field);
-                self.no_safepoint(|ns| {
-                    let (_, base_ptr) = ns.unpack_val(base_val);
-                    let field_addr = ns.ins().iadd(base_ptr, off);
-                    ns.store_value_atomic(field_addr, 0, val);
-                });
-                Ok(())
+                self.with_field_addr(base, *field, unwind, |ns, addr| {
+                    ns.store_value_atomic(addr, 0, val);
+                })
             }
             Place::Index { base, index, kind } => {
                 let base_val = self.read_place(base, unwind)?;
@@ -2744,7 +2738,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     |r| &r.satisfies_bound,
                     &[RtArg::Mutator, RtArg::Val(ty_val), RtArg::Val(bound_val)],
                 );
-                self.bool_val(res_b)
+                self.scalar_val(ScalarAbi::Bool, res_b)
             }
             Rvalue::ConcatStrings(operands) => {
                 let vals = self.lower_operands(operands, unwind)?;
@@ -3407,24 +3401,27 @@ impl<'a> FuncLowerer<'a, '_> {
                                 .ins()
                                 .icmp_imm_u(IntCC::UnsignedLessThan, r, 64);
                         let shl = op == BinOp::Shl;
-                        self.emit_if_i64(
-                            in_range,
-                            false,
-                            |b| {
-                                if shl {
-                                    b.ins().ishl(l, r)
-                                } else {
-                                    b.ins().sshr(l, r)
-                                }
-                            },
-                            |b| {
-                                if shl {
-                                    b.ins().iconst(types::I64, 0)
-                                } else {
-                                    b.ins().sshr_imm_s(l, 63)
-                                }
-                            },
-                        )
+                        self.no_safepoint(|ns| {
+                            ns.emit_if(
+                                in_range,
+                                false,
+                                types::I64,
+                                |ns| {
+                                    if shl {
+                                        ns.ins().ishl(l, r)
+                                    } else {
+                                        ns.ins().sshr(l, r)
+                                    }
+                                },
+                                |ns| {
+                                    if shl {
+                                        ns.ins().iconst(types::I64, 0)
+                                    } else {
+                                        ns.ins().sshr_imm_s(l, 63)
+                                    }
+                                },
+                            )
+                        })
                     }
                     BinOp::Div | BinOp::Mod => {
                         let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
@@ -3434,18 +3431,21 @@ impl<'a> FuncLowerer<'a, '_> {
                         let is_neg1 = self.builder.ins().icmp_imm_s(IntCC::Equal, r, -1);
                         let is_ovf = self.builder.ins().band(is_min, is_neg1);
                         let div = op == BinOp::Div;
-                        self.emit_if_i64(
-                            is_ovf,
-                            true,
-                            |b| b.ins().iconst(types::I64, if div { i64::MIN } else { 0 }),
-                            |b| {
-                                if div {
-                                    b.ins().sdiv(l, r)
-                                } else {
-                                    b.ins().srem(l, r)
-                                }
-                            },
-                        )
+                        self.no_safepoint(|ns| {
+                            ns.emit_if(
+                                is_ovf,
+                                true,
+                                types::I64,
+                                |ns| ns.ins().iconst(types::I64, if div { i64::MIN } else { 0 }),
+                                |ns| {
+                                    if div {
+                                        ns.ins().sdiv(l, r)
+                                    } else {
+                                        ns.ins().srem(l, r)
+                                    }
+                                },
+                            )
+                        })
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp = self.builder.ins().icmp(int_cc(op), l, r);
@@ -3608,39 +3608,19 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(trap_bb);
         let zero = self.builder.ins().iconst(types::I64, 0);
-        self.emit_trap(trap, arg0, zero, unwind);
+        let code = self.builder.ins().iconst(types::I8, i64::from(trap as u8));
+        self.call_rt(
+            |r| &r.trap,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(code),
+                RtArg::Raw(arg0),
+                RtArg::Raw(zero),
+            ],
+        );
+        self.emit_unwind_transfer(unwind);
 
         self.builder.switch_to_block(cont_bb);
-    }
-
-    /// `if cond { then } else { otherwise }` as an `I64`, with the `then` block
-    /// cold when `cold_then`.
-    fn emit_if_i64(
-        &mut self,
-        cond: ir::Value,
-        cold_then: bool,
-        then: impl FnOnce(&mut FunctionBuilder<'a>) -> ir::Value,
-        otherwise: impl FnOnce(&mut FunctionBuilder<'a>) -> ir::Value,
-    ) -> ir::Value {
-        let then_bb = self.builder.create_block();
-        let else_bb = self.builder.create_block();
-        let merge_bb = self.builder.create_block();
-        if cold_then {
-            self.builder.set_cold_block(then_bb);
-        }
-        self.builder.append_block_param(merge_bb, types::I64);
-        self.builder.ins().brif(cond, then_bb, &[], else_bb, &[]);
-
-        self.builder.switch_to_block(then_bb);
-        let v = then(self.builder);
-        self.builder.ins().jump(merge_bb, &[v.into()]);
-
-        self.builder.switch_to_block(else_bb);
-        let v = otherwise(self.builder);
-        self.builder.ins().jump(merge_bb, &[v.into()]);
-
-        self.builder.switch_to_block(merge_bb);
-        self.builder.block_params(merge_bb)[0]
     }
 
     /// The truthiness of a boxed `Value` of unknown type as an `I8`.
@@ -3761,26 +3741,6 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             UnaryOp::Neg(other) => Err(self.unsupported("UnaryOp::Neg", format!("{other}"))),
         }
-    }
-
-    fn emit_trap(
-        &mut self,
-        trap: RtTrap,
-        arg0: ir::Value,
-        arg1: ir::Value,
-        unwind: Option<ValidUnwindTarget>,
-    ) {
-        let code = self.builder.ins().iconst(types::I8, i64::from(trap as u8));
-        self.call_rt(
-            |r| &r.trap,
-            &[
-                RtArg::Mutator,
-                RtArg::Raw(code),
-                RtArg::Raw(arg0),
-                RtArg::Raw(arg1),
-            ],
-        );
-        self.emit_unwind_transfer(unwind);
     }
 
     /// Computes the `baml_type::typetag::*` `i64` tag of any runtime `Value`.
@@ -4058,13 +4018,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 else_block,
             } => {
                 let is_true = self.eval_operand_bool_i8(condition, block_unwind)?;
-                let (then_dest, then_tramp) = self.edge_target_block(cur_bb, then_block.0);
-                let (else_dest, else_tramp) = self.edge_target_block(cur_bb, else_block.0);
-                self.builder
-                    .ins()
-                    .brif(is_true, then_dest, &[], else_dest, &[]);
-                self.fill_backedge_trampoline(then_tramp);
-                self.fill_backedge_trampoline(else_tramp);
+                let (then, otherwise) = (Edge::Mir(*then_block), Edge::Mir(*else_block));
+                self.brif_edges(cur_bb, is_true, then, otherwise);
             }
             Terminator::NarrowBind {
                 source,
@@ -4076,11 +4031,12 @@ impl<'a> FuncLowerer<'a, '_> {
                 let src_val = self.lower_operand(source, block_unwind)?;
                 let matched = self.emit_type_test_bool(src_val, test)?;
                 let bind_bb = self.builder.create_block();
-                let (else_dest, else_tramp) = self.edge_target_block(cur_bb, else_block.0);
-                self.builder
-                    .ins()
-                    .brif(matched, bind_bb, &[], else_dest, &[]);
-                self.fill_backedge_trampoline(else_tramp);
+                self.brif_edges(
+                    cur_bb,
+                    matched,
+                    Edge::Block(bind_bb),
+                    Edge::Mir(*else_block),
+                );
 
                 self.builder.switch_to_block(bind_bb);
                 self.write_local_boxed(*destination, src_val);
@@ -4104,9 +4060,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         .ins()
                         .icmp_imm_s(IntCC::Equal, disc_i64, key_i64);
                     let next_bb = self.builder.create_block();
-                    let (arm_dest, arm_tramp) = self.edge_target_block(cur_bb, target_bb.0);
-                    self.builder.ins().brif(eq, arm_dest, &[], next_bb, &[]);
-                    self.fill_backedge_trampoline(arm_tramp);
+                    self.brif_edges(cur_bb, eq, Edge::Mir(target_bb), Edge::Block(next_bb));
                     self.builder.switch_to_block(next_bb);
                 }
                 self.jump_edge(cur_bb, *otherwise);
@@ -5502,7 +5456,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         Some(&a) => a,
                         None => {
                             let z = self.builder.ins().iconst(types::I64, 0);
-                            self.int_val(z)
+                            self.scalar_val(ScalarAbi::Int, z)
                         }
                     }),
                     Opnd::TypeArg | Opnd::LateTypeArg => match type_args.first() {
