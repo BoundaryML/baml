@@ -563,7 +563,17 @@ fn enc_dmb_ishld() -> u32 {
     0xD50339BF
 }
 
-fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -> u32 {
+/// `LD<op>` / `SWP` with acquire and release semantics (the `AL` form), or
+/// only one of them when `flags` asks for an acquire-only (`A`, bit 22 clear)
+/// or release-only (`L`, bit 23 clear) read-modify-write.
+fn enc_acq_rel(
+    ty: Type,
+    op: AtomicRMWOp,
+    rs: Reg,
+    rt: Writable<Reg>,
+    rn: Reg,
+    flags: MemFlagsData,
+) -> u32 {
     assert!(machreg_to_gpr(rt.to_reg()) != 31);
     let sz = match ty {
         I64 => 0b11,
@@ -587,7 +597,13 @@ fn enc_acq_rel(ty: Type, op: AtomicRMWOp, rs: Reg, rt: Writable<Reg>, rn: Reg) -
         AtomicRMWOp::Umin => 0b111,
         AtomicRMWOp::Swp => 0b000,
     };
-    0b00_111_000_111_00000_0_000_00_00000_00000
+    let ordering = match (flags.acquire(), flags.release()) {
+        (true, false) => 0b10 << 22,
+        (false, true) => 0b01 << 22,
+        _ => 0b11 << 22,
+    };
+    0b00_111_000_001_00000_0_000_00_00000_00000
+        | ordering
         | (sz << 30)
         | (machreg_to_gpr(rs) << 16)
         | bit15 << 15
@@ -1539,7 +1555,7 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_acq_rel(ty, op, rs, rt, rn));
+                sink.put4(enc_acq_rel(ty, op, rs, rt, rn, flags));
             }
             &Inst::AtomicRMWLoop { ty, op, flags, .. } => {
                 /* Emit this:
@@ -1919,7 +1935,12 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_cas(size, rd, rt, rn));
+                let mut word = enc_cas(size, rd, rt, rn);
+                if flags.acquire() && !flags.release() {
+                    // `CASA`: clear o0 (bit 15), the release half.
+                    word &= !(1 << 15);
+                }
+                sink.put4(word);
             }
             Inst::AtomicCAS128 { args } => {
                 let &AtomicCAS128Args {
@@ -2317,6 +2338,10 @@ impl MachInstEmit for Inst {
             }
             &Inst::Fence {} => {
                 sink.put4(enc_dmb_ish()); // dmb ish
+            }
+            &Inst::PrfmPstl1Keep { rn } => {
+                // PRFM (immediate), unsigned offset 0, prfop PSTL1KEEP (0b10000).
+                sink.put4(0xF980_0000 | (machreg_to_gpr(rn) << 5) | 0b10000);
             }
             &Inst::Csdb {} => {
                 sink.put4(0xd503229f);

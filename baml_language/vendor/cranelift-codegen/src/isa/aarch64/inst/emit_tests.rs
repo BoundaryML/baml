@@ -7394,6 +7394,30 @@ fn test_aarch64_binemit() {
     ));
     insns.push((
         Inst::AtomicRMW {
+            ty: I8,
+            op: AtomicRMWOp::Set,
+            rs: xreg(1),
+            rt: writable_xreg(2),
+            rn: xreg(3),
+            flags: MemFlagsData::trusted().with_acquire(true),
+        },
+        "6230A138",
+        "ldsetab w1, w2, [x3]",
+    ));
+    insns.push((
+        Inst::AtomicRMW {
+            ty: I8,
+            op: AtomicRMWOp::Clr,
+            rs: xreg(1),
+            rt: writable_xreg(2),
+            rn: xreg(3),
+            flags: MemFlagsData::trusted().with_release(true),
+        },
+        "62106138",
+        "ldclrlb w1, w2, [x3]",
+    ));
+    insns.push((
+        Inst::AtomicRMW {
             ty: I16,
             op: AtomicRMWOp::Add,
             rs: xreg(4),
@@ -7827,6 +7851,18 @@ fn test_aarch64_binemit() {
     ));
     insns.push((
         Inst::AtomicCAS {
+            rd: writable_xreg(28),
+            rs: xreg(28),
+            rt: xreg(20),
+            rn: xreg(10),
+            ty: I8,
+            flags: MemFlagsData::trusted().with_acquire(true),
+        },
+        "547DFC08",
+        "casab w28, w28, w20, [x10]",
+    ));
+    insns.push((
+        Inst::AtomicCAS {
             rd: writable_xreg(2),
             rs: xreg(2),
             rt: xreg(19),
@@ -8046,6 +8082,11 @@ fn test_aarch64_binemit() {
     ));
 
     insns.push((Inst::Fence {}, "BF3B03D5", "dmb ish"));
+    insns.push((
+        Inst::PrfmPstl1Keep { rn: xreg(3) },
+        "700080F9",
+        "prfm pstl1keep, [x3]",
+    ));
 
     let flags = settings::Flags::new(settings::builder());
     let isa_flags = aarch64::settings::Flags::new(&flags, &aarch64::settings::builder());

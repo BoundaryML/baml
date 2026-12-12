@@ -443,6 +443,10 @@
        ;; ish".  This instruction is sequentially consistent.
        (Fence)
 
+       ;; `prfm pstl1keep, [rn]`: prefetch the line at `rn` into L1 for a store.
+       (PrfmPstl1Keep
+        (rn Reg))
+
        ;; Consumption of speculative data barrier.
        (Csdb)
 
@@ -3448,6 +3452,11 @@
 (decl aarch64_fence () SideEffectNoResult)
 (rule (aarch64_fence)
       (SideEffectNoResult.Inst (MInst.Fence)))
+
+;; Helper for generating `prfm pstl1keep` instructions.
+(decl aarch64_prfm_pstl1keep (Reg) SideEffectNoResult)
+(rule (aarch64_prfm_pstl1keep rn)
+      (SideEffectNoResult.Inst (MInst.PrfmPstl1Keep rn)))
 
 ;; Helper for generating `csdb` instructions.
 (decl csdb () SideEffectNoResult)
