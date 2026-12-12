@@ -155,7 +155,11 @@ function renderQuiz(slot, page) {
   // Redraw whichever copy of this quiz is on screen now (the reader may have left and come back).
   const remount = () => {
     const live = [...document.querySelectorAll("[data-quiz]")].find((n) => n.dataset.key === key && n.isConnected);
-    if (live && live !== slot) renderQuiz(live, page);
+    if (!live || live === slot) return;
+    const draft = live.querySelector("textarea.answer")?.value; // keep what the reader has typed since
+    renderQuiz(live, page);
+    const ta = live.querySelector("textarea.answer");
+    if (ta && draft != null) ta.value = draft;
   };
   const kind = { mc: "Pick one", order: "Put in order", text: "Explain it" }[q.type];
   slot.className = `quiz ${state.done ? "solved" : ""}`;
@@ -252,6 +256,8 @@ function cleanGrade(g) {
   if (!g || typeof g !== "object") return null;
   const text = (v) => (typeof v === "string" ? v : "");
   const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  // A list field that is present but is not a list of strings means the reply is malformed: reject it whole.
+  if (["right", "missing", "misconceptions"].some((k) => g[k] != null && !(Array.isArray(g[k]) && g[k].every((x) => typeof x === "string")))) return null;
   const score = Number.isInteger(g.score) && g.score >= 0 && g.score <= 100 ? g.score : null;
   const verdict = ["correct", "partial", "incorrect"].includes(g.verdict) && score !== null ? g.verdict : "unparsed";
   const out = { verdict, score, feedback: text(g.feedback), right: list(g.right), missing: list(g.missing), misconceptions: list(g.misconceptions), model_answer: text(g.model_answer), code_notes: text(g.code_notes) };
@@ -309,7 +315,7 @@ function renderText(main, q, state, finish, remount) {
       $(".result", main).innerHTML = html;
       status.textContent = "";
       // Only a well-formed verdict with a score in range can complete the quiz or award XP.
-      if (g.score !== null && (g.verdict === "correct" || g.score >= 70)) finish(Math.round(g.score / 4));
+      if (g.verdict !== "unparsed" && (g.verdict === "correct" || g.score >= 70)) finish(Math.round(g.score / 4));
       else save();
       if (!main.isConnected) remount();
     } catch (err) {

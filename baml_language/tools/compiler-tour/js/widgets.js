@@ -296,7 +296,7 @@ WIDGETS.lab = (el, d) => {
   tabs.className = "tabs";
   tabs.innerHTML = views.map((v) => `<button data-v="${v}">${LAB_VIEWS[v]}</button>`).join("");
   head.append(tabs);
-  body.innerHTML = `<input class="w-input" spellcheck="false" aria-label="Expression" maxlength="120"><div class="w-row" style="margin-top:10px"></div><div class="view" style="margin-top:14px"></div>`;
+  body.innerHTML = `<input class="w-input" spellcheck="false" aria-label="Expression" maxlength="120"><div class="w-label lab-cut" hidden style="margin-top:6px">The pasted text was cut to the 120-character limit.</div><div class="w-row" style="margin-top:10px"></div><div class="view" style="margin-top:14px"></div>`;
   const input = body.querySelector("input");
   const opts = body.querySelector(".w-row");
   const view = body.querySelector(".view");
@@ -384,7 +384,19 @@ WIDGETS.lab = (el, d) => {
     }
   };
   tabs.onclick = (e) => e.target.dataset.v && ((cur = e.target.dataset.v), (pc = 0), draw());
-  input.oninput = () => ((labEdited = true), (pc = 0), draw());
+  const cut = body.querySelector(".lab-cut");
+  let pasteCut = false;
+  input.onpaste = (e) => {
+    const kept = input.value.length - (input.selectionEnd - input.selectionStart);
+    pasteCut = (e.clipboardData?.getData("text") || "").length > 120 - kept;
+  };
+  input.oninput = () => {
+    cut.hidden = !pasteCut;
+    pasteCut = false;
+    labEdited = true;
+    pc = 0;
+    draw();
+  };
   draw();
 };
 

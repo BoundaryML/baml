@@ -311,12 +311,12 @@ textarea.answer { width: 100%; min-height: 110px; padding: 12px; border: 1px sol
 .track .fill.warm { background: var(--warn); } .track .fill.end { background: var(--good); }
 @media (max-width: 820px) { .lane { grid-template-columns: 1fr; gap: 4px; } }
 
-.sched { position: relative; height: 356px; }
+.sched { position: relative; height: 432px; }
 .sched h6, .rn h6, .binmap h6 { margin: 0; font: 500 10.5px var(--mono); letter-spacing: 0.05em; text-transform: uppercase; color: var(--fg-3); }
-.wk { position: absolute; top: 0; width: calc(33.333% - 12px); height: 284px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); padding: 8px; }
+.wk { position: absolute; top: 0; width: calc(33.333% - 12px); height: 360px; border: 1px solid var(--line); border-radius: 8px; background: var(--bg-2); padding: 8px; }
 .wk .cpu { margin-top: 8px; height: 32px; border: 1px dashed var(--line-2); border-radius: 6px; font: 10px var(--mono); color: var(--fg-3); text-align: right; padding: 2px 6px; }
 .wk .dq { position: absolute; left: 8px; right: 8px; bottom: 6px; font: 10px/1.5 var(--mono); color: var(--fg-3); text-align: right; }
-.io { position: absolute; left: 6px; right: 6px; top: 294px; height: 58px; border: 1px dashed var(--line-2); border-radius: 8px; padding: 6px 8px; }
+.io { position: absolute; left: 6px; right: 6px; top: 370px; height: 58px; border: 1px dashed var(--line-2); border-radius: 8px; padding: 6px 8px; }
 .tok { position: absolute; height: 24px; border: 1px solid var(--line-2); border-radius: 6px; background: var(--bg); font: 12px/22px var(--mono); padding: 0 8px; overflow: hidden; transition: left 0.5s ease, top 0.5s ease, width 0.5s ease, opacity 0.4s, background 0.3s; z-index: 1; }
 .tok b { position: relative; z-index: 1; font-weight: 500; } .tok i { position: absolute; left: 0; top: 0; bottom: 0; background: var(--bg-3); transition: width 0.5s linear; }
 .tok.run { border-color: var(--accent); } .tok.run i { background: var(--accent-bg); }

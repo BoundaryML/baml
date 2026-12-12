@@ -85,7 +85,7 @@ export function registerAnimated(WIDGETS, { shell, stepper, timers }) {
       for (const t of tasks) {
         const n = t.el;
         const inIo = t.state === "io";
-        const top = t.state === "run" || t.state === "done" ? 34 : inIo ? 318 : 82 + t.k * 28;
+        const top = t.state === "run" || t.state === "done" ? 34 : inIo ? 394 : 82 + t.k * 28;
         n.style.top = `${top}px`;
         n.style.left = inIo ? `calc(${io.indexOf(t)} * 25% + 14px)` : `calc(${t.w} * 33.333% + 14px)`;
         n.style.width = inIo ? "calc(25% - 28px)" : "calc(33.333% - 28px)";
