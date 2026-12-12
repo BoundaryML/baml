@@ -153,7 +153,7 @@ const fn options(opt_level: OptLevel, profile: RuntimeProfile, emit_clif: bool) 
 /// Packs root function `entry_fn` alone, as `display_name`.
 fn single(program: &LinkedMirProgram, entry_fn: &str, display_name: &str) -> PackMode {
     PackMode::Single {
-        func_index: root_index(program, entry_fn),
+        func: find_root_func(program, entry_fn),
         display_name: display_name.to_string(),
     }
 }
@@ -164,23 +164,12 @@ fn subcommands(program: &LinkedMirProgram, commands: &[(&str, &str)]) -> PackMod
         commands
             .iter()
             .map(|&(entry_fn, name)| PackTargetSpec {
-                func_index: root_index(program, entry_fn),
+                func: find_root_func(program, entry_fn),
                 display_name: name.to_string(),
                 subcommand_name: name.to_string(),
             })
             .collect(),
     )
-}
-
-/// The index of root function `entry_fn` among the root package's roots.
-fn root_index(program: &LinkedMirProgram, entry_fn: &str) -> u32 {
-    let fid = find_root_func(program, entry_fn);
-    let index = CompileRoots::root_package(program)
-        .funcs
-        .iter()
-        .position(|&f| f == fid)
-        .unwrap_or_else(|| panic!("`{entry_fn}` in roots"));
-    u32::try_from(index).expect("func_index fits u32")
 }
 
 /// Compiles the root package of `program` for the host, packed as `pack`.
@@ -911,7 +900,7 @@ function f3(m: Mode) -> int throws never {
     let program = link_single_package(src, OptLevel::Two);
     let roots = CompileRoots::root_package(&program);
     let pack = PackMode::Single {
-        func_index: 0,
+        func: roots.funcs[0],
         display_name: "det".to_string(),
     };
     let target = TargetTriple::host();

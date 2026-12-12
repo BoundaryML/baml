@@ -513,7 +513,7 @@ impl PackArgs {
         if let Some(target) = self.target.as_deref() {
             let resolved = resolve_one_native(&callables, target)?;
             let mode = baml_cranelift::PackMode::Single {
-                func_index: 0,
+                func: resolved.func_id,
                 display_name: resolved.display_name.clone(),
             };
             return Ok((mode, vec![resolved]));
@@ -529,7 +529,7 @@ impl PackArgs {
                 );
             };
             let mode = baml_cranelift::PackMode::Single {
-                func_index: 0,
+                func: resolved.func_id,
                 display_name: resolved.display_name.clone(),
             };
             return Ok((mode, vec![resolved]));
@@ -546,9 +546,8 @@ impl PackArgs {
         )?;
         let specs = resolved
             .iter()
-            .enumerate()
-            .map(|(idx, r)| baml_cranelift::PackTargetSpec {
-                func_index: u32::try_from(idx).expect("target count fits u32"),
+            .map(|r| baml_cranelift::PackTargetSpec {
+                func: r.func_id,
                 display_name: r.display_name.clone(),
                 subcommand_name: r.subcommand_name.clone(),
             })
@@ -1741,7 +1740,7 @@ function main() -> int { add(1, 2) }
         let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
         assert!(matches!(
             mode,
-            baml_cranelift::PackMode::Single { func_index: 0, .. }
+            baml_cranelift::PackMode::Single { func, .. } if func == targets[0].func_id
         ));
         assert_eq!(targets.len(), 1);
         assert_eq!(targets[0].display_name, "main");
@@ -1753,9 +1752,9 @@ function main() -> int { add(1, 2) }
             panic!("expected PackMode::Subcommands");
         };
         assert_eq!(specs.len(), 2);
-        assert_eq!(specs[0].func_index, 0);
+        assert_eq!(specs[0].func, targets[0].func_id);
         assert_eq!(specs[0].subcommand_name, "add");
-        assert_eq!(specs[1].func_index, 1);
+        assert_eq!(specs[1].func, targets[1].func_id);
         assert_eq!(specs[1].subcommand_name, "mul");
         assert_eq!(targets.len(), 2);
 

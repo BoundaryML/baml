@@ -65,11 +65,8 @@ impl CompileRoots {
 /// CLI entrypoint dispatch configuration embedded into `baml_pack_dispatch`.
 #[derive(Debug, Clone)]
 pub enum PackMode {
-    /// Single-entrypoint packed executable targeting `ExportTable::funcs[func_index]`.
-    Single {
-        func_index: u32,
-        display_name: String,
-    },
+    /// Single-entrypoint packed executable running root `func`.
+    Single { func: FuncId, display_name: String },
     /// Multi-subcommand packed executable dispatching on `argv[1]`.
     Subcommands(Vec<PackTargetSpec>),
 }
@@ -77,7 +74,8 @@ pub enum PackMode {
 /// One subcommand target in [`PackMode::Subcommands`].
 #[derive(Debug, Clone)]
 pub struct PackTargetSpec {
-    pub func_index: u32,
+    /// The root function the subcommand runs.
+    pub func: FuncId,
     pub display_name: String,
     pub subcommand_name: String,
 }
@@ -436,7 +434,7 @@ mod tests {
         assert_eq!(roots.funcs, vec![FuncId::new(0)]);
 
         let pack = PackMode::Single {
-            func_index: 0,
+            func: FuncId::new(0),
             display_name: "answer".to_string(),
         };
         let target = TargetTriple::host();
@@ -472,9 +470,9 @@ mod tests {
             );
         }
 
-        // Also verify out-of-bounds PackMode::func_index is rejected cleanly.
+        // Also verify a pack target that is not a compile root is rejected cleanly.
         let bad_pack = PackMode::Single {
-            func_index: 99,
+            func: FuncId::new(99),
             display_name: "oob".to_string(),
         };
         let err = compile(
@@ -484,7 +482,7 @@ mod tests {
             &TargetTriple::host(),
             &CompileOptions::default(),
         )
-        .expect_err("out-of-bounds pack func_index should error");
+        .expect_err("a pack target outside the roots should error");
         assert!(matches!(err, CompileError::Module(_)));
     }
 

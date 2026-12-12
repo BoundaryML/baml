@@ -1090,7 +1090,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
     emit_static_fn_ptrs(module, symbols)?;
     emit_bss_pointer_tables(module, symbols)?;
 
-    let (exported_func_count, export_patches) =
+    let (exported_funcs, export_patches) =
         emit_export_table(module, &mut raw_bytes, program, roots, reach, symbols)?;
     emit_static_runtime_tables(module, symbols, &export_patches)?;
 
@@ -1099,7 +1099,7 @@ pub(crate) fn emit_all_rodata<M: Module>(
         &mut raw_bytes,
         program,
         pack,
-        exported_func_count,
+        &exported_funcs,
         symbols,
     )?;
     emit_global_count(module, program, symbols)?;
@@ -1276,7 +1276,7 @@ fn emit_export_table<M: Module>(
     roots: &CompileRoots,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
-) -> EmitResult<(usize, Vec<PendingExportPatch>)> {
+) -> EmitResult<(Vec<FuncId>, Vec<PendingExportPatch>)> {
     type F = ExportedFunc;
     type P = ExportedParam;
     type Ty = ExportedType;
@@ -1285,7 +1285,7 @@ fn emit_export_table<M: Module>(
     table.write_u32(at!(ExportTable, version), EXPORT_TABLE_VERSION);
     let mut patches: Vec<PendingExportPatch> = Vec::new();
 
-    // 1. Exported functions (preserve exact `roots.funcs` order so `PackMode::func_index` matches!).
+    // 1. Exported functions, in `roots.funcs` order.
     let exported_funcs: Vec<_> = roots
         .funcs
         .iter()
@@ -1425,7 +1425,7 @@ fn emit_export_table<M: Module>(
     }
 
     table.define(module, symbols.export_table_data, 8)?;
-    Ok((exported_funcs.len(), patches))
+    Ok((exported_funcs, patches))
 }
 
 /// Emits `baml_pack_dispatch` (`PackDispatch` + `PackTarget[]`).
@@ -1434,41 +1434,43 @@ fn emit_pack_dispatch<M: Module>(
     raw_bytes: &mut RawBytesPool,
     program: &LinkedMirProgram,
     pack: Option<&PackMode>,
-    exported_func_count: usize,
+    exported_funcs: &[FuncId],
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
     type D = PackDispatch;
     type T = PackTarget;
     let root_pkg_name = program.package(program.root_package).display_name.as_str();
+    // The export-table index of the packed root `func`.
+    let export_index = |func: FuncId, target: &str| {
+        exported_funcs
+            .iter()
+            .position(|&exported| exported == func)
+            .ok_or_else(|| {
+                CompileError::Module(format!(
+                    "PackMode target `{target}` runs {func:?}, which is not an exported root (exported functions: {})",
+                    exported_funcs.len()
+                ))
+            })
+    };
     // `(mode, program name, (subcommand, export index) per target)`.
-    let (mode, program_name, targets): (u32, &str, Vec<(&str, u32)>) = match pack {
+    let (mode, program_name, targets): (u32, &str, Vec<(&str, usize)>) = match pack {
         None => (PACK_MODE_LIBRARY, root_pkg_name, Vec::new()),
-        Some(PackMode::Single {
-            func_index,
+        Some(PackMode::Single { func, display_name }) => (
+            PACK_MODE_SINGLE,
             display_name,
-        }) => {
-            if (*func_index as usize) >= exported_func_count {
-                return Err(CompileError::Module(format!(
-                    "PackMode::Single func_index {func_index} out of bounds (exported functions: {exported_func_count})"
-                )));
-            }
-            (PACK_MODE_SINGLE, display_name, vec![("", *func_index)])
-        }
-        Some(PackMode::Subcommands(specs)) => {
-            for spec in specs {
-                if (spec.func_index as usize) >= exported_func_count {
-                    return Err(CompileError::Module(format!(
-                        "PackMode::Subcommands `{}` func_index {} out of bounds (exported functions: {exported_func_count})",
-                        spec.subcommand_name, spec.func_index
-                    )));
-                }
-            }
-            let targets = specs
+            vec![("", export_index(*func, display_name)?)],
+        ),
+        Some(PackMode::Subcommands(specs)) => (
+            PACK_MODE_SUBCOMMANDS,
+            root_pkg_name,
+            specs
                 .iter()
-                .map(|spec| (spec.subcommand_name.as_str(), spec.func_index))
-                .collect();
-            (PACK_MODE_SUBCOMMANDS, root_pkg_name, targets)
-        }
+                .map(|spec| {
+                    let index = export_index(spec.func, &spec.subcommand_name)?;
+                    Ok((spec.subcommand_name.as_str(), index))
+                })
+                .collect::<EmitResult<_>>()?,
+        ),
     };
 
     let mut w = StructWriter::array::<D>(1);
@@ -1491,7 +1493,7 @@ fn emit_pack_dispatch<M: Module>(
                 at!(T, i, subcommand_len),
                 subcommand,
             )?;
-            tw.write_usize(at!(T, i, func_index), func_index as usize);
+            tw.write_usize(at!(T, i, func_index), func_index);
         }
         tw.define(module, t_did, 8)?;
         w.write_data_ptr(at!(D, targets_ptr), t_did);
