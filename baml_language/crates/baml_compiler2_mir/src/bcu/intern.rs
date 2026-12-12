@@ -3,7 +3,7 @@
 
 use baml_base::{FileId, Name, SourceFile, SourceRoot, Span};
 use baml_bcu::{
-    BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, LocalClassDecl, LocalClassField,
+    BcuFileId, BcuModule, BcuSpan, FuncId, FuncKey, GlobalId, Id, LocalClassDecl, LocalClassField,
     LocalEnumDecl, LocalEnumVariant, LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod,
     TypeDefId, TypeDefRef, mir as bcu_mir,
 };
@@ -135,31 +135,45 @@ impl DeltaRemap {
     }
 
     pub(super) fn type_def(&self, id: TypeDefId) -> TypeDefId {
-        let idx = id.as_usize();
-        if idx < self.base.types {
-            id
-        } else {
-            self.types[idx - self.base.types]
-        }
+        shifted(self.base.types, &self.types, id)
     }
 
     pub(super) fn global(&self, id: GlobalId) -> GlobalId {
-        let idx = id.as_usize();
-        if idx < self.base.globals {
-            id
-        } else {
-            self.globals[idx - self.base.globals]
-        }
+        shifted(self.base.globals, &self.globals, id)
     }
 
     pub(super) fn func(&self, id: FuncId) -> FuncId {
-        let idx = id.as_usize();
-        if idx < self.base.funcs {
-            id
-        } else {
-            self.funcs[idx - self.base.funcs]
-        }
+        shifted(self.base.funcs, &self.funcs, id)
     }
+}
+
+/// `id` itself below `base`, else the main interner's id `table` records for it.
+fn shifted<K>(base: usize, table: &[Id<K>], id: Id<K>) -> Id<K> {
+    id.as_usize()
+        .checked_sub(base)
+        .map_or(id, |offset| table[offset])
+}
+
+/// Intern each of a worker's `items` (the ones it assigned ids `expected(0..)`
+/// to) into the main interner, in order; also whether every id came out as
+/// the worker's.
+fn replay<T, I: PartialEq>(
+    items: Vec<T>,
+    expected: impl Fn(usize) -> I,
+    mut intern: impl FnMut(T) -> I,
+) -> (Vec<I>, bool) {
+    let mut same = true;
+    let mapped = items
+        .into_iter()
+        .enumerate()
+        .map(|(offset, item)| {
+            let expected = expected(offset);
+            let mapped = intern(item);
+            same &= mapped == expected;
+            mapped
+        })
+        .collect();
+    (mapped, same)
 }
 
 /// Deterministic, local-first symbol interner for lowering one package into a
@@ -606,52 +620,27 @@ impl<'db> ModuleInterner<'db> {
             };
         }
 
-        let mut is_identity = true;
-
-        let mut deps = Vec::with_capacity(delta.deps.len());
-        for (offset, dep_root) in delta.deps.into_iter().enumerate() {
-            let expected = DepSlot::of_dependency_index(base.deps + offset);
-            let mapped = self.deps.slot(self.db, dep_root);
-            if mapped != expected {
-                is_identity = false;
-            }
-            deps.push(mapped);
-        }
-
-        let mut files = Vec::with_capacity(delta.extra_files.len());
-        for (offset, sf) in delta.extra_files.into_iter().enumerate() {
-            let expected =
-                BcuFileId::new(u32::try_from(base.files + offset).expect("files fit u32"));
-            let mapped = self.intern_file(sf);
-            if mapped != expected {
-                is_identity = false;
-            }
-            files.push(mapped);
-        }
-
-        let mut types_identity = true;
-        let mut types = Vec::with_capacity(delta.type_imports.len());
-        for (offset, decl) in delta.type_imports.into_iter().enumerate() {
-            let expected =
-                TypeDefId::new(u32::try_from(base.types + offset).expect("type_defs fit u32"));
-            let mapped = self.intern_type_def(&decl);
-            if mapped != expected {
-                is_identity = false;
-                types_identity = false;
-            }
-            types.push(mapped);
-        }
-
-        let mut globals = Vec::with_capacity(delta.global_imports.len());
-        for (offset, decl) in delta.global_imports.into_iter().enumerate() {
-            let expected =
-                GlobalId::new(u32::try_from(base.globals + offset).expect("globals fit u32"));
-            let mapped = self.intern_global_decl(&decl);
-            if mapped != expected {
-                is_identity = false;
-            }
-            globals.push(mapped);
-        }
+        let (deps, deps_identity) = replay(
+            delta.deps,
+            |offset| DepSlot::of_dependency_index(base.deps + offset),
+            |dep_root| self.deps.slot(self.db, dep_root),
+        );
+        let (files, files_identity) = replay(
+            delta.extra_files,
+            |offset| BcuFileId::new(u32::try_from(base.files + offset).expect("files fit u32")),
+            |sf| self.intern_file(sf),
+        );
+        let (types, types_identity) = replay(
+            delta.type_imports,
+            |offset| TypeDefId::new(u32::try_from(base.types + offset).expect("type_defs fit u32")),
+            |decl| self.intern_type_def(&decl),
+        );
+        let (globals, globals_identity) = replay(
+            delta.global_imports,
+            |offset| GlobalId::new(u32::try_from(base.globals + offset).expect("globals fit u32")),
+            |decl| self.intern_global_decl(&decl),
+        );
+        let is_identity = deps_identity && files_identity && types_identity && globals_identity;
 
         let mut remap = DeltaRemap {
             base,
