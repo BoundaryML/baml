@@ -45,14 +45,16 @@ use bex2_heap_types::{
 use crate::{
     json::{
         DecodeErr, FastDecodeErr, FastSerializeErr, JsonNode, JsonReadOpts, JsonTy, JsonWriteOpts,
-        SerializeErr, alloc_typed_map, alloc_typed_tuple_from_roots,
+        SerializeErr, TapeRef, alloc_typed_map, alloc_typed_tuple_from_roots,
         check_map_key_type_serializable, empty_value_for_ty, encode_map_key_str,
         extract_decode_error_instance, field_json_key, json_alias_head, parse_json_map_key,
-        parse_json_node_depth_fast, parse_json_node_fast, rank_union_candidates, realize_json_ty,
-        realize_json_ty_to_type_ptr, store_class_type_args, throw_json_decode_error,
-        throw_json_parse_error, throw_json_serialization_error, ty_accepts_null, ty_is_null,
-        validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast, write_value_json,
+        parse_json_node_depth_fast, parse_json_node_fast, put_json_tape, rank_union_candidates,
+        realize_json_ty, realize_json_ty_to_type_ptr, store_class_type_args, take_json_tape,
+        throw_json_decode_error, throw_json_parse_error, throw_json_serialization_error,
+        ty_accepts_null, ty_is_null, validate_indent, value_to_json_node_depth_fast,
+        value_to_json_node_fast, write_value_json,
     },
+    json_text::Tape,
     ops::{
         DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
@@ -4997,12 +4999,44 @@ fn start_json_parse_from_node_owned(
             step.write_done(Value::NULL)
         }
         Err(FastDecodeErr::NeedsResumable) => {
-            let mark = w.root_mark();
-            let pool = RootPool::new(w);
-            let driver = DriverState::JsonDecode(JsonDecodeDriver::new(node, owned_ty, opts));
-            start_driver(w, &pool, mark, driver, step)
+            start_json_decode_driver(w, node, owned_ty, opts, step)
         }
     }
+}
+
+/// Decodes a parsed [`Tape`] by the fast path, handing the hook driver an
+/// owned copy of the document only when a `FromJson` hook is reached.
+fn start_json_parse_from_tape(
+    w: &mut OSWorker,
+    tape: &Tape,
+    owned_ty: OwnedJsonTy,
+    opts: JsonReadOpts,
+    step: &mut HookStepOut,
+) -> u8 {
+    let root = TapeRef::root(tape);
+    match unsafe { parse_json_node_fast(w, root, owned_ty.as_borrowed(), opts) } {
+        Ok(val) => step.write_done(val),
+        Err(FastDecodeErr::Decode(err)) => {
+            throw_json_decode_error(w, &err);
+            step.write_done(Value::NULL)
+        }
+        Err(FastDecodeErr::NeedsResumable) => {
+            start_json_decode_driver(w, root.to_node(), owned_ty, opts, step)
+        }
+    }
+}
+
+fn start_json_decode_driver(
+    w: &mut OSWorker,
+    node: JsonNode,
+    owned_ty: OwnedJsonTy,
+    opts: JsonReadOpts,
+    step: &mut HookStepOut,
+) -> u8 {
+    let mark = w.root_mark();
+    let pool = RootPool::new(w);
+    let driver = DriverState::JsonDecode(JsonDecodeDriver::new(node, owned_ty, opts));
+    start_driver(w, &pool, mark, driver, step)
 }
 
 /// Starts a resumable JSON decode from an already-parsed [`serde_json::Value`] (used by `cli_entry`).
@@ -5033,6 +5067,15 @@ pub(crate) unsafe fn start_json_parse_from_str(
     step: &mut HookStepOut,
 ) -> u8 {
     let owned_ty = OwnedJsonTy::from_ptr(ty);
+    // `raw` points into the heap, so the tape is read whole before anything is
+    // allocated; the decode then reads only the tape.
+    let mut tape = take_json_tape();
+    if tape.parse(raw) {
+        let res = start_json_parse_from_tape(w, &tape, owned_ty, opts, step);
+        put_json_tape(tape);
+        return res;
+    }
+    put_json_tape(tape);
     let serde_val: serde_json::Value = match serde_json::from_str(raw) {
         Ok(n) => n,
         Err(e) => {
@@ -5062,30 +5105,15 @@ pub unsafe extern "C" fn baml_rt_json_parse_start(
     let w = unsafe { &mut *worker };
     let step = unsafe { init_step_out(step) };
     let json_str = value_from_parts(json_hdr, json_pay);
-    let owned_ty = OwnedJsonTy::from_ptr(ty);
     let Some(raw) = (unsafe { read_str(json_str) }) else {
         throw_json_parse_error(w, "expected string input");
         return step.write_done(Value::NULL);
-    };
-    let serde_val: serde_json::Value = match serde_json::from_str(raw) {
-        Ok(n) => n,
-        Err(e) => {
-            throw_json_parse_error(w, &format!("invalid JSON: {e}"));
-            return step.write_done(Value::NULL);
-        }
-    };
-    let json_node = match JsonNode::from_serde(serde_val) {
-        Ok(n) => n,
-        Err(msg) => {
-            throw_json_parse_error(w, &msg);
-            return step.write_done(Value::NULL);
-        }
     };
     let opts = JsonReadOpts {
         aliased: aliased != 0,
         skip_top_custom_hook: false,
     };
-    start_json_parse_from_node_owned(w, json_node, owned_ty, opts, step)
+    unsafe { start_json_parse_from_str(w, raw, ty, opts, step) }
 }
 
 #[unsafe(no_mangle)]

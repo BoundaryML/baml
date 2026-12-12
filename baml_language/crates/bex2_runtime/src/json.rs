@@ -21,6 +21,7 @@ use bex2_heap_types::{
 use num_bigint::BigInt;
 
 use crate::{
+    json_text::{Tape, TapeNode},
     ops::{
         HookKind, MAX_RECURSION_DEPTH, alloc_num_bigint, array_push, bigint_to_num,
         lookup_class_hook, map_set, read_str, sentinel_type_ptr_for_realized,
@@ -364,24 +365,6 @@ impl JsonNode {
         }
     }
 
-    pub(crate) fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(i) => Some(*i),
-            Self::BigInt(bi) => i64::try_from(bi).ok(),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Float(f) => Some(*f),
-            #[allow(clippy::cast_precision_loss)]
-            Self::Int(i) => Some(*i as f64),
-            Self::BigInt(bi) => bi.to_string().parse::<f64>().ok(),
-            _ => None,
-        }
-    }
-
     pub(crate) fn as_str(&self) -> Option<&str> {
         match self {
             Self::String(s) => Some(s.as_str()),
@@ -397,18 +380,391 @@ impl JsonNode {
         let pos = entries.iter().rposition(|(k, _)| k == key)?;
         Some(entries.remove(pos).1)
     }
+}
 
-    pub(crate) fn summary(&self) -> String {
-        match self {
-            Self::Null => "null".to_owned(),
-            Self::Bool(b) => b.to_string(),
-            Self::Int(i) => i.to_string(),
-            Self::BigInt(bi) => bi.to_string(),
-            Self::Float(f) => f.to_string(),
-            Self::String(s) => format!("{s:?}"),
-            Self::Array(_) => "array".to_owned(),
-            Self::Object(_) => "object".to_owned(),
+/// A JSON number as the decoder reads it.
+#[derive(Clone, Copy)]
+pub(crate) enum JsonNum<'a> {
+    Int(i64),
+    BigInt(&'a BigInt),
+    Float(f64),
+}
+
+/// One JSON value the typed decoder reads: a [`JsonNode`] (the hook driver's
+/// owned tree) or a [`TapeRef`] (text parsed by [`Tape`]). Both read the same:
+/// an object's `get` finds the value a repeated key ends with.
+pub(crate) trait JsonSrc<'a>: Copy {
+    type Items: Iterator<Item = Self>;
+    type Members: Iterator<Item = (&'a str, Self)>;
+
+    fn kind(self) -> JsonKind;
+    fn number(self) -> Option<JsonNum<'a>>;
+    fn as_bool(self) -> Option<bool>;
+    fn as_str(self) -> Option<&'a str>;
+    /// An array's length and elements.
+    fn items(self) -> Option<(usize, Self::Items)>;
+    /// An object's member count and members (key, value), in order.
+    fn members(self) -> Option<(usize, Self::Members)>;
+    /// An object's value under `key`.
+    fn get(self, key: &str) -> Option<Self>;
+    /// Builds the dynamic `json` value (`NB-41`, `NB-24`).
+    fn to_baml_json(self, w: &mut OSWorker) -> Value;
+
+    fn is_null(self) -> bool {
+        self.kind() == JsonKind::Null
+    }
+
+    fn as_i64(self) -> Option<i64> {
+        match self.number()? {
+            JsonNum::Int(i) => Some(i),
+            JsonNum::BigInt(bi) => i64::try_from(bi).ok(),
+            JsonNum::Float(_) => None,
         }
+    }
+
+    fn as_f64(self) -> Option<f64> {
+        match self.number()? {
+            JsonNum::Float(f) => Some(f),
+            #[allow(clippy::cast_precision_loss)]
+            JsonNum::Int(i) => Some(i as f64),
+            JsonNum::BigInt(bi) => bi.to_string().parse::<f64>().ok(),
+        }
+    }
+
+    /// The value as error messages show it.
+    fn summary(self) -> String {
+        match self.kind() {
+            JsonKind::Null => "null".to_owned(),
+            JsonKind::Bool => self.as_bool().unwrap_or_default().to_string(),
+            JsonKind::Number => match self.number() {
+                Some(JsonNum::Int(i)) => i.to_string(),
+                Some(JsonNum::BigInt(bi)) => bi.to_string(),
+                Some(JsonNum::Float(f)) => f.to_string(),
+                None => String::new(),
+            },
+            JsonKind::String => format!("{:?}", self.as_str().unwrap_or_default()),
+            JsonKind::Array => "array".to_owned(),
+            JsonKind::Object => "object".to_owned(),
+        }
+    }
+}
+
+impl<'a> JsonSrc<'a> for &'a JsonNode {
+    type Items = std::slice::Iter<'a, JsonNode>;
+    type Members = std::iter::Map<
+        std::slice::Iter<'a, (String, JsonNode)>,
+        fn(&'a (String, JsonNode)) -> (&'a str, &'a JsonNode),
+    >;
+
+    fn kind(self) -> JsonKind {
+        match self {
+            JsonNode::Null => JsonKind::Null,
+            JsonNode::Bool(_) => JsonKind::Bool,
+            JsonNode::Int(_) | JsonNode::BigInt(_) | JsonNode::Float(_) => JsonKind::Number,
+            JsonNode::String(_) => JsonKind::String,
+            JsonNode::Array(_) => JsonKind::Array,
+            JsonNode::Object(_) => JsonKind::Object,
+        }
+    }
+
+    fn number(self) -> Option<JsonNum<'a>> {
+        match self {
+            JsonNode::Int(i) => Some(JsonNum::Int(*i)),
+            JsonNode::BigInt(bi) => Some(JsonNum::BigInt(bi)),
+            JsonNode::Float(f) => Some(JsonNum::Float(*f)),
+            _ => None,
+        }
+    }
+
+    fn as_bool(self) -> Option<bool> {
+        JsonNode::as_bool(self)
+    }
+
+    fn as_str(self) -> Option<&'a str> {
+        JsonNode::as_str(self)
+    }
+
+    fn items(self) -> Option<(usize, Self::Items)> {
+        match self {
+            JsonNode::Array(items) => Some((items.len(), items.iter())),
+            _ => None,
+        }
+    }
+
+    fn members(self) -> Option<(usize, Self::Members)> {
+        match self {
+            JsonNode::Object(entries) => {
+                Some((entries.len(), entries.iter().map(|(k, v)| (k.as_str(), v))))
+            }
+            _ => None,
+        }
+    }
+
+    fn get(self, key: &str) -> Option<Self> {
+        match self {
+            JsonNode::Object(entries) => JsonNode::object_get(entries, key),
+            _ => None,
+        }
+    }
+
+    fn to_baml_json(self, w: &mut OSWorker) -> Value {
+        JsonNode::to_baml_json(self, w)
+    }
+}
+
+thread_local! {
+    /// Reused tape for `decode`, so a call does not grow fresh buffers.
+    static JSON_TAPE: std::cell::Cell<Tape> = const { std::cell::Cell::new(Tape::new()) };
+}
+
+/// Largest tape kept for the next call; a bigger one is freed.
+const JSON_TAPE_KEEP_NODES: usize = 1 << 16;
+
+/// The thread's tape, empty or holding the last document. A nested call
+/// gets a fresh one.
+pub(crate) fn take_json_tape() -> Tape {
+    JSON_TAPE.with(std::cell::Cell::take)
+}
+
+/// Returns a tape from [`take_json_tape`] for the next call.
+pub(crate) fn put_json_tape(tape: Tape) {
+    if tape.nodes.capacity() <= JSON_TAPE_KEEP_NODES && tape.text.capacity() <= JSON_TEXT_BUF_KEEP {
+        JSON_TAPE.with(|t| t.set(tape));
+    }
+}
+
+/// A node of a [`Tape`].
+#[derive(Clone, Copy)]
+pub(crate) struct TapeRef<'a> {
+    tape: &'a Tape,
+    idx: u32,
+}
+
+impl<'a> TapeRef<'a> {
+    pub(crate) const fn root(tape: &'a Tape) -> Self {
+        Self { tape, idx: 0 }
+    }
+
+    fn node(self) -> TapeNode {
+        self.tape.nodes[self.idx as usize]
+    }
+
+    /// The index after this node's subtree.
+    fn end(self) -> u32 {
+        match self.node() {
+            TapeNode::Array { end, .. } | TapeNode::Object { end, .. } => end,
+            _ => self.idx + 1,
+        }
+    }
+
+    /// Converts this subtree into the hook driver's owned [`JsonNode`].
+    pub(crate) fn to_node(self) -> JsonNode {
+        match self.node() {
+            TapeNode::Null => JsonNode::Null,
+            TapeNode::Bool(b) => JsonNode::Bool(b),
+            TapeNode::Int(i) => JsonNode::Int(i),
+            TapeNode::BigInt(n) => JsonNode::BigInt(self.tape.bigints[n as usize].clone()),
+            TapeNode::Float(f) => JsonNode::Float(f),
+            TapeNode::Str { start, len } => {
+                JsonNode::String(self.tape.str_at(start, len).to_owned())
+            }
+            TapeNode::Array { .. } => JsonNode::Array(
+                self.items()
+                    .map(|(_, items)| items.map(Self::to_node).collect())
+                    .unwrap_or_default(),
+            ),
+            TapeNode::Object { .. } => JsonNode::Object(
+                self.members()
+                    .map(|(_, entries)| entries.map(|(k, v)| (k.to_owned(), v.to_node())).collect())
+                    .unwrap_or_default(),
+            ),
+        }
+    }
+
+    fn to_baml_json_with_ty(self, w: &mut OSWorker, json_ty: ThinPtr<TypeObject>) -> Value {
+        match self.node() {
+            TapeNode::Null => Value::NULL,
+            TapeNode::Bool(b) => Value::boolean(b),
+            TapeNode::Int(i) => Value::int(i),
+            TapeNode::BigInt(n) => alloc_num_bigint(w, &self.tape.bigints[n as usize]),
+            TapeNode::Float(f) => Value::float(f),
+            TapeNode::Str { start, len } => w.alloc_string_val(self.tape.str_at(start, len)),
+            TapeNode::Array { len, .. } => {
+                let mark = w.root_mark();
+                let arr = w.alloc_array_val(len as usize, json_ty);
+                let r_arr = w.push_root(arr);
+                for item in TapeItems::new(self) {
+                    let elem = item.to_baml_json_with_ty(w, json_ty);
+                    let cur_arr = w.get_root(r_arr);
+                    unsafe { array_push(w, cur_arr, elem) };
+                }
+                let out = w.get_root(r_arr);
+                w.pop_roots_to(mark);
+                out
+            }
+            TapeNode::Object { len, .. } => {
+                let mark = w.root_mark();
+                let str_ty = w.sentinels().string_type;
+                let map = w.alloc_map_val(len as usize, str_ty, json_ty);
+                let r_map = w.push_root(map);
+                for (k, v) in TapeMembers::new(self) {
+                    let key = w.alloc_string_val(k);
+                    let r_key = w.push_root(key);
+                    let val = v.to_baml_json_with_ty(w, json_ty);
+                    let cur_map = w.get_root(r_map);
+                    let cur_key = w.get_root(r_key);
+                    unsafe { map_set(w, cur_map, cur_key, val) };
+                    w.pop_roots_to(r_map + 1);
+                }
+                let out = w.get_root(r_map);
+                w.pop_roots_to(mark);
+                out
+            }
+        }
+    }
+}
+
+/// The elements of a tape array.
+pub(crate) struct TapeItems<'a> {
+    tape: &'a Tape,
+    next: u32,
+    left: u32,
+}
+
+impl<'a> TapeItems<'a> {
+    fn new(array: TapeRef<'a>) -> Self {
+        let left = match array.node() {
+            TapeNode::Array { len, .. } => len,
+            _ => 0,
+        };
+        Self {
+            tape: array.tape,
+            next: array.idx + 1,
+            left,
+        }
+    }
+}
+
+impl<'a> Iterator for TapeItems<'a> {
+    type Item = TapeRef<'a>;
+
+    fn next(&mut self) -> Option<TapeRef<'a>> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let item = TapeRef {
+            tape: self.tape,
+            idx: self.next,
+        };
+        self.next = item.end();
+        Some(item)
+    }
+}
+
+/// The members (key, value) of a tape object.
+pub(crate) struct TapeMembers<'a> {
+    tape: &'a Tape,
+    next: u32,
+    left: u32,
+}
+
+impl<'a> TapeMembers<'a> {
+    fn new(object: TapeRef<'a>) -> Self {
+        let left = match object.node() {
+            TapeNode::Object { len, .. } => len,
+            _ => 0,
+        };
+        Self {
+            tape: object.tape,
+            next: object.idx + 1,
+            left,
+        }
+    }
+}
+
+impl<'a> Iterator for TapeMembers<'a> {
+    type Item = (&'a str, TapeRef<'a>);
+
+    fn next(&mut self) -> Option<(&'a str, TapeRef<'a>)> {
+        if self.left == 0 {
+            return None;
+        }
+        self.left -= 1;
+        let TapeNode::Str { start, len } = self.tape.nodes[self.next as usize] else {
+            unreachable!("an object entry starts with its key");
+        };
+        let value = TapeRef {
+            tape: self.tape,
+            idx: self.next + 1,
+        };
+        self.next = value.end();
+        Some((self.tape.str_at(start, len), value))
+    }
+}
+
+impl<'a> JsonSrc<'a> for TapeRef<'a> {
+    type Items = TapeItems<'a>;
+    type Members = TapeMembers<'a>;
+
+    fn kind(self) -> JsonKind {
+        match self.node() {
+            TapeNode::Null => JsonKind::Null,
+            TapeNode::Bool(_) => JsonKind::Bool,
+            TapeNode::Int(_) | TapeNode::BigInt(_) | TapeNode::Float(_) => JsonKind::Number,
+            TapeNode::Str { .. } => JsonKind::String,
+            TapeNode::Array { .. } => JsonKind::Array,
+            TapeNode::Object { .. } => JsonKind::Object,
+        }
+    }
+
+    fn number(self) -> Option<JsonNum<'a>> {
+        match self.node() {
+            TapeNode::Int(i) => Some(JsonNum::Int(i)),
+            TapeNode::BigInt(n) => Some(JsonNum::BigInt(&self.tape.bigints[n as usize])),
+            TapeNode::Float(f) => Some(JsonNum::Float(f)),
+            _ => None,
+        }
+    }
+
+    fn as_bool(self) -> Option<bool> {
+        match self.node() {
+            TapeNode::Bool(b) => Some(b),
+            _ => None,
+        }
+    }
+
+    fn as_str(self) -> Option<&'a str> {
+        match self.node() {
+            TapeNode::Str { start, len } => Some(self.tape.str_at(start, len)),
+            _ => None,
+        }
+    }
+
+    fn items(self) -> Option<(usize, TapeItems<'a>)> {
+        match self.node() {
+            TapeNode::Array { len, .. } => Some((len as usize, TapeItems::new(self))),
+            _ => None,
+        }
+    }
+
+    fn members(self) -> Option<(usize, TapeMembers<'a>)> {
+        match self.node() {
+            TapeNode::Object { len, .. } => Some((len as usize, TapeMembers::new(self))),
+            _ => None,
+        }
+    }
+
+    /// Objects on a tape never repeat a key, so the first match is the only one.
+    fn get(self, key: &str) -> Option<Self> {
+        TapeMembers::new(self)
+            .find(|&(k, _)| k == key)
+            .map(|(_, v)| v)
+    }
+
+    fn to_baml_json(self, w: &mut OSWorker) -> Value {
+        let json_ty = dynamic_json_elem_type(w);
+        self.to_baml_json_with_ty(w, json_ty)
     }
 }
 
@@ -929,26 +1285,13 @@ pub(crate) fn store_class_type_args(
 // ============================================================================
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum JsonKind {
+pub(crate) enum JsonKind {
     Null,
     Bool,
     Number,
     String,
     Array,
     Object,
-}
-
-impl JsonKind {
-    const fn of(node: &JsonNode) -> Self {
-        match node {
-            JsonNode::Null => Self::Null,
-            JsonNode::Bool(_) => Self::Bool,
-            JsonNode::Int(_) | JsonNode::BigInt(_) | JsonNode::Float(_) => Self::Number,
-            JsonNode::String(_) => Self::String,
-            JsonNode::Array(_) => Self::Array,
-            JsonNode::Object(_) => Self::Object,
-        }
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -1057,10 +1400,10 @@ const fn best_fit(a: UnionFit, b: UnionFit) -> UnionFit {
     }
 }
 
-fn matched_object_keys(
+fn matched_object_keys<'a, N: JsonSrc<'a>>(
     w: &OSWorker,
     ty: &RealizedTy<TypeHead>,
-    entries: &[(String, JsonNode)],
+    node: N,
     aliased: bool,
     within: &mut Vec<usize>,
 ) -> usize {
@@ -1068,7 +1411,7 @@ fn matched_object_keys(
         return 0;
     }
     match ty {
-        RealizedTy::Map { .. } => entries.len(),
+        RealizedTy::Map { .. } => node.members().map_or(0, |(len, _)| len),
         RealizedTy::Class(head, _) => {
             let cls_ref = unsafe { head.declaration().cast::<ClassObject>().as_ref() };
             let mut count = 0usize;
@@ -1077,7 +1420,7 @@ fn matched_object_keys(
                     continue;
                 }
                 let key = field_json_key(field, aliased);
-                if JsonNode::object_get(entries, key).is_some() {
+                if node.get(key).is_some() {
                     count += 1;
                 }
             }
@@ -1085,7 +1428,7 @@ fn matched_object_keys(
         }
         RealizedTy::Union(members) => members
             .iter()
-            .map(|m| matched_object_keys(w, m, entries, aliased, within))
+            .map(|m| matched_object_keys(w, m, node, aliased, within))
             .max()
             .unwrap_or(0),
         RealizedTy::TypeAlias(head) => {
@@ -1095,7 +1438,7 @@ fn matched_object_keys(
             }
             let alias = unsafe { head.declaration().cast::<TypeAliasObject>().as_ref() };
             within.push(addr);
-            let n = matched_object_keys(w, &alias.definition, entries, aliased, within);
+            let n = matched_object_keys(w, &alias.definition, node, aliased, within);
             within.pop();
             n
         }
@@ -1105,18 +1448,14 @@ fn matched_object_keys(
 
 /// Filters and ranks union member indices best-first (stable descending, preserving
 /// declaration order on ties), mirroring `bex_vm/src/package_baml/json/union.rs`.
-pub(crate) fn rank_union_candidates(
+pub(crate) fn rank_union_candidates<'a, N: JsonSrc<'a>>(
     w: &OSWorker,
-    node: &JsonNode,
+    node: N,
     members: &[JsonTy<'_>],
     type_args: &[RealizedTy<TypeHead>],
     aliased: bool,
 ) -> Vec<usize> {
-    let kind = JsonKind::of(node);
-    let obj_entries = match node {
-        JsonNode::Object(e) => Some(e.as_slice()),
-        _ => None,
-    };
+    let kind = node.kind();
     let mut ranked: Vec<(usize, u64)> = Vec::with_capacity(members.len());
     let mut within = Vec::new();
     for (idx, &m) in members.iter().enumerate() {
@@ -1130,9 +1469,11 @@ pub(crate) fn rank_union_candidates(
             UnionFit::Rank(r) => 1 + u64::from(r),
             UnionFit::Keys => {
                 within.clear();
-                1 + obj_entries.map_or(0, |e| {
-                    matched_object_keys(w, &realized, e, aliased, &mut within) as u64
-                })
+                1 + if kind == JsonKind::Object {
+                    matched_object_keys(w, &realized, node, aliased, &mut within) as u64
+                } else {
+                    0
+                }
             }
         };
         ranked.push((idx, score));
@@ -1147,9 +1488,9 @@ pub(crate) fn rank_union_candidates(
 
 /// Fast-path typed decode of a [`JsonNode`]; bails with [`FastDecodeErr::NeedsResumable`]
 /// on the first encountered custom `FromJson` hook.
-pub(crate) unsafe fn parse_json_node_fast(
+pub(crate) unsafe fn parse_json_node_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     ty: JsonTy<'_>,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
@@ -1200,7 +1541,7 @@ pub unsafe fn parse_json_value_structural(
 
 /// Parses a signed decimal integer string into a `BigInt`, enforcing
 /// `baml_type::MAX_BIGINT_DECIMAL_DIGITS` and `baml_type::MAX_BIGINT_BITS`.
-fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
+pub(crate) fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
     let (negative, digits) = match text.as_bytes().first() {
         Some(b'-') => (true, &text[1..]),
         Some(b'+') => (false, &text[1..]),
@@ -1217,18 +1558,18 @@ fn parse_decimal_bigint(text: &str) -> Option<BigInt> {
     (value.bits() <= baml_type::MAX_BIGINT_BITS).then_some(value)
 }
 
-pub(crate) fn decode_bigint_node(node: &JsonNode) -> Option<BigInt> {
-    match node {
-        JsonNode::Int(i) => Some(BigInt::from(*i)),
-        JsonNode::BigInt(bi) => Some(bi.clone()),
-        JsonNode::String(s) => parse_decimal_bigint(s),
-        _ => None,
+pub(crate) fn decode_bigint_node<'a, N: JsonSrc<'a>>(node: N) -> Option<BigInt> {
+    match node.number() {
+        Some(JsonNum::Int(i)) => Some(BigInt::from(i)),
+        Some(JsonNum::BigInt(bi)) => Some(bi.clone()),
+        Some(JsonNum::Float(_)) => None,
+        None => node.as_str().and_then(parse_decimal_bigint),
     }
 }
 
-pub(crate) fn decode_literal_value(
+pub(crate) fn decode_literal_value<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     lit: &Literal,
 ) -> Result<Value, DecodeErr> {
     match lit {
@@ -1277,9 +1618,9 @@ pub(crate) fn decode_literal_value(
     }
 }
 
-unsafe fn decode_class_fast(
+unsafe fn decode_class_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     class: ThinPtr<ClassObject>,
     child_type_args: &[RealizedTy<TypeHead>],
     depth: usize,
@@ -1301,14 +1642,14 @@ unsafe fn decode_class_fast(
         .into());
     }
 
-    let JsonNode::Object(obj_entries) = node else {
+    if node.kind() != JsonKind::Object {
         return Err(DecodeErr::new(format!(
             "expected JSON object for class `{}`, got {}",
             &**cls_ref.name(),
             node.summary()
         ))
         .into());
-    };
+    }
 
     let ta_count = usize::from(*cls_ref.type_args());
     let fields = cls_ref.fields();
@@ -1348,7 +1689,7 @@ unsafe fn decode_class_fast(
         }
 
         let lookup_name = field_json_key(field, opts.aliased);
-        let field_val = if let Some(field_node) = JsonNode::object_get(obj_entries, lookup_name) {
+        let field_val = if let Some(field_node) = node.get(lookup_name) {
             match unsafe {
                 parse_json_node_depth_fast(
                     worker,
@@ -1394,28 +1735,28 @@ unsafe fn decode_class_fast(
     Ok(out)
 }
 
-unsafe fn decode_array_fast(
+unsafe fn decode_array_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     elem_ty: JsonTy<'_>,
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
-    let JsonNode::Array(items) = node else {
+    let Some((len, items)) = node.items() else {
         return Err(DecodeErr::new(format!("expected JSON array, got {}", node.summary())).into());
     };
 
     let mark = worker.root_mark();
     let elem_ty_ptr = realize_json_ty_to_type_ptr(worker, elem_ty, type_args);
-    let arr = worker.alloc_array_val(items.len(), elem_ty_ptr);
+    let arr = worker.alloc_array_val(len, elem_ty_ptr);
     let r_arr = worker.push_root(arr);
     let child_opts = JsonReadOpts {
         aliased: opts.aliased,
         skip_top_custom_hook: false,
     };
 
-    for (i, item) in items.iter().enumerate() {
+    for (i, item) in items.enumerate() {
         let elem = match unsafe {
             parse_json_node_depth_fast(worker, item, elem_ty, type_args, depth + 1, child_opts)
         } {
@@ -1438,16 +1779,16 @@ unsafe fn decode_array_fast(
     Ok(out)
 }
 
-unsafe fn decode_map_fast(
+unsafe fn decode_map_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     key_ty: JsonTy<'_>,
     val_ty: JsonTy<'_>,
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
-    let JsonNode::Object(entries) = node else {
+    let Some((len, entries)) = node.members() else {
         return Err(DecodeErr::new(format!(
             "expected JSON object for map, got {}",
             node.summary()
@@ -1456,7 +1797,7 @@ unsafe fn decode_map_fast(
     };
 
     let mark = worker.root_mark();
-    let map = alloc_typed_map(worker, entries.len(), key_ty, val_ty, type_args);
+    let map = alloc_typed_map(worker, len, key_ty, val_ty, type_args);
     let r_map = worker.push_root(map);
     let child_opts = JsonReadOpts {
         aliased: opts.aliased,
@@ -1504,26 +1845,26 @@ unsafe fn decode_map_fast(
     Ok(out)
 }
 
-unsafe fn decode_tuple_fast(
+unsafe fn decode_tuple_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     elem_tys: &[JsonTy<'_>],
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
     opts: JsonReadOpts,
 ) -> Result<Value, FastDecodeErr> {
-    let JsonNode::Array(items) = node else {
+    let Some((len, items)) = node.items() else {
         return Err(DecodeErr::new(format!(
             "expected JSON array for tuple, got {}",
             node.summary()
         ))
         .into());
     };
-    if items.len() != elem_tys.len() {
+    if len != elem_tys.len() {
         return Err(DecodeErr::new(format!(
             "tuple length mismatch: expected {}, got {}",
             elem_tys.len(),
-            items.len()
+            len
         ))
         .into());
     }
@@ -1533,7 +1874,7 @@ unsafe fn decode_tuple_fast(
         skip_top_custom_hook: false,
     };
     let mut elem_roots = Vec::with_capacity(elem_tys.len());
-    for (i, (item, &elem_ty)) in items.iter().zip(elem_tys.iter()).enumerate() {
+    for (i, (item, &elem_ty)) in items.zip(elem_tys.iter()).enumerate() {
         let v = match unsafe {
             parse_json_node_depth_fast(worker, item, elem_ty, type_args, depth + 1, child_opts)
         } {
@@ -1556,9 +1897,9 @@ unsafe fn decode_tuple_fast(
     Ok(tup)
 }
 
-unsafe fn decode_union_fast(
+unsafe fn decode_union_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     members: &[JsonTy<'_>],
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
@@ -1609,9 +1950,9 @@ unsafe fn decode_union_fast(
     .into())
 }
 
-pub(crate) unsafe fn parse_json_node_depth_fast(
+pub(crate) unsafe fn parse_json_node_depth_fast<'a, N: JsonSrc<'a>>(
     worker: &mut OSWorker,
-    node: &JsonNode,
+    node: N,
     ty: JsonTy<'_>,
     type_args: &[RealizedTy<TypeHead>],
     depth: usize,
@@ -1626,19 +1967,22 @@ pub(crate) unsafe fn parse_json_node_depth_fast(
         JsonTy::Realized(rty) => match rty {
             RealizedTy::Unknown => Ok(node.to_baml_json(worker)),
             RealizedTy::Never => Err(DecodeErr::new("cannot parse value of type `never`").into()),
-            RealizedTy::Null => match node {
-                JsonNode::Null => Ok(Value::NULL),
-                _ => Err(DecodeErr::new(format!("expected `null`, got {}", node.summary())).into()),
-            },
+            RealizedTy::Null => {
+                if node.is_null() {
+                    Ok(Value::NULL)
+                } else {
+                    Err(DecodeErr::new(format!("expected `null`, got {}", node.summary())).into())
+                }
+            }
             RealizedTy::Bool => match node.as_bool() {
                 Some(b) => Ok(Value::boolean(b)),
                 None => {
                     Err(DecodeErr::new(format!("expected `bool`, got {}", node.summary())).into())
                 }
             },
-            RealizedTy::Int => match node {
-                JsonNode::Int(i) => Ok(Value::int(*i)),
-                JsonNode::BigInt(bi) => i64::try_from(bi).map(Value::int).map_err(|_| {
+            RealizedTy::Int => match node.number() {
+                Some(JsonNum::Int(i)) => Ok(Value::int(i)),
+                Some(JsonNum::BigInt(bi)) => i64::try_from(bi).map(Value::int).map_err(|_| {
                     DecodeErr::new(format!("expected 64-bit integer, got {}", node.summary()))
                         .into()
                 }),
@@ -1740,19 +2084,22 @@ pub(crate) unsafe fn parse_json_node_depth_fast(
         JsonTy::Template(tt) => match tt {
             TyTemplate::Unknown => Ok(node.to_baml_json(worker)),
             TyTemplate::Never => Err(DecodeErr::new("cannot parse value of type `never`").into()),
-            TyTemplate::Null => match node {
-                JsonNode::Null => Ok(Value::NULL),
-                _ => Err(DecodeErr::new(format!("expected `null`, got {}", node.summary())).into()),
-            },
+            TyTemplate::Null => {
+                if node.is_null() {
+                    Ok(Value::NULL)
+                } else {
+                    Err(DecodeErr::new(format!("expected `null`, got {}", node.summary())).into())
+                }
+            }
             TyTemplate::Bool => match node.as_bool() {
                 Some(b) => Ok(Value::boolean(b)),
                 None => {
                     Err(DecodeErr::new(format!("expected `bool`, got {}", node.summary())).into())
                 }
             },
-            TyTemplate::Int => match node {
-                JsonNode::Int(i) => Ok(Value::int(*i)),
-                JsonNode::BigInt(bi) => i64::try_from(bi).map(Value::int).map_err(|_| {
+            TyTemplate::Int => match node.number() {
+                Some(JsonNum::Int(i)) => Ok(Value::int(i)),
+                Some(JsonNum::BigInt(bi)) => i64::try_from(bi).map(Value::int).map_err(|_| {
                     DecodeErr::new(format!("expected 64-bit integer, got {}", node.summary()))
                         .into()
                 }),
