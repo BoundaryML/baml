@@ -5,11 +5,11 @@
 //! `baml_compiler2_mir::optimize`, plus linear-block chain merging and
 //! uncaptured-cell demotion.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, convert::Infallible, ops::ControlFlow};
 
 use baml_bcu::mir::{
-    BasicBlock, BlockId, CellId, Local, MirFunctionBody, Operand, Place, Rvalue, Statement,
-    StatementKind, Terminator,
+    BasicBlock, BlockId, CellId, Local, LocalUse, MirFunctionBody, MirVisitor, Operand, Place,
+    PlaceUse, Rvalue, Statement, StatementKind, Terminator,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -209,193 +209,32 @@ pub(crate) fn merge_linear_blocks(body: &mut MirFunctionBody) {
 /// `Operand` (projection bases, index locals, deref locals, and direct `Place`
 /// rvalues such as `Len(local)`). A constant cannot replace these reads.
 fn collect_place_bound_locals(body: &MirFunctionBody) -> FxHashSet<Local> {
-    fn scan_place(p: &Place, set: &mut FxHashSet<Local>) {
-        match p {
-            Place::Local(_) | Place::Capture(_) => {}
-            Place::Deref(cell) => set.extend(cell.local()),
-            Place::Field { base, .. } => {
-                if let Place::Local(l) = base.as_ref() {
-                    set.insert(*l);
-                }
-                scan_place(base, set);
+    struct PlaceBound(FxHashSet<Local>);
+
+    impl MirVisitor<'_> for PlaceBound {
+        fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
+            if matches!(
+                use_,
+                LocalUse::Index
+                    | LocalUse::Base(_)
+                    | LocalUse::Whole(PlaceUse::Read | PlaceUse::Drop)
+            ) {
+                self.0.insert(*local);
             }
-            Place::Index { base, index, .. } => {
-                set.insert(*index);
-                if let Place::Local(l) = base.as_ref() {
-                    set.insert(*l);
-                }
-                scan_place(base, set);
-            }
+            ControlFlow::Continue(())
         }
     }
 
-    fn scan_place_read(p: &Place, set: &mut FxHashSet<Local>) {
-        if let Place::Local(local) = p {
-            set.insert(*local);
-        }
-        scan_place(p, set);
-    }
-
-    fn scan_operand(op: &Operand, set: &mut FxHashSet<Local>) {
-        match op {
-            Operand::Copy(p) | Operand::Move(p) => scan_place(p, set),
-            Operand::Constant(_) => {}
-        }
-    }
-
-    fn scan_rvalue(rv: &Rvalue, set: &mut FxHashSet<Local>) {
-        match rv {
-            Rvalue::Use(op)
-            | Rvalue::Narrow(op)
-            | Rvalue::Widen(op)
-            | Rvalue::UnaryOp { operand: op, .. }
-            | Rvalue::Convert { operand: op, .. }
-            | Rvalue::IsType { operand: op, .. }
-            | Rvalue::IsTypeTag { operand: op, .. }
-            | Rvalue::SatisfiesBound { ty: op, .. }
-            | Rvalue::MakeBoundMethod { receiver: op, .. }
-            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-            | Rvalue::VirtualFieldAccess { receiver: op, .. }
-            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => scan_operand(op, set),
-            Rvalue::BinaryOp { left, right, .. } => {
-                scan_operand(left, set);
-                scan_operand(right, set);
-            }
-            Rvalue::Array(_, elems)
-            | Rvalue::ConcatStrings(elems)
-            | Rvalue::Aggregate { fields: elems, .. }
-            | Rvalue::MakeClosure {
-                captures: elems, ..
-            }
-            | Rvalue::MakeVirtualFunction {
-                type_args: elems, ..
-            } => {
-                for e in elems {
-                    scan_operand(e, set);
-                }
-            }
-            Rvalue::Map(_, _, entries) => {
-                for (k, v) in entries {
-                    scan_operand(k, set);
-                    scan_operand(v, set);
-                }
-            }
-            Rvalue::Heap { args, .. } => {
-                for a in args {
-                    scan_operand(a, set);
-                }
-            }
-            Rvalue::Discriminant(p)
-            | Rvalue::TypeTag(p)
-            | Rvalue::Len(p)
-            | Rvalue::IsOmitted(p)
-            | Rvalue::Take(p) => scan_place_read(p, set),
-            Rvalue::Uint8Array(_)
-            | Rvalue::LoadType { .. }
-            | Rvalue::TraceHookSettings { .. }
-            | Rvalue::CurrentPackage
-            | Rvalue::MakeGenericFunction { .. } => {}
-        }
-    }
-
-    let mut set = FxHashSet::default();
+    let mut bound = PlaceBound(FxHashSet::default());
     for block in &body.blocks {
         for stmt in &block.statements {
-            match &stmt.kind {
-                StatementKind::Assign { destination, value } => {
-                    scan_place(destination, &mut set);
-                    scan_rvalue(value, &mut set);
-                }
-                StatementKind::VirtualFieldStore {
-                    receiver, value, ..
-                } => {
-                    scan_operand(receiver, &mut set);
-                    scan_operand(value, &mut set);
-                }
-                StatementKind::StoreGlobal { value, .. } => scan_operand(value, &mut set),
-                StatementKind::Intrinsic { args, .. } => {
-                    for arg in args {
-                        scan_operand(arg, &mut set);
-                    }
-                }
-                StatementKind::Drop(p) => scan_place_read(p, &mut set),
-                StatementKind::FreshCell { .. } | StatementKind::Nop => {}
-            }
+            let ControlFlow::Continue(()) = bound.visit_statement_kind(&stmt.kind);
         }
         if let Some(term) = &block.terminator {
-            match term {
-                Terminator::Call {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                }
-                | Terminator::CallValue {
-                    callee,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    scan_operand(callee, &mut set);
-                    for a in args {
-                        scan_operand(a, &mut set);
-                    }
-                    scan_place(destination, &mut set);
-                }
-                Terminator::VirtualCall {
-                    args, destination, ..
-                } => {
-                    for a in args {
-                        scan_operand(a, &mut set);
-                    }
-                    scan_place(destination, &mut set);
-                }
-                Terminator::HeapCall {
-                    type_args,
-                    args,
-                    destination,
-                    ..
-                } => {
-                    for a in type_args {
-                        scan_operand(a, &mut set);
-                    }
-                    for a in args {
-                        scan_operand(a, &mut set);
-                    }
-                    scan_place(destination, &mut set);
-                }
-                Terminator::Spawn { plan, future, .. } => {
-                    scan_operand(plan, &mut set);
-                    scan_place(future, &mut set);
-                }
-                Terminator::Branch { condition, .. } => scan_operand(condition, &mut set),
-                Terminator::NarrowBind {
-                    source,
-                    destination,
-                    ..
-                } => {
-                    scan_operand(source, &mut set);
-                    scan_place(&Place::Local(*destination), &mut set);
-                }
-                Terminator::Switch { discriminant, .. } => scan_operand(discriminant, &mut set),
-                Terminator::Throw { value } => scan_operand(value, &mut set),
-                Terminator::Rethrow { value, context } => {
-                    scan_operand(value, &mut set);
-                    scan_operand(context, &mut set);
-                }
-                Terminator::Await {
-                    future,
-                    destination,
-                    ..
-                } => {
-                    scan_place_read(future, &mut set);
-                    scan_place(destination, &mut set);
-                }
-                Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-            }
+            let ControlFlow::Continue(()) = bound.visit_terminator(term);
         }
     }
-    set
+    bound.0
 }
 
 /// Propagate trivial parameter copies and single-use constants.

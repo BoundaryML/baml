@@ -11,9 +11,9 @@ use baml_base::{LangPackage, Name};
 use baml_bcu::{
     LocalClassDecl, LocalGlobal, LocalTypeDecl, LocalTypeDef, TypeDefId,
     mir::{
-        AggregateKind, BlockId, CellId, Constant, Declared, Local, LocalDecl, MirFunctionBody,
-        Operand, OperandKind, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue, Statement,
-        StatementKind, Terminator, TyTemplate,
+        AggregateKind, BlockId, CellId, Constant, Declared, Local, LocalDecl, LocalUse,
+        MirFunctionBody, MirVisitorMut, Operand, OperandKind, Place, PlaceUse, RealizedTy,
+        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator, TyTemplate,
     },
 };
 use baml_type::{
@@ -1327,177 +1327,36 @@ fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
     }
 }
 
-fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) {
-    match operand {
-        Operand::Copy(place) | Operand::Move(place) => f(place, Access::Read),
-        Operand::Constant(_) => {}
+/// Reports every whole place an operand, statement or terminator mentions,
+/// and whether it is written. The local a `FreshCell` or `NarrowBind` defines
+/// is reported as a written bare local, whose rewrite is dropped.
+struct Places<F>(F);
+
+impl<F: FnMut(&mut Place, Access)> MirVisitorMut for Places<F> {
+    fn visit_place(&mut self, place: &mut Place, use_: PlaceUse) {
+        let access = if use_ == PlaceUse::Write {
+            Access::Write
+        } else {
+            Access::Read
+        };
+        (self.0)(place, access);
+    }
+
+    fn visit_local(&mut self, local: &mut Local, use_: LocalUse) {
+        if matches!(use_, LocalUse::FreshCell | LocalUse::Bind) {
+            (self.0)(&mut Place::Local(*local), Access::Write);
+        }
     }
 }
 
-fn visit_rvalue(value: &mut Rvalue, f: &mut impl FnMut(&mut Place, Access)) {
-    match value {
-        Rvalue::Use(operand)
-        | Rvalue::Narrow(operand)
-        | Rvalue::Widen(operand)
-        | Rvalue::UnaryOp { operand, .. }
-        | Rvalue::Convert { operand, .. }
-        | Rvalue::IsType { operand, .. }
-        | Rvalue::IsTypeTag { operand, .. }
-        | Rvalue::SatisfiesBound { ty: operand, .. }
-        | Rvalue::MakeBoundMethod {
-            receiver: operand, ..
-        }
-        | Rvalue::MakeVirtualBoundMethod {
-            receiver: operand, ..
-        }
-        | Rvalue::VirtualFieldAccess {
-            receiver: operand, ..
-        }
-        | Rvalue::MakeGenericFunctionFromValue { value: operand, .. } => visit_operand(operand, f),
-        Rvalue::BinaryOp { left, right, .. } => {
-            visit_operand(left, f);
-            visit_operand(right, f);
-        }
-        Rvalue::ConcatStrings(operands)
-        | Rvalue::Array(_, operands)
-        | Rvalue::Aggregate {
-            fields: operands, ..
-        }
-        | Rvalue::MakeClosure {
-            captures: operands, ..
-        }
-        | Rvalue::MakeVirtualFunction {
-            type_args: operands,
-            ..
-        } => {
-            for operand in operands {
-                visit_operand(operand, f);
-            }
-        }
-        Rvalue::Map(_, _, entries) => {
-            for (key, value) in entries {
-                visit_operand(key, f);
-                visit_operand(value, f);
-            }
-        }
-        Rvalue::Heap { args, .. } => {
-            for operand in args {
-                visit_operand(operand, f);
-            }
-        }
-        Rvalue::Discriminant(place)
-        | Rvalue::TypeTag(place)
-        | Rvalue::Len(place)
-        | Rvalue::IsOmitted(place)
-        | Rvalue::Take(place) => {
-            f(place, Access::Read);
-        }
-        Rvalue::TraceHookSettings { .. }
-        | Rvalue::Uint8Array(_)
-        | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => {}
-    }
+fn visit_operand(operand: &mut Operand, f: &mut impl FnMut(&mut Place, Access)) {
+    Places(f).visit_operand(operand);
 }
 
 fn visit_statement(statement: &mut StatementKind, f: &mut impl FnMut(&mut Place, Access)) {
-    match statement {
-        StatementKind::Assign { destination, value } => {
-            visit_rvalue(value, f);
-            f(destination, Access::Write);
-        }
-        StatementKind::Drop(place) => f(place, Access::Read),
-        StatementKind::FreshCell { local, .. } => f(&mut Place::Local(*local), Access::Write),
-        StatementKind::Intrinsic { args, .. } => {
-            for arg in args {
-                visit_operand(arg, f);
-            }
-        }
-        StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            visit_operand(receiver, f);
-            visit_operand(value, f);
-        }
-        StatementKind::StoreGlobal { value, .. } => visit_operand(value, f),
-        StatementKind::Nop => {}
-    }
+    Places(f).visit_statement_kind(statement);
 }
 
 fn visit_terminator(terminator: &mut Terminator, f: &mut impl FnMut(&mut Place, Access)) {
-    match terminator {
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-        Terminator::Branch {
-            condition: operand, ..
-        }
-        | Terminator::Switch {
-            discriminant: operand,
-            ..
-        }
-        | Terminator::Throw { value: operand } => visit_operand(operand, f),
-        Terminator::NarrowBind {
-            source,
-            destination,
-            ..
-        } => {
-            visit_operand(source, f);
-            f(&mut Place::Local(*destination), Access::Write);
-        }
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            visit_operand(callee, f);
-            for arg in args {
-                visit_operand(arg, f);
-            }
-            f(destination, Access::Write);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            for arg in args {
-                visit_operand(arg, f);
-            }
-            f(destination, Access::Write);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for arg in type_args {
-                visit_operand(arg, f);
-            }
-            for arg in args {
-                visit_operand(arg, f);
-            }
-            f(destination, Access::Write);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            visit_operand(plan, f);
-            f(future, Access::Write);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            f(future, Access::Read);
-            f(destination, Access::Write);
-        }
-        Terminator::Rethrow { value, context } => {
-            visit_operand(value, f);
-            visit_operand(context, f);
-        }
-    }
+    Places(f).visit_terminator(terminator);
 }

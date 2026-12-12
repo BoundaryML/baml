@@ -80,12 +80,10 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     // Precompute read-only program metadata and `ImplIndex` once before
     // split-borrowing `program.funcs` mutably across devirt, inlining, and
     // parallel O1/O2 passes.
-    let func_metas: Vec<devirtualize::FuncCallMeta> = program
+    let func_layouts = program
         .funcs
         .iter()
-        .map(|(_, lf)| devirtualize::FuncCallMeta {
-            layout: lf.body.layout.clone(),
-        })
+        .map(|(_, lf)| lf.body.layout.clone())
         .collect();
     let escape_meta =
         (opt >= OptLevel::Two).then(|| escape_local::EscapeProgramMeta::extract(program));
@@ -103,39 +101,35 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
         impl_rules,
         ..
     } = program;
-    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_metas);
+    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts);
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, None);
 
-    if opt == OptLevel::One {
-        funcs.par_iter_mut().for_each(|(_, lf)| {
-            if !matches!(lf.key, FuncKey::PackageInit) {
-                optimize_function_o1(type_defs, &mut lf.body);
-            }
-        });
-    } else {
+    let o2 = (opt >= OptLevel::Two).then(|| {
         let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
             devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
         }
-
-        let type_env = scalar_replace::LinkedTypeEnv {
-            type_defs,
-            globals,
-            impl_index: &impl_index,
-            well_known,
-        };
-        let escape_meta = escape_meta.expect("computed for O2+");
-        let escape_env = escape_meta.env(type_defs);
-
-        funcs.par_iter_mut().for_each(|(_, lf)| {
-            if !matches!(lf.key, FuncKey::PackageInit) {
-                optimize_function_o2(&type_env, &escape_env, &mut lf.body);
-            }
-        });
-    }
+        O2Env {
+            types: scalar_replace::LinkedTypeEnv {
+                type_defs,
+                globals,
+                impl_index: &impl_index,
+                well_known,
+            },
+            escape: escape_meta
+                .as_ref()
+                .expect("computed for O2+")
+                .env(type_defs),
+        }
+    });
+    funcs.par_iter_mut().for_each(|(_, lf)| {
+        if !matches!(lf.key, FuncKey::PackageInit) {
+            optimize_function(type_defs, o2.as_ref(), &mut lf.body);
+        }
+    });
 
     if cfg!(debug_assertions)
         && let Err(err) = program.validate()
@@ -183,66 +177,36 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
     )
 }
 
-fn optimize_function_o1(type_defs: &[(PackageIdx, LocalTypeDef)], func: &mut MirFunction) {
-    if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-        refine_finalizable_flags(type_defs, body);
-        optimize_body_o1(body, func.arity);
-    }
-    for lambda in &mut func.lambdas {
-        optimize_function_o1(type_defs, lambda);
-    }
+/// The whole-program facts the O2-only passes read.
+struct O2Env<'a> {
+    types: scalar_replace::LinkedTypeEnv<'a>,
+    escape: escape_local::EscapeLocalEnv<'a>,
 }
 
-fn optimize_body_o1(body: &mut MirFunctionBody, arity: usize) {
-    if body.blocks.is_empty() {
-        return;
-    }
-
-    for _ in 0..MAX_FIXPOINT_ITERS {
-        let before = body_size(body);
-        cleanup::strip_nops(body);
-        cleanup::eliminate_dead_blocks(body);
-        cleanup::merge_passthrough_blocks(body);
-        cleanup::merge_linear_blocks(body);
-        effects::remove_trivial_drops(body);
-        values::eliminate_dead_stores(body, arity, OptLevel::One);
-        cleanup::propagate_copies(body, arity);
-        cleanup::release_body_cells(body);
-        cleanup::eliminate_dead_locals(body, arity);
-        cleanup::merge_passthrough_blocks(body);
-        if body_size(body) == before {
-            break;
-        }
-    }
-
-    values::materialize_operand_prefixes(body);
-    cleanup::eliminate_dead_blocks(body);
-    cleanup::reorder_blocks_rpo(body);
-}
-
-fn optimize_function_o2(
-    type_env: &scalar_replace::LinkedTypeEnv<'_>,
-    escape_env: &escape_local::EscapeLocalEnv<'_>,
+/// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
+fn optimize_function(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    o2: Option<&O2Env<'_>>,
     func: &mut MirFunction,
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-        refine_finalizable_flags(type_env.type_defs, body);
-        optimize_body_o2(type_env, escape_env, body, func.arity);
+        refine_finalizable_flags(type_defs, body);
+        optimize_body(o2, body, func.arity);
     }
     for lambda in &mut func.lambdas {
-        optimize_function_o2(type_env, escape_env, lambda);
+        optimize_function(type_defs, o2, lambda);
     }
 }
 
-fn optimize_body_o2(
-    type_env: &scalar_replace::LinkedTypeEnv<'_>,
-    escape_env: &escape_local::EscapeLocalEnv<'_>,
-    body: &mut MirFunctionBody,
-    arity: usize,
-) {
+fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usize) {
     if body.blocks.is_empty() {
         return;
     }
+    let opt = if o2.is_some() {
+        OptLevel::Two
+    } else {
+        OptLevel::One
+    };
 
     for _ in 0..MAX_FIXPOINT_ITERS {
         let before = body_size(body);
@@ -250,23 +214,30 @@ fn optimize_body_o2(
         cleanup::eliminate_dead_blocks(body);
         cleanup::merge_passthrough_blocks(body);
         cleanup::merge_linear_blocks(body);
-        let folded = values::fold_constants(body, arity);
-        cleanup::eliminate_dead_blocks(body);
-        let replaced = scalar_replace::run(type_env, body, arity);
+        let mut changed = false;
+        if let Some(o2) = o2 {
+            changed |= values::fold_constants(body, arity);
+            cleanup::eliminate_dead_blocks(body);
+            changed |= scalar_replace::run(&o2.types, body, arity);
+        }
         effects::remove_trivial_drops(body);
-        values::eliminate_dead_stores(body, arity, OptLevel::Two);
+        values::eliminate_dead_stores(body, arity, opt);
         cleanup::propagate_copies(body, arity);
-        let settled = scalar_replace::settle_type_changes(type_env, body);
+        if let Some(o2) = o2 {
+            changed |= scalar_replace::settle_type_changes(&o2.types, body);
+        }
         cleanup::release_body_cells(body);
         cleanup::eliminate_dead_locals(body, arity);
         cleanup::merge_passthrough_blocks(body);
-        if !folded && !replaced && !settled && body_size(body) == before {
+        if !changed && body_size(body) == before {
             break;
         }
     }
 
-    redundancy::optimize(body, arity, escape_env);
-    scalar_replace::settle_type_changes(type_env, body);
+    if let Some(o2) = o2 {
+        redundancy::optimize(body, arity, &o2.escape);
+        scalar_replace::settle_type_changes(&o2.types, body);
+    }
     values::materialize_operand_prefixes(body);
     cleanup::eliminate_dead_blocks(body);
     cleanup::reorder_blocks_rpo(body);
