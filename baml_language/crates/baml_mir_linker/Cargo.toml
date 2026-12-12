@@ -18,7 +18,7 @@ doctest = false
 workspace = true
 
 [features]
-testing = []
+testing = [  ]
 
 [dependencies]
 baml_artifact = { workspace = true }
