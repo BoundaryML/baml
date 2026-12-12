@@ -1252,7 +1252,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     /// tracking (`NB-125`).
     pub fn alloc_raw_for_layout(&mut self, size: usize, layout: ObjectLayout) -> *mut u8 {
         self.debug_assert_owner_thread();
-        let raw = self.alloc_raw_with_noscan(size, is_noscan_layout(layout));
+        let raw = self.alloc_raw_with_noscan(size, is_noscan_layout(layout), true);
         if is_droppable_layout(layout) {
             self.local_droppables
                 .push(unsafe { thin_from_raw::<Object>(raw) });
@@ -1260,16 +1260,38 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         raw
     }
 
+    /// Allocates `obj`, a fixed-size object whose header says `layout`, as
+    /// [`Self::alloc_raw_for_layout`] does, but writes it over the Nursery
+    /// memory without zeroing that memory first: `obj` is written in full
+    /// before this returns, and nothing between the allocation and the write
+    /// can reach a safepoint, so no collector or other thread sees the
+    /// memory before it holds `obj`. Bytes past `size_of::<T>()` up to the
+    /// 16-byte allocation granule keep whatever they held; nothing reads them
+    /// except as raw bytes when the object is copied. `obj` holds no pointer
+    /// into the GC heap: the allocation can collect, and would not update it.
+    pub fn alloc_object<T>(&mut self, layout: ObjectLayout, obj: T) -> ThinPtr<T> {
+        self.debug_assert_owner_thread();
+        let raw = self.alloc_raw_with_noscan(size_of::<T>(), is_noscan_layout(layout), false);
+        unsafe { raw.cast::<T>().write(obj) };
+        if is_droppable_layout(layout) {
+            self.local_droppables
+                .push(unsafe { thin_from_raw::<Object>(raw) });
+        }
+        unsafe { thin_from_raw::<T>(raw) }
+    }
+
     /// Allocates `size` bytes (rounded up to 16), zero-initialized, from this
     /// mutator's private Nursery TLAB (fast path), the non-moving Large Object
     /// Space (`> 8 KiB`), or triggers Minor GC on Nursery exhaustion.
     pub fn alloc_raw(&mut self, size: usize) -> *mut u8 {
-        self.alloc_raw_with_noscan(size, false)
+        self.alloc_raw_with_noscan(size, false, true)
     }
 
     /// Like [`Self::alloc_raw`], tagging `> 8 KiB` LOS allocations with `is_noscan`
     /// so pointer-free leaves (`MapIndex`, `BigInt`) skip card scanning & grey queuing.
-    pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool) -> *mut u8 {
+    /// With `zero` false a Nursery allocation keeps the bytes it held; the
+    /// caller must write the object before its next safepoint.
+    pub fn alloc_raw_with_noscan(&mut self, size: usize, is_noscan: bool, zero: bool) -> *mut u8 {
         self.debug_assert_owner_thread();
         let aligned = checked_align_up_16(size.max(VALUE_ALIGN)).expect("allocation size overflow");
 
@@ -1318,7 +1340,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                 let result = self.header.tlab_bump;
                 unsafe {
                     self.header.tlab_bump = result.add(aligned);
-                    ptr::write_bytes(result, 0, aligned);
+                    if zero {
+                        ptr::write_bytes(result, 0, aligned);
+                    }
                 }
                 return result;
             }
@@ -1768,12 +1792,8 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     ///   [`SharedStr`] and registered in `droppable_objects`.
     pub fn alloc_string(&mut self, s: &str) -> ThinPtr<Object> {
         if let Some(small) = SmallStringObject::new(s) {
-            let raw = self
-                .alloc_raw_for_layout(size_of::<SmallStringObject>(), ObjectLayout::SmallString);
-            unsafe {
-                raw.cast::<SmallStringObject>().write(small);
-                return thin_from_raw::<Object>(raw);
-            }
+            let obj = self.alloc_object(ObjectLayout::SmallString, small);
+            return unsafe { obj.cast::<Object>() };
         }
         let shared = SharedStr::from(s);
         let ptr = self.alloc_string_from_shared(shared);
@@ -1809,16 +1829,15 @@ impl<Ext: MutatorExt> Mutator<Ext> {
     pub fn alloc_string_from_shared(&mut self, s: SharedStr) -> ThinPtr<StringObject> {
         let byte_len = s.byte_len();
         let char_len = s.char_len();
-        let raw = self.alloc_raw_for_layout(size_of::<StringObject>(), ObjectLayout::String);
-        let obj = unsafe {
-            raw.cast::<StringObject>().write(StringObject::new(
+        let obj = self.alloc_object(
+            ObjectLayout::String,
+            StringObject::new(
                 StringHash::zero(),
                 byte_len as u64,
                 char_len as u64,
                 Some(s),
-            ));
-            thin_from_raw::<StringObject>(raw)
-        };
+            ),
+        );
         self.heap.record_external_bytes(byte_len);
         obj
     }
@@ -1841,19 +1860,10 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         byte_len: u32,
         char_len: u32,
     ) -> ThinPtr<StringSliceObject> {
-        let raw =
-            self.alloc_raw_for_layout(size_of::<StringSliceObject>(), ObjectLayout::StringSlice);
-        unsafe {
-            raw.cast::<StringSliceObject>()
-                .write(StringSliceObject::new(
-                    StringHash::zero(),
-                    byte_len,
-                    char_len,
-                    Some(text),
-                    offset,
-                ));
-            thin_from_raw::<StringSliceObject>(raw)
-        }
+        self.alloc_object(
+            ObjectLayout::StringSlice,
+            StringSliceObject::new(StringHash::zero(), byte_len, char_len, Some(text), offset),
+        )
     }
 
     /// Allocates a fixed-length [`BytesObject`] copying `bytes` into an off-heap
