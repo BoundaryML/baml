@@ -70,13 +70,6 @@ use crate::{
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
 };
 
-/// Zero-cost witness that an allocated heap pointer resides strictly in the
-/// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
-/// whose cards are unconditionally pre-dirtied (`NB-06`). Only
-/// [`FreshNurseryPtr`] may be initialized via unbarriered
-/// `NoSafepoint::store_fresh_nursery_slot`; objects obtained from
-/// `baml_rt_alloc_instance` (which may live in LOS or have clean cards) must
-/// go through barriered `NoSafepoint::store_value_atomic`.
 /// Where a heap op checks for a pending exception relative to boxing its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExcCheck {
@@ -93,6 +86,13 @@ enum Called {
     Void,
 }
 
+/// Zero-cost witness that an allocated heap pointer resides strictly in the
+/// nursery (inline TLAB bump-allocation path, `alloc_size <= LARGE_OBJECT_THRESHOLD`),
+/// whose cards are unconditionally pre-dirtied (`NB-06`). Only
+/// [`FreshNurseryPtr`] may be initialized via unbarriered
+/// `NoSafepoint::store_fresh_nursery_slot`; objects obtained from
+/// `baml_rt_alloc_instance` (which may live in LOS or have clean cards) must
+/// go through barriered `NoSafepoint::store_value_atomic`.
 #[derive(Clone, Copy)]
 struct FreshNurseryPtr(ir::Value);
 
