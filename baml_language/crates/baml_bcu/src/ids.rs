@@ -56,49 +56,58 @@ impl<K> Clone for Id<K> {
     }
 }
 
-impl<K> PartialEq for Id<K> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl<K> Eq for Id<K> {}
-
-impl<K> PartialOrd for Id<K> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<K> Ord for Id<K> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-impl<K> Hash for Id<K> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-
 impl<K> fmt::Debug for Id<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "Id({})", self.0)
     }
 }
 
-impl<K> BorshSerialize for Id<K> {
-    fn serialize<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        BorshSerialize::serialize(&self.0, writer)
-    }
+/// The impls a derive would give a newtype over `$inner` tagged by a
+/// `PhantomData<K>`, without bounding the uninhabited tag `K`.
+macro_rules! tagged_newtype_impls {
+    ($ty:ident($inner:ty)) => {
+        impl<K> PartialEq for $ty<K> {
+            fn eq(&self, other: &Self) -> bool {
+                self.0 == other.0
+            }
+        }
+
+        impl<K> Eq for $ty<K> {}
+
+        impl<K> PartialOrd for $ty<K> {
+            fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl<K> Ord for $ty<K> {
+            fn cmp(&self, other: &Self) -> Ordering {
+                self.0.cmp(&other.0)
+            }
+        }
+
+        impl<K> Hash for $ty<K> {
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.0.hash(state);
+            }
+        }
+
+        impl<K> BorshSerialize for $ty<K> {
+            fn serialize<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
+                BorshSerialize::serialize(&self.0, writer)
+            }
+        }
+
+        impl<K> BorshDeserialize for $ty<K> {
+            fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
+                Ok(Self(<$inner>::deserialize_reader(reader)?, PhantomData))
+            }
+        }
+    };
 }
 
-impl<K> BorshDeserialize for Id<K> {
-    fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
-        Ok(Self::new(u32::deserialize_reader(reader)?))
-    }
-}
+tagged_newtype_impls!(Id(u32));
+tagged_newtype_impls!(WireRef(WireName));
 
 /// Zero-cost typed [`WireName`] reference for imported items of kind `K`.
 #[repr(transparent)]
@@ -122,47 +131,9 @@ impl<K> Clone for WireRef<K> {
     }
 }
 
-impl<K> PartialEq for WireRef<K> {
-    fn eq(&self, other: &Self) -> bool {
-        self.0 == other.0
-    }
-}
-
-impl<K> Eq for WireRef<K> {}
-
-impl<K> PartialOrd for WireRef<K> {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl<K> Ord for WireRef<K> {
-    fn cmp(&self, other: &Self) -> Ordering {
-        self.0.cmp(&other.0)
-    }
-}
-
-impl<K> Hash for WireRef<K> {
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.0.hash(state);
-    }
-}
-
 impl<K> fmt::Debug for WireRef<K> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("WireRef").field(&self.0).finish()
-    }
-}
-
-impl<K> BorshSerialize for WireRef<K> {
-    fn serialize<W: Write>(&self, writer: &mut W) -> std::io::Result<()> {
-        BorshSerialize::serialize(&self.0, writer)
-    }
-}
-
-impl<K> BorshDeserialize for WireRef<K> {
-    fn deserialize_reader<R: Read>(reader: &mut R) -> std::io::Result<Self> {
-        Ok(Self::new(WireName::deserialize_reader(reader)?))
     }
 }
 
