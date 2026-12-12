@@ -1051,6 +1051,14 @@ fn split_call_args(
     args.split_at(ntypeargs.min(args.len()))
 }
 
+/// A static-metadata pointer table keyed by `TypeDefId`.
+#[derive(Clone, Copy)]
+enum MetaTable {
+    Class,
+    Enum,
+    Interface,
+}
+
 /// Where an indirect call's leading receiver argument comes from.
 #[derive(Clone, Copy)]
 enum Receiver {
@@ -1163,28 +1171,44 @@ impl<'a> FuncLowerer<'a, '_> {
     /// Loads an 8-byte thin pointer from a runtime `.bss` pointer table at slot `idx`.
     fn load_table_ptr(&mut self, table_did: DataId, idx: usize) -> ir::Value {
         let base = self.data_addr(table_did);
-        let byte_off = i32::try_from(idx * WORD_SIZE).expect("table offset fits i32");
-        self.builder
-            .ins()
-            .load(types::I64, MemFlagsData::trusted(), base, byte_off)
+        self.builder.ins().load(
+            types::I64,
+            MemFlagsData::trusted(),
+            base,
+            off(idx * WORD_SIZE),
+        )
     }
 
-    fn load_class_ptr(&mut self, tid: TypeDefId) -> ir::Value {
-        let idx = self.symbols.static_meta_plan.class_idx[&tid] as usize;
-        let did = self
-            .symbols
-            .classes_table_data
-            .expect("classes table declared");
+    fn meta_table(
+        &self,
+        t: MetaTable,
+    ) -> (&'a FxHashMap<TypeDefId, u32>, Option<DataId>, &'static str) {
+        let (syms, plan) = (self.symbols, &self.symbols.static_meta_plan);
+        match t {
+            MetaTable::Class => (&plan.class_idx, syms.classes_table_data, "classes"),
+            MetaTable::Enum => (&plan.enum_idx, syms.enums_table_data, "enums"),
+            MetaTable::Interface => (
+                &plan.interface_idx,
+                syms.interfaces_table_data,
+                "interfaces",
+            ),
+        }
+    }
+
+    /// Loads the `t` metadata pointer of `tid`, which must be in the table.
+    fn load_meta_ptr(&mut self, t: MetaTable, tid: TypeDefId) -> ir::Value {
+        let (idx, did, name) = self.meta_table(t);
+        let idx = idx[&tid] as usize;
+        let did = did.unwrap_or_else(|| panic!("{name} table declared"));
         self.load_table_ptr(did, idx)
     }
 
-    fn load_optional_enum_ptr(&mut self, tid: Option<TypeDefId>) -> ir::Value {
-        if let Some(idx) = tid.and_then(|t| self.symbols.static_meta_plan.enum_idx.get(&t).copied())
-            && let Some(did) = self.symbols.enums_table_data
-        {
-            self.load_table_ptr(did, idx as usize)
-        } else {
-            self.builder.ins().iconst(types::I64, 0)
+    /// Loads the `t` metadata pointer of `tid`, or null when it has none.
+    fn load_optional_meta_ptr(&mut self, t: MetaTable, tid: Option<TypeDefId>) -> ir::Value {
+        let (idx, did, _) = self.meta_table(t);
+        match (tid.and_then(|t| idx.get(&t)), did) {
+            (Some(&idx), Some(did)) => self.load_table_ptr(did, idx as usize),
+            _ => self.builder.ins().iconst(types::I64, 0),
         }
     }
 
@@ -1195,26 +1219,6 @@ impl<'a> FuncLowerer<'a, '_> {
             .variants_table_data
             .expect("variants table declared");
         self.load_table_ptr(did, idx)
-    }
-
-    fn load_interface_ptr(&mut self, tid: TypeDefId) -> ir::Value {
-        let idx = self.symbols.static_meta_plan.interface_idx[&tid] as usize;
-        let did = self
-            .symbols
-            .interfaces_table_data
-            .expect("interfaces table declared");
-        self.load_table_ptr(did, idx)
-    }
-
-    fn load_optional_interface_ptr(&mut self, tid: Option<TypeDefId>) -> ir::Value {
-        if let Some(idx) =
-            tid.and_then(|t| self.symbols.static_meta_plan.interface_idx.get(&t).copied())
-            && let Some(did) = self.symbols.interfaces_table_data
-        {
-            self.load_table_ptr(did, idx as usize)
-        } else {
-            self.builder.ins().iconst(types::I64, 0)
-        }
     }
 
     fn load_type_ptr(&mut self, key: &TypeKey) -> ir::Value {
@@ -2011,7 +2015,7 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
                 let val = self.lower_operand(value, unwind)?;
-                let iface_ptr = self.load_interface_ptr(iface.name);
+                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
                 let fidx = self
                     .builder
                     .ins()
@@ -3159,7 +3163,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 ..
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
-                let iface_ptr = self.load_interface_ptr(iface.name);
+                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
                 let fidx = self
                     .builder
                     .ins()
@@ -3270,7 +3274,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 type_args,
             } => {
                 let recv = self.lower_operand(receiver, unwind)?;
-                let iface_ptr = self.load_interface_ptr(iface.name);
+                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
                 let method_idx = self.resolve_interface_method_index(iface.name, method)?;
                 let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
@@ -3307,7 +3311,7 @@ impl<'a> FuncLowerer<'a, '_> {
             } => {
                 let self_ty_val =
                     self.eval_ty_template_val(self_ty, "Rvalue::MakeVirtualFunction")?;
-                let iface_ptr = self.load_interface_ptr(iface.name);
+                let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface.name);
                 let method_idx = self.resolve_interface_method_index(iface.name, method)?;
                 let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
@@ -3433,7 +3437,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 let slot_count = generic_count + field_count;
                 let alloc_size = instance_alloc_size(slot_count);
-                let class_ptr = self.load_class_ptr(*class);
+                let class_ptr = self.load_meta_ptr(MetaTable::Class, *class);
 
                 // Finalizable instances (or classes with cleanup hooks), oversized
                 // instances (`alloc_size > LARGE_OBJECT_THRESHOLD`, which allocate in LOS),
@@ -4780,7 +4784,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     });
 
                     for &(cid, tfid) in &nominal_cases {
-                        let target_cls = self.load_class_ptr(cid);
+                        let target_cls = self.load_meta_ptr(MetaTable::Class, cid);
                         let matched = self.builder.ins().icmp(IntCC::Equal, inst_cls, target_cls);
                         let hit_bb = self.builder.create_block();
                         let next_bb = self.builder.create_block();
@@ -5202,17 +5206,6 @@ impl<'a> FuncLowerer<'a, '_> {
         self.write_place(future, fut_val, eff_unwind)?;
         self.builder.ins().jump(self.blocks[resume.0], &[]);
         Ok(())
-    }
-
-    fn optional_class_ptr(&mut self, tid: Option<TypeDefId>) -> ir::Value {
-        if let Some(idx) =
-            tid.and_then(|t| self.symbols.static_meta_plan.class_idx.get(&t).copied())
-            && let Some(did) = self.symbols.classes_table_data
-        {
-            self.load_table_ptr(did, idx as usize)
-        } else {
-            self.builder.ins().iconst(types::I64, 0)
-        }
     }
 
     fn resolve_interface_method_index(
@@ -5669,7 +5662,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
         }
 
-        let iface_ptr = self.load_interface_ptr(iface_id);
+        let iface_ptr = self.load_meta_ptr(MetaTable::Interface, iface_id);
         let midx_val = self.builder.ins().iconst(types::I32, i64::from(method_idx));
 
         let total_type_buf_slots = max_frame_type_args + eval_type_args.len();
@@ -5957,21 +5950,26 @@ impl<'a> FuncLowerer<'a, '_> {
                         Some(&ta) => RtArg::Payload(ta),
                         None => RtArg::Raw(self.load_type_ptr(&TypeKey::Unknown)),
                     },
-                    Opnd::Class(ty) => {
-                        RtArg::Raw(self.optional_class_ptr(self.reach.lang.named(ty)))
-                    }
-                    Opnd::Enum(ty) => {
-                        RtArg::Raw(self.load_optional_enum_ptr(self.reach.lang.named(ty)))
-                    }
-                    Opnd::OrderingEnum => RtArg::Raw(self.load_optional_enum_ptr(
+                    Opnd::Class(ty) => RtArg::Raw(
+                        self.load_optional_meta_ptr(MetaTable::Class, self.reach.lang.named(ty)),
+                    ),
+                    Opnd::Enum(ty) => RtArg::Raw(
+                        self.load_optional_meta_ptr(MetaTable::Enum, self.reach.lang.named(ty)),
+                    ),
+                    Opnd::OrderingEnum => RtArg::Raw(self.load_optional_meta_ptr(
+                        MetaTable::Enum,
                         self.reach.lang.well_known(WellKnownType::OrderingEnum),
                     )),
                     Opnd::Iface(ty, _) => {
-                        RtArg::Raw(self.load_optional_interface_ptr(self.reach.lang.named(ty)))
+                        RtArg::Raw(self.load_optional_meta_ptr(
+                            MetaTable::Interface,
+                            self.reach.lang.named(ty),
+                        ))
                     }
-                    Opnd::DefaultHasher => RtArg::Raw(
-                        self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Hasher)),
-                    ),
+                    Opnd::DefaultHasher => RtArg::Raw(self.load_optional_meta_ptr(
+                        MetaTable::Interface,
+                        self.reach.lang.named(NamedType::Hasher),
+                    )),
                     Opnd::BinaryOps => {
                         let slot = self.builder.create_sized_stack_slot(StackSlotData::new(
                             StackSlotKind::ExplicitSlot,
@@ -5980,7 +5978,10 @@ impl<'a> FuncLowerer<'a, '_> {
                         ));
                         let table = self.builder.ins().stack_addr(types::I64, slot, 0);
                         for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
-                            let ptr = self.load_optional_interface_ptr(self.reach.lang.named(ty));
+                            let ptr = self.load_optional_meta_ptr(
+                                MetaTable::Interface,
+                                self.reach.lang.named(ty),
+                            );
                             let offset = off(i * 8);
                             self.builder
                                 .ins()
