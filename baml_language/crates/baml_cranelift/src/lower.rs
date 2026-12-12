@@ -1217,6 +1217,48 @@ fn emit_array_slot_addr(
     ns.ins().iadd(elem_base, byte_off)
 }
 
+/// Takes the container lock, bit 7 of the header flags byte at
+/// `flags_addr`, and continues at `locked_bb`; a lock another thread holds
+/// goes to `slow_bb` without it.
+///
+/// The lock is taken by an acquire compare-and-swap that stores the byte it
+/// expects with bit 7 set, and expects a byte with bit 7 clear. It succeeds
+/// only if the byte still holds that value, so it sets bit 7 from clear in one
+/// atomic step and writes the other bits back unchanged: the same effect as the
+/// runtime's `fetch_or(LOCKED, Acquire)` when that finds the lock free. The
+/// expected byte comes from a plain load, which is only a guess: a stale or
+/// changed byte makes the swap fail, and the loop retries with the byte the
+/// swap returned. With `FEAT_LSE` this is `ldrb` and `casab`, which on Apple
+/// cores runs a push loop faster than `ldsetab` does, though it is more
+/// instructions.
+fn emit_try_lock(
+    ns: &mut NoSafepoint<'_, '_>,
+    flags_addr: ir::Value,
+    slow_bb: ir::Block,
+    locked_bb: ir::Block,
+) {
+    const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+    let mem = MemFlagsData::trusted();
+    let check_bb = ns.create_block();
+    let expected = ns.append_block_param(check_bb, types::I8);
+    let swap_bb = ns.create_block();
+    let first = ns.ins().load(types::I8, mem, flags_addr, 0);
+    ns.ins().jump(check_bb, &[first.into()]);
+
+    ns.switch_to_block(check_bb);
+    let held = ns.ins().band_imm_u(expected, i64::from(LOCKED));
+    ns.ins().brif(held, slow_bb, &[], swap_bb, &[]);
+
+    ns.switch_to_block(swap_bb);
+    let locked = ns.ins().bor_imm_u(expected, i64::from(LOCKED));
+    let found = ns
+        .ins()
+        .atomic_cas(mem.with_acquire(true), flags_addr, expected, locked);
+    let swapped = ns.ins().icmp(IntCC::Equal, found, expected);
+    ns.ins()
+        .brif(swapped, locked_bb, &[], check_bb, &[found.into()]);
+}
+
 /// `bytes[idx] = val` for a `uint8array` in bounds, as `array_set` does it:
 /// under the container lock, and only while the backing bytes are not shared.
 ///
@@ -1280,16 +1322,7 @@ fn emit_bytes_set(
     let flags_addr = ns
         .ins()
         .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
-    let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-    let before = ns.ins().atomic_rmw(
-        types::I8,
-        mem.with_acquire(true),
-        AtomicRmwOp::Or,
-        flags_addr,
-        lock_bit,
-    );
-    let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
-    ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+    emit_try_lock(ns, flags_addr, slow_bb, locked_bb);
 
     // The backing bytes and the length change only under the lock.
     ns.switch_to_block(locked_bb);
@@ -7401,16 +7434,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let flags_addr = ns
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
-            let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns.ins().atomic_rmw(
-                types::I8,
-                mem.with_acquire(true),
-                AtomicRmwOp::Or,
-                flags_addr,
-                lock_bit,
-            );
-            let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
-            ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+            emit_try_lock(ns, flags_addr, slow_bb, locked_bb);
 
             ns.switch_to_block(locked_bb);
             let len_addr = ns
@@ -7491,9 +7515,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// `ops.rs`), and nothing reads an array's lock bit. Array readers take
     /// the 128-bit length and storage snapshot, which the publication store
     /// orders after the element store. Taking the lock is an acquire
-    /// read-modify-write and releasing it a release one, as in the runtime's
-    /// `try_lock` and `unlock` (`ldsetab` and `ldclrlb` with `FEAT_LSE`; a
-    /// sequentially consistent loop elsewhere). No collection can run between
+    /// compare-and-swap (`emit_try_lock`) and releasing it a release
+    /// read-modify-write, as the runtime's `unlock` is (`ldclrlb` with
+    /// `FEAT_LSE`; a sequentially consistent loop elsewhere). No collection can run between
     /// the first load and the release (`no_safepoint`), so the lock is never
     /// held where the collector looks for it.
     ///
@@ -7540,16 +7564,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let flags_addr = ns
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
-            let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns.ins().atomic_rmw(
-                types::I8,
-                mem.with_acquire(true),
-                AtomicRmwOp::Or,
-                flags_addr,
-                lock_bit,
-            );
-            let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
-            ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+            emit_try_lock(ns, flags_addr, slow_bb, locked_bb);
 
             ns.switch_to_block(locked_bb);
             let len_addr = ns

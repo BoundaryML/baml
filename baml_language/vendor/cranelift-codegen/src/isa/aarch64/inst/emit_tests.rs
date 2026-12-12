@@ -7851,6 +7851,18 @@ fn test_aarch64_binemit() {
     ));
     insns.push((
         Inst::AtomicCAS {
+            rd: writable_xreg(28),
+            rs: xreg(28),
+            rt: xreg(20),
+            rn: xreg(10),
+            ty: I8,
+            flags: MemFlagsData::trusted().with_acquire(true),
+        },
+        "547DFC08",
+        "casab w28, w28, w20, [x10]",
+    ));
+    insns.push((
+        Inst::AtomicCAS {
             rd: writable_xreg(2),
             rs: xreg(2),
             rt: xreg(19),

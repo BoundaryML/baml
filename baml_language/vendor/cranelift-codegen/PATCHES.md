@@ -121,6 +121,9 @@ workspace so upstream formatting and lints stay isolated.
     keep the `AL` form. The LL/SC loop (no FEAT_LSE) and x86-64 `lock`
     instructions ignore the flags and stay sequentially consistent.
   - Emit tests for `ldsetab` and `ldclrlb`.
+  - With FEAT_LSE, `atomic_cas` with only `acquire` emits `casa` (`casab`);
+    otherwise it keeps `casal`. The LL/SC loop ignores the flag. Emit test for
+    `casab`.
 
 ## Patch 7: `prefetch_store` hint instruction
 

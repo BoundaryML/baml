@@ -1837,12 +1837,21 @@ impl Inst {
                 )
             }
             &Inst::AtomicCAS {
-                rd, rs, rt, rn, ty, ..
+                rd,
+                rs,
+                rt,
+                rn,
+                ty,
+                flags,
             } => {
-                let op = match ty {
-                    I8 => "casalb",
-                    I16 => "casalh",
-                    I32 | I64 => "casal",
+                let acquire_only = flags.acquire() && !flags.release();
+                let op = match (ty, acquire_only) {
+                    (I8, false) => "casalb",
+                    (I16, false) => "casalh",
+                    (I32 | I64, false) => "casal",
+                    (I8, true) => "casab",
+                    (I16, true) => "casah",
+                    (I32 | I64, true) => "casa",
                     _ => panic!("Unsupported type: {ty}"),
                 };
                 let size = OperandSize::from_ty(ty);

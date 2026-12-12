@@ -1935,7 +1935,12 @@ impl MachInstEmit for Inst {
                     sink.add_trap(trap_code);
                 }
 
-                sink.put4(enc_cas(size, rd, rt, rn));
+                let mut word = enc_cas(size, rd, rt, rn);
+                if flags.acquire() && !flags.release() {
+                    // `CASA`: clear o0 (bit 15), the release half.
+                    word &= !(1 << 15);
+                }
+                sink.put4(word);
             }
             Inst::AtomicCAS128 { args } => {
                 let &AtomicCAS128Args {
