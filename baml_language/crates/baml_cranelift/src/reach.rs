@@ -1226,7 +1226,11 @@ impl<'a> ReachState<'a> {
                 return;
             }
             Bep092Dispatch::NativeIntrinsic => {
-                self.visit_signature(&lf.body);
+                // Only a `rust function` declaration's signature is
+                // registered; a `builtin function` one's is not.
+                if rust.is_some() {
+                    self.visit_signature(&lf.body);
+                }
                 self.seed_panics_for_native();
                 self.seed_reflect_types();
                 return;
@@ -2588,7 +2592,20 @@ mod tests {
                     synthetic: None,
                     scoped_type_params: Vec::new(),
                     layout: CallLayout::positional(2),
-                    signature: None,
+                    // A return type nothing else in the program names.
+                    signature: Some(RuntimeSignature {
+                        param_names: Vec::new(),
+                        param_types: Vec::new(),
+                        param_has_default: Vec::new(),
+                        return_type: TyTemplate::Bigint,
+                        throws_type: TyTemplate::Never,
+                        docstring: None,
+                        display_type_params: Vec::new(),
+                        type_param_names: Vec::new(),
+                        generic_param_bounds: Vec::new(),
+                        display_param_types: Vec::new(),
+                        display_return_type: String::new(),
+                    }),
                     origin: FunctionOrigin::Builtin,
                     body_meta: None,
                     trace_passthrough: false,
@@ -2684,6 +2701,7 @@ mod tests {
             }),
             None,
         ] {
+            let is_rust_fn = rust_meta.is_some();
             let program = make_program(rust_meta);
             assert_eq!(
                 classify_builtin(&program, call_any),
@@ -2701,6 +2719,11 @@ mod tests {
             assert!(
                 reach.types.contains(&TypeDefId::new(0)),
                 "reflect.call_any must seed reflect package types"
+            );
+            assert_eq!(
+                reach.static_types.get(&TypeKey::Bigint).is_some(),
+                is_rust_fn,
+                "only a `rust function` call_any registers its signature types"
             );
         }
     }
