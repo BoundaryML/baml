@@ -98,7 +98,7 @@ WIDGETS.classify = (el, d) => {
         const ok = Number(b.dataset.bin) === it.answer;
         if (ok && !tried) score++;
         tried = true;
-        body.querySelector(".out").innerHTML = `<div class="verdict ${ok ? "ok" : "no"}"><b>${ok ? "Yes." : "No."}</b> ${ok ? it.why : "Think about who else can reach the value, then try the other bin."}</div>${ok ? `<div class="classify-actions"><button class="btn primary" data-next>Next card →</button></div>` : ""}`;
+        body.querySelector(".out").innerHTML = `<div class="verdict ${ok ? "ok" : "no"}"><b>${ok ? "Yes." : "No."}</b> ${ok ? it.why : (set.wrong || "Not that bin. Try the other one.")}</div>${ok ? `<div class="classify-actions"><button class="btn primary" data-next>Next card →</button></div>` : ""}`;
         if (ok) {
           body.querySelectorAll("[data-bin]").forEach((x) => (x.disabled = true));
           body.querySelector("[data-next]").onclick = () => (i++, draw());
@@ -176,12 +176,17 @@ const vars = (e, acc = []) => {
   if (e.t === "bin") vars(e.l, acc), vars(e.r, acc);
   return acc;
 };
-const APPLY = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => (b === 0 ? 0 : Math.trunc(a / b)) };
+const APPLY = { "+": (a, b) => a + b, "-": (a, b) => a - b, "*": (a, b) => a * b, "/": (a, b) => (b === 0 ? null : Math.trunc(a / b)) }; // null: division by zero traps
 function fold(e) {
   if (e.t !== "bin") return e;
   const l = fold(e.l);
   const r = fold(e.r);
-  if (l.t === "num" && r.t === "num") return { t: "num", v: APPLY[e.op](l.v, r.v), folded: true };
+  if (l.t === "num" && r.t === "num") {
+    const v = APPLY[e.op](l.v, r.v);
+    // Never fold a division by zero: the trap has to happen at run time.
+    if (v !== null) return { t: "num", v, folded: true };
+    return { ...e, l, r };
+  }
   if ((e.op === "*" || e.op === "/") && r.t === "num" && r.v === 1) return l;
   if (e.op === "*" && l.t === "num" && l.v === 1) return r;
   if ((e.op === "+" || e.op === "-") && r.t === "num" && r.v === 0) return l;
@@ -247,7 +252,7 @@ function toClif(e, params) {
 }
 function toArm(e, params) {
   const lines = [];
-  let t = 9;
+  let t = Math.max(9, params.length); // temporaries start above the argument registers
   const ins = { "+": "add ", "-": "sub ", "*": "mul ", "/": "sdiv" };
   const walk = (x) => {
     if (x.t === "var") return `x${params.indexOf(x.n)}`;
@@ -274,6 +279,7 @@ function toWasm(e) {
 }
 
 let labExpr = "";
+let labEdited = false; // only carry the expression across pages once the reader has typed one
 const LAB_VIEWS = { tokens: "Tokens", tree: "Tree", mir: "MIR", clif: "Cranelift IR", arm: "arm64", wasm: "Wasm" };
 WIDGETS.lab = (el, d) => {
   const views = (d.views || "tokens,tree").split(",");
@@ -286,7 +292,7 @@ WIDGETS.lab = (el, d) => {
   const input = body.querySelector("input");
   const opts = body.querySelector(".w-row");
   const view = body.querySelector(".view");
-  input.value = labExpr || d.expr || "a + b * c";
+  input.value = (labEdited && labExpr) || d.expr || "a + b * c";
   let cur = views[0];
   let optimise = false;
   let pc = 0;
@@ -332,16 +338,23 @@ WIDGETS.lab = (el, d) => {
       pc = Math.min(pc, prog.length);
       const env = Object.fromEntries(params.map((p, i) => [p, i + 2]));
       const stack = [];
+      let trapped = false;
       for (const ins of prog.slice(0, pc)) {
         if (ins.v) stack.push(env[ins.v]);
         else if (ins.c != null) stack.push(ins.c);
         else {
           const b = stack.pop();
           const a = stack.pop();
-          stack.push(APPLY[ins.op](a, b));
+          const v = APPLY[ins.op](a, b);
+          if (v === null) {
+            trapped = true;
+            pc = prog.indexOf(ins) + 1;
+            break;
+          }
+          stack.push(v);
         }
       }
-      opts.innerHTML = `<button class="btn" data-a="0">Reset</button><button class="btn primary" data-a="1" ${pc >= prog.length ? "disabled" : ""}>Step →</button><span class="w-label">with ${params.map((p) => `${p} = ${env[p]}`).join(", ") || "no variables"}</span>`;
+      opts.innerHTML = `<button class="btn" data-a="0">Reset</button><button class="btn primary" data-a="1" ${pc >= prog.length || trapped ? "disabled" : ""}>Step →</button><span class="w-label">with ${params.map((p) => `${p} = ${env[p]}`).join(", ") || "no variables"}</span>`;
       opts.onclick = (ev) => {
         const a = ev.target.dataset.a;
         if (a == null) return;
@@ -350,11 +363,11 @@ WIDGETS.lab = (el, d) => {
       };
       view.innerHTML = `<div class="split"><div class="panel"><h6>Instructions</h6><ol class="lines">${prog.map((ins, i) => `<li class="${i === pc ? "on" : i < pc ? "gone" : ""}">${highlight(ins.text)}</li>`).join("")}</ol></div>
         <div class="panel"><h6>Operand stack</h6><div class="stack">${stack.map((v) => `<div>${v}</div>`).join("")}</div></div></div>`;
-      note.innerHTML = pc >= prog.length ? `<b>Done.</b> One value is left on the stack: the result, ${stack[0]}.` : `<b>No registers, no numbered temporaries.</b> Instructions push and pop an implicit stack. This is the tree walked left, right, then operator.`;
+      note.innerHTML = trapped ? `<b>Trap.</b> <code>i64.div_s</code> by zero stops the program. Wasm defines this as a trap; it never produces a value.` : pc >= prog.length ? `<b>Done.</b> One value is left on the stack: the result, ${stack[0]}.` : `<b>No registers, no numbered temporaries.</b> Instructions push and pop an implicit stack. This is the tree walked left, right, then operator.`;
     }
   };
   tabs.onclick = (e) => e.target.dataset.v && ((cur = e.target.dataset.v), (pc = 0), draw());
-  input.oninput = () => ((pc = 0), draw());
+  input.oninput = () => ((labEdited = true), (pc = 0), draw());
   draw();
 };
 
@@ -445,6 +458,8 @@ WIDGETS.gc = (el) => {
   let marked = new Set();
   let phase = "idle";
   let gone = new Set();
+  let run = 0; // bumped on reset so callbacks from an earlier collection do nothing
+  let markTimer = null;
   const W = 110;
   const draw = () => {
     const pos = (id) => HEAP.objs[id];
@@ -459,7 +474,7 @@ WIDGETS.gc = (el) => {
       ${Object.entries(HEAP.objs).map(([id, [x, y]]) => `<g class="obj ${marked.has(id) ? "marked" : ""} ${phase === "swept" && !marked.has(id) ? "dead" : ""} ${gone.has(id) ? "gone" : ""}"><rect x="${x}" y="${y}" width="80" height="36" rx="8"/><text x="${x + 40}" y="${y + 18}">${id}</text></g>`).join("")}</svg>`;
   };
   const say = (h) => (note.innerHTML = h);
-  const reset = () => ((cut = new Set()), (marked = new Set()), (gone = new Set()), (phase = "idle"), draw(), say("<b>Click any arrow to cut it</b> (set a field to null, or let a local go out of scope). Then press Collect and predict which objects survive. Look at H and I: they point at each other."));
+  const reset = () => (run++, clearInterval(markTimer), timers.delete(markTimer), (cut = new Set()), (marked = new Set()), (gone = new Set()), (phase = "idle"), draw(), say("<b>Click any arrow to cut it</b> (set a field to null, or let a local go out of scope). Then press Collect and predict which objects survive. Look at H and I: they point at each other."));
   body.onclick = (e) => {
     const k = e.target.dataset?.k;
     if (!k || phase !== "idle") return;
@@ -473,7 +488,8 @@ WIDGETS.gc = (el) => {
     phase = "marking";
     let frontier = HEAP.roots.filter((r) => !cut.has(r.id)).map((r) => r.to);
     say("<b>Mark.</b> Start from the roots and follow every reference. Everything reached is alive.");
-    const t = setInterval(() => {
+    const mine = run;
+    const t = (markTimer = setInterval(() => {
       frontier = frontier.filter((id) => !marked.has(id));
       if (!frontier.length) {
         clearInterval(t);
@@ -482,13 +498,13 @@ WIDGETS.gc = (el) => {
         const dead = Object.keys(HEAP.objs).filter((id) => !marked.has(id) && !gone.has(id));
         draw();
         say(`<b>Sweep.</b> ${dead.length ? `${dead.join(", ")} ${dead.length === 1 ? "was" : "were"} never reached, so the memory is reclaimed.` : "Everything was reachable, so nothing is freed."} ${dead.includes("H") && dead.includes("I") ? "H and I still point at each other, which would fool reference counting, but a tracing collector never visits them." : ""} Press Reset to try another cut.`);
-        setTimeout(() => (dead.forEach((d) => gone.add(d)), draw()), 900);
+        setTimeout(() => mine === run && (dead.forEach((d) => gone.add(d)), draw()), 900);
         return;
       }
       frontier.forEach((id) => marked.add(id));
       frontier = HEAP.refs.filter(([a, b]) => frontier.includes(a) && !cut.has(`${a}${b}`)).map(([, b]) => b);
       draw();
-    }, 650);
+    }, 650));
     timers.add(t);
   };
   reset();

@@ -207,16 +207,16 @@ function renderOrder(main, q, state, finish) {
       order
         .map(
           (idx, pos) =>
-            `<div class="order-item ${checked ? (idx === pos ? "right" : "wrong") : ""}"><button data-d="-1" data-p="${pos}" aria-label="Move up">↑</button><button data-d="1" data-p="${pos}" aria-label="Move down">↓</button><span>${q.items[idx]}</span></div>`,
+            `<div class="order-item ${checked ? (idx === pos ? "right" : "wrong") : ""}"><button data-d="-1" data-p="${pos}" aria-label="Move up" ${state.done ? "disabled" : ""}>↑</button><button data-d="1" data-p="${pos}" aria-label="Move down" ${state.done ? "disabled" : ""}>↓</button><span>${q.items[idx]}</span></div>`,
         )
         .join("") +
-      `<div class="quiz-actions"><button class="btn primary" data-check>Check order</button></div><div class="explain"></div>`;
+      `<div class="quiz-actions"><button class="btn primary" data-check ${state.done ? "disabled" : ""}>Check order</button></div><div class="explain"></div>`;
   };
   draw(state.done);
   if (state.done) $(".explain", main).innerHTML = `<div class="verdict ok"><b>Correct.</b> ${q.explain || ""}</div>`;
   main.addEventListener("click", (e) => {
     const b = e.target.closest("button");
-    if (!b) return;
+    if (!b || state.done) return; // a solved puzzle is locked
     if (b.dataset.check !== undefined) {
       state.tries++;
       const ok = order.every((v, i) => v === i);
@@ -224,8 +224,11 @@ function renderOrder(main, q, state, finish) {
       $(".explain", main).innerHTML = ok
         ? `<div class="verdict ok"><b>Correct.</b> ${q.explain || ""}</div>`
         : `<div class="verdict no"><b>Not yet.</b> The green rows are in the right place.</div>`;
-      if (ok) finish(state.tries === 1 ? 15 : 8);
-      else save();
+      if (ok) {
+        finish(state.tries === 1 ? 15 : 8);
+        draw(true);
+        $(".explain", main).innerHTML = `<div class="verdict ok"><b>Correct.</b> ${q.explain || ""}</div>`;
+      } else save();
       return;
     }
     const p = Number(b.dataset.p);

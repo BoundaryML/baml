@@ -155,8 +155,8 @@ export const FRAMES = {
   linker: {
     title: "What a native linker does",
     frames: [
-      { title: "Two inputs", note: "The compiler produced <code>module.o</code>. It calls <code>baml_rt_alloc</code> but does not contain it, so it left a hole in the instruction and a note (a <em>relocation</em>) saying what belongs there.", html: two("Object file", pre(OBJ_A, [2, 3]), "Runtime library", pre(OBJ_B, [1])) },
-      { title: "Symbol resolution", note: "The linker builds one table of every defined name and looks up each undefined one. <code>baml_rt_alloc</code> is found in the runtime archive, so that member is pulled in.", html: two("Object file", pre(OBJ_A, [3]), "Runtime library", pre(OBJ_B, [2])) },
+      { title: "Two inputs", note: "The compiler produced <code>module.o</code>. It calls <code>baml_rt_alloc</code> but does not contain it, so it left a hole in the instruction and a note (a <em>relocation</em>) saying what belongs there.", html: two("Object file", pre(OBJ_A, [2, 4, 7]), "Runtime library", pre(OBJ_B, [])) },
+      { title: "Symbol resolution", note: "The linker builds one table of every defined name and looks up each undefined one. <code>baml_rt_alloc</code> is found in the runtime archive, so that member is pulled in.", html: two("Object file", pre(OBJ_A, [2]), "Runtime library", pre(OBJ_B, [1])) },
       { title: "Layout", note: "All code is laid out end to end in the output file. Now every function has a final address.", html: two("Output layout", pre(`0x1000  user.main\n0x1008  baml_rt_alloc\n        (reachable from main)`, [0, 1]), "Still not placed", pre(`baml_rt_yield\nbaml_rt_http_get\n...`)) },
       { title: "Relocation", note: "The linker goes through the relocation list and patches each hole with the real distance to the target. The call instruction is now complete.", html: two("Before", pre(`0x1000  bl   0x00000000`, [0]), "After", pre(`0x1000  bl   +8          ; -> 0x1008`, [0])) },
       { title: "Dead stripping", note: "Nothing reachable from the entry point uses <code>baml_rt_http_get</code>, so with <code>--gc-sections</code> (Linux) or <code>-dead_strip</code> (macOS) it is left out. This is tree shaking for machine code, and it is why a pure-compute BAML binary contains no HTTP stack.", html: two("Kept", pre(`user.main\nbaml_rt_alloc`, [0, 1]), "Dropped", pre(`baml_rt_yield\nbaml_rt_http_get\n...`)) },
@@ -202,6 +202,7 @@ export const CLASSIFY = {
   scalar: {
     title: "Can the allocation be removed?",
     prompt: "does the Point have to exist on the heap?",
+    wrong: "Think about who else can reach the object, then try the other bin.",
     bins: ["Can be replaced by plain locals", "Must stay a heap object"],
     done: "The rule the BAML pass uses: an object can be dissolved into locals only if every mention of it is its creation, a copy to another local, a field read or write, or a drop.",
     items: [
@@ -216,6 +217,7 @@ export const CLASSIFY = {
   when: {
     title: "Compile time or run time?",
     prompt: "when is this decided?",
+    wrong: "Ask whether the answer is knowable from the source alone, or only once the program is running. Then try the other bin.",
     bins: ["Ahead of time, by the compiler", "While the program runs, by the runtime"],
     done: "The split is the whole design of an ahead-of-time system: the compiler fixes everything it can prove, and leaves calls into the runtime for the rest.",
     items: [
