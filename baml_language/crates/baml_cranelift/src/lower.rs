@@ -12,6 +12,8 @@
 //! `declare_var_needs_stack_map` `I64` variable so Cheney GC relocates the
 //! `ClosureObject*` via `forward_word` (`STACK_MAP_VALUE == 0`) across calls.
 
+use std::{convert::Infallible, ops::ControlFlow};
+
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
@@ -57,7 +59,6 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as CraneliftFuncId};
 use rustc_hash::{FxHashMap, FxHashSet};
-use std::{convert::Infallible, ops::ControlFlow};
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
