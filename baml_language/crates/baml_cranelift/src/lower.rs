@@ -1040,6 +1040,17 @@ mod gc_guard {
 
 use gc_guard::{Argv, GcVal, NoSafepoint, RtArg, TypeArgv};
 
+/// Splits a call's `args` into its leading `ntypeargs` type arguments and its
+/// value arguments, dropping the trailing trace operand.
+fn split_call_args(
+    args: &[Operand],
+    has_trace: bool,
+    ntypeargs: usize,
+) -> (&[Operand], &[Operand]) {
+    let args = &args[..args.len().saturating_sub(usize::from(has_trace))];
+    args.split_at(ntypeargs.min(args.len()))
+}
+
 /// The value arguments of a direct call.
 #[derive(Clone, Copy)]
 enum DirectArgs<'x> {
@@ -1806,6 +1817,19 @@ impl<'a> FuncLowerer<'a, '_> {
         }
         let tramp_bb = self.builder.create_block();
         (tramp_bb, Some((tramp_bb, dest)))
+    }
+
+    /// Jumps to MIR block `target`, polling for a safepoint first when the edge
+    /// is a loop backedge.
+    fn jump_edge(&mut self, cur_bb: usize, target: BlockId) {
+        if self
+            .safepoints
+            .backedge_poll_edges
+            .contains(&(cur_bb, target.0))
+        {
+            self.emit_backedge_safepoint_poll();
+        }
+        self.builder.ins().jump(self.blocks[target.0], &[]);
     }
 
     /// Populates a deferred backedge safepoint trampoline block created by
@@ -4436,14 +4460,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         match term {
             Terminator::Goto { target } => {
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, target.0))
-                {
-                    self.emit_backedge_safepoint_poll();
-                }
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
             Terminator::Branch {
                 condition,
@@ -4477,14 +4494,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                 self.builder.switch_to_block(bind_bb);
                 self.write_local_boxed(*destination, src_val);
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, then_block.0))
-                {
-                    self.emit_backedge_safepoint_poll();
-                }
-                self.builder.ins().jump(self.blocks[then_block.0], &[]);
+                self.jump_edge(cur_bb, *then_block);
             }
             Terminator::Switch {
                 discriminant,
@@ -4509,14 +4519,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     self.fill_backedge_trampoline(arm_tramp);
                     self.builder.switch_to_block(next_bb);
                 }
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, otherwise.0))
-                {
-                    self.emit_backedge_safepoint_poll();
-                }
-                self.builder.ins().jump(self.blocks[otherwise.0], &[]);
+                self.jump_edge(cur_bb, *otherwise);
             }
             Terminator::Return => {
                 self.emit_leave_shielded_if_needed();
@@ -4570,9 +4573,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 unwind,
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
-                let effective_len = args.len().saturating_sub(usize::from(*has_trace));
-                let type_arg_ops = &args[..(*ntypeargs).min(effective_len)];
-                let value_arg_ops = &args[(*ntypeargs).min(effective_len)..effective_len];
+                let (type_arg_ops, value_arg_ops) = split_call_args(args, *has_trace, *ntypeargs);
                 let tail_ctx = eff_unwind.is_none().then_some((destination, *target));
 
                 let maybe_res = match callee {
@@ -4630,8 +4631,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 ..
             } => {
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
-                let effective_len = args.len().saturating_sub(usize::from(*has_trace));
-                let value_arg_ops = &args[..effective_len];
+                let (_, value_arg_ops) = split_call_args(args, *has_trace, 0);
                 let callee_val = self.lower_operand(callee, eff_unwind)?;
                 let res = if layout.0.iter().any(Option::is_some) {
                     self.lower_indirect_call_with_layout(
@@ -4666,10 +4666,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     ));
                 }
                 let eff_unwind = self.validate_unwind(*unwind)?.or(block_unwind);
-                let effective_len = args.len().saturating_sub(usize::from(*has_trace));
-                let split = (*ntypeargs).min(effective_len);
-                let type_arg_ops = &args[..split];
-                let value_arg_ops = &args[split..effective_len];
+                let (type_arg_ops, value_arg_ops) = split_call_args(args, *has_trace, *ntypeargs);
 
                 let eval_type_args = self.lower_operands(type_arg_ops, eff_unwind)?;
 
@@ -4970,14 +4967,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     eff_unwind,
                 )?;
                 self.write_place(destination, result, eff_unwind)?;
-                if self
-                    .safepoints
-                    .backedge_poll_edges
-                    .contains(&(cur_bb, target.0))
-                {
-                    self.emit_backedge_safepoint_poll();
-                }
-                self.builder.ins().jump(self.blocks[target.0], &[]);
+                self.jump_edge(cur_bb, *target);
             }
         }
         Ok(())
