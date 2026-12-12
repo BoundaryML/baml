@@ -500,51 +500,46 @@ pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
     sig
 }
 
+/// A `c_conv` signature with plain `params` and `returns`.
+fn c_sig(c_conv: CallConv, params: &[ir::Type], returns: &[ir::Type]) -> Signature {
+    let mut sig = Signature::new(c_conv);
+    sig.params.extend(params.iter().map(|&t| AbiParam::new(t)));
+    sig.returns
+        .extend(returns.iter().map(|&t| AbiParam::new(t)));
+    sig
+}
+
 /// Uniform C-ABI `TrampolineFn` signature:
 /// `(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 pub(crate) fn trampoline_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    for _ in 0..6 {
-        sig.params.push(AbiParam::new(types::I64));
-    }
-    sig
+    c_sig(c_conv, &[types::I64; 6], &[])
 }
 
 /// C-ABI signature for `CleanupFn`: `(mutator: *mut c_void, obj: *mut u8)`.
 pub(crate) fn cleanup_hook_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I64));
-    sig.params.push(AbiParam::new(types::I64));
-    sig
+    c_sig(c_conv, &[types::I64; 2], &[])
 }
 
 /// C-ABI signature for `baml_program_init`: `(mutator: *mut c_void)`.
 pub(crate) fn program_init_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I64));
-    sig
+    c_sig(c_conv, &[types::I64], &[])
 }
 
 /// C-ABI signature for the exported `main` entrypoint:
 /// `(argc: c_int, argv: *const *const c_char) -> c_int`.
 pub(crate) fn c_main_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I32));
-    sig.params.push(AbiParam::new(types::I64));
-    sig.returns.push(AbiParam::new(types::I32));
-    sig
+    c_sig(c_conv, &[types::I32, types::I64], &[types::I32])
 }
 
 /// C-ABI signature for `baml_rt_main`:
 /// `(argc: c_int, argv: *const *const c_char, export_table, pack_dispatch, stack_maps, unwind_table, init_fn, global_count) -> c_int`.
 fn rt_main_sig(c_conv: CallConv) -> Signature {
-    let mut sig = Signature::new(c_conv);
-    sig.params.push(AbiParam::new(types::I32));
-    for _ in 0..7 {
-        sig.params.push(AbiParam::new(types::I64));
-    }
-    sig.returns.push(AbiParam::new(types::I32));
-    sig
+    let i64 = types::I64;
+    c_sig(
+        c_conv,
+        &[types::I32, i64, i64, i64, i64, i64, i64, i64],
+        &[types::I32],
+    )
 }
 
 /// Packages whose class and enum descriptors Rust glue may link against by
@@ -588,7 +583,6 @@ impl CompiledSymbols {
         program: &baml_mir_linker::LinkedMirProgram,
         reach: &ReachableSet,
         c_conv: CallConv,
-        colocated: bool,
         emit_c_main: bool,
     ) -> EmitResult<Self> {
         let runtime = RuntimeFuncs::declare(module, c_conv, reach.needs_native_async)?;
@@ -783,14 +777,11 @@ impl CompiledSymbols {
         // Snapshot all declarations into a read-only table for parallel workers.
         let mut funcs_snap = FxHashMap::default();
         for (fid, decl) in module.declarations().get_functions() {
-            funcs_snap.insert(
-                fid,
-                (decl.signature.clone(), colocated && decl.linkage.is_final()),
-            );
+            funcs_snap.insert(fid, (decl.signature.clone(), decl.linkage.is_final()));
         }
         let mut data_snap = FxHashMap::default();
         for (did, decl) in module.declarations().get_data_objects() {
-            data_snap.insert(did, colocated && decl.linkage.is_final());
+            data_snap.insert(did, decl.linkage.is_final());
         }
 
         Ok(Self {

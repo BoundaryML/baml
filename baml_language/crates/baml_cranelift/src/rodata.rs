@@ -189,18 +189,17 @@ pub(crate) fn instance_value_header(tid: TypeDefId, is_panic: bool) -> u64 {
 }
 
 fn format_namespace_path(namespace: &[baml_base::Name]) -> Option<String> {
-    if namespace.is_empty() {
-        None
-    } else {
-        let mut s = String::new();
-        for (i, seg) in namespace.iter().enumerate() {
-            if i > 0 {
-                s.push('.');
-            }
-            s.push_str(seg.as_str());
-        }
-        Some(s)
-    }
+    (!namespace.is_empty()).then(|| {
+        let segments: Vec<&str> = namespace.iter().map(baml_base::Name::as_str).collect();
+        segments.join(".")
+    })
+}
+
+/// Appends `item` to a static metadata table, returning its `u32` index.
+fn push_indexed<T>(items: &mut Vec<T>, item: T) -> u32 {
+    let idx = u32::try_from(items.len()).expect("static table index fits u32");
+    items.push(item);
+    idx
 }
 
 /// Canonical mangled package identifier for a linked package.
@@ -315,24 +314,26 @@ pub(crate) fn prepare_static_metadata(
                     .collect();
 
                 let mut methods: Vec<(String, u32)> = Vec::new();
+                // Adds a method backed by the entry point `fn_ptr`, returning its position.
+                let mut push_method = |method_name: &str, fn_ptr: CraneliftFuncId| -> u32 {
+                    let entry_fn_ptr_idx = intern_fn_ptr(fn_ptr);
+                    let func_idx = push_indexed(
+                        &mut functions,
+                        StaticFuncDesc {
+                            pkg_idx: pkg_idx.raw(),
+                            name: format!("{}.{method_name}", td.name),
+                            namespace: namespace_path.clone(),
+                            entry_fn_ptr_idx,
+                            ..StaticFuncDesc::default()
+                        },
+                    );
+                    push_indexed(&mut methods, (method_name.to_owned(), func_idx))
+                };
                 let mut cleanup: Option<u32> = None;
                 if let Some(h) = class_hook_funcs.get(&tid) {
                     for (kind, hook) in HookKind::ALL.into_iter().zip(h) {
                         if let Some((_, adapter_cl_id)) = *hook {
-                            let hook_name = kind.method();
-                            let entry_fn_ptr_idx = intern_fn_ptr(adapter_cl_id);
-                            let func_idx =
-                                u32::try_from(functions.len()).expect("static func count fits u32");
-                            functions.push(StaticFuncDesc {
-                                pkg_idx: pkg_idx.raw(),
-                                name: format!("{}.{hook_name}", td.name),
-                                namespace: namespace_path.clone(),
-                                entry_fn_ptr_idx,
-                                ..StaticFuncDesc::default()
-                            });
-                            let method_pos =
-                                u32::try_from(methods.len()).expect("class method count fits u32");
-                            methods.push((hook_name.to_owned(), func_idx));
+                            let method_pos = push_method(kind.method(), adapter_cl_id);
                             if kind == HookKind::Cleanup {
                                 cleanup = Some(method_pos);
                             }
@@ -346,17 +347,7 @@ pub(crate) fn prepare_static_metadata(
                         if let Some(fid) = fid_opt
                             && let Some(spec) = bep092_rust_funcs.get(&fid)
                         {
-                            let entry_fn_ptr_idx = intern_fn_ptr(spec.rt_func_id);
-                            let func_idx =
-                                u32::try_from(functions.len()).expect("static func count fits u32");
-                            functions.push(StaticFuncDesc {
-                                pkg_idx: pkg_idx.raw(),
-                                name: format!("{}.{method_name}", td.name),
-                                namespace: namespace_path.clone(),
-                                entry_fn_ptr_idx,
-                                ..StaticFuncDesc::default()
-                            });
-                            methods.push((method_name.to_owned(), func_idx));
+                            push_method(method_name, spec.rt_func_id);
                         }
                     }
                 }
@@ -523,21 +514,23 @@ pub(crate) fn prepare_static_metadata(
             ),
         };
         let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(&lf.body);
-        let idx = u32::try_from(functions.len()).expect("static func count fits u32");
-        functions.push(StaticFuncDesc {
-            pkg_idx: pkg_idx.raw(),
-            name,
-            namespace: ns,
-            docstring,
-            entry_fn_ptr_idx,
-            type_arg_count: u32::try_from(spec.type_arity).expect("type_arity fits u32"),
-            capture_count: 0,
-            body_required_type_args: spec.body_required_type_args,
-            is_free_export,
-            params,
-            ret_ty_idx,
-            throws_ty_idx,
-        });
+        let idx = push_indexed(
+            &mut functions,
+            StaticFuncDesc {
+                pkg_idx: pkg_idx.raw(),
+                name,
+                namespace: ns,
+                docstring,
+                entry_fn_ptr_idx,
+                type_arg_count: u32::try_from(spec.type_arity).expect("type_arity fits u32"),
+                capture_count: 0,
+                body_required_type_args: spec.body_required_type_args,
+                is_free_export,
+                params,
+                ret_ty_idx,
+                throws_ty_idx,
+            },
+        );
         raw_func_idx.insert(fid, idx);
         Some(idx)
     };
@@ -747,21 +740,23 @@ pub(crate) fn prepare_static_metadata(
         let type_arg_count = u32::try_from(spec.type_arity).expect("type_arity fits u32");
         let (pkg_idx, _) = program.func(spec.key.root());
         let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(mir_fn);
-        let idx = u32::try_from(functions.len()).expect("static func count fits u32");
-        functions.push(StaticFuncDesc {
-            pkg_idx: pkg_idx.raw(),
-            name: spec.display_name.clone(),
-            namespace: None,
-            docstring,
-            entry_fn_ptr_idx,
-            type_arg_count,
-            capture_count,
-            body_required_type_args: spec.body_required_type_args,
-            is_free_export: false,
-            params,
-            ret_ty_idx,
-            throws_ty_idx,
-        });
+        let idx = push_indexed(
+            &mut functions,
+            StaticFuncDesc {
+                pkg_idx: pkg_idx.raw(),
+                name: spec.display_name.clone(),
+                namespace: None,
+                docstring,
+                entry_fn_ptr_idx,
+                type_arg_count,
+                capture_count,
+                body_required_type_args: spec.body_required_type_args,
+                is_free_export: false,
+                params,
+                ret_ty_idx,
+                throws_ty_idx,
+            },
+        );
         lambda_func_idx.insert(spec.id, idx);
     }
 
@@ -1037,10 +1032,7 @@ impl RawBytesPool {
         let name = format!("__baml_bytes_{}", self.next_id);
         self.next_id += 1;
         let did = module.declare_data(&name, Linkage::Local, false, false)?;
-        let mut desc = DataDescription::new();
-        desc.define(bytes.to_vec().into_boxed_slice());
-        desc.set_align(1);
-        module.define_data(did, &desc)?;
+        define_bytes(module, did, bytes.into())?;
         self.cache.insert(bytes.to_vec(), did);
         Ok(Some(did))
     }
@@ -1142,6 +1134,22 @@ fn emit_small_strings<M: Module>(
     Ok(())
 }
 
+/// Defines `did` as the byte-aligned `bytes`.
+fn define_bytes<M: Module>(module: &mut M, did: DataId, bytes: Box<[u8]>) -> EmitResult<()> {
+    let mut desc = DataDescription::new();
+    desc.define(bytes);
+    desc.set_align(1);
+    Ok(module.define_data(did, &desc)?)
+}
+
+/// Defines `did` as `size` 8-byte-aligned zero bytes.
+fn define_zeroed<M: Module>(module: &mut M, did: DataId, size: usize) -> EmitResult<()> {
+    let mut desc = DataDescription::new();
+    desc.define_zeroinit(size);
+    desc.set_align(8);
+    Ok(module.define_data(did, &desc)?)
+}
+
 /// Emits raw read-only byte blobs for `reach.raw_bytes` (runtime panic messages
 /// and `Rvalue::Uint8Array` literals).
 fn emit_raw_byte_blobs<M: Module>(
@@ -1150,10 +1158,7 @@ fn emit_raw_byte_blobs<M: Module>(
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
     for (idx, bytes) in reach.raw_bytes.iter().enumerate() {
-        let mut desc = DataDescription::new();
-        desc.define(bytes.clone().into_boxed_slice());
-        desc.set_align(1);
-        module.define_data(symbols.raw_bytes_data[idx], &desc)?;
+        define_bytes(module, symbols.raw_bytes_data[idx], bytes.as_slice().into())?;
     }
     Ok(())
 }
@@ -1163,17 +1168,8 @@ fn emit_static_metadata_blob<M: Module>(
     module: &mut M,
     symbols: &CompiledSymbols,
 ) -> EmitResult<()> {
-    let mut desc = DataDescription::new();
-    desc.define(
-        symbols
-            .static_meta_plan
-            .meta_bytes
-            .clone()
-            .into_boxed_slice(),
-    );
-    desc.set_align(1);
-    module.define_data(symbols.static_meta_data, &desc)?;
-    Ok(())
+    let bytes = symbols.static_meta_plan.meta_bytes.as_slice().into();
+    define_bytes(module, symbols.static_meta_data, bytes)
 }
 
 /// Emits `__baml_static_fn_ptrs` (relocated compiled function pointer table).
@@ -1194,10 +1190,7 @@ fn emit_static_fn_ptrs<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> 
 fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols) -> EmitResult<()> {
     for t in RuntimeTable::ALL {
         if let Some(did) = symbols.table(t) {
-            let mut desc = DataDescription::new();
-            desc.define_zeroinit(symbols.static_meta_plan.table_len(t) * 8);
-            desc.set_align(8);
-            module.define_data(did, &desc)?;
+            define_zeroed(module, did, symbols.static_meta_plan.table_len(t) * 8)?;
         }
     }
 
@@ -1208,26 +1201,21 @@ fn emit_bss_pointer_tables<M: Module>(module: &mut M, symbols: &CompiledSymbols)
         .iter()
         .chain(symbols.enum_symbol_data.iter())
     {
-        let mut desc = DataDescription::new();
-        desc.define_zeroinit(8);
-        desc.set_align(8);
-        module.define_data(did, &desc)?;
+        define_zeroed(module, did, 8)?;
     }
 
     // Read-only relocated slot pointer arrays consumed by `materialize_static_metadata`.
-    if let Some(slots_did) = symbols.class_symbol_slots_data {
-        let mut sw = StructWriter::new(symbols.class_symbol_data.len() * 8);
-        for (i, &sym_did) in symbols.class_symbol_data.iter().enumerate() {
-            sw.write_data_ptr(i * 8, sym_did);
+    for (slots_did, sym_dids) in [
+        (symbols.class_symbol_slots_data, &symbols.class_symbol_data),
+        (symbols.enum_symbol_slots_data, &symbols.enum_symbol_data),
+    ] {
+        if let Some(slots_did) = slots_did {
+            let mut sw = StructWriter::new(sym_dids.len() * 8);
+            for (i, &sym_did) in sym_dids.iter().enumerate() {
+                sw.write_data_ptr(i * 8, sym_did);
+            }
+            sw.define(module, slots_did, 8)?;
         }
-        sw.define(module, slots_did, 8)?;
-    }
-    if let Some(slots_did) = symbols.enum_symbol_slots_data {
-        let mut sw = StructWriter::new(symbols.enum_symbol_data.len() * 8);
-        for (i, &sym_did) in symbols.enum_symbol_data.iter().enumerate() {
-            sw.write_data_ptr(i * 8, sym_did);
-        }
-        sw.define(module, slots_did, 8)?;
     }
     Ok(())
 }
@@ -1536,37 +1524,29 @@ pub(crate) fn emit_stack_maps<M: Module>(
     symbols: &CompiledSymbols,
     func_maps: &[FuncStackMaps],
 ) -> EmitResult<()> {
+    /// One `u64` word of `baml_stack_maps`.
+    enum Word {
+        Val(usize),
+        Func(CraneliftFuncId),
+    }
     let non_empty: Vec<&FuncStackMaps> = func_maps.iter().filter(|m| !m.sites.is_empty()).collect();
-
-    let mut total_words = 1usize; // func_count
+    let mut words = vec![Word::Val(non_empty.len())];
     for fm in &non_empty {
-        total_words += 2; // func_addr + site_count
-        for (_, slots) in &fm.sites {
-            total_words += 2 + slots.len(); // ret_offset + slot_count + slots
-        }
-    }
-
-    let mut w = StructWriter::new(total_words * 8);
-    let mut cursor = 0usize;
-    let push_word = |w: &mut StructWriter, cursor: &mut usize, val: usize| {
-        w.write_usize(*cursor * 8, val);
-        *cursor += 1;
-    };
-
-    push_word(&mut w, &mut cursor, non_empty.len());
-    for fm in &non_empty {
-        w.write_func_ptr(cursor * 8, fm.func_id);
-        cursor += 1;
-        push_word(&mut w, &mut cursor, fm.sites.len());
+        words.push(Word::Func(fm.func_id));
+        words.push(Word::Val(fm.sites.len()));
         for (ret_offset, slots) in &fm.sites {
-            push_word(&mut w, &mut cursor, *ret_offset as usize);
-            push_word(&mut w, &mut cursor, slots.len());
-            for &slot in slots {
-                push_word(&mut w, &mut cursor, slot as usize);
-            }
+            words.push(Word::Val(*ret_offset as usize));
+            words.push(Word::Val(slots.len()));
+            words.extend(slots.iter().map(|&slot| Word::Val(slot as usize)));
         }
     }
 
-    debug_assert_eq!(cursor, total_words);
+    let mut w = StructWriter::array::<u64>(words.len());
+    for (i, word) in words.into_iter().enumerate() {
+        match word {
+            Word::Val(val) => w.write_usize(i * 8, val),
+            Word::Func(func_id) => w.write_func_ptr(i * 8, func_id),
+        }
+    }
     w.define(module, symbols.stack_maps_data, 8)
 }
