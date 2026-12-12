@@ -47,7 +47,7 @@ enum CanonicalFuncKey {
 }
 
 /// Prefix-sum global ID ranges for one package.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 struct PackageLayout {
     files: Range<u32>,
     type_defs: Range<u32>,
@@ -89,8 +89,9 @@ pub(crate) fn link_and_relocate(
     init_order: Vec<PackageIdx>,
 ) -> Result<LinkedMirProgram, MirLinkError> {
     // 1. Prefix sums over files, local type_defs, local globals, local funcs.
-    let (layouts, total_files, total_types, total_globals, total_funcs) =
-        compute_prefix_sums(inputs)?;
+    let layouts = compute_prefix_sums(inputs)?;
+    // The last package's ranges end at the totals.
+    let total = layouts.last().cloned().unwrap_or_default();
 
     // 2. Build read-only type & global canonical export maps.
     let mut type_exports = FxHashMap::default();
@@ -181,10 +182,10 @@ pub(crate) fn link_and_relocate(
 
     // 6. Concatenate per-package vectors in deterministic `PackageIdx(0..N)` order.
     let mut packages = Vec::with_capacity(inputs.len());
-    let mut files = Vec::with_capacity(total_files);
-    let mut type_defs = Vec::with_capacity(total_types);
-    let mut globals = Vec::with_capacity(total_globals);
-    let mut funcs = Vec::with_capacity(total_funcs);
+    let mut files = Vec::with_capacity(total.files.end as usize);
+    let mut type_defs = Vec::with_capacity(total.type_defs.end as usize);
+    let mut globals = Vec::with_capacity(total.globals.end as usize);
+    let mut funcs = Vec::with_capacity(total.funcs.end as usize);
     let total_impl_rules: usize = relocated.iter().map(|r| r.impl_rules.len()).sum();
     let mut impl_rules = Vec::with_capacity(total_impl_rules);
     let mut well_known_types = Vec::new();
@@ -223,9 +224,7 @@ fn add_u32(acc: &mut u32, len: usize, what: &str) -> Result<Range<u32>, MirLinkE
     Ok(start..end)
 }
 
-fn compute_prefix_sums(
-    inputs: &[MirPackageInput<'_>],
-) -> Result<(Vec<PackageLayout>, usize, usize, usize, usize), MirLinkError> {
+fn compute_prefix_sums(inputs: &[MirPackageInput<'_>]) -> Result<Vec<PackageLayout>, MirLinkError> {
     let mut file_cursor = 0u32;
     let mut type_cursor = 0u32;
     let mut global_cursor = 0u32;
@@ -246,13 +245,7 @@ fn compute_prefix_sums(
         });
     }
 
-    Ok((
-        layouts,
-        file_cursor as usize,
-        type_cursor as usize,
-        global_cursor as usize,
-        func_cursor as usize,
-    ))
+    Ok(layouts)
 }
 
 fn format_path(namespace: &[Name], name: &Name) -> String {
@@ -579,7 +572,12 @@ fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
     for arg in &mut key.interface_args {
         canonicalize_template(arg);
     }
-    for bounds in &mut key.generic_param_bounds {
+    canonicalize_param_bounds(&mut key.generic_param_bounds);
+}
+
+/// Canonicalize each generic parameter's bounds and sort its conjunction.
+fn canonicalize_param_bounds(param_bounds: &mut [Vec<RuntimeInterfaceBound>]) {
+    for bounds in param_bounds {
         for bound in bounds.iter_mut() {
             canonicalize_bound(bound);
         }
@@ -591,12 +589,7 @@ fn canonicalize_relocated_impl_key(key: &mut ImplKey) {
 /// like [`canonicalize_impl_key`], plus `interface_assoc` sorted by name.
 fn canonicalize_relocated_impl_rule(rule: &mut ImplRule) {
     canonicalize_template(&mut rule.for_ty_pattern);
-    for bounds in &mut rule.generic_param_bounds {
-        for bound in bounds.iter_mut() {
-            canonicalize_bound(bound);
-        }
-        bounds.sort_by(cmp_bound);
-    }
+    canonicalize_param_bounds(&mut rule.generic_param_bounds);
     for arg in &mut rule.interface_args {
         canonicalize_template(arg);
     }
