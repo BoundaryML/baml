@@ -5,6 +5,7 @@ import { esc } from "./h.js";
 
 const KEY = "compiler-tour";
 const store = Object.assign({ quiz: {}, visited: {}, xp: 0, theme: null }, safeParse(readStore()));
+if (!Number.isFinite(store.xp) || store.xp < 0) store.xp = 0; // a damaged save must not break the rank lookup
 function safeParse(s) {
   try {
     return JSON.parse(s) || {};
@@ -150,6 +151,12 @@ function renderQuiz(slot, page) {
   if (!q) return (slot.textContent = `missing quiz ${id}`);
   const key = quizKey(page, id);
   const state = (store.quiz[key] ||= { tries: 0, done: false });
+  slot.dataset.key = key;
+  // Redraw whichever copy of this quiz is on screen now (the reader may have left and come back).
+  const remount = () => {
+    const live = [...document.querySelectorAll("[data-quiz]")].find((n) => n.dataset.key === key && n.isConnected);
+    if (live && live !== slot) renderQuiz(live, page);
+  };
   const kind = { mc: "Pick one", order: "Put in order", text: "Explain it" }[q.type];
   slot.className = `quiz ${state.done ? "solved" : ""}`;
   slot.innerHTML = `<div class="quiz-head"><span>Check · ${kind}</span><span class="quiz-state">${state.done ? "✓ done" : ""}</span></div>
@@ -164,7 +171,7 @@ function renderQuiz(slot, page) {
     if (first) addXp(xp);
     else renderChrome();
   };
-  ({ mc: renderMc, order: renderOrder, text: renderText })[q.type](main, q, state, finish, page);
+  ({ mc: renderMc, order: renderOrder, text: renderText })[q.type](main, q, state, finish, remount);
 }
 
 function renderMc(main, q, state, finish) {
@@ -236,7 +243,19 @@ function renderOrder(main, q, state, finish) {
     if (t < 0 || t >= order.length) return;
     [order[p], order[t]] = [order[t], order[p]];
     draw(false);
+    main.querySelector(`[data-d="${b.dataset.d}"][data-p="${t}"]`)?.focus(); // keep keyboard focus on the row that moved
   });
+}
+
+// Keeps only the fields the page renders, in the shapes it expects. Returns null if the reply is unusable.
+function cleanGrade(g) {
+  if (!g || typeof g !== "object") return null;
+  const text = (v) => (typeof v === "string" ? v : "");
+  const list = (v) => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
+  const score = Number.isInteger(g.score) && g.score >= 0 && g.score <= 100 ? g.score : null;
+  const verdict = ["correct", "partial", "incorrect"].includes(g.verdict) && score !== null ? g.verdict : "unparsed";
+  const out = { verdict, score, feedback: text(g.feedback), right: list(g.right), missing: list(g.missing), misconceptions: list(g.misconceptions), model_answer: text(g.model_answer), code_notes: text(g.code_notes) };
+  return out.feedback || out.model_answer || verdict !== "unparsed" ? out : null;
 }
 
 function gradeHtml(g) {
@@ -250,7 +269,8 @@ function gradeHtml(g) {
     ${g.code_notes ? `<h6>Checked in the code</h6><p>${esc(g.code_notes)}</p>` : ""}</div>`;
 }
 
-function renderText(main, q, state, finish) {
+function renderText(main, q, state, finish, remount) {
+  state.grade = state.grade ? cleanGrade(state.grade) : undefined;
   main.innerHTML = `<textarea class="answer" placeholder="Write two to five sentences in your own words.">${esc(state.answer || "")}</textarea>
     <div class="quiz-actions">
       <button class="btn primary" data-go>Check my answer</button>
@@ -281,15 +301,17 @@ function renderText(main, q, state, finish) {
       status.innerHTML = `<span class="spinner"></span>${deep ? "an agent is reading the code" : "checking"} · ${Math.round((Date.now() - t0) / 1000)}s`;
     }, 250);
     try {
-      const g = await grader.grade({ question: q.q.replace(/<[^>]+>/g, ""), rubric: q.rubric, answer, deep });
-      if (!g || typeof g !== "object") throw new Error("the grader's reply could not be read");
+      const g = cleanGrade(await grader.grade({ question: q.q.replace(/<[^>]+>/g, ""), rubric: q.rubric, answer, deep }));
+      if (!g) throw new Error("the grader's reply could not be read");
+      const html = gradeHtml(g);
       state.grade = g;
       state.tries++;
-      $(".result", main).innerHTML = gradeHtml(g);
+      $(".result", main).innerHTML = html;
       status.textContent = "";
-      const score = Number(g.score) || 0;
-      if (g.verdict === "correct" || score >= 70) finish(Math.round(score / 4));
+      // Only a well-formed verdict with a score in range can complete the quiz or award XP.
+      if (g.score !== null && (g.verdict === "correct" || g.score >= 70)) finish(Math.round(g.score / 4));
       else save();
+      if (!main.isConnected) remount();
     } catch (err) {
       status.textContent = `Could not check: ${err.message}`;
     } finally {
@@ -308,17 +330,21 @@ function mountAsk(article, page) {
     <button class="btn primary">Ask</button></div>
     <div class="quiz-actions"><label class="deep-only"><input type="checkbox"> let it read the code first (slower)</label><span class="status"></span></div><div class="out"></div>`;
   const input = $("input.w-input", box);
+  let asked = 0; // only the newest question may write to the box
   const go = async () => {
     const question = input.value.trim();
     const status = $(".status", box);
     if (!question) return;
     if (!graderOnline()) return (status.textContent = "No grader is available here.");
     status.innerHTML = `<span class="spinner"></span>thinking`;
+    const mine = ++asked;
     try {
       const j = await grader.ask({ page: page.title, context: article.innerText.slice(0, 9000), question, deep: $("input[type=checkbox]", box).checked });
+      if (mine !== asked) return;
       $(".out", box).innerHTML = `<div class="ask-answer">${esc(j.answer)}</div>`;
       status.textContent = "";
     } catch (err) {
+      if (mine !== asked) return;
       status.textContent = `Could not answer: ${err.message}`;
     }
   };
@@ -390,6 +416,7 @@ $("#toc").addEventListener("click", (e) => {
 function route() {
   const key = location.hash.slice(1);
   const page = PAGES.find((p) => p.key === key);
+  mountWidgets(document.createElement("div")); // stops timers left by the previous page, including on the way home
   if (page) renderPage(page);
   else renderHome();
   renderChrome();

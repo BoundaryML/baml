@@ -23,7 +23,7 @@ import { createServer } from "node:http";
 import { readFile, stat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { dirname, extname, join, normalize, resolve } from "node:path";
+import { dirname, extname, join, normalize, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = dirname(fileURLToPath(import.meta.url));
@@ -189,12 +189,18 @@ async function handleApi(req, res, url) {
     return send(res, 200, { ok: true, model: MODEL, repo: REPO, deepHasWasm: existsSync(join(REPO, "crates/baml_wasm")) });
   }
   if (req.method !== "POST") return send(res, 405, { error: "use POST" });
+  // These endpoints spend the signed-in user's quota, so refuse anything another site could send:
+  // a cross-origin page cannot set a JSON content type without a preflight, which is never answered.
+  if (!/^application\/json\b/i.test(req.headers["content-type"] || "")) return send(res, 415, { error: "send application/json" });
+  const origin = req.headers.origin;
+  if (origin && origin !== `http://${req.headers.host}`) return send(res, 403, { error: "cross-origin requests are not allowed" });
   let body;
   try {
     body = await readJson(req);
   } catch (e) {
     return send(res, 400, { error: e.message });
   }
+  if (!body || typeof body !== "object" || Array.isArray(body)) return send(res, 400, { error: "the body must be a JSON object" });
   const deep = Boolean(body.deep);
   const timeoutMs = deep ? 300_000 : 120_000;
   try {
@@ -217,10 +223,15 @@ async function handleApi(req, res, url) {
 }
 
 async function handleStatic(res, url) {
-  let path = decodeURIComponent(url.pathname);
+  let path;
+  try {
+    path = decodeURIComponent(url.pathname);
+  } catch {
+    return send(res, 400, "bad path", "text/plain");
+  }
   if (path.endsWith("/")) path += "index.html";
   const file = normalize(join(ROOT, path));
-  if (!file.startsWith(ROOT)) return send(res, 403, "forbidden", "text/plain");
+  if (!file.startsWith(ROOT + sep)) return send(res, 403, "forbidden", "text/plain"); // the separator stops sibling folders that share the prefix
   try {
     const info = await stat(file);
     if (!info.isFile()) throw new Error("not a file");
@@ -231,9 +242,16 @@ async function handleStatic(res, url) {
 }
 
 createServer((req, res) => {
-  const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
-  if (url.pathname.startsWith("/api/")) handleApi(req, res, url);
-  else handleStatic(res, url);
+  const fail = () => {
+    if (!res.headersSent) send(res, 500, { error: "internal error" });
+    else res.end();
+  };
+  try {
+    const url = new URL(req.url, `http://${req.headers.host || "localhost"}`);
+    (url.pathname.startsWith("/api/") ? handleApi(req, res, url) : handleStatic(res, url)).catch(fail);
+  } catch {
+    fail();
+  }
 }).listen(PORT, "127.0.0.1", () => {
   process.stdout.write(`compiler tour: http://127.0.0.1:${PORT}\n  answers are checked with \`${CLAUDE} -p --model ${MODEL}\`\n  deep checks read ${REPO}\n`);
 });

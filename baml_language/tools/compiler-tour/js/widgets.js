@@ -256,12 +256,18 @@ function toArm(e, params) {
   const lines = [];
   let t = Math.max(9, params.length); // temporaries start above the argument registers
   const ins = { "+": "add ", "-": "sub ", "*": "mul ", "/": "sdiv" };
+  // This toy never reuses a register, so it can run out. x28 is the last general-purpose one.
+  const temp = () => {
+    if (t > 28) throw new Error("out of registers");
+    return t;
+  };
+  if (params.length > 8) throw new Error("out of registers");
   const walk = (x) => {
     if (x.t === "var") return `x${params.indexOf(x.n)}`;
-    if (x.t === "num") return lines.push(`mov  x${t}, #${x.v}`), `x${t++}`;
+    if (x.t === "num") return lines.push(`mov  x${temp()}, #${x.v}`), `x${t++}`;
     const l = walk(x.l);
     const r = walk(x.r);
-    lines.push(`${ins[x.op]} x${t}, ${l}, ${r}`);
+    lines.push(`${ins[x.op]} x${temp()}, ${l}, ${r}`);
     return `x${t++}`;
   };
   const res = walk(e);
@@ -290,11 +296,11 @@ WIDGETS.lab = (el, d) => {
   tabs.className = "tabs";
   tabs.innerHTML = views.map((v) => `<button data-v="${v}">${LAB_VIEWS[v]}</button>`).join("");
   head.append(tabs);
-  body.innerHTML = `<input class="w-input" spellcheck="false" aria-label="Expression"><div class="w-row" style="margin-top:10px"></div><div class="view" style="margin-top:14px"></div>`;
+  body.innerHTML = `<input class="w-input" spellcheck="false" aria-label="Expression" maxlength="120"><div class="w-row" style="margin-top:10px"></div><div class="view" style="margin-top:14px"></div>`;
   const input = body.querySelector("input");
   const opts = body.querySelector(".w-row");
   const view = body.querySelector(".view");
-  input.value = (labEdited && labExpr) || d.expr || "a + b * c";
+  input.value = labEdited ? labExpr : d.expr || "a + b * c";
   let cur = views[0];
   let optimise = false;
   let pc = 0;
@@ -333,7 +339,15 @@ WIDGETS.lab = (el, d) => {
       view.innerHTML = `<figure class="code" style="margin:0"><pre>${highlight(toClif(e, params))}</pre></figure>`;
       note.innerHTML = `<b>Cranelift IR.</b> Each <code>v</code> is assigned exactly once (SSA). The types are machine types now: <code>i64</code>, not <code>int</code>.`;
     } else if (cur === "arm") {
-      view.innerHTML = `<figure class="code" style="margin:0"><pre>${highlight(toArm(e, params))}</pre></figure>`;
+      let asm;
+      try {
+        asm = toArm(e, params);
+      } catch {
+        view.innerHTML = `<div class="verdict mid"><b>This toy ran out of registers.</b> It gives every intermediate result a fresh register and arm64 has about thirty. Try a shorter expression.</div>`;
+        note.innerHTML = `<b>This is the problem a register allocator solves.</b> A real one notices that most of these values are dead after one use and reuses their registers, and spills to the stack only when it must.`;
+        return;
+      }
+      view.innerHTML = `<figure class="code" style="margin:0"><pre>${highlight(asm)}</pre></figure>`;
       note.innerHTML = `<b>Illustrative arm64.</b> Values now live in a fixed set of registers. This toy never reuses one; the real register allocator does, and spills to the stack when it runs out.`;
     } else if (cur === "wasm") {
       const prog = toWasm(ast);
@@ -468,11 +482,18 @@ WIDGETS.gc = (el) => {
     const pos = (id) => HEAP.objs[id];
     // Leave from the side facing the target; for objects in the same column, go bottom to top.
     const ends = (a, b) => (a[0] === b[0] ? [a[0] + 40, a[1] + (b[1] > a[1] ? 36 : 0), b[0] + 40, b[1] + (b[1] > a[1] ? 0 : 36)] : [a[0] + (b[0] > a[0] ? 80 : 0), a[1] + 18, b[0] + (b[0] > a[0] ? 0 : 80), b[1] + 18]);
-    const line = (key, x1, y1, x2, y2, live) => `<line class="ref ${cut.has(key) ? "cut" : ""} ${live ? "live" : ""}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#gh)"/><line class="hit" data-k="${key}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    const line = (key, x1, y1, x2, y2, live, label = key) => `<line class="ref ${cut.has(key) ? "cut" : ""} ${live ? "live" : ""}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" marker-end="url(#gh)"/><line class="hit" data-k="${key}" tabindex="0" role="button" aria-pressed="${cut.has(key)}" aria-label="Cut the reference ${label}" x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}"/>`;
+    // When two objects point at each other, shift each arrow sideways so both can be clicked.
+    const shifted = (a, b) => {
+      const e = ends(pos(a), pos(b));
+      if (!HEAP.refs.some(([x, y]) => x === b && y === a)) return e;
+      const d = a < b ? -8 : 8;
+      return pos(a)[0] === pos(b)[0] ? [e[0] + d, e[1], e[2] + d, e[3]] : [e[0], e[1] + d, e[2], e[3] + d];
+    };
     body.innerHTML = `<svg class="dia gc" viewBox="0 -14 660 290"><defs><marker id="gh" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--fg-3)"/></marker></defs>
       <text x="75" y="-2" style="fill:var(--fg-3)">roots</text><text x="420" y="-2" style="fill:var(--fg-3)">heap objects</text>
-      ${HEAP.roots.map((r) => (gone.has(r.to) ? "" : line(r.id, r.x + W, r.y + 18, pos(r.to)[0], pos(r.to)[1] + 18, marked.has(r.to) && !cut.has(r.id)))).join("")}
-      ${HEAP.refs.map(([a, b]) => (gone.has(a) || gone.has(b) ? "" : line(`${a}${b}`, ...ends(pos(a), pos(b)), marked.has(a) && marked.has(b) && !cut.has(`${a}${b}`)))).join("")}
+      ${HEAP.roots.map((r) => (gone.has(r.to) ? "" : line(r.id, r.x + W, r.y + 18, pos(r.to)[0], pos(r.to)[1] + 18, marked.has(r.to) && !cut.has(r.id), `from ${r.label} to ${r.to}`))).join("")}
+      ${HEAP.refs.map(([a, b]) => (gone.has(a) || gone.has(b) ? "" : line(`${a}${b}`, ...shifted(a, b), marked.has(a) && marked.has(b) && !cut.has(`${a}${b}`), `from ${a} to ${b}`))).join("")}
       ${HEAP.roots.map((r) => `<g class="root ${cut.has(r.id) ? "cut" : ""}"><rect x="${r.x}" y="${r.y}" width="${W}" height="36" rx="4"/><text x="${r.x + W / 2}" y="${r.y + 18}">${r.label}</text></g>`).join("")}
       ${Object.entries(HEAP.objs).map(([id, [x, y]]) => `<g class="obj ${marked.has(id) ? "marked" : ""} ${phase === "swept" && !marked.has(id) ? "dead" : ""} ${gone.has(id) ? "gone" : ""}"><rect x="${x}" y="${y}" width="80" height="36" rx="8"/><text x="${x + 40}" y="${y + 18}">${id}</text></g>`).join("")}</svg>`;
   };
@@ -483,6 +504,10 @@ WIDGETS.gc = (el) => {
     if (!k || phase !== "idle") return;
     cut.has(k) ? cut.delete(k) : cut.add(k);
     draw();
+    if (e.type === "keydown") body.querySelector(`[data-k="${k}"]`)?.focus();
+  };
+  body.onkeydown = (e) => {
+    if ((e.key === "Enter" || e.key === " ") && e.target.dataset?.k) e.preventDefault(), body.onclick(e);
   };
   ctl.onclick = (e) => {
     const a = e.target.dataset.a;
@@ -527,7 +552,8 @@ WIDGETS.simd = (el) => {
   let timer;
   const setup = () => {
     clearInterval(timer);
-    const hay = q(".hay").value.padEnd(48, " ").slice(0, 64);
+    // One cell is one byte, so keep to printable ASCII: anything else is shown and searched as "?".
+    const hay = q(".hay").value.replace(/[^\x20-\x7e]/g, "?").padEnd(48, " ").slice(0, 64);
     const cells = [...hay].map((c) => `<div class="cell">${esc(c === " " ? "␣" : c)}</div>`).join("");
     q(".a").innerHTML = cells;
     q(".b").innerHTML = cells;
@@ -538,7 +564,7 @@ WIDGETS.simd = (el) => {
   };
   const run = () => {
     const hay = setup();
-    const needle = q(".ndl").value || "z";
+    const needle = (q(".ndl").value || "z").replace(/[^\x20-\x7e]/g, "?")[0];
     const target = hay.indexOf(needle);
     const A = q(".a").children;
     const B = q(".b").children;
