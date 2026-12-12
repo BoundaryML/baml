@@ -131,10 +131,10 @@ macro_rules! heap_op_table {
                 MapDelete = map_delete(map, key) escape KEY_ELEMENT => [map_remove(M, V(0), V(1)) -> Resumable];
                 MapGetOrInsert = map_get_or_insert(map, key, default) escape KEY_STORE => [map_get_or_insert(M, V(0), V(1), V(2)) -> Resumable];
                 BytesZeroes = bytes_zeroes(size) => [bytes_zeroes(M, I(0)) -> Out];
-                JsonDecode = json_decode<T>(input, aliased) => [json_parse(M, V(0), I(1), TypeArg) -> Resumable + JsonErrors];
-                JsonStringify = json_stringify(value, aliased, indent, omit_nulls) => [json_stringify(M, V(0), I(1), V(2), I(3)) -> Resumable + JsonErrors];
-                JsonFrom = json_from(value, aliased, omit_nulls) => [json_from(M, V(0), I(1), I(2), K(0)) -> Resumable + JsonErrors];
-                JsonTo = json_to<T>(value, aliased) => [json_to(M, V(0), I(1), TypeArg, K(0)) -> Resumable + JsonErrors];
+                JsonDecode = json_decode<T>(input, opts) => [json_parse(M, V(0), I(1), TypeArg) -> Resumable + JsonErrors];
+                JsonStringify = json_stringify(val, indent, non_finite, opts) => [json_stringify(M, V(0), I(1), V(2), I(3)) -> Resumable + JsonErrors];
+                JsonFrom = json_from(val, opts, target) => [json_from(M, V(0), I(1), I(2), K(0)) -> Resumable + JsonErrors];
+                JsonTo = json_to<T>(val, opts) => [json_to(M, V(0), I(1), TypeArg, K(0)) -> Resumable + JsonErrors];
                 ToJsonDefault = to_json_default(val) => [json_from(M, V(0), K(0), K(0), K(1)) -> Resumable + JsonErrors];
                 FromJsonStructuralDefault = from_json_structural_default<T>(val) => [json_to(M, V(0), K(0), TypeArg, K(1)) -> Resumable + JsonErrors];
                 SemaphoreNew = semaphore_new(capacity) => [semaphore_new(M, Class(Semaphore), I(0)) -> Out];
@@ -444,6 +444,21 @@ mod tests {
         assert!(InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush).has_side_effects());
         assert!(!CallHeapOp::Fallible(FallibleHeapOp::JsonDecode).may_suspend());
         assert!(CallHeapOp::Suspend(SuspendHeapOp::SysSleep).may_suspend());
+    }
+
+    #[test]
+    fn json_param_names_are_stable() {
+        for (op, params) in [
+            (FallibleHeapOp::JsonDecode, &["input", "opts"][..]),
+            (
+                FallibleHeapOp::JsonStringify,
+                &["val", "indent", "non_finite", "opts"],
+            ),
+            (FallibleHeapOp::JsonFrom, &["val", "opts", "target"]),
+            (FallibleHeapOp::JsonTo, &["val", "opts"]),
+        ] {
+            assert_eq!(op.params(), params, "{op}");
+        }
     }
 
     #[test]
