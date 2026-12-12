@@ -393,30 +393,31 @@ impl<'a> ImplIndex<'a> {
 
 /// Run open-world coherence devirtualization across functions in parallel,
 /// reusing a prebuilt [`ImplIndex`]. When `filter` is `Some(mask)`, only
-/// functions with `mask[idx] == true` are revisited.
+/// functions with `mask[idx] == true` are revisited. Returns which functions
+/// changed.
 pub(crate) fn devirtualize_funcs(
     index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
     filter: Option<&[bool]>,
-) {
-    funcs.par_iter_mut().enumerate().for_each(|(idx, (_, lf))| {
-        if matches!(lf.key, FuncKey::PackageInit) {
-            return;
-        }
-        if let Some(mask) = filter
-            && !mask[idx]
-        {
-            return;
-        }
-        devirtualize_function(index, &mut lf.body);
-    });
+) -> Vec<bool> {
+    funcs
+        .par_iter_mut()
+        .enumerate()
+        .map(|(idx, (_, lf))| {
+            if matches!(lf.key, FuncKey::PackageInit) || filter.is_some_and(|mask| !mask[idx]) {
+                return false;
+            }
+            devirtualize_function(index, &mut lf.body)
+        })
+        .collect()
 }
 
-fn devirtualize_function(index: &ImplIndex<'_>, func: &mut MirFunction) {
+fn devirtualize_function(index: &ImplIndex<'_>, func: &mut MirFunction) -> bool {
+    let mut changed = false;
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
         let mut preds_cache: Option<Vec<Vec<BlockId>>> = None;
         for block_idx in 0..body.blocks.len() {
-            devirtualize_block(
+            changed |= devirtualize_block(
                 index,
                 body,
                 func.arity,
@@ -426,8 +427,9 @@ fn devirtualize_function(index: &ImplIndex<'_>, func: &mut MirFunction) {
         }
     }
     for lambda in &mut func.lambdas {
-        devirtualize_function(index, lambda);
+        changed |= devirtualize_function(index, lambda);
     }
+    changed
 }
 
 /// Devirtualize `VirtualFieldAccess` statements and `VirtualCall` terminators

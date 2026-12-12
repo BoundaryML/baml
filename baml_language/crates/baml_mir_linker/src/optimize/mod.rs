@@ -50,6 +50,10 @@ use crate::types::{LinkedMirProgram, PackageIdx};
 /// terminates cleanly even on adversarial inputs.
 const MAX_FIXPOINT_ITERS: usize = 32;
 
+/// Rounds of devirtualization and inlining after the first O2 pass (see
+/// `optimize_with_options`).
+const MAX_EXPOSE_ROUNDS: usize = 3;
+
 /// Optimize `program` in place according to `opt`.
 ///
 /// - `OptLevel::Zero`: no-op.
@@ -113,7 +117,7 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
             }
         });
     } else {
-        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
+        let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap, None);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
@@ -134,6 +138,32 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
                 optimize_function_o2(&type_env, &escape_env, &mut lf.body);
             }
         });
+
+        // Scalar replacement turns a read of a field of an object built in the
+        // same body into a copy of the value stored there. A call on that
+        // value (an iterator adapter's `source`, once the adapter is inlined)
+        // devirtualizes only then, and inlining the target can expose the
+        // next one. Devirtualize, inline and optimize the bodies that changed
+        // again, a bounded number of times.
+        let mut revisit: Option<Vec<bool>> = None;
+        for _ in 0..MAX_EXPOSE_ROUNDS {
+            let exposed = devirtualize::devirtualize_funcs(&impl_index, funcs, revisit.as_deref());
+            if !exposed.iter().any(|&changed| changed) {
+                break;
+            }
+            let inlined =
+                inline::inline_funcs(packages, &impl_index, funcs, hotswap, Some(&exposed));
+            devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
+            funcs
+                .par_iter_mut()
+                .zip(&exposed)
+                .for_each(|((_, lf), &changed)| {
+                    if changed {
+                        optimize_function_o2(&type_env, &escape_env, &mut lf.body);
+                    }
+                });
+            revisit = Some(exposed);
+        }
     }
 
     if cfg!(debug_assertions)
