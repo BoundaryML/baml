@@ -16,6 +16,10 @@ pub(crate) use loom::sync::{
     atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering, fence},
 };
 
+/// Busy polls of a held [`SpinLock`] before the waiter starts yielding its CPU.
+#[cfg(not(baml_loom))]
+const SPIN_LIMIT: u32 = 128;
+
 /// Lightweight non-blocking spinlock for leaf scheduler data structures
 /// (intrusive `CancelNode` lists, `PaddedChildShard`s, and Vyukov MPSC consumer side).
 ///
@@ -59,13 +63,22 @@ impl SpinLock {
         #[cfg(not(baml_loom))]
         {
             // TTAS spinlock: Acquire pairs with unlock's Release store.
+            // After `SPIN_LIMIT` busy polls the waiter yields its CPU on every poll:
+            // when there are more runnable threads than cores, the holder may be
+            // descheduled, and spinning would only burn the time it needs to finish.
+            let mut spins = 0u32;
             while self
                 .locked
                 .compare_exchange_weak(false, true, Ordering::Acquire, Ordering::Relaxed)
                 .is_err()
             {
                 while self.locked.load(Ordering::Relaxed) {
-                    core::hint::spin_loop();
+                    if spins < SPIN_LIMIT {
+                        spins += 1;
+                        core::hint::spin_loop();
+                    } else {
+                        std::thread::yield_now();
+                    }
                 }
             }
             SpinLockGuard { lock: self }
