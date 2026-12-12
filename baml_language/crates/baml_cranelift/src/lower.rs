@@ -1281,9 +1281,13 @@ fn emit_bytes_set(
         .ins()
         .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
     let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-    let before = ns
-        .ins()
-        .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+    let before = ns.ins().atomic_rmw(
+        types::I8,
+        mem.with_acquire(true),
+        AtomicRmwOp::Or,
+        flags_addr,
+        lock_bit,
+    );
     let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
     ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -1322,14 +1326,24 @@ fn emit_bytes_set(
     let byte8 = ns.ins().ireduce(types::I8, byte);
     ns.ins().atomic_store(mem, byte8, byte_addr);
     let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-    ns.ins()
-        .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+    ns.ins().atomic_rmw(
+        types::I8,
+        mem.with_release(true),
+        AtomicRmwOp::And,
+        flags_addr,
+        unlock_mask,
+    );
     ns.ins().jump(done_bb, &[]);
 
     ns.switch_to_block(unlock_slow_bb);
     let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-    ns.ins()
-        .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+    ns.ins().atomic_rmw(
+        types::I8,
+        mem.with_release(true),
+        AtomicRmwOp::And,
+        flags_addr,
+        unlock_mask,
+    );
     ns.ins().jump(slow_bb, &[]);
 }
 
@@ -7388,9 +7402,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
             let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns
-                .ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let before = ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_acquire(true),
+                AtomicRmwOp::Or,
+                flags_addr,
+                lock_bit,
+            );
             let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
             ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -7421,14 +7439,24 @@ impl<'a> FuncLowerer<'a, '_> {
                 .iadd_imm_s(ap, i64::try_from(ARRAY_SIZE - 1).unwrap());
             ns.emit_card_mark(last_byte);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(merge_bb, &[popped.as_block_arg()]);
 
             ns.switch_to_block(empty_bb);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             let zero = ns.ins().iconst(types::I64, 0);
             let null = ns.pack_val(zero, zero);
             ns.ins().jump(merge_bb, &[null.as_block_arg()]);
@@ -7462,11 +7490,12 @@ impl<'a> FuncLowerer<'a, '_> {
     /// before the writes for readers that test the bit (the map readers in
     /// `ops.rs`), and nothing reads an array's lock bit. Array readers take
     /// the 128-bit length and storage snapshot, which the publication store
-    /// orders after the element store. Taking and releasing the lock are
-    /// read-modify-writes at least as strong as the runtime's acquire and
-    /// release. No collection can run between the first load and the release
-    /// (`no_safepoint`), so the lock is never held where the collector looks
-    /// for it.
+    /// orders after the element store. Taking the lock is an acquire
+    /// read-modify-write and releasing it a release one, as in the runtime's
+    /// `try_lock` and `unlock` (`ldsetab` and `ldclrlb` with `FEAT_LSE`; a
+    /// sequentially consistent loop elsewhere). No collection can run between
+    /// the first load and the release (`no_safepoint`), so the lock is never
+    /// held where the collector looks for it.
     ///
     /// Element writes take no lock (`emit_array_set_fast`), so one can race
     /// with this push. Such a writer stores below the length it snapshotted.
@@ -7512,9 +7541,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 .ins()
                 .iadd_imm_s(ap, i64::try_from(OBJECT_HEADER_FLAGS_OFFSET).unwrap());
             let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
-            let before = ns
-                .ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let before = ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_acquire(true),
+                AtomicRmwOp::Or,
+                flags_addr,
+                lock_bit,
+            );
             let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
             ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
 
@@ -7551,15 +7584,25 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins()
                 .atomic_store(mem.with_relaxed(true), published, len_addr);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(merge_bb, &[new_len.into()]);
 
             // Growth allocates, which the runtime does with the lock released.
             ns.switch_to_block(full_bb);
             let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
-            ns.ins()
-                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().atomic_rmw(
+                types::I8,
+                mem.with_release(true),
+                AtomicRmwOp::And,
+                flags_addr,
+                unlock_mask,
+            );
             ns.ins().jump(slow_bb, &[]);
 
             (slow_bb, merge_bb, merge_len)
