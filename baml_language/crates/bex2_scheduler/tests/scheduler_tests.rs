@@ -25,7 +25,9 @@ use std::{sync::atomic::AtomicI64, time::Instant};
 
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_abi::OS_WORKER_ANCHOR_HEAD_OFFSET;
-use bex2_abi::{FUTURE_PENDING, OSWorker, Runtime, value_as_raw_ptr, value_to_parts};
+use bex2_abi::{
+    FUTURE_PENDING, OSWorker, Runtime, UNCHECKED_FRAME_BYTES, value_as_raw_ptr, value_to_parts,
+};
 use bex2_heap::{StackMaps, class_alloc_size, instance_alloc_size};
 use bex2_heap_types::{
     ArenaMap, ClassAttributes, ClassKind, ClassObject, FUTURE_CANCELLED, FUTURE_READY,
@@ -113,7 +115,7 @@ fn task_stack_guard_page_and_bounded_pool() {
         assert_eq!((s.stack_hi() as usize) % 16, 0);
         assert_eq!(
             s.stack_limit() as usize,
-            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE + UNCHECKED_FRAME_BYTES
         );
         assert!(s.guard_size() >= 4096);
         assert_eq!(
@@ -146,7 +148,7 @@ fn task_stack_guard_page_and_bounded_pool() {
         assert_eq!(s.guard_size(), 0);
         assert_eq!(
             s.stack_limit() as usize,
-            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE
+            (s.stack_lo() as usize) + RUNTIME_STACK_RESERVE + UNCHECKED_FRAME_BYTES
         );
         arena_stacks.push(s);
     }
