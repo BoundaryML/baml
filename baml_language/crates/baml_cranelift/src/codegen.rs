@@ -32,24 +32,24 @@ use crate::{
     lower::lower_mir_function,
     reach::{self, CompiledFuncId, HookKind},
     rodata::{self, FuncStackMaps, instance_value_header},
-    symbols::CompiledSymbols,
-    trampoline::{self, HookSelfKind},
+    symbols::{CompiledSymbols, RuntimeCallSpec},
+    trampoline::{self, HookSelfKind, TrampolineKind},
 };
 
-enum CompileJob {
+/// What to build for a [`ScheduledJob`]'s `cl_func_id`.
+enum CompileJob<'a> {
     MirFunc(CompiledFuncId),
-    Trampoline(CompiledFuncId, CraneliftFuncId),
-    AnchorStub(usize),
-    ClassHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, usize),
-    CleanupHook(CraneliftFuncId, CompiledFuncId, HookSelfKind, u64),
+    Trampoline(CompiledFuncId, TrampolineKind),
+    AnchorStub(&'a RuntimeCallSpec),
+    CleanupHook(CompiledFuncId, HookSelfKind, u64),
     ProgramInit,
-    CMain,
+    CMain { rt_main: CraneliftFuncId },
 }
 
-struct ScheduledJob {
+struct ScheduledJob<'a> {
     cl_func_id: CraneliftFuncId,
     weight: usize,
-    job: CompileJob,
+    job: CompileJob<'a>,
 }
 
 struct CompiledUnit {
@@ -230,7 +230,6 @@ pub(crate) fn compile_program_with_isa_overrides(
         CompiledSymbols::declare(&mut module, program, &reach, c_conv, true, pack.is_some())?;
 
     // 2. Build the complete list of compilation jobs.
-    let anchor_specs = symbols.all_anchor_specs(&reach);
     let mut jobs: Vec<ScheduledJob> = Vec::new();
 
     for spec in &reach.funcs {
@@ -248,15 +247,15 @@ pub(crate) fn compile_program_with_isa_overrides(
         jobs.push(ScheduledJob {
             cl_func_id: tramp_id,
             weight: 4,
-            job: CompileJob::Trampoline(compiled_func_id, tramp_id),
+            job: CompileJob::Trampoline(compiled_func_id, TrampolineKind::Function),
         });
     }
 
-    for (idx, &(stub_id, _)) in anchor_specs.iter().enumerate() {
+    for (stub_id, spec) in symbols.all_anchor_specs(&reach) {
         jobs.push(ScheduledJob {
             cl_func_id: stub_id,
             weight: 2,
-            job: CompileJob::AnchorStub(idx),
+            job: CompileJob::AnchorStub(spec),
         });
     }
 
@@ -280,23 +279,23 @@ pub(crate) fn compile_program_with_isa_overrides(
             let Some((target, adapter_id)) = *hook else {
                 continue;
             };
+            let hook = |self_kind, min_arity| {
+                CompileJob::Trampoline(
+                    target,
+                    TrampolineKind::ClassHook {
+                        self_kind,
+                        min_arity,
+                    },
+                )
+            };
             let job = match kind {
                 // `from_json(j)` receives JSON, not `self`.
-                HookKind::FromJson => {
-                    CompileJob::ClassHook(adapter_id, target, HookSelfKind::None, 1)
+                HookKind::FromJson => hook(HookSelfKind::None, 1),
+                HookKind::Eq | HookKind::Hash => hook(self_kind, 2),
+                HookKind::ToJson | HookKind::ToString => hook(self_kind, 1),
+                HookKind::Cleanup => {
+                    CompileJob::CleanupHook(target, self_kind, instance_value_header(tid, is_panic))
                 }
-                HookKind::Eq | HookKind::Hash => {
-                    CompileJob::ClassHook(adapter_id, target, self_kind, 2)
-                }
-                HookKind::ToJson | HookKind::ToString => {
-                    CompileJob::ClassHook(adapter_id, target, self_kind, 1)
-                }
-                HookKind::Cleanup => CompileJob::CleanupHook(
-                    adapter_id,
-                    target,
-                    self_kind,
-                    instance_value_header(tid, is_panic),
-                ),
             };
             jobs.push(ScheduledJob {
                 cl_func_id: adapter_id,
@@ -311,11 +310,11 @@ pub(crate) fn compile_program_with_isa_overrides(
         weight: 5,
         job: CompileJob::ProgramInit,
     });
-    if let Some((main_fn, _)) = symbols.c_main_fn {
+    if let Some((main_fn, rt_main)) = symbols.c_main_fn {
         jobs.push(ScheduledJob {
             cl_func_id: main_fn,
             weight: 2,
-            job: CompileJob::CMain,
+            job: CompileJob::CMain { rt_main },
         });
     }
 
@@ -357,62 +356,48 @@ pub(crate) fn compile_program_with_isa_overrides(
                         .map_err(|e| CompileError::Codegen(e.to_string()))?;
                         lowered.func
                     }
-                    CompileJob::Trampoline(compiled_func_id, tramp_id) => {
-                        let spec = &reach.funcs[compiled_func_id.as_usize()];
+                    &CompileJob::Trampoline(compiled_func_id, kind) => {
                         trampoline::build_trampoline(
-                            spec,
-                            *tramp_id,
+                            sched.cl_func_id,
+                            &reach.funcs[compiled_func_id.as_usize()],
+                            kind,
                             &reach,
                             &symbols,
                             fb_ctx,
                             frontend_config,
                         )
+                        .map_err(CompileError::UnsupportedMir)?
                     }
-                    CompileJob::AnchorStub(idx) => trampoline::build_anchor_stub(
-                        anchor_specs[*idx].0,
-                        anchor_specs[*idx].1,
+                    CompileJob::AnchorStub(spec) => trampoline::build_anchor_stub(
+                        sched.cl_func_id,
+                        spec,
                         &symbols,
                         fb_ctx,
                         frontend_config,
                     ),
-                    CompileJob::ClassHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        min_arity,
-                    ) => trampoline::build_class_hook_trampoline(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *min_arity,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
-                    CompileJob::CleanupHook(
-                        adapter_id,
-                        target_compiled_func_id,
-                        self_kind,
-                        inst_hdr_bits,
-                    ) => trampoline::build_cleanup_hook_adapter(
-                        *adapter_id,
-                        &reach.funcs[target_compiled_func_id.as_usize()],
-                        *self_kind,
-                        *inst_hdr_bits,
-                        &reach,
-                        &symbols,
-                        fb_ctx,
-                        frontend_config,
-                    )
-                    .map_err(CompileError::UnsupportedMir)?,
+                    &CompileJob::CleanupHook(compiled_func_id, self_kind, inst_hdr_bits) => {
+                        trampoline::build_cleanup_hook_adapter(
+                            sched.cl_func_id,
+                            &reach.funcs[compiled_func_id.as_usize()],
+                            self_kind,
+                            inst_hdr_bits,
+                            &reach,
+                            &symbols,
+                            fb_ctx,
+                            frontend_config,
+                        )
+                        .map_err(CompileError::UnsupportedMir)?
+                    }
                     CompileJob::ProgramInit => {
                         trampoline::build_program_init(&reach, &symbols, fb_ctx, frontend_config)
                     }
-                    CompileJob::CMain => {
-                        trampoline::build_c_main(&symbols, fb_ctx, frontend_config)
-                    }
+                    &CompileJob::CMain { rt_main } => trampoline::build_c_main(
+                        sched.cl_func_id,
+                        rt_main,
+                        &symbols,
+                        fb_ctx,
+                        frontend_config,
+                    ),
                 };
 
                 let clif = options.emit_clif.then(|| format!("{}", ir_func.display()));

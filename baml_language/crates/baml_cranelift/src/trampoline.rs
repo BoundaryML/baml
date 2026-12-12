@@ -154,149 +154,269 @@ fn store_out_and_return(
     builder.ins().return_(&[]);
 }
 
-/// Pushes a stack-allocated `AnchorSegment` onto `mutator.header.anchor_head`,
-/// bounding GC stack walking at this C->BAML entry stub's own frame pointer.
-///
-/// When entered directly from compiled BAML via `lower_indirect_call`
-/// (`prev_head != 0 && prev_head.anchor_fp == 0`), also records the compiled
-/// caller's `(sp, pc, fp)` into `prev_head` so outer BAML frames stay GC-walked
-/// across closures (`futures.map((f) -> await f)`).
-///
-/// Returns `(prev_head, wrote_prev)` for restoration via [`pop_anchor_segment`].
-fn push_anchor_segment(
-    builder: &mut FunctionBuilder<'_>,
-    mutator: ir::Value,
-) -> (ir::Value, ir::Value) {
+/// The `(sp, pc, fp)` field offsets of an `AnchorSegment`, in store order.
+const ANCHOR_FRAME_OFFSETS: [usize; 3] = [
+    ANCHOR_SEGMENT_SP_OFFSET,
+    ANCHOR_SEGMENT_PC_OFFSET,
+    ANCHOR_SEGMENT_FP_OFFSET,
+];
+
+/// The compiled caller's `(sp, pc, fp)` read off the frame pointer `my_fp`:
+/// `[my_fp + 0]` is the saved caller fp, `[my_fp + 8]` the return address, and
+/// `my_fp + 16` the caller's sp at the call site.
+fn caller_frame(builder: &mut FunctionBuilder<'_>, my_fp: ir::Value) -> [ir::Value; 3] {
     let mem = MemFlagsData::trusted();
-    let slot = explicit_slot(builder, ANCHOR_SEGMENT_SIZE, 3);
-    let seg_ptr = builder.ins().stack_addr(types::I64, slot, 0);
-    let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
-    let prev_head = builder.ins().load(types::I64, mem, mutator, head_off);
-    let my_fp = builder.ins().get_frame_pointer(types::I64);
-    let zero = builder.ins().iconst(types::I64, 0);
-    let zero_i8 = builder.ins().iconst(types::I8, 0);
-    let one_i8 = builder.ins().iconst(types::I8, 1);
-
-    let off_sp = off(ANCHOR_SEGMENT_SP_OFFSET);
-    let off_pc = off(ANCHOR_SEGMENT_PC_OFFSET);
-    let off_fp = off(ANCHOR_SEGMENT_FP_OFFSET);
-
-    // If `prev_head != 0 && prev_head.anchor_fp == 0`, populate `prev_head` with
-    // our compiled BAML caller's frame `(caller_sp, caller_pc, caller_fp)`.
-    let has_prev = builder.ins().icmp_imm_s(IntCC::NotEqual, prev_head, 0);
-    let check_prev_fp_bb = builder.create_block();
-    let fill_prev_bb = builder.create_block();
-    let after_prev_bb = builder.create_block();
-    builder.append_block_param(after_prev_bb, types::I8);
-    builder.ins().brif(
-        has_prev,
-        check_prev_fp_bb,
-        &[],
-        after_prev_bb,
-        &[zero_i8.into()],
-    );
-
-    builder.switch_to_block(check_prev_fp_bb);
-    builder.seal_block(check_prev_fp_bb);
-    let prev_fp = builder.ins().load(types::I64, mem, prev_head, off_fp);
-    let prev_empty = builder.ins().icmp_imm_s(IntCC::Equal, prev_fp, 0);
-    builder.ins().brif(
-        prev_empty,
-        fill_prev_bb,
-        &[],
-        after_prev_bb,
-        &[zero_i8.into()],
-    );
-
-    builder.switch_to_block(fill_prev_bb);
-    builder.seal_block(fill_prev_bb);
-    let caller_fp = builder.ins().load(types::I64, mem, my_fp, 0);
-    let caller_pc = builder.ins().load(types::I64, mem, my_fp, off(WORD_SIZE));
-    let caller_sp = builder.ins().iadd_imm_s(my_fp, imm(2 * WORD_SIZE));
-    builder.ins().store(mem, caller_sp, prev_head, off_sp);
-    builder.ins().store(mem, caller_pc, prev_head, off_pc);
-    builder.ins().store(mem, caller_fp, prev_head, off_fp);
-    builder.ins().jump(after_prev_bb, &[one_i8.into()]);
-
-    builder.switch_to_block(after_prev_bb);
-    builder.seal_block(after_prev_bb);
-    let wrote_prev = builder.block_params(after_prev_bb)[0];
-
-    builder
-        .ins()
-        .store(mem, prev_head, seg_ptr, off(ANCHOR_SEGMENT_PREV_OFFSET));
-    builder
-        .ins()
-        .store(mem, my_fp, seg_ptr, off(ANCHOR_SEGMENT_STOP_FP_OFFSET));
-    builder.ins().store(mem, zero, seg_ptr, off_sp);
-    builder.ins().store(mem, zero, seg_ptr, off_pc);
-    builder.ins().store(mem, zero, seg_ptr, off_fp);
-    builder.ins().store(mem, seg_ptr, mutator, head_off);
-    (prev_head, wrote_prev)
+    let fp = builder.ins().load(types::I64, mem, my_fp, 0);
+    let pc = builder.ins().load(types::I64, mem, my_fp, off(WORD_SIZE));
+    let sp = builder.ins().iadd_imm_s(my_fp, imm(2 * WORD_SIZE));
+    [sp, pc, fp]
 }
 
-/// Restores `mutator.header.anchor_head` to `prev_head` before returning,
-/// clearing `prev_head`'s anchor fields if [`push_anchor_segment`] populated them.
-fn pop_anchor_segment(
-    builder: &mut FunctionBuilder<'_>,
+/// Loads the `(sp, pc, fp)` of the `AnchorSegment` at `seg`.
+fn load_anchor_frame(builder: &mut FunctionBuilder<'_>, seg: ir::Value) -> [ir::Value; 3] {
+    let mem = MemFlagsData::trusted();
+    ANCHOR_FRAME_OFFSETS.map(|o| builder.ins().load(types::I64, mem, seg, off(o)))
+}
+
+/// Stores `(sp, pc, fp)` into the `AnchorSegment` at `seg`.
+fn store_anchor_frame(builder: &mut FunctionBuilder<'_>, seg: ir::Value, frame: [ir::Value; 3]) {
+    let mem = MemFlagsData::trusted();
+    for (v, o) in frame.into_iter().zip(ANCHOR_FRAME_OFFSETS) {
+        builder.ins().store(mem, v, seg, off(o));
+    }
+}
+
+/// The state a C->BAML entry stub saves on entry and restores before returning.
+struct EntryFrame {
     mutator: ir::Value,
+    saved_pinned: ir::Value,
     prev_head: ir::Value,
     wrote_prev: ir::Value,
-) {
-    let mem = MemFlagsData::trusted();
-    let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
-    builder.ins().store(mem, prev_head, mutator, head_off);
-
-    let did_write = builder.ins().icmp_imm_s(IntCC::NotEqual, wrote_prev, 0);
-    let clear_bb = builder.create_block();
-    let done_bb = builder.create_block();
-    builder.ins().brif(did_write, clear_bb, &[], done_bb, &[]);
-
-    builder.switch_to_block(clear_bb);
-    builder.seal_block(clear_bb);
-    let zero = builder.ins().iconst(types::I64, 0);
-    builder
-        .ins()
-        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_SP_OFFSET));
-    builder
-        .ins()
-        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_PC_OFFSET));
-    builder
-        .ins()
-        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_FP_OFFSET));
-    builder.ins().jump(done_bb, &[]);
-
-    builder.switch_to_block(done_bb);
-    builder.seal_block(done_bb);
 }
 
-/// Restores the pinned `OSWorker` register (`x21` / `r15`) to `saved_pinned`
-/// ONLY when invoked from external C/Rust code (`saved_pinned != entry_worker`).
-///
-/// When invoked from compiled BAML (`lower_indirect_call`) or
-/// `baml_rt_task_boot_trampoline`, `saved_pinned == entry_worker`, so we preserve
-/// the post-call pinned register in case the `BexTask` migrated across `OSWorker`s.
-fn restore_pinned_if_external(
+impl EntryFrame {
+    /// Saves the caller's pinned register, pushes a stack-allocated
+    /// `AnchorSegment` onto `mutator.header.anchor_head` bounding GC stack
+    /// walking at this stub's own frame pointer, and pins `mutator`.
+    ///
+    /// When entered directly from compiled BAML via `lower_indirect_call`
+    /// (`prev_head != 0 && prev_head.anchor_fp == 0`), also records the compiled
+    /// caller's `(sp, pc, fp)` into `prev_head` so outer BAML frames stay GC-walked
+    /// across closures (`futures.map((f) -> await f)`).
+    fn enter(builder: &mut FunctionBuilder<'_>, mutator: ir::Value) -> Self {
+        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
+
+        let mem = MemFlagsData::trusted();
+        let slot = explicit_slot(builder, ANCHOR_SEGMENT_SIZE, 3);
+        let seg_ptr = builder.ins().stack_addr(types::I64, slot, 0);
+        let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
+        let prev_head = builder.ins().load(types::I64, mem, mutator, head_off);
+        let my_fp = builder.ins().get_frame_pointer(types::I64);
+        let zero = builder.ins().iconst(types::I64, 0);
+        let zero_i8 = builder.ins().iconst(types::I8, 0);
+        let one_i8 = builder.ins().iconst(types::I8, 1);
+
+        let has_prev = builder.ins().icmp_imm_s(IntCC::NotEqual, prev_head, 0);
+        let check_prev_fp_bb = builder.create_block();
+        let fill_prev_bb = builder.create_block();
+        let after_prev_bb = builder.create_block();
+        builder.append_block_param(after_prev_bb, types::I8);
+        builder.ins().brif(
+            has_prev,
+            check_prev_fp_bb,
+            &[],
+            after_prev_bb,
+            &[zero_i8.into()],
+        );
+
+        builder.switch_to_block(check_prev_fp_bb);
+        builder.seal_block(check_prev_fp_bb);
+        let prev_fp = builder
+            .ins()
+            .load(types::I64, mem, prev_head, off(ANCHOR_SEGMENT_FP_OFFSET));
+        let prev_empty = builder.ins().icmp_imm_s(IntCC::Equal, prev_fp, 0);
+        builder.ins().brif(
+            prev_empty,
+            fill_prev_bb,
+            &[],
+            after_prev_bb,
+            &[zero_i8.into()],
+        );
+
+        builder.switch_to_block(fill_prev_bb);
+        builder.seal_block(fill_prev_bb);
+        let caller = caller_frame(builder, my_fp);
+        store_anchor_frame(builder, prev_head, caller);
+        builder.ins().jump(after_prev_bb, &[one_i8.into()]);
+
+        builder.switch_to_block(after_prev_bb);
+        builder.seal_block(after_prev_bb);
+        let wrote_prev = builder.block_params(after_prev_bb)[0];
+
+        builder
+            .ins()
+            .store(mem, prev_head, seg_ptr, off(ANCHOR_SEGMENT_PREV_OFFSET));
+        builder
+            .ins()
+            .store(mem, my_fp, seg_ptr, off(ANCHOR_SEGMENT_STOP_FP_OFFSET));
+        store_anchor_frame(builder, seg_ptr, [zero; 3]);
+        builder.ins().store(mem, seg_ptr, mutator, head_off);
+
+        builder.ins().set_pinned_reg(mutator);
+        Self {
+            mutator,
+            saved_pinned,
+            prev_head,
+            wrote_prev,
+        }
+    }
+
+    /// Reloads the pinned `OSWorker` register after the BAML call (so a task
+    /// that migrated across workers pops the anchor and checks exceptions on
+    /// the current one), restores `anchor_head` there, clears `prev_head`'s
+    /// anchor fields if [`EntryFrame::enter`] populated them, and restores the
+    /// caller's pinned register when the caller was external. Returns the
+    /// current worker.
+    ///
+    /// Invoked from compiled BAML (`lower_indirect_call`) or
+    /// `baml_rt_task_boot_trampoline`, `saved_pinned == mutator`, so the
+    /// post-call pinned register is kept.
+    fn exit(self, builder: &mut FunctionBuilder<'_>) -> ir::Value {
+        let worker = builder.ins().get_pinned_reg(types::I64);
+
+        let mem = MemFlagsData::trusted();
+        let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
+        builder.ins().store(mem, self.prev_head, worker, head_off);
+
+        let did_write = builder
+            .ins()
+            .icmp_imm_s(IntCC::NotEqual, self.wrote_prev, 0);
+        let clear_bb = builder.create_block();
+        let done_bb = builder.create_block();
+        builder.ins().brif(did_write, clear_bb, &[], done_bb, &[]);
+
+        builder.switch_to_block(clear_bb);
+        builder.seal_block(clear_bb);
+        let zero = builder.ins().iconst(types::I64, 0);
+        store_anchor_frame(builder, self.prev_head, [zero; 3]);
+        builder.ins().jump(done_bb, &[]);
+
+        builder.switch_to_block(done_bb);
+        builder.seal_block(done_bb);
+
+        let is_external = builder
+            .ins()
+            .icmp(IntCC::NotEqual, self.saved_pinned, self.mutator);
+        let restore_bb = builder.create_block();
+        let keep_bb = builder.create_block();
+        builder
+            .ins()
+            .brif(is_external, restore_bb, &[], keep_bb, &[]);
+
+        builder.switch_to_block(restore_bb);
+        builder.seal_block(restore_bb);
+        builder.ins().set_pinned_reg(self.saved_pinned);
+        builder.ins().jump(keep_bb, &[]);
+
+        builder.switch_to_block(keep_bb);
+        builder.seal_block(keep_bb);
+        worker
+    }
+}
+
+/// Creates the function `cl_id` with `sig`, runs `imports` on it, then builds
+/// its body from the entry block's parameters.
+fn define_stub<I>(
+    cl_id: CraneliftFuncId,
+    sig: ir::Signature,
+    fb_ctx: &mut FunctionBuilderContext,
+    frontend_config: TargetFrontendConfig,
+    imports: impl FnOnce(&mut ir::Function) -> I,
+    body: impl FnOnce(&mut FunctionBuilder<'_>, &[ir::Value], I),
+) -> ir::Function {
+    let mut func =
+        ir::Function::with_name_signature(ir::UserFuncName::user(0, cl_id.as_u32()), sig);
+    let imported = imports(&mut func);
+    {
+        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        builder.seal_block(entry);
+        let params = builder.block_params(entry).to_vec();
+        body(&mut builder, &params, imported);
+        builder.finalize(frontend_config);
+    }
+    func
+}
+
+/// Imports the `.bss` types table into `func` when `needed`, returning it with
+/// the slot of `TypeKey::Unknown`.
+fn import_unknown_ty(
+    func: &mut ir::Function,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+    needed: bool,
+) -> Option<(ir::GlobalValue, usize)> {
+    needed.then(|| {
+        let did = symbols
+            .table(RuntimeTable::Types)
+            .expect("types table declared when Unknown type is reachable");
+        (
+            symbols.decls.import_data_in_func(did, func),
+            reach.static_types.index(&TypeKey::Unknown),
+        )
+    })
+}
+
+/// Imports `spec`'s compiled body and, when it takes type arguments, the
+/// `Unknown` type source.
+fn import_callee(
+    func: &mut ir::Function,
+    spec: &CompiledFuncSpec,
+    reach: &ReachableSet,
+    symbols: &CompiledSymbols,
+) -> (ir::FuncRef, Option<(ir::GlobalValue, usize)>) {
+    let callee_ref = symbols
+        .decls
+        .import_func_in_func(symbols.internal_func_id(spec.id), func);
+    (
+        callee_ref,
+        import_unknown_ty(func, reach, symbols, spec.type_arity > 0),
+    )
+}
+
+/// The `(TAG_OBJ_TYPE header, TypeObject pointer)` of `TypeKey::Unknown`.
+fn load_unknown_ty(
     builder: &mut FunctionBuilder<'_>,
-    saved_pinned: ir::Value,
-    entry_worker: ir::Value,
-) {
-    let is_external = builder
+    (types_gv, unknown_idx): (ir::GlobalValue, usize),
+) -> (ir::Value, ir::Value) {
+    let hdr = builder
         .ins()
-        .icmp(IntCC::NotEqual, saved_pinned, entry_worker);
-    let restore_bb = builder.create_block();
-    let keep_bb = builder.create_block();
+        .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
+    (hdr, load_table_ptr(builder, types_gv, unknown_idx))
+}
+
+/// Loads the `(header, payload)` of the `Value` at `base + byte_off`.
+fn load_value(
+    builder: &mut FunctionBuilder<'_>,
+    base: ir::Value,
+    byte_off: usize,
+) -> (ir::Value, ir::Value) {
+    let mem = MemFlagsData::trusted();
+    let hdr = builder
+        .ins()
+        .load(types::I64, mem, base, off(byte_off + VALUE_HEADER_OFFSET));
+    let pay = builder
+        .ins()
+        .load(types::I64, mem, base, off(byte_off + VALUE_PAYLOAD_OFFSET));
+    (hdr, pay)
+}
+
+fn omitted_hdr(builder: &mut FunctionBuilder<'_>) -> ir::Value {
     builder
         .ins()
-        .brif(is_external, restore_bb, &[], keep_bb, &[]);
-
-    builder.switch_to_block(restore_bb);
-    builder.seal_block(restore_bb);
-    builder.ins().set_pinned_reg(saved_pinned);
-    builder.ins().jump(keep_bb, &[]);
-
-    builder.switch_to_block(keep_bb);
-    builder.seal_block(keep_bb);
+        .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()))
 }
 
 /// Builds a tiny Cranelift anchor wrapper for a `baml_rt_*` runtime function.
@@ -312,262 +432,257 @@ pub(crate) fn build_anchor_stub(
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, stub.as_u32()),
+    define_stub(
+        stub,
         spec.sig.clone(),
-    );
+        fb_ctx,
+        frontend_config,
+        |func| symbols.decls.import_func_in_func(spec.rt_func_id, func),
+        |builder, params, rt_ref| {
+            let mutator = params[0];
 
-    let rt_ref = symbols
-        .decls
-        .import_func_in_func(spec.rt_func_id, &mut func);
+            let mem = MemFlagsData::trusted();
+            let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
+            let seg = builder.ins().load(types::I64, mem, mutator, head_off);
+            let has_seg = builder.ins().icmp_imm_s(IntCC::NotEqual, seg, 0);
 
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
+            let anchored_bb = builder.create_block();
+            let unanchored_bb = builder.create_block();
+            builder.set_cold_block(unanchored_bb);
+            builder
+                .ins()
+                .brif(has_seg, anchored_bb, &[], unanchored_bb, &[]);
 
-        let params: Vec<ir::Value> = builder.block_params(entry).to_vec();
-        let mutator = params[0];
+            // Fast/normal path: update the active AnchorSegment's (sp, pc, fp).
+            builder.switch_to_block(anchored_bb);
+            builder.seal_block(anchored_bb);
 
-        let mem = MemFlagsData::trusted();
-        let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
-        let seg = builder.ins().load(types::I64, mem, mutator, head_off);
-        let has_seg = builder.ins().icmp_imm_s(IntCC::NotEqual, seg, 0);
+            let my_fp = builder.ins().get_frame_pointer(types::I64);
+            let caller = caller_frame(builder, my_fp);
+            let prev = load_anchor_frame(builder, seg);
+            store_anchor_frame(builder, seg, caller);
 
-        let anchored_bb = builder.create_block();
-        let unanchored_bb = builder.create_block();
-        builder.set_cold_block(unanchored_bb);
-        builder
-            .ins()
-            .brif(has_seg, anchored_bb, &[], unanchored_bb, &[]);
+            // Track active Rust-frame depth across anchored C-ABI runtime calls (`NB-93`/`NB-94`)
+            // so `return_to_scheduler` immediately hard-traps if any runtime helper ever parks.
+            let rust_depth_off = off(OS_WORKER_RUST_DEPTH_OFFSET);
+            let prev_depth = builder.ins().load(types::I32, mem, mutator, rust_depth_off);
+            let next_depth = builder.ins().iadd_imm_s(prev_depth, 1);
+            builder
+                .ins()
+                .store(mem, next_depth, mutator, rust_depth_off);
 
-        // Fast/normal path: update the active AnchorSegment's (sp, pc, fp).
-        builder.switch_to_block(anchored_bb);
-        builder.seal_block(anchored_bb);
+            let call = builder.ins().call(rt_ref, params);
+            let results: Vec<ir::Value> = builder.inst_results(call).to_vec();
 
-        // Compute caller's frame (fp, pc, sp) from our own frame pointer:
-        //   [my_fp + 0]  = saved caller fp
-        //   [my_fp + 8]  = saved caller return address (pc)
-        //   my_fp + 16   = caller's sp at the call site
-        let my_fp = builder.ins().get_frame_pointer(types::I64);
-        let caller_fp = builder.ins().load(types::I64, mem, my_fp, 0);
-        let caller_pc = builder.ins().load(types::I64, mem, my_fp, off(WORD_SIZE));
-        let caller_sp = builder.ins().iadd_imm_s(my_fp, imm(2 * WORD_SIZE));
+            builder
+                .ins()
+                .store(mem, prev_depth, mutator, rust_depth_off);
+            store_anchor_frame(builder, seg, prev);
+            builder.ins().return_(&results);
 
-        let off_sp = off(ANCHOR_SEGMENT_SP_OFFSET);
-        let off_pc = off(ANCHOR_SEGMENT_PC_OFFSET);
-        let off_fp = off(ANCHOR_SEGMENT_FP_OFFSET);
-
-        let prev_sp = builder.ins().load(types::I64, mem, seg, off_sp);
-        let prev_pc = builder.ins().load(types::I64, mem, seg, off_pc);
-        let prev_fp = builder.ins().load(types::I64, mem, seg, off_fp);
-
-        builder.ins().store(mem, caller_sp, seg, off_sp);
-        builder.ins().store(mem, caller_pc, seg, off_pc);
-        builder.ins().store(mem, caller_fp, seg, off_fp);
-
-        // Track active Rust-frame depth across anchored C-ABI runtime calls (`NB-93`/`NB-94`)
-        // so `return_to_scheduler` immediately hard-traps if any runtime helper ever parks.
-        let rust_depth_off = off(OS_WORKER_RUST_DEPTH_OFFSET);
-        let prev_depth = builder.ins().load(types::I32, mem, mutator, rust_depth_off);
-        let next_depth = builder.ins().iadd_imm_s(prev_depth, 1);
-        builder
-            .ins()
-            .store(mem, next_depth, mutator, rust_depth_off);
-
-        let call = builder.ins().call(rt_ref, &params);
-        let results: Vec<ir::Value> = builder.inst_results(call).to_vec();
-
-        builder
-            .ins()
-            .store(mem, prev_depth, mutator, rust_depth_off);
-        builder.ins().store(mem, prev_sp, seg, off_sp);
-        builder.ins().store(mem, prev_pc, seg, off_pc);
-        builder.ins().store(mem, prev_fp, seg, off_fp);
-        builder.ins().return_(&results);
-
-        // Trap when called outside any C->BAML AnchorSegment (`NB-17`):
-        // calling a GC-capable runtime function unanchored would miss all
-        // stack roots in this frame.
-        builder.switch_to_block(unanchored_bb);
-        builder.seal_block(unanchored_bb);
-        builder.ins().trap(ir::TrapCode::unwrap_user(1));
-
-        builder.finalize(frontend_config);
-    }
-
-    func
+            // Trap when called outside any C->BAML AnchorSegment (`NB-17`):
+            // calling a GC-capable runtime function unanchored would miss all
+            // stack roots in this frame.
+            builder.switch_to_block(unanchored_bb);
+            builder.seal_block(unanchored_bb);
+            builder.ins().trap(ir::TrapCode::unwrap_user(1));
+        },
+    )
 }
 
-/// Builds a uniform C-ABI `TrampolineFn` wrapper for a compiled BAML function
-/// or closure:
+/// What a uniform `TrampolineFn` entry stub wraps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TrampolineKind {
+    /// A compiled function or closure. For closures `args[0]` is the
+    /// `ClosureObject` `Value` (whose payload is passed as `closure_ptr`) and
+    /// missing type arguments come from its captured `TypeObject`s; otherwise
+    /// they default to `Unknown`.
+    Function,
+    /// A class hook (`FromJson`, `ToJson`, `Eq`, `Hash`, `ToString`) whose
+    /// callee must take at least `min_arity` parameters. Missing type arguments
+    /// come from the `self_kind` receiver's inline prefix, else `Unknown`.
+    ClassHook {
+        self_kind: HookSelfKind,
+        min_arity: usize,
+    },
+}
+
+/// Builds a uniform C-ABI `TrampolineFn` entry stub `cl_id` for `spec`:
 /// `extern "C" fn(mutator: *mut c_void, args: *const Value, arg_count: usize, out: *mut Value, type_args: *const Value, type_arg_count: usize)`.
 ///
-/// For non-closures (`is_closure == false`), `args[0..arg_count]` are the function's
-/// value parameters (with missing trailing parameters filled as `Value::OMITTED`),
-/// and `type_args[0..type_arg_count]` are the resolved frame + method type arguments
-/// (with any missing trailing type arguments defaulted to `Unknown`).
-/// For closures (`is_closure == true`), `args[0]` is the `ClosureObject` `Value`
-/// (whose payload is passed as `closure_ptr`), `args[1..arg_count]` are the lambda's
-/// value parameters, and `type_args[0..type_arg_count]` overrides the closure's inline
-/// captured `TypeObject`s when `type_arg_count > 0`.
+/// `args[base..arg_count]` are the value parameters (`base` is 1 for a
+/// [`TrampolineKind::Function`] closure, else 0), with missing trailing
+/// parameters filled as `Value::OMITTED`. `type_args[0..type_arg_count]` are
+/// the resolved frame + method type arguments; the missing ones are filled
+/// per [`TrampolineKind`].
 pub(crate) fn build_trampoline(
+    cl_id: CraneliftFuncId,
     spec: &CompiledFuncSpec,
-    tramp_cl_id: CraneliftFuncId,
+    kind: TrampolineKind,
     reach: &ReachableSet,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
-) -> ir::Function {
-    let sig = trampoline_sig(symbols.c_conv);
-    let mut func =
-        ir::Function::with_name_signature(ir::UserFuncName::user(0, tramp_cl_id.as_u32()), sig);
-
-    let callee_cl_id = symbols.internal_func_id(spec.id);
-    let callee_ref = symbols.decls.import_func_in_func(callee_cl_id, &mut func);
-    let unknown_ty_src = (spec.type_arity > 0).then(|| {
-        let did = symbols
-            .table(RuntimeTable::Types)
-            .expect("types table declared when Unknown type is reachable");
-        (
-            symbols.decls.import_data_in_func(did, &mut func),
-            reach.static_types.index(&TypeKey::Unknown),
-        )
-    });
-
+) -> Result<ir::Function, UnsupportedMir> {
+    if let TrampolineKind::ClassHook { min_arity, .. } = kind
+        && spec.arity() < min_arity
     {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let params = builder.block_params(entry);
-        let mutator = params[0];
-        let args_ptr = params[1];
-        let arg_count = params[2];
-        let out_ptr = params[3];
-        let type_args_ptr = params[4];
-        let type_arg_count = params[5];
-
-        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
-        let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
-        builder.ins().set_pinned_reg(mutator);
-
-        let mem = MemFlagsData::trusted();
-        let zero = builder.ins().iconst(types::I64, 0);
-        let omitted_hdr = builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
-
-        let mut call_args = Vec::with_capacity(
-            usize::from(spec.is_closure()) + (spec.type_arity + spec.arity()) * 2,
-        );
-
-        let (arg_base_idx, clo_ptr_opt) = if spec.is_closure() {
-            // `args[0]` holds the ClosureObject Value; pass its payload pointer as `closure_ptr`.
-            let clo_ptr = builder
-                .ins()
-                .load(types::I64, mem, args_ptr, off(VALUE_PAYLOAD_OFFSET));
-            call_args.push(clo_ptr);
-            (1usize, Some(clo_ptr))
-        } else {
-            (0usize, None)
-        };
-
-        if let Some((types_gv, unknown_idx)) = unknown_ty_src {
-            let unknown_hdr = builder
-                .ins()
-                .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-            let unknown_ptr = load_table_ptr(&mut builder, types_gv, unknown_idx);
-
-            for t_idx in 0..spec.type_arity {
-                let load_bb = builder.create_block();
-                let fallback_bb = builder.create_block();
-                let merge_bb = builder.create_block();
-                builder.append_block_param(merge_bb, types::I64);
-                builder.append_block_param(merge_bb, types::I64);
-
-                let has_arg = builder.ins().icmp_imm_s(
-                    IntCC::UnsignedGreaterThan,
-                    type_arg_count,
-                    imm(t_idx),
-                );
-                builder.ins().brif(has_arg, load_bb, &[], fallback_bb, &[]);
-
-                builder.switch_to_block(load_bb);
-                builder.seal_block(load_bb);
-                let byte_off = off(t_idx * VALUE_SIZE);
-                let th = builder.ins().load(
-                    types::I64,
-                    mem,
-                    type_args_ptr,
-                    byte_off + off(VALUE_HEADER_OFFSET),
-                );
-                let tp = builder.ins().load(
-                    types::I64,
-                    mem,
-                    type_args_ptr,
-                    byte_off + off(VALUE_PAYLOAD_OFFSET),
-                );
-                builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
-
-                builder.switch_to_block(fallback_bb);
-                builder.seal_block(fallback_bb);
-                if let Some(clo_ptr) = clo_ptr_opt {
-                    let cap_off = off(CLOSURE_CAPTURES_OFFSET + t_idx * WORD_SIZE);
-                    let cap_tp = builder.ins().load(types::I64, mem, clo_ptr, cap_off);
-                    builder
-                        .ins()
-                        .jump(merge_bb, &[unknown_hdr.into(), cap_tp.into()]);
-                } else {
-                    builder
-                        .ins()
-                        .jump(merge_bb, &[unknown_hdr.into(), unknown_ptr.into()]);
-                }
-
-                builder.switch_to_block(merge_bb);
-                builder.seal_block(merge_bb);
-                call_args.push(builder.block_params(merge_bb)[0]);
-                call_args.push(builder.block_params(merge_bb)[1]);
-            }
-        }
-
-        push_trampoline_value_args(
-            &mut builder,
-            spec,
-            args_ptr,
-            arg_count,
-            arg_base_idx,
-            omitted_hdr,
-            zero,
-            &mut call_args,
-        );
-
-        let call = builder.ins().call(callee_ref, &call_args);
-        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, spec.ret_abi, call);
-
-        // Reload the pinned OSWorker register after the BAML call so Phase 2
-        // cross-worker task migration always pops the anchor and checks
-        // exceptions on the current OSWorker.
-        let worker_after = builder.ins().get_pinned_reg(types::I64);
-        pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
-        restore_pinned_if_external(&mut builder, saved_pinned, mutator);
-
-        store_out_and_return(
-            &mut builder,
-            worker_after,
-            spec.ret_abi,
-            ret_hdr,
-            ret_pay,
-            out_ptr,
-        );
-        builder.finalize(frontend_config);
+        return Err(UnsupportedMir {
+            function: spec.display_name.clone(),
+            construct: "ClassHookTrampoline".to_string(),
+            detail: format!(
+                "class hook requires arity >= {min_arity}, got {}",
+                spec.arity()
+            ),
+        });
     }
 
-    func
+    Ok(define_stub(
+        cl_id,
+        trampoline_sig(symbols.c_conv),
+        fb_ctx,
+        frontend_config,
+        |func| import_callee(func, spec, reach, symbols),
+        |builder, params, (callee_ref, unknown_ty_src)| {
+            let mutator = params[0];
+            let args_ptr = params[1];
+            let arg_count = params[2];
+            let out_ptr = params[3];
+            let explicit_ta = (params[4], params[5]);
+
+            let frame = EntryFrame::enter(builder, mutator);
+
+            let mem = MemFlagsData::trusted();
+            let zero = builder.ins().iconst(types::I64, 0);
+            let omitted_hdr = omitted_hdr(builder);
+            let mut call_args = Vec::with_capacity(
+                usize::from(spec.is_closure()) + (spec.type_arity + spec.arity()) * 2,
+            );
+
+            let arg_base_idx = match kind {
+                TrampolineKind::Function => {
+                    let clo_ptr = spec.is_closure().then(|| {
+                        let clo_ptr = builder.ins().load(
+                            types::I64,
+                            mem,
+                            args_ptr,
+                            off(VALUE_PAYLOAD_OFFSET),
+                        );
+                        call_args.push(clo_ptr);
+                        clo_ptr
+                    });
+                    push_function_type_args(
+                        builder,
+                        clo_ptr,
+                        explicit_ta,
+                        spec.type_arity,
+                        unknown_ty_src,
+                        &mut call_args,
+                    );
+                    usize::from(clo_ptr.is_some())
+                }
+                TrampolineKind::ClassHook { self_kind, .. } => {
+                    if spec.is_closure() {
+                        call_args.push(zero);
+                    }
+                    let self_ptr =
+                        (spec.type_arity > 0 && self_kind != HookSelfKind::None).then(|| {
+                            builder
+                                .ins()
+                                .load(types::I64, mem, args_ptr, off(VALUE_PAYLOAD_OFFSET))
+                        });
+                    push_hook_type_args(
+                        builder,
+                        self_kind,
+                        self_ptr,
+                        Some(explicit_ta),
+                        spec.type_arity,
+                        unknown_ty_src,
+                        &mut call_args,
+                    );
+                    0
+                }
+            };
+
+            push_trampoline_value_args(
+                builder,
+                spec,
+                args_ptr,
+                arg_count,
+                arg_base_idx,
+                omitted_hdr,
+                zero,
+                &mut call_args,
+            );
+
+            let call = builder.ins().call(callee_ref, &call_args);
+            let (ret_hdr, ret_pay) = rebox_call_return(builder, spec.ret_abi, call);
+            let worker_after = frame.exit(builder);
+            store_out_and_return(
+                builder,
+                worker_after,
+                spec.ret_abi,
+                ret_hdr,
+                ret_pay,
+                out_ptr,
+            );
+        },
+    ))
+}
+
+/// Pushes `type_arity` type-argument `(hdr, pay)` pairs of a
+/// [`TrampolineKind::Function`] onto `call_args`: `explicit_ta[i]` when
+/// `i < ntypeargs`, else the closure's captured `TypeObject` `i` when
+/// `clo_ptr` is given, else `Unknown`.
+fn push_function_type_args(
+    builder: &mut FunctionBuilder<'_>,
+    clo_ptr: Option<ir::Value>,
+    (type_args_ptr, type_arg_count): (ir::Value, ir::Value),
+    type_arity: usize,
+    unknown_ty_src: Option<(ir::GlobalValue, usize)>,
+    call_args: &mut Vec<ir::Value>,
+) {
+    let Some(unknown_ty_src) = unknown_ty_src else {
+        return;
+    };
+    let mem = MemFlagsData::trusted();
+    let (unknown_hdr, unknown_ptr) = load_unknown_ty(builder, unknown_ty_src);
+
+    for t_idx in 0..type_arity {
+        let load_bb = builder.create_block();
+        let fallback_bb = builder.create_block();
+        let merge_bb = builder.create_block();
+        builder.append_block_param(merge_bb, types::I64);
+        builder.append_block_param(merge_bb, types::I64);
+
+        let has_arg =
+            builder
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, type_arg_count, imm(t_idx));
+        builder.ins().brif(has_arg, load_bb, &[], fallback_bb, &[]);
+
+        builder.switch_to_block(load_bb);
+        builder.seal_block(load_bb);
+        let (th, tp) = load_value(builder, type_args_ptr, t_idx * VALUE_SIZE);
+        builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
+
+        builder.switch_to_block(fallback_bb);
+        builder.seal_block(fallback_bb);
+        let fallback_ptr = match clo_ptr {
+            Some(clo_ptr) => {
+                let cap_off = off(CLOSURE_CAPTURES_OFFSET + t_idx * WORD_SIZE);
+                builder.ins().load(types::I64, mem, clo_ptr, cap_off)
+            }
+            None => unknown_ptr,
+        };
+        builder
+            .ins()
+            .jump(merge_bb, &[unknown_hdr.into(), fallback_ptr.into()]);
+
+        builder.switch_to_block(merge_bb);
+        builder.seal_block(merge_bb);
+        call_args.extend_from_slice(builder.block_params(merge_bb));
+    }
 }
 
 /// Loads `spec.arity` value arguments from `args_ptr[arg_base_idx..argc]` according to
@@ -606,9 +721,7 @@ fn push_trampoline_value_args(
         builder.seal_block(load_bb);
         let loaded = match abi.scalar() {
             None => {
-                let hdr_off = byte_off + off(VALUE_HEADER_OFFSET);
-                let hdr = builder.ins().load(types::I64, mem, args_ptr, hdr_off);
-                let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
+                let (hdr, pay) = load_value(builder, args_ptr, slot_idx * VALUE_SIZE);
                 vec![hdr, pay]
             }
             Some(ScalarAbi::Float) => vec![builder.ins().load(types::F64, mem, args_ptr, pay_off)],
@@ -655,7 +768,6 @@ pub(crate) enum HookSelfKind {
 /// preferring explicit `(type_args_ptr, ntypeargs)` when supplied, then reading
 /// directly from `self_ptr`'s inline prefix slots when the hook takes an
 /// instance receiver (`NB-25`), and falling back to `TypeKey::Unknown`.
-#[allow(clippy::too_many_arguments)]
 fn push_hook_type_args(
     builder: &mut FunctionBuilder<'_>,
     self_kind: HookSelfKind,
@@ -665,13 +777,10 @@ fn push_hook_type_args(
     unknown_ty_src: Option<(ir::GlobalValue, usize)>,
     call_args: &mut Vec<ir::Value>,
 ) {
-    let Some((types_gv, unknown_idx)) = unknown_ty_src else {
+    let Some(unknown_ty_src) = unknown_ty_src else {
         return;
     };
-    let ty_hdr = builder
-        .ins()
-        .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-    let unknown_ptr = load_table_ptr(builder, types_gv, unknown_idx);
+    let (ty_hdr, unknown_ptr) = load_unknown_ty(builder, unknown_ty_src);
     let mem = MemFlagsData::trusted();
 
     let self_src = match (self_kind, self_ptr) {
@@ -708,17 +817,7 @@ fn push_hook_type_args(
 
             builder.switch_to_block(explicit_bb);
             builder.seal_block(explicit_bb);
-            let byte_off = off(i * VALUE_SIZE);
-            let th =
-                builder
-                    .ins()
-                    .load(types::I64, mem, ta_ptr, byte_off + off(VALUE_HEADER_OFFSET));
-            let tp = builder.ins().load(
-                types::I64,
-                mem,
-                ta_ptr,
-                byte_off + off(VALUE_PAYLOAD_OFFSET),
-            );
+            let (th, tp) = load_value(builder, ta_ptr, i * VALUE_SIZE);
             builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
 
             builder.switch_to_block(rest_bb);
@@ -738,16 +837,7 @@ fn push_hook_type_args(
             builder.switch_to_block(load_bb);
             builder.seal_block(load_bb);
             let (slot_hdr, slot_pay) = if is_boxed_slot {
-                let slot_off = off(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE);
-                let hdr =
-                    builder
-                        .ins()
-                        .load(types::I64, mem, ptr, slot_off + off(VALUE_HEADER_OFFSET));
-                let pay =
-                    builder
-                        .ins()
-                        .load(types::I64, mem, ptr, slot_off + off(VALUE_PAYLOAD_OFFSET));
-                (hdr, pay)
+                load_value(builder, ptr, INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE)
             } else {
                 let slot_off = off(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE);
                 (ty_hdr, builder.ins().load(types::I64, mem, ptr, slot_off))
@@ -772,133 +862,8 @@ fn push_hook_type_args(
 
         builder.switch_to_block(merge_bb);
         builder.seal_block(merge_bb);
-        let merged = builder.block_params(merge_bb);
-        call_args.push(merged[0]);
-        call_args.push(merged[1]);
+        call_args.extend_from_slice(builder.block_params(merge_bb));
     }
-}
-
-/// Builds a uniform `TrampolineFn` class hook adapter (`FromJson`, `ToJson`,
-/// `Eq`, `Hash`, `ToString`):
-/// `extern "C" fn(mutator, args, argc, out, type_args, ntypeargs)`.
-///
-/// Validates `callee_spec.arity >= min_arity`, extracts `self`'s inline
-/// `type_args` when `ntypeargs == 0`, and pads extra defaulted parameters
-/// with `Value::OMITTED`.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn build_class_hook_trampoline(
-    adapter_cl_id: CraneliftFuncId,
-    callee_spec: &CompiledFuncSpec,
-    self_kind: HookSelfKind,
-    min_arity: usize,
-    reach: &ReachableSet,
-    symbols: &CompiledSymbols,
-    fb_ctx: &mut FunctionBuilderContext,
-    frontend_config: TargetFrontendConfig,
-) -> Result<ir::Function, UnsupportedMir> {
-    if callee_spec.arity() < min_arity {
-        return Err(UnsupportedMir {
-            function: callee_spec.display_name.clone(),
-            construct: "ClassHookTrampoline".to_string(),
-            detail: format!(
-                "class hook requires arity >= {min_arity}, got {}",
-                callee_spec.arity()
-            ),
-        });
-    }
-
-    let target_cl_id = symbols.internal_func_id(callee_spec.id);
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, adapter_cl_id.as_u32()),
-        trampoline_sig(symbols.c_conv),
-    );
-    let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
-    let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
-        let did = symbols
-            .table(RuntimeTable::Types)
-            .expect("types table declared when Unknown type is reachable");
-        (
-            symbols.decls.import_data_in_func(did, &mut func),
-            reach.static_types.index(&TypeKey::Unknown),
-        )
-    });
-
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let params = builder.block_params(entry);
-        let mutator = params[0];
-        let args_ptr = params[1];
-        let argc = params[2];
-        let out_ptr = params[3];
-        let type_args_ptr = params[4];
-        let ntypeargs = params[5];
-
-        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
-        let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
-        builder.ins().set_pinned_reg(mutator);
-
-        let mem = MemFlagsData::trusted();
-        let zero = builder.ins().iconst(types::I64, 0);
-        let omitted_hdr = builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
-        let mut call_args = Vec::with_capacity(
-            usize::from(callee_spec.is_closure())
-                + (callee_spec.type_arity + callee_spec.arity()) * 2,
-        );
-        if callee_spec.is_closure() {
-            call_args.push(zero);
-        }
-
-        let self_ptr = (callee_spec.type_arity > 0 && self_kind != HookSelfKind::None).then(|| {
-            builder
-                .ins()
-                .load(types::I64, mem, args_ptr, off(VALUE_PAYLOAD_OFFSET))
-        });
-        push_hook_type_args(
-            &mut builder,
-            self_kind,
-            self_ptr,
-            Some((type_args_ptr, ntypeargs)),
-            callee_spec.type_arity,
-            unknown_ty_src,
-            &mut call_args,
-        );
-        push_trampoline_value_args(
-            &mut builder,
-            callee_spec,
-            args_ptr,
-            argc,
-            0,
-            omitted_hdr,
-            zero,
-            &mut call_args,
-        );
-
-        let call = builder.ins().call(callee_ref, &call_args);
-        let (ret_hdr, ret_pay) = rebox_call_return(&mut builder, callee_spec.ret_abi, call);
-
-        let worker_after = builder.ins().get_pinned_reg(types::I64);
-        pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
-        restore_pinned_if_external(&mut builder, saved_pinned, mutator);
-
-        store_out_and_return(
-            &mut builder,
-            worker_after,
-            callee_spec.ret_abi,
-            ret_hdr,
-            ret_pay,
-            out_ptr,
-        );
-        builder.finalize(frontend_config);
-    }
-
-    Ok(func)
 }
 
 /// Builds a C-ABI `CleanupFn` adapter:
@@ -928,81 +893,57 @@ pub(crate) fn build_cleanup_hook_adapter(
         });
     }
 
-    let target_cl_id = symbols.internal_func_id(callee_spec.id);
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, adapter_cl_id.as_u32()),
+    Ok(define_stub(
+        adapter_cl_id,
         cleanup_hook_sig(symbols.c_conv),
-    );
-    let callee_ref = symbols.decls.import_func_in_func(target_cl_id, &mut func);
-    let unknown_ty_src = (callee_spec.type_arity > 0).then(|| {
-        let did = symbols
-            .table(RuntimeTable::Types)
-            .expect("types table declared when Unknown type is reachable");
-        (
-            symbols.decls.import_data_in_func(did, &mut func),
-            reach.static_types.index(&TypeKey::Unknown),
-        )
-    });
+        fb_ctx,
+        frontend_config,
+        |func| import_callee(func, callee_spec, reach, symbols),
+        |builder, params, (callee_ref, unknown_ty_src)| {
+            let mutator = params[0];
+            let obj_ptr = params[1];
 
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
+            let frame = EntryFrame::enter(builder, mutator);
 
-        let params = builder.block_params(entry);
-        let mutator = params[0];
-        let obj_ptr = params[1];
+            let zero = builder.ins().iconst(types::I64, 0);
+            // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
+            let inst_hdr = builder
+                .ins()
+                .iconst(types::I64, inst_hdr_bits.cast_signed());
+            let omitted_hdr = omitted_hdr(builder);
+            let mut call_args = Vec::with_capacity(
+                usize::from(callee_spec.is_closure())
+                    + (callee_spec.type_arity + callee_spec.arity()) * 2,
+            );
+            if callee_spec.is_closure() {
+                call_args.push(zero);
+            }
+            push_hook_type_args(
+                builder,
+                self_kind,
+                Some(obj_ptr),
+                None,
+                callee_spec.type_arity,
+                unknown_ty_src,
+                &mut call_args,
+            );
+            push_adapted_value_parts(
+                builder,
+                callee_spec.param_abis[0],
+                inst_hdr,
+                obj_ptr,
+                &mut call_args,
+            );
+            for &abi in &callee_spec.param_abis[1..] {
+                call_args.extend(adapted_omitted(builder, abi, omitted_hdr, zero));
+            }
 
-        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
-        let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
-        builder.ins().set_pinned_reg(mutator);
+            let _ = builder.ins().call(callee_ref, &call_args);
 
-        let zero = builder.ins().iconst(types::I64, 0);
-        // Exact nominal class `Value` header including `IS_PANIC` (`NB-43`).
-        #[allow(clippy::cast_possible_wrap)]
-        let inst_hdr = builder.ins().iconst(types::I64, inst_hdr_bits as i64);
-        let omitted_hdr = builder
-            .ins()
-            .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
-        let mut call_args = Vec::with_capacity(
-            usize::from(callee_spec.is_closure())
-                + (callee_spec.type_arity + callee_spec.arity()) * 2,
-        );
-        if callee_spec.is_closure() {
-            call_args.push(zero);
-        }
-        push_hook_type_args(
-            &mut builder,
-            self_kind,
-            Some(obj_ptr),
-            None,
-            callee_spec.type_arity,
-            unknown_ty_src,
-            &mut call_args,
-        );
-        push_adapted_value_parts(
-            &mut builder,
-            callee_spec.param_abis[0],
-            inst_hdr,
-            obj_ptr,
-            &mut call_args,
-        );
-        for &abi in &callee_spec.param_abis[1..] {
-            call_args.extend(adapted_omitted(&mut builder, abi, omitted_hdr, zero));
-        }
-
-        let _ = builder.ins().call(callee_ref, &call_args);
-
-        let worker_after = builder.ins().get_pinned_reg(types::I64);
-        pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
-        restore_pinned_if_external(&mut builder, saved_pinned, mutator);
-        builder.ins().return_(&[]);
-        builder.finalize(frontend_config);
-    }
-
-    Ok(func)
+            frame.exit(builder);
+            builder.ins().return_(&[]);
+        },
+    ))
 }
 
 /// Builds the exported `baml_program_init(mutator: *mut c_void)` function:
@@ -1018,224 +959,211 @@ pub(crate) fn build_program_init(
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, symbols.program_init_fn.as_u32()),
-        program_init_sig(symbols.c_conv),
-    );
-
-    let init_meta_ref = symbols.decls.import_func_in_func(
-        symbols.runtime.init_static_metadata.call_target(),
-        &mut func,
-    );
-    let static_meta_gv = symbols
-        .decls
-        .import_data_in_func(symbols.static_meta_data, &mut func);
-    let static_fn_ptrs_gv = symbols
-        .static_fn_ptrs_data
-        .map(|did| symbols.decls.import_data_in_func(did, &mut func));
-    let static_tables_gv = symbols
-        .decls
-        .import_data_in_func(symbols.static_tables_data, &mut func);
-
-    let init_targets: Vec<(ir::FuncRef, usize)> = reach
-        .init_funcs
-        .iter()
-        .filter_map(|&fid| reach.compiled_func_id(fid))
-        .map(|compiled_func_id| {
-            let spec = &reach.funcs[compiled_func_id.0 as usize];
-            let cl_id = symbols.internal_func_id(compiled_func_id);
-            let fref = symbols.decls.import_func_in_func(cl_id, &mut func);
-            (fref, spec.type_arity)
-        })
-        .collect();
-    let unknown_ty_src = init_targets.iter().any(|&(_, ta)| ta > 0).then(|| {
-        let did = symbols
-            .table(RuntimeTable::Types)
-            .expect("types table declared when Unknown type is reachable");
-        (
-            symbols.decls.import_data_in_func(did, &mut func),
-            reach.static_types.index(&TypeKey::Unknown),
-        )
-    });
-
     let plan = &symbols.static_meta_plan;
-
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let mutator = builder.block_params(entry)[0];
-
-        // 1. Materialize Borsh StaticProgramMetadata -> writable `.bss` tables + ExportTable patches
-        //    + all well-known classes + pre-allocated StackOverflow pair.
-        let meta_ptr = builder.ins().symbol_value(types::I64, static_meta_gv);
-        let meta_len = builder.ins().iconst(
-            types::I64,
-            i64::try_from(plan.meta_bytes.len()).expect("meta_len fits i64"),
-        );
-        let fn_ptrs_ptr = match static_fn_ptrs_gv {
-            Some(gv) => builder.ins().symbol_value(types::I64, gv),
-            None => builder.ins().iconst(types::I64, 0),
-        };
-        let fn_ptr_count = builder.ins().iconst(
-            types::I64,
-            i64::try_from(plan.fn_ptrs.len()).expect("fn_ptr_count fits i64"),
-        );
-        let tables_ptr = builder.ins().symbol_value(types::I64, static_tables_gv);
-        let _ = builder.ins().call(
-            init_meta_ref,
-            &[
-                mutator,
-                meta_ptr,
-                meta_len,
-                fn_ptrs_ptr,
-                fn_ptr_count,
-                tables_ptr,
-            ],
-        );
-
-        let saved_pinned = builder.ins().get_pinned_reg(types::I64);
-        let (prev_anchor, wrote_prev) = push_anchor_segment(&mut builder, mutator);
-        builder.ins().set_pinned_reg(mutator);
-
-        let unknown_ty = unknown_ty_src.map(|(types_gv, unknown_idx)| {
-            let hdr = builder
-                .ins()
-                .iconst(types::I64, i64::from(TAG_OBJ_TYPE.raw()));
-            let ptr = load_table_ptr(&mut builder, types_gv, unknown_idx);
-            (hdr, ptr)
-        });
-        let mem = MemFlagsData::trusted();
-        let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
-
-        let exit_bb = builder.create_block();
-        let exc_exit_bb = (!init_targets.is_empty()).then(|| {
-            let bb = builder.create_block();
-            builder.set_cold_block(bb);
-            bb
-        });
-
-        for (fref, type_arity) in init_targets {
-            let mut call_args = Vec::with_capacity(type_arity * 2);
-            if let Some((ty_hdr, ty_ptr)) = unknown_ty {
-                for _ in 0..type_arity {
-                    call_args.push(ty_hdr);
-                    call_args.push(ty_ptr);
-                }
-            }
-            let _ = builder.ins().call(fref, &call_args);
-            let cur_worker = builder.ins().get_pinned_reg(types::I64);
-            let has_exc = builder.ins().load(types::I64, mem, cur_worker, exc_off);
-            let exc_set = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
-            let next_bb = builder.create_block();
-            builder.ins().brif(
-                exc_set,
-                exc_exit_bb.expect("exc_exit_bb allocated when init_targets is non-empty"),
-                &[],
-                next_bb,
-                &[],
+    define_stub(
+        symbols.program_init_fn,
+        program_init_sig(symbols.c_conv),
+        fb_ctx,
+        frontend_config,
+        |func| {
+            let init_meta_ref = symbols
+                .decls
+                .import_func_in_func(symbols.runtime.init_static_metadata.call_target(), func);
+            let static_meta_gv = symbols
+                .decls
+                .import_data_in_func(symbols.static_meta_data, func);
+            let static_fn_ptrs_gv = symbols
+                .static_fn_ptrs_data
+                .map(|did| symbols.decls.import_data_in_func(did, func));
+            let static_tables_gv = symbols
+                .decls
+                .import_data_in_func(symbols.static_tables_data, func);
+            let init_targets: Vec<(ir::FuncRef, usize)> = reach
+                .init_funcs
+                .iter()
+                .filter_map(|&fid| reach.compiled_func_id(fid))
+                .map(|compiled_func_id| {
+                    let spec = &reach.funcs[compiled_func_id.0 as usize];
+                    let cl_id = symbols.internal_func_id(compiled_func_id);
+                    let fref = symbols.decls.import_func_in_func(cl_id, func);
+                    (fref, spec.type_arity)
+                })
+                .collect();
+            let unknown_ty_src = import_unknown_ty(
+                func,
+                reach,
+                symbols,
+                init_targets.iter().any(|&(_, ta)| ta > 0),
             );
-            builder.switch_to_block(next_bb);
-            builder.seal_block(next_bb);
-        }
+            (
+                init_meta_ref,
+                static_meta_gv,
+                static_fn_ptrs_gv,
+                static_tables_gv,
+                init_targets,
+                unknown_ty_src,
+            )
+        },
+        |builder,
+         params,
+         (
+            init_meta_ref,
+            static_meta_gv,
+            static_fn_ptrs_gv,
+            static_tables_gv,
+            init_targets,
+            unknown_ty_src,
+        )| {
+            let mutator = params[0];
 
-        builder.ins().jump(exit_bb, &[]);
+            // 1. Materialize Borsh StaticProgramMetadata -> writable `.bss` tables + ExportTable patches
+            //    + all well-known classes + pre-allocated StackOverflow pair.
+            let meta_ptr = builder.ins().symbol_value(types::I64, static_meta_gv);
+            let meta_len = builder.ins().iconst(
+                types::I64,
+                i64::try_from(plan.meta_bytes.len()).expect("meta_len fits i64"),
+            );
+            let fn_ptrs_ptr = match static_fn_ptrs_gv {
+                Some(gv) => builder.ins().symbol_value(types::I64, gv),
+                None => builder.ins().iconst(types::I64, 0),
+            };
+            let fn_ptr_count = builder.ins().iconst(
+                types::I64,
+                i64::try_from(plan.fn_ptrs.len()).expect("fn_ptr_count fits i64"),
+            );
+            let tables_ptr = builder.ins().symbol_value(types::I64, static_tables_gv);
+            let _ = builder.ins().call(
+                init_meta_ref,
+                &[
+                    mutator,
+                    meta_ptr,
+                    meta_len,
+                    fn_ptrs_ptr,
+                    fn_ptr_count,
+                    tables_ptr,
+                ],
+            );
 
-        if let Some(exc_bb) = exc_exit_bb {
-            builder.switch_to_block(exc_bb);
-            builder.seal_block(exc_bb);
+            let frame = EntryFrame::enter(builder, mutator);
+
+            let unknown_ty = unknown_ty_src.map(|src| load_unknown_ty(builder, src));
+            let mem = MemFlagsData::trusted();
+            let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
+
+            let exit_bb = builder.create_block();
+            let exc_exit_bb = (!init_targets.is_empty()).then(|| {
+                let bb = builder.create_block();
+                builder.set_cold_block(bb);
+                bb
+            });
+
+            for (fref, type_arity) in init_targets {
+                let mut call_args = Vec::with_capacity(type_arity * 2);
+                if let Some((ty_hdr, ty_ptr)) = unknown_ty {
+                    for _ in 0..type_arity {
+                        call_args.push(ty_hdr);
+                        call_args.push(ty_ptr);
+                    }
+                }
+                let _ = builder.ins().call(fref, &call_args);
+                let cur_worker = builder.ins().get_pinned_reg(types::I64);
+                let has_exc = builder.ins().load(types::I64, mem, cur_worker, exc_off);
+                let exc_set = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
+                let next_bb = builder.create_block();
+                builder.ins().brif(
+                    exc_set,
+                    exc_exit_bb.expect("exc_exit_bb allocated when init_targets is non-empty"),
+                    &[],
+                    next_bb,
+                    &[],
+                );
+                builder.switch_to_block(next_bb);
+                builder.seal_block(next_bb);
+            }
+
             builder.ins().jump(exit_bb, &[]);
-        }
 
-        builder.switch_to_block(exit_bb);
-        builder.seal_block(exit_bb);
-        let worker_after = builder.ins().get_pinned_reg(types::I64);
-        pop_anchor_segment(&mut builder, worker_after, prev_anchor, wrote_prev);
-        restore_pinned_if_external(&mut builder, saved_pinned, mutator);
-        builder.ins().return_(&[]);
-        builder.finalize(frontend_config);
-    }
+            if let Some(exc_bb) = exc_exit_bb {
+                builder.switch_to_block(exc_bb);
+                builder.seal_block(exc_bb);
+                builder.ins().jump(exit_bb, &[]);
+            }
 
-    func
+            builder.switch_to_block(exit_bb);
+            builder.seal_block(exit_bb);
+            frame.exit(builder);
+            builder.ins().return_(&[]);
+        },
+    )
 }
 
 /// Builds the exported C `main(argc: c_int, argv: *const *const c_char) -> c_int`
-/// entrypoint for packed BAML executables, forwarding directly to `baml_rt_main`.
+/// entrypoint `c_main_fn` for packed BAML executables, forwarding directly to
+/// `rt_main_fn` (`baml_rt_main`).
 pub(crate) fn build_c_main(
+    c_main_fn: CraneliftFuncId,
+    rt_main_fn: CraneliftFuncId,
     symbols: &CompiledSymbols,
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> ir::Function {
-    let (c_main_fn, rt_main_fn) = symbols
-        .c_main_fn
-        .expect("build_c_main called only when c_main_fn is declared");
-    let mut func = ir::Function::with_name_signature(
-        ir::UserFuncName::user(0, c_main_fn.as_u32()),
+    define_stub(
+        c_main_fn,
         c_main_sig(symbols.c_conv),
-    );
+        fb_ctx,
+        frontend_config,
+        |func| {
+            let rt_main_ref = symbols.decls.import_func_in_func(rt_main_fn, func);
+            let program_init_ref = symbols
+                .decls
+                .import_func_in_func(symbols.program_init_fn, func);
+            let data = [
+                symbols.export_table_data,
+                symbols.pack_dispatch_data,
+                symbols.stack_maps_data,
+                symbols.unwind_table_data,
+                symbols.global_count_data,
+            ]
+            .map(|did| symbols.decls.import_data_in_func(did, func));
+            (rt_main_ref, program_init_ref, data)
+        },
+        |builder, params, (rt_main_ref, program_init_ref, data_gvs)| {
+            let [
+                export_table_gv,
+                pack_dispatch_gv,
+                stack_maps_gv,
+                unwind_table_gv,
+                global_count_gv,
+            ] = data_gvs;
+            let argc = params[0];
+            let argv = params[1];
 
-    let rt_main_ref = symbols.decls.import_func_in_func(rt_main_fn, &mut func);
-    let program_init_ref = symbols
-        .decls
-        .import_func_in_func(symbols.program_init_fn, &mut func);
-    let export_table_gv = symbols
-        .decls
-        .import_data_in_func(symbols.export_table_data, &mut func);
-    let pack_dispatch_gv = symbols
-        .decls
-        .import_data_in_func(symbols.pack_dispatch_data, &mut func);
-    let stack_maps_gv = symbols
-        .decls
-        .import_data_in_func(symbols.stack_maps_data, &mut func);
-    let unwind_table_gv = symbols
-        .decls
-        .import_data_in_func(symbols.unwind_table_data, &mut func);
-    let global_count_gv = symbols
-        .decls
-        .import_data_in_func(symbols.global_count_data, &mut func);
+            let export_table = builder.ins().symbol_value(types::I64, export_table_gv);
+            let pack_dispatch = builder.ins().symbol_value(types::I64, pack_dispatch_gv);
+            let stack_maps = builder.ins().symbol_value(types::I64, stack_maps_gv);
+            let unwind_table = builder.ins().symbol_value(types::I64, unwind_table_gv);
+            let init_fn = builder.ins().func_addr(types::I64, program_init_ref);
+            let global_count_ptr = builder.ins().symbol_value(types::I64, global_count_gv);
+            let global_count =
+                builder
+                    .ins()
+                    .load(types::I64, MemFlagsData::trusted(), global_count_ptr, 0);
 
-    {
-        let mut builder = FunctionBuilder::new(&mut func, fb_ctx);
-        let entry = builder.create_block();
-        builder.append_block_params_for_function_params(entry);
-        builder.switch_to_block(entry);
-        builder.seal_block(entry);
-
-        let params = builder.block_params(entry);
-        let argc = params[0];
-        let argv = params[1];
-
-        let export_table = builder.ins().symbol_value(types::I64, export_table_gv);
-        let pack_dispatch = builder.ins().symbol_value(types::I64, pack_dispatch_gv);
-        let stack_maps = builder.ins().symbol_value(types::I64, stack_maps_gv);
-        let unwind_table = builder.ins().symbol_value(types::I64, unwind_table_gv);
-        let init_fn = builder.ins().func_addr(types::I64, program_init_ref);
-        let global_count_ptr = builder.ins().symbol_value(types::I64, global_count_gv);
-        let global_count =
-            builder
-                .ins()
-                .load(types::I64, MemFlagsData::trusted(), global_count_ptr, 0);
-
-        let call = builder.ins().call(
-            rt_main_ref,
-            &[
-                argc,
-                argv,
-                export_table,
-                pack_dispatch,
-                stack_maps,
-                unwind_table,
-                init_fn,
-                global_count,
-            ],
-        );
-        let exit_code = builder.inst_results(call)[0];
-        builder.ins().return_(&[exit_code]);
-        builder.finalize(frontend_config);
-    }
-
-    func
+            let call = builder.ins().call(
+                rt_main_ref,
+                &[
+                    argc,
+                    argv,
+                    export_table,
+                    pack_dispatch,
+                    stack_maps,
+                    unwind_table,
+                    init_fn,
+                    global_count,
+                ],
+            );
+            let exit_code = builder.inst_results(call)[0];
+            builder.ins().return_(&[exit_code]);
+        },
+    )
 }
