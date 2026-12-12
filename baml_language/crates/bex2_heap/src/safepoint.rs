@@ -1786,11 +1786,22 @@ impl<Ext: MutatorExt> Mutator<Ext> {
 
     /// Allocates an immutable UTF-8 string copying `s`.
     ///
-    /// - Strings of `<= SmallStringObject::MAX_LEN` (29) bytes are stored inline
+    /// - `""` and one-byte strings are not allocated: they are the
+    ///   [`Sentinels`] `empty_string` and `ascii_strings`.
+    /// - Other strings of `<= SmallStringObject::MAX_LEN` (29) bytes are stored inline
     ///   in a [`SmallStringObject`] with **no** `droppable_objects` registration.
     /// - Longer strings are stored in a [`StringObject`] backed by an off-heap
     ///   [`SharedStr`] and registered in `droppable_objects`.
     pub fn alloc_string(&mut self, s: &str) -> ThinPtr<Object> {
+        match *s.as_bytes() {
+            [] => return unsafe { self.heap.sentinels().empty_string.cast::<Object>() },
+            [byte] if byte.is_ascii() => {
+                return unsafe {
+                    self.heap.sentinels().ascii_strings[usize::from(byte)].cast::<Object>()
+                };
+            }
+            _ => {}
+        }
         if let Some(small) = SmallStringObject::new(s) {
             let obj = self.alloc_object(ObjectLayout::SmallString, small);
             return unsafe { obj.cast::<Object>() };

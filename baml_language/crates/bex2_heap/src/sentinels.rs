@@ -5,6 +5,7 @@
 //! - [`Sentinels::empty_map_entries`]: 0-capacity [`MapEntriesObject`]
 //! - Primitive & unknown [`TypeObject`]s (`unknown_type`, `null_type`, `bool_type`,
 //!   `int_type`, `float_type`, `string_type`, `uint8array_type`, `bigint_type`, `type_type`)
+//! - The empty string and every one-byte (ASCII) string as [`SmallStringObject`]s
 //!
 //! All live inside a dedicated [`PackageArena`] outside the Cheney
 //! semi-spaces, so GC never moves or collects them while the [`crate::Heap`]
@@ -49,6 +50,12 @@ pub struct Sentinels {
     /// Pre-allocated immortal `"panic: StackOverflow"` [`SmallStringObject`] so
     /// throwing `StackOverflow` on an overflowed stack performs zero allocations.
     pub stack_overflow_string: ThinPtr<SmallStringObject>,
+    /// `""`, which every allocation of an empty string returns.
+    pub empty_string: ThinPtr<SmallStringObject>,
+    /// The one-character string of each ASCII byte, indexed by that byte,
+    /// which every allocation of such a string returns. Strings are
+    /// immutable and compared by content, so sharing them is not observable.
+    pub ascii_strings: [ThinPtr<SmallStringObject>; 128],
 }
 
 // SAFETY: Every sentinel object is immutable for the lifetime of `Sentinels`
@@ -68,7 +75,9 @@ impl Sentinels {
         for _ in 0..9 {
             sizer.reserve_object::<TypeObject>();
         }
-        sizer.reserve_object::<SmallStringObject>();
+        for _ in 0..(1 + 1 + 128) {
+            sizer.reserve_object::<SmallStringObject>();
+        }
 
         let mut builder = PackageArenaBuilder::with_capacity(sizer.finish());
 
@@ -104,6 +113,14 @@ impl Sentinels {
             SmallStringObject::new("panic: StackOverflow")
                 .expect("StackOverflow message fits in SmallStringObject"),
         );
+        let empty_string =
+            builder.write_object(SmallStringObject::new("").expect("\"\" is a SmallStringObject"));
+        let ascii_strings = std::array::from_fn(|byte| {
+            let byte = u8::try_from(byte).expect("ASCII byte");
+            let mut buf = [0u8; 4];
+            let text = char::from(byte).encode_utf8(&mut buf);
+            builder.write_object(SmallStringObject::new(text).expect("one byte fits"))
+        });
 
         debug_assert_eq!(builder.used_bytes(), builder.capacity());
         let arena = builder.finish();
@@ -122,6 +139,8 @@ impl Sentinels {
             bigint_type,
             type_type,
             stack_overflow_string,
+            empty_string,
+            ascii_strings,
         }
     }
 
