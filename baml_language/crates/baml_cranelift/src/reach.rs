@@ -539,7 +539,9 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
         .as_ref()
         .map(|meta| effective_rust_crate(program, lf, meta));
     match (kind, crate_name) {
-        (_, None) if reflect_free(&["call_any"]) => Bep092Dispatch::NativeIntrinsic,
+        _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
+            Bep092Dispatch::NativeIntrinsic
+        }
         (_, None) | (PackageKind::Language(_), Some(Some("baml_runtime"))) => {
             Bep092Dispatch::NotBep092
         }
@@ -547,7 +549,6 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
             Bep092Dispatch::ExternalCrate(name.unwrap_or(DEFAULT_CRATE))
         }
         (PackageKind::Language(_), Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
-        _ if reflect_free(&["call_any"]) => Bep092Dispatch::NativeIntrinsic,
         _ if reflect_free(&["signature", "_render_cause"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
@@ -1152,7 +1153,7 @@ struct ReachState<'a> {
     funcs: Worklist<CompiledFuncKey>,
     types: Worklist<TypeDefId>,
     globals: Worklist<GlobalId>,
-    builtins: BTreeMap<FuncId, Bep092Dispatch<'a>>,
+    builtins: BTreeMap<FuncId, BuiltinCallee>,
     needs_native_async: bool,
     seeded_panics: bool,
     seeded_reflect_types: bool,
@@ -1206,7 +1207,17 @@ impl<'a> ReachState<'a> {
             return;
         }
         let dispatch = classify_builtin(program, fid);
-        self.builtins.insert(fid, dispatch);
+        let callee = match dispatch {
+            Bep092Dispatch::NotBep092 => {
+                BuiltinCallee::Unimplemented(unimplemented_symbol(lf).to_owned())
+            }
+            Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
+            Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
+                resolve_bep092_rust_fn_spec(program, fid)
+                    .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
+            }
+        };
+        self.builtins.insert(fid, callee);
         match dispatch {
             Bep092Dispatch::NotBep092 => {
                 self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
@@ -1222,7 +1233,7 @@ impl<'a> ReachState<'a> {
         }
         self.visit_signature(&lf.body);
         if let FuncKey::Method { class, .. } = &lf.key {
-            self.enqueue_type(*class);
+            self.types.push(*class);
         }
         if rust
             .as_ref()
@@ -1271,7 +1282,7 @@ impl<'a> ReachState<'a> {
             if let LocalTypeDecl::Class(cls) = &td.decl
                 && cls.is_panic
             {
-                self.enqueue_type(TypeDefId::new(
+                self.types.push(TypeDefId::new(
                     u32::try_from(raw_idx).expect("TypeDefId fits u32"),
                 ));
             }
@@ -1287,7 +1298,7 @@ impl<'a> ReachState<'a> {
                 .iter()
                 .any(|(n, names)| *n == ns && names.contains(&name))
             {
-                self.enqueue_type(tid);
+                self.types.push(tid);
             }
         }
     }
@@ -1321,7 +1332,7 @@ impl<'a> ReachState<'a> {
                 && let Some(rust_cls) = &cls.rust
                 && rust_cls.crate_name.as_deref().unwrap_or(DEFAULT_CRATE) == crate_name
             {
-                self.enqueue_type(tid);
+                self.types.push(tid);
             }
         }
         for fid in pkg.func_range.clone().map(FuncId::new) {
@@ -1331,7 +1342,7 @@ impl<'a> ReachState<'a> {
             {
                 self.visit_signature(&lf.body);
                 if let FuncKey::Method { class, .. } = &lf.key {
-                    self.enqueue_type(*class);
+                    self.types.push(*class);
                 }
             }
         }
@@ -1363,7 +1374,7 @@ impl<'a> ReachState<'a> {
         };
         for (tid, ns, name) in lang_type_defs(program, LangPackage::Baml) {
             if pred(&ns, name) {
-                self.enqueue_type(tid);
+                self.types.push(tid);
             }
         }
     }
@@ -1390,9 +1401,9 @@ impl<'a> ReachState<'a> {
     }
 
     fn needs_trampoline(&mut self, key: CompiledFuncKey) {
-        if !self.trampoline_keys.contains(&key) {
-            self.visit_signature(key.resolve(self.program));
-            self.trampoline_keys.insert(key);
+        let func = key.resolve(self.program);
+        if self.trampoline_keys.insert(key) {
+            self.visit_signature(func);
         }
     }
 
@@ -1405,24 +1416,14 @@ impl<'a> ReachState<'a> {
         }
     }
 
-    fn enqueue_type(&mut self, tid: TypeDefId) {
-        self.types.push(tid);
-    }
-
     fn enqueue_types(&mut self, tids: impl IntoIterator<Item = TypeDefId>) {
         for tid in tids {
             self.types.push(tid);
         }
     }
 
-    fn register_string(&mut self, s: &str) {
-        if !self.strings.contains(s) {
-            self.strings.insert(s.to_string());
-        }
-    }
-
     fn register_raw_bytes(&mut self, bytes: &[u8]) {
-        if !bytes.is_empty() && !self.raw_bytes.contains(bytes) {
+        if !bytes.is_empty() {
             self.raw_bytes.insert(bytes.to_vec());
         }
     }
@@ -1435,19 +1436,19 @@ impl<'a> ReachState<'a> {
         }
         match key {
             TypeKey::Class(tid, args) => {
-                self.enqueue_type(*tid);
+                self.types.push(*tid);
                 for a in args {
                     self.register_type_key(a);
                 }
             }
             TypeKey::Interface(tid, args, assoc) => {
-                self.enqueue_type(*tid);
+                self.types.push(*tid);
                 for a in args.iter().chain(assoc.iter().map(|(_, t)| t)) {
                     self.register_type_key(a);
                 }
             }
             TypeKey::Enum(tid) | TypeKey::EnumVariant(tid, _) | TypeKey::TypeAlias(tid) => {
-                self.enqueue_type(*tid);
+                self.types.push(*tid);
             }
             TypeKey::Array(inner) | TypeKey::Optional(inner) => self.register_type_key(inner),
             TypeKey::Map(k, v) | TypeKey::Future(k, v) => {
@@ -1474,7 +1475,7 @@ impl<'a> ReachState<'a> {
                 ..
             } => {
                 self.register_type_key(base);
-                self.enqueue_type(*iface);
+                self.types.push(*iface);
                 for a in iface_args.iter().chain(iface_assoc.iter().map(|(_, t)| t)) {
                     self.register_type_key(a);
                 }
@@ -1532,12 +1533,10 @@ impl<'a> ReachState<'a> {
                     self.register_template(&field.template);
                 }
                 self.attach_hooks(tid, cls.cleanup);
-                self.activate_impl_rules_for_nominal(tid);
             }
             LocalTypeDecl::Enum(_) => {
                 self.register_type_key(&TypeKey::Enum(tid));
                 self.attach_hooks(tid, None);
-                self.activate_impl_rules_for_nominal(tid);
             }
             LocalTypeDecl::Interface(iface) => {
                 self.register_type_key(&TypeKey::Interface(tid, Vec::new(), Vec::new()));
@@ -1545,7 +1544,7 @@ impl<'a> ReachState<'a> {
                     self.register_runtime_ty(&f.ty);
                 }
                 for req in &iface.requires {
-                    self.enqueue_type(req.name);
+                    self.types.push(req.name);
                     for ty in req
                         .generics
                         .iter()
@@ -1554,23 +1553,25 @@ impl<'a> ReachState<'a> {
                         self.register_type_key(&interface_req_ty_to_type_key(tid, iface, ty));
                     }
                 }
-                // Pull in `impl_rules` implementing this interface whose implementor
-                // is either non-nominal (primitive/array/map/blanket) or already reachable.
-                for (idx, (_, rule)) in program.impl_rules.iter().enumerate() {
-                    let implementor_seen = match &rule.for_ty_pattern {
-                        TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) => {
-                            self.types.seen.contains(cid)
-                        }
-                        _ => true,
-                    };
-                    if rule.interface == tid && implementor_seen {
-                        self.visit_impl_rule(tid, idx);
-                    }
-                }
             }
             LocalTypeDecl::RecursiveTypeAlias { definition } => {
                 self.register_type_key(&TypeKey::TypeAlias(tid));
                 self.register_template(definition.as_ty_template());
+                return;
+            }
+        }
+        // Impl rules apply once their interface and nominal implementor, if
+        // any, are both reachable.
+        for (idx, (_, rule)) in program.impl_rules.iter().enumerate() {
+            let implementor = match &rule.for_ty_pattern {
+                TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) => Some(*cid),
+                _ => None,
+            };
+            if (rule.interface == tid || implementor == Some(tid))
+                && self.types.seen.contains(&rule.interface)
+                && implementor.is_none_or(|cid| self.types.seen.contains(&cid))
+            {
+                self.visit_impl_rule(rule.interface, idx);
             }
         }
     }
@@ -1579,7 +1580,7 @@ impl<'a> ReachState<'a> {
     /// default methods actually called are enqueued (a plain `for..in` loop
     /// must not drag in all 30 unused `Iterator` adapter defaults).
     fn record_virtual_call(&mut self, iface_id: TypeDefId, method: &str) {
-        self.enqueue_type(iface_id);
+        self.types.push(iface_id);
         if !self
             .called_iface_methods
             .insert((iface_id, method.to_owned()))
@@ -1619,18 +1620,6 @@ impl<'a> ReachState<'a> {
             }
         }
         self.call_named_iface(NamedType::Hasher, &["write", "finish"]);
-    }
-
-    fn activate_impl_rules_for_nominal(&mut self, nominal_tid: TypeDefId) {
-        for (idx, (_, rule)) in self.program.impl_rules.iter().enumerate() {
-            let targets_nominal = matches!(
-                &rule.for_ty_pattern,
-                TyTemplate::Class(cid, _) | TyTemplate::Enum(cid) if *cid == nominal_tid
-            );
-            if targets_nominal && self.types.seen.contains(&rule.interface) {
-                self.visit_impl_rule(rule.interface, idx);
-            }
-        }
     }
 
     fn attach_hooks(&mut self, tid: TypeDefId, cleanup: Option<FuncId>) {
@@ -1837,23 +1826,7 @@ impl<'a> ReachState<'a> {
             }
         }
 
-        let builtins: BTreeMap<FuncId, BuiltinCallee> = self
-            .builtins
-            .into_iter()
-            .map(|(fid, dispatch)| {
-                let callee = match dispatch {
-                    Bep092Dispatch::NotBep092 => BuiltinCallee::Unimplemented(
-                        unimplemented_symbol(&program.func(fid).1).to_owned(),
-                    ),
-                    Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
-                    Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
-                        resolve_bep092_rust_fn_spec(program, fid)
-                            .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
-                    }
-                };
-                (fid, callee)
-            })
-            .collect();
+        let builtins = self.builtins;
         let can_throw = compute_can_throw(&keys, &bodies, &builtins);
 
         let trampoline_funcs = self
@@ -1965,7 +1938,7 @@ impl<'s> Refs<'s, '_> {
 
 impl<'m> MirVisitor<'m> for Refs<'_, '_> {
     fn visit_type_def(&mut self, id: &TypeDefId) -> Flow {
-        self.st.enqueue_type(*id);
+        self.st.types.push(*id);
         CONTINUE
     }
 
@@ -2010,7 +1983,7 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
     /// A body registers an interface's type arguments only where it calls
     /// through the interface.
     fn visit_template_interface(&mut self, iface: &'m TyTemplateInterface) -> Flow {
-        self.st.enqueue_type(iface.name);
+        self.st.types.push(iface.name);
         CONTINUE
     }
 
@@ -2021,7 +1994,9 @@ impl<'m> MirVisitor<'m> for Refs<'_, '_> {
 
     fn visit_constant(&mut self, constant: &'m Constant) -> Flow {
         match constant {
-            Constant::String(s) => self.st.register_string(s),
+            Constant::String(s) => {
+                self.st.strings.insert(s.clone());
+            }
             // Lowering reads a bigint that does not fit `i64` from its LE bytes.
             Constant::Bigint(n) if i64::try_from(n).is_err() => {
                 self.st.register_raw_bytes(&n.to_signed_bytes_le());
@@ -2354,25 +2329,19 @@ pub(crate) fn format_func_display_name(
     let pkg_name = program.package(pkg_idx).display_name.as_str();
     match key {
         FuncKey::Free(wire) => {
-            if wire.namespace().is_empty() {
-                wire.name().to_string()
-            } else {
-                let ns: Vec<&str> = wire
-                    .namespace()
-                    .iter()
-                    .map(baml_base::Name::as_str)
-                    .collect();
-                format!("{}.{}", ns.join("."), wire.name())
-            }
+            let path: Vec<&str> = wire
+                .namespace()
+                .iter()
+                .chain([wire.name()])
+                .map(baml_base::Name::as_str)
+                .collect();
+            path.join(".")
         }
-        FuncKey::Method { class, name } => {
-            let (_, td) = program.type_def(*class);
-            format!("{}.{name}", td.name)
-        }
-        FuncKey::InterfaceDefault { interface, name } => {
-            let (_, td) = program.type_def(*interface);
-            format!("{}.{name}", td.name)
-        }
+        FuncKey::Method { class: owner, name }
+        | FuncKey::InterfaceDefault {
+            interface: owner,
+            name,
+        } => format!("{}.{name}", program.type_def(*owner).1.name),
         FuncKey::ImplMethod { impl_key, name, .. } => {
             let (_, td) = program.type_def(impl_key.interface);
             format!("impl<{}>.{name}", td.name)
@@ -2426,39 +2395,20 @@ fn resolve_bep092_rust_fn_spec(
         unreachable!("only `rust function`s have a C symbol")
     };
     let pkg_sym_id = crate::rodata::package_symbol_id(program.package(*pkg_idx));
-    let (symbol_name, is_enclosing_rust_class) = match &lf.key {
-        FuncKey::Free(wire) => {
-            let ns: Vec<String> = wire
-                .namespace()
-                .iter()
-                .map(|n| n.as_str().to_string())
-                .collect();
-            (
-                mangle_rust_free_fn(&pkg_sym_id, &ns, wire.name().as_str()),
-                false,
-            )
-        }
+    let (symbol_name, is_rust_class_method) = match &lf.key {
+        FuncKey::Free(wire) => (
+            mangle_rust_free_fn(&pkg_sym_id, wire.namespace(), wire.name().as_str()),
+            false,
+        ),
         FuncKey::Method { class, name } => {
             let (_, td) = program.type_def(*class);
-            let is_rust_cls = matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.rust.is_some());
-            let ns: Vec<String> = td
-                .namespace
-                .iter()
-                .map(|n| n.as_str().to_string())
-                .collect();
             (
-                mangle_rust_method(&pkg_sym_id, &ns, td.name.as_str(), name.as_str()),
-                is_rust_cls,
+                mangle_rust_method(&pkg_sym_id, &td.namespace, td.name.as_str(), name.as_str()),
+                matches!(&td.decl, LocalTypeDecl::Class(cls) if cls.rust.is_some()),
             )
         }
         _ => return None,
     };
-
-    let abi = resolve_bep092_abi(
-        rust_meta,
-        lf.body.signature.as_ref(),
-        is_enclosing_rust_class,
-    );
     // Route hot non-blocking `std_net` TCP data-plane methods to their optimistic
     // immediate-completion fast-path shims (`0` Box, `0` Vec copy, `0` SwitchFrame
     // when kernel buffers are ready; falls back seamlessly to the standard glue shim
@@ -2472,6 +2422,31 @@ fn resolve_bep092_rust_fn_spec(
         }
         _ => symbol_name,
     };
+
+    let sig = lf.body.signature.as_ref();
+    let type_arity = sig.map_or(0, |s| s.type_param_names.len());
+    let bare_scalar = || {
+        let sig = sig?;
+        if rust_meta.directives.has(RustDirective::Gc)
+            || type_arity != 0
+            || !tmpl_throws_is_never(&sig.throws_type)
+            || (is_rust_class_method && sig.param_names.first().is_some_and(|p| p == "self"))
+        {
+            return None;
+        }
+        let ret = tmpl_bep092_scalar(&sig.return_type)?;
+        let params = sig
+            .param_types
+            .iter()
+            .map(|p| tmpl_bep092_scalar(p).filter(|k| *k != Bep092ScalarKind::Null))
+            .collect::<Option<_>>()?;
+        Some(Bep092CallAbi::BareScalar { params, ret })
+    };
+    let abi = if rust_meta.directives.has(RustDirective::Async) {
+        Bep092CallAbi::Async { type_arity }
+    } else {
+        bare_scalar().unwrap_or(Bep092CallAbi::MarshaledSync { type_arity })
+    };
     Some(Bep092RustFnSpec {
         fid,
         symbol_name,
@@ -2479,50 +2454,6 @@ fn resolve_bep092_rust_fn_spec(
     })
 }
 
-fn resolve_bep092_abi(
-    rust_meta: &baml_bcu::RustFnMeta,
-    sig: Option<&RuntimeSignature>,
-    is_enclosing_rust_class: bool,
-) -> Bep092CallAbi {
-    let is_async = rust_meta.directives.has(RustDirective::Async);
-    let explicit_gc = rust_meta.directives.has(RustDirective::Gc);
-    let type_arity = sig.map_or(0, |s| s.type_param_names.len());
-
-    if is_async {
-        return Bep092CallAbi::Async { type_arity };
-    }
-
-    if let Some(sig) = sig
-        && !explicit_gc
-        && type_arity == 0
-        && tmpl_throws_is_never(&sig.throws_type)
-    {
-        let has_self_param = sig.param_names.first().is_some_and(|p| p == "self");
-        let is_rust_class_self_method = is_enclosing_rust_class && has_self_param;
-        if !is_rust_class_self_method && let Some(ret) = tmpl_bep092_scalar(&sig.return_type) {
-            let mut params = Vec::with_capacity(sig.param_types.len());
-            let mut all_bare_params = true;
-            for pty in &sig.param_types {
-                match tmpl_bep092_scalar(pty) {
-                    Some(
-                        kind @ (Bep092ScalarKind::Int
-                        | Bep092ScalarKind::Float
-                        | Bep092ScalarKind::Bool),
-                    ) => params.push(kind),
-                    _ => {
-                        all_bare_params = false;
-                        break;
-                    }
-                }
-            }
-            if all_bare_params {
-                return Bep092CallAbi::BareScalar { params, ret };
-            }
-        }
-    }
-
-    Bep092CallAbi::MarshaledSync { type_arity }
-}
 #[cfg(test)]
 mod tests {
     use super::*;
