@@ -2257,6 +2257,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
+        TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
         TirTypeError::InvalidMapKeyType { .. } => DiagnosticId::InvalidMapKeyType,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,

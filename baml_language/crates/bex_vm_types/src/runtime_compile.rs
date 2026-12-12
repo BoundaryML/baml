@@ -107,8 +107,12 @@ pub struct RuntimeMountedImpl {
 /// [`ReExported`](crate::types::EdgeKind::ReExported) edge's target is an
 /// export of the package too; the compiler adds those from the target's
 /// interface.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 pub struct RuntimeProjectedSurface {
+    /// The tag of the view or anonymous declaration projected here. It goes
+    /// into the interface, so the digest a consumer records for this mount is
+    /// the same in every later compile, whatever alias mounts it there.
+    pub identity: baml_type::typetag::TypeTag,
     pub classes: Vec<RuntimeMountedClass>,
     pub enums: Vec<RuntimeMountedEnum>,
     pub aliases: Vec<RuntimeMountedAlias>,

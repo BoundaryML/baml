@@ -801,7 +801,11 @@ fn declared_callee<'a, 'db>(
     if !crate::escape::can_summarize(db, package, function) {
         return None;
     }
-    if traced(db, function) || !baml_compiler2_hir::item_data::function_has_body(db, function) {
+    // What its declared hook does, if it has one, is in its body, which
+    // `body_cost` reads.
+    if keeps_frame_for_trace(db, function)
+        || !baml_compiler2_hir::item_data::function_has_body(db, function)
+    {
         return None;
     }
 
@@ -1367,8 +1371,12 @@ fn tests_a_frame_type(test: &TypeTest) -> bool {
 /// its declared hook, a trace passed through it, or a model call's usage.
 /// Such a function keeps its own frame and its own calls.
 pub(crate) fn traced<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
-    function_trace_hook(db, function).is_some()
-        || function_data(db, function).metadata.trace_passthrough
+    function_trace_hook(db, function).is_some() || keeps_frame_for_trace(db, function)
+}
+
+/// Whether tracing needs `function`'s own frame whatever its declared hook.
+fn keeps_frame_for_trace<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+    function_data(db, function).metadata.trace_passthrough
         || baml_compiler2_hir::item_data::function_llm_meta(db, function).is_some()
         || crate::lower::is_model_invoke(db, function)
 }
@@ -1395,6 +1403,7 @@ fn body_cost<'db>(
         }
         for statement in &block.statements {
             match &statement.kind {
+                kind if kind.is_hidden_trace_hook() => {}
                 // Logging, trace hooks and `BindType` act on the running frame.
                 StatementKind::Intrinsic { .. } | StatementKind::FreshCell { .. } => return None,
                 StatementKind::Assign { value, .. } => {
@@ -1464,8 +1473,9 @@ fn body_cost<'db>(
                 )
             });
         if !takes_only {
-            // A `narrow` or `widen` moves a value: it costs nothing.
-            let moves = block
+            // A `narrow` or `widen` moves a value and a hidden trace hook is
+            // not copied: they cost nothing.
+            let free = block
                 .statements
                 .iter()
                 .filter(|statement| {
@@ -1475,10 +1485,10 @@ fn body_cost<'db>(
                             value: Rvalue::Narrow(_) | Rvalue::Widen(_),
                             ..
                         }
-                    )
+                    ) || statement.kind.is_hidden_trace_hook()
                 })
                 .count();
-            cost += block.statements.len() - moves + 1;
+            cost += block.statements.len() - free + 1;
         }
     }
     Some((cost, reads_frame_types))
@@ -1799,6 +1809,9 @@ fn splice<'db>(
         block.handling = handling;
         block.shielded = shielded;
         block.inline = Some(scope_id);
+        block
+            .statements
+            .retain(|statement| !statement.kind.is_hidden_trace_hook());
         for statement in &mut block.statements {
             // Whether each defaulted parameter was passed is known here: its
             // test is a constant, and its value a plain copy.

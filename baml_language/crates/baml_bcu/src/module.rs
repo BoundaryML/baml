@@ -45,6 +45,11 @@ pub struct BcuModule {
     /// Line-start byte offsets (`[0, pos_after_nl_1, ...]`) for each file in
     /// [`Self::files`], parallel to [`Self::files`].
     pub file_line_starts: Vec<Vec<u32>>,
+    /// Owning dependency slot for each foreign file entry in [`Self::files`]
+    /// (for example, spans pulled in from dependencies by cross-package O2
+    /// inlining), disambiguating identical relative paths such as `main.baml`
+    /// across distinct dependencies.
+    pub foreign_file_owners: Vec<(BcuFileId, DepSlot)>,
     /// Nominal type definitions (`Class` | `Enum` | `Interface` | `RecursiveTypeAlias`).
     ///
     /// `locals` carry [`LocalTypeDef`] (path + runtime declaration metadata omitted
@@ -214,7 +219,7 @@ pub struct LocalClassDecl {
     pub docstring: Option<String>,
     pub stream_done: bool,
     pub redact: bool,
-    /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+    /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
     pub is_panic: bool,
     pub declared_crossing: ClassCrossing,
     pub media: Option<MediaKind>,
@@ -340,8 +345,6 @@ pub struct LocalFunc {
 /// Structural invariant violation detected by [`BcuModule::validate`].
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum BcuValidationError {
-    #[error("dependency slot {slot} has invalid transitive via slot {via}")]
-    InvalidTransitiveDep { slot: u32, via: u32 },
     #[error("{context}: dependency slot {slot} is out of bounds (dependencies len = {len})")]
     DepSlotOutOfBounds {
         context: String,
@@ -612,22 +615,7 @@ struct Validator<'a> {
 
 impl Validator<'_> {
     fn validate(&self) -> Result<(), BcuValidationError> {
-        // 1. Dependency table topological ordering.
-        for (index, locator) in self.module.dependencies.iter().enumerate() {
-            if let Locator::Transitive { via, .. } = locator {
-                let valid = via
-                    .dependency_index()
-                    .is_some_and(|via_idx| via_idx < index);
-                if !valid {
-                    return Err(BcuValidationError::InvalidTransitiveDep {
-                        slot: DepSlot::of_dependency_index(index).0,
-                        via: via.0,
-                    });
-                }
-            }
-        }
-
-        // 1b. File line-starts table matches files table 1-to-1 and each entry
+        // 1. File line-starts table matches files table 1-to-1 and each entry
         // is non-empty, starts with 0, and is strictly ascending.
         if self.module.file_line_starts.len() != self.module.files.len() {
             return Err(BcuValidationError::FileLineStartsLenMismatch {
@@ -639,6 +627,11 @@ impl Validator<'_> {
             if starts.first() != Some(&0) || starts.windows(2).any(|w| w[0] >= w[1]) {
                 return Err(BcuValidationError::InvalidFileLineStarts { file_idx });
             }
+        }
+        for &(file_id, dep_slot) in &self.module.foreign_file_owners {
+            let ctx = format!("foreign_file_owner file {}", file_id.raw());
+            self.check_file_id(file_id, &ctx)?;
+            self.check_import_slot(dep_slot, &ctx)?;
         }
 
         // 2. TypeDef table.

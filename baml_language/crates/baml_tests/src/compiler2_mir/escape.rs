@@ -1299,10 +1299,9 @@ function walk(xs: int[]) -> int {
         assert!(build.contains(local), "`build` lacks {local}:\n{build}");
     }
     let walk = body("walk");
-    assert!(
-        !walk.contains("_local"),
-        "a parameter's array keeps its locks:\n{walk}"
-    );
+    // A lock-free instruction's name ends in `_local`.
+    let lock_free = walk.split_whitespace().any(|word| word.ends_with("_local"));
+    assert!(!lock_free, "a parameter's array keeps its locks:\n{walk}");
 }
 
 #[test]

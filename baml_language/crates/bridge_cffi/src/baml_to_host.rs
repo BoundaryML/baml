@@ -12,7 +12,7 @@
 //!
 //! Routing uses the explicit `is_panic` flag on [`EngineError::UnhandledThrow`]
 //! (populated by the VM from `Class.is_panic` — true for any class declaring an
-//! in-body `implements baml.errors.Panic {}`, whether stdlib or user-defined).
+//! in-body `implements baml.panics.Panic {}`, whether stdlib or user-defined).
 //! Host-originated infra failures that never entered the VM as throws are
 //! *synthesized* into the `baml.errors.*` / `baml.panics.SdkPanic` classes
 //! added in 31d-phase3.

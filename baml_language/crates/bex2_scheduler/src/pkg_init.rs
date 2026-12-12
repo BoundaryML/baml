@@ -42,7 +42,7 @@ use std::{
 use bex2_abi::{
     ANCHOR_SEGMENT_FP_OFFSET, ANCHOR_SEGMENT_PC_OFFSET, ANCHOR_SEGMENT_PREV_OFFSET,
     ANCHOR_SEGMENT_SP_OFFSET, ANCHOR_SEGMENT_STOP_FP_OFFSET, OS_WORKER_ANCHOR_HEAD_OFFSET,
-    value_to_parts,
+    OS_WORKER_RUST_DEPTH_OFFSET, value_to_parts,
 };
 use bex2_abi::{OSWorker, OSWorkerHeader, ProgramInitFn, RtPanic, value_layout};
 use bex2_heap::RootVisitor;
@@ -1940,21 +1940,32 @@ pub fn alloc_rust_task_closure(
 /// Wraps a [`RustTaskTrampolineFn`] for both compiled-BAML callers (via
 /// `lower_indirect_call`) and spawned-task roots (via `baml_rt_task_boot_trampoline`).
 ///
-/// Protocol (matching `baml_cranelift`'s `push_anchor_segment` / `pop_anchor_segment`):
+/// Protocol (matching `baml_cranelift`'s `push_anchor_segment` / `pop_anchor_segment`
+/// and `build_anchor_stub`'s `rust_depth` tracking):
 /// 1. Standard frame prologue (`[fp + 0] = caller_fp`, `[fp + 8] = caller_pc`,
 ///    `fp + 16 = caller_sp`) so compiled-caller capture matches `build_anchor_stub`.
-/// 2. If `prev_head = worker.header.anchor_head` is non-null AND `prev_head.anchor_fp == 0`,
-///    populates `prev_head.{anchor_sp, anchor_pc, anchor_fp}` with our compiled caller's
-///    frame so STW GC walks the compiled caller if the Rust closure allocates or parks.
+/// 2. If `prev_head = worker.header.anchor_head` is non-null (i.e. invoked from
+///    compiled BAML or nested under an existing anchor, NOT as a spawned-task root):
+///    - Increments `worker.ext.rust_depth` by `1` (`NB-93`/`NB-94`) so parking or
+///      preempting across the Rust closure frame immediately hard-traps / is blocked.
+///    - If `prev_head.anchor_fp == 0`, populates `prev_head.{anchor_sp, anchor_pc,
+///      anchor_fp}` with our compiled caller's frame so STW GC walks the compiled
+///      caller if the Rust closure allocates.
+///
+///    When `prev_head == null` (a spawned-task root booted directly via
+///    `baml_rt_task_boot_trampoline`, analogous to `root_init_and_run_entry`),
+///    `rust_depth` is left untouched so migration-safe Rust task drivers in tests
+///    can intentionally call `task_yield` / `task_sleep_ns` / `task_await_future`.
 /// 3. Pushes a closed sentinel [`bex2_abi::AnchorSegment`] with `stop_fp = fp` and
 ///    `anchor_fp = fp` (`== stop_fp`, non-zero) so:
 ///    - `walk_compiled_segment` skips our Rust frames in 0 iterations (`fp == stop_fp`), and
 ///    - any re-entrant compiled BAML callback invoked from inside the Rust closure sees
 ///      `prev_head.anchor_fp != 0` and does NOT overwrite our sentinel with Rust frames.
 /// 4. On return from `dispatch_rust_closure_trampoline`, pops the sentinel from the live
-///    post-migration `*mut OSWorker`, clears `prev_head`'s anchor fields if step 2 wrote
-///    them, and updates the pinned worker register (`x21` / `r15`) iff entered with
-///    `pinned == entry_worker` (preserving callee-saved `x21` / `r15` for external callers).
+///    post-migration `*mut OSWorker`, restores `worker.ext.rust_depth` if `prev_head != 0`,
+///    clears `prev_head`'s anchor fields if step 2 wrote them, and updates the pinned worker
+///    register (`x21` / `r15`) iff entered with `pinned == entry_worker` (preserving
+///    callee-saved `x21` / `r15` for external callers).
 ///
 /// The `ClosureObject`'s `captures[0]` stores a `CellObject` holding the [`RustTaskTrampolineFn`]
 /// address as `Value::int(fn_ptr as i64)`, and `captures[1..]` hold user capture cells.
@@ -1975,15 +1986,21 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov x29, sp",
         // Local stack (64B, 16B aligned):
         //   [sp, #0..#40] = sentinel AnchorSegment S1
-        //   [sp, #40]     = wrote_prev (0 or 1)
+        //   [sp, #40]     = wrote_prev (u32: 0 or 1)
+        //   [sp, #44]     = prev_rust_depth (u32, valid iff prev_head != 0)
         //   [sp, #48]     = entry_x21
         //   [sp, #56]     = entry_worker (x0)
         "sub sp, sp, #64",
         "stp x21, x0, [sp, #48]",
         "ldr x9, [x0, #{ANCHOR_HEAD_OFF}]",
-        "mov x10, xzr",
-        // If prev_head != 0 && prev_head.anchor_fp == 0, record compiled caller frame.
+        "mov w10, wzr",
+        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
+        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "cbz x9, 1f",
+        "ldr w11, [x0, #{RUST_DEPTH_OFF}]",
+        "str w11, [sp, #44]",
+        "add w11, w11, #1",
+        "str w11, [x0, #{RUST_DEPTH_OFF}]",
         "ldr x11, [x9, #{SEG_FP_OFF}]",
         "cbnz x11, 1f",
         "add x11, x29, #16",
@@ -1991,9 +2008,9 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "str x11, [x9, #{SEG_SP_OFF}]",
         "str x13, [x9, #{SEG_PC_OFF}]",
         "str x12, [x9, #{SEG_FP_OFF}]",
-        "mov x10, #1",
+        "mov w10, #1",
         "1:",
-        "str x10, [sp, #40]",
+        "str w10, [sp, #40]",
         // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = x29).
         "str x9,  [sp, #{SEG_PREV_OFF}]",
         "str x29, [sp, #{SEG_STOP_FP_OFF}]",
@@ -2004,11 +2021,15 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "str x9, [x0, #{ANCHOR_HEAD_OFF}]",
         // Dispatch to Rust closure (returns live post-migration *mut OSWorker in x0).
         "bl {dispatch}",
-        // Pop sentinel from live post-migration worker (x0) and clear prev_head if we wrote it.
+        // Pop sentinel from live post-migration worker (x0).
         "ldr x9,  [sp, #{SEG_PREV_OFF}]",
         "str x9,  [x0, #{ANCHOR_HEAD_OFF}]",
-        "ldr x10, [sp, #40]",
-        "cbz x10, 2f",
+        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
+        "cbz x9, 2f",
+        "ldr w11, [sp, #44]",
+        "str w11, [x0, #{RUST_DEPTH_OFF}]",
+        "ldr w10, [sp, #40]",
+        "cbz w10, 2f",
         "str xzr, [x9, #{SEG_SP_OFF}]",
         "str xzr, [x9, #{SEG_PC_OFF}]",
         "str xzr, [x9, #{SEG_FP_OFF}]",
@@ -2021,6 +2042,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "ldp x29, x30, [sp], #16",
         "ret",
         ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,
         SEG_PREV_OFF = const ANCHOR_SEGMENT_PREV_OFFSET,
         SEG_STOP_FP_OFF = const ANCHOR_SEGMENT_STOP_FP_OFFSET,
         SEG_SP_OFF = const ANCHOR_SEGMENT_SP_OFFSET,
@@ -2047,7 +2069,8 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov rbp, rsp",
         // Local stack (64B, preserves 16B alignment):
         //   [rsp + 0..40] = sentinel AnchorSegment S1
-        //   [rsp + 40]    = wrote_prev (0 or 1)
+        //   [rsp + 40]    = wrote_prev (u32: 0 or 1)
+        //   [rsp + 44]    = prev_rust_depth (u32, valid iff prev_head != 0)
         //   [rsp + 48]    = entry_r15
         //   [rsp + 56]    = entry_worker (rdi)
         "sub rsp, 64",
@@ -2055,9 +2078,14 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov [rsp + 56], rdi",
         "mov rax, [rdi + {ANCHOR_HEAD_OFF}]",
         "xor r10d, r10d",
-        // If prev_head != 0 && prev_head.anchor_fp == 0, record compiled caller frame.
+        // If prev_head != 0: bump worker.ext.rust_depth by 1 (`NB-93`/`NB-94`);
+        // if prev_head.anchor_fp == 0, also record compiled caller frame.
         "test rax, rax",
         "jz 2f",
+        "mov r11d, dword ptr [rdi + {RUST_DEPTH_OFF}]",
+        "mov dword ptr [rsp + 44], r11d",
+        "add r11d, 1",
+        "mov dword ptr [rdi + {RUST_DEPTH_OFF}], r11d",
         "cmp qword ptr [rax + {SEG_FP_OFF}], 0",
         "jne 2f",
         "lea r11, [rbp + 16]",
@@ -2068,7 +2096,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov [rax + {SEG_FP_OFF}], r11",
         "mov r10d, 1",
         "2:",
-        "mov [rsp + 40], r10",
+        "mov dword ptr [rsp + 40], r10d",
         // Push closed sentinel AnchorSegment S1 (anchor_fp = stop_fp = rbp).
         "mov [rsp + {SEG_PREV_OFF}], rax",
         "mov [rsp + {SEG_STOP_FP_OFF}], rbp",
@@ -2078,10 +2106,15 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "mov [rdi + {ANCHOR_HEAD_OFF}], rsp",
         // Dispatch to Rust closure (returns live post-migration *mut OSWorker in rax).
         "call {dispatch}",
-        // Pop sentinel from live post-migration worker (rax) and clear prev_head if we wrote it.
+        // Pop sentinel from live post-migration worker (rax).
         "mov r10, [rsp + {SEG_PREV_OFF}]",
         "mov [rax + {ANCHOR_HEAD_OFF}], r10",
-        "cmp qword ptr [rsp + 40], 0",
+        // If prev_head != 0, restore rust_depth and clear prev_head if we wrote it.
+        "test r10, r10",
+        "jz 3f",
+        "mov r11d, dword ptr [rsp + 44]",
+        "mov dword ptr [rax + {RUST_DEPTH_OFF}], r11d",
+        "cmp dword ptr [rsp + 40], 0",
         "je 3f",
         "mov qword ptr [r10 + {SEG_SP_OFF}], 0",
         "mov qword ptr [r10 + {SEG_PC_OFF}], 0",
@@ -2096,6 +2129,7 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
         "pop rbp",
         "ret",
         ANCHOR_HEAD_OFF = const OS_WORKER_ANCHOR_HEAD_OFFSET,
+        RUST_DEPTH_OFF = const OS_WORKER_RUST_DEPTH_OFFSET,
         SEG_PREV_OFF = const ANCHOR_SEGMENT_PREV_OFFSET,
         SEG_STOP_FP_OFF = const ANCHOR_SEGMENT_STOP_FP_OFFSET,
         SEG_SP_OFF = const ANCHOR_SEGMENT_SP_OFFSET,
@@ -2115,9 +2149,19 @@ pub unsafe extern "C" fn baml_rt_rust_closure_trampoline(
     _type_arg_count: usize,
 ) {
     // SAFETY: Caller guarantees `worker`, `args`, and `out` are valid.
-    let _ = unsafe {
-        dispatch_rust_closure_trampoline(worker.cast::<OSWorker>(), args, arg_count, out)
+    let w = worker.cast::<OSWorker>();
+    let bumped = !unsafe { (&*w).header.anchor_head }.is_null();
+    let prev_depth = if bumped {
+        let prev = unsafe { (&*w).ext.rust_depth };
+        unsafe { (&mut *w).ext.rust_depth = prev.wrapping_add(1) };
+        prev
+    } else {
+        0
     };
+    let post = unsafe { dispatch_rust_closure_trampoline(w, args, arg_count, out) };
+    if bumped {
+        unsafe { (&mut *post).ext.rust_depth = prev_depth };
+    }
 }
 
 /// Dispatches a `ClosureObject` whose `captures[0]` stores a `CellObject` holding

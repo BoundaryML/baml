@@ -52,6 +52,7 @@ fn default_test_opts() -> CodegenOptions {
         external_crates: BTreeSet::new(),
         emit_scaffolds: true,
         implicit_gc_fallback: false,
+        lang_package: None,
     }
 }
 
@@ -747,6 +748,7 @@ fn build_full_matrix_bcu() -> (BcuModule, BcuMeta, BcuMeta) {
         ],
         files: Vec::new(),
         file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
         type_defs: SymbolTable::from_parts(local_types, imported_types),
         globals: SymbolTable::new(),
         funcs: SymbolTable::from_parts(funcs, Vec::new()),
@@ -813,7 +815,7 @@ fn multi_crate_full_matrix_generates_and_cargo_checks() {
     let glue_default = &ws.generated_files[Path::new("generated/glue_default/src/lib.rs")];
     assert!(
         glue_default.contains(
-            "pub extern \"C\" fn __baml_rust_F_7_my_upkg_0_3_gcd(arg_0: i64, arg_1: i64) -> i64"
+            "pub extern \"C\" fn __baml_rust_F_17_h0000000000000000_0_3_gcd(\n    arg_0: i64,\n    arg_1: i64,\n) -> i64"
         ),
         "bare scalar sync fn should compile to bare C call:\n{glue_default}"
     );
@@ -927,6 +929,7 @@ fn strict_mode_rejects_non_owned_without_gc_directive() {
         dependencies: Vec::new(),
         files: Vec::new(),
         file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
         type_defs: SymbolTable::new(),
         globals: SymbolTable::new(),
         funcs: SymbolTable::from_parts(
@@ -1006,6 +1009,7 @@ fn wave5_literal_unions_single_literals_and_hardening_cargo_checks() {
         dependencies: vec![Locator::Prelude(LangPackage::Baml)],
         files: Vec::new(),
         file_line_starts: Vec::new(),
+        foreign_file_owners: Vec::new(),
         type_defs: SymbolTable::new(),
         globals: SymbolTable::new(),
         funcs: SymbolTable::from_parts(
@@ -1082,6 +1086,7 @@ fn generated_files_are_deterministic_and_snapshot_clean() {
         external_crates: BTreeSet::from(["baml_runtime".to_string()]),
         emit_scaffolds: true,
         implicit_gc_fallback: false,
+        lang_package: None,
     };
     let ws1 = generate_workspace("my_pkg", &bcu, &[&baml_meta, &acme_meta], &opts).unwrap();
     let ws2 = generate_workspace("my_pkg", &bcu, &[&baml_meta, &acme_meta], &opts).unwrap();

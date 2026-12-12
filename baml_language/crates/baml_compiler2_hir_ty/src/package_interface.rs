@@ -219,9 +219,12 @@ pub fn reexport_paths(
 /// export of the root it is being mounted as. Every spelling is canonical.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ImportError {
-    /// A dependency-table entry is located through a slot that is not
-    /// earlier than it (or its own).
-    UnorderedLocator { slot: u32, via: u32 },
+    /// A content-addressed transitive dependency digest matched no reachable
+    /// package in this root's dependency closure.
+    UnknownTransitiveDependency { slot: u32, digest: Digest },
+    /// A content-addressed transitive dependency digest matched multiple
+    /// distinct reachable packages in this root's dependency closure.
+    AmbiguousTransitiveDependency { slot: u32, digest: Digest },
     /// A dependency-table entry names an edge the package it is located
     /// through does not have: the blob assumes a world this root is not in.
     UnknownDependency { slot: u32, edge: Name },
@@ -303,9 +306,15 @@ pub enum ImportError {
 impl std::fmt::Display for ImportError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::UnorderedLocator { slot, via } => write!(
+            Self::UnknownTransitiveDependency { slot, digest } => write!(
                 f,
-                "dependency slot {slot} is located through slot {via}, which is not earlier"
+                "transitive dependency slot {slot} with digest {} was not found in the dependency closure",
+                hex(digest)
+            ),
+            Self::AmbiguousTransitiveDependency { slot, digest } => write!(
+                f,
+                "transitive dependency slot {slot} with digest {} is ambiguous across multiple reachable packages",
+                hex(digest)
             ),
             Self::UnknownDependency { slot, edge } => write!(
                 f,
@@ -449,55 +458,78 @@ pub fn import_interface(
     Ok(interface)
 }
 
-/// Bind a blob's dependency table from `root`'s edges: slot `k + 1` is entry
-/// `k`'s edge in the edge table of the root bound to its `via` (slot 0 is
-/// `root`); a direct entry binds only a package whose interface digest
-/// ([`interface_digest`]) is the one the blob was compiled against, and a
-/// prelude entry binds only a language package. The one road a wire head
-/// takes into the database: no slot is ever resolved by a spelling.
+/// Index every non-prelude package reachable in `root`'s transitive dependency
+/// closure (excluding `root` itself) by its exported interface content digest.
+///
+/// Maps each digest to `Some(target)` when unique across distinct reachable
+/// roots, or `None` when two distinct reachable roots share the same digest.
+pub fn reachable_ordinary_by_digest(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> FxHashMap<Digest, Option<baml_base::SourceRoot>> {
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    let mut map: FxHashMap<Digest, Option<baml_base::SourceRoot>> = FxHashMap::default();
+    let mut queue = std::collections::VecDeque::new();
+    let mut visited = FxHashSet::default();
+    visited.insert(root);
+    for &(_, dep) in edge_table(db, root) {
+        if visited.insert(dep) {
+            queue.push_back(dep);
+        }
+    }
+    while let Some(curr) = queue.pop_front() {
+        if lang.package_of(curr).is_none() {
+            map.entry(interface_digest(db, curr))
+                .and_modify(|slot| {
+                    if *slot != Some(curr) {
+                        *slot = None;
+                    }
+                })
+                .or_insert(Some(curr));
+        }
+        for &(_, dep) in edge_table(db, curr) {
+            if visited.insert(dep) {
+                queue.push_back(dep);
+            }
+        }
+    }
+    map
+}
+
+/// Bind a blob's dependency table from `root`:
+/// - `Prelude(lang)` binds the installed language package by identity;
+/// - `Direct { edge, digest }` locates `edge` in `root`'s edge table and
+///   verifies its interface digest matches `digest`;
+/// - `Transitive { digest }` binds directly by content digest against the
+///   non-prelude packages reachable in `root`'s transitive dependency closure.
 fn bind_locators(
     db: &dyn baml_compiler2_hir::Db,
     root: baml_base::SourceRoot,
     locators: &[Locator],
 ) -> Result<Vec<baml_base::SourceRoot>, ImportError> {
-    let mut bound = vec![root];
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    let mut transitive_by_digest: Option<FxHashMap<Digest, Option<baml_base::SourceRoot>>> = None;
+    let mut bound = Vec::with_capacity(locators.len() + 1);
+    bound.push(root);
+
     for (index, locator) in locators.iter().enumerate() {
         let slot = DepSlot::of_dependency_index(index);
-        let via = locator.via();
-        let Some(&parent) = bound.get(via.0 as usize) else {
-            return Err(ImportError::UnorderedLocator {
-                slot: slot.0,
-                via: via.0,
-            });
-        };
-        // A prelude entry is bound by identity — the installed language
-        // package, whatever any edge table calls it; the other two locate an
-        // edge in the parent's table.
-        let edge_name = match locator {
+        match locator {
             Locator::Prelude(package) => {
-                let Some(target) = baml_compiler2_hir::package::lang_roots(db).get(*package) else {
+                let Some(target) = lang.get(*package) else {
                     return Err(ImportError::PreludeMissing { package: *package });
                 };
                 bound.push(target);
-                continue;
             }
-            Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => edge,
-        };
-        let Some(&(_, target)) = edge_table(db, parent)
-            .iter()
-            .find(|(edge, _)| edge == edge_name)
-        else {
-            return Err(ImportError::UnknownDependency {
-                slot: slot.0,
-                edge: edge_name.clone(),
-            });
-        };
-        match locator {
             Locator::Direct { edge, digest } => {
-                if baml_compiler2_hir::package::lang_roots(db)
-                    .package_of(target)
-                    .is_some()
-                {
+                let Some(&(_, target)) = edge_table(db, root).iter().find(|(name, _)| name == edge)
+                else {
+                    return Err(ImportError::UnknownDependency {
+                        slot: slot.0,
+                        edge: edge.clone(),
+                    });
+                };
+                if lang.package_of(target).is_some() {
                     return Err(ImportError::PreludeAsDependency { edge: edge.clone() });
                 }
                 let found = interface_digest(db, target);
@@ -508,11 +540,28 @@ fn bind_locators(
                         found,
                     });
                 }
+                bound.push(target);
             }
-            Locator::Prelude(_) => unreachable!("a prelude entry binds by identity above"),
-            Locator::Transitive { .. } => {}
+            Locator::Transitive { digest } => {
+                let index_map = transitive_by_digest
+                    .get_or_insert_with(|| reachable_ordinary_by_digest(db, root));
+                match index_map.get(digest) {
+                    Some(Some(target)) => bound.push(*target),
+                    Some(None) => {
+                        return Err(ImportError::AmbiguousTransitiveDependency {
+                            slot: slot.0,
+                            digest: *digest,
+                        });
+                    }
+                    None => {
+                        return Err(ImportError::UnknownTransitiveDependency {
+                            slot: slot.0,
+                            digest: *digest,
+                        });
+                    }
+                }
+            }
         }
-        bound.push(target);
     }
     Ok(bound)
 }
@@ -1828,13 +1877,23 @@ pub fn runtime_throw_facts(
         &crate::callable::callable_throws(db, func_loc).0,
     )
     .into_iter()
-    // A bare rigid var (a callback's synthetic effect param in
-    // `throws int | E`) has no runtime representation and DROPS from the
-    // runtime set - the SDK recovers the host-error arm through its
-    // untagged decode fallback (TIR's runtime sets never carried the var
-    // either). Tagging it as the top type instead would mis-tag the
-    // thrown value's wire envelope and break that fallback.
-    .filter(|fact| !matches!(fact, Ty::TypeVar(..)))
+    // A bare synthetic effect param (`__effect_param_N`, minted for a
+    // callback's omitted `throws` clause in `throws int | E`) has no runtime
+    // representation and DROPS from the runtime set - the SDK recovers the
+    // host-error arm through its untagged decode fallback (TIR's runtime sets
+    // never carried the var either). Tagging it as the top type instead would
+    // mis-tag the thrown value's wire envelope and break that fallback.
+    // Declared generic type parameters (e.g. `function fail<T>(x: T) -> int
+    // throws T`) are real runtime frame slots and stay in the set so `.bmeta`
+    // (`PackageInterface`) and MIR `RuntimeSignature::throws_type` preserve
+    // `throws T`.
+    .filter(|fact| {
+        !matches!(
+            fact,
+            Ty::TypeVar(param)
+                if !param.is_scoped() && baml_type::is_synthetic_effect_param(param.name())
+        )
+    })
     .collect()
 }
 

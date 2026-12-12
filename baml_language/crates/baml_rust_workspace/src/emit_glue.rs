@@ -606,7 +606,7 @@ fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> Toke
         | PlannedTy::Bool
         | PlannedTy::Null
         | PlannedTy::Never
-        | PlannedTy::Enum(_)
+        | PlannedTy::Enum { .. }
         | PlannedTy::LiteralEnum(_)
         | PlannedTy::LiteralUnit(_) => {
             quote! { __glue::take_owned(ctx, #raw_expr) }

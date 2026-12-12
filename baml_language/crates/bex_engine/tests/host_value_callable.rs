@@ -1152,7 +1152,7 @@ async fn host_thrown_user_panic_bypasses_throws_never_while_user_error_triggers_
     let source = r#"
         class MyPanic {
             code: int,
-            implements baml.errors.Panic {}
+            implements baml.panics.Panic {}
         }
 
         class MyError {

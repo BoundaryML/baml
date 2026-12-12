@@ -21,6 +21,7 @@
 use std::{
     any::TypeId,
     cmp::Ordering as StdOrdering,
+    collections::HashSet,
     ffi::c_void,
     fmt::Write as _,
     io::Write as _,
@@ -33,6 +34,7 @@ use baml_type::{RealizedTy, TyTemplate};
 use bex2_abi::{
     HookStepOut, OSWorker, RtPanic, WellKnownClass, array_storage_data_ptr, instance_slots_ptr,
     rust_instance_to_value, tuple_data_ptr, value_as_raw_ptr, value_from_parts, value_layout,
+    value_raw_payload,
 };
 use bex2_heap_types::{
     ArrayObject, CellObject, ClassObject, EnumObject, InstanceObject, InterfaceObject, MapObject,
@@ -52,7 +54,7 @@ use crate::{
         validate_indent, value_to_json_node_depth_fast, value_to_json_node_fast,
     },
     ops::{
-        DispatchBinaryFast, FORMAT_MAX_NODES, FastHashErr, HookKind, MAX_RECURSION_DEPTH,
+        DispatchBinaryFast, FastHashErr, FormatBudget, HookKind, MAX_RECURSION_DEPTH,
         NeedsResumable, array_join_fast, array_push, compare_structural_depth_fast,
         compare_structural_fast, dispatch_binary_op_fast, find_equals_hash_method_idx,
         finish_default_hasher_via_class, fold_hash_u32, format_stack_trace_value,
@@ -811,7 +813,7 @@ struct FormatDriver {
     buf: String,
     frames: Vec<FormatFrame>,
     active: Vec<usize>,
-    nodes_remaining: usize,
+    budget: FormatBudget,
     pending: Option<(usize, bool, bool)>,
 }
 
@@ -821,7 +823,7 @@ impl FormatDriver {
             buf: String::new(),
             frames: Vec::new(),
             active: Vec::new(),
-            nodes_remaining: FORMAT_MAX_NODES,
+            budget: FormatBudget::new(),
             pending: Some((r_val, skip_top_hook, false)),
         }
     }
@@ -837,7 +839,12 @@ impl FormatDriver {
         {
             self.frames.pop();
             self.active.pop();
-            self.buf.push_str(unsafe { read_str(ret).unwrap_or("") });
+            let s = unsafe { read_str(ret).unwrap_or("") };
+            if !self.frames.is_empty() && !self.budget.take_bytes(s.len()) {
+                self.buf.push_str("<...>");
+            } else {
+                self.buf.push_str(s);
+            }
         }
 
         loop {
@@ -845,7 +852,7 @@ impl FormatDriver {
                 // Delegate leaves, cycles, budget caps, and non-hooked subtrees to `format_value_depth`.
                 let tmark = w.root_mark();
                 let mut active_roots = pool.push_active_roots(w, &self.active);
-                let mut rem = self.nodes_remaining;
+                let mut rem = self.budget;
                 let val = pool.get(w, r_val);
                 let fast = unsafe {
                     format_value_depth(
@@ -860,14 +867,14 @@ impl FormatDriver {
                 };
                 w.pop_roots_to(tmark);
                 if let Ok(s) = fast {
-                    self.nodes_remaining = rem;
+                    self.budget = rem;
                     self.buf.push_str(&s);
                     continue;
                 }
 
                 // `format_value_depth` only returns `NeedsResumable` for non-cyclic containers/hooks
-                // within `MAX_RECURSION_DEPTH` and with `nodes_remaining > 0`.
-                self.nodes_remaining = self.nodes_remaining.saturating_sub(1);
+                // within `MAX_RECURSION_DEPTH` and with `budget.nodes > 0`.
+                self.budget.nodes = self.budget.nodes.saturating_sub(1);
                 let val = pool.get(w, r_val);
                 match unsafe { value_layout(val) } {
                     Some(ObjectLayout::Cell) => {
@@ -885,6 +892,7 @@ impl FormatDriver {
                         let cur_arr = value_as_raw_ptr(val).cast::<ArrayObject>();
                         let (len, _) = unsafe { snapshot_array_len_and_storage(cur_arr) };
                         self.buf.push('[');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Array {
                             r_arr: r_val,
                             idx: 0,
@@ -900,6 +908,7 @@ impl FormatDriver {
                         };
                         let len = unsafe { *tup.as_ref().len() } as usize;
                         self.buf.push('(');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Tuple {
                             r_tup: r_val,
                             idx: 0,
@@ -910,6 +919,7 @@ impl FormatDriver {
                         self.active.push(r_val);
                         let entries = pool.push_map_entries_snapshot(w, val);
                         self.buf.push('{');
+                        self.budget.bytes = self.budget.bytes.saturating_sub(1);
                         self.frames.push(FormatFrame::Map {
                             entries,
                             idx: 0,
@@ -936,10 +946,12 @@ impl FormatDriver {
                             ));
                         }
                         self.buf.push_str(cls_ref.name());
+                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
                         if cls_ref.fields().is_empty() {
                             self.active.pop();
                         } else {
                             self.buf.push_str(" { ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(3);
                             self.frames.push(FormatFrame::Instance {
                                 r_inst: r_val,
                                 class,
@@ -967,11 +979,19 @@ impl FormatDriver {
                         self.buf.push(']');
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>]");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let data =
                             unsafe { array_storage_data_ptr(st.addr().as_ptr().cast::<u8>()) };
@@ -987,11 +1007,19 @@ impl FormatDriver {
                         self.buf.push(')');
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>)");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_tup));
                         let elem = unsafe { (*tuple_data_ptr(cur_raw).add(i)).value };
@@ -1007,14 +1035,23 @@ impl FormatDriver {
                         self.buf.push('}');
                         self.frames.pop();
                         self.active.pop();
+                    } else if !*doing_val && self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...>}");
+                        self.frames.pop();
+                        self.active.pop();
                     } else if !*doing_val {
                         if *idx > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         *doing_val = true;
                         self.pending = Some((entries[*idx].0, false, true));
                     } else {
                         self.buf.push_str(": ");
+                        self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         let r_v = entries[*idx].1;
                         *idx += 1;
                         *doing_val = false;
@@ -1028,15 +1065,24 @@ impl FormatDriver {
                         self.buf.push_str(" }");
                         self.frames.pop();
                         self.active.pop();
+                    } else if self.budget.bytes == 0 {
+                        if *idx > 0 {
+                            self.buf.push_str(", ");
+                        }
+                        self.buf.push_str("<...> }");
+                        self.frames.pop();
+                        self.active.pop();
                     } else {
                         let i = *idx;
                         *idx += 1;
                         if i > 0 {
                             self.buf.push_str(", ");
+                            self.budget.bytes = self.budget.bytes.saturating_sub(2);
                         }
                         let fname: &str = &fields[i].name;
                         self.buf.push_str(fname);
                         self.buf.push_str(": ");
+                        self.budget.bytes = self.budget.bytes.saturating_sub(fname.len() + 2);
                         let type_args = usize::from(*cls_ref.type_args());
                         let cur_raw = value_as_raw_ptr(pool.get(w, *r_inst));
                         let fv = unsafe {
@@ -1220,11 +1266,28 @@ impl EqFrame {
     }
 }
 
+/// Maximum number of proven-equal non-hooked container pairs memoized per [`EqDriver`].
+const EQ_DRIVER_MAX_SEEN_EQUAL: usize = 65_536;
+
 struct EqDriver {
     frames: Vec<EqFrame>,
     active: Vec<(usize, usize)>,
+    /// Parallel to `active`: `(used_hook, used_cycle)` for each open container frame.
+    active_flags: Vec<(bool, bool)>,
+    /// Rooted proven-equal non-hooked, non-cycle-dependent container pairs (`RootPool` slots).
+    seen_roots: Vec<(usize, usize)>,
+    /// Normalized `(min_payload, max_payload)` index of `seen_roots` valid for `seen_epoch`.
+    seen_index: HashSet<(u64, u64)>,
+    seen_epoch: u64,
     pending_pair: Option<(usize, usize)>,
     pending_res: Option<bool>,
+}
+
+struct PoppedActiveEq {
+    r_l: usize,
+    r_r: usize,
+    used_hook: bool,
+    used_cycle: bool,
 }
 
 impl EqDriver {
@@ -1232,18 +1295,103 @@ impl EqDriver {
         Self {
             frames: Vec::new(),
             active: Vec::new(),
+            active_flags: Vec::new(),
+            seen_roots: Vec::new(),
+            seen_index: HashSet::new(),
+            seen_epoch: 0,
             pending_pair: Some((r_l, r_r)),
             pending_res: None,
         }
     }
 
     #[inline]
-    fn pop_frame(&mut self) -> Option<EqFrame> {
+    fn push_active(&mut self, r_l: usize, r_r: usize) {
+        self.active.push((r_l, r_r));
+        self.active_flags.push((false, false));
+    }
+
+    #[inline]
+    fn pop_frame(&mut self) -> Option<(EqFrame, Option<PoppedActiveEq>)> {
         let f = self.frames.pop()?;
-        if f.tracks_active() {
-            self.active.pop();
+        let popped = if f.tracks_active() {
+            let (r_l, r_r) = self.active.pop()?;
+            let (used_hook, used_cycle) = self.active_flags.pop().unwrap_or((true, true));
+            if let Some(parent_flags) = self.active_flags.last_mut() {
+                parent_flags.0 |= used_hook;
+                parent_flags.1 |= used_cycle;
+            }
+            Some(PoppedActiveEq {
+                r_l,
+                r_r,
+                used_hook,
+                used_cycle,
+            })
+        } else {
+            None
+        };
+        Some((f, popped))
+    }
+
+    #[inline]
+    fn finish_container_frame_equal(&mut self, w: &OSWorker, pool: &RootPool) {
+        if let Some((_, Some(popped))) = self.pop_frame()
+            && !popped.used_hook
+            && !popped.used_cycle
+        {
+            self.record_seen_equal(w, pool, popped.r_l, popped.r_r);
         }
-        Some(f)
+    }
+
+    /// Invalidates all memoized structural equalities after a custom BAML hook runs
+    /// (since the hook may mutate heap objects or have observable side effects) and
+    /// marks the enclosing frame as hook-dependent.
+    #[inline]
+    fn on_custom_hook_ran(&mut self) {
+        self.seen_roots.clear();
+        self.seen_index.clear();
+        if let Some(flags) = self.active_flags.last_mut() {
+            flags.0 = true;
+        }
+    }
+
+    fn ensure_seen_fresh(&mut self, w: &OSWorker, pool: &RootPool) {
+        let epoch = w.heap().gc_epoch();
+        if epoch != self.seen_epoch {
+            self.seen_index.clear();
+            for &(rl, rr) in &self.seen_roots {
+                let lp = value_raw_payload(pool.get(w, rl));
+                let rp = value_raw_payload(pool.get(w, rr));
+                self.seen_index.insert((lp.min(rp), lp.max(rp)));
+            }
+            self.seen_epoch = epoch;
+        }
+    }
+
+    fn is_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
+        if self.seen_roots.is_empty() {
+            return false;
+        }
+        self.ensure_seen_fresh(w, pool);
+        self.seen_index.contains(&(lp.min(rp), lp.max(rp)))
+    }
+
+    fn record_seen_equal(&mut self, w: &OSWorker, pool: &RootPool, r_l: usize, r_r: usize) {
+        if self.seen_roots.len() >= EQ_DRIVER_MAX_SEEN_EQUAL {
+            return;
+        }
+        self.ensure_seen_fresh(w, pool);
+        let lp = value_raw_payload(pool.get(w, r_l));
+        let rp = value_raw_payload(pool.get(w, r_r));
+        if self.seen_index.insert((lp.min(rp), lp.max(rp))) {
+            self.seen_roots.push((r_l, r_r));
+        }
+    }
+
+    #[inline]
+    fn is_active_pair(&self, w: &OSWorker, pool: &RootPool, lp: u64, rp: u64) -> bool {
+        self.active.iter().any(|&(rl, rr)| {
+            value_raw_payload(pool.get(w, rl)) == lp && value_raw_payload(pool.get(w, rr)) == rp
+        })
     }
 
     fn step(
@@ -1256,20 +1404,25 @@ impl EqDriver {
             match self.frames.last_mut() {
                 Some(EqFrame::AfterEqHook) => {
                     self.frames.pop();
+                    self.on_custom_hook_ran();
                     self.pending_res = Some(ret.as_boolean().unwrap_or(false));
                 }
                 Some(EqFrame::Map {
                     stage: MapEntryStage::HashingKey(hsub),
                     ..
-                }) => match hsub.step(w, pool, Some(ret)) {
-                    DriverStep::Call(c) => return DriverStep::Call(c),
-                    DriverStep::Done(res) => {
-                        if w.has_exception() {
-                            return DriverStep::Done(false);
+                }) => {
+                    let step_res = hsub.step(w, pool, Some(ret));
+                    self.on_custom_hook_ran();
+                    match step_res {
+                        DriverStep::Call(c) => return DriverStep::Call(c),
+                        DriverStep::Done(res) => {
+                            if w.has_exception() {
+                                return DriverStep::Done(false);
+                            }
+                            self.handle_map_key_hash_done(w, pool, res.ok());
                         }
-                        self.handle_map_key_hash_done(w, pool, res.ok());
                     }
-                },
+                }
                 _ => return DriverStep::Done(false),
             }
         }
@@ -1278,7 +1431,7 @@ impl EqDriver {
             if let Some(eq) = self.pending_res.take() {
                 if !eq {
                     let mut hit_barrier = false;
-                    while let Some(f) = self.pop_frame() {
+                    while let Some((f, _)) = self.pop_frame() {
                         if matches!(f, EqFrame::CandidateBarrier) {
                             hit_barrier = true;
                             break;
@@ -1316,15 +1469,27 @@ impl EqDriver {
             }
 
             if let Some((r_l, r_r)) = self.pending_pair.take() {
-                let tmark = w.root_mark();
-                let mut active_roots = pool.push_active_pair_roots(w, &self.active);
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
-                // Delegate leaves, pointer identity, type_args, cycles, and non-hooked
-                // subtrees within `MAX_RECURSION_DEPTH` to `value_eq_depth_fast`.
-                let fast =
-                    unsafe { value_eq_depth_fast(w, vl, vr, self.frames.len(), &mut active_roots) };
-                w.pop_roots_to(tmark);
+                if vl.is_object() && vr.is_object() {
+                    let lp = value_raw_payload(vl);
+                    let rp = value_raw_payload(vr);
+                    if lp == rp {
+                        self.pending_res = Some(true);
+                        continue;
+                    }
+                    if self.is_seen_equal(w, pool, lp, rp) {
+                        self.pending_res = Some(true);
+                        continue;
+                    }
+                }
+                // Delegate leaves, layout/class/type_args/length mismatches, and empty
+                // containers to `value_eq_depth_fast` at `MAX_RECURSION_DEPTH` BEFORE the
+                // active-pair shortcut so hook-mutated map/array lengths are still rejected.
+                let mut empty_active = Vec::new();
+                let fast = unsafe {
+                    value_eq_depth_fast(w, vl, vr, MAX_RECURSION_DEPTH, &mut empty_active)
+                };
                 if let Ok(eq) = fast {
                     if w.has_exception() {
                         return DriverStep::Done(false);
@@ -1336,28 +1501,73 @@ impl EqDriver {
                 // Only Cell / Instance / RustInstance (hooked) / Array / Tuple / Map can return `NeedsResumable`.
                 let vl = pool.get(w, r_l);
                 let vr = pool.get(w, r_r);
+                if vl.is_object()
+                    && vr.is_object()
+                    && self.is_active_pair(w, pool, value_raw_payload(vl), value_raw_payload(vr))
+                {
+                    if let Some(flags) = self.active_flags.last_mut() {
+                        flags.1 = true;
+                    }
+                    self.pending_res = Some(true);
+                    continue;
+                }
                 let ll = unsafe { value_layout(vl) };
                 let rl = unsafe { value_layout(vr) };
                 if ll == Some(ObjectLayout::Cell) || rl == Some(ObjectLayout::Cell) {
-                    let nl = if ll == Some(ObjectLayout::Cell) {
-                        unsafe {
-                            (*value_as_raw_ptr(vl).cast::<CellObject>())
-                                .value
-                                .get_relaxed()
+                    // Unwrap consecutive Cells without GC allocations, breaking cycles
+                    // (e.g. a self-referencing Cell vs int) while allowing long acyclic chains.
+                    let mut seen = HashSet::new();
+                    let (mut cur_l, mut cur_r) = (vl, vr);
+                    let mut hit_cycle = false;
+                    loop {
+                        let c_ll = unsafe { value_layout(cur_l) };
+                        let c_rl = unsafe { value_layout(cur_r) };
+                        if c_ll != Some(ObjectLayout::Cell) && c_rl != Some(ObjectLayout::Cell) {
+                            break;
                         }
-                    } else {
-                        vl
-                    };
-                    let nr = if rl == Some(ObjectLayout::Cell) {
-                        unsafe {
-                            (*value_as_raw_ptr(vr).cast::<CellObject>())
-                                .value
-                                .get_relaxed()
+                        // The same object on both sides is equal, even inside a cycle.
+                        if cur_l.is_object()
+                            && cur_r.is_object()
+                            && value_raw_payload(cur_l) == value_raw_payload(cur_r)
+                        {
+                            break;
                         }
+                        let key = (
+                            if cur_l.is_object() {
+                                value_raw_payload(cur_l)
+                            } else {
+                                0
+                            },
+                            if cur_r.is_object() {
+                                value_raw_payload(cur_r)
+                            } else {
+                                0
+                            },
+                        );
+                        if !seen.insert(key) {
+                            hit_cycle = true;
+                            break;
+                        }
+                        if c_ll == Some(ObjectLayout::Cell) {
+                            cur_l = unsafe {
+                                (*value_as_raw_ptr(cur_l).cast::<CellObject>())
+                                    .value
+                                    .get_relaxed()
+                            };
+                        }
+                        if c_rl == Some(ObjectLayout::Cell) {
+                            cur_r = unsafe {
+                                (*value_as_raw_ptr(cur_r).cast::<CellObject>())
+                                    .value
+                                    .get_relaxed()
+                            };
+                        }
+                    }
+                    if hit_cycle {
+                        self.pending_res = Some(false);
                     } else {
-                        vr
-                    };
-                    self.pending_pair = Some(pool.push_pair(w, nl, nr));
+                        self.pending_pair = Some(pool.push_pair(w, cur_l, cur_r));
+                    }
                     continue;
                 }
 
@@ -1378,7 +1588,7 @@ impl EqDriver {
                                 r_r,
                             ));
                         }
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Instance {
                             r_l,
                             r_r,
@@ -1406,7 +1616,7 @@ impl EqDriver {
                         unreachable!("value_eq_depth_fast handles non-hooked RustInstance");
                     }
                     Some(ObjectLayout::Array) => {
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Array { r_l, r_r, idx: 0 });
                     }
                     Some(ObjectLayout::Tuple) => {
@@ -1416,7 +1626,7 @@ impl EqDriver {
                             ))
                         };
                         let len = unsafe { *ta.as_ref().len() } as usize;
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Tuple {
                             r_l,
                             r_r,
@@ -1434,7 +1644,7 @@ impl EqDriver {
                             self.pending_res = Some(false);
                             continue;
                         }
-                        self.active.push((r_l, r_r));
+                        self.push_active(r_l, r_r);
                         self.frames.push(EqFrame::Map {
                             entries,
                             r_other: r_r,
@@ -1461,7 +1671,7 @@ impl EqDriver {
                     idx,
                 } => {
                     if *idx >= *field_count {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1485,7 +1695,7 @@ impl EqDriver {
                     if len_l != len_r {
                         self.pending_res = Some(false);
                     } else if *idx >= len_l {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1501,7 +1711,7 @@ impl EqDriver {
                 }
                 EqFrame::Tuple { r_l, r_r, idx, len } => {
                     if *idx >= *len {
-                        self.pop_frame();
+                        self.finish_container_frame_equal(w, pool);
                         self.pending_res = Some(true);
                     } else {
                         let i = *idx;
@@ -1589,7 +1799,7 @@ impl EqDriver {
         match stage {
             MapEntryStage::NextEntry => {
                 if *idx >= entries.len() {
-                    self.pop_frame();
+                    self.finish_container_frame_equal(w, pool);
                     self.pending_res = Some(true);
                     return None;
                 }
@@ -1647,13 +1857,94 @@ impl EqDriver {
 // ============================================================================
 
 #[derive(Clone, Copy)]
-enum MapOpKind {
+pub(crate) enum MapOpKind {
     Has,
     GetOrNull,
     Get,
     SetReturningPrev,
     Remove,
     GetOrInsert,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum SyncMapHookKind {
+    HashOrEq,
+    ToString,
+}
+
+pub(crate) enum SyncHashErr {
+    NeedsHook,
+    Unhashable(String),
+}
+
+/// Runs [`EqDriver`] synchronously for hook-free deep/large/DAG values.
+/// Returns `Err(NeedsResumable)` only when an actual custom `Equals` hook is hit.
+pub(crate) fn value_eq_sync_fallback(
+    w: &mut OSWorker,
+    lhs: Value,
+    rhs: Value,
+) -> Result<bool, NeedsResumable> {
+    let mark = w.root_mark();
+    let t_l = w.push_root(lhs);
+    let t_r = w.push_root(rhs);
+    let pool = RootPool::new(w);
+    let (r_l, r_r) = pool.push_pair(w, w.get_root(t_l), w.get_root(t_r));
+    let res = match EqDriver::new(r_l, r_r).step(w, &pool, None) {
+        DriverStep::Done(eq) => Ok(eq),
+        DriverStep::Call(_) => Err(NeedsResumable),
+    };
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Runs [`HashDriver`] synchronously for hook-free deep/nested-map keys.
+pub(crate) fn hash_value_sync_fallback(w: &mut OSWorker, val: Value) -> Result<u32, SyncHashErr> {
+    let mark = w.root_mark();
+    let t_v = w.push_root(val);
+    let pool = RootPool::new(w);
+    let r_v = pool.push(w, w.get_root(t_v));
+    let res = match HashDriver::new(r_v).step(w, &pool, None) {
+        DriverStep::Done(Ok(h)) => Ok(h),
+        DriverStep::Done(Err(msg)) => Err(SyncHashErr::Unhashable(msg)),
+        DriverStep::Call(_) => Err(SyncHashErr::NeedsHook),
+    };
+    w.pop_roots_to(mark);
+    res
+}
+
+/// Runs [`MapOpDriver`] synchronously for hook-free deep/large/DAG/nested-map keys.
+/// Returns `Err(SyncMapHookKind)` only when an actual custom `Hash`/`Equals`/`ToString` hook is hit.
+pub(crate) fn map_op_sync_fallback(
+    w: &mut OSWorker,
+    kind: MapOpKind,
+    map: Value,
+    key: Value,
+    val: Value,
+) -> Result<Value, SyncMapHookKind> {
+    let mark = w.root_mark();
+    let t_map = w.push_root(map);
+    let t_key = w.push_root(key);
+    let t_val = w.push_root(val);
+    let pool = RootPool::new(w);
+    let r_map = pool.push(w, w.get_root(t_map));
+    let r_key = pool.push(w, w.get_root(t_key));
+    let r_val = pool.push(w, w.get_root(t_val));
+    let mut driver = MapOpDriver {
+        kind,
+        r_map,
+        r_key,
+        r_val,
+        phase: MapOpPhase::HashKey(HashDriver::new(r_key)),
+    };
+    let res = match driver.step(w, &pool, None) {
+        DriverStep::Done(v) => Ok(v),
+        DriverStep::Call(_) => Err(match driver.phase {
+            MapOpPhase::FormatMissingKey(_) => SyncMapHookKind::ToString,
+            _ => SyncMapHookKind::HashOrEq,
+        }),
+    };
+    w.pop_roots_to(mark);
+    res
 }
 
 enum MapOpPhase {

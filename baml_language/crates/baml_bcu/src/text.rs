@@ -46,9 +46,8 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
                 Locator::Prelude(_) => {
                     writeln!(f, "    {prefix} = prelude")?;
                 }
-                Locator::Transitive { via, .. } => {
-                    let parent = renderer.slot_prefix(*via);
-                    writeln!(f, "    {prefix} = transitive via {parent}")?;
+                Locator::Transitive { digest } => {
+                    writeln!(f, "    {prefix} = transitive {}", hex_digest(digest))?;
                 }
             }
         }
@@ -100,26 +99,16 @@ pub fn fmt_bcu_meta(meta: &BcuMeta, f: &mut impl fmt::Write) -> fmt::Result {
 }
 
 pub(crate) fn slot_prefix(dependencies: &[Locator], slot: DepSlot) -> String {
-    slot_prefix_bounded(dependencies, slot, dependencies.len() + 1)
-}
-
-fn slot_prefix_bounded(dependencies: &[Locator], slot: DepSlot, fuel: usize) -> String {
     let Some(index) = slot.dependency_index() else {
         return "root".to_owned();
     };
-    if fuel == 0 {
-        return format!("slot_{}", slot.0);
-    }
     let Some(locator) = dependencies.get(index) else {
         return format!("slot_{}", slot.0);
     };
     match locator {
         Locator::Direct { edge, .. } => edge.as_str().to_owned(),
         Locator::Prelude(lang) => lang.manifest_name().to_owned(),
-        Locator::Transitive { via, edge } => {
-            let parent = slot_prefix_bounded(dependencies, *via, fuel - 1);
-            format!("{parent}.{}", edge.as_str())
-        }
+        Locator::Transitive { .. } => format!("dep_{}", slot.0),
     }
 }
 
@@ -683,10 +672,7 @@ mod tests {
                     digest: [0xab; 32],
                 },
                 Locator::Prelude(LangPackage::Baml),
-                Locator::Transitive {
-                    via: DepSlot::of_dependency_index(0),
-                    edge: Name::new("net"),
-                },
+                Locator::Transitive { digest: [0xef; 32] },
             ],
             rows: PackageInterface {
                 types,
@@ -732,9 +718,18 @@ mod tests {
         modified.claimed.version = Some("1.2.4".to_owned());
         assert_ne!(digest_a, modified.payload_digest());
 
-        let mut modified_rows = meta;
+        let mut modified_rows = meta.clone();
         modified_rows.rows.values.clear();
         assert_ne!(digest_a, modified_rows.payload_digest());
+
+        // Changing a transitive dependency's digest must change the payload digest.
+        let mut modified_transitive = meta;
+        if let Locator::Transitive { digest, .. } = &mut modified_transitive.dependencies[2] {
+            *digest = [0x99; 32];
+        } else {
+            panic!("expected transitive locator at index 2");
+        }
+        assert_ne!(digest_a, modified_transitive.payload_digest());
     }
 
     #[test]
@@ -749,7 +744,7 @@ bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
   deps {{
     http = direct {http_digest}
     baml = prelude
-    http.net = transitive via http
+    dep_3 = transitive {net_digest}
   }}
   interface root.Show {{
     type Output = string
@@ -759,7 +754,7 @@ bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
     name: string
     avatar: baml.media.Image
     client: http.Client
-    socket: http.net.tcp.Socket
+    socket: dep_3.tcp.Socket
     fn id(self: root.User<T>) -> T
   }}
   type root.UserId = int
@@ -777,6 +772,7 @@ bmeta acme/app 1.2.3 (compiler {COMPILER_VERSION}) {{
 }}
 ",
             http_digest = "ab".repeat(32),
+            net_digest = "ef".repeat(32),
         );
         assert_eq!(rendered, expected);
     }

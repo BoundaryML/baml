@@ -2499,4 +2499,232 @@ mod tests {
             "Envelope<T>.item must encode TypeArgRef(0), not Unknown"
         );
     }
+
+    #[test]
+    fn duplicate_display_name_packages_emit_distinct_rodata_symbols() {
+        use baml_base::LangPackage;
+        use baml_bcu::{
+            LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalTypeDecl, LocalTypeDef,
+            TypeDefId, mir::ClassCrossing,
+        };
+
+        let make_class = |name: &str| LocalTypeDef {
+            namespace: vec![Name::new("ns")],
+            name: Name::new(name),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: vec![],
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: None,
+                generic_param_count: 0,
+                methods: vec![],
+                cleanup: None,
+            }),
+        };
+        let make_enum = |name: &str| LocalTypeDef {
+            namespace: vec![Name::new("ns")],
+            name: Name::new(name),
+            decl: LocalTypeDecl::Enum(LocalEnumDecl {
+                variants: vec![LocalEnumVariant {
+                    name: Name::new("A"),
+                    description: None,
+                    alias: None,
+                    docstring: None,
+                    skip: false,
+                    json_rename: None,
+                }],
+                description: None,
+                alias: None,
+                docstring: None,
+            }),
+        };
+
+        // Start from `minimal_int_program`: pkg 0 is `shared_pkg` (digest 0x11),
+        // add a second ordinary `shared_pkg` (digest 0x22) and language pkg `baml`.
+        let mut program = minimal_int_program(0);
+        let template_pkg = program.packages[0].clone();
+        program.packages[0].display_name = Name::new("shared_pkg");
+        program.packages[0].meta_digest = [0x11; 32];
+        program.packages[0].type_def_range = 0..2;
+        program.packages.push(LinkedPackage {
+            idx: PackageIdx::new(1),
+            display_name: Name::new("shared_pkg"),
+            kind: PackageKind::Ordinary,
+            meta_digest: [0x22; 32],
+            type_def_range: 2..4,
+            func_range: 1..1,
+            ..template_pkg.clone()
+        });
+        program.packages.push(LinkedPackage {
+            idx: PackageIdx::new(2),
+            display_name: Name::new("baml"),
+            kind: PackageKind::Language(LangPackage::Baml),
+            meta_digest: [0x01; 32],
+            type_def_range: 4..5,
+            func_range: 1..1,
+            ..template_pkg
+        });
+        program.type_defs = vec![
+            (PackageIdx::new(0), make_class("Widget")),
+            (PackageIdx::new(0), make_enum("Mode")),
+            (PackageIdx::new(1), make_class("Widget")),
+            (PackageIdx::new(1), make_enum("Mode")),
+            (PackageIdx::new(2), make_class("BuiltinError")),
+        ];
+
+        // Reference all 5 types from `answer()` so reachability includes them in rodata.
+        let MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind else {
+            unreachable!();
+        };
+        let local0 = body.locals[0].clone();
+        for (tid, is_enum) in [(0, false), (1, true), (2, false), (3, true), (4, false)] {
+            let local_idx = body.locals.len();
+            let td = TypeDefId::new(tid);
+            body.locals.push(LocalDecl {
+                ty: if is_enum {
+                    RuntimeTy::Enum(td)
+                } else {
+                    RuntimeTy::Class(td, Box::new([]))
+                },
+                ..local0.clone()
+            });
+            let value = if is_enum {
+                Rvalue::Use(Operand::Constant(Constant::EnumVariant {
+                    enum_ref: td,
+                    index: 0,
+                }))
+            } else {
+                Rvalue::Aggregate {
+                    kind: AggregateKind::Class {
+                        class: td,
+                        type_arg_templates: vec![],
+                        finalizable: false,
+                    },
+                    fields: vec![],
+                }
+            };
+            body.blocks[0].statements.insert(
+                0,
+                Statement {
+                    kind: StatementKind::Assign {
+                        destination: Place::Local(Local(local_idx)),
+                        value,
+                    },
+                    span: None,
+                },
+            );
+        }
+
+        let roots = CompileRoots::root_package(&program);
+        let reach = reach::analyze(&program, &roots);
+        let plan = rodata::prepare_static_metadata(
+            &program,
+            &reach,
+            &rustc_hash::FxHashMap::default(),
+            &rustc_hash::FxHashMap::default(),
+            &rustc_hash::FxHashMap::default(),
+        );
+
+        assert_eq!(plan.class_symbols.len(), 3);
+        assert_eq!(plan.enum_symbols.len(), 2);
+        assert_ne!(plan.class_symbols[0], plan.class_symbols[1]);
+        assert_ne!(plan.enum_symbols[0], plan.enum_symbols[1]);
+        assert!(plan.class_symbols[0].contains("h1111111111111111"));
+        assert!(plan.class_symbols[1].contains("h2222222222222222"));
+        assert!(plan.class_symbols[2].starts_with("__baml_class_4_baml_"));
+        assert!(!plan.class_symbols[0].contains("shared_pkg"));
+        assert!(!plan.class_symbols[1].contains("shared_pkg"));
+
+        let opts = CompileOptions {
+            opt_level: OptLevel::Zero,
+            profile: RuntimeProfile::Release,
+            emit_clif: false,
+            emit_disassembly: false,
+        };
+        let compiled =
+            compile(&program, &roots, None, &TargetTriple::host(), &opts).expect("compile ok");
+        assert!(!compiled.object.is_empty());
+
+        // Identical `.bmeta` digests across pure-BAML packages must still compile
+        // without Cranelift `DuplicateDefinition` on descriptor `.bss` slots.
+        program.packages[1].meta_digest = [0x11; 32];
+        let compiled_same = compile(&program, &roots, None, &TargetTriple::host(), &opts)
+            .expect("identical meta_digest pure-BAML packages compile without DuplicateDefinition");
+        assert!(!compiled_same.object.is_empty());
+
+        // Rust code in a third package that depends on neither copy does not
+        // care that there are two. One that depends on both could not tell
+        // them apart.
+        let rust_pkg = PackageIdx::new(3);
+        program.packages.push(LinkedPackage {
+            idx: rust_pkg,
+            display_name: Name::new("rusty"),
+            kind: PackageKind::Ordinary,
+            meta_digest: [0x33; 32],
+            type_def_range: 5..6,
+            ..program.packages[1].clone()
+        });
+        let mut rust_class = make_class("Handle");
+        let LocalTypeDecl::Class(cls) = &mut rust_class.decl else {
+            unreachable!();
+        };
+        cls.rust = Some(baml_bcu::RustClassMeta { crate_name: None });
+        program.type_defs.push((rust_pkg, rust_class));
+        let MirFunctionKind::Bytecode(body) = &mut program.funcs[0].1.body.kind else {
+            unreachable!();
+        };
+        let handle = TypeDefId::new(5);
+        let local_idx = body.locals.len();
+        body.locals.push(LocalDecl {
+            ty: RuntimeTy::Class(handle, Box::new([])),
+            ..local0
+        });
+        body.blocks[0].statements.insert(
+            0,
+            Statement {
+                kind: StatementKind::Assign {
+                    destination: Place::Local(Local(local_idx)),
+                    value: Rvalue::Aggregate {
+                        kind: AggregateKind::Class {
+                            class: handle,
+                            type_arg_templates: vec![],
+                            finalizable: false,
+                        },
+                        fields: vec![],
+                    },
+                },
+                span: None,
+            },
+        );
+        let edge = |target| baml_mir_linker::PackageEdge {
+            name: Name::new(format!("dep{target}")),
+            target: PackageIdx::new(target),
+        };
+        for (edges, ok) in [
+            (vec![], true),
+            (vec![edge(1)], true),
+            (vec![edge(0), edge(1)], false),
+        ] {
+            let count = edges.len();
+            program.packages[3].edges = edges;
+            let result = compile(&program, &roots, None, &TargetTriple::host(), &opts);
+            match result {
+                Ok(_) => assert!(ok, "Rust code that sees both copies must be rejected"),
+                Err(err) => {
+                    assert!(!ok, "{count} edges: {err}");
+                    assert!(
+                        err.to_string()
+                            .contains("duplicate native descriptor symbol")
+                    );
+                }
+            }
+        }
+    }
 }

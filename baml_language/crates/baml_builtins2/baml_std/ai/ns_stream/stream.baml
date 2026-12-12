@@ -725,7 +725,7 @@ class _StreamValue<T> {
 }
 
 class _StreamError {
-    error: root.errors.InvokeError | trace.SpanError | baml.errors.Panic,
+    error: root.errors.InvokeError | trace.SpanError | baml.panics.Panic,
 }
 
 class Stream<T> {
@@ -854,7 +854,7 @@ class Stream<T> {
 
     function _fail(
         self,
-        error: root.errors.InvokeError | trace.SpanError | baml.errors.Panic,
+        error: root.errors.InvokeError | trace.SpanError | baml.panics.Panic,
         context: baml.errors.Context,
     ) -> void {
         if (self._result == null) {

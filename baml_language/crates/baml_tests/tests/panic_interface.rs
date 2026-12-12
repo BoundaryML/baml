@@ -1,9 +1,9 @@
-//! End-to-end validation suite for `baml.errors.Panic` and `//baml:in_class_only`.
+//! End-to-end validation suite for `baml.panics.Panic` and `//baml:in_class_only`.
 //!
 //! Covers:
 //! - Layer 1: Parser directive checks, `//baml:in_class_only` enforcement (E0126),
-//!   `requires baml.errors.Panic`, throws inference, E0097 on body-bearing and
-//!   bodyless (`interface` required methods) signatures, generic `T extends baml.errors.Panic`,
+//!   `requires baml.panics.Panic`, throws inference, E0097 on body-bearing and
+//!   bodyless (`interface` required methods) signatures, generic `T extends baml.panics.Panic`,
 //!   generic panic classes, and `catch_all_panics` exhaustiveness (E0062).
 //! - Layer 2: Cross-package `.bmeta` / `.bcu` enforcement & runtime behavior across
 //!   a mounted dependency boundary.
@@ -102,21 +102,21 @@ class Secret {
 
 #[test]
 fn in_class_only_enforcement_same_file_and_targets() {
-    // Valid: in-body `implements baml.errors.Panic {}`.
+    // Valid: in-body `implements baml.panics.Panic {}`.
     assert_clean(
         r#"
 class InvariantViolation {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 "#,
     );
 
-    // Rejected: out-of-body `implement baml.errors.Panic for A {}`.
+    // Rejected: out-of-body `implement baml.panics.Panic for A {}`.
     assert_has_code(
         r#"
 class A { x: int }
-implement baml.errors.Panic for A {}
+implement baml.panics.Panic for A {}
 "#,
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
@@ -133,27 +133,27 @@ implement Redacted for Secret {}
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
 
-    // Rejected: blanket impl `implement<T> baml.errors.Panic for T {}`.
+    // Rejected: blanket impl `implement<T> baml.panics.Panic for T {}`.
     assert_has_code(
         r#"
-implement<T> baml.errors.Panic for T {}
+implement<T> baml.panics.Panic for T {}
 "#,
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
 
-    // Rejected: primitive impl `implement baml.errors.Panic for string {}`.
+    // Rejected: primitive impl `implement baml.panics.Panic for string {}`.
     assert_has_code(
         r#"
-implement baml.errors.Panic for string {}
+implement baml.panics.Panic for string {}
 "#,
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
 
-    // Rejected: enum impl `implement baml.errors.Panic for E {}`.
+    // Rejected: enum impl `implement baml.panics.Panic for E {}`.
     assert_has_code(
         r#"
 enum E { A }
-implement baml.errors.Panic for E {}
+implement baml.panics.Panic for E {}
 "#,
         DiagnosticId::OutOfBodyImplementsInClassOnlyInterface,
     );
@@ -178,7 +178,7 @@ class Holder {
         "bad_impl.baml",
         r#"
 implement Marker for Holder {}
-implement baml.errors.Panic for Holder {}
+implement baml.panics.Panic for Holder {}
 "#,
     );
     let diags = collect_diagnostics(&db);
@@ -197,13 +197,13 @@ fn sub_interface_requiring_panic() {
     // Valid: in-body `Panic` + out-of-body `DomainPanic`.
     assert_clean(
         r#"
-interface DomainPanic requires baml.errors.Panic {
+interface DomainPanic requires baml.panics.Panic {
     function code(self) -> int throws never;
 }
 
 class BadInput {
     detail: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 implement DomainPanic for BadInput {
@@ -219,7 +219,7 @@ function raise_domain<T extends DomainPanic>(p: T) -> never throws never {
     // Rejected: missing in-body `Panic` when implementing `DomainPanic`.
     assert_has_code(
         r#"
-interface DomainPanic requires baml.errors.Panic {
+interface DomainPanic requires baml.panics.Panic {
     function code(self) -> int throws never;
 }
 
@@ -239,18 +239,18 @@ implement DomainPanic for NotAPanic {
 fn throws_inference_and_bodyless_panic_throws_rejection() {
     // Pure user panic throw -> `throws never` passes.
     // Mixed user panic + error -> infers `throws MyError`.
-    // Generic `T extends baml.errors.Panic` -> `throws never`.
+    // Generic `T extends baml.panics.Panic` -> `throws never`.
     // Generic panic class `BoxPanic<T>` -> `throws never`.
     assert_clean(
         r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class BoxPanic<T> {
     value: T,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -273,7 +273,7 @@ function raise_mixed(cond: bool) -> int throws MyError {
     }
 }
 
-function raise_generic<T extends baml.errors.Panic>(p: T) -> never throws never {
+function raise_generic<T extends baml.panics.Panic>(p: T) -> never throws never {
     throw p;
 }
 "#,
@@ -284,7 +284,7 @@ function raise_generic<T extends baml.errors.Panic>(p: T) -> never throws never 
         r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 function bad() -> int throws MyPanic {
@@ -299,7 +299,7 @@ function bad() -> int throws MyPanic {
         r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 interface Runner {
@@ -309,40 +309,40 @@ interface Runner {
         DiagnosticId::ThrowsContractExtraneous,
     );
 
-    // Bodyless interface required method declaring `throws MyError | baml.errors.Panic` triggers E0097.
+    // Bodyless interface required method declaring `throws MyError | baml.panics.Panic` triggers E0097.
     assert_has_code(
         r#"
 class MyError { message: string }
 
 interface Runner {
-    function run(self) -> int throws MyError | baml.errors.Panic;
+    function run(self) -> int throws MyError | baml.panics.Panic;
 }
 "#,
         DiagnosticId::ThrowsContractExtraneous,
     );
 
-    // `baml.panics.Panic` was deleted cleanly (pre-1.0, no compat alias).
+    // `baml.errors.Panic` was moved to `baml.panics.Panic` cleanly (pre-1.0, no compat alias).
     let errs = error_diagnostics_for(
         r#"
-function f(p: baml.panics.Panic) -> int {
+function f(p: baml.errors.Panic) -> int {
     0
 }
 "#,
     );
     assert!(
         !errs.is_empty(),
-        "expected `baml.panics.Panic` to be unresolved after deletion"
+        "expected `baml.errors.Panic` to be unresolved after move to `baml.panics.Panic`"
     );
 }
 
 #[test]
 fn catch_all_panics_exhaustiveness_open_interface() {
-    // Concrete panic classes alone never satisfy `catch_all_panics` (open interface) -> E0062 naming `baml.errors.Panic`.
+    // Concrete panic classes alone never satisfy `catch_all_panics` (open interface) -> E0062 naming `baml.panics.Panic`.
     let errs = error_diagnostics_for(
         r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -365,16 +365,16 @@ function caller() -> int {
     assert!(
         errs.iter()
             .any(|d| d.id == DiagnosticId::NonExhaustiveMatch
-                && d.message.contains("baml.errors.Panic")),
-        "expected E0062 reporting missing `baml.errors.Panic`, got:\n{errs:#?}"
+                && d.message.contains("baml.panics.Panic")),
+        "expected E0062 reporting missing `baml.panics.Panic`, got:\n{errs:#?}"
     );
 
-    // `catch_all_panics` with `baml.errors.Panic` or `_`, and `catch_all` with `_`, all pass.
+    // `catch_all_panics` with `baml.panics.Panic` or `_`, and `catch_all` with `_`, all pass.
     assert_clean(
         r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -388,7 +388,7 @@ function f() -> int throws MyError {
 function via_interface() -> int throws never {
     f() catch_all_panics (e) {
         MyError => 1,
-        let p: baml.errors.Panic => {
+        let p: baml.panics.Panic => {
             let _ = p;
             2
         }
@@ -450,7 +450,7 @@ async fn cross_package_bmeta_bcu_panic_and_in_class_only() {
     const LIB_SRC: &str = r#"
 class LibPanic {
     code: int,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class LibError {
@@ -486,7 +486,7 @@ function trigger_lib_panic(code: int) -> int throws never {
     };
 
     // 2. Downstream `app` mounts `lib` strictly via `.bmeta`:
-    //    rejects out-of-body `implement baml.errors.Panic for lib.LibError`
+    //    rejects out-of-body `implement baml.panics.Panic for lib.LibError`
     //    and out-of-body `implement lib.LibMarker for AppClass`.
     {
         let mut db = ProjectDatabase::new();
@@ -496,7 +496,7 @@ function trigger_lib_panic(code: int) -> int throws never {
             "main.baml",
             r#"
 class AppClass { x: int }
-implement baml.errors.Panic for lib.LibError {}
+implement baml.panics.Panic for lib.LibError {}
 implement lib.LibMarker for AppClass {}
 "#,
         );
@@ -514,7 +514,7 @@ implement lib.LibMarker for AppClass {}
     // 3. Downstream `app` mounts `lib` strictly via `.bmeta` + served package:
     //    - throwing `lib.LibPanic` in `throws never` compiles;
     //    - `catch (e) { _ => ... }` does NOT catch `lib.LibPanic`;
-    //    - `catch (e) { baml.errors.Panic => ... }` DOES catch `lib.LibPanic`.
+    //    - `catch (e) { baml.panics.Panic => ... }` DOES catch `lib.LibPanic`.
     {
         let mut db = ProjectDatabase::new();
         db.workspace(Path::new("/cross-pkg-app-ok"));
@@ -540,7 +540,7 @@ function main() -> string throws never {
     let caught_via_iface = {
         lib.trigger_lib_panic(99)
     } catch (e) {
-        baml.errors.Panic => 99
+        baml.panics.Panic => 99
     };
 
     `${skipped}:${caught_via_iface}`
@@ -572,12 +572,12 @@ const PARITY_MATRIX_SOURCE: &str = r#"
 class MyPanic {
     code: int,
     msg: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class BoxPanic<T> {
     value: T,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -631,20 +631,20 @@ function main() -> string throws never {
         let p: MyPanic => p.code
     };
 
-    // 3. User panic CAUGHT by `catch (e) { baml.errors.Panic => ... }` and `catch_all_panics (_)`.
+    // 3. User panic CAUGHT by `catch (e) { baml.panics.Panic => ... }` and `catch_all_panics (_)`.
     let c3_iface = throw_my_panic(31) catch (e) {
-        baml.errors.Panic => 31
+        baml.panics.Panic => 31
     };
     let c3_cap = throw_my_panic(32) catch_all_panics (e) {
         _ => 32
     };
 
-    // 4. Regular error NOT caught by `baml.errors.Panic`, CAUGHT by `catch (_)`.
+    // 4. Regular error NOT caught by `baml.panics.Panic`, CAUGHT by `catch (_)`.
     let c4 = {
         {
             throw_my_error()
         } catch (e) {
-            baml.errors.Panic => -1
+            baml.panics.Panic => -1
         }
     } catch (e) {
         _ => 44
@@ -661,21 +661,21 @@ function main() -> string throws never {
         let bp: BoxPanic<int> => bp.value
     };
     let c5_iface = throw_box_panic(52) catch (e) {
-        baml.errors.Panic => 52
+        baml.panics.Panic => 52
     };
 
-    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.errors.Panic`.
+    // 6. Builtin runtime panics (div0, OOB, baml.sys.panic, Cancelled) caught by `baml.panics.Panic`.
     let c6_div0 = divide(1, 0) catch (e) {
-        baml.errors.Panic => 61
+        baml.panics.Panic => 61
     };
     let c6_oob = oob() catch (e) {
-        baml.errors.Panic => 62
+        baml.panics.Panic => 62
     };
     let c6_sys = {
         baml.sys.panic("sys_boom");
         0
     } catch (e) {
-        baml.errors.Panic => 63
+        baml.panics.Panic => 63
     };
     let cancel_fut = spawn {
         baml.sys.sleep(baml.time.Duration.from_seconds(10));
@@ -683,7 +683,7 @@ function main() -> string throws never {
     };
     cancel_fut.cancel();
     let c6_cancel = (await cancel_fut) catch (e) {
-        baml.errors.Panic => 64
+        baml.panics.Panic => 64
     };
 
     // 7. `spawn { throw MyPanic }` + `await` propagates as panic, and `all_settled` captures Panicked.
@@ -733,7 +733,7 @@ async fn reflection_implements_panic_and_rejects_in_class_only_witness() {
     let source = r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {
@@ -743,10 +743,10 @@ class MyError {
 //baml:in_class_only
 interface SecretMarker {}
 
-interface DomainPanic requires baml.errors.Panic {}
+interface DomainPanic requires baml.panics.Panic {}
 
 function check_implements() -> string throws never {
-    let panic_ty = reflect.Type.of<baml.errors.Panic>();
+    let panic_ty = reflect.Type.of<baml.panics.Panic>();
     let my_panic_impl = reflect.Type.of<MyPanic>().implements(panic_ty);
     let div0_impl = reflect.Type.of<baml.panics.DivisionByZero>().implements(panic_ty);
     let my_err_impl = reflect.Type.of<MyError>().implements(panic_ty);
@@ -755,7 +755,7 @@ function check_implements() -> string throws never {
 
 function reject_panic_witness() -> string throws never {
     {
-        let _ = reflect.Interface.implementation<baml.errors.Panic>();
+        let _ = reflect.Interface.implementation<baml.panics.Panic>();
         "unexpected_ok"
     } catch (e) {
         let err: reflect.errors.CompilationError => err.message
@@ -827,7 +827,7 @@ async fn engine_unhandled_throw_sets_is_panic_flag() {
     let source = r#"
 class MyPanic {
     code: int,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 
 class MyError {

@@ -28,10 +28,11 @@ pub const COMPILER_VERSION: &str = baml_version::CANONICAL_VERSION;
 /// digest is Merkle over its dependencies' (a change anywhere in the closure
 /// that reaches this package's surface changes it); a [`Locator::Prelude`]
 /// entry for each language package a row names; a [`Locator::Transitive`]
-/// entry for each further root a row names, located through an earlier
-/// slot's edge. A reader binds the slots by walking its own edges; no row is
-/// ever resolved by a spelling, so the same bytes mean the same declarations
-/// in every database and under every alias.
+/// entry for each further root a row names, identified purely by that
+/// transitive dependency's interface digest. A reader binds direct slots by
+/// edge + digest and transitive slots directly by digest; no row is ever
+/// resolved by a spelling or discovery route, so the same bytes mean the same
+/// declarations in every database and across diamond graphs.
 #[derive(Debug, Clone, PartialEq, borsh::BorshSerialize, borsh::BorshDeserialize)]
 pub struct BcuMeta {
     /// What the exporting package's manifest claims it is (BEP-085). Part of
@@ -341,7 +342,7 @@ pub enum ExportedType<N: Head = DefaultCompilerHead> {
         methods: Vec<ExportedFunction<N>>,
         generic_params: Vec<ParamTy>,
         generic_param_bounds: Vec<Vec<Interface<N>>>,
-        /// True iff the class declares an in-body `implements baml.errors.Panic {}`.
+        /// True iff the class declares an in-body `implements baml.panics.Panic {}`.
         is_panic: bool,
     },
     Enum {

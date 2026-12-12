@@ -1,12 +1,12 @@
 // BEP-042 / BEP-093 `baml.Cleanup` finalizer tests.
 //
 // A class registers a finalizer via an in-body `implements baml.Cleanup { function cleanup(self) -> void throws never { ... } }`.
-// The finalizer body runs at most once per instance, whether invoked explicitly,
-// via `defer`, generically via `T extends baml.Cleanup`, or by the garbage collector.
-// The run-once guarantee is the per-instance latch flipped by `baml._cleanup_begin`.
+// Explicit user calls to `cleanup()` are a compile error (E0195); the finalizer
+// body runs automatically when the garbage collector reclaims an unreachable
+// instance, at most once per instance.
 
 // A class whose `cleanup` appends a marker to its own `log` field, so the
-// number of markers observed after the fact is exactly the number of times the
+// number of markers observed after GC is exactly the number of times the
 // body ran.
 class CleanupResource {
     log: string[],
@@ -18,67 +18,43 @@ class CleanupResource {
     }
 }
 
-// Two explicit `cleanup()` calls run the body exactly once: the latch is set
-// on the first call, so the second is a no-op.
-function cleanup_explicit_double_call_main() -> string[] {
-    let r = CleanupResource { log: [] };
-    r.cleanup();
-    r.cleanup();
-    r.log
+function abandon_cleanup_resource(log: string[]) -> void {
+    let _r = CleanupResource { log };
 }
 
-test "cleanup_runs_once_on_explicit_double_call" {
-    assert.equal(cleanup_explicit_double_call_main(), ["cleaned"])
+// GC runs the finalizer once for an unreachable instance; a second GC does not
+// re-run it.
+function cleanup_gc_runs_once_main() -> string[] {
+    let log: string[] = [];
+    abandon_cleanup_resource(log);
+    baml.sys.collect_garbage();
+    baml.sys.collect_garbage();
+    log
 }
 
-// `defer { r.cleanup() }` invokes the finalizer at scope exit — after the
-// block body — so the markers are ["body", "cleaned"].
-function cleanup_via_defer_main() -> string[] {
-    let r = CleanupResource { log: [] };
-    {
-        defer { r.cleanup() }
-        r.log.push("body")
-    };
-    r.log
+test "cleanup_runs_once_on_gc" {
+    assert.equal(cleanup_gc_runs_once_main(), ["cleaned"])
 }
 
-test "cleanup_runs_via_defer" {
-    assert.equal(cleanup_via_defer_main(), ["body", "cleaned"])
+// Distinct instances each run their finalizer once when reclaimed by GC.
+function abandon_two_cleanup_resources(log_a: string[], log_b: string[]) -> void {
+    let _a = CleanupResource { log: log_a };
+    let _b = CleanupResource { log: log_b };
 }
 
-// An explicit `cleanup()` runs the body and sets the latch; a later
-// `defer { r.cleanup() }` sees the latch set and is a no-op. The body runs
-// exactly once across both paths.
-function cleanup_explicit_then_defer_main() -> string[] {
-    let r = CleanupResource { log: [] };
-    r.cleanup();
-    {
-        defer { r.cleanup() }
-    };
-    r.log
-}
-
-test "cleanup_explicit_then_defer_shares_one_latch" {
-    assert.equal(cleanup_explicit_then_defer_main(), ["cleaned"])
-}
-
-// The latch is per-instance: cleaning `a` (twice) does not flip `b`'s latch,
-// so each instance still runs its body exactly once → 1 + 1 markers total.
 function cleanup_per_instance_main() -> int {
-    let a = CleanupResource { log: [] };
-    let b = CleanupResource { log: [] };
-    a.cleanup();
-    a.cleanup();
-    b.cleanup();
-    a.log.length() + b.log.length()
+    let log_a: string[] = [];
+    let log_b: string[] = [];
+    abandon_two_cleanup_resources(log_a, log_b);
+    baml.sys.collect_garbage();
+    log_a.length() + log_b.length()
 }
 
 test "cleanup_runs_once_per_distinct_instance" {
     assert.equal(cleanup_per_instance_main(), 2)
 }
 
-// Explicit `throws never` matches `baml.Cleanup.cleanup` directly and gets the
-// run-once latch.
+// Explicit `throws never` matches `baml.Cleanup.cleanup` directly and runs on GC.
 class CleanupThrowsNeverR {
     log: string[],
 
@@ -89,11 +65,16 @@ class CleanupThrowsNeverR {
     }
 }
 
+function abandon_throws_never(log: string[]) -> void throws never {
+    let _r = CleanupThrowsNeverR { log };
+}
+
 function cleanup_throws_never_main() -> string[] {
-    let r = CleanupThrowsNeverR { log: [] };
-    r.cleanup();
-    r.cleanup();
-    r.log
+    let log: string[] = [];
+    abandon_throws_never(log);
+    baml.sys.collect_garbage();
+    baml.sys.collect_garbage();
+    log
 }
 
 test "cleanup_with_explicit_throws_never_is_accepted" {

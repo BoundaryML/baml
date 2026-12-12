@@ -17,7 +17,7 @@ workspace = true
 
 [dependencies]
 baml_native_rt = { workspace = true }
-bex2_async_io = { workspace = true, features = [ "tls" ] }
+bex2_async_io = { workspace = true, features = [ "tls", "proxy" ] }
 std_common_bindings = { workspace = true }
 http = { workspace = true }
 hyper = { workspace = true }

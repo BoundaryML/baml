@@ -65,7 +65,7 @@ function fixtures.catch_throw.SingleCatchWildcard(x: int) -> string {
     load_const "string error"
     throw
     load_var e
-    is_type baml.errors.Panic
+    is_type baml.panics.Panic
     pop_jump_if_true L3
     load_const "caught"
     jump L1

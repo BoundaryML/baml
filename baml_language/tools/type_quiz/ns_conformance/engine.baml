@@ -915,13 +915,13 @@ function crossed_answers() -> string throws never {
         );
         judged_word(judgement.verdict_correct)
     } catch (e) {
-        baml.errors.Panic => "panicked",
+        baml.panics.Panic => "panicked",
     };
     let choice_on_verdict = {
         let judgement = root.engine.judge(question_of_case(), chose(true), null);
         judged_word(judgement.verdict_correct)
     } catch (e) {
-        baml.errors.Panic => "panicked",
+        baml.panics.Panic => "panicked",
     };
     `verdict_on_choice=${verdict_on_choice} choice_on_verdict=${choice_on_verdict}`
 }
@@ -955,10 +955,10 @@ function normal_bounds() -> string throws never {
 
 function refuses_impossible_bounds() -> string throws never {
     let over = { `${root.engine.z_for(1.0)}` } catch (e) {
-        baml.errors.Panic => "panicked",
+        baml.panics.Panic => "panicked",
     };
     let under = { `${root.engine.z_for(0.0)}` } catch (e) {
-        baml.errors.Panic => "panicked",
+        baml.panics.Panic => "panicked",
     };
     `${over} ${under}`
 }

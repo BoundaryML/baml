@@ -156,7 +156,7 @@ async fn user_defined_panic_records_panicked_outcome_while_error_records_errored
             r#"
 class MyPanic {
     message: string,
-    implements baml.errors.Panic {}
+    implements baml.panics.Panic {}
 }
 function Main() -> int throws never {
     throw MyPanic { message: "user boom" };

@@ -2314,3 +2314,63 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
         assert!(result.outcome.diagnostics.is_empty());
     }
 }
+
+/// A `for` over an array runs the array's hidden `iter`, which the linker
+/// copies into the function holding the loop, and the iterator's hidden
+/// `next`. Neither has a span, and that function keeps the one its caller gave
+/// it: a hook copied along would act on its frame and hide it. `work` declares
+/// no hook of its own, since nothing is copied into a function that does.
+#[tokio::test]
+async fn a_for_loop_leaves_its_functions_span_alone() {
+    use bex_vm_types::bytecode::Instruction;
+
+    let source = r#"
+        /// baml:$trace=trace.span
+        function step(item: int) -> int { item * 2 }
+        function work(n: int) -> int {
+            let sum = 0;
+            for (let item in [n, n + 1, n + 2]) { sum += step(item); }
+            sum
+        }
+        function main(n: int) -> int { work(n, $trace = trace.span()) }
+    "#;
+    let program = baml_test_support::compile_linked(source, baml_test_support::OptLevel::Two);
+    let work = program.rendered_callables()["user.work"].object;
+    let Some(bex_vm_types::Object::Function(work)) = program.objects.get(work.raw()) else {
+        panic!("expected a function");
+    };
+    assert!(
+        work.bytecode
+            .instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::InitInstance(_))),
+        "`work` builds the iterator itself, as `iter`'s copied body does: {:?}",
+        work.bytecode.instructions
+    );
+    let project = tempfile::tempdir().unwrap();
+    let n = bex_engine::BexExternalValue::Int(1);
+    let results = record_compiled_calls(
+        project.path(),
+        program,
+        &[],
+        vec![("main", vec![bex_engine::BexCallArg::Provided(Box::new(n))])],
+        RecordingConfig::default(),
+    )
+    .await;
+    assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(12))]);
+    let mut index = index(project.path());
+    assert_eq!(
+        sql(
+            &mut index,
+            "SELECT s.span_name, parent.span_name, count(*)
+             FROM spans s LEFT JOIN spans parent ON parent.span_id = s.parent_span_id
+             WHERE s.span_name != 'baml.gc' GROUP BY 1, 2 ORDER BY 1, 2"
+        )
+        .rows,
+        vec![
+            vec![json!("user.main"), json!(null), json!(1)],
+            vec![json!("user.step"), json!("user.work"), json!(3)],
+            vec![json!("user.work"), json!("user.main"), json!(1)],
+        ]
+    );
+}
