@@ -20,6 +20,7 @@ use bex2_heap::{
     MUTATOR_STACK_LIMIT_OFFSET, MUTATOR_TLAB_BUMP_OFFSET, MUTATOR_TLAB_LIMIT_OFFSET, Mutator,
     MutatorExt, PackageArenaBuilder, PackageArenaSizer, RootVisitor, SafepointCoordinator,
     StackMaps, class_alloc_size, instance_to_value, rust_instance_to_value,
+    safepoint::CLOSURE_INLINE_CAPTURES,
 };
 use bex2_heap_types::{
     ArenaList, ArenaMap, CalleeLayout, CellObject, ClassAttributes, ClassField,
@@ -1057,27 +1058,42 @@ impl OSWorker {
             }
         }
 
+        // Small closures build both pointer lists on the stack, not in a `Vec`.
         let unknown_ty = self.sentinels().unknown_type;
-        let mut ty_ptrs = Vec::with_capacity(type_arg_vals.len());
-        for i in 0..type_arg_vals.len() {
+        let mut ty_inline = [unknown_ty; CLOSURE_INLINE_CAPTURES];
+        let mut ty_heap = Vec::new();
+        let ty_ptrs: &mut [ThinPtr<TypeObject>] = if type_arg_vals.len() <= CLOSURE_INLINE_CAPTURES
+        {
+            &mut ty_inline[..type_arg_vals.len()]
+        } else {
+            ty_heap.resize(type_arg_vals.len(), unknown_ty);
+            &mut ty_heap
+        };
+        for (i, slot) in ty_ptrs.iter_mut().enumerate() {
             let tv = self.get_root(ta_start + i);
-            let ptr = if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
-                unsafe { tv.as_object().cast::<TypeObject>() }
-            } else {
-                unknown_ty
-            };
-            ty_ptrs.push(ptr);
+            if unsafe { value_layout(tv) } == Some(ObjectLayout::Type) {
+                *slot = unsafe { tv.as_object().cast::<TypeObject>() };
+            }
         }
 
-        let mut cell_ptrs = Vec::with_capacity(capture_vals.len());
-        for i in 0..capture_vals.len() {
+        // Placeholder for unused inline entries; never read.
+        let no_cell = unsafe { ThinPtr::<CellObject>::from_addr(NonNull::dangling()) };
+        let mut cell_inline = [no_cell; CLOSURE_INLINE_CAPTURES];
+        let mut cell_heap = Vec::new();
+        let cell_ptrs: &mut [ThinPtr<CellObject>] = if capture_vals.len() <= CLOSURE_INLINE_CAPTURES
+        {
+            &mut cell_inline[..capture_vals.len()]
+        } else {
+            cell_heap.resize(capture_vals.len(), no_cell);
+            &mut cell_heap
+        };
+        for (i, slot) in cell_ptrs.iter_mut().enumerate() {
             let cv = self.get_root(cap_start + i);
-            let ptr = unsafe { cv.as_object().cast::<CellObject>() };
-            cell_ptrs.push(ptr);
+            *slot = unsafe { cv.as_object().cast::<CellObject>() };
         }
 
         let clo =
-            unsafe { self.alloc_closure_with_entry(layout, entry, func_ptr, &ty_ptrs, &cell_ptrs) };
+            unsafe { self.alloc_closure_with_entry(layout, entry, func_ptr, ty_ptrs, cell_ptrs) };
         self.pop_roots_to(mark);
         unsafe { Value::object(TAG_OBJ_FUNCTION, clo.cast::<Object>()) }
     }
