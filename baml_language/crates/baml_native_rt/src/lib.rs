@@ -1564,28 +1564,6 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_INT) }
         }
     }
-    unsafe impl __IntoThrownRawVal for i64 {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for i64 {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for i64 {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     impl __BamlOwned for f64 {
         type Marker = f64;
@@ -1608,28 +1586,6 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_FLOAT) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for f64 {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for f64 {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for f64 {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
 
@@ -1656,28 +1612,6 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_BOOL) }
         }
     }
-    unsafe impl __IntoThrownRawVal for bool {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for bool {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for bool {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     impl __BamlOwned for () {
         type Marker = ();
@@ -1701,28 +1635,6 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_NULL) }
         }
     }
-    unsafe impl __IntoThrownRawVal for () {
-        #[inline]
-        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (RawVal::NULL, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for () {
-        #[inline]
-        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            RawVal::NULL
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for () {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            _ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (RawVal::NULL, false)
-        }
-    }
 
     unsafe impl __FromRawVal for Infallible {
         #[inline]
@@ -1738,28 +1650,6 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_NEVER) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for Infallible {
-        #[inline]
-        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-            match self {}
-        }
-    }
-    unsafe impl __AsyncToRawVal for Infallible {
-        #[inline]
-        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            match self {}
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for Infallible {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            _ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            match self {}
         }
     }
 
@@ -1787,12 +1677,6 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_STRING) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for String {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
     impl __BamlOwned for &str {
@@ -1839,12 +1723,6 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_BYTES) }
         }
     }
-    unsafe impl __IntoThrownRawVal for Vec<u8> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
     impl __BamlOwned for &[u8] {
         type Marker = Bytes;
     }
@@ -1889,12 +1767,6 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_BIGINT) }
         }
     }
-    unsafe impl __IntoThrownRawVal for BigInt {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     impl<T: __BamlOwned> __BamlOwned for Option<T>
     where
@@ -1930,12 +1802,6 @@ pub mod __glue {
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             let inner = unsafe { T::baml_type(ctx) };
             unsafe { type_optional(ctx, inner) }
-        }
-    }
-    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Option<T> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
     unsafe impl<T: __AsyncToRawVal> __AsyncToRawVal for Option<T> {
@@ -1979,12 +1845,6 @@ pub mod __glue {
             unsafe { type_list(ctx, inner) }
         }
     }
-    unsafe impl<T: __ToRawVal> __IntoThrownRawVal for Vec<T> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     unsafe impl<A: __FromRawVal> __FromRawVal for (A,) {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2001,12 +1861,6 @@ pub mod __glue {
         }
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_tuple(ctx, &[A::baml_type(ctx)]) }
-        }
-    }
-    unsafe impl<A: __ToRawVal> __IntoThrownRawVal for (A,) {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
 
@@ -2041,12 +1895,6 @@ pub mod __glue {
             unsafe { type_tuple(ctx, &[get_root_raw(ctx, st0), get_root_raw(ctx, st1)]) }
         }
     }
-    unsafe impl<A: __ToRawVal, B: __ToRawVal> __IntoThrownRawVal for (A, B) {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
     unsafe impl<M: ?Sized> __ToRawVal for Root<'_, M> {
         #[inline]
@@ -2056,11 +1904,53 @@ pub mod __glue {
             out
         }
     }
-    unsafe impl<M: ?Sized> __IntoThrownRawVal for Root<'_, M> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
+
+    /// `__IntoThrownRawVal` (and, for the `async` rows, `__AsyncToRawVal` and
+    /// `__AsyncIntoThrownRawVal`) for types whose value never throws and
+    /// converts through `__ToRawVal::to_raw`.
+    macro_rules! via_to_raw {
+        ($([$($g:tt)*] $ty:ty $(, $async:ident)?;)*) => {$(
+            unsafe impl<$($g)*> __IntoThrownRawVal for $ty {
+                #[inline]
+                unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+                    (unsafe { self.to_raw(ctx) }, false)
+                }
+            }
+            $(via_to_raw!(@$async $ty);)?
+        )*};
+        (@async $ty:ty) => {
+            unsafe impl __AsyncToRawVal for $ty {
+                #[inline]
+                unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+                    unsafe { self.to_raw(ctx) }
+                }
+            }
+            unsafe impl __AsyncIntoThrownRawVal for $ty {
+                #[inline]
+                unsafe fn async_into_thrown_raw(
+                    self,
+                    ctx: *mut BamlCtx,
+                    _op_ptr: *mut c_void,
+                ) -> (RawVal, bool) {
+                    (unsafe { self.to_raw(ctx) }, false)
+                }
+            }
+        };
+    }
+    via_to_raw! {
+        [] i64, async;
+        [] f64, async;
+        [] bool, async;
+        [] (), async;
+        [] Infallible, async;
+        [] String;
+        [] Vec<u8>;
+        [] BigInt;
+        [T: __ToRawVal] Option<T>;
+        [T: __ToRawVal] Vec<T>;
+        [A: __ToRawVal] (A,);
+        [A: __ToRawVal, B: __ToRawVal] (A, B);
+        [M: ?Sized] Root<'_, M>;
     }
 
     unsafe impl __ToRawVal for Type<'_> {
