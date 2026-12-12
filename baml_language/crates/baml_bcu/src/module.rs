@@ -354,28 +354,9 @@ pub struct LocalFunc {
     pub body: MirFunction,
 }
 
+artifact_methods!(BcuModule, BcuModule, ".bcu");
+
 impl BcuModule {
-    /// Wrap this `.bcu` payload in a versioned, integrity-checked
-    /// [`baml_artifact`] envelope.
-    pub fn encode_artifact(&self) -> Result<Vec<u8>, baml_artifact::Error> {
-        baml_artifact::encode(baml_artifact::ArtifactKind::BcuModule, self)
-    }
-
-    /// Validate and decode a `.bcu` payload from a versioned
-    /// [`baml_artifact`] envelope.
-    pub fn decode_artifact(bytes: &[u8]) -> Result<Self, baml_artifact::Error> {
-        baml_artifact::decode(baml_artifact::ArtifactKind::BcuModule, bytes)
-    }
-
-    /// SHA-256 digest over the canonical Borsh payload of this [`BcuModule`].
-    ///
-    /// Matches [`baml_artifact::payload_digest`] on [`Self::encode_artifact`].
-    pub fn payload_digest(&self) -> Digest {
-        let bytes =
-            borsh::to_vec(self).unwrap_or_else(|_| unreachable!("a BcuModule always serializes"));
-        sha2::Sha256::digest(&bytes).into()
-    }
-
     /// Span- and line-table-insensitive SHA-256 digest of this [`BcuModule`]
     /// for BEP-085 `compilation_unit_hash` derivation.
     ///
