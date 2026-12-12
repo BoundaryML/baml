@@ -348,6 +348,7 @@ impl PackArgs {
             &std_libs,
             &output_path,
             target_triple,
+            crate::native_link::LinkSymbols::Strip,
         )?;
 
         reporter.finish(

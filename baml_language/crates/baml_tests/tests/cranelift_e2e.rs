@@ -10,6 +10,7 @@ use std::{
 
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
 use baml_bcu::{BcuMeta, FuncId, FuncKey, mir::OptLevel};
+use baml_cli::native_link;
 use baml_compiler_diagnostics::Severity;
 use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
 use baml_compiler2_mir::lower_package_local;
@@ -77,33 +78,13 @@ fn find_root_func(program: &LinkedMirProgram, name: &str) -> FuncId {
     panic!("root function `{name}` not found");
 }
 
-/// Locates `libbex2_runtime.a` built by `cargo build --profile fasttest -p bex2_runtime --features entry,checks`.
-fn runtime_archive_path() -> PathBuf {
+/// Locates archive `filename` (`libbex2_runtime.a`, `libstd_<crate>.a`) built by
+/// `cargo build --profile fasttest -p bex2_runtime -p std_* --features bex2_runtime/entry,bex2_runtime/checks`.
+fn archive_path(filename: &str) -> PathBuf {
     if let Ok(exe) = std::env::current_exe()
         && let Some(profile_dir) = exe.parent().and_then(Path::parent)
     {
-        let candidate = profile_dir.join("libbex2_runtime.a");
-        if candidate.exists() {
-            return candidate;
-        }
-    }
-    let fallback =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/fasttest/libbex2_runtime.a");
-    assert!(
-        fallback.exists(),
-        "libbex2_runtime.a not found at {} — run `cargo build --profile fasttest -p bex2_runtime --features entry,checks` first",
-        fallback.display()
-    );
-    fallback
-}
-
-/// Locates `lib<crate_name>.a` built alongside `libbex2_runtime.a`.
-fn std_archive_path(crate_name: &str) -> PathBuf {
-    let filename = format!("lib{crate_name}.a");
-    if let Ok(exe) = std::env::current_exe()
-        && let Some(profile_dir) = exe.parent().and_then(Path::parent)
-    {
-        let candidate = profile_dir.join(&filename);
+        let candidate = profile_dir.join(filename);
         if candidate.exists() {
             return candidate;
         }
@@ -119,62 +100,24 @@ fn std_archive_path(crate_name: &str) -> PathBuf {
 }
 
 /// Links `native_obj` against its required `libstd_*.a` archives and
-/// `libbex2_runtime.a` in `dir` and returns the executable path.
+/// `libbex2_runtime.a` in `dir` with the `baml pack --native` linker driver,
+/// keeping its symbols, and returns the executable path.
 fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf {
-    let obj_path = dir.join(format!("{name}.o"));
     let bin_path = dir.join(name);
-    std::fs::write(&obj_path, &native_obj.object).expect("write .o file");
-
-    let rt_lib = runtime_archive_path();
     let std_libs: Vec<PathBuf> = native_obj
         .needed_rust_crates
         .iter()
-        .map(|crate_name| std_archive_path(crate_name))
+        .map(|crate_name| archive_path(&format!("lib{crate_name}.a")))
         .collect();
-
-    let mut cmd = Command::new("cc");
-    cmd.arg(&obj_path);
-    #[cfg(target_os = "linux")]
-    {
-        if !std_libs.is_empty() {
-            cmd.arg("-Wl,--start-group");
-            for lib in &std_libs {
-                cmd.arg(lib);
-            }
-            cmd.arg(&rt_lib).arg("-Wl,--end-group");
-        } else {
-            cmd.arg(&rt_lib);
-        }
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        for lib in &std_libs {
-            cmd.arg(lib);
-        }
-        cmd.arg(&rt_lib);
-    }
-    cmd.arg("-o").arg(&bin_path);
-    #[cfg(target_os = "macos")]
-    if native_obj.needs_io_runtime {
-        cmd.args([
-            "-framework",
-            "Security",
-            "-framework",
-            "CoreFoundation",
-            "-framework",
-            "SystemConfiguration",
-        ]);
-    }
-    #[cfg(target_os = "linux")]
-    cmd.args(["-rdynamic", "-lpthread", "-ldl", "-lm"]);
-
-    let output = cmd.output().expect("invoke cc linker");
-    assert!(
-        output.status.success(),
-        "cc link failed for `{name}`:\nstdout: {}\nstderr: {}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
+    native_link::link_executable(
+        native_obj,
+        &archive_path("libbex2_runtime.a"),
+        &std_libs,
+        &bin_path,
+        &native_link::host_target_triple(),
+        native_link::LinkSymbols::Export,
+    )
+    .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
     bin_path
 }
 
@@ -3454,7 +3397,7 @@ impl baml_bindings::Counter::Rust for Counter {
     let bin_path = tmp.path().join("bep092_prog");
     std::fs::write(&obj_path, &obj.object).expect("write program.o");
 
-    let rt_lib = runtime_archive_path();
+    let rt_lib = archive_path("libbex2_runtime.a");
     let mut cc = Command::new("cc");
     cc.arg(&obj_path)
         .arg(&glue_archive)

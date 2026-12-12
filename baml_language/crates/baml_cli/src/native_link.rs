@@ -60,7 +60,7 @@ pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String 
 
 /// Host target triple in canonical BAML release format, falling back to
 /// Cranelift's `TargetTriple::host()` on non-release host platforms.
-pub(crate) fn host_target_triple() -> String {
+pub fn host_target_triple() -> String {
     baml_release::release_host_target_triple()
         .map(str::to_string)
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
@@ -322,15 +322,27 @@ fn validate_std_lib_file(path: &Path, crate_name: &str, source: &str) -> Result<
     )
 }
 
+/// What [`link_executable`] keeps of the executable's symbols on Linux and
+/// Darwin.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSymbols {
+    /// Drop unreferenced sections, and debug info on Linux (`baml pack --native`).
+    Strip,
+    /// Keep every section, and on Linux export every symbol to the dynamic
+    /// symbol table (`-rdynamic`).
+    Export,
+}
+
 /// Link an in-memory Cranelift [`NativeObject`] against its required `std_libs`
 /// and `runtime_lib` and atomically install the resulting standalone executable
 /// at `output_path`.
-pub(crate) fn link_executable(
+pub fn link_executable(
     obj: &NativeObject,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
     output_path: &Path,
     target_triple: &str,
+    symbols: LinkSymbols,
 ) -> Result<()> {
     let linker_override = resolve_linker_override(target_triple);
     let host = host_target_triple();
@@ -361,23 +373,18 @@ pub(crate) fn link_executable(
             )
         })?;
 
-    let is_msvc = is_windows_msvc(target_triple);
-    let obj_path = staging
-        .path()
-        .join(if is_msvc { "module.obj" } else { "module.o" });
+    let (obj_path, staged_out) = staged_files(staging.path(), target_triple);
     fs::write(&obj_path, &obj.object)
         .with_context(|| format!("failed to write object file {}", obj_path.display()))?;
-
-    let staged_out = staging.path().join(if is_msvc { "out.exe" } else { "out" });
 
     let (linker_label, output) = invoke_linker(
         target_triple,
         linker_override.as_deref(),
-        &obj_path,
+        staging.path(),
         runtime_lib,
         std_libs,
         obj.needs_io_runtime,
-        &staged_out,
+        symbols,
     )?;
 
     if !output.status.success() {
@@ -594,23 +601,36 @@ fn validate_linker_target(
     Ok(())
 }
 
+/// The object file and the linked executable inside `staging`.
+fn staged_files(staging: &Path, target_triple: &str) -> (PathBuf, PathBuf) {
+    let (obj, out) = if is_windows_msvc(target_triple) {
+        ("module.obj", "out.exe")
+    } else {
+        ("module.o", "out")
+    };
+    (staging.join(obj), staging.join(out))
+}
+
+/// Links the object [`link_executable`] staged in `staging` into the
+/// executable [`staged_files`] names.
 fn invoke_linker(
     target_triple: &str,
     linker_override: Option<&OsStr>,
-    obj_path: &Path,
+    staging: &Path,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
     needs_io_runtime: bool,
-    staged_out: &Path,
+    symbols: LinkSymbols,
 ) -> Result<(String, Output)> {
     let is_msvc = is_windows_msvc(target_triple);
-    let safe_obj = safe_linker_path(obj_path, is_msvc);
+    let (obj_path, staged_out) = staged_files(staging, target_triple);
+    let safe_obj = safe_linker_path(&obj_path, is_msvc);
     let safe_runtime = safe_linker_path(runtime_lib, is_msvc);
     let safe_std_libs: Vec<PathBuf> = std_libs
         .iter()
         .map(|p| safe_linker_path(p, is_msvc))
         .collect();
-    let safe_out = safe_linker_path(staged_out, is_msvc);
+    let safe_out = safe_linker_path(&staged_out, is_msvc);
 
     if is_apple_darwin(target_triple) {
         let (program, extra_args) = linker_override
@@ -625,10 +645,10 @@ fn invoke_linker(
         for lib in &safe_std_libs {
             cmd.arg(lib);
         }
-        cmd.arg(&safe_runtime)
-            .arg("-o")
-            .arg(&safe_out)
-            .arg("-Wl,-dead_strip");
+        cmd.arg(&safe_runtime).arg("-o").arg(&safe_out);
+        if symbols == LinkSymbols::Strip {
+            cmd.arg("-Wl,-dead_strip");
+        }
         if needs_io_runtime {
             cmd.args([
                 "-framework",
@@ -659,13 +679,12 @@ fn invoke_linker(
         } else {
             cmd.arg(&safe_runtime);
         }
-        cmd.arg("-o").arg(&safe_out).args([
-            "-Wl,--gc-sections",
-            "-Wl,--strip-debug",
-            "-lm",
-            "-lpthread",
-            "-ldl",
-        ]);
+        cmd.arg("-o").arg(&safe_out);
+        match symbols {
+            LinkSymbols::Strip => cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]),
+            LinkSymbols::Export => cmd.arg("-rdynamic"),
+        };
+        cmd.args(["-lm", "-lpthread", "-ldl"]);
         let label = format_linker_label(&program, &extra_args);
         let output = cmd
             .output()
