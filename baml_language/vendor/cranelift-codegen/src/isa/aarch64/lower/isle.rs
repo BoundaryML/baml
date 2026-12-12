@@ -187,6 +187,14 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         }
     }
 
+    fn use_sdiv_unchecked(&mut self, _: Inst) -> Option<()> {
+        if self.backend.isa_flags.sdiv_unchecked() {
+            Some(())
+        } else {
+            None
+        }
+    }
+
     fn mem_flags_relaxed(&mut self, flags: MemFlagsData) -> bool {
         flags.relaxed()
     }
@@ -334,6 +342,16 @@ impl Context for IsleContext<'_, '_, MInst, AArch64Backend> {
         } else {
             None
         }
+    }
+
+    fn lshr_from_imm64(&mut self, ty: Type, n: Imm64) -> Option<ShiftOpAndAmt> {
+        let shiftimm = ShiftOpShiftImm::maybe_from_shift(n.bits() as u64)?;
+        Some(ShiftOpAndAmt::new(ShiftOp::LSR, shiftimm.mask(ty_bits(ty) as u8)))
+    }
+
+    fn ashr_from_imm64(&mut self, ty: Type, n: Imm64) -> Option<ShiftOpAndAmt> {
+        let shiftimm = ShiftOpShiftImm::maybe_from_shift(n.bits() as u64)?;
+        Some(ShiftOpAndAmt::new(ShiftOp::ASR, shiftimm.mask(ty_bits(ty) as u8)))
     }
 
     fn integral_ty(&mut self, ty: Type) -> Option<Type> {

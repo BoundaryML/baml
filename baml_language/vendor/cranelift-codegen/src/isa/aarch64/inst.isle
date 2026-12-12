@@ -2207,6 +2207,9 @@
 (decl use_lse2 () Inst)
 (extern extractor use_lse2 use_lse2)
 
+(decl use_sdiv_unchecked () Inst)
+(extern extractor use_sdiv_unchecked use_sdiv_unchecked)
+
 (decl pure mem_flags_relaxed (MemFlagsData) bool)
 (extern constructor mem_flags_relaxed mem_flags_relaxed)
 
@@ -2450,6 +2453,12 @@
 
 (decl pure partial ashr_from_u64 (Type u64) ShiftOpAndAmt)
 (extern constructor ashr_from_u64 ashr_from_u64)
+
+(decl pure partial lshr_from_imm64 (Type Imm64) ShiftOpAndAmt)
+(extern constructor lshr_from_imm64 lshr_from_imm64)
+
+(decl pure partial ashr_from_imm64 (Type Imm64) ShiftOpAndAmt)
+(extern constructor ashr_from_imm64 ashr_from_imm64)
 
 (spec (integral_ty ty)
       (provide (= result ty))
@@ -3990,6 +3999,10 @@
 (rule -1 (put_in_reg_zext32 val @ (value_type (fits_in_32 ty)))
       (extend val false (ty_bits ty) 32))
 
+;; `ldrb` and `ldrh` zero the rest of the register, so a narrow load needs no
+;; extension of its own.
+(rule 1 (put_in_reg_zext32 val @ (load (fits_in_16 _) (little_or_native_endian _) _ _)) val)
+
 ;; 32/64-bit passthrough.
 (rule (put_in_reg_zext32 val @ (value_type $I32)) val)
 (rule (put_in_reg_zext32 val @ (value_type $I64)) val)
@@ -5413,6 +5426,15 @@
 
 ;; For direct equality comparisons to zero transform the other operand into a
 ;; nonzero comparison and then invert the whole conditional to test for zero.
+;; `x == y * z` and `x != y * z` on `i64` test `x - y * z` against zero: one
+;; `msub` instead of a `mul` and a `cmp`, and a branch on it is `cbz`/`cbnz`.
+;; Cranelift's division-by-constant rules turn `x % c == 0` into this shape.
+;; Subtraction is a bijection modulo 2^64, so the two tests agree.
+(rule 10 (emit_icmp (IntCC.Equal) x (imul $I64 y z))
+  (CondResult.Zero (msub $I64 y z x) (OperandSize.Size64)))
+(rule 10 (emit_icmp (IntCC.NotEqual) x (imul $I64 y z))
+  (CondResult.NotZero (msub $I64 y z x) (OperandSize.Size64)))
+
 (rule 7 (emit_icmp (IntCC.Equal) a (u64_from_iconst 0)) (cond_result_invert (is_nonzero a)))
 (rule 8 (emit_icmp (IntCC.Equal) (u64_from_iconst 0) a) (cond_result_invert (is_nonzero a)))
 (rule 7 (emit_icmp (IntCC.NotEqual) a (u64_from_iconst 0)) (is_nonzero a))
