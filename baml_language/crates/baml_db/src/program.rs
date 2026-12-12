@@ -177,7 +177,7 @@ impl<'db> CheckedWorld<'db> {
     /// [`CompileProgramError`]: a package that fails to lower or encode, or a
     /// served package with no source.
     pub fn serialize(&self) -> Result<SerializedProgram, CompileProgramError> {
-        program_packages(self.db, self.root, |meta, module| {
+        program_packages(self.db, self.root, |_, meta, module| {
             Ok(SerializedArtifacts {
                 bmeta: meta.encode_artifact()?,
                 bcu: module.encode_artifact()?,
@@ -465,7 +465,15 @@ fn compile_program_linked_mir(
     root: SourceRoot,
     opt: OptLevel,
 ) -> Result<baml_mir_linker::LinkedMirProgram, CompileProgramError> {
-    let program = program_packages(db, root, |meta, module| Ok((meta, module)))?;
+    let lang = baml_compiler2_hir::package::lang_roots(db);
+    let program = program_packages(db, root, |package, meta, module| {
+        debug_assert!(
+            lang.package_of(package).is_some()
+                || package.kind(db) != baml_base::SourceRootKind::Stdlib,
+            "a stdlib root is installed as a language package"
+        );
+        Ok((meta, module))
+    })?;
     program.link(
         program.packages.iter().map(|package| package.artifacts),
         opt,
@@ -473,13 +481,17 @@ fn compile_program_linked_mir(
     )
 }
 
-/// `root`'s world in program order, each package's interface (`.bmeta`
-/// shape) and O0 module (`.bcu` shape) turned into its artifacts by
-/// `artifacts`.
+/// `root`'s world in program order, `artifacts` turning each package's root,
+/// interface (`.bmeta` shape) and O0 module (`.bcu` shape) into its
+/// artifacts.
 fn program_packages<'db, A>(
     db: &'db dyn baml_compiler2_emit::Db,
     root: SourceRoot,
-    mut artifacts: impl FnMut(&'db BcuMeta, &'db BcuModule) -> Result<A, CompileProgramError>,
+    mut artifacts: impl FnMut(
+        SourceRoot,
+        &'db BcuMeta,
+        &'db BcuModule,
+    ) -> Result<A, CompileProgramError>,
 ) -> Result<ProgramPackages<A>, CompileProgramError> {
     let viewpoint = Viewpoint::user_facing(db, root);
     let mut raw_roots = Vec::new();
@@ -517,21 +529,13 @@ fn program_packages<'db, A>(
                 .map_err(|err| {
                     CompileProgramError::Emit(package_lowering_error(db, package, err))
                 })?;
-            let artifacts = artifacts(meta, module)?;
-            let kind = match lang.package_of(package) {
-                Some(language) => baml_mir_linker::PackageKind::Language(language),
-                None => {
-                    debug_assert_ne!(
-                        package.kind(db),
-                        baml_base::SourceRootKind::Stdlib,
-                        "a stdlib root is installed as a language package"
-                    );
-                    baml_mir_linker::PackageKind::Ordinary
-                }
-            };
             Ok(ProgramPackage {
+                artifacts: artifacts(package, meta, module)?,
                 display_name: viewpoint.display_label(package),
-                kind,
+                kind: lang.package_of(package).map_or(
+                    baml_mir_linker::PackageKind::Ordinary,
+                    baml_mir_linker::PackageKind::Language,
+                ),
                 edges: edge_table(db, package)
                     .iter()
                     .filter_map(|(name, target)| {
@@ -541,7 +545,6 @@ fn program_packages<'db, A>(
                         })
                     })
                     .collect(),
-                artifacts,
             })
         })
         .collect::<Result<_, CompileProgramError>>()?;
