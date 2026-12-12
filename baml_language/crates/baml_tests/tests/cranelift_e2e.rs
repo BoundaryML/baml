@@ -9347,6 +9347,77 @@ function main_test(rounds: int) -> int {
 }
 
 // ============================================================================
+// Pushes and pops from several tasks on one array each happen exactly once, and
+// `uint8array` element writes racing with a native that borrows the bytes
+// (`to_hex`) leave only bytes that some task wrote.
+// ============================================================================
+
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+#[test]
+fn e2e_container_writes_race_on_one_object() {
+    let src = r#"
+function pushes(a: int[], base: int, n: int) -> int {
+    for (let i = 0; i < n; i += 1) { a.push(base + i); }
+    n
+}
+function pops(a: int[], n: int) -> int[] {
+    let got: int[] = [];
+    for (let i = 0; i < n; i += 1) {
+        let x = a.pop();
+        if (x != null) { got.push(x); }
+    }
+    got
+}
+function writes(b: uint8array, v: int, n: int) -> int {
+    let len = b.length();
+    for (let i = 0; i < n; i += 1) { b[(i * 7) % len] = v; }
+    n
+}
+function bad_bytes(b: uint8array, n: int) -> int {
+    let bad = 0;
+    for (let i = 0; i < n; i += 1) {
+        let h = b.to_hex();
+        for (let j = 0; j < b.length(); j += 1) {
+            let p = h.slice(2 * j, 2 * j + 2);
+            if (p != "00" && p != "55" && p != "aa") { bad += 1; }
+        }
+    }
+    bad
+}
+
+function main_test(n: int) -> int {
+    let a: int[] = [];
+    let b = uint8array.zeroes(64);
+    let p1 = spawn { pushes(a, 0, n) }; let p2 = spawn { pushes(a, n, n) };
+    let p3 = spawn { pushes(a, 2 * n, n) }; let p4 = spawn { pushes(a, 3 * n, n) };
+    let q1 = spawn { pops(a, n) }; let q2 = spawn { pops(a, n) };
+    let w1 = spawn { writes(b, 85, n) }; let w2 = spawn { writes(b, 170, n) };
+    let r1 = spawn { bad_bytes(b, n / 100) };
+    await p1; await p2; await p3; await p4; await w1; await w2;
+    let all: int[] = [];
+    for (let x in a) { all.push(x); }
+    for (let x in await q1) { all.push(x); }
+    for (let x in await q2) { all.push(x); }
+    let bad = (await r1) + bad_bytes(b, 1);
+    if (all.length() != 4 * n) { bad += 1000000; }
+    let sorted = all.sort();
+    for (let i = 0; i < sorted.length(); i += 1) { if (sorted[i] != i) { bad += 1; } }
+    bad
+}
+"#;
+    for (n, gc_stress) in [("50000", "0"), ("400", "1")] {
+        let out = compile_and_run_single(
+            src,
+            "main_test",
+            &["--n", n],
+            &[("BAML_WORKERS", "8"), ("BAML_GC_STRESS", gc_stress)],
+            CompileOptions::default(),
+        );
+        assert_eq!(out, "0", "n={n} gc_stress={gc_stress}");
+    }
+}
+
+// ============================================================================
 // The object allocator's slow path is a cold block, and under stress every
 // allocation takes it and moves every live object. Values that stay in registers
 // on the fast path must come back from there with their new addresses: through
