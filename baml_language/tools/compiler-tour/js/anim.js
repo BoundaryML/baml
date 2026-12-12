@@ -151,7 +151,7 @@ export function registerAnimated(WIDGETS, { shell, stepper, timers }) {
   WIDGETS.safepoint = (el) => {
     const { body, note, head } = shell(el, "A hot loop, the pinned register, and a stop request");
     const ctl = controls(head, `<button class="btn" data-a="pause">Pause</button><button class="btn primary" data-a="ask">Runtime: ask this task to stop</button>`);
-    const LINES = ["loop:", "    total = total + i", "    i = i + 1", "    limit = load [x21 + stack_limit]    ; poll", "    if sp < limit: goto slow", "    goto loop", "slow:", "    call into the runtime               ; safepoint"];
+    const LINES = ["loop:", "    total = total + i", "    i = i + 1", "    limit = load [x21 + stack_limit]    ; poll", "    if top bit of limit is set: goto slow", "    goto loop", "slow:", "    call into the runtime               ; safepoint"];
     const NORMAL = "0x16f5c0000";
     const STOP = "0xffffffffffffffff";
     let pc = 1;
