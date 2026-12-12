@@ -1,35 +1,10 @@
 // Data for the scripted widgets: pipeline stages, step-through frames, and sorting games.
 import { highlight, esc } from "../js/h.js";
 
-const pre = (text, on = []) =>
-  `<ol class="lines">${text
-    .trim()
-    .split("\n")
-    .map((l, i) => `<li class="${on.includes(i) ? "on" : ""}">${highlight(l) || " "}</li>`)
-    .join("")}</ol>`;
-const two = (leftTitle, left, rightTitle, right) =>
-  `<div class="split" style="grid-template-columns:1fr 1fr"><div class="panel"><h6>${esc(leftTitle)}</h6>${left}</div><div class="panel"><h6>${esc(rightTitle)}</h6>${right}</div></div>`;
-const kv = (obj, chg) =>
-  `<div class="kv">${Object.entries(obj)
-    .map(([k, v]) => `<span>${esc(k)}</span><span class="${k === chg ? "chg" : ""}">${esc(v)}</span>`)
-    .join("")}</div>`;
-
-
-// Stack and heap side by side. frames: [{ name, slots: {k: v}, on? }], top of stack last. heap: [{ id, body, tone? }].
-// A slot value that starts with "#" is drawn as a pointer to that heap object.
-const ptr = (v) => (String(v).startsWith("#") ? `<span class="ptr">→ ${esc(v)}</span>` : esc(v));
-const mem = (frames, heap, regs) =>
-  `<div class="mem"><div><h6>${regs ? "Registers" : "Stack"}${regs ? "" : " <small>(newest frame at the bottom)</small>"}</h6>${
-    regs ? `<div class="memframe"><div class="kv">${Object.entries(regs).map(([k, v]) => `<span>${esc(k)}</span><span>${ptr(v)}</span>`).join("")}</div></div><h6 style="margin-top:10px">Stack</h6>` : ""
-  }${frames
-    .map((f) => `<div class="memframe ${f.on ? "on" : ""} ${f.gone ? "gone" : ""}"><b>${esc(f.name)}</b><div class="kv">${Object.entries(f.slots).map(([k, v]) => `<span>${esc(k)}</span><span>${ptr(v)}</span>`).join("")}</div></div>`)
-    .join("")}</div><div><h6>Heap</h6>${
-    heap.length ? heap.map((o) => `<div class="memobj ${o.tone || ""}"><b>${esc(o.id)}</b> ${o.body}</div>`).join("") : `<div class="memempty">empty</div>`
-  }</div></div>`;
-const gens = (nursery, old, cards) =>
-  `<div class="mem"><div><h6>Nursery <small>(new objects)</small></h6>${nursery.length ? nursery.map((o) => `<div class="memobj ${o.tone || ""}"><b>${esc(o.id)}</b> ${o.body}</div>`).join("") : `<div class="memempty">empty: the cursor is back at the start</div>`}</div>
-   <div><h6>Old generation</h6>${old.map((o) => `<div class="memobj ${o.tone || ""}"><b>${esc(o.id)}</b> ${o.body}</div>`).join("")}<h6 style="margin-top:10px">Card table</h6><div class="cards">${cards.map((c) => `<span class="${c ? "dirty" : ""}">${c ? "dirty" : "clean"}</span>`).join("")}</div></div></div>`;
-const qrow = (rows) => `<div class="qgraph">${rows.map(([name, state, why]) => `<div class="q ${state}"><b>${esc(name)}</b><span>${esc(why)}</span></div>`).join("")}</div>`;
+import { pre, two, kv, ptr, mem, gens, qrow } from "./kit.js";
+import { FRAMES_MIR } from "./frames-mir.js";
+import { FRAMES_RUNTIME } from "./frames-runtime.js";
+import { FRAMES_FRONT } from "./frames-front.js";
 
 // Hand-placed architecture diagram: who builds which part of a native binary, and when.
 const B = (x, y, w, t, sub, tone = "") => `<g class="box ${tone}"><rect x="${x}" y="${y}" width="${w}" height="56" rx="8"/><text x="${x + w / 2}" y="${y + 24}" class="bt">${esc(t)}</text><text x="${x + w / 2}" y="${y + 42}" class="bs">${esc(sub)}</text></g>`;
@@ -269,3 +244,5 @@ export const CLASSIFY = {
     ],
   },
 };
+
+Object.assign(FRAMES, FRAMES_MIR, FRAMES_RUNTIME, FRAMES_FRONT);
