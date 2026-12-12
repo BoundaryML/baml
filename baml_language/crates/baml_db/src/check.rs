@@ -2285,6 +2285,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::MissingRequiredArgument { .. } => DiagnosticId::ArgumentCountMismatch,
         TirTypeError::RequiredParamAfterDefault { .. }
         | TirTypeError::SelfParamDefault
+        | TirTypeError::SelfParamOutsideMethod
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
         TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,

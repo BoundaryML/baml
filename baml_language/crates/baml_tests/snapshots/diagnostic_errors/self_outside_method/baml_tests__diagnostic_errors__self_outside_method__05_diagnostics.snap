@@ -1,0 +1,19 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0001
+
+  × `self` is the receiver of a method; this function is not declared in a class, interface or `implements` block
+   ╭─[main.baml:4:20]
+ 4 │ function top_level(self) -> int {
+   ·                    ────
+   ╰────
+
+  [type] E0001
+
+  × `self` is the receiver of a method; this function is not declared in a class, interface or `implements` block
+   ╭─[main.baml:8:32]
+ 8 │ function top_level_with_others(self, n: int) -> int {
+   ·                                ────
+   ╰────
