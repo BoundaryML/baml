@@ -19,7 +19,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 use crate::{
     CompileError,
     reach::{
-        Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncId, CompiledFuncSpec, ReachableSet,
+        Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncId, CompiledFuncSpec, HookKind,
+        Hooks, ReachableSet,
     },
     rodata::{self, StaticMetadataPlan},
 };
@@ -849,15 +850,7 @@ impl RuntimeFuncs {
 }
 
 /// Pre-declared C-ABI hook adapter function IDs for a reachable class.
-#[derive(Debug, Clone, Default)]
-pub(crate) struct ClassHookFuncs {
-    pub from_json: Option<(FuncId, CraneliftFuncId)>,
-    pub to_json: Option<(FuncId, CraneliftFuncId)>,
-    pub eq: Option<(FuncId, CraneliftFuncId)>,
-    pub hash: Option<(FuncId, CraneliftFuncId)>,
-    pub to_string: Option<(FuncId, CraneliftFuncId)>,
-    pub cleanup: Option<(FuncId, CraneliftFuncId)>,
-}
+pub(crate) type ClassHookFuncs = Hooks<(CompiledFuncId, CraneliftFuncId)>;
 
 /// Read-only snapshot of every declared Cranelift function and data symbol so
 /// parallel rayon workers can lower MIR to CLIF without locking `ObjectModule`.
@@ -980,14 +973,13 @@ pub(crate) struct CompiledSymbols {
 /// `mutator` is carried in the target pinned register (`x21` on `AArch64`, `r15` on `x86_64`).
 pub(crate) fn internal_baml_sig(spec: &CompiledFuncSpec) -> Signature {
     let mut sig = Signature::new(CallConv::Tail);
-    if spec.is_closure {
+    if spec.is_closure() {
         sig.params.push(AbiParam::new(types::I64)); // closure_ptr
     }
     for _ in 0..spec.type_arity {
         sig.params.push(AbiParam::new(types::I64)); // type_arg_hdr
         sig.params.push(AbiParam::new(types::I64)); // type_arg_pay
     }
-    debug_assert_eq!(spec.param_abis.len(), spec.arity);
     for &abi in &spec.param_abis {
         match abi {
             CallValAbi::Boxed => {
@@ -1138,48 +1130,23 @@ impl CompiledSymbols {
                 continue;
             };
             let mut cf = ClassHookFuncs::default();
-            if let Some(fid) = hooks.from_json
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_from_json_{}", tid.raw());
-                cf.from_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
-            }
-            if let Some(fid) = hooks.to_json
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_to_json_{}", tid.raw());
-                cf.to_json = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
-            }
-            if let Some(fid) = hooks.eq
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_eq_{}", tid.raw());
-                cf.eq = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
-            }
-            if let Some(fid) = hooks.hash
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_hash_{}", tid.raw());
-                cf.hash = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
-            }
-            if let Some(fid) = hooks.to_string
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_to_string_{}", tid.raw());
-                cf.to_string = Some((fid, module.declare_function(&sym, Linkage::Local, &t_sig)?));
-            }
-            if let Some(fid) = hooks.cleanup
-                && reach.compiled_func_id(fid).is_some()
-            {
-                let sym = format!("__baml_hook_cleanup_{}", tid.raw());
-                cf.cleanup = Some((fid, module.declare_function(&sym, Linkage::Local, &c_sig)?));
+            for (kind, (slot, hook)) in HookKind::ALL.into_iter().zip(cf.iter_mut().zip(hooks)) {
+                if let Some(id) = *hook {
+                    let sym = format!("__baml_hook_{}_{}", kind.name(), tid.raw());
+                    let sig = if kind == HookKind::Cleanup {
+                        &c_sig
+                    } else {
+                        &t_sig
+                    };
+                    *slot = Some((id, module.declare_function(&sym, Linkage::Local, sig)?));
+                }
             }
             class_hook_funcs.insert(tid, cf);
         }
 
         // 3b. BEP-092 external `rust function` symbols (+ anchor stubs).
         let mut bep092_rust_funcs = FxHashMap::default();
-        for spec in &reach.bep092_rust_fns {
+        for spec in reach.rust_fns() {
             let mut sig = Signature::new(c_conv);
             let needs_anchor = match &spec.abi {
                 Bep092CallAbi::BareScalar { params, ret } => {
@@ -1415,7 +1382,7 @@ impl CompiledSymbols {
     /// in deterministic order.
     pub(crate) fn all_anchor_specs(&self, reach: &ReachableSet) -> Vec<&RuntimeCallSpec> {
         let mut specs = self.runtime.anchor_specs();
-        for rf in &reach.bep092_rust_fns {
+        for rf in reach.rust_fns() {
             if let Some(call_spec) = self.bep092_rust_funcs.get(&rf.fid)
                 && call_spec.anchor_func_id.is_some()
             {

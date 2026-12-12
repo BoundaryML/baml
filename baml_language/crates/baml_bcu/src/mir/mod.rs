@@ -840,6 +840,22 @@ pub enum Terminator {
 }
 
 impl Terminator {
+    /// The function a [`Terminator::Call`] names as a constant callee.
+    pub fn direct_callee(&self) -> Option<FuncId> {
+        match self {
+            Terminator::Call {
+                callee:
+                    Operand::Constant(
+                        Constant::Function(func)
+                        | Constant::GenericFunction { func, .. }
+                        | Constant::GlobalInitializer(func),
+                    ),
+                ..
+            } => Some(*func),
+            _ => None,
+        }
+    }
+
     /// Get all successor block IDs.
     pub fn successors(&self) -> Vec<BlockId> {
         match self {

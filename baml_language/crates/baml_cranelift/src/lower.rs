@@ -13,12 +13,13 @@
 //! `ClosureObject*` via `forward_word` (`STACK_MAP_VALUE == 0`) across calls.
 
 use baml_bcu::{
-    FuncId, LocalTypeDecl, TypeDefId,
+    FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
         AggregateKind, AllocHeapOp, BinOp, BlockId, CallHeapOp, CellId, Constant, FallibleHeapOp,
-        InPlaceMutAllocHeapOp, InPlaceMutHeapOp, IndexKind, InlineHeapOp, Landing, Local,
-        MirFunctionBody, MirFunctionKind, Operand, OperandKind, Place, PureHeapOp, RuntimeTy,
-        Rvalue, StatementKind, SuspendHeapOp, SwitchKey, Terminator, TyTemplate, TypeTest, UnaryOp,
+        InPlaceMutAllocHeapOp, InPlaceMutHeapOp, IndexKind, InlineHeapOp, Landing, Local, LocalUse,
+        MirFunctionBody, MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse,
+        PureHeapOp, RuntimeTy, Rvalue, StatementKind, SuspendHeapOp, SwitchKey, Terminator,
+        TyTemplate, TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -56,12 +57,13 @@ use cranelift_codegen::{
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as CraneliftFuncId};
 use rustc_hash::{FxHashMap, FxHashSet};
+use std::{convert::Infallible, ops::ControlFlow};
 
 use crate::{
     RuntimeProfile, UnsupportedMir,
     reach::{
-        Bep092CallAbi, Bep092ScalarKind, CallValAbi, CompiledFuncKey, CompiledFuncSpec,
-        ReachableSet, TypeKey, realized_ty_to_type_key, template_to_type_key,
+        BINARY_OPS, Bep092CallAbi, Bep092RustFnSpec, Bep092ScalarKind, BuiltinCallee, CallValAbi,
+        CompiledFuncKey, CompiledFuncSpec, NamedType, ReachableSet, TypeKey, template_to_type_key,
     },
     rodata::{instance_value_header, nominal_type_tag},
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
@@ -202,49 +204,6 @@ pub(crate) struct SafepointPlan {
     pub(crate) backedge_poll_edges: FxHashSet<(usize, usize)>,
 }
 
-/// Collects all outgoing CFG successor block indices of a MIR terminator.
-fn terminator_successors(term: &Terminator, out: &mut Vec<usize>) {
-    match term {
-        Terminator::Goto { target } => out.push(target.0),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            out.push(then_block.0);
-            out.push(else_block.0);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for &(_, target) in arms {
-                out.push(target.0);
-            }
-            out.push(otherwise.0);
-        }
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            out.push(target.0);
-            if let Some(u) = unwind {
-                out.push(u.0);
-            }
-        }
-        Terminator::Spawn { resume, .. } => out.push(resume.0),
-        Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
-    }
-}
-
 /// Returns `true` if a MIR terminator performs a function/async call.
 fn terminator_is_call(term: &Terminator) -> bool {
     matches!(
@@ -275,7 +234,7 @@ pub(crate) fn analyze_safepoint_points(body: &MirFunctionBody) -> SafepointPlan 
 
     for (idx, bb) in body.blocks.iter().enumerate() {
         if let Some(term) = &bb.terminator {
-            terminator_successors(term, &mut succs[idx]);
+            succs[idx].extend(term.successors().into_iter().map(|b| b.0));
             if terminator_is_call(term) {
                 any_call = true;
             }
@@ -1260,7 +1219,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_type_ptr(&mut self, key: &TypeKey) -> ir::Value {
-        let idx = self.reach.type_index(key);
+        let idx = self.reach.static_types.index(key);
         let did = self.symbols.types_table_data.expect("types table declared");
         self.load_table_ptr(did, idx)
     }
@@ -1278,7 +1237,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn load_string_val(&mut self, s: &str) -> GcVal {
-        let idx = self.reach.string_index(s);
+        let idx = self.reach.strings.index(s);
         if let Some(&smol_did) = self.symbols.small_string_data.get(&idx) {
             let ptr = self.data_addr(smol_did);
             self.ptr_val(TAG_OBJ_STRING.raw(), ptr)
@@ -1665,40 +1624,23 @@ impl<'a> FuncLowerer<'a, '_> {
         // Identify locals that must stay `LocalVar::Boxed` because they hold a
         // `CellObject`, participate in `Rvalue::IsOmitted`, or receive landing-pad values.
         let mut must_box = vec![false; self.body.locals.len()];
+        let mut mark = |l: Local| {
+            if let Some(b) = must_box.get_mut(l.0) {
+                *b = true;
+            }
+        };
         for bb in &self.body.blocks {
             if let Some(landing) = bb.landing {
-                if landing.error_local.0 < must_box.len() {
-                    must_box[landing.error_local.0] = true;
-                }
-                if landing.context_local.0 < must_box.len() {
-                    must_box[landing.context_local.0] = true;
-                }
+                mark(landing.error_local);
+                mark(landing.context_local);
             }
             for stmt in &bb.statements {
                 match &stmt.kind {
-                    StatementKind::FreshCell { local, .. } => {
-                        if local.0 < must_box.len() {
-                            must_box[local.0] = true;
-                        }
-                    }
+                    StatementKind::FreshCell { local, .. } => mark(*local),
                     StatementKind::Assign {
                         value: Rvalue::IsOmitted(place),
                         ..
-                    } => {
-                        let mut cur = place;
-                        loop {
-                            match cur {
-                                Place::Local(l) | Place::Deref(CellId::Local(l)) => {
-                                    if l.0 < must_box.len() {
-                                        must_box[l.0] = true;
-                                    }
-                                    break;
-                                }
-                                Place::Field { base, .. } | Place::Index { base, .. } => cur = base,
-                                Place::Capture(_) | Place::Deref(CellId::Capture(_)) => break,
-                            }
-                        }
-                    }
+                    } => place.base_local().into_iter().for_each(&mut mark),
                     _ => {}
                 }
             }
@@ -1712,7 +1654,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.type_arg_vars.push(tvar);
         }
         for (idx, local) in self.body.locals.iter().enumerate() {
-            let param_allows_unbox = if idx >= 1 && idx <= self.spec.arity {
+            let param_allows_unbox = if idx >= 1 && idx <= self.spec.arity() {
                 let p_abi = self.spec.param_abis[idx - 1];
                 matches!(
                     (&local.ty, p_abi),
@@ -1751,7 +1693,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let params: Vec<ir::Value> = self.builder.block_params(prologue).to_vec();
         let mut param_cursor = 0usize;
 
-        if self.spec.is_closure {
+        if self.spec.is_closure() {
             let closure_ptr_param = params[param_cursor];
             param_cursor += 1;
             let cvar = self.builder.declare_var(types::I64);
@@ -1794,7 +1736,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         // Copy incoming arguments into `Local(1..=arity)`, keeping unboxed scalar
         // parameters directly in unboxed `LocalVar`s with zero boxing.
-        for p_idx in 0..self.spec.arity {
+        for p_idx in 0..self.spec.arity() {
             let local_idx = 1 + p_idx;
             let incoming = match self.spec.param_abis[p_idx] {
                 CallValAbi::Boxed => {
@@ -1826,7 +1768,7 @@ impl<'a> FuncLowerer<'a, '_> {
         debug_assert_eq!(param_cursor, params.len());
 
         // Wrap any captured parameter in a fresh `CellObject` (matching VM preamble semantics).
-        for p_idx in 0..self.spec.arity {
+        for p_idx in 0..self.spec.arity() {
             let local_idx = 1 + p_idx;
             if local_idx < self.body.locals.len() && self.body.locals[local_idx].is_captured {
                 let incoming = self.read_local_boxed(Local(local_idx));
@@ -2497,7 +2439,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 } else {
                     let mut ta_vals = Vec::with_capacity(type_args.len());
                     for ty in type_args {
-                        let key = realized_ty_to_type_key(self.program, ty);
+                        let key = template_to_type_key(ty.as_ty_template());
                         let tptr = self.load_type_ptr(&key);
                         ta_vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
                     }
@@ -2538,7 +2480,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     ))
                 } else {
                     let le_bytes = bi.to_signed_bytes_le();
-                    let idx = self.reach.raw_bytes_index(&le_bytes);
+                    let idx = self.reach.raw_bytes.index(&le_bytes);
                     let data_ptr = self.data_addr(self.symbols.raw_bytes_data[idx]);
                     let len_v = self
                         .builder
@@ -3549,7 +3491,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let data_ptr = if bytes.is_empty() {
                     self.builder.ins().iconst(types::I64, 0)
                 } else {
-                    let idx = self.reach.raw_bytes_index(bytes);
+                    let idx = self.reach.raw_bytes.index(bytes);
                     self.data_addr(self.symbols.raw_bytes_data[idx])
                 };
                 Ok(self.call_rt_out(
@@ -3676,12 +3618,7 @@ impl<'a> FuncLowerer<'a, '_> {
         fallback_type_arg0: bool,
         context: &'static str,
     ) -> Result<GcVal, UnsupportedMir> {
-        let type_param_names = self
-            .spec
-            .mir_func(self.program)
-            .signature
-            .as_ref()
-            .map_or(&[][..], |s| s.type_param_names.as_slice());
+        let type_param_names = crate::reach::type_param_names(self.spec.key.resolve(self.program));
         let fallback = if fallback_type_arg0 && !self.type_arg_vars.is_empty() {
             TyTemplate::TypeArgRef(0)
         } else {
@@ -4621,9 +4558,9 @@ impl<'a> FuncLowerer<'a, '_> {
             };
             return Ok(self.use_gc_var(var));
         }
-        let key = template_to_type_key(self.program, tmpl);
-        if crate::reach::template_is_parametric(tmpl) {
-            let ty_idx = self.reach.type_index(&key);
+        let key = template_to_type_key(tmpl);
+        if !tmpl.is_fully_concrete() {
+            let ty_idx = self.reach.static_types.index(&key);
             let frame_tas: Vec<GcVal> = (0..self.type_arg_vars.len())
                 .map(|i| self.use_gc_var(self.type_arg_vars[i]))
                 .collect();
@@ -4952,7 +4889,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let type_vals = if type_arg_ops.is_empty() && !type_args.is_empty() {
                             let mut vals = Vec::with_capacity(type_args.len());
                             for ta in type_args {
-                                let key = realized_ty_to_type_key(self.program, ta);
+                                let key = template_to_type_key(ta.as_ty_template());
                                 let tptr = self.load_type_ptr(&key);
                                 vals.push(self.ptr_val(TAG_OBJ_TYPE.raw(), tptr));
                             }
@@ -5375,7 +5312,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// `semaphores`, `cancel_tokens`, `root`) from its `LocalClassDecl`, packing
     /// them into 4 x `u16` fields inside one `u64` for `baml_rt_spawn_plan_direct`.
     fn resolve_plan_packed_slots(&self) -> Result<u64, UnsupportedMir> {
-        let Some(plan_tid) = self.reach.concurrency_types.plan_class else {
+        let Some(plan_tid) = self.reach.lang.named(NamedType::Plan) else {
             return Err(self.unsupported(
                 "Terminator::Spawn",
                 "`baml.spawn.Plan` class definition not found in linked program",
@@ -5425,7 +5362,7 @@ impl<'a> FuncLowerer<'a, '_> {
             _ => return None,
         };
 
-        let plan_tid = self.reach.concurrency_types.plan_class?;
+        let plan_tid = self.reach.lang.named(NamedType::Plan)?;
         let (_, td) = self.program.type_def(plan_tid);
         let LocalTypeDecl::Class(cls) = &td.decl else {
             return None;
@@ -5582,166 +5519,28 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     fn count_local_non_drop_mentions(&self, target: Local) -> usize {
-        fn count_place(p: &Place, target: Local) -> usize {
-            match p {
-                Place::Local(l) => usize::from(*l == target),
-                Place::Capture(_) => 0,
-                Place::Deref(cell) => usize::from(cell.local() == Some(target)),
-                Place::Field { base, .. } => count_place(base, target),
-                Place::Index { base, index, .. } => {
-                    count_place(base, target) + usize::from(*index == target)
+        struct Mentions {
+            target: Local,
+            count: usize,
+        }
+        impl MirVisitor<'_> for Mentions {
+            fn visit_place(&mut self, place: &Place, use_: PlaceUse) -> ControlFlow<Infallible> {
+                if use_ == PlaceUse::Drop {
+                    return ControlFlow::Continue(());
                 }
+                self.super_place(place, use_)
+            }
+
+            fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
+                self.count += usize::from(*local == self.target && use_ != LocalUse::Landing);
+                ControlFlow::Continue(())
             }
         }
-        fn count_op(op: &Operand, target: Local) -> usize {
-            match op {
-                Operand::Copy(p) | Operand::Move(p) => count_place(p, target),
-                Operand::Constant(_) => 0,
-            }
-        }
-        let mut count = 0usize;
+        let mut v = Mentions { target, count: 0 };
         for bb in &self.body.blocks {
-            for stmt in &bb.statements {
-                match &stmt.kind {
-                    StatementKind::Nop | StatementKind::Drop(_) => {}
-                    StatementKind::FreshCell { local, .. } => {
-                        count += usize::from(*local == target);
-                    }
-                    StatementKind::StoreGlobal { value, .. } => {
-                        count += count_op(value, target);
-                    }
-                    StatementKind::VirtualFieldStore {
-                        receiver, value, ..
-                    } => {
-                        count += count_op(receiver, target) + count_op(value, target);
-                    }
-                    StatementKind::Intrinsic { args, .. } => {
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    StatementKind::Assign { destination, value } => {
-                        count += count_place(destination, target);
-                        match value {
-                            Rvalue::Use(op)
-                            | Rvalue::Narrow(op)
-                            | Rvalue::Widen(op)
-                            | Rvalue::UnaryOp { operand: op, .. }
-                            | Rvalue::Convert { operand: op, .. }
-                            | Rvalue::IsType { operand: op, .. }
-                            | Rvalue::IsTypeTag { operand: op, .. }
-                            | Rvalue::SatisfiesBound { ty: op, .. }
-                            | Rvalue::MakeBoundMethod { receiver: op, .. }
-                            | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-                            | Rvalue::VirtualFieldAccess { receiver: op, .. }
-                            | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
-                                count += count_op(op, target);
-                            }
-                            Rvalue::IsOmitted(p)
-                            | Rvalue::Take(p)
-                            | Rvalue::Discriminant(p)
-                            | Rvalue::TypeTag(p)
-                            | Rvalue::Len(p) => {
-                                count += count_place(p, target);
-                            }
-                            Rvalue::BinaryOp { left, right, .. } => {
-                                count += count_op(left, target) + count_op(right, target);
-                            }
-                            Rvalue::ConcatStrings(ops)
-                            | Rvalue::Array(_, ops)
-                            | Rvalue::Aggregate { fields: ops, .. }
-                            | Rvalue::MakeClosure { captures: ops, .. }
-                            | Rvalue::MakeVirtualFunction { type_args: ops, .. }
-                            | Rvalue::Heap { args: ops, .. } => {
-                                for o in ops {
-                                    count += count_op(o, target);
-                                }
-                            }
-                            Rvalue::Map(_, _, entries) => {
-                                for (k, v) in entries {
-                                    count += count_op(k, target) + count_op(v, target);
-                                }
-                            }
-                            Rvalue::TraceHookSettings { .. }
-                            | Rvalue::Uint8Array(_)
-                            | Rvalue::MakeGenericFunction { .. }
-                            | Rvalue::LoadType { .. }
-                            | Rvalue::CurrentPackage => {}
-                        }
-                    }
-                }
-            }
-            if let Some(term) = &bb.terminator {
-                match term {
-                    Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-                    Terminator::Branch { condition, .. } => count += count_op(condition, target),
-                    Terminator::NarrowBind {
-                        source,
-                        destination,
-                        ..
-                    } => {
-                        count += count_op(source, target) + usize::from(*destination == target);
-                    }
-                    Terminator::Switch { discriminant, .. } => {
-                        count += count_op(discriminant, target);
-                    }
-                    Terminator::Throw { value } => count += count_op(value, target),
-                    Terminator::Rethrow { value, context } => {
-                        count += count_op(value, target) + count_op(context, target);
-                    }
-                    Terminator::Call {
-                        callee,
-                        args,
-                        destination,
-                        ..
-                    }
-                    | Terminator::CallValue {
-                        callee,
-                        args,
-                        destination,
-                        ..
-                    } => {
-                        count += count_op(callee, target) + count_place(destination, target);
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    Terminator::VirtualCall {
-                        args, destination, ..
-                    } => {
-                        count += count_place(destination, target);
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                    Terminator::Spawn { plan, future, .. } => {
-                        count += count_op(plan, target) + count_place(future, target);
-                    }
-                    Terminator::Await {
-                        future,
-                        destination,
-                        ..
-                    } => {
-                        count += count_place(future, target) + count_place(destination, target);
-                    }
-                    Terminator::HeapCall {
-                        type_args,
-                        args,
-                        destination,
-                        ..
-                    } => {
-                        count += count_place(destination, target);
-                        for ta in type_args {
-                            count += count_op(ta, target);
-                        }
-                        for a in args {
-                            count += count_op(a, target);
-                        }
-                    }
-                }
-            }
+            let ControlFlow::Continue(()) = v.visit_block(bb);
         }
-        count
+        v.count
     }
 
     /// Lowers a modifier-free `spawn { body }` directly to C-ABI
@@ -5941,9 +5740,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let callee_spec = &self.reach.funcs[cfid.as_usize()];
                 // Evaluate ALL value operands FIRST while `type_arg_vals` and earlier
                 // boxed arguments remain `GcVal`s tracked in Cranelift GC stack maps.
-                let mut evaluated_args: Vec<LoweredVal> = Vec::with_capacity(callee_spec.arity);
+                let mut evaluated_args: Vec<LoweredVal> = Vec::with_capacity(callee_spec.arity());
                 let mut omitted_cached: Option<GcVal> = None;
-                for i in 0..callee_spec.arity {
+                for i in 0..callee_spec.arity() {
                     match callee_spec.param_abis[i] {
                         CallValAbi::Boxed => {
                             let av = if let Some(op) = value_arg_ops.get(i) {
@@ -5985,11 +5784,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
 
                 let mut rt_args = Vec::with_capacity(
-                    usize::from(callee_spec.is_closure)
+                    usize::from(callee_spec.is_closure())
                         + callee_spec.type_arity
-                        + callee_spec.arity,
+                        + callee_spec.arity(),
                 );
-                if callee_spec.is_closure {
+                if callee_spec.is_closure() {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     rt_args.push(RtArg::Raw(zero));
                 }
@@ -6071,11 +5870,11 @@ impl<'a> FuncLowerer<'a, '_> {
                 })?;
                 let callee_spec = &self.reach.funcs[cfid.as_usize()];
                 let mut rt_args = Vec::with_capacity(
-                    usize::from(callee_spec.is_closure)
+                    usize::from(callee_spec.is_closure())
                         + callee_spec.type_arity
-                        + callee_spec.arity,
+                        + callee_spec.arity(),
                 );
-                if callee_spec.is_closure {
+                if callee_spec.is_closure() {
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     rt_args.push(RtArg::Raw(zero));
                 }
@@ -6095,7 +5894,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     }
                 }
                 let omitted = self.omitted_val();
-                for i in 0..callee_spec.arity {
+                for i in 0..callee_spec.arity() {
                     match callee_spec.param_abis[i] {
                         CallValAbi::Boxed => {
                             let av = eval_args.get(i).copied().unwrap_or(omitted);
@@ -6164,49 +5963,29 @@ impl<'a> FuncLowerer<'a, '_> {
                 }
                 Ok(Some(res))
             }
-            MirFunctionKind::Builtin {
-                native_key__vm_only,
-                ..
-            } => {
-                if self.is_reflect_call_any(fid) {
-                    self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)
-                        .map(Some)
-                } else if self.reach.bep092_rust_fn_map.contains_key(&fid) {
-                    self.lower_bep092_rust_call(fid, type_arg_vals, eval_args, unwind)
-                        .map(Some)
-                } else if self.reach.unmapped_bep092_rust_fns.contains(&fid) {
-                    Err(self.unsupported(
+            MirFunctionKind::Builtin { .. } => {
+                let reach = self.reach;
+                match &reach.builtins[&fid] {
+                    BuiltinCallee::NativeIntrinsic => self
+                        .lower_reflect_call_any(type_arg_vals, eval_args, unwind)
+                        .map(Some),
+                    BuiltinCallee::Rust(spec) => self
+                        .lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
+                        .map(Some),
+                    BuiltinCallee::UnmappedRust => Err(self.unsupported(
                         "Bep092RustCall",
                         format!(
                             "BEP-092 rust function FuncId({}) has unsupported key `{:?}`",
                             fid.raw(),
                             lf.key
                         ),
-                    ))
-                } else {
-                    let sym =
-                        crate::reach::unimplemented_builtin_symbol(native_key__vm_only.as_deref());
-                    if self.reach.try_raw_bytes_index(sym.as_bytes()).is_none() {
-                        return Err(self.unsupported(
-                            "BuiltinCall",
-                            format!(
-                                "unregistered builtin panic symbol for FuncId({}) (`{:?}`)",
-                                fid.raw(),
-                                lf.key
-                            ),
-                        ));
+                    )),
+                    BuiltinCallee::Unimplemented(sym) => {
+                        Ok(Some(self.emit_unimplemented_native_stdlib(sym, unwind)))
                     }
-                    let val = self.emit_unimplemented_native_stdlib(sym, unwind);
-                    Ok(Some(val))
                 }
             }
         }
-    }
-
-    /// Returns `true` if `fid` is the `reflect.call_any` builtin function.
-    fn is_reflect_call_any(&self, fid: FuncId) -> bool {
-        let (pkg_idx, lf) = self.program.func(fid);
-        crate::reach::is_reflect_call_any_func(self.program, *pkg_idx, lf)
     }
 
     /// Lowers `reflect.call_any<R, E>(f, args)` via our scheduler-safe 3-step sequence
@@ -6435,7 +6214,7 @@ impl<'a> FuncLowerer<'a, '_> {
         }
 
         let encoded = crate::reach::encode_call_layout(layout);
-        let blob_idx = self.reach.raw_bytes_index(&encoded);
+        let blob_idx = self.reach.raw_bytes.index(&encoded);
         let layout_ptr = self.data_addr(self.symbols.raw_bytes_data[blob_idx]);
         let layout_len = self
             .builder
@@ -6596,7 +6375,7 @@ impl<'a> FuncLowerer<'a, '_> {
         op_name: &str,
         unwind: Option<ValidUnwindTarget>,
     ) -> GcVal {
-        let idx = self.reach.raw_bytes_index(op_name.as_bytes());
+        let idx = self.reach.raw_bytes.index(op_name.as_bytes());
         let data_ptr = self.data_addr(self.symbols.raw_bytes_data[idx]);
         let len_v = self
             .builder
@@ -6657,7 +6436,7 @@ impl<'a> FuncLowerer<'a, '_> {
             PureHeapOp::FutureState => {
                 let f = self.heap_arg(name, args, 0)?;
                 let enum_ptr =
-                    self.load_optional_enum_ptr(self.reach.concurrency_types.future_state_enum);
+                    self.load_optional_enum_ptr(self.reach.lang.named(NamedType::FutureState));
                 Ok(self.call_rt_out(
                     rt.future_state.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(enum_ptr), RtArg::Val(f)],
@@ -6808,7 +6587,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             AllocHeapOp::CancelTokenNew => {
                 let cls_ptr =
-                    self.optional_class_ptr(self.reach.concurrency_types.cancel_token_class);
+                    self.optional_class_ptr(self.reach.lang.named(NamedType::CancelToken));
                 Ok(self.call_rt_out(
                     rt.cancel_token_new.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(cls_ptr)],
@@ -6817,7 +6596,7 @@ impl<'a> FuncLowerer<'a, '_> {
             AllocHeapOp::CancelTokenAny => {
                 let t = self.heap_arg(name, args, 0)?;
                 let cls_ptr =
-                    self.optional_class_ptr(self.reach.concurrency_types.cancel_token_class);
+                    self.optional_class_ptr(self.reach.lang.named(NamedType::CancelToken));
                 Ok(self.call_rt_out(
                     rt.cancel_token_any.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(cls_ptr), RtArg::Val(t)],
@@ -6987,7 +6766,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             InPlaceMutAllocHeapOp::SemaphoreAdmit => {
                 let s = self.heap_arg(name, args, 0)?;
-                let permit_cls = self.optional_class_ptr(self.reach.concurrency_types.permit_class);
+                let permit_cls = self.optional_class_ptr(self.reach.lang.named(NamedType::Permit));
                 Ok(self.call_rt_out(
                     rt.semaphore_admit.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(permit_cls), RtArg::Val(s)],
@@ -7240,7 +7019,7 @@ impl<'a> FuncLowerer<'a, '_> {
             }
             FallibleHeapOp::SemaphoreNew => {
                 let cap = self.unpack_known_scalar(self.heap_arg(name, args, 0)?);
-                let sem_cls = self.optional_class_ptr(self.reach.concurrency_types.semaphore_class);
+                let sem_cls = self.optional_class_ptr(self.reach.lang.named(NamedType::Semaphore));
                 Ok(self.call_rt_out(
                     rt.semaphore_new.call_target(),
                     &[RtArg::Mutator, RtArg::Raw(sem_cls), RtArg::Raw(cap)],
@@ -7338,9 +7117,11 @@ impl<'a> FuncLowerer<'a, '_> {
             FallibleHeapOp::CompareStructuralDefault => {
                 let l = self.heap_arg(name, args, 0)?;
                 let r = self.heap_arg(name, args, 1)?;
-                let ordering_enum = self.load_optional_enum_ptr(self.reach.ops_types.ordering_enum);
+                let ordering_enum = self.load_optional_enum_ptr(
+                    self.reach.lang.well_known(WellKnownType::OrderingEnum),
+                );
                 let compare_iface =
-                    self.load_optional_interface_ptr(self.reach.ops_types.compare_iface);
+                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Compare));
                 Ok(self.emit_resumable_op_loop(
                     rt.compare_structural_default.call_target(),
                     &[
@@ -7357,9 +7138,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let v = self.heap_arg(name, args, 0)?;
                 let s = self.heap_arg(name, args, 1)?;
                 let hasher_iface =
-                    self.load_optional_interface_ptr(self.reach.ops_types.hasher_iface);
+                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Hasher));
                 let equals_iface =
-                    self.load_optional_interface_ptr(self.reach.ops_types.equals_iface);
+                    self.load_optional_interface_ptr(self.reach.lang.named(NamedType::Equals));
                 Ok(self.emit_resumable_op_loop(
                     rt.hash_structural_default.call_target(),
                     &[
@@ -7383,14 +7164,8 @@ impl<'a> FuncLowerer<'a, '_> {
                 ));
                 let op_ifaces_ptr = self.builder.ins().stack_addr(types::I64, slot, 0);
                 let mem = MemFlagsData::trusted();
-                for (i, tid) in self
-                    .reach
-                    .ops_types
-                    .binary_op_ifaces
-                    .into_iter()
-                    .enumerate()
-                {
-                    let ptr = self.load_optional_interface_ptr(tid);
+                for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
+                    let ptr = self.load_optional_interface_ptr(self.reach.lang.named(ty));
                     #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
                     let offset = (i * 8) as i32;
                     self.builder.ins().store(mem, ptr, op_ifaces_ptr, offset);
@@ -7503,22 +7278,13 @@ impl<'a> FuncLowerer<'a, '_> {
     /// `(ctx, argv) -> *mut c_void` `//rust:async` ABI).
     fn lower_bep092_rust_call(
         &mut self,
-        fid: FuncId,
+        spec: &Bep092RustFnSpec,
         type_arg_vals: &[GcVal],
         eval_args: &[GcVal],
         unwind: Option<ValidUnwindTarget>,
     ) -> Result<GcVal, UnsupportedMir> {
-        let Some(&spec_idx) = self.reach.bep092_rust_fn_map.get(&fid) else {
-            return Err(self.unsupported(
-                "Bep092RustCall",
-                format!(
-                    "BEP-092 rust function FuncId({}) missing from reachable set",
-                    fid.raw()
-                ),
-            ));
-        };
-        let spec = self.reach.bep092_rust_fns[spec_idx].clone();
-        let call_target = self.symbols.bep092_rust_funcs[&fid].call_target();
+        let spec = spec.clone();
+        let call_target = self.symbols.bep092_rust_funcs[&spec.fid].call_target();
 
         match spec.abi {
             Bep092CallAbi::BareScalar { params, ret } => {

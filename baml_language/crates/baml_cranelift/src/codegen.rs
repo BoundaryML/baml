@@ -30,7 +30,7 @@ use target_lexicon::{Architecture, Endianness, OperatingSystem, PointerWidth, Tr
 use crate::{
     CompileError, CompileOptions, CompileRoots, NativeObject, PackMode, TargetTriple,
     lower::lower_mir_function,
-    reach::{self, CompiledFuncId},
+    reach::{self, CompiledFuncId, HookKind},
     rodata::{self, FuncStackMaps, instance_value_header},
     symbols::CompiledSymbols,
     trampoline::{self, HookSelfKind},
@@ -277,64 +277,32 @@ pub(crate) fn compile_program_with_isa_overrides(
             }
             _ => (HookSelfKind::None, false),
         };
-        if let Some((fid, adapter_id)) = hooks.from_json {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
+        for (kind, hook) in HookKind::ALL.into_iter().zip(hooks) {
+            let Some((target, adapter_id)) = *hook else {
+                continue;
+            };
+            let job = match kind {
                 // `from_json(j)` receives JSON, not `self`.
-                job: CompileJob::ClassHook(
+                HookKind::FromJson => {
+                    CompileJob::ClassHook(adapter_id, target, HookSelfKind::None, 1)
+                }
+                HookKind::Eq | HookKind::Hash => {
+                    CompileJob::ClassHook(adapter_id, target, self_kind, 2)
+                }
+                HookKind::ToJson | HookKind::ToString => {
+                    CompileJob::ClassHook(adapter_id, target, self_kind, 1)
+                }
+                HookKind::Cleanup => CompileJob::CleanupHook(
                     adapter_id,
-                    target_compiled_func_id,
-                    HookSelfKind::None,
-                    1,
-                ),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.to_json {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.eq {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.hash {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 2),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.to_string {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::ClassHook(adapter_id, target_compiled_func_id, self_kind, 1),
-            });
-        }
-        if let Some((fid, adapter_id)) = hooks.cleanup {
-            let target_compiled_func_id = reach.top_level_funcs[&fid];
-            let inst_hdr_bits = instance_value_header(tid, is_panic);
-            jobs.push(ScheduledJob {
-                cl_func_id: adapter_id,
-                weight: 3,
-                job: CompileJob::CleanupHook(
-                    adapter_id,
-                    target_compiled_func_id,
+                    target,
                     self_kind,
-                    inst_hdr_bits,
+                    instance_value_header(tid, is_panic),
                 ),
+            };
+            jobs.push(ScheduledJob {
+                cl_func_id: adapter_id,
+                weight: 3,
+                job,
             });
         }
     }
@@ -555,7 +523,7 @@ pub(crate) fn compile_program_with_isa_overrides(
         static_meta_bytes: symbols.static_meta_plan.meta_bytes,
         target: target.clone(),
         functions: function_count,
-        needs_io_runtime: reach.needs_io_runtime,
+        needs_io_runtime: reach.needs_io_runtime(),
         needed_rust_crates: reach.needed_rust_crates,
         clif: clif_buf,
         disassembly: disasm_buf,

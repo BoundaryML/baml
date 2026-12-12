@@ -507,7 +507,7 @@ pub(crate) fn build_trampoline(
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
-            reach.type_index(&TypeKey::Unknown),
+            reach.static_types.index(&TypeKey::Unknown),
         )
     });
 
@@ -536,10 +536,11 @@ pub(crate) fn build_trampoline(
             .ins()
             .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
 
-        let mut call_args =
-            Vec::with_capacity(usize::from(spec.is_closure) + (spec.type_arity + spec.arity) * 2);
+        let mut call_args = Vec::with_capacity(
+            usize::from(spec.is_closure()) + (spec.type_arity + spec.arity()) * 2,
+        );
 
-        let (arg_base_idx, clo_ptr_opt) = if spec.is_closure {
+        let (arg_base_idx, clo_ptr_opt) = if spec.is_closure() {
             // `args[0]` holds the ClosureObject Value; pass its payload pointer as `closure_ptr`.
             let clo_ptr = builder.ins().load(
                 types::I64,
@@ -661,7 +662,7 @@ fn push_trampoline_value_args(
     call_args: &mut Vec<ir::Value>,
 ) {
     let mem = MemFlagsData::trusted();
-    for p_idx in 0..spec.arity {
+    for p_idx in 0..spec.arity() {
         let abi = spec.param_abis[p_idx];
         let slot_idx = arg_base_idx + p_idx;
         let idx_val = builder
@@ -940,13 +941,13 @@ pub(crate) fn build_class_hook_trampoline(
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<ir::Function, UnsupportedMir> {
-    if callee_spec.arity < min_arity {
+    if callee_spec.arity() < min_arity {
         return Err(UnsupportedMir {
             function: callee_spec.display_name.clone(),
             construct: "ClassHookTrampoline".to_string(),
             detail: format!(
                 "class hook requires arity >= {min_arity}, got {}",
-                callee_spec.arity
+                callee_spec.arity()
             ),
         });
     }
@@ -963,7 +964,7 @@ pub(crate) fn build_class_hook_trampoline(
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
-            reach.type_index(&TypeKey::Unknown),
+            reach.static_types.index(&TypeKey::Unknown),
         )
     });
 
@@ -992,9 +993,10 @@ pub(crate) fn build_class_hook_trampoline(
             .ins()
             .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
         let mut call_args = Vec::with_capacity(
-            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
+            usize::from(callee_spec.is_closure())
+                + (callee_spec.type_arity + callee_spec.arity()) * 2,
         );
-        if callee_spec.is_closure {
+        if callee_spec.is_closure() {
             call_args.push(zero);
         }
 
@@ -1063,13 +1065,13 @@ pub(crate) fn build_cleanup_hook_adapter(
     fb_ctx: &mut FunctionBuilderContext,
     frontend_config: TargetFrontendConfig,
 ) -> Result<ir::Function, UnsupportedMir> {
-    if callee_spec.arity < 1 {
+    if callee_spec.arity() < 1 {
         return Err(UnsupportedMir {
             function: callee_spec.display_name.clone(),
             construct: "ClassHookAdapter(Cleanup)".to_string(),
             detail: format!(
                 "cleanup class hook requires arity >= 1, got {}",
-                callee_spec.arity
+                callee_spec.arity()
             ),
         });
     }
@@ -1086,7 +1088,7 @@ pub(crate) fn build_cleanup_hook_adapter(
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
-            reach.type_index(&TypeKey::Unknown),
+            reach.static_types.index(&TypeKey::Unknown),
         )
     });
 
@@ -1113,9 +1115,10 @@ pub(crate) fn build_cleanup_hook_adapter(
             .ins()
             .iconst(types::I64, i64::from(TruncatedTypeTag::OMITTED.raw()));
         let mut call_args = Vec::with_capacity(
-            usize::from(callee_spec.is_closure) + (callee_spec.type_arity + callee_spec.arity) * 2,
+            usize::from(callee_spec.is_closure())
+                + (callee_spec.type_arity + callee_spec.arity()) * 2,
         );
-        if callee_spec.is_closure {
+        if callee_spec.is_closure() {
             call_args.push(zero);
         }
         push_hook_type_args(
@@ -1134,7 +1137,7 @@ pub(crate) fn build_cleanup_hook_adapter(
             obj_ptr,
             &mut call_args,
         );
-        for p_idx in 1..callee_spec.arity {
+        for p_idx in 1..callee_spec.arity() {
             push_adapted_omitted(
                 &mut builder,
                 callee_spec.param_abis[p_idx],
@@ -1205,7 +1208,7 @@ pub(crate) fn build_program_init(
             .expect("types table declared when Unknown type is reachable");
         (
             symbols.decls.import_data_in_func(did, &mut func),
-            reach.type_index(&TypeKey::Unknown),
+            reach.static_types.index(&TypeKey::Unknown),
         )
     });
 

@@ -4,14 +4,13 @@
 //! patches, `baml pack` dispatch tables, unwind tables, and GC stack maps.
 
 use baml_bcu::{
-    FuncId, FuncKey, LocalTypeDecl, TypeDefId, mangle_class_symbol, mangle_enum_symbol,
-    mangle_package_id, mir::TyTemplate,
+    FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
+    mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
 use bex2_abi::{
-    CLASS_HOOK_CLEANUP, CLASS_HOOK_EQ, CLASS_HOOK_FROM_JSON, CLASS_HOOK_HASH, CLASS_HOOK_TO_JSON,
-    CLASS_HOOK_TO_STRING, EXPORT_TABLE_FUNC_COUNT_OFFSET, EXPORT_TABLE_FUNCS_PTR_OFFSET,
+    EXPORT_TABLE_FUNC_COUNT_OFFSET, EXPORT_TABLE_FUNCS_PTR_OFFSET,
     EXPORT_TABLE_GLOBAL_COUNT_OFFSET, EXPORT_TABLE_GLOBALS_PTR_OFFSET, EXPORT_TABLE_SIZE,
     EXPORT_TABLE_TYPE_COUNT_OFFSET, EXPORT_TABLE_TYPES_PTR_OFFSET, EXPORT_TABLE_VERSION,
     EXPORT_TABLE_VERSION_OFFSET, EXPORT_TYPE_PATCH_SIZE, EXPORT_TYPE_PATCH_TARGET_SLOT_OFFSET,
@@ -52,9 +51,8 @@ use rustc_hash::FxHashMap;
 use crate::{
     CompileError, CompileRoots, PackMode,
     reach::{
-        CompiledFuncId, ReachableSet, TypeKey, format_func_display_name,
-        interface_req_ty_to_type_key, realized_ty_to_type_key, runtime_ty_to_type_key,
-        template_to_type_key,
+        CompiledFuncId, HASHER_FNS, HookKind, ReachableSet, TypeKey, format_func_display_name,
+        interface_req_ty_to_type_key, runtime_ty_to_type_key, template_to_type_key,
     },
     symbols::{ClassHookFuncs, CompiledSymbols},
 };
@@ -180,6 +178,17 @@ pub(crate) fn package_symbol_id(pkg: &baml_mir_linker::LinkedPackage) -> String 
 /// Builds and Borsh-serializes [`StaticProgramMetadata`], assigning every
 /// class, enum, variant, interface, type, function, and long string its
 /// deterministic slot index in `__baml_*_table`.
+fn type_idx(reach: &ReachableSet, key: &TypeKey) -> u32 {
+    u32::try_from(reach.static_types.index(key)).expect("type index fits u32")
+}
+
+fn type_idx_or(reach: &ReachableSet, key: &TypeKey, unknown: u32) -> u32 {
+    reach
+        .static_types
+        .get(key)
+        .map_or(unknown, |i| u32::try_from(i).expect("type index fits u32"))
+}
+
 pub(crate) fn prepare_static_metadata(
     program: &LinkedMirProgram,
     reach: &ReachableSet,
@@ -244,9 +253,8 @@ pub(crate) fn prepare_static_metadata(
                         // Use `field.template` (not `field.ty`) so generic class
                         // fields preserve `StaticTypeDesc::TypeArgRef(slot)` for
                         // runtime generic JSON decoding (`NB-46`).
-                        let fty_key = template_to_type_key(program, &field.template);
-                        let ty_idx = u32::try_from(reach.type_index(&fty_key))
-                            .expect("field type index fits u32");
+                        let fty_key = template_to_type_key(&field.template);
+                        let ty_idx = type_idx(reach, &fty_key);
                         StaticFieldDesc {
                             name: field.name.as_str().to_owned(),
                             description: field.description.clone(),
@@ -268,16 +276,9 @@ pub(crate) fn prepare_static_metadata(
                 let mut methods: Vec<(String, u32)> = Vec::new();
                 let mut cleanup: Option<u32> = None;
                 if let Some(h) = class_hook_funcs.get(&tid) {
-                    let hook_entries: [(&str, Option<CraneliftFuncId>, bool); 6] = [
-                        (CLASS_HOOK_FROM_JSON, h.from_json.map(|(_, id)| id), false),
-                        (CLASS_HOOK_TO_JSON, h.to_json.map(|(_, id)| id), false),
-                        (CLASS_HOOK_EQ, h.eq.map(|(_, id)| id), false),
-                        (CLASS_HOOK_HASH, h.hash.map(|(_, id)| id), false),
-                        (CLASS_HOOK_TO_STRING, h.to_string.map(|(_, id)| id), false),
-                        (CLASS_HOOK_CLEANUP, h.cleanup.map(|(_, id)| id), true),
-                    ];
-                    for (hook_name, cl_opt, is_cleanup) in hook_entries {
-                        if let Some(adapter_cl_id) = cl_opt {
+                    for (kind, hook) in HookKind::ALL.into_iter().zip(h) {
+                        if let Some((_, adapter_cl_id)) = *hook {
+                            let hook_name = kind.method();
                             let entry_fn_ptr_idx = intern_fn_ptr(adapter_cl_id);
                             let func_idx =
                                 u32::try_from(functions.len()).expect("static func count fits u32");
@@ -291,18 +292,16 @@ pub(crate) fn prepare_static_metadata(
                             let method_pos =
                                 u32::try_from(methods.len()).expect("class method count fits u32");
                             methods.push((hook_name.to_owned(), func_idx));
-                            if is_cleanup {
+                            if kind == HookKind::Cleanup {
                                 cleanup = Some(method_pos);
                             }
                         }
                     }
                 }
-                if Some(tid) == reach.ops_types.default_hasher_class {
-                    for (method_name, fid_opt) in [
-                        ("new", reach.ops_types.default_hasher_new),
-                        ("_write", reach.ops_types.default_hasher_write),
-                        ("_finish", reach.ops_types.default_hasher_finish),
-                    ] {
+                if Some(tid) == reach.lang.well_known(WellKnownType::DefaultHasher) {
+                    for (method_name, fid_opt) in
+                        HASHER_FNS.into_iter().zip(reach.lang.hasher_fns())
+                    {
                         if let Some(fid) = fid_opt
                             && let Some(spec) = bep092_rust_funcs.get(&fid)
                         {
@@ -378,13 +377,9 @@ pub(crate) fn prepare_static_metadata(
         }
     }
 
-    let unknown_ty_idx =
-        u32::try_from(reach.type_index(&TypeKey::Unknown)).expect("type index fits u32");
+    let unknown_ty_idx = type_idx(reach, &TypeKey::Unknown);
     let lookup_template_ty = |tmpl: &TyTemplate| -> u32 {
-        let k = template_to_type_key(program, tmpl);
-        reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-            u32::try_from(i).expect("type idx fits u32")
-        })
+        type_idx_or(reach, &template_to_type_key(tmpl), unknown_ty_idx)
     };
 
     // 2b. Recursive TypeAliases (`TypeAliasObject`s in `PackageArena`).
@@ -397,13 +392,7 @@ pub(crate) fn prepare_static_metadata(
         };
         let ai = u32::try_from(type_aliases.len()).expect("type alias count fits u32");
         type_alias_idx.insert(tid, ai);
-        let def_key = realized_ty_to_type_key(program, definition);
-        let def_ty_idx = reach
-            .static_type_map
-            .get(&def_key)
-            .map_or(unknown_ty_idx, |&i| {
-                u32::try_from(i).expect("type idx fits u32")
-            });
+        let def_ty_idx = lookup_template_ty(definition.as_ty_template());
         type_aliases.push(StaticTypeAliasDesc {
             pkg_idx: pkg_idx.raw(),
             name: td.name.as_str().to_owned(),
@@ -568,12 +557,8 @@ pub(crate) fn prepare_static_metadata(
             })
             .collect();
 
-        let rule_indices = reach
-            .interface_rules
-            .get(&tid)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-        let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::with_capacity(rule_indices.len());
+        let rule_indices = reach.interface_rules.get(&tid).into_iter().flatten();
+        let mut impl_rules: Vec<StaticImplRuleDesc> = Vec::new();
 
         for &rule_idx in rule_indices {
             let (owner_pkg_idx, rule) = &program.impl_rules[rule_idx];
@@ -631,9 +616,7 @@ pub(crate) fn prepare_static_metadata(
             let rule_frame_indices: Vec<u32> = (0..rule.generic_arity)
                 .map(|slot| {
                     let k = TypeKey::TypeArgRef(u32::try_from(slot).expect("slot fits u32"));
-                    reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-                        u32::try_from(i).expect("type idx fits u32")
-                    })
+                    type_idx_or(reach, &k, unknown_ty_idx)
                 })
                 .collect();
 
@@ -677,10 +660,11 @@ pub(crate) fn prepare_static_metadata(
             .map(|(n, _)| n.as_str().to_owned())
             .collect();
         let lookup_req_ty = |ty: &baml_bcu::mir::RuntimeTy| -> u32 {
-            let k = interface_req_ty_to_type_key(tid, iface, ty);
-            reach.static_type_map.get(&k).map_or(unknown_ty_idx, |&i| {
-                u32::try_from(i).expect("type idx fits u32")
-            })
+            type_idx_or(
+                reach,
+                &interface_req_ty_to_type_key(tid, iface, ty),
+                unknown_ty_idx,
+            )
         };
         let requires: Vec<StaticInterfaceBoundDesc> = iface
             .requires
@@ -719,22 +703,18 @@ pub(crate) fn prepare_static_metadata(
     // `ClosureObject::function` is always a real arena-resident descriptor carrying
     // exact `(type_arg_count, capture_count)` for GC tracing.
     for spec in &reach.funcs {
-        if !spec.is_closure {
+        if !spec.is_closure() {
             continue;
         }
         let Some(&tramp_cl_id) = trampolines.get(&spec.id) else {
             continue;
         };
         let entry_fn_ptr_idx = intern_fn_ptr(tramp_cl_id);
-        let mir_fn = spec.mir_func(program);
+        let mir_fn = spec.key.resolve(program);
         let capture_count = u32::try_from(spec.mir_body(program).captures.len())
             .expect("lambda capture_count fits u32");
         let type_arg_count = u32::try_from(spec.type_arity).expect("type_arity fits u32");
-        let root_fid = match &spec.key {
-            crate::reach::CompiledFuncKey::TopLevel(fid) => *fid,
-            crate::reach::CompiledFuncKey::Lambda { root, .. } => *root,
-        };
-        let (pkg_idx, _) = program.func(root_fid);
+        let (pkg_idx, _) = program.func(spec.key.root());
         let (docstring, params, ret_ty_idx, throws_ty_idx) = extract_sig(mir_fn);
         let idx = u32::try_from(functions.len()).expect("static func count fits u32");
         functions.push(StaticFuncDesc {
@@ -767,12 +747,9 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::Bytes => StaticTypeDesc::Bytes,
             TypeKey::Bigint => StaticTypeDesc::BigInt,
             TypeKey::Class(tid, args) => match class_idx.get(tid) {
-                Some(&ci) => StaticTypeDesc::Class(
-                    ci,
-                    args.iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
-                ),
+                Some(&ci) => {
+                    StaticTypeDesc::Class(ci, args.iter().map(|a| type_idx(reach, a)).collect())
+                }
                 None => StaticTypeDesc::Unknown,
             },
             TypeKey::Enum(tid) => match enum_idx.get(tid) {
@@ -786,17 +763,10 @@ pub(crate) fn prepare_static_metadata(
             TypeKey::Interface(tid, args, assoc) => match interface_idx.get(tid) {
                 Some(&ii) => StaticTypeDesc::Interface(
                     ii,
-                    args.iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
+                    args.iter().map(|a| type_idx(reach, a)).collect(),
                     assoc
                         .iter()
-                        .map(|(n, t)| {
-                            (
-                                n.clone(),
-                                u32::try_from(reach.type_index(t)).expect("type index fits u32"),
-                            )
-                        })
+                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
                         .collect(),
                 ),
                 None => StaticTypeDesc::Unknown,
@@ -805,28 +775,15 @@ pub(crate) fn prepare_static_metadata(
                 Some(&ai) => StaticTypeDesc::TypeAlias(ai),
                 None => StaticTypeDesc::Unknown,
             },
-            TypeKey::Array(inner) => StaticTypeDesc::Array(
-                u32::try_from(reach.type_index(inner)).expect("type index fits u32"),
-            ),
-            TypeKey::Map(k, v) => StaticTypeDesc::Map(
-                u32::try_from(reach.type_index(k)).expect("type index fits u32"),
-                u32::try_from(reach.type_index(v)).expect("type index fits u32"),
-            ),
-            TypeKey::Tuple(elems) => StaticTypeDesc::Tuple(
-                elems
-                    .iter()
-                    .map(|e| u32::try_from(reach.type_index(e)).expect("type index fits u32"))
-                    .collect(),
-            ),
-            TypeKey::Optional(inner) => StaticTypeDesc::Optional(
-                u32::try_from(reach.type_index(inner)).expect("type index fits u32"),
-            ),
-            TypeKey::Union(members) => StaticTypeDesc::Union(
-                members
-                    .iter()
-                    .map(|m| u32::try_from(reach.type_index(m)).expect("type index fits u32"))
-                    .collect(),
-            ),
+            TypeKey::Array(inner) => StaticTypeDesc::Array(type_idx(reach, inner)),
+            TypeKey::Map(k, v) => StaticTypeDesc::Map(type_idx(reach, k), type_idx(reach, v)),
+            TypeKey::Tuple(elems) => {
+                StaticTypeDesc::Tuple(elems.iter().map(|e| type_idx(reach, e)).collect())
+            }
+            TypeKey::Optional(inner) => StaticTypeDesc::Optional(type_idx(reach, inner)),
+            TypeKey::Union(members) => {
+                StaticTypeDesc::Union(members.iter().map(|m| type_idx(reach, m)).collect())
+            }
             TypeKey::LiteralInt(n) => StaticTypeDesc::LiteralInt(*n),
             TypeKey::LiteralBool(b) => StaticTypeDesc::LiteralBool(*b),
             TypeKey::LiteralString(s) => StaticTypeDesc::LiteralString(s.clone()),
@@ -837,17 +794,16 @@ pub(crate) fn prepare_static_metadata(
                     .iter()
                     .map(|(name, pty, mode)| StaticFnParamTypeDesc {
                         name: name.clone(),
-                        ty_idx: u32::try_from(reach.type_index(pty)).expect("type index fits u32"),
+                        ty_idx: type_idx(reach, pty),
                         mode: *mode,
                     })
                     .collect(),
-                ret: u32::try_from(reach.type_index(ret)).expect("type index fits u32"),
-                throws: u32::try_from(reach.type_index(throws)).expect("type index fits u32"),
+                ret: type_idx(reach, ret),
+                throws: type_idx(reach, throws),
             },
-            TypeKey::Future(ok, err) => StaticTypeDesc::Future(
-                u32::try_from(reach.type_index(ok)).expect("type index fits u32"),
-                u32::try_from(reach.type_index(err)).expect("type index fits u32"),
-            ),
+            TypeKey::Future(ok, err) => {
+                StaticTypeDesc::Future(type_idx(reach, ok), type_idx(reach, err))
+            }
             TypeKey::Resource => StaticTypeDesc::Resource,
             TypeKey::PromptAst => StaticTypeDesc::PromptAst,
             TypeKey::Unknown => StaticTypeDesc::Unknown,
@@ -862,20 +818,12 @@ pub(crate) fn prepare_static_metadata(
                 member,
             } => match interface_idx.get(iface) {
                 Some(&ii) => StaticTypeDesc::AssociatedTypeProjection {
-                    base: u32::try_from(reach.type_index(base)).expect("type index fits u32"),
+                    base: type_idx(reach, base),
                     iface_idx: ii,
-                    iface_args: iface_args
-                        .iter()
-                        .map(|a| u32::try_from(reach.type_index(a)).expect("type index fits u32"))
-                        .collect(),
+                    iface_args: iface_args.iter().map(|a| type_idx(reach, a)).collect(),
                     iface_assoc: iface_assoc
                         .iter()
-                        .map(|(n, t)| {
-                            (
-                                n.clone(),
-                                u32::try_from(reach.type_index(t)).expect("type index fits u32"),
-                            )
-                        })
+                        .map(|(n, t)| (n.clone(), type_idx(reach, t)))
                         .collect(),
                     member: member.clone(),
                 },
@@ -918,13 +866,15 @@ pub(crate) fn prepare_static_metadata(
 
     let mut well_known = StaticWellKnown::default();
     for wk in WellKnownClass::ALL {
-        well_known.classes[wk.index()] = reach.well_known.classes[wk.index()]
+        well_known.classes[wk.index()] = reach
+            .lang
+            .class(wk)
             .and_then(|tid| class_idx.get(&tid).copied())
             .unwrap_or(STATIC_WELL_KNOWN_NONE);
     }
     well_known.ordering_enum = reach
-        .well_known
-        .ordering_enum
+        .lang
+        .well_known(WellKnownType::OrderingEnum)
         .and_then(|tid| enum_idx.get(&tid).copied());
 
     let meta = StaticProgramMetadata {
@@ -1372,8 +1322,8 @@ fn emit_export_table<M: Module>(
                 )?;
             }
 
-            let compiled_func_id = reach.top_level_funcs[&fid];
-            let tramp = symbols.trampolines[&compiled_func_id];
+            let tramp =
+                symbols.trampolines[&reach.compiled_func_id(fid).expect("exports are compiled")];
             fw.write_func_ptr(base + EXPORTED_FUNC_TRAMPOLINE_OFFSET, tramp);
 
             if let Some(sig) = &lf.body.signature {
@@ -1394,9 +1344,8 @@ fn emit_export_table<M: Module>(
                         let pty_key = sig
                             .param_types
                             .get(p_idx)
-                            .map_or(TypeKey::Unknown, |t| template_to_type_key(program, t));
-                        let pty_idx = u32::try_from(reach.type_index(&pty_key))
-                            .expect("param type index fits u32");
+                            .map_or(TypeKey::Unknown, template_to_type_key);
+                        let pty_idx = type_idx(reach, &pty_key);
                         patches.push(PendingExportPatch {
                             target_data: p_did,
                             target_offset: i64::try_from(pbase + EXPORTED_PARAM_TY_OFFSET)
@@ -1411,9 +1360,8 @@ fn emit_export_table<M: Module>(
                     fw.write_usize(base + EXPORTED_FUNC_PARAM_COUNT_OFFSET, param_count);
                 }
 
-                let ret_key = template_to_type_key(program, &sig.return_type);
-                let ret_idx =
-                    u32::try_from(reach.type_index(&ret_key)).expect("return type index fits u32");
+                let ret_key = template_to_type_key(&sig.return_type);
+                let ret_idx = type_idx(reach, &ret_key);
                 patches.push(PendingExportPatch {
                     target_data: funcs_did,
                     target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
@@ -1421,8 +1369,7 @@ fn emit_export_table<M: Module>(
                     type_idx: ret_idx,
                 });
             } else {
-                let unknown_idx = u32::try_from(reach.type_index(&TypeKey::Unknown))
-                    .expect("type index fits u32");
+                let unknown_idx = type_idx(reach, &TypeKey::Unknown);
                 patches.push(PendingExportPatch {
                     target_data: funcs_did,
                     target_offset: i64::try_from(base + EXPORTED_FUNC_RETURN_TY_OFFSET)
@@ -1449,7 +1396,7 @@ fn emit_export_table<M: Module>(
                 LocalTypeDecl::Interface(_) => TypeKey::Interface(tid, Vec::new(), Vec::new()),
                 LocalTypeDecl::RecursiveTypeAlias { .. } => TypeKey::TypeAlias(tid),
             };
-            let ty_idx = u32::try_from(*reach.static_type_map.get(&key)?).ok()?;
+            let ty_idx = u32::try_from(reach.static_types.get(&key)?).ok()?;
             Some((td.name.to_string(), ty_idx))
         })
         .collect();
@@ -1494,9 +1441,8 @@ fn emit_export_table<M: Module>(
                 lg.name.as_str(),
             )?;
             gw.write_usize(base + EXPORTED_GLOBAL_SLOT_INDEX_OFFSET, gid.as_usize());
-            let gty_key = runtime_ty_to_type_key(program, &lg.ty);
-            let gty_idx =
-                u32::try_from(reach.type_index(&gty_key)).expect("global type index fits u32");
+            let gty_key = runtime_ty_to_type_key(&lg.ty);
+            let gty_idx = type_idx(reach, &gty_key);
             patches.push(PendingExportPatch {
                 target_data: globals_did,
                 target_offset: i64::try_from(base + EXPORTED_GLOBAL_TY_OFFSET)
