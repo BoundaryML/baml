@@ -70,6 +70,16 @@ use crate::{
     symbols::{CompiledSymbols, internal_baml_sig, trampoline_sig},
 };
 
+/// An ABI offset or size as a CLIF memory offset.
+pub(crate) fn off(x: impl TryInto<i32, Error: std::fmt::Debug>) -> i32 {
+    x.try_into().unwrap()
+}
+
+/// An ABI offset, size or constant as a CLIF `i64` immediate.
+pub(crate) fn imm(x: impl TryInto<i64, Error: std::fmt::Debug>) -> i64 {
+    x.try_into().unwrap()
+}
+
 /// Where a heap op checks for a pending exception relative to boxing its result.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ExcCheck {
@@ -346,7 +356,7 @@ mod gc_guard {
         InstBuilder, IntCC, MemFlagsData, OBJECT_HEADER_LAYOUT_OFFSET,
         OS_WORKER_CARD_TABLE_BIAS_OFFSET, ObjectLayout, PREPARED_CALL_ARGS_SIZE, StackSlotData,
         StackSlotKind, TYPE_ID_MASK, TruncatedTypeTag, VALUE_HEADER_OFFSET, VALUE_PAYLOAD_OFFSET,
-        VALUE_SIZE, Variable, ir, types,
+        VALUE_SIZE, Variable, imm, ir, off, types,
     };
 
     /// Zero-cost newtype wrapping a GC-tracked 16-byte `Value` (`types::I128`).
@@ -465,13 +475,13 @@ mod gc_guard {
             types::I64,
             mem,
             base,
-            byte_offset + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+            byte_offset + off(VALUE_HEADER_OFFSET),
         );
         let p = builder.ins().load(
             types::I64,
             mem,
             base,
-            byte_offset + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+            byte_offset + off(VALUE_PAYLOAD_OFFSET),
         );
         pack_val(builder, h, p)
     }
@@ -482,13 +492,10 @@ mod gc_guard {
         let mem = MemFlagsData::trusted();
         builder
             .ins()
-            .store(mem, zero, addr, i32::try_from(VALUE_HEADER_OFFSET).unwrap());
-        builder.ins().store(
-            mem,
-            zero,
-            addr,
-            i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-        );
+            .store(mem, zero, addr, off(VALUE_HEADER_OFFSET));
+        builder
+            .ins()
+            .store(mem, zero, addr, off(VALUE_PAYLOAD_OFFSET));
     }
 
     #[inline]
@@ -500,18 +507,12 @@ mod gc_guard {
     ) {
         let (h, p) = builder.ins().isplit(val.0);
         let mem = MemFlagsData::trusted();
-        builder.ins().store(
-            mem,
-            h,
-            base,
-            byte_offset + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-        );
-        builder.ins().store(
-            mem,
-            p,
-            base,
-            byte_offset + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-        );
+        builder
+            .ins()
+            .store(mem, h, base, byte_offset + off(VALUE_HEADER_OFFSET));
+        builder
+            .ins()
+            .store(mem, p, base, byte_offset + off(VALUE_PAYLOAD_OFFSET));
     }
 
     fn expand_rt_args(builder: &mut FunctionBuilder<'_>, args: &[RtArg<'_>]) -> Vec<ir::Value> {
@@ -778,50 +779,28 @@ mod gc_guard {
         builder.ins().brif(is_done, done_load_bb, &[], call_bb, &[]);
 
         builder.switch_to_block(done_load_bb);
-        let done_val = load_value_at(
-            builder,
-            step_addr,
-            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
-        );
+        let done_val = load_value_at(builder, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
         builder.ins().jump(done_bb, &[done_val.as_block_arg()]);
 
         builder.switch_to_block(call_bb);
-        let state_val = load_value_at(
-            builder,
-            step_addr,
-            i32::try_from(HOOK_STEP_STATE_OR_RESULT_OFFSET).unwrap(),
-        );
-        let roots_val = load_value_at(
-            builder,
-            step_addr,
-            i32::try_from(HOOK_STEP_ROOTS_OFFSET).unwrap(),
-        );
-        let fn_ptr = builder.ins().load(
-            types::I64,
-            mem,
-            step_addr,
-            i32::try_from(HOOK_STEP_FN_PTR_OFFSET).unwrap(),
-        );
-        let argc = builder.ins().load(
-            types::I64,
-            mem,
-            step_addr,
-            i32::try_from(HOOK_STEP_ARGC_OFFSET).unwrap(),
-        );
+        let state_val = load_value_at(builder, step_addr, off(HOOK_STEP_STATE_OR_RESULT_OFFSET));
+        let roots_val = load_value_at(builder, step_addr, off(HOOK_STEP_ROOTS_OFFSET));
+        let fn_ptr = builder
+            .ins()
+            .load(types::I64, mem, step_addr, off(HOOK_STEP_FN_PTR_OFFSET));
+        let argc = builder
+            .ins()
+            .load(types::I64, mem, step_addr, off(HOOK_STEP_ARGC_OFFSET));
         let args_ptr = builder
             .ins()
-            .iadd_imm_s(step_addr, i64::try_from(HOOK_STEP_ARGS_OFFSET).unwrap());
+            .iadd_imm_s(step_addr, imm(HOOK_STEP_ARGS_OFFSET));
         let ntypeargs = builder.ins().load(
             types::I64,
             mem,
             step_addr,
-            i32::try_from(HOOK_STEP_TYPE_ARG_COUNT_OFFSET).unwrap(),
+            off(HOOK_STEP_TYPE_ARG_COUNT_OFFSET),
         );
-        let type_args_arr = load_value_at(
-            builder,
-            step_addr,
-            i32::try_from(HOOK_STEP_TYPE_ARGS_ARR_OFFSET).unwrap(),
-        );
+        let type_args_arr = load_value_at(builder, step_addr, off(HOOK_STEP_TYPE_ARGS_ARR_OFFSET));
         let has_ta = builder.ins().icmp_imm_s(IntCC::NotEqual, ntypeargs, 0);
         let zero = builder.ins().iconst(types::I64, 0);
         builder
@@ -830,16 +809,12 @@ mod gc_guard {
 
         builder.switch_to_block(ta_load_bb);
         let (_, ta_arr_ptr) = builder.ins().isplit(type_args_arr.0);
-        let ta_storage = builder.ins().load(
-            types::I64,
-            mem,
-            ta_arr_ptr,
-            i32::try_from(ARRAY_PTR_OFFSET).unwrap(),
-        );
-        let ta_data = builder.ins().iadd_imm_s(
-            ta_storage,
-            i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
-        );
+        let ta_storage = builder
+            .ins()
+            .load(types::I64, mem, ta_arr_ptr, off(ARRAY_PTR_OFFSET));
+        let ta_data = builder
+            .ins()
+            .iadd_imm_s(ta_storage, imm(ARRAY_STORAGE_DATA_OFFSET));
         builder.ins().jump(ta_merge_bb, &[ta_data.into()]);
 
         builder.switch_to_block(ta_merge_bb);
@@ -988,16 +963,11 @@ mod gc_guard {
         pub(super) fn emit_card_mark(&mut self, slot_addr: ir::Value) {
             let mem = MemFlagsData::trusted();
             let m = self.mutator();
-            let ct_bias = self.builder.ins().load(
-                types::I64,
-                mem,
-                m,
-                i32::try_from(OS_WORKER_CARD_TABLE_BIAS_OFFSET).unwrap(),
-            );
-            let card_idx = self
-                .builder
-                .ins()
-                .ushr_imm_s(slot_addr, i64::try_from(CARD_SHIFT).unwrap());
+            let ct_bias =
+                self.builder
+                    .ins()
+                    .load(types::I64, mem, m, off(OS_WORKER_CARD_TABLE_BIAS_OFFSET));
+            let card_idx = self.builder.ins().ushr_imm_s(slot_addr, imm(CARD_SHIFT));
             let card_ptr = self.builder.ins().iadd(ct_bias, card_idx);
             let cur = self.builder.ins().load(types::I8, mem, card_ptr, 0);
             let is_dirty = self.builder.ins().icmp_imm_s(IntCC::Equal, cur, 0);
@@ -1023,10 +993,7 @@ mod gc_guard {
             ptr: ir::Value,
             layout: ObjectLayout,
         ) -> ir::Value {
-            let tid = self
-                .builder
-                .ins()
-                .band_imm_u(hdr, i64::try_from(TYPE_ID_MASK).unwrap());
+            let tid = self.builder.ins().band_imm_u(hdr, imm(TYPE_ID_MASK));
             let is_obj = self.builder.ins().icmp_imm_s(
                 IntCC::UnsignedGreaterThan,
                 tid,
@@ -1045,7 +1012,7 @@ mod gc_guard {
                 types::I8,
                 MemFlagsData::trusted(),
                 ptr,
-                i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
+                off(OBJECT_HEADER_LAYOUT_OFFSET),
             );
             let matched =
                 self.builder
@@ -1815,7 +1782,7 @@ impl<'a> FuncLowerer<'a, '_> {
             self.builder.declare_var_needs_stack_map(hvar);
             let prev = self.no_safepoint(|ns| {
                 let m = ns.mutator();
-                ns.load_value_at(m, i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap())
+                ns.load_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET))
             });
             self.def_gc_var(hvar, prev);
             self.saved_handling_ctx_var = Some(hvar);
@@ -1879,12 +1846,10 @@ impl<'a> FuncLowerer<'a, '_> {
     fn emit_prologue_safepoint_check(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
-        let limit = self.builder.ins().load(
-            types::I64,
-            mem,
-            w,
-            i32::try_from(OS_WORKER_STACK_LIMIT_OFFSET).unwrap(),
-        );
+        let limit = self
+            .builder
+            .ins()
+            .load(types::I64, mem, w, off(OS_WORKER_STACK_LIMIT_OFFSET));
         let fp = self.builder.ins().get_frame_pointer(types::I64);
         let tripped = self.builder.ins().icmp(IntCC::UnsignedLessThan, fp, limit);
 
@@ -1926,12 +1891,10 @@ impl<'a> FuncLowerer<'a, '_> {
     fn emit_backedge_safepoint_poll(&mut self) {
         let mem = MemFlagsData::trusted();
         let w = self.mutator();
-        let limit = self.builder.ins().load(
-            types::I64,
-            mem,
-            w,
-            i32::try_from(OS_WORKER_STACK_LIMIT_OFFSET).unwrap(),
-        );
+        let limit = self
+            .builder
+            .ins()
+            .load(types::I64, mem, w, off(OS_WORKER_STACK_LIMIT_OFFSET));
         let poisoned = self
             .builder
             .ins()
@@ -2027,7 +1990,7 @@ impl<'a> FuncLowerer<'a, '_> {
     /// its landing locals and clearing the exception flag) or returns early.
     fn emit_exception_check(&mut self, unwind_block: Option<ValidUnwindTarget>) {
         let mem = MemFlagsData::trusted();
-        let exc_off = i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap();
+        let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
         let m = self.mutator();
         let has_exc = self.builder.ins().load(types::I64, mem, m, exc_off);
         let is_exc = self.builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
@@ -2091,11 +2054,7 @@ impl<'a> FuncLowerer<'a, '_> {
         };
         self.no_safepoint(|ns| {
             let m = ns.mutator();
-            ns.store_value_at(
-                m,
-                i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
-                desired,
-            );
+            ns.store_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET), desired);
         });
     }
 
@@ -2107,11 +2066,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let saved = self.use_gc_var(saved_var);
         self.no_safepoint(|ns| {
             let m = ns.mutator();
-            ns.store_value_at(
-                m,
-                i32::try_from(OS_WORKER_HANDLING_CTX_OFFSET).unwrap(),
-                saved,
-            );
+            ns.store_value_at(m, off(OS_WORKER_HANDLING_CTX_OFFSET), saved);
         });
     }
 
@@ -2120,10 +2075,8 @@ impl<'a> FuncLowerer<'a, '_> {
         if let Some(handler) = unwind_block {
             let (err_val, ctx_val) = self.no_safepoint(|ns| {
                 let m = ns.mutator();
-                let err_val =
-                    ns.load_value_at(m, i32::try_from(OS_WORKER_THROWN_VALUE_OFFSET).unwrap());
-                let ctx_val =
-                    ns.load_value_at(m, i32::try_from(OS_WORKER_THROWN_CONTEXT_OFFSET).unwrap());
+                let err_val = ns.load_value_at(m, off(OS_WORKER_THROWN_VALUE_OFFSET));
+                let ctx_val = ns.load_value_at(m, off(OS_WORKER_THROWN_CONTEXT_OFFSET));
                 (err_val, ctx_val)
             });
             self.write_local_boxed(handler.landing.error_local, err_val);
@@ -2134,23 +2087,11 @@ impl<'a> FuncLowerer<'a, '_> {
             self.no_safepoint(|ns| {
                 let mem = MemFlagsData::trusted();
                 let m = ns.mutator();
-                ns.store_value_at(
-                    m,
-                    i32::try_from(OS_WORKER_THROWN_VALUE_OFFSET).unwrap(),
-                    null,
-                );
-                ns.store_value_at(
-                    m,
-                    i32::try_from(OS_WORKER_THROWN_CONTEXT_OFFSET).unwrap(),
-                    null,
-                );
+                ns.store_value_at(m, off(OS_WORKER_THROWN_VALUE_OFFSET), null);
+                ns.store_value_at(m, off(OS_WORKER_THROWN_CONTEXT_OFFSET), null);
                 let zero = ns.ins().iconst(types::I64, 0);
-                ns.ins().store(
-                    mem,
-                    zero,
-                    m,
-                    i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap(),
-                );
+                ns.ins()
+                    .store(mem, zero, m, off(OS_WORKER_HAS_EXCEPTION_OFFSET));
                 ns.ins().jump(target_bb, &[]);
             });
         } else {
@@ -2192,7 +2133,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     let cell_val = self.read_local_boxed(*local);
                     self.no_safepoint(|ns| {
                         let (_, cell_ptr) = ns.unpack_val(cell_val);
-                        ns.load_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
+                        ns.load_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET))
                     })
                 } else {
                     self.null_val()
@@ -2209,12 +2150,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.no_safepoint(|ns| {
                     let mem = MemFlagsData::trusted();
                     let m = ns.mutator();
-                    let globals_ptr = ns.ins().load(
-                        types::I64,
-                        mem,
-                        m,
-                        i32::try_from(OS_WORKER_GLOBALS_PTR_OFFSET).unwrap(),
-                    );
+                    let globals_ptr =
+                        ns.ins()
+                            .load(types::I64, mem, m, off(OS_WORKER_GLOBALS_PTR_OFFSET));
                     ns.store_value_atomic_global(globals_ptr, slot_off, val);
                 });
             }
@@ -2475,12 +2413,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 Ok(self.no_safepoint(|ns| {
                     let mem = MemFlagsData::trusted();
                     let m = ns.mutator();
-                    let globals_ptr = ns.ins().load(
-                        types::I64,
-                        mem,
-                        m,
-                        i32::try_from(OS_WORKER_GLOBALS_PTR_OFFSET).unwrap(),
-                    );
+                    let globals_ptr =
+                        ns.ins()
+                            .load(types::I64, mem, m, off(OS_WORKER_GLOBALS_PTR_OFFSET));
                     ns.load_value_atomic(globals_ptr, slot_off)
                 }))
             }
@@ -2527,18 +2462,12 @@ impl<'a> FuncLowerer<'a, '_> {
                     if let LocalTypeDecl::Class(cls) = &self.program.type_def(*cid).1.decl {
                         let slot = (cls.generic_param_count as usize) + field;
                         let off = INSTANCE_SLOTS_OFFSET + slot * VALUE_SIZE;
-                        return self
-                            .builder
-                            .ins()
-                            .iconst(types::I64, i64::try_from(off).unwrap());
+                        return self.builder.ins().iconst(types::I64, imm(off));
                     }
                 }
                 RuntimeTy::Tuple(_) => {
                     let off = TUPLE_DATA_OFFSET + field * TUPLE_SLOT_SIZE + TUPLE_SLOT_VALUE_OFFSET;
-                    return self
-                        .builder
-                        .ins()
-                        .iconst(types::I64, i64::try_from(off).unwrap());
+                    return self.builder.ins().iconst(types::I64, imm(off));
                 }
                 _ => {}
             }
@@ -2558,20 +2487,13 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.switch_to_block(inst_bb);
             let mem = MemFlagsData::trusted();
-            let gcount16 = ns.ins().load(
-                types::I16,
-                mem,
-                ptr,
-                i32::try_from(INSTANCE_TYPE_ARGS_OFFSET).unwrap(),
-            );
+            let gcount16 = ns
+                .ins()
+                .load(types::I16, mem, ptr, off(INSTANCE_TYPE_ARGS_OFFSET));
             let gcount = ns.ins().uextend(types::I64, gcount16);
-            let slot = ns.ins().iadd_imm_s(gcount, i64::try_from(field).unwrap());
-            let slot_bytes = ns
-                .ins()
-                .imul_imm_s(slot, i64::try_from(VALUE_SIZE).unwrap());
-            let inst_off = ns
-                .ins()
-                .iadd_imm_s(slot_bytes, i64::try_from(INSTANCE_SLOTS_OFFSET).unwrap());
+            let slot = ns.ins().iadd_imm_s(gcount, imm(field));
+            let slot_bytes = ns.ins().imul_imm_s(slot, imm(VALUE_SIZE));
+            let inst_off = ns.ins().iadd_imm_s(slot_bytes, imm(INSTANCE_SLOTS_OFFSET));
             ns.ins().jump(merge_bb, &[inst_off.into()]);
 
             ns.switch_to_block(other_bb);
@@ -2614,26 +2536,17 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cell_val = self.read_local_boxed(l);
                 Ok(self.no_safepoint(|ns| {
                     let (_, ptr) = ns.unpack_val(cell_val);
-                    ns.load_value_atomic(ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
+                    ns.load_value_atomic(ptr, off(CELL_VALUE_OFFSET))
                 }))
             }
             CellId::Capture(idx) => {
-                let Some(cvar) = self.closure_var else {
-                    return Err(self.unsupported(
-                        "CellId::Capture",
-                        "capture cell read in non-closure function",
-                    ));
-                };
-                let off = i32::try_from(
-                    CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE,
-                )
-                .unwrap();
+                let (cvar, cap_off) = self.capture_slot(idx, "read")?;
                 Ok(self.no_safepoint(|ns| {
                     let clo_ptr = ns.use_var(cvar);
-                    let cell_ptr = ns
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), clo_ptr, off);
-                    ns.load_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap())
+                    let cell_ptr =
+                        ns.ins()
+                            .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
+                    ns.load_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET))
                 }))
             }
         }
@@ -2645,47 +2558,45 @@ impl<'a> FuncLowerer<'a, '_> {
                 let cell_val = self.read_local_boxed(l);
                 self.no_safepoint(|ns| {
                     let (_, ptr) = ns.unpack_val(cell_val);
-                    ns.store_value_atomic(ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap(), val);
+                    ns.store_value_atomic(ptr, off(CELL_VALUE_OFFSET), val);
                 });
                 Ok(())
             }
             CellId::Capture(idx) => {
-                let Some(cvar) = self.closure_var else {
-                    return Err(self.unsupported(
-                        "CellId::Capture",
-                        "capture cell write in non-closure function",
-                    ));
-                };
-                let off = i32::try_from(
-                    CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE,
-                )
-                .unwrap();
+                let (cvar, cap_off) = self.capture_slot(idx, "write")?;
                 self.no_safepoint(|ns| {
                     let clo_ptr = ns.use_var(cvar);
-                    let cell_ptr = ns
-                        .ins()
-                        .load(types::I64, MemFlagsData::trusted(), clo_ptr, off);
-                    ns.store_value_atomic(cell_ptr, i32::try_from(CELL_VALUE_OFFSET).unwrap(), val);
+                    let cell_ptr =
+                        ns.ins()
+                            .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
+                    ns.store_value_atomic(cell_ptr, off(CELL_VALUE_OFFSET), val);
                 });
                 Ok(())
             }
         }
     }
 
-    fn read_capture(&mut self, idx: usize) -> Result<GcVal, UnsupportedMir> {
-        let Some(cvar) = self.closure_var else {
-            return Err(self.unsupported(
+    /// The closure variable and the byte offset of capture `idx` in the closure object.
+    fn capture_slot(&self, idx: usize, access: &str) -> Result<(Variable, i32), UnsupportedMir> {
+        let cvar = self.closure_var.ok_or_else(|| {
+            self.unsupported(
                 "CellId::Capture",
-                "capture cell read in non-closure function",
-            ));
-        };
-        let off = i32::try_from(CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE)
-            .unwrap();
+                format!("capture cell {access} in non-closure function"),
+            )
+        })?;
+        Ok((
+            cvar,
+            off(CLOSURE_CAPTURES_OFFSET + (self.spec.type_arity + idx) * WORD_SIZE),
+        ))
+    }
+
+    fn read_capture(&mut self, idx: usize) -> Result<GcVal, UnsupportedMir> {
+        let (cvar, cap_off) = self.capture_slot(idx, "read")?;
         Ok(self.no_safepoint(|ns| {
             let clo_ptr = ns.use_var(cvar);
             let cell_ptr = ns
                 .ins()
-                .load(types::I64, MemFlagsData::trusted(), clo_ptr, off);
+                .load(types::I64, MemFlagsData::trusted(), clo_ptr, cap_off);
             let h = ns.ins().iconst(types::I64, i64::from(TAG_OBJ_CELL.raw()));
             ns.pack_val(h, cell_ptr)
         }))
@@ -2753,7 +2664,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     types::I8,
                     MemFlagsData::trusted(),
                     ap,
-                    i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
+                    off(OBJECT_HEADER_LAYOUT_OFFSET),
                 );
                 ns.ins()
                     .icmp_imm_s(IntCC::Equal, layout, i64::from(ObjectLayout::Array as u8))
@@ -2773,9 +2684,7 @@ impl<'a> FuncLowerer<'a, '_> {
             // Wait-free 128-bit snapshot of `(len, storage_ptr)` + fence (matches
             // `bex2_scheduler::snapshot_array_len_and_storage`).
             ns.switch_to_block(bounds_bb);
-            let len_ptr_addr = ns
-                .ins()
-                .iadd_imm_s(ap, i64::try_from(ARRAY_LEN_OFFSET).unwrap());
+            let len_ptr_addr = ns.ins().iadd_imm_s(ap, imm(ARRAY_LEN_OFFSET));
             let raw_lp = ns.ins().atomic_load(
                 types::I128,
                 MemFlagsData::trusted().with_relaxed(true),
@@ -2789,10 +2698,9 @@ impl<'a> FuncLowerer<'a, '_> {
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             ns.switch_to_block(load_bb);
             let byte_off = ns.ins().ishl_imm_u(idx_i64, 4);
-            let elem_base = ns.ins().iadd_imm_s(
-                storage_ptr,
-                i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
-            );
+            let elem_base = ns
+                .ins()
+                .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
             let elem_addr = ns.ins().iadd(elem_base, byte_off);
             let fast_val = ns.load_value_atomic(elem_addr, 0);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
@@ -2838,9 +2746,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
-            let len_ptr_addr = ns
-                .ins()
-                .iadd_imm_s(ap, i64::try_from(ARRAY_LEN_OFFSET).unwrap());
+            let len_ptr_addr = ns.ins().iadd_imm_s(ap, imm(ARRAY_LEN_OFFSET));
             let raw_lp = ns.ins().atomic_load(
                 types::I128,
                 MemFlagsData::trusted().with_relaxed(true),
@@ -2860,10 +2766,9 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.switch_to_block(load_bb);
             let byte_off = ns.ins().ishl_imm_u(resolved, 4);
-            let elem_base = ns.ins().iadd_imm_s(
-                storage_ptr,
-                i64::try_from(ARRAY_STORAGE_DATA_OFFSET).unwrap(),
-            );
+            let elem_base = ns
+                .ins()
+                .iadd_imm_s(storage_ptr, imm(ARRAY_STORAGE_DATA_OFFSET));
             let elem_addr = ns.ins().iadd(elem_base, byte_off);
             let fast_val = ns.load_value_atomic(elem_addr, 0);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
@@ -2967,7 +2872,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let v = self.read_place(place, unwind)?;
                 let is_om = self.no_safepoint(|ns| {
                     let (h, _) = ns.unpack_val(v);
-                    let tid = ns.ins().band_imm_u(h, i64::try_from(TYPE_ID_MASK).unwrap());
+                    let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
                     ns.ins().icmp_imm_s(
                         IntCC::Equal,
                         tid,
@@ -3011,7 +2916,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         types::I32,
                         MemFlagsData::trusted(),
                         ptr,
-                        i32::try_from(ENUM_VARIANT_INDEX_OFFSET).unwrap(),
+                        off(ENUM_VARIANT_INDEX_OFFSET),
                     );
                     ns.ins().uextend(types::I64, disc32)
                 });
@@ -3074,7 +2979,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 let v = self.read_place(place, unwind)?;
                 let is_om = self.no_safepoint(|ns| {
                     let (h, _) = ns.unpack_val(v);
-                    let tid = ns.ins().band_imm_u(h, i64::try_from(TYPE_ID_MASK).unwrap());
+                    let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
                     ns.ins().icmp_imm_s(
                         IntCC::Equal,
                         tid,
@@ -3208,7 +3113,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         types::I32,
                         MemFlagsData::trusted(),
                         ptr,
-                        i32::try_from(ENUM_VARIANT_INDEX_OFFSET).unwrap(),
+                        off(ENUM_VARIANT_INDEX_OFFSET),
                     );
                     ns.ins().uextend(types::I64, disc32)
                 });
@@ -3735,18 +3640,15 @@ impl<'a> FuncLowerer<'a, '_> {
                         types::I64,
                         mem,
                         m,
-                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+                        off(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
                     );
                     let limit_ptr = self.builder.ins().load(
                         types::I64,
                         mem,
                         m,
-                        i32::try_from(OS_WORKER_ALLOCATION_LIMIT_OFFSET).unwrap(),
+                        off(OS_WORKER_ALLOCATION_LIMIT_OFFSET),
                     );
-                    let alloc_sz_val = self
-                        .builder
-                        .ins()
-                        .iconst(types::I64, i64::try_from(alloc_size).unwrap());
+                    let alloc_sz_val = self.builder.ins().iconst(types::I64, imm(alloc_size));
                     let rem = self.builder.ins().isub(limit_ptr, cur_ptr);
                     let fits = self.builder.ins().icmp(
                         IntCC::UnsignedGreaterThanOrEqual,
@@ -3768,7 +3670,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         mem,
                         next_ptr,
                         m,
-                        i32::try_from(OS_WORKER_ALLOCATION_CURSOR_OFFSET).unwrap(),
+                        off(OS_WORKER_ALLOCATION_CURSOR_OFFSET),
                     );
                     self.builder.ins().jump(done_bb, &[cur_ptr.into()]);
 
@@ -3808,20 +3710,17 @@ impl<'a> FuncLowerer<'a, '_> {
                         mem,
                         type_tag_val,
                         raw_ptr,
-                        i32::try_from(INSTANCE_TYPE_TAG_OFFSET).unwrap(),
+                        off(INSTANCE_TYPE_TAG_OFFSET),
                     );
-                    self.builder.ins().store(
-                        mem,
-                        class_ptr,
-                        raw_ptr,
-                        i32::try_from(INSTANCE_CLASS_OFFSET).unwrap(),
-                    );
+                    self.builder
+                        .ins()
+                        .store(mem, class_ptr, raw_ptr, off(INSTANCE_CLASS_OFFSET));
                     let zero_id = self.builder.ins().iconst(types::I64, 0);
                     self.builder.ins().store(
                         mem,
                         zero_id,
                         raw_ptr,
-                        i32::try_from(INSTANCE_IDENTITY_ID_OFFSET).unwrap(),
+                        off(INSTANCE_IDENTITY_ID_OFFSET),
                     );
 
                     #[allow(clippy::cast_possible_wrap)]
@@ -3850,8 +3749,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             (0..field_count).map(|fi| eval_fields.get(fi).copied().unwrap_or(null)),
                         );
                     for (slot_idx, slot_val) in slots.enumerate() {
-                        let off =
-                            i32::try_from(INSTANCE_SLOTS_OFFSET + slot_idx * VALUE_SIZE).unwrap();
+                        let off = off(INSTANCE_SLOTS_OFFSET + slot_idx * VALUE_SIZE);
                         if let Some(ptr) = nursery_ptr {
                             ns.store_fresh_nursery_slot(ptr, off, slot_val);
                         } else {
@@ -4280,7 +4178,7 @@ impl<'a> FuncLowerer<'a, '_> {
         // cells, instances, etc.) to leaf non-allocating `baml_rt_is_truthy`.
         let (obj_bb, merge_bb) = self.no_safepoint(|ns| {
             let (h, p) = ns.unpack_val(val);
-            let tid = ns.ins().band_imm_u(h, i64::try_from(TYPE_ID_MASK).unwrap());
+            let tid = ns.ins().band_imm_u(h, imm(TYPE_ID_MASK));
 
             let falsy_bb = ns.create_block();
             let chk_scalar_bb = ns.create_block();
@@ -4446,9 +4344,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.no_safepoint(|ns| {
             let (hdr, ptr) = ns.unpack_val(val);
-            let tid = ns
-                .ins()
-                .band_imm_u(hdr, i64::try_from(TYPE_ID_MASK).unwrap());
+            let tid = ns.ins().band_imm_u(hdr, imm(TYPE_ID_MASK));
 
             let is_obj = ns.ins().icmp_imm_s(
                 IntCC::UnsignedGreaterThan,
@@ -4484,12 +4380,9 @@ impl<'a> FuncLowerer<'a, '_> {
             // Heap object: inspect `ObjectHeader::layout` at `[ptr + 0]`.
             ns.switch_to_block(obj_bb);
             let mem = MemFlagsData::trusted();
-            let layout = ns.ins().load(
-                types::I8,
-                mem,
-                ptr,
-                i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
-            );
+            let layout = ns
+                .ins()
+                .load(types::I8, mem, ptr, off(OBJECT_HEADER_LAYOUT_OFFSET));
             let is_inst = ns.ins().icmp_imm_s(
                 IntCC::Equal,
                 layout,
@@ -4505,12 +4398,9 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Instance / RustInstance: read `type_tag` directly at offset +8 (zero class deref).
             ns.switch_to_block(inst_bb);
-            let raw_tag = ns.ins().load(
-                types::I64,
-                mem,
-                ptr,
-                i32::try_from(INSTANCE_TYPE_TAG_OFFSET).unwrap(),
-            );
+            let raw_tag = ns
+                .ins()
+                .load(types::I64, mem, ptr, off(INSTANCE_TYPE_TAG_OFFSET));
             let is_anon = ns.ins().icmp_imm_s(IntCC::Equal, raw_tag, 0);
             let unknown_tag = ns.ins().iconst(types::I64, typetag::UNKNOWN);
             let cls_tag = ns.ins().select(is_anon, unknown_tag, raw_tag);
@@ -4627,9 +4517,7 @@ impl<'a> FuncLowerer<'a, '_> {
                     };
                     return Ok(self.no_safepoint(|ns| {
                         let (vh, _) = ns.unpack_val(val);
-                        let tid = ns
-                            .ins()
-                            .band_imm_u(vh, i64::try_from(TYPE_ID_MASK).unwrap());
+                        let tid = ns.ins().band_imm_u(vh, imm(TYPE_ID_MASK));
                         ns.ins().icmp_imm_s(IntCC::Equal, tid, i64::from(expected))
                     }));
                 }
@@ -4665,12 +4553,9 @@ impl<'a> FuncLowerer<'a, '_> {
         let (str_bb, merge_bb) = self.no_safepoint(|ns| {
             let (_hdr, ptr) = ns.unpack_val(val);
             let mem = MemFlagsData::trusted();
-            let layout = ns.ins().load(
-                types::I8,
-                mem,
-                ptr,
-                i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
-            );
+            let layout = ns
+                .ins()
+                .load(types::I8, mem, ptr, off(OBJECT_HEADER_LAYOUT_OFFSET));
 
             let arr_bb = ns.create_block();
             let map_check_bb = ns.create_block();
@@ -4689,12 +4574,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_arr, arr_bb, &[], map_check_bb, &[]);
 
             ns.switch_to_block(arr_bb);
-            let l = ns.ins().load(
-                types::I64,
-                mem,
-                ptr,
-                i32::try_from(ARRAY_LEN_OFFSET).unwrap(),
-            );
+            let l = ns.ins().load(types::I64, mem, ptr, off(ARRAY_LEN_OFFSET));
             ns.ins().jump(merge_bb, &[l.into()]);
 
             ns.switch_to_block(map_check_bb);
@@ -4704,9 +4584,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_map, map_bb, &[], tup_check_bb, &[]);
 
             ns.switch_to_block(map_bb);
-            let l32 = ns
-                .ins()
-                .load(types::I32, mem, ptr, i32::try_from(MAP_LEN_OFFSET).unwrap());
+            let l32 = ns.ins().load(types::I32, mem, ptr, off(MAP_LEN_OFFSET));
             let l = ns.ins().uextend(types::I64, l32);
             ns.ins().jump(merge_bb, &[l.into()]);
 
@@ -4717,12 +4595,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_tup, tup_bb, &[], bytes_check_bb, &[]);
 
             ns.switch_to_block(tup_bb);
-            let l32 = ns.ins().load(
-                types::I32,
-                mem,
-                ptr,
-                i32::try_from(TUPLE_LEN_OFFSET).unwrap(),
-            );
+            let l32 = ns.ins().load(types::I32, mem, ptr, off(TUPLE_LEN_OFFSET));
             let l = ns.ins().uextend(types::I64, l32);
             ns.ins().jump(merge_bb, &[l.into()]);
 
@@ -4733,12 +4606,7 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_bytes, bytes_bb, &[], str_bb, &[]);
 
             ns.switch_to_block(bytes_bb);
-            let l = ns.ins().load(
-                types::I64,
-                mem,
-                ptr,
-                i32::try_from(BYTES_LEN_OFFSET).unwrap(),
-            );
+            let l = ns.ins().load(types::I64, mem, ptr, off(BYTES_LEN_OFFSET));
             ns.ins().jump(merge_bb, &[l.into()]);
 
             (str_bb, merge_bb)
@@ -5163,7 +5031,7 @@ impl<'a> FuncLowerer<'a, '_> {
                             types::I64,
                             MemFlagsData::trusted(),
                             rp0,
-                            i32::try_from(INSTANCE_CLASS_OFFSET).unwrap(),
+                            off(INSTANCE_CLASS_OFFSET),
                         )
                     });
 
@@ -5248,17 +5116,13 @@ impl<'a> FuncLowerer<'a, '_> {
                 // the cold `baml_rt_await_slow` path (which sets `FUTURE_FLAG_OBSERVED`).
                 let (slow_bb, merge_bb, merge_res) = self.no_safepoint(|ns| {
                     let (_, fp) = ns.unpack_val(fut_val);
-                    let state_addr = ns
-                        .ins()
-                        .iadd_imm_s(fp, i64::try_from(FUTURE_STATE_OFFSET).unwrap());
+                    let state_addr = ns.ins().iadd_imm_s(fp, imm(FUTURE_STATE_OFFSET));
                     let raw_state =
                         ns.ins()
                             .atomic_load(types::I64, MemFlagsData::trusted(), state_addr);
-                    let is_ready = ns.ins().icmp_imm_s(
-                        IntCC::Equal,
-                        raw_state,
-                        i64::try_from(FUTURE_READY).unwrap(),
-                    );
+                    let is_ready = ns
+                        .ins()
+                        .icmp_imm_s(IntCC::Equal, raw_state, imm(FUTURE_READY));
 
                     let fast_bb = ns.create_block();
                     let slow_bb = ns.create_block();
@@ -5271,8 +5135,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
                     // Fast path: load `future.value` via relaxed 128-bit atomic load.
                     ns.switch_to_block(fast_bb);
-                    let fast_val =
-                        ns.load_value_atomic(fp, i32::try_from(FUTURE_VALUE_OFFSET).unwrap());
+                    let fast_val = ns.load_value_atomic(fp, off(FUTURE_VALUE_OFFSET));
                     ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
                     (slow_bb, merge_bb, merge_res)
@@ -6095,13 +5958,10 @@ impl<'a> FuncLowerer<'a, '_> {
             PREPARED_CALL_ARGS_TYPE_ARGS_OFFSET,
             PREPARED_CALL_ARGS_TYPE_ARG_COUNT_OFFSET,
         ]
-        .map(|off| {
-            self.builder.ins().load(
-                types::I64,
-                MemFlagsData::trusted(),
-                slot_addr,
-                i32::try_from(off).unwrap(),
-            )
+        .map(|o| {
+            self.builder
+                .ins()
+                .load(types::I64, MemFlagsData::trusted(), slot_addr, off(o))
         });
         let ret_val =
             self.call_indirect_trampoline_raw(trampoline_ptr, argv_ptr, argc, ta_ptr, nta);
@@ -6186,7 +6046,7 @@ impl<'a> FuncLowerer<'a, '_> {
             let cap = self
                 .builder
                 .ins()
-                .iconst(types::I64, i64::try_from(max_frame_type_args).unwrap());
+                .iconst(types::I64, imm(max_frame_type_args));
             let n_frame_slot = self.builder.create_sized_stack_slot(StackSlotData::new(
                 StackSlotKind::ExplicitSlot,
                 u32::try_from(WORD_SIZE).unwrap(),
@@ -6214,7 +6074,7 @@ impl<'a> FuncLowerer<'a, '_> {
         let total_ntypeargs = if max_frame_type_args == 0 {
             self.no_safepoint(|ns| {
                 for (i, &tv) in eval_type_args.iter().enumerate() {
-                    ns.store_value_at(type_buf_base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                    ns.store_value_at(type_buf_base, off(i * VALUE_SIZE), tv);
                 }
             });
             self.builder
@@ -6229,12 +6089,10 @@ impl<'a> FuncLowerer<'a, '_> {
                 n_frame
             } else {
                 self.no_safepoint(|ns| {
-                    let frame_bytes = ns
-                        .ins()
-                        .imul_imm_s(n_frame, i64::try_from(VALUE_SIZE).unwrap());
+                    let frame_bytes = ns.ins().imul_imm_s(n_frame, imm(VALUE_SIZE));
                     let method_base = ns.ins().iadd(type_buf_base, frame_bytes);
                     for (i, &tv) in eval_type_args.iter().enumerate() {
-                        ns.store_value_at(method_base, i32::try_from(i * VALUE_SIZE).unwrap(), tv);
+                        ns.store_value_at(method_base, off(i * VALUE_SIZE), tv);
                     }
                     ns.ins()
                         .iadd_imm_s(n_frame, i64::try_from(eval_type_args.len()).unwrap())
@@ -6312,7 +6170,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 types::I8,
                 MemFlagsData::trusted(),
                 cp,
-                i32::try_from(OBJECT_HEADER_LAYOUT_OFFSET).unwrap(),
+                off(OBJECT_HEADER_LAYOUT_OFFSET),
             );
             let clo_bb = ns.create_block();
             let bm_check_bb = ns.create_block();
@@ -6343,7 +6201,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 types::I64,
                 MemFlagsData::trusted(),
                 cp,
-                i32::try_from(CLOSURE_ENTRY_OFFSET).unwrap(),
+                off(CLOSURE_ENTRY_OFFSET),
             )
         });
         let mut clo_args = Vec::with_capacity(eval_args.len() + 1);
@@ -6357,13 +6215,12 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.switch_to_block(bm_bb);
         let (recv, bm_fn) = self.no_safepoint(|ns| {
             let (_, cp) = ns.unpack_val(callee_val);
-            let recv =
-                ns.load_value_atomic(cp, i32::try_from(BOUND_METHOD_RECEIVER_OFFSET).unwrap());
+            let recv = ns.load_value_atomic(cp, off(BOUND_METHOD_RECEIVER_OFFSET));
             let bm_fn = ns.ins().load(
                 types::I64,
                 MemFlagsData::trusted(),
                 cp,
-                i32::try_from(BOUND_METHOD_ENTRY_OFFSET).unwrap(),
+                off(BOUND_METHOD_ENTRY_OFFSET),
             );
             (recv, bm_fn)
         });
@@ -6387,7 +6244,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 types::I64,
                 MemFlagsData::trusted(),
                 cp,
-                i32::try_from(RAW_FUNCTION_ENTRY_OFFSET).unwrap(),
+                off(RAW_FUNCTION_ENTRY_OFFSET),
             )
         });
         let (raw_ta_ptr, raw_nta) = self.bound_type_args(callee_val, nta_addr);
@@ -6526,7 +6383,7 @@ impl<'a> FuncLowerer<'a, '_> {
                         let table = self.builder.ins().stack_addr(types::I64, slot, 0);
                         for (i, (ty, _)) in BINARY_OPS.into_iter().enumerate() {
                             let ptr = self.load_optional_interface_ptr(self.reach.lang.named(ty));
-                            let offset = i32::try_from(i * 8).unwrap();
+                            let offset = off(i * 8);
                             self.builder
                                 .ins()
                                 .store(MemFlagsData::trusted(), ptr, table, offset);
@@ -6686,7 +6543,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 self.builder.switch_to_block(fast_blk);
                 self.builder.seal_block(fast_blk);
                 let null_val = self.null_val();
-                let fast_off = i32::try_from(OS_WORKER_ASYNC_FAST_RESULT_OFFSET).unwrap();
+                let fast_off = off(OS_WORKER_ASYNC_FAST_RESULT_OFFSET);
                 let fast_val = self.no_safepoint(|ns| {
                     let w = ns.mutator();
                     let fv = ns.load_value_at(w, fast_off);

@@ -28,6 +28,7 @@ use cranelift_module::FuncId as CraneliftFuncId;
 
 use crate::{
     UnsupportedMir,
+    lower::{imm, off},
     reach::{CallValAbi, CompiledFuncSpec, ReachableSet, TypeKey},
     symbols::{
         CompiledSymbols, RuntimeCallSpec, c_main_sig, cleanup_hook_sig, program_init_sig,
@@ -153,8 +154,8 @@ fn store_out_and_return(
     out_ptr: ir::Value,
 ) {
     let mem = MemFlagsData::trusted();
-    let hdr_off = i32::try_from(VALUE_HEADER_OFFSET).unwrap();
-    let pay_off = i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
+    let hdr_off = off(VALUE_HEADER_OFFSET);
+    let pay_off = off(VALUE_PAYLOAD_OFFSET);
 
     let is_non_null = builder.ins().icmp_imm_s(IntCC::NotEqual, out_ptr, 0);
     let store_bb = builder.create_block();
@@ -169,7 +170,7 @@ fn store_out_and_return(
         builder.ins().store(mem, ret_pay, out_ptr, pay_off);
         builder.ins().jump(done_bb, &[]);
     } else {
-        let exc_off = i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap();
+        let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
         let has_exc = builder.ins().load(types::I64, mem, mutator, exc_off);
         let is_exc = builder.ins().icmp_imm_s(IntCC::NotEqual, has_exc, 0);
         let exc_out_bb = builder.create_block();
@@ -216,16 +217,16 @@ fn push_anchor_segment(
         3, // 8-byte alignment
     ));
     let seg_ptr = builder.ins().stack_addr(types::I64, slot, 0);
-    let head_off = i32::try_from(OS_WORKER_ANCHOR_HEAD_OFFSET).unwrap();
+    let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
     let prev_head = builder.ins().load(types::I64, mem, mutator, head_off);
     let my_fp = builder.ins().get_frame_pointer(types::I64);
     let zero = builder.ins().iconst(types::I64, 0);
     let zero_i8 = builder.ins().iconst(types::I8, 0);
     let one_i8 = builder.ins().iconst(types::I8, 1);
 
-    let off_sp = i32::try_from(ANCHOR_SEGMENT_SP_OFFSET).unwrap();
-    let off_pc = i32::try_from(ANCHOR_SEGMENT_PC_OFFSET).unwrap();
-    let off_fp = i32::try_from(ANCHOR_SEGMENT_FP_OFFSET).unwrap();
+    let off_sp = off(ANCHOR_SEGMENT_SP_OFFSET);
+    let off_pc = off(ANCHOR_SEGMENT_PC_OFFSET);
+    let off_fp = off(ANCHOR_SEGMENT_FP_OFFSET);
 
     // If `prev_head != 0 && prev_head.anchor_fp == 0`, populate `prev_head` with
     // our compiled BAML caller's frame `(caller_sp, caller_pc, caller_fp)`.
@@ -257,12 +258,8 @@ fn push_anchor_segment(
     builder.switch_to_block(fill_prev_bb);
     builder.seal_block(fill_prev_bb);
     let caller_fp = builder.ins().load(types::I64, mem, my_fp, 0);
-    let caller_pc = builder
-        .ins()
-        .load(types::I64, mem, my_fp, i32::try_from(WORD_SIZE).unwrap());
-    let caller_sp = builder
-        .ins()
-        .iadd_imm_s(my_fp, i64::try_from(2 * WORD_SIZE).unwrap());
+    let caller_pc = builder.ins().load(types::I64, mem, my_fp, off(WORD_SIZE));
+    let caller_sp = builder.ins().iadd_imm_s(my_fp, imm(2 * WORD_SIZE));
     builder.ins().store(mem, caller_sp, prev_head, off_sp);
     builder.ins().store(mem, caller_pc, prev_head, off_pc);
     builder.ins().store(mem, caller_fp, prev_head, off_fp);
@@ -272,18 +269,12 @@ fn push_anchor_segment(
     builder.seal_block(after_prev_bb);
     let wrote_prev = builder.block_params(after_prev_bb)[0];
 
-    builder.ins().store(
-        mem,
-        prev_head,
-        seg_ptr,
-        i32::try_from(ANCHOR_SEGMENT_PREV_OFFSET).unwrap(),
-    );
-    builder.ins().store(
-        mem,
-        my_fp,
-        seg_ptr,
-        i32::try_from(ANCHOR_SEGMENT_STOP_FP_OFFSET).unwrap(),
-    );
+    builder
+        .ins()
+        .store(mem, prev_head, seg_ptr, off(ANCHOR_SEGMENT_PREV_OFFSET));
+    builder
+        .ins()
+        .store(mem, my_fp, seg_ptr, off(ANCHOR_SEGMENT_STOP_FP_OFFSET));
     builder.ins().store(mem, zero, seg_ptr, off_sp);
     builder.ins().store(mem, zero, seg_ptr, off_pc);
     builder.ins().store(mem, zero, seg_ptr, off_fp);
@@ -300,7 +291,7 @@ fn pop_anchor_segment(
     wrote_prev: ir::Value,
 ) {
     let mem = MemFlagsData::trusted();
-    let head_off = i32::try_from(OS_WORKER_ANCHOR_HEAD_OFFSET).unwrap();
+    let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
     builder.ins().store(mem, prev_head, mutator, head_off);
 
     let did_write = builder.ins().icmp_imm_s(IntCC::NotEqual, wrote_prev, 0);
@@ -311,24 +302,15 @@ fn pop_anchor_segment(
     builder.switch_to_block(clear_bb);
     builder.seal_block(clear_bb);
     let zero = builder.ins().iconst(types::I64, 0);
-    builder.ins().store(
-        mem,
-        zero,
-        prev_head,
-        i32::try_from(ANCHOR_SEGMENT_SP_OFFSET).unwrap(),
-    );
-    builder.ins().store(
-        mem,
-        zero,
-        prev_head,
-        i32::try_from(ANCHOR_SEGMENT_PC_OFFSET).unwrap(),
-    );
-    builder.ins().store(
-        mem,
-        zero,
-        prev_head,
-        i32::try_from(ANCHOR_SEGMENT_FP_OFFSET).unwrap(),
-    );
+    builder
+        .ins()
+        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_SP_OFFSET));
+    builder
+        .ins()
+        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_PC_OFFSET));
+    builder
+        .ins()
+        .store(mem, zero, prev_head, off(ANCHOR_SEGMENT_FP_OFFSET));
     builder.ins().jump(done_bb, &[]);
 
     builder.switch_to_block(done_bb);
@@ -397,7 +379,7 @@ pub(crate) fn build_anchor_stub(
         let mutator = params[0];
 
         let mem = MemFlagsData::trusted();
-        let head_off = i32::try_from(OS_WORKER_ANCHOR_HEAD_OFFSET).unwrap();
+        let head_off = off(OS_WORKER_ANCHOR_HEAD_OFFSET);
         let seg = builder.ins().load(types::I64, mem, mutator, head_off);
         let has_seg = builder.ins().icmp_imm_s(IntCC::NotEqual, seg, 0);
 
@@ -418,17 +400,12 @@ pub(crate) fn build_anchor_stub(
         //   my_fp + 16   = caller's sp at the call site
         let my_fp = builder.ins().get_frame_pointer(types::I64);
         let caller_fp = builder.ins().load(types::I64, mem, my_fp, 0);
-        let caller_pc =
-            builder
-                .ins()
-                .load(types::I64, mem, my_fp, i32::try_from(WORD_SIZE).unwrap());
-        let caller_sp = builder
-            .ins()
-            .iadd_imm_s(my_fp, i64::try_from(2 * WORD_SIZE).unwrap());
+        let caller_pc = builder.ins().load(types::I64, mem, my_fp, off(WORD_SIZE));
+        let caller_sp = builder.ins().iadd_imm_s(my_fp, imm(2 * WORD_SIZE));
 
-        let off_sp = i32::try_from(ANCHOR_SEGMENT_SP_OFFSET).unwrap();
-        let off_pc = i32::try_from(ANCHOR_SEGMENT_PC_OFFSET).unwrap();
-        let off_fp = i32::try_from(ANCHOR_SEGMENT_FP_OFFSET).unwrap();
+        let off_sp = off(ANCHOR_SEGMENT_SP_OFFSET);
+        let off_pc = off(ANCHOR_SEGMENT_PC_OFFSET);
+        let off_fp = off(ANCHOR_SEGMENT_FP_OFFSET);
 
         let prev_sp = builder.ins().load(types::I64, mem, seg, off_sp);
         let prev_pc = builder.ins().load(types::I64, mem, seg, off_pc);
@@ -440,7 +417,7 @@ pub(crate) fn build_anchor_stub(
 
         // Track active Rust-frame depth across anchored C-ABI runtime calls (`NB-93`/`NB-94`)
         // so `return_to_scheduler` immediately hard-traps if any runtime helper ever parks.
-        let rust_depth_off = i32::try_from(OS_WORKER_RUST_DEPTH_OFFSET).unwrap();
+        let rust_depth_off = off(OS_WORKER_RUST_DEPTH_OFFSET);
         let prev_depth = builder.ins().load(types::I32, mem, mutator, rust_depth_off);
         let next_depth = builder.ins().iadd_imm_s(prev_depth, 1);
         builder
@@ -538,12 +515,9 @@ pub(crate) fn build_trampoline(
 
         let (arg_base_idx, clo_ptr_opt) = if spec.is_closure() {
             // `args[0]` holds the ClosureObject Value; pass its payload pointer as `closure_ptr`.
-            let clo_ptr = builder.ins().load(
-                types::I64,
-                mem,
-                args_ptr,
-                i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-            );
+            let clo_ptr = builder
+                .ins()
+                .load(types::I64, mem, args_ptr, off(VALUE_PAYLOAD_OFFSET));
             call_args.push(clo_ptr);
             (1usize, Some(clo_ptr))
         } else {
@@ -566,32 +540,31 @@ pub(crate) fn build_trampoline(
                 let has_arg = builder.ins().icmp_imm_s(
                     IntCC::UnsignedGreaterThan,
                     type_arg_count,
-                    i64::try_from(t_idx).unwrap(),
+                    imm(t_idx),
                 );
                 builder.ins().brif(has_arg, load_bb, &[], fallback_bb, &[]);
 
                 builder.switch_to_block(load_bb);
                 builder.seal_block(load_bb);
-                let byte_off = i32::try_from(t_idx * VALUE_SIZE).unwrap();
+                let byte_off = off(t_idx * VALUE_SIZE);
                 let th = builder.ins().load(
                     types::I64,
                     mem,
                     type_args_ptr,
-                    byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                    byte_off + off(VALUE_HEADER_OFFSET),
                 );
                 let tp = builder.ins().load(
                     types::I64,
                     mem,
                     type_args_ptr,
-                    byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+                    byte_off + off(VALUE_PAYLOAD_OFFSET),
                 );
                 builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
 
                 builder.switch_to_block(fallback_bb);
                 builder.seal_block(fallback_bb);
                 if let Some(clo_ptr) = clo_ptr_opt {
-                    let cap_off =
-                        i32::try_from(CLOSURE_CAPTURES_OFFSET + t_idx * WORD_SIZE).unwrap();
+                    let cap_off = off(CLOSURE_CAPTURES_OFFSET + t_idx * WORD_SIZE);
                     let cap_tp = builder.ins().load(types::I64, mem, clo_ptr, cap_off);
                     builder
                         .ins()
@@ -661,9 +634,7 @@ fn push_trampoline_value_args(
     for p_idx in 0..spec.arity() {
         let abi = spec.param_abis[p_idx];
         let slot_idx = arg_base_idx + p_idx;
-        let idx_val = builder
-            .ins()
-            .iconst(types::I64, i64::try_from(slot_idx).unwrap());
+        let idx_val = builder.ins().iconst(types::I64, imm(slot_idx));
         let in_bounds = builder.ins().icmp(IntCC::UnsignedLessThan, idx_val, argc);
 
         let load_bb = builder.create_block();
@@ -671,8 +642,8 @@ fn push_trampoline_value_args(
         let merge_bb = builder.create_block();
         builder.set_cold_block(omitted_bb);
 
-        let byte_off = i32::try_from(slot_idx * VALUE_SIZE).unwrap();
-        let pay_off = byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap();
+        let byte_off = off(slot_idx * VALUE_SIZE);
+        let pay_off = byte_off + off(VALUE_PAYLOAD_OFFSET);
 
         match abi {
             CallValAbi::Boxed => {
@@ -686,7 +657,7 @@ fn push_trampoline_value_args(
                     types::I64,
                     mem,
                     args_ptr,
-                    byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
+                    byte_off + off(VALUE_HEADER_OFFSET),
                 );
                 let pay = builder.ins().load(types::I64, mem, args_ptr, pay_off);
                 builder.ins().jump(merge_bb, &[hdr.into(), pay.into()]);
@@ -802,21 +773,16 @@ fn push_hook_type_args(
 
     let self_src = match (self_kind, self_ptr) {
         (HookSelfKind::BamlInstance, Some(ptr)) => {
-            let count16 = builder.ins().load(
-                types::I16,
-                mem,
-                ptr,
-                i32::try_from(INSTANCE_TYPE_ARGS_OFFSET).unwrap(),
-            );
+            let count16 = builder
+                .ins()
+                .load(types::I16, mem, ptr, off(INSTANCE_TYPE_ARGS_OFFSET));
             Some((ptr, builder.ins().uextend(types::I64, count16), true))
         }
         (HookSelfKind::RustInstance, Some(ptr)) => {
-            let count16 = builder.ins().load(
-                types::I16,
-                mem,
-                ptr,
-                i32::try_from(RUST_INSTANCE_TYPE_ARGS_OFFSET).unwrap(),
-            );
+            let count16 =
+                builder
+                    .ins()
+                    .load(types::I16, mem, ptr, off(RUST_INSTANCE_TYPE_ARGS_OFFSET));
             Some((ptr, builder.ins().uextend(types::I64, count16), false))
         }
         _ => None,
@@ -828,11 +794,9 @@ fn push_hook_type_args(
         builder.append_block_param(merge_bb, types::I64);
 
         if let Some((ta_ptr, nta)) = explicit_ta {
-            let has_explicit = builder.ins().icmp_imm_s(
-                IntCC::UnsignedGreaterThan,
-                nta,
-                i64::try_from(i).unwrap(),
-            );
+            let has_explicit = builder
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, nta, imm(i));
             let explicit_bb = builder.create_block();
             let rest_bb = builder.create_block();
             builder
@@ -841,18 +805,16 @@ fn push_hook_type_args(
 
             builder.switch_to_block(explicit_bb);
             builder.seal_block(explicit_bb);
-            let byte_off = i32::try_from(i * VALUE_SIZE).unwrap();
-            let th = builder.ins().load(
-                types::I64,
-                mem,
-                ta_ptr,
-                byte_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-            );
+            let byte_off = off(i * VALUE_SIZE);
+            let th =
+                builder
+                    .ins()
+                    .load(types::I64, mem, ta_ptr, byte_off + off(VALUE_HEADER_OFFSET));
             let tp = builder.ins().load(
                 types::I64,
                 mem,
                 ta_ptr,
-                byte_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
+                byte_off + off(VALUE_PAYLOAD_OFFSET),
             );
             builder.ins().jump(merge_bb, &[th.into(), tp.into()]);
 
@@ -861,11 +823,9 @@ fn push_hook_type_args(
         }
 
         if let Some((ptr, count, is_boxed_slot)) = self_src {
-            let in_bounds = builder.ins().icmp_imm_s(
-                IntCC::UnsignedGreaterThan,
-                count,
-                i64::try_from(i).unwrap(),
-            );
+            let in_bounds = builder
+                .ins()
+                .icmp_imm_s(IntCC::UnsignedGreaterThan, count, imm(i));
             let load_bb = builder.create_block();
             let fallback_bb = builder.create_block();
             builder
@@ -875,22 +835,18 @@ fn push_hook_type_args(
             builder.switch_to_block(load_bb);
             builder.seal_block(load_bb);
             let (slot_hdr, slot_pay) = if is_boxed_slot {
-                let slot_off = i32::try_from(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE).unwrap();
-                let hdr = builder.ins().load(
-                    types::I64,
-                    mem,
-                    ptr,
-                    slot_off + i32::try_from(VALUE_HEADER_OFFSET).unwrap(),
-                );
-                let pay = builder.ins().load(
-                    types::I64,
-                    mem,
-                    ptr,
-                    slot_off + i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-                );
+                let slot_off = off(INSTANCE_SLOTS_OFFSET + i * VALUE_SIZE);
+                let hdr =
+                    builder
+                        .ins()
+                        .load(types::I64, mem, ptr, slot_off + off(VALUE_HEADER_OFFSET));
+                let pay =
+                    builder
+                        .ins()
+                        .load(types::I64, mem, ptr, slot_off + off(VALUE_PAYLOAD_OFFSET));
                 (hdr, pay)
             } else {
-                let slot_off = i32::try_from(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE).unwrap();
+                let slot_off = off(RUST_INSTANCE_SLOTS_OFFSET + i * WORD_SIZE);
                 (ty_hdr, builder.ins().load(types::I64, mem, ptr, slot_off))
             };
             let has_pay = builder.ins().icmp_imm_s(IntCC::NotEqual, slot_pay, 0);
@@ -997,12 +953,9 @@ pub(crate) fn build_class_hook_trampoline(
         }
 
         let self_ptr = (callee_spec.type_arity > 0 && self_kind != HookSelfKind::None).then(|| {
-            builder.ins().load(
-                types::I64,
-                mem,
-                args_ptr,
-                i32::try_from(VALUE_PAYLOAD_OFFSET).unwrap(),
-            )
+            builder
+                .ins()
+                .load(types::I64, mem, args_ptr, off(VALUE_PAYLOAD_OFFSET))
         });
         push_hook_type_args(
             &mut builder,
@@ -1259,7 +1212,7 @@ pub(crate) fn build_program_init(
             (hdr, ptr)
         });
         let mem = MemFlagsData::trusted();
-        let exc_off = i32::try_from(OS_WORKER_HAS_EXCEPTION_OFFSET).unwrap();
+        let exc_off = off(OS_WORKER_HAS_EXCEPTION_OFFSET);
 
         let exit_bb = builder.create_block();
         let exc_exit_bb = (!init_targets.is_empty()).then(|| {
