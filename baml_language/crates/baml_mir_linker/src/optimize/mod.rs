@@ -249,6 +249,7 @@ fn optimize_body_o2(
         cleanup::eliminate_dead_blocks(body);
         cleanup::merge_passthrough_blocks(body);
         cleanup::merge_linear_blocks(body);
+        let threaded = values::thread_decided_type_tests(body);
         let folded = values::fold_constants(body, arity);
         cleanup::eliminate_dead_blocks(body);
         let replaced = scalar_replace::run(type_env, body, arity);
@@ -259,7 +260,7 @@ fn optimize_body_o2(
         cleanup::release_body_cells(body);
         cleanup::eliminate_dead_locals(body, arity);
         cleanup::merge_passthrough_blocks(body);
-        if !folded && !replaced && !settled && body_size(body) == before {
+        if !threaded && !folded && !replaced && !settled && body_size(body) == before {
             break;
         }
     }
