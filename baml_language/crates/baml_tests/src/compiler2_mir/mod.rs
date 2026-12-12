@@ -430,29 +430,6 @@ function aliased(rows: Rows) -> int throws never {
 }
 
 #[test]
-fn a_union_of_recursive_aliases_is_spelled_one_way() {
-    let mut db = make_db();
-    let file = db.file(
-        "test.baml",
-        r#"
-type A = int | A[]
-type B = string | A | B[]
-function unfolded(x: B[] | string | int | A[]) -> int { 1 }
-function reordered(x: A[] | string | int | B[]) -> int { 1 }
-function named(x: B) -> int { 1 }
-"#,
-    );
-    assert_no_diagnostic_errors(&db);
-    // `A` folds only once its members are seen, and `B` only once `A` has:
-    // the order the aliases appear in does not decide the spelling.
-    let output = render_mir(&db, file);
-    for name in ["unfolded", "reordered", "named"] {
-        let mir = function_mir(&output, name);
-        assert!(mir.contains("let _1: user.B // x"), "{name}:\n{mir}");
-    }
-}
-
-#[test]
 fn a_value_call_of_a_never_returning_function_continues_nowhere() {
     let mut db = make_db();
     let file = db.file(

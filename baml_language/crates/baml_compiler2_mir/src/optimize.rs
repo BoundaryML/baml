@@ -64,7 +64,8 @@ pub(crate) fn optimize_function(
         }
     }
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-        settle_type_changes(interner, body);
+        let facts = contract::facts_for(interner, callee);
+        settle_type_changes(interner, &facts, body);
     }
 
     verify_compiled(
@@ -289,7 +290,8 @@ pub(crate) fn optimize_function_body(
     {
         optimize_body(body, 0, opt, None);
     }
-    settle_type_changes(interner, body);
+    let facts = baml_compiler2_hir_ty::facts::Facts::new(interner.db());
+    settle_type_changes(interner, &facts, body);
 }
 
 /// Make each `narrow` or `widen` that no longer changes a type a plain
@@ -298,7 +300,12 @@ pub(crate) fn optimize_function_body(
 /// and inlining can instantiate both sides of one at the same type. A copy
 /// is never made a `narrow` or `widen` here: every pass that moves a value
 /// into a local of another type says which it is.
-fn settle_type_changes<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), body: &mut MirFunctionBody) {
+fn settle_type_changes<'db>(
+    lookup: &(impl BcuLookup<'db> + ?Sized),
+    facts: &baml_compiler2_hir_ty::facts::Facts<'_>,
+    body: &mut MirFunctionBody,
+) {
+    use baml_type::normalize::TypeContext;
     for block in 0..body.blocks.len() {
         for index in 0..body.blocks[block].statements.len() {
             let crate::StatementKind::Assign {
@@ -313,15 +320,16 @@ fn settle_type_changes<'db>(lookup: &(impl BcuLookup<'db> + ?Sized), body: &mut 
                 continue;
             };
             let settled = match operand {
-                Operand::Constant(constant) => match contract::constant_fits(lookup, constant, &to)
-                {
-                    Some(true) => crate::Rvalue::Use(operand.clone()),
-                    Some(false) => crate::Rvalue::Widen(operand.clone()),
-                    None => continue,
-                },
+                Operand::Constant(constant) => {
+                    match contract::constant_fits(lookup, facts, constant, &to) {
+                        Some(true) => crate::Rvalue::Use(operand.clone()),
+                        Some(false) => crate::Rvalue::Widen(operand.clone()),
+                        None => continue,
+                    }
+                }
                 Operand::Copy(_) | Operand::Move(_) => {
                     match crate::dispatch::operand_ty(lookup, declared, operand) {
-                        Some(from) if contract::same_type(lookup.db(), &from, &to) => {
+                        Some(from) if facts.equivalent(from.as_ty(), to.as_ty()) => {
                             crate::Rvalue::Use(operand.clone())
                         }
                         _ => continue,

@@ -526,9 +526,8 @@ mod schema {
                 return self.shaped(ty, shape);
             }
             match ty {
-                SapTy::Union(members) => {
-                    let mut flat = Vec::new();
-                    baml_type::json_inhabit::flatten_union(members, &mut flat);
+                SapTy::Union(_) => {
+                    let flat = ty.union_members();
                     self.union_schema(&flat)
                 }
                 SapTy::List(inner) => Ok(match self.analysis.status(inner) {

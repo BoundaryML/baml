@@ -22,7 +22,7 @@ use baml_type::{
 use crate::{
     BcuLookup, CellId, FuncId, InlineCallee, ModuleInterner,
     builder::MirBuilder,
-    inference_provider::{InferenceRoot, MethodCallee, Receiver},
+    inference_provider::{MethodCallee, Receiver},
     ir::{
         AggregateKind, BasicBlock, BinOp, BlockId, Constant, IndexKind, IntrinsicOp, Landing,
         Local, LocalDecl, LogLevel, MirFunction, MirFunctionBody, MirFunctionKind,
@@ -106,7 +106,7 @@ struct ArmedDefer {
 
 // ─── Type conversion: TIR RuntimeTy → baml_type::RuntimeTy ────────────────────────────────
 
-use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty};
+use baml_type::{FunctionParamTy as Tir2FunctionParamTy, Ty as Tir2Ty, normalize::TypeContext};
 
 /// Build the [`ResolvedAliases`] type-alias environment for a package: every
 /// alias visible to it (its own plus its dependency closure's), whichever lane
@@ -1016,20 +1016,6 @@ impl MatchScrutinee {
     }
 }
 
-/// Flatten a `RuntimeTy` union into its leaf members (recursively), pushing each
-/// non-union leaf into `out`. A recursive alias is kept as a single `TypeAlias`
-/// leaf — it is not expanded — matching `ResolvedAliases::convert`.
-fn flatten_runtime_union(ty: &RuntimeTy, out: &mut Vec<RuntimeTy>) {
-    match ty {
-        RuntimeTy::Union(members) => {
-            for m in members {
-                flatten_runtime_union(m, out);
-            }
-        }
-        other => out.push(other.clone()),
-    }
-}
-
 /// A scrutinee member is *opaque* for a coarse-tag soundness proof when it could
 /// dynamically resolve to a container or class instantiation its static type
 /// does not reveal — a type alias (`json` keeps its `json[]`/`map` arms hidden
@@ -1128,8 +1114,7 @@ fn parametric_arm_tag_sufficient(arm: &RuntimeTy, scrutinee: &RuntimeTy) -> bool
         return false;
     };
     let arm_id = ty_ctor_identity(arm.as_ty());
-    let mut members = Vec::new();
-    flatten_runtime_union(scrutinee, &mut members);
+    let members = scrutinee.union_members();
     members.iter().all(|m| match tag_conflated_shape(m) {
         // Same shape: sound only for the arm's exact instantiation.
         Some(shape) if shape == arm_shape => ty_ctor_identity(m.as_ty()) == arm_id,
@@ -1180,8 +1165,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
             let Some(scrutinee) = scrutinee else {
                 return false;
             };
-            let mut flat = Vec::new();
-            flatten_runtime_union(scrutinee, &mut flat);
+            let flat = scrutinee.union_members();
             flat.iter().all(|m| match enum_type_name(m) {
                 // Another enum type shares this arm's `ENUM` tag → collision.
                 Some(m_name) => m_name == name,
@@ -1204,8 +1188,7 @@ fn switch_member_tag_sufficient(member: &RuntimeTy, scrutinee: Option<&RuntimeTy
                 return false;
             };
             let member_id = ty_ctor_identity(member.as_ty());
-            let mut flat = Vec::new();
-            flatten_runtime_union(scrutinee, &mut flat);
+            let flat = scrutinee.union_members();
             flat.iter().all(|m| match m {
                 RuntimeTy::Class(m_name, _) if m_name == name => {
                     ty_ctor_identity(m.as_ty()) == member_id
@@ -2026,9 +2009,8 @@ struct LoweringContext<'a, 'db> {
     catch_rethrow_locals: Vec<(Local, Local)>,
     exit_block: BlockId,
 
-    // THE inference tables: `hir_ty`'s results for this body and, for a
-    // function, its parameter defaults, borrowed from the tracked queries
-    // (a `let` has no parameter-default scope; it answers `None`).
+    // `hir_ty`'s results for this owner's arenas, borrowed from the tracked
+    // queries.
     tables: crate::inference_provider::InferenceTables<'db>,
     // Function generic bounds, lowered in TIR space. MIR uses these to keep
     // bounded type variables ABI-erased while still lowering bound-member
@@ -2079,9 +2061,9 @@ struct LoweringContext<'a, 'db> {
     current_scope: FileScopeId,
     // Metadata namespace for the expression arena currently being lowered.
     current_metadata_scope: MetadataScope,
-    // Which of the owner's arenas that is: the one whose inference result
-    // types the expressions being lowered, lambdas within it included.
-    inference_root: InferenceRoot,
+    // The inference result of that arena: it types the expressions being
+    // lowered, lambdas within it included.
+    inference: &'db crate::inference_provider::InferenceResult<'db>,
 
     // AST expression body and source map
     body: AstExprBody,
@@ -2673,9 +2655,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let item_tir_ty = match Self::associated_binding_ty(&iterable_assoc, "Item") {
             Some(item) => item,
             None => Tir2Ty::AssociatedTypeProjection {
-                base: Box::new(self.tir_expr_type(collection).cloned().ok_or_else(|| {
-                    self.internal_error("no type recorded for expression", collection)
-                })?),
+                base: Box::new(self.tir_expr_type(collection)?.clone()),
                 interface: Box::new(baml_type::Interface::new(
                     iterable_tn.clone(),
                     iterable_args.clone(),
@@ -2697,9 +2677,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 let ty = match Self::associated_binding_ty(&iterable_assoc, member) {
                     Some(ty) => ty,
                     None => Tir2Ty::AssociatedTypeProjection {
-                        base: Box::new(self.tir_expr_type(collection).cloned().ok_or_else(
-                            || self.internal_error("no type recorded for expression", collection),
-                        )?),
+                        base: Box::new(self.tir_expr_type(collection)?.clone()),
                         interface: Box::new(baml_type::Interface::new(
                             iterable_tn.clone(),
                             iterable_args.clone(),
@@ -2750,8 +2728,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         self.builder.set_current_block(bb_header);
         let next_method = Name::new("next");
         // `Iterator.next` returns `Self.Item | Done`.
-        let next_local = self.checked_temp(crate::ir::decl_union_of(
-            self.db,
+        let next_local = self.checked_temp(crate::ir::union_of(
+            &self.hir_facts(),
             [elem_ty.clone(), self.baml_iter_done_ty()],
         ));
         // `iterator.next()`: the iterator value's concrete adapter class resolves
@@ -2846,10 +2824,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ) -> Lowered<()> {
         match self.body.patterns[pat_id].clone() {
             AstPattern::Bind { name, subpat } => {
-                let ty = self
-                    .tir_pat_type(pat_id)
-                    .map(|ty| self.runtime().convert(ty))
-                    .unwrap_or(RuntimeTy::Never);
+                let ty = self.pat_ty(pat_id)?;
                 self.declare_binding(root, site, &name, ty)?;
                 if let Some(subpat) = subpat {
                     self.declare_dead_pattern_bindings(subpat, root, site)?;
@@ -2881,11 +2856,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         Ok(())
     }
 
+    #[expect(clippy::too_many_arguments)]
     fn new(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
         func_loc: FunctionLoc<'db>,
+        tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
         source_map: Option<AstSourceMap>,
         opt: crate::OptLevel,
@@ -2902,8 +2879,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         // --- Inference: the body's and parameter defaults' results ---
         // Lookups dispatch through the `tir_*` accessors.
-        let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc);
-        let expr_body = with_bare_global_paths(expr_body, tables.of(InferenceRoot::Body));
+        let inference = tables.body();
+        let expr_body = with_bare_global_paths(expr_body, inference);
 
         // --- The package's alias environment and interface pre-filter ---
         let pkg_info = file_package(db, file);
@@ -2955,7 +2932,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             testing_caught_error: false,
             current_scope: func_scope_id,
             current_metadata_scope: MetadataScope::Body(func_scope_id),
-            inference_root: InferenceRoot::Body,
+            inference,
             body: expr_body,
             source_map,
             file,
@@ -2982,11 +2959,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     ///
     /// The let binding has no parameters — arity 0, no `func_loc`.
     /// Type information is gathered from the `ScopeKind::Let` scope.
+    #[expect(clippy::too_many_arguments)]
     fn new_for_let(
         db: &'db dyn crate::Db,
         interner: &'a mut ModuleInterner<'db>,
         func_id: FuncId,
         let_loc: LetLoc<'db>,
+        tables: crate::inference_provider::InferenceTables<'db>,
         expr_body: AstExprBody,
         source_map: Option<AstSourceMap>,
         opt: crate::OptLevel,
@@ -3002,8 +2981,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
 
         // --- Inference: the initializer's results ---
         // Lookups dispatch through the `tir_*` accessors.
-        let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc);
-        let expr_body = with_bare_global_paths(expr_body, tables.of(InferenceRoot::Body));
+        let inference = tables.body();
+        let expr_body = with_bare_global_paths(expr_body, inference);
 
         // --- The package's alias environment and interface pre-filter ---
         let pkg_id = file_package(db, file).root;
@@ -3030,7 +3009,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             testing_caught_error: false,
             current_scope: let_scope_id,
             current_metadata_scope: MetadataScope::Body(let_scope_id),
-            inference_root: InferenceRoot::Body,
+            inference,
             body: expr_body,
             source_map,
             file,
@@ -3528,27 +3507,44 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     // --- Inference views ---
     //
     // Point lookups into `hir_ty`'s results for the arena being lowered
-    // (`self.inference_root`): the body's, or its parameter defaults',
-    // borrowed as recorded. Each result is keyed by the arena's own ids, so
-    // an id names its expression only together with that root.
+    // (`self.inference`): the body's, or its parameter defaults', borrowed
+    // as recorded. Each result is keyed by the arena's own ids, so an id
+    // names its expression only together with that result.
 
-    fn tir_tables(&self) -> Option<&'db crate::inference_provider::InferenceResult<'db>> {
-        self.tables.of(self.inference_root)
+    /// The checker's type for an expression. It types every expression of a
+    /// body it accepts, so a missing entry is an internal inconsistency: an
+    /// expression the checker was never given, or one read against the
+    /// other arena's results. Never a type to stand in for.
+    fn tir_expr_type(&self, expr: AstExprId) -> Lowered<&'db Tir2Ty> {
+        self.inference
+            .type_of_expr
+            .get(&expr)
+            .map(RuntimeTy::as_ty)
+            .ok_or_else(|| self.internal_error("no type recorded for expression", expr))
     }
 
-    fn tir_expr_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
-        self.tir_tables()?.type_of_expr.get(&expr)
-    }
-
-    fn tir_pat_type(&self, pat: AstPatId) -> Option<&'db Tir2Ty> {
-        self.tir_tables()?.type_of_pat.get(&pat)
+    /// The checker's type for a pattern node. It records one for every
+    /// pattern it lowers, so a missing entry is an internal inconsistency.
+    fn tir_pat_type(&self, pat: AstPatId) -> Lowered<&'db Tir2Ty> {
+        self.inference
+            .type_of_pat
+            .get(&pat)
+            .map(RuntimeTy::as_ty)
+            .ok_or_else(|| MirInternalError {
+                message: "no type recorded for pattern".to_string(),
+                span: self.span_for_pat(pat).or_else(|| {
+                    self.builder
+                        .current_source_span
+                        .and_then(|s| self.interner.resolve_span(s))
+                }),
+            })
     }
 
     fn tir_resolution(
         &self,
         expr: AstExprId,
     ) -> Option<&'db crate::inference_provider::MemberResolution<'db>> {
-        self.tir_tables()?.member_resolutions.get(&expr)
+        self.inference.member_resolutions.get(&expr)
     }
 
     /// The interface view and field index a recorded member resolution carries
@@ -3569,7 +3565,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         else {
             return None;
         };
-        let Tir2Ty::Interface(tn, args, assoc) = view else {
+        let Tir2Ty::Interface(tn, args, assoc) = view.as_ty() else {
             return None;
         };
         Some(((tn.clone(), args.clone(), assoc.clone()), *field_index))
@@ -3592,7 +3588,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         else {
             return None;
         };
-        let Tir2Ty::Interface(tn, args, assoc) = view else {
+        let Tir2Ty::Interface(tn, args, assoc) = view.as_ty() else {
             return None;
         };
         Some((tn.clone(), args.clone(), assoc.clone()))
@@ -3618,8 +3614,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn tir_is_exhaustive_match(&self, expr: AstExprId) -> bool {
-        self.tir_tables()
-            .is_none_or(|tables| tables.is_exhaustive_match(expr))
+        self.inference.is_exhaustive_match(expr)
     }
 
     /// The value-rooted ladder recorded for a path expression.
@@ -3627,14 +3622,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         &self,
         expr: AstExprId,
     ) -> Option<&'db crate::inference_provider::ResolvedPath<'db>> {
-        self.tir_tables()?.path_resolutions.get(&expr)
+        self.inference.path_resolutions.get(&expr)
     }
 
     fn tir_path_root_type(&self, expr: AstExprId) -> Option<&'db Tir2Ty> {
         self.tir_path(expr)?
             .segments
             .first()
-            .map(|segment| &segment.ty)
+            .map(|segment| segment.ty.as_ty())
     }
 
     /// The top-level `let` TIR resolved this path expression's leading
@@ -3643,14 +3638,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         &self,
         expr: AstExprId,
     ) -> Option<crate::inference_provider::GlobalRoot<'db>> {
-        self.tir_tables()?.global_roots.get(&expr).copied()
+        self.inference.global_roots.get(&expr).copied()
     }
 
     fn tir_path_segment_type(&self, expr: AstExprId, seg_idx: usize) -> Option<&'db Tir2Ty> {
         self.tir_path(expr)?
             .segments
             .get(seg_idx)
-            .map(|segment| &segment.ty)
+            .map(|segment| segment.ty.as_ty())
     }
 
     /// The resolution of member segment `member_index` (0 = the first member
@@ -3673,19 +3668,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     }
 
     fn tir_call_plan(&self, expr: AstExprId) -> Option<&'db crate::inference_provider::CallPlan> {
-        self.tir_tables()?.call_plans.get(&expr)
+        self.inference.call_plans.get(&expr)
     }
 
     fn tir_type_binding(
         &self,
         stmt: AstStmtId,
     ) -> Option<&'db crate::inference_provider::ScopedTypeBinding> {
-        self.tir_tables()?.type_bindings.get(&stmt)
+        self.inference.type_bindings.get(&stmt)
     }
 
     fn tir_truthy_condition(&self, expr: AstExprId) -> bool {
-        self.tir_tables()
-            .is_some_and(|tables| tables.is_truthy_condition(expr))
+        self.inference.is_truthy_condition(expr)
     }
 
     fn convert_tir_ty_for_runtime(&self, ty: &Tir2Ty) -> RuntimeTy {
@@ -3695,9 +3689,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // from the receiver's actual type. We deliberately do *not* erase type
         // variables: `RuntimeTy` carries them, and erasing to `unknown` would
         // throw away the information needed to resolve the type at run time.
-        let resolved = self.resolve_ty_projections(ty);
-        let runtime_ready = Self::runtime_ready_ty(resolved);
-        self.runtime().convert(&runtime_ready)
+        //
+        // An effect parameter with no frame slot is erased first, so the
+        // normal form is of the type MIR declares: a union the erasure gave
+        // an `unknown` member is `unknown`.
+        let erased = Self::runtime_ready_ty(ty.clone());
+        self.runtime()
+            .convert(&self.resolve_ty_projections(&erased))
     }
 
     /// A checked type's runtime representation: literal freshness is a
@@ -3768,46 +3766,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// Lower a method-signature type expression (a parameter or return type) to
-    /// a runtime type, in the owner's declaration environment.
-    ///
-    /// The environment is `hir_ty`'s, not one rebuilt here: `owner_self_ty` and
-    /// `owner_impl_target` are what resolve `Self` and, through it, each
-    /// `Self.Assoc` projection. Synthesizing a symbolic `Self` instead gives it
-    /// a `ParamTy` identity absent from `function_generic_bounds`, so the
-    /// projection cannot determine its declaring interface and lowers to
-    /// `Ty::Error` — which then trips the runtime lowering boundary.
-    fn lower_signature_runtime_ty(
-        &self,
-        te: &baml_compiler2_ast::TypeExpr,
-        pkg_items: &baml_compiler2_hir::package::PackageItems<'_>,
-        ns_context: &[baml_base::Name],
-    ) -> RuntimeTy {
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        let (self_ty, impl_target) = match self.func_loc {
-            Some(func_loc) => (
-                baml_compiler2_hir_ty::lower::owner_self_ty(self.db, func_loc),
-                baml_compiler2_hir_ty::lower::owner_impl_target(self.db, func_loc, &generic_params),
-            ),
-            None => (None, None),
-        };
-        let mut builder = baml_compiler2_hir::type_ref::TypeRefBuilder::new();
-        let id = builder.lower(te);
-        let (store, _spans) = builder.finish();
-        let ctx = baml_compiler2_hir_ty::lower::lower_ctx_for_package(
-            self.db,
-            pkg_items,
-            ns_context.to_vec(),
-        )
-        .with_frame(generic_params)
-        .with_bounds(generic_param_bounds)
-        .with_self_ty(self_ty)
-        .with_impl_target(impl_target);
-        let tir_ty = baml_compiler2_hir_ty::lower::reject_holes(&ctx.lower_type_ref(&store, id));
-        self.convert_tir_ty_for_runtime(&tir_ty)
-    }
-
     /// The interface *view* a receiver of this static type dispatches through, for
     /// the `member` being accessed — its own for an existential, its bound's for a
     /// type variable, its resolved bound's for a projection. `None` for concrete
@@ -3866,17 +3824,16 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         &self,
         expr_id: AstExprId,
         member: &Name,
-    ) -> Option<InterfaceTypeView> {
-        self.source_param_interface_view_for_expr(expr_id, member)
-            .or_else(|| {
-                self.tir_expr_type(expr_id)
-                    .and_then(|ty| self.interface_dispatch_target_for_member(ty, member))
-            })
+    ) -> Lowered<Option<InterfaceTypeView>> {
+        let ty = self.tir_expr_type(expr_id)?;
+        Ok(self
+            .source_param_interface_view_for_expr(expr_id, member)
+            .or_else(|| self.interface_dispatch_target_for_member(ty, member))
             .or_else(|| {
                 self.self_typevar_for_expr(expr_id)
                     .and_then(|ty| self.interface_dispatch_target_for_member(&ty, member))
             })
-            .or_else(|| self.written_qualifier_interface_view(expr_id, member))
+            .or_else(|| self.written_qualifier_interface_view(expr_id, member)))
     }
 
     /// Member lookup has already chosen fields, inherent methods and the
@@ -3913,36 +3870,33 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         access: AstExprId,
         base: AstExprId,
         member: &Name,
-    ) -> Option<InterfaceTypeView> {
+    ) -> Lowered<Option<InterfaceTypeView>> {
         if !self.allows_interface_method_dispatch(access) {
-            return None;
+            return Ok(None);
         }
         if let Some(view) = self
             .tir_resolution(access)
             .and_then(Self::virtual_method_view_of)
         {
-            return Some(view);
+            return Ok(Some(view));
         }
-        let narrowed = if matches!(
+        let base_ty = self.tir_expr_type(base)?;
+        let narrowed = matches!(
             &self.body.exprs[access],
             AstExpr::OptionalMemberAccess { .. }
-        ) {
-            self.tir_expr_type(base).map(Tir2Ty::strip_null)
-        } else {
-            None
-        };
+        )
+        .then(|| base_ty.strip_null());
 
-        narrowed
-            .as_ref()
-            .and_then(|ty| {
-                self.interface_dispatch_target_for_member(ty, member)
-                    .or_else(|| self.dispatch_target_for_concrete(ty, member))
-            })
-            .or_else(|| self.interface_dispatch_target_for_expr_member(base, member))
-            .or_else(|| {
-                self.tir_expr_type(base)
-                    .and_then(|ty| self.dispatch_target_for_concrete(ty, member))
-            })
+        let view = narrowed.as_ref().and_then(|ty| {
+            self.interface_dispatch_target_for_member(ty, member)
+                .or_else(|| self.dispatch_target_for_concrete(ty, member))
+        });
+        Ok(match view {
+            Some(view) => Some(view),
+            None => self
+                .interface_dispatch_target_for_expr_member(base, member)?
+                .or_else(|| self.dispatch_target_for_concrete(base_ty, member)),
+        })
     }
 
     fn source_param_interface_view_for_expr(
@@ -4119,8 +4073,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                             expr_id,
                         ));
                     }
-                    let iface_args: Vec<Tir2Ty> =
-                        plan.type_args[1..=shape.interface_generics].to_vec();
+                    let iface_args = plain_tys(&plan.type_args[1..=shape.interface_generics]);
                     let iface_tn = self.interface_type_name(interface);
                     return self.emit_item_call_dispatched(
                         expr_id,
@@ -4153,7 +4106,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 frame_type_args,
                 ..
             } => {
-                let mut type_args = self.emit_frame_type_arg_ops(&frame_type_args);
+                let mut type_args = self.emit_frame_type_arg_ops(&plain_tys(&frame_type_args));
                 type_args.extend(self.lower_call_type_args(expr_id, true, None));
                 self.emit_resolved_call(expr_id, func, type_args, args, dest)?;
                 Ok(true)
@@ -4282,7 +4235,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 ..
             } => {
                 let templates: Vec<crate::TyTemplate> = self
-                    .resolved_frame_templates(expr_id, *func, frame_type_args)?
+                    .resolved_frame_templates(expr_id, *func, &plain_tys(frame_type_args))?
                     .iter()
                     .map(|t| self.intern_template(t))
                     .collect();
@@ -4401,19 +4354,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         if plan.type_args.len() != shape.frame_len {
             return None;
         }
-        let prefix = plan.type_args[..shape.own_start].to_vec();
+        let prefix = plain_tys(&plan.type_args[..shape.own_start]);
         // Written turbofish (static or runtime) reads the plan's slots, as
         // every call does; an inferred suffix is static by construction.
         let generic_params = self.enclosing_generic_params();
         let own = if plan.slots.is_empty() {
             plan.type_args[shape.own_start..]
                 .iter()
-                .map(|ty| self.ty_to_template(ty, &generic_params))
+                .map(|ty| self.ty_to_template(ty.as_ty(), &generic_params))
                 .collect()
         } else {
             plan.slots
                 .iter()
-                .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
+                .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
                 .collect()
         };
         Some((prefix, own))
@@ -4876,30 +4829,25 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
     }
 
-    /// The checker's type for an expression, as a runtime type. The checker
-    /// types every expression of a body it accepts, so a missing entry is an
-    /// internal inconsistency: an expression the checker was never given, or
-    /// one read against the other arena's results. Never a type to stand in
-    /// for.
+    /// [`Self::tir_expr_type`] as a runtime type.
     fn expr_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
         self.tir_expr_type(expr_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
-            .ok_or_else(|| self.internal_error("no type recorded for expression", expr_id))
     }
 
     /// Compute the `TyTemplate` slice for the class-level type args of a class
     /// construction expression.
     ///
-    /// Returns `vec![]` for non-generic (or unresolved) classes.
-    fn class_type_arg_templates(&self, expr_id: AstExprId) -> Vec<TyTemplate> {
+    /// Empty for a non-generic class.
+    fn class_type_arg_templates(&self, expr_id: AstExprId) -> Lowered<Vec<TyTemplate>> {
         let generic_params = self.enclosing_generic_params();
-        match self.tir_expr_type(expr_id) {
-            Some(Tir2Ty::Class(_, type_args)) if !type_args.is_empty() => type_args
+        Ok(match self.tir_expr_type(expr_id)? {
+            Tir2Ty::Class(_, type_args) => type_args
                 .iter()
                 .map(|t| self.ty_to_template(t, &generic_params))
                 .collect(),
             _ => vec![],
-        }
+        })
     }
 
     /// The element-type template for an array-literal expression — the `T` of
@@ -4908,8 +4856,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// The checker types every array literal as a list.
     fn array_element_template(&self, expr_id: AstExprId) -> Lowered<TyTemplate> {
         let generic_params = self.enclosing_generic_params();
-        match self.tir_expr_type(expr_id) {
-            Some(Tir2Ty::List(elem)) => Ok(self.ty_to_template(elem, &generic_params)),
+        match self.tir_expr_type(expr_id)? {
+            Tir2Ty::List(elem) => Ok(self.ty_to_template(elem, &generic_params)),
             _ => Err(self.internal_error("the checker typed an array literal as no list", expr_id)),
         }
     }
@@ -4920,8 +4868,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         arity: usize,
     ) -> Lowered<Vec<TyTemplate>> {
         let generic_params = self.enclosing_generic_params();
-        match self.tir_expr_type(expr_id) {
-            Some(Tir2Ty::Tuple(slots)) if slots.len() == arity => Ok(slots
+        match self.tir_expr_type(expr_id)? {
+            Tir2Ty::Tuple(slots) if slots.len() == arity => Ok(slots
                 .iter()
                 .map(|slot| self.ty_to_template(slot, &generic_params))
                 .collect()),
@@ -4937,8 +4885,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// types every map literal as a map.
     fn map_kv_templates(&self, expr_id: AstExprId) -> Lowered<(TyTemplate, TyTemplate)> {
         let generic_params = self.enclosing_generic_params();
-        match self.tir_expr_type(expr_id) {
-            Some(Tir2Ty::Map { key, value, .. }) => Ok((
+        match self.tir_expr_type(expr_id)? {
+            Tir2Ty::Map { key, value, .. } => Ok((
                 self.ty_to_template(key, &generic_params),
                 self.ty_to_template(value, &generic_params),
             )),
@@ -4952,33 +4900,24 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
     /// from syntax (TIR binds each `T` at its lexical position so `defer`
     /// bodies replayed under shadowing `let type` bindings keep their
     /// original `ParamTy`).
-    fn object_class_type_arg_templates(&mut self, expr_id: AstExprId) -> Vec<TyTemplate> {
+    fn object_class_type_arg_templates(&mut self, expr_id: AstExprId) -> Lowered<Vec<TyTemplate>> {
         if let Some(plan) = self.tir_call_plan(expr_id).cloned()
             && !plan.slots.is_empty()
         {
             let generic_params = self.enclosing_generic_params();
-            return plan
+            return Ok(plan
                 .slots
                 .iter()
-                .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
-                .collect();
+                .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
+                .collect());
         }
         self.class_type_arg_templates(expr_id)
     }
 
-    /// The checker's type for a pattern binding, as a runtime type. Like
-    /// [`Self::expr_ty`], a missing entry is an internal inconsistency.
+    /// [`Self::tir_pat_type`] as a runtime type.
     fn pat_ty(&self, pat_id: AstPatId) -> Lowered<RuntimeTy> {
         self.tir_pat_type(pat_id)
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
-            .ok_or_else(|| MirInternalError {
-                message: "no type recorded for pattern".to_string(),
-                span: self.span_for_pat(pat_id).or_else(|| {
-                    self.builder
-                        .current_source_span
-                        .and_then(|s| self.interner.resolve_span(s))
-                }),
-            })
     }
 
     /// Get the TIR-inferred root segment type for a multi-segment Path expression.
@@ -5062,40 +5001,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             .map(|ty| self.convert_tir_ty_for_runtime(ty))
     }
 
-    /// Resolve a `TypeExpr` annotation directly to a `baml_type::RuntimeTy`.
-    /// Used for `TypedBinding` patterns where TIR may not have populated the
-    /// bindings map (e.g. catch arm and match arm patterns).
-    fn resolve_type_annotation(&self, ty_expr: &baml_compiler2_ast::TypeExpr) -> RuntimeTy {
-        // Lower with the enclosing function's generic params in scope so a type
-        // variable in the annotation (`let item: T => …`) resolves faithfully
-        // to a `TypeVar` rather than an unresolved `Unknown`. Erasing generics
-        // here would make a `: T` pattern a constant-false test, violating the
-        // type contract.
-        self.runtime()
-            .convert(&self.lower_type_annotation_tir(ty_expr))
-    }
-
-    /// Lower a pattern's type annotation to TIR with the enclosing function's
-    /// generic params in scope, so `TypeVar`s survive and a typed pattern test
-    /// lowers to a `TypeArgRef` template (dynamic dispatch on the realized type
-    /// argument).
-    fn lower_type_annotation_tir(&self, ty_expr: &baml_compiler2_ast::TypeExpr) -> Tir2Ty {
-        let generic_params = self.enclosing_generic_params();
-        let generic_param_bounds = self.enclosing_generic_param_bounds();
-        let pkg_info = file_package(self.db, self.file);
-        let pkg_id = pkg_info.root;
-        let pkg_items = package_items(self.db, pkg_id);
-        lower_expr_in_scope(
-            self.db,
-            ty_expr,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &generic_params,
-            &generic_param_bounds,
-            self.body_self_tir_ty(),
-        )
-    }
-
     /// Build a `Span` from an expression's source range.
     /// Returns `None` if no source map is available (e.g. synthesized bodies).
     fn span_for_expr(&self, expr_id: AstExprId) -> Option<baml_base::Span> {
@@ -5127,22 +5032,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let func_loc = self
             .func_loc
             .expect("lower_function_body called on non-function LoweringContext");
-        let sig = baml_compiler2_hir::signature::function_signature(self.db, func_loc);
+        // The checker's signature is the one lowering of every written
+        // parameter, return and `self` type; MIR declares its locals from it.
+        let signature = baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc);
 
         // Return place _0
-        let pkg_info = file_package(self.db, self.file);
-        let pkg_id = pkg_info.root;
-        let pkg_items = package_items(self.db, pkg_id);
-
-        let ret_ty = sig
-            .return_type
-            .as_ref()
-            .map(|te| self.lower_signature_runtime_ty(te, pkg_items, &pkg_info.namespace_path))
-            .unwrap_or(RuntimeTy::Null);
+        let ret_ty = self.convert_tir_ty_for_runtime(&signature.ret);
         let ret = self.declare_local(Some(Name::new("_0")), ret_ty, None);
 
-        // Detect enclosing class for `self` parameter resolution
-        let index = file_semantic_index(self.db, self.file);
         let func_data = baml_compiler2_hir::item_data::function_data(self.db, func_loc);
         let func_span = baml_compiler2_hir::item_data::function_source_map(self.db, func_loc).span;
         // Set the function-level span on the builder so MirFunction::span is populated.
@@ -5152,91 +5049,14 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         {
             self.builder.set_span(bcu_span);
         }
-        let func_scope_id = baml_compiler2_hir::item_data::function_scope(self.db, func_loc)
-            .expect("every item-tree function has a recorded scope")
-            .file_scope_id(self.db);
-        let func_scope = &index.scopes[func_scope_id.index() as usize];
-        let method_owner = baml_compiler2_hir::item_data::method_owner(self.db, func_loc);
-        // A method no declaration owns but that sits in a class's scope.
-        let scope_class = func_scope
-            .parent
-            .and_then(|parent_idx| {
-                let parent = &index.scopes[parent_idx.index() as usize];
-                if matches!(parent.kind, baml_compiler2_hir::scope::ScopeKind::Class) {
-                    parent.name.as_ref()
-                } else {
-                    None
-                }
-            })
-            .and_then(
-                |name| match pkg_items.lookup_type(&pkg_info.namespace_path, name) {
-                    Some(Definition::Class(class)) => Some(class),
-                    _ => None,
-                },
-            );
-        let enclosing_impl = match method_owner {
-            Some(baml_compiler2_hir::item_data::MethodOwner::Impl(impl_loc)) => Some(
-                baml_compiler2_hir::item_data::impl_block_data(self.db, impl_loc),
-            ),
-            _ => None,
-        };
 
         let parameter_defaults =
             baml_compiler2_hir::signature::function_parameter_defaults(self.db, func_loc);
 
         // Parameter locals _1..=_n
-        // For `self` with no annotation, use the active rule receiver pattern
-        // for out-of-body implementations, otherwise the enclosing class type.
         let mut takes_never = false;
-        for (param_idx, param) in sig.params.iter().enumerate() {
-            let param_ty = if param.name.as_str() == "self"
-                && matches!(param.ty.kind, baml_compiler2_ast::TypeExprKind::Missing)
-            {
-                if let Some(imp) = enclosing_impl {
-                    let generic_params = self.enclosing_generic_params();
-                    let generic_param_bounds = self.enclosing_generic_param_bounds();
-                    let tir_ty = lower_ref_in_scope(
-                        self.db,
-                        &imp.type_refs,
-                        imp.for_target,
-                        pkg_items,
-                        &pkg_info.namespace_path,
-                        &generic_params,
-                        &generic_param_bounds,
-                        None,
-                    );
-                    self.convert_tir_ty_for_runtime(&tir_ty)
-                } else if matches!(
-                    method_owner,
-                    Some(
-                        baml_compiler2_hir::item_data::MethodOwner::Class(_)
-                            | baml_compiler2_hir::item_data::MethodOwner::Interface(_)
-                    )
-                ) {
-                    // The checker's own type for `self`, from the item-tree
-                    // owner (an `implements` block's methods sit in the
-                    // block's scope, not the class's). In a class it is the
-                    // class at its own generic parameters, a builtin's
-                    // carrier being the builtin (`self` in `class Float` is
-                    // a `float`, in `class Array<T>` a `T[]`); in an
-                    // interface's default method it is the method's `Self`
-                    // parameter, bound by each call.
-                    baml_compiler2_hir_ty::lower::function_signature(self.db, func_loc)
-                        .params
-                        .iter()
-                        .find(|checked| checked.name.as_str() == "self")
-                        .map_or(RuntimeTy::Null, |checked| {
-                            self.convert_tir_ty_for_runtime(&checked.ty)
-                        })
-                } else {
-                    scope_class.map_or(RuntimeTy::Null, |class| {
-                        self.runtime()
-                            .convert(&baml_compiler2_hir_ty::lower::class_self_ty(self.db, class))
-                    })
-                }
-            } else {
-                self.lower_signature_runtime_ty(&param.ty, pkg_items, &pkg_info.namespace_path)
-            };
+        for (param_idx, param) in signature.params.iter().enumerate() {
+            let param_ty = self.convert_tir_ty_for_runtime(&param.ty);
             takes_never |= matches!(param_ty, RuntimeTy::Never);
             if parameter_defaults.param_default(param_idx).is_some() {
                 // The caller may pass nothing here: the prologue binds the
@@ -5286,7 +5106,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             let dummy = MirBuilder::new(callee.clone(), 0);
             let builder = std::mem::replace(&mut self.builder, dummy);
             let mut mir = builder.build_from_body(
-                self.interner,
                 crate::function_layout(self.db, DeclRef::Source(func_loc)),
                 parsed_body,
             );
@@ -5330,10 +5149,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let callee = self.builder.callee().clone();
         let dummy = MirBuilder::new(callee.clone(), 0);
         let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut mir = builder.build(
-            self.interner,
-            crate::function_layout(self.db, DeclRef::Source(func_loc)),
-        );
+        let mut mir = builder.build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
         optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
 
         // Drain any lambda functions lowered during this function's body into the
@@ -5434,8 +5250,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         } else {
             RuntimeTy::Bool
         };
-        let settings = self.temp(crate::ir::decl_union_of(
-            self.db,
+        let settings = self.temp(crate::ir::union_of(
+            &self.hir_facts(),
             [settings_ty, RuntimeTy::Null],
         ));
         self.builder.assign(
@@ -5617,20 +5433,19 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         defaults: &baml_compiler2_ast::FunctionDefaults,
         dest: Place,
     ) -> Lowered<()> {
+        let inference = self.tables.parameter_defaults().ok_or_else(|| {
+            self.internal_error_here("a parameter default in an owner with no parameters")
+        })?;
         let saved_body = std::mem::replace(
             &mut self.body,
-            with_bare_global_paths(
-                defaults.exprs.clone(),
-                self.tables.of(InferenceRoot::ParameterDefaults),
-            ),
+            with_bare_global_paths(defaults.exprs.clone(), inference),
         );
         let saved_source_map = self.source_map.replace(defaults.source_map.clone());
         let saved_metadata_scope = self.current_metadata_scope;
         self.current_metadata_scope = MetadataScope::ParameterDefault(self.current_scope);
-        let saved_root =
-            std::mem::replace(&mut self.inference_root, InferenceRoot::ParameterDefaults);
+        let saved_inference = std::mem::replace(&mut self.inference, inference);
         self.lower_expr(expr_id, dest)?;
-        self.inference_root = saved_root;
+        self.inference = saved_inference;
         self.current_metadata_scope = saved_metadata_scope;
         self.source_map = saved_source_map;
         self.body = saved_body;
@@ -5684,7 +5499,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Take the builder out and build the MirFunctionBody
         let dummy = MirBuilder::new(self.builder.callee().clone(), 0);
         let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut body = builder.build_body(self.interner);
+        let mut body = builder.build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
         Ok(body)
     }
@@ -5828,16 +5643,13 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Inference owns every signature slot, whether written or omitted.
         // Re-lowering annotations here loses solved `_` holes. Use the same
         // checked types for locals, interface dispatch, and runtime reflection.
-        //
-        // Cloned out: the accessor's borrow is tied to `self` since the
-        // dual provider, and the signature pieces outlive mutations below.
-        let (param_types, return_type, throws_type) = match self.tir_expr_type(expr_id).cloned() {
-            Some(Tir2Ty::Function {
+        let (param_types, return_type, throws_type) = match self.tir_expr_type(expr_id)?.clone() {
+            Tir2Ty::Function {
                 params,
                 ret,
                 throws,
                 ..
-            }) => (params, *ret, *throws),
+            } => (params, *ret, *throws),
             _ => {
                 return Err(
                     self.internal_error("TIR recorded no function type for this lambda", expr_id)
@@ -5909,8 +5721,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         let dummy = MirBuilder::new(lambda_callee.clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
         // A lambda cannot declare a default.
-        let mut lambda_mir =
-            lambda_builder.build(self.interner, baml_type::CallLayout::positional(arity));
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         // Attach nested lambdas as direct children.
@@ -6519,8 +6330,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let dummy = MirBuilder::new(lambda_callee.clone(), 0);
         let lambda_builder = std::mem::replace(&mut self.builder, dummy);
         // A lambda cannot declare a default.
-        let mut lambda_mir =
-            lambda_builder.build(self.interner, baml_type::CallLayout::positional(arity));
+        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         lambda_mir.lambdas = nested_lambdas;
@@ -6769,10 +6579,7 @@ impl LoweringContext<'_, '_> {
             | (_, AstExpr::Literal(_) | AstExpr::Null) => None,
             _ => crate::dispatch::place_ty(self.interner, self.builder.declared(), &dest),
         };
-        let from = to.as_ref().and_then(|_| {
-            self.tir_expr_type(expr_id)
-                .map(|ty| self.convert_tir_ty_for_runtime(ty))
-        });
+        let from = to.as_ref().map(|_| self.expr_ty(expr_id)).transpose()?;
         if let (Some(to), Some(from)) = (to, from) {
             let same_kind = contract::operand_kind(&from)
                 .is_some_and(|kind| contract::operand_kind(&to) == Some(kind))
@@ -6780,7 +6587,7 @@ impl LoweringContext<'_, '_> {
                     .is_some_and(|name| contract::enum_of(&to) == Some(name));
             if !matches!(from, RuntimeTy::Never)
                 && !same_kind
-                && !contract::same_type(self.db, &from, &to)
+                && !self.hir_facts().equivalent(from.as_ty(), to.as_ty())
             {
                 let temp = self.checked_temp(from.clone());
                 self.lower_expr_exact(expr_id, Place::local(temp))?;
@@ -6853,10 +6660,10 @@ impl LoweringContext<'_, '_> {
             return source;
         }
         match crate::dispatch::place_ty(self.interner, self.builder.declared(), &source) {
-            Some(declared) if !contract::same_type(self.db, &declared, &ty) => {
+            Some(declared) if !self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()) => {
                 // Neither type the other's subtype: through the members of
                 // `declared` that are values of `ty`.
-                if let Some(meet) = contract::meet(self.db, &self.hir_facts(), &declared, &ty) {
+                if let Some(meet) = contract::meet(&self.hir_facts(), &declared, &ty) {
                     let narrowed = self.value_at(source, meet);
                     return self.value_at(narrowed, ty);
                 }
@@ -6877,7 +6684,7 @@ impl LoweringContext<'_, '_> {
             crate::dispatch::place_ty(self.interner, self.builder.declared(), &source),
         ) {
             (Some(to), Some(from)) => {
-                if let Some(meet) = contract::meet(self.db, &self.hir_facts(), &from, &to) {
+                if let Some(meet) = contract::meet(&self.hir_facts(), &from, &to) {
                     let narrowed = self.value_at(source, meet);
                     return self.assign_place(dest, narrowed);
                 }
@@ -6938,9 +6745,7 @@ impl LoweringContext<'_, '_> {
                         use baml_type::normalize::TypeContext;
                         let facts = self.hir_facts();
                         let (from_ty, to_ty) = (Tir2Ty::from(&declared), Tir2Ty::from(&to));
-                        contract::same_type(self.db, &declared, &to)
-                            || facts.is_subtype(&from_ty, &to_ty)
-                            || facts.is_subtype(&to_ty, &from_ty)
+                        facts.is_subtype(&from_ty, &to_ty) || facts.is_subtype(&to_ty, &from_ty)
                     }
                 };
                 if compatible {
@@ -6973,9 +6778,10 @@ impl LoweringContext<'_, '_> {
     /// The type the checker recorded for the value a null test at `expr_id`
     /// (an optional link or `??`) leaves.
     fn present_ty(&self, expr_id: AstExprId) -> Lowered<RuntimeTy> {
-        self.tir_tables()
-            .and_then(|tables| tables.present_types.get(&expr_id))
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+        self.inference
+            .present_types
+            .get(&expr_id)
+            .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty()))
             .ok_or_else(|| {
                 self.internal_error("no type recorded for the value past a null test", expr_id)
             })
@@ -7052,9 +6858,7 @@ impl LoweringContext<'_, '_> {
 
             AstExpr::Call { callee, args, .. } => {
                 let arg_exprs: Vec<_> = args.iter().map(|arg| arg.expr).collect();
-                if self.tir_expr_type(expr_id).is_some_and(|ty| {
-                    matches!(self.convert_tir_ty_for_runtime(ty), RuntimeTy::Never)
-                }) {
+                if matches!(self.expr_ty(expr_id)?, RuntimeTy::Never) {
                     // A call that cannot return writes a temporary of its own
                     // type, which nothing reads, and control stops after it.
                     // What follows in the source lands in a dead block.
@@ -7815,9 +7619,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 return Ok(());
             }
             // Check for enum variant (e.g. Status.Active lowered to Path(["Status","Active"]))
-            if let Some(Tir2Ty::EnumVariant(qtn, variant)) =
-                self.tir_expr_type(expr_id).cloned().as_ref()
-            {
+            if let Tir2Ty::EnumVariant(qtn, variant) = self.tir_expr_type(expr_id)? {
                 let enum_ref = self.enum_ref_of(qtn)?;
                 let index = self.enum_variant_index(enum_ref, variant)?;
                 let enum_id = self.interner.intern_enum(enum_ref);
@@ -7872,16 +7674,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 self.lower_item_ref(expr_id, def, dest)?;
             }
             ResolvedName::Local { .. } | ResolvedName::Unknown => {
-                if self.tir_expr_type(expr_id).is_some() {
-                    // If TIR recorded a type for this expr, it was handled as a
-                    // package path intermediate (e.g. `baml` in
-                    // `baml.HttpMethod.Get`). Emit a null placeholder — the outer
-                    // FieldAccess will produce the real value.
-                    self.assign_constant(dest, Constant::Null);
-                } else {
-                    let msg = format!("unresolved name: {name}");
-                    return Err(self.internal_error(&msg, expr_id));
-                }
+                // A name the checker typed that is no item and no local is a
+                // package path intermediate (`baml` in `baml.HttpMethod.Get`).
+                // It has no value: the outer access produces the real one.
+                self.tir_expr_type(expr_id)?;
+                self.assign_constant(dest, Constant::Null);
             }
         }
         Ok(())
@@ -8086,9 +7883,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         dest: Place,
     ) -> Lowered<()> {
         // An item TIR typed as an enum variant is that variant's value.
-        if let Some(Tir2Ty::EnumVariant(qtn, variant)) =
-            self.tir_expr_type(expr_id).cloned().as_ref()
-        {
+        if let Tir2Ty::EnumVariant(qtn, variant) = self.tir_expr_type(expr_id)? {
             let enum_ref = self.enum_ref_of(qtn)?;
             let index = self.enum_variant_index(enum_ref, variant)?;
             let enum_id = self.interner.intern_enum(enum_ref);
@@ -8342,7 +8137,7 @@ impl LoweringContext<'_, '_> {
     /// `dest`, which narrows or widens it to `dest`'s type.
     fn holds_as_is(&self, dest: &Place, ty: &RuntimeTy) -> bool {
         crate::dispatch::place_ty(self.interner, self.builder.declared(), dest)
-            .is_none_or(|declared| contract::same_type(self.db, &declared, ty))
+            .is_none_or(|declared| self.hir_facts().equivalent(declared.as_ty(), ty.as_ty()))
     }
 
     /// `dest = value`, where `value` is what an operator computes, a value of
@@ -8438,10 +8233,8 @@ impl LoweringContext<'_, '_> {
         &self,
         rhs_expr: AstExprId,
         generic_params: &[ParamTy],
-    ) -> (Vec<Tir2Ty>, bool) {
-        let Some(raw_ty) = self.tir_expr_type(rhs_expr) else {
-            return (Vec::new(), true);
-        };
+    ) -> Lowered<(Vec<Tir2Ty>, bool)> {
+        let raw_ty = self.tir_expr_type(rhs_expr)?;
         let normalized = self.resolve_ty_projections(raw_ty);
         let mut members = Vec::new();
         let mut has_open = false;
@@ -8453,7 +8246,7 @@ impl LoweringContext<'_, '_> {
             &mut members,
             &mut has_open,
         );
-        (members, has_open)
+        Ok((members, has_open))
     }
 
     fn collect_rhs_dispatch_members_rec(
@@ -8552,7 +8345,7 @@ impl LoweringContext<'_, '_> {
             return Err(self.internal_error("unsupported binary op", at));
         };
         let generic_params = self.enclosing_generic_params();
-        let (members, has_open) = self.collect_rhs_dispatch_members(rhs_expr, &generic_params);
+        let (members, has_open) = self.collect_rhs_dispatch_members(rhs_expr, &generic_params)?;
 
         // Case 1: single dispatchable `Rhs` member, closed.
         if !has_open && let [member] = members.as_slice() {
@@ -8696,15 +8489,15 @@ impl LoweringContext<'_, '_> {
         rhs: AstExprId,
         dest: Place,
     ) -> Lowered<()> {
-        let lhs_ty = self.tir_expr_type(lhs);
-        let rhs_ty = self.tir_expr_type(rhs);
+        let lhs_ty = self.tir_expr_type(lhs)?;
+        let rhs_ty = self.tir_expr_type(rhs)?;
         // Two operands of one closed builtin type call its structural default
         // directly: no package can give such a type an `Equals` of its own,
         // and the default answers as the driver does. Any other `==` is a
         // call to the driver, which answers `true` for one object compared
         // with itself before any `eq` runs.
-        let resolved = lhs_ty
-            .filter(|lhs_ty| Some(*lhs_ty) == rhs_ty && has_closed_implementations(lhs_ty))
+        let resolved = Some(lhs_ty)
+            .filter(|lhs_ty| *lhs_ty == rhs_ty && has_closed_implementations(lhs_ty))
             .and_then(|ty| {
                 crate::dispatch::structural_default(
                     self.db,
@@ -9182,9 +8975,10 @@ impl LoweringContext<'_, '_> {
         // and a variable at the type the checker's flow gives it there.
         let present_ty = match &self.body.exprs[target] {
             AstExpr::Path(_) => self
-                .tir_tables()
-                .and_then(|tables| tables.present_types.get(&target))
-                .map(|ty| self.convert_tir_ty_for_runtime(ty)),
+                .inference
+                .present_types
+                .get(&target)
+                .map(|ty| self.convert_tir_ty_for_runtime(ty.as_ty())),
             _ => None,
         };
         let target_ty = match present_ty {
@@ -9621,10 +9415,7 @@ impl<'db> LoweringContext<'_, 'db> {
         callee: AstExprId,
     ) -> Lowered<LoweredCallee<'db>> {
         use crate::inference_provider::MemberResolution;
-        let named = match self
-            .tir_tables()
-            .and_then(|tables| tables.callee_resolution(callee))
-        {
+        let named = match self.inference.callee_resolution(callee) {
             Some(
                 MemberResolution::Free { func }
                 | MemberResolution::Method {
@@ -9936,7 +9727,7 @@ impl<'db> LoweringContext<'_, 'db> {
                             self.binding_id_for_path(*base, &segments[0]).is_some()
                                 || self.path_root_is_top_level_let(*base)
                         }
-                        _ => self.tir_expr_type(*base).is_some(),
+                        _ => true,
                     };
                     // Check if the resolved method expects a `self` receiver.
                     // Static methods (e.g. _ParseCache._new) have no `self` param
@@ -10190,7 +9981,7 @@ impl<'db> LoweringContext<'_, 'db> {
             && let [arg] = args
             && arg_operands.len() == 1
             && self.is_lang_method(*func, baml_base::LangPackage::Baml, "String", "from")
-            && let Some(rendering) = self.tir_expr_type(*arg).and_then(primitive_rendering)
+            && let Some(rendering) = primitive_rendering(self.tir_expr_type(*arg)?)
         {
             match rendering {
                 PrimitiveRendering::Itself => {
@@ -10822,10 +10613,7 @@ impl<'db> LoweringContext<'_, 'db> {
     /// `reflect.TypeView`; the dispatch rewrite makes it a direct call on a
     /// class and one call per member on a union.
     fn type_operand_as_type(&mut self, operand: AstExprId, value: Operand) -> Lowered<Operand> {
-        if !self
-            .tir_expr_type(operand)
-            .is_some_and(Self::type_operand_needs_as_type)
-        {
+        if !Self::type_operand_needs_as_type(self.tir_expr_type(operand)?) {
             return Ok(value);
         }
         let type_view =
@@ -10936,7 +10724,9 @@ impl<'db> LoweringContext<'_, 'db> {
                 ));
             }
         }
-        Ok(plan.map_or_else(Vec::new, |plan| plan.type_args[..plan.own_offset].to_vec()))
+        Ok(plan.map_or_else(Vec::new, |plan| {
+            plain_tys(&plan.type_args[..plan.own_offset])
+        }))
     }
 
     fn lower_call_type_args(
@@ -10966,8 +10756,8 @@ impl<'db> LoweringContext<'_, 'db> {
             let types: Vec<Tir2Ty> = plan
                 .slots
                 .iter()
-                .map(|slot| slot.emission_ty.clone())
-                .chain(effects.iter().map(|ty| ty.clone().widen_fresh()))
+                .map(|slot| slot.emission_ty.as_ty().clone())
+                .chain(effects.iter().map(|ty| ty.as_ty().clone().widen_fresh()))
                 .take(limit)
                 .collect();
             return self.emit_frame_type_arg_ops(&types);
@@ -10985,7 +10775,7 @@ impl<'db> LoweringContext<'_, 'db> {
         // not.
         let mut inferred_type_args: Vec<_> = plan.type_args[plan.own_offset..]
             .iter()
-            .map(|ty| ty.clone().widen_fresh())
+            .map(|ty| ty.as_ty().clone().widen_fresh())
             .collect();
         if let Some(max_count) = max_count {
             inferred_type_args.truncate(max_count);
@@ -11041,7 +10831,7 @@ impl<'db> LoweringContext<'_, 'db> {
             );
             return Ok(());
         };
-        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item) {
+        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item)? {
             self.builder.assign(dest, thunk);
             return Ok(());
         }
@@ -11097,7 +10887,7 @@ impl<'db> LoweringContext<'_, 'db> {
             .iter()
             .zip(&frame[own_start..])
             .filter(|(_, param)| !is_slotless_effect_param(param))
-            .map(|(ty, _)| self.ty_to_template(&ty.clone().widen_fresh(), &generic_params))
+            .map(|(ty, _)| self.ty_to_template(&ty.as_ty().clone().widen_fresh(), &generic_params))
             .collect();
         Ok((!templates.is_empty()).then_some(templates))
     }
@@ -11112,7 +10902,7 @@ impl<'db> LoweringContext<'_, 'db> {
         expr_id: AstExprId,
         item: FunctionRef<'db>,
     ) -> Lowered<Rvalue> {
-        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item) {
+        if let Some(thunk) = self.synthesize_call_site_builtin_thunk(expr_id, item)? {
             return Ok(thunk);
         }
         let templates = self
@@ -11209,8 +10999,10 @@ impl<'db> LoweringContext<'_, 'db> {
         &mut self,
         expr_id: AstExprId,
         item: FunctionRef<'db>,
-    ) -> Option<Rvalue> {
-        let kind = self.call_site_builtin_thunk_kind(item)?;
+    ) -> Lowered<Option<Rvalue>> {
+        let Some(kind) = self.call_site_builtin_thunk_kind(item) else {
+            return Ok(None);
+        };
 
         let ordinal = self.synthetic_ordinals.next(SyntheticKind::Lambda);
         let lambda_callee = InlineCallee::Synthetic {
@@ -11298,7 +11090,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout(vec![None, Some(Name::new("event_name"))]);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -11319,13 +11111,14 @@ impl<'db> LoweringContext<'_, 'db> {
             }
             CallSiteBuiltinThunk::CurrentPackage => {
                 let arity = 0;
-                let (ret_tir, ret_rt) = match self.tir_expr_type(expr_id) {
-                    Some(Tir2Ty::Function { ret, .. }) => {
-                        let rt = self.convert_tir_ty_for_runtime(ret);
-                        (ret.as_ref().clone(), rt)
-                    }
-                    _ => (Tir2Ty::Unknown, RuntimeTy::Unknown),
+                let Tir2Ty::Function { ret, .. } = self.tir_expr_type(expr_id)? else {
+                    return Err(self.internal_error(
+                        "the checker typed a builtin function item as no function",
+                        expr_id,
+                    ));
                 };
+                let (ret_tir, ret_rt) =
+                    (ret.as_ref().clone(), self.convert_tir_ty_for_runtime(ret));
                 let ret_bcu = self.interner.intern_runtime_ty(&ret_rt);
                 let ret_tmpl_decl = self.ty_to_template(&ret_tir, &generic_params);
                 let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
@@ -11342,7 +11135,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout::positional(0);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -11357,20 +11150,22 @@ impl<'db> LoweringContext<'_, 'db> {
             }
             CallSiteBuiltinThunk::Spawn => {
                 let arity = 1;
-                let (plan_tir, plan_rt, ret_tir, ret_rt) = match self.tir_expr_type(expr_id) {
-                    Some(Tir2Ty::Function { params, ret, .. }) => {
-                        let p_tir = params.first().map_or(Tir2Ty::Unknown, |p| p.ty.clone());
-                        let p_rt = self.convert_tir_ty_for_runtime(&p_tir);
-                        let r_rt = self.convert_tir_ty_for_runtime(ret);
-                        (p_tir, p_rt, ret.as_ref().clone(), r_rt)
-                    }
-                    _ => (
-                        Tir2Ty::Unknown,
-                        RuntimeTy::Unknown,
-                        Tir2Ty::Unknown,
-                        RuntimeTy::Unknown,
-                    ),
+                let Tir2Ty::Function { params, ret, .. } = self.tir_expr_type(expr_id)? else {
+                    return Err(self.internal_error(
+                        "the checker typed a builtin function item as no function",
+                        expr_id,
+                    ));
                 };
+                let [plan_param] = &params[..] else {
+                    return Err(self.internal_error(
+                        "the checker typed `spawn` with other than one parameter",
+                        expr_id,
+                    ));
+                };
+                let plan_tir = plan_param.ty.clone();
+                let plan_rt = self.convert_tir_ty_for_runtime(&plan_tir);
+                let (ret_tir, ret_rt) =
+                    (ret.as_ref().clone(), self.convert_tir_ty_for_runtime(ret));
                 let plan_bcu = self.interner.intern_runtime_ty(&plan_rt);
                 let ret_bcu = self.interner.intern_runtime_ty(&ret_rt);
                 let plan_tmpl_decl = self.ty_to_template(&plan_tir, &generic_params);
@@ -11399,7 +11194,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.return_();
 
                 let layout = baml_type::CallLayout::positional(1);
-                let mir = b.build(self.interner, layout.clone());
+                let mir = b.build(layout.clone());
                 (
                     arity,
                     layout,
@@ -11444,11 +11239,11 @@ impl<'db> LoweringContext<'_, 'db> {
             .map(|t| self.intern_template(t))
             .collect();
 
-        Some(Rvalue::MakeClosure {
+        Ok(Some(Rvalue::MakeClosure {
             lambda_idx,
             captures: Vec::new(),
             type_arg_templates,
-        })
+        }))
     }
 
     /// `dest = receiver.m` as a bound method value, for a class-inherent
@@ -11479,7 +11274,13 @@ impl<'db> LoweringContext<'_, 'db> {
                 func,
                 frame_type_args,
                 ..
-            } => self.assign_resolved_bound_method(expr_id, dest, *func, frame_type_args, receiver),
+            } => self.assign_resolved_bound_method(
+                expr_id,
+                dest,
+                *func,
+                &plain_tys(frame_type_args),
+                receiver,
+            ),
             MethodCallee::Virtual { .. } => Err(self.internal_error(
                 "a virtual interface slot bound as a resolved method",
                 expr_id,
@@ -11691,7 +11492,7 @@ impl<'db> LoweringContext<'_, 'db> {
         let generic_params = self.enclosing_generic_params();
         plan.slots
             .iter()
-            .map(|slot| self.ty_to_template(&slot.emission_ty, &generic_params))
+            .map(|slot| self.ty_to_template(slot.emission_ty.as_ty(), &generic_params))
             .collect()
     }
 }
@@ -11957,7 +11758,7 @@ impl<'db> LoweringContext<'_, 'db> {
         spreads: &[baml_compiler2_ast::SpreadField],
         dest: Place,
     ) -> Lowered<()> {
-        let type_arg_templates = self.object_class_type_arg_templates(expr_id);
+        let type_arg_templates = self.object_class_type_arg_templates(expr_id)?;
         // The literal constructs the declaration TIR resolved its type to,
         // whichever lane declares it; the class's LAYOUT (slot order, slot
         // count) and its wire spelling both come from that declaration. TIR
@@ -12215,7 +12016,7 @@ impl<'db> LoweringContext<'_, 'db> {
         // declaring interface is resolved *before* lowering the receiver so a
         // field access (no such method) falls through to the field path below
         // without evaluating the receiver expression twice.
-        if let Some(view) = self.dispatch_target_for_member_access(expr_id, base, field)
+        if let Some(view) = self.dispatch_target_for_member_access(expr_id, base, field)?
             && self.mir_interface_declares_method(&view.0, field)
         {
             let recv_op = match cached_base {
@@ -12229,9 +12030,7 @@ impl<'db> LoweringContext<'_, 'db> {
         }
 
         // Check if TIR resolved this to an enum variant (e.g. baml.HttpMethod.Get via package path)
-        if let Some(Tir2Ty::EnumVariant(qtn, variant)) =
-            self.tir_expr_type(expr_id).cloned().as_ref()
-        {
+        if let Tir2Ty::EnumVariant(qtn, variant) = self.tir_expr_type(expr_id)? {
             let enum_ref = self.enum_ref_of(qtn)?;
             let index = self.enum_variant_index(enum_ref, variant)?;
             let enum_id = self.interner.intern_enum(enum_ref);
@@ -12288,7 +12087,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 // Fallback for receivers TIR recorded no virtual-field resolution
                 // for. `field` selects among a bounded type variable's bound
                 // conjunction, where the field may come from any conjunct.
-                self.interface_receiver_for_field_access(base, field)
+                self.interface_receiver_for_field_access(base, field)?
                     .is_some_and(|(iface_tn, iface_type_args, iface_assoc)| {
                         self.try_lower_interface_field_access(
                             base_local,
@@ -12356,7 +12155,7 @@ impl<'db> LoweringContext<'_, 'db> {
         &self,
         base: AstExprId,
         field: &Name,
-    ) -> Option<InterfaceTypeView> {
+    ) -> Lowered<Option<InterfaceTypeView>> {
         self.interface_dispatch_target_for_expr_member(base, field)
     }
 
@@ -12807,7 +12606,7 @@ impl<'db> LoweringContext<'_, 'db> {
             ),
             IndexAccess::Store(value) => {
                 args.push(value);
-                let result_ty = crate::ir::decl_union_of(self.db, [value_ty, RuntimeTy::Null]);
+                let result_ty = crate::ir::union_of(&self.hir_facts(), [value_ty, RuntimeTy::Null]);
                 ("set", Place::local(self.checked_temp(result_ty)), None)
             }
         };
@@ -13101,7 +12900,7 @@ impl<'db> LoweringContext<'_, 'db> {
         // Same view the field form uses, so `x?.m()` dispatches on the non-null
         // receiver instead of declining on the `T | null` union and falling
         // through to a bound-method value.
-        let Some(view) = self.dispatch_target_for_member_access(callee, base, method) else {
+        let Some(view) = self.dispatch_target_for_member_access(callee, base, method)? else {
             return Ok(false);
         };
         // A `self`-less interface method cannot dispatch on a receiver — the
@@ -13759,9 +13558,9 @@ impl<'db> LoweringContext<'_, 'db> {
         target: AstExprId,
         base: AstExprId,
         field: &Name,
-    ) -> Option<InterfaceTypeView> {
+    ) -> Lowered<Option<InterfaceTypeView>> {
         if let Some((view, _index)) = self.tir_virtual_field_view(target) {
-            return Some(view);
+            return Ok(Some(view));
         }
         self.interface_receiver_for_field_access(base, field)
     }
@@ -13783,7 +13582,7 @@ impl<'db> LoweringContext<'_, 'db> {
         match &self.body.exprs[target] {
             AstExpr::MemberAccess { base, member } => {
                 let (base, field) = (*base, member.clone());
-                let Some(view) = self.virtual_field_assign_view(target, base, &field) else {
+                let Some(view) = self.virtual_field_assign_view(target, base, &field)? else {
                     return Ok(None);
                 };
                 let Some((iface, field_index)) = self.virtual_field_wire_target(&view, &field)
@@ -14112,36 +13911,6 @@ impl<'db> LoweringContext<'_, 'db> {
             MethodOwner::Class(_) | MethodOwner::Interface(_) => None,
         }
     }
-
-    /// What a *body-position* `Self` denotes in the function being lowered —
-    /// the rigid `Self` type variable for an interface-owned body (carried at
-    /// frame slot 0), or the enclosing implements-block's subject, statically
-    /// substituted. Mirrors TIR's `body_self_ty` (`inference.rs`), so MIR's
-    /// re-lowering of written body type expressions (explicit type args,
-    /// pattern annotations) resolves `Self` to the same type TIR checked.
-    /// `None` for plain class methods and free functions, where a body
-    /// `Self` is an unresolved name TIR already diagnosed.
-    fn body_self_tir_ty(&self) -> Option<Tir2Ty> {
-        use baml_compiler2_hir::item_data::{MethodOwner, method_interface_target, method_owner};
-        let fl = self.func_loc?;
-        match method_owner(self.db, fl)? {
-            MethodOwner::Interface(iface_loc) => {
-                let self_param = baml_compiler2_hir_ty::lower::interface_frame(self.db, iface_loc)
-                    .into_iter()
-                    .next()
-                    .expect("interface frame starts with Self");
-                Some(Tir2Ty::TypeVar(self_param))
-            }
-            MethodOwner::Class(_) => {
-                debug_assert!(
-                    method_interface_target(self.db, fl).is_none(),
-                    "interface targets are recorded on impl-block methods, which are Impl-owned"
-                );
-                None
-            }
-            MethodOwner::Impl(_) => self.implements_subject_tir_ty(),
-        }
-    }
 }
 
 // ─── Statement lowering ───────────────────────────────────────────────────────
@@ -14446,13 +14215,11 @@ impl LoweringContext<'_, '_> {
                 collection,
                 body,
             } => {
-                let coll_tir_ty = self.tir_expr_type(collection).cloned();
-                if matches!(coll_tir_ty, Some(Tir2Ty::Never)) {
+                let coll_tir_ty = self.tir_expr_type(collection)?;
+                if matches!(coll_tir_ty, Tir2Ty::Never) {
                     return self.lower_dead_for_loop(stmt_id, binding, collection, body);
                 }
-                let iterable_view = coll_tir_ty
-                    .as_ref()
-                    .and_then(|ty| self.iterable_view_for_tir_ty(ty));
+                let iterable_view = self.iterable_view_for_tir_ty(coll_tir_ty);
 
                 if let Some(iterable_view) = iterable_view {
                     self.lower_iterable_for_loop(
@@ -14968,12 +14735,17 @@ impl LoweringContext<'_, '_> {
             // while the throw fails loud. The same goes for an arm that tests
             // a part: `[_, ..]` and `[]` together take every list, but neither
             // test failing shows the value is not a list.
-            let backstop_last_arm = arms.len().checked_sub(1).is_some_and(|last| {
-                arms[..last].iter().any(|arm| {
-                    self.pattern_test_can_reject_covered_values(arm.pattern)
+            let mut backstop_last_arm = false;
+            if let Some((_, covered)) = arms.split_last() {
+                for arm in covered {
+                    if self.pattern_test_can_reject_covered_values(arm.pattern)?
                         || self.tests_a_part(arm.pattern)
-                })
-            });
+                    {
+                        backstop_last_arm = true;
+                        break;
+                    }
+                }
+            }
             self.lower_match_chain(
                 scrutinee_local,
                 &arms,
@@ -15058,7 +14830,7 @@ impl LoweringContext<'_, '_> {
                                  switch_kind: &mut Option<SwitchKind>,
                                  int_arms: &mut Vec<(SwitchKey, usize)>,
                                  seen_values: &mut HashSet<SwitchKey>|
-             -> bool {
+             -> Lowered<bool> {
                 match atom {
                     // OLD `Literal(Int(val))`: integer switch
                     AstPattern::Type(AstTypeExpr {
@@ -15072,13 +14844,13 @@ impl LoweringContext<'_, '_> {
                         match switch_kind.as_ref() {
                             None => *switch_kind = Some(SwitchKind::Integer),
                             Some(SwitchKind::Integer) => {}
-                            Some(_) => return false,
+                            Some(_) => return Ok(false),
                         }
                         let key = SwitchKey::Int(*val);
                         if seen_values.insert(key) {
                             int_arms.push((key, i));
                         }
-                        true
+                        Ok(true)
                     }
                     // OLD `EnumVariant { ... }`: integer switch with discriminant.
                     // The new repr puts enum variants inside `Pattern::Type`;
@@ -15086,9 +14858,8 @@ impl LoweringContext<'_, '_> {
                     AstPattern::Type(AstTypeExpr {
                         kind: AstTypeExprKind::Path { .. },
                         ..
-                    }) if matches!(this.tir_pat_type(atom_id), Some(Tir2Ty::EnumVariant(_, _))) => {
-                        let Some(Tir2Ty::EnumVariant(qtn, variant)) = this.tir_pat_type(atom_id)
-                        else {
+                    }) if matches!(this.tir_pat_type(atom_id)?, Tir2Ty::EnumVariant(_, _)) => {
+                        let Tir2Ty::EnumVariant(qtn, variant) = this.tir_pat_type(atom_id)? else {
                             unreachable!("guarded by matches! above");
                         };
                         let enum_name = qtn.clone();
@@ -15098,26 +14869,27 @@ impl LoweringContext<'_, '_> {
                                 *switch_kind = Some(SwitchKind::EnumDiscriminant(enum_name));
                             }
                             Some(SwitchKind::EnumDiscriminant(n)) if *n == enum_name => {}
-                            _ => return false,
+                            _ => return Ok(false),
                         }
                         let idx = layout::enum_ref_of(this.db, qtn).and_then(|enum_ref| {
                             layout::enum_variant_index(this.db, enum_ref, &variant)
                         });
-                        let Some(idx) = idx else { return false };
+                        let Some(idx) = idx else { return Ok(false) };
                         let key = SwitchKey::Int(i64::from(idx));
                         if seen_values.insert(key) {
                             int_arms.push((key, i));
                         }
-                        true
+                        Ok(true)
                     }
                     // OLD `Type(_)` / `Bind { .. }` (with TIR type): TypeTag.
                     AstPattern::Type(_) | AstPattern::Bind { .. } => {
                         match switch_kind.as_ref() {
                             None => *switch_kind = Some(SwitchKind::TypeTag),
                             Some(SwitchKind::TypeTag) => {}
-                            Some(_) => return false,
+                            Some(_) => return Ok(false),
                         }
-                        match this.classify_pattern_type_tag(atom_id, scrutinee_static_ty.as_ref())
+                        match this
+                            .classify_pattern_type_tag(atom_id, scrutinee_static_ty.as_ref())?
                         {
                             Some(keys) => {
                                 for key in keys {
@@ -15126,11 +14898,11 @@ impl LoweringContext<'_, '_> {
                                     }
                                 }
                             }
-                            None => return false,
+                            None => return Ok(false),
                         }
-                        true
+                        Ok(true)
                     }
-                    _ => false,
+                    _ => Ok(false),
                 }
             };
 
@@ -15145,7 +14917,7 @@ impl LoweringContext<'_, '_> {
                             &mut switch_kind,
                             &mut int_arms,
                             &mut seen_values,
-                        ) {
+                        )? {
                             return Ok(false);
                         }
                     }
@@ -15174,7 +14946,7 @@ impl LoweringContext<'_, '_> {
                         &mut switch_kind,
                         &mut int_arms,
                         &mut seen_values,
-                    ) {
+                    )? {
                         return Ok(false);
                     }
                 }
@@ -15626,26 +15398,28 @@ impl LoweringContext<'_, '_> {
     /// Over-approximation is safe — it costs one extra final test plus a dead
     /// block that throws; under-approximation would silently bind a value to a
     /// pattern it does not match.
-    fn pattern_test_can_reject_covered_values(&self, pat_id: AstPatId) -> bool {
+    fn pattern_test_can_reject_covered_values(&self, pat_id: AstPatId) -> Lowered<bool> {
         match &self.body.patterns[pat_id] {
-            AstPattern::Or(parts) | AstPattern::Tuple(parts) => parts
-                .iter()
-                .any(|p| self.pattern_test_can_reject_covered_values(*p)),
+            AstPattern::Or(parts) | AstPattern::Tuple(parts) => {
+                for part in parts {
+                    if self.pattern_test_can_reject_covered_values(*part)? {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }
             AstPattern::Bind {
                 subpat: Some(sp), ..
             } => self.pattern_test_can_reject_covered_values(*sp),
             // Irrefutable patterns emit no test.
-            AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. } => false,
-            AstPattern::Type(_) | AstPattern::Class { .. } | AstPattern::Array { .. } => {
-                let Some(tir_ty) = self.tir_pat_type(pat_id) else {
-                    return false;
-                };
-                // Typevar-carrying patterns route through the dispatch-guard
-                // template (see `lower_pattern_test`); only their realized
-                // bindings can name a function type a closure would need to
-                // match.
-                baml_type_runtime::contains_typevar(tir_ty)
-            }
+            AstPattern::Wildcard | AstPattern::Bind { subpat: None, .. } => Ok(false),
+            // Typevar-carrying patterns route through the dispatch-guard
+            // template (see `lower_pattern_test`); only their realized
+            // bindings can name a function type a closure would need to
+            // match.
+            AstPattern::Type(_) | AstPattern::Class { .. } | AstPattern::Array { .. } => Ok(
+                baml_type_runtime::contains_typevar(self.tir_pat_type(pat_id)?),
+            ),
         }
     }
 
@@ -15690,7 +15464,7 @@ impl LoweringContext<'_, '_> {
         let declared = self.local_decl_ty(scrutinee);
         let ty = match &ty {
             RuntimeTy::Interface(..) => {
-                contract::meet(self.db, &self.hir_facts(), &declared, &ty).unwrap_or(ty)
+                contract::meet(&self.hir_facts(), &declared, &ty).unwrap_or(ty)
             }
             _ => ty,
         };
@@ -15895,31 +15669,30 @@ impl LoweringContext<'_, '_> {
         }
     }
 
-    fn class_pattern_type_name(&self, pat_id: AstPatId) -> Option<DeclName> {
-        let tir_ty = self.tir_pat_type(pat_id)?;
-        match self.runtime().convert(tir_ty) {
+    fn class_pattern_type_name(&self, pat_id: AstPatId) -> Lowered<Option<DeclName>> {
+        Ok(match self.pat_ty(pat_id)? {
             RuntimeTy::Class(tn, _) => Some(tn),
             _ => None,
-        }
+        })
     }
 
     /// The type of `field` in the class a pattern matches, with the pattern's
     /// class arguments substituted — wherever the class is declared.
-    fn class_pattern_field_ty(&self, pat_id: AstPatId, field: &Name) -> Option<RuntimeTy> {
-        let tir_ty = self.tir_pat_type(pat_id)?;
-        let Tir2Ty::Class(qtn, type_args) = tir_ty else {
-            return None;
+    fn class_pattern_field_ty(&self, pat_id: AstPatId, field: &Name) -> Lowered<Option<RuntimeTy>> {
+        let Tir2Ty::Class(qtn, type_args) = self.tir_pat_type(pat_id)? else {
+            return Ok(None);
         };
-        let class = layout::class_ref_of(self.db, qtn)?;
-        let declared = layout::class_field_ty(self.db, class, field)?;
-        let bindings = baml_type_runtime::bind_type_vars(
-            &layout::class_generic_params(self.db, class),
-            type_args,
-        );
-        Some(
-            self.runtime()
-                .convert(&baml_type_runtime::substitute_ty(&declared, &bindings)),
-        )
+        Ok(layout::class_ref_of(self.db, qtn).and_then(|class| {
+            let declared = layout::class_field_ty(self.db, class, field)?;
+            let bindings = baml_type_runtime::bind_type_vars(
+                &layout::class_generic_params(self.db, class),
+                type_args,
+            );
+            Some(
+                self.runtime()
+                    .convert(&baml_type_runtime::substitute_ty(&declared, &bindings)),
+            )
+        }))
     }
 
     /// The local holding `field` of the value a class pattern matched. TIR
@@ -15936,7 +15709,7 @@ impl LoweringContext<'_, '_> {
         // BEP-044: an interface head (`Animal { name } => ...`) has no
         // positional field layout. Branch on the raw TIR type so interface
         // patterns project through field-view dispatch instead of class slots.
-        if matches!(self.tir_pat_type(class_pat_id), Some(Tir2Ty::Interface(..))) {
+        if matches!(self.tir_pat_type(class_pat_id)?, Tir2Ty::Interface(..)) {
             return self.project_interface_pattern_field(
                 scrutinee,
                 class_pat_id,
@@ -15944,7 +15717,7 @@ impl LoweringContext<'_, '_> {
                 field,
             );
         }
-        let class_tn = self.class_pattern_type_name(class_pat_id).ok_or_else(|| {
+        let class_tn = self.class_pattern_type_name(class_pat_id)?.ok_or_else(|| {
             self.internal_error_here("a class pattern's type is neither a class nor an interface")
         })?;
         let class = self.class_ref_of(&class_tn)?;
@@ -15955,16 +15728,14 @@ impl LoweringContext<'_, '_> {
             ))
         })?;
         let field_idx = usize::try_from(field_idx).expect("u32 fits usize");
-        let field_ty = match self.class_pattern_field_ty(class_pat_id, field) {
+        let field_ty = match self.class_pattern_field_ty(class_pat_id, field)? {
             Some(field_ty) => field_ty,
             None => self.pat_ty(field_pat_id)?,
         };
         // The pattern's type test passed, so the scrutinee is the matched
         // class: read the field from a local of that type.
-        let matched_ty = self
-            .tir_pat_type(class_pat_id)
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
-            .filter(|ty| *ty != self.local_decl_ty(scrutinee));
+        let matched_ty =
+            Some(self.pat_ty(class_pat_id)?).filter(|ty| *ty != self.local_decl_ty(scrutinee));
         let object = match matched_ty {
             Some(ty) => self.value_at(Place::Local(scrutinee), ty),
             None => Place::Local(scrutinee),
@@ -16033,9 +15804,7 @@ impl LoweringContext<'_, '_> {
                 "TIR admitted the interface pattern field `{field}`, which no field view serves"
             ))
         };
-        let Some(tir_ty) = self.tir_pat_type(class_pat_id).cloned() else {
-            return Err(unresolved(self));
-        };
+        let tir_ty = self.tir_pat_type(class_pat_id)?.clone();
         let Some((iface_tn, iface_args, iface_assoc)) =
             self.interface_dispatch_target_for_member(&tir_ty, field)
         else {
@@ -16162,7 +15931,7 @@ impl LoweringContext<'_, '_> {
     fn union_of_parts(&self, mut types: Vec<RuntimeTy>) -> Option<RuntimeTy> {
         match types.len() {
             0 | 1 => types.pop(),
-            _ => Some(crate::ir::decl_union_of(self.db, types)),
+            _ => Some(crate::ir::union_of(&self.hir_facts(), types)),
         }
     }
 
@@ -16347,16 +16116,12 @@ impl LoweringContext<'_, '_> {
         &mut self,
         scrutinee: Local,
         pat_id: AstPatId,
-    ) -> Option<(RuntimeTy, TyTemplate)> {
+    ) -> Lowered<Option<(RuntimeTy, TyTemplate)>> {
         use baml_type::normalize::TypeContext;
-        let AstPattern::Type(annotation) = &self.body.patterns[pat_id] else {
-            return None;
-        };
-        let annotation = annotation.clone();
-        let tested = self
-            .tir_pat_type(pat_id)
-            .cloned()
-            .unwrap_or_else(|| self.lower_type_annotation_tir(&annotation));
+        if !matches!(self.body.patterns[pat_id], AstPattern::Type(_)) {
+            return Ok(None);
+        }
+        let tested = self.tir_pat_type(pat_id)?.clone();
         let ty = self.runtime().convert(&tested);
         let declared = self.local_decl_ty(scrutinee);
         let by_tag = self
@@ -16375,14 +16140,14 @@ impl LoweringContext<'_, '_> {
                 .hir_facts()
                 .is_subtype(&Tir2Ty::from(&ty), &Tir2Ty::from(&declared))
         {
-            return None;
+            return Ok(None);
         }
         let template = if baml_type_runtime::contains_typevar(&tested) {
             arm_test_template(&tested, &self.runtime(), &self.enclosing_generic_params())
         } else {
             ty_to_pattern_template_from_resolved_ty(&ty)
-        }?;
-        Some((ty, template))
+        };
+        Ok(template.map(|template| (ty, template)))
     }
 
     /// Whether `scrutinee`'s declared type already says it is a `ty`, which
@@ -16470,7 +16235,7 @@ impl LoweringContext<'_, '_> {
         {
             // One test decides it: `narrow_bind` reads the value once, and on
             // success writes it into a local of the type the test proved.
-            if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp) {
+            if let Some((ty, template)) = self.one_test_binding(scrutinee, *sp)? {
                 let test = self.type_test(template)?;
                 let bound = self.checked_temp(ty);
                 self.tested_pattern_values
@@ -16499,21 +16264,13 @@ impl LoweringContext<'_, '_> {
         // Array `: T` ascription emits an `is_type` test before the
         // structural shape test below.
         if let AstPattern::Array {
-            ascription: Some(ty_expr),
+            ascription: Some(_),
             ..
         } = &pat
         {
             let after_ascription = self.builder.create_block();
-            if let Some(tir_ty) = self
-                .tir_pat_type(pat_id)
-                .filter(|ty| !matches!(ty, Tir2Ty::Never))
-                .cloned()
-            {
-                self.emit_type_pattern_test(scrutinee, &tir_ty, after_ascription, failure)?;
-            } else {
-                let annotation_ty = self.resolve_type_annotation(ty_expr);
-                self.emit_is_type_branch(scrutinee, annotation_ty, after_ascription, failure)?;
-            }
+            let tir_ty = self.tir_pat_type(pat_id)?.clone();
+            self.emit_type_pattern_test(scrutinee, &tir_ty, after_ascription, failure)?;
             self.builder.set_current_block(after_ascription);
             // Fall through to the array shape test below.
         }
@@ -16566,25 +16323,15 @@ impl LoweringContext<'_, '_> {
                 }
                 AstTypeExprKind::Null => self.emit_null_test(scrutinee, success, failure),
                 AstTypeExprKind::Path { .. }
-                    if matches!(self.tir_pat_type(pat_id), Some(Tir2Ty::EnumVariant(_, _))) =>
+                    if matches!(self.tir_pat_type(pat_id)?, Tir2Ty::EnumVariant(_, _)) =>
                 {
                     // Like a literal: a test of membership in the variant's
                     // singleton type.
-                    let Some(variant) = self.tir_pat_type(pat_id).cloned() else {
-                        unreachable!("guarded by matches! above");
-                    };
-                    let variant = self.convert_tir_ty_for_runtime(&variant);
+                    let variant = self.pat_ty(pat_id)?;
                     self.emit_is_type_branch(scrutinee, variant, success, failure)?;
                 }
                 _ => {
-                    // The annotated-bind recursion (`let e: T => …` recurses
-                    // into its Type subpattern) has no `pat_types` entry for
-                    // the subpattern, so fall back to lowering the annotation
-                    // itself with the enclosing generic params in scope.
-                    let pat_tir_ty = self
-                        .tir_pat_type(pat_id)
-                        .cloned()
-                        .unwrap_or_else(|| self.lower_type_annotation_tir(ty_expr));
+                    let pat_tir_ty = self.tir_pat_type(pat_id)?.clone();
                     self.emit_type_pattern_test(scrutinee, &pat_tir_ty, success, failure)?;
                 }
             },
@@ -16619,13 +16366,8 @@ impl LoweringContext<'_, '_> {
                     self.builder.create_block()
                 };
 
-                if let Some(tir_ty) = self.tir_pat_type(pat_id).cloned() {
-                    self.emit_type_pattern_test(scrutinee, &tir_ty, class_success, failure)?;
-                } else if class_success == success {
-                    self.builder.goto(success);
-                } else {
-                    self.builder.goto(class_success);
-                }
+                let tir_ty = self.tir_pat_type(pat_id)?.clone();
+                self.emit_type_pattern_test(scrutinee, &tir_ty, class_success, failure)?;
 
                 if class_success != success {
                     self.builder.set_current_block(class_success);
@@ -16704,9 +16446,7 @@ impl LoweringContext<'_, '_> {
                 // existential), the pattern accepts any list and the test is
                 // the list head alone - never membership in `unknown[]`,
                 // which no `int[]` has.
-                let claimed = self.tir_pat_type(pat_id).ok_or_else(|| {
-                    self.internal_error_here("the checker recorded no type for a list pattern")
-                })?;
+                let claimed = self.tir_pat_type(pat_id)?;
                 let claimed_lists = is_union_of_list_types(claimed).then(|| claimed.clone());
                 if let Some(claimed) = &claimed_lists {
                     self.emit_type_pattern_test(scrutinee, claimed, array_success, failure)?;
@@ -16911,14 +16651,7 @@ impl LoweringContext<'_, '_> {
                 // reach MIR every alternative's bind for `name` carries the
                 // same type. If you ever loosen that TIR invariant, switch
                 // this lookup to `root` so we don't over-narrow.
-                let narrow = self.pattern_narrow_type(narrow_root);
-                let ty = if let Some(narrow) = &narrow {
-                    self.resolve_type_annotation(narrow)
-                } else {
-                    self.tir_pat_type(pat_id)
-                        .map(|ty| self.runtime().convert(ty))
-                        .unwrap_or_else(|| self.local_decl_ty(scrutinee))
-                };
+                let ty = self.pat_ty(pat_id)?;
                 let local = self.declare_binding(root, site, &name, ty)?;
                 let value = self.value_place(local);
                 self.assign_place(value, Place::Local(bound_scrutinee));
@@ -17292,11 +17025,11 @@ impl LoweringContext<'_, '_> {
         &mut self,
         pat_id: AstPatId,
         scrutinee_static_ty: Option<&RuntimeTy>,
-    ) -> Option<Vec<SwitchKey>> {
-        let pat = self.body.patterns[pat_id].clone();
+    ) -> Lowered<Option<Vec<SwitchKey>>> {
         if self.pattern_contains_structural(pat_id) {
-            return None;
+            return Ok(None);
         }
+        let tir_ty = self.tir_pat_type(pat_id)?;
         // A generic-interface pattern (`Slot<int>`, or one nested in a union /
         // optional like `Slot<int> | Slot<string>`) cannot be discriminated by a
         // flat type-tag switch: every instantiation shares the bare interface's
@@ -17304,56 +17037,21 @@ impl LoweringContext<'_, '_> {
         // capture all of them. Disqualify the switch (recursively) so the
         // match-chain runtime test — which filters implementors by the specific
         // instantiation — is used instead.
-        if self
-            .tir_pat_type(pat_id)
-            .is_some_and(Self::tir_ty_needs_interface_shape_test)
-        {
-            return None;
+        if Self::tir_ty_needs_interface_shape_test(tir_ty) {
+            return Ok(None);
         }
-        // Bind/Array patterns may carry a `:T` type ascription; resolve
-        // via the ascription's TypeExpr if present. For Bind, the
-        // ascription is the sub-pattern when it's a `Type(...)` shape.
-        let ascription_ty = match &pat {
-            AstPattern::Bind {
-                subpat: Some(sp), ..
-            } => match &self.body.patterns[*sp] {
-                AstPattern::Type(t) => Some(t.clone()),
-                _ => None,
-            },
-            AstPattern::Array {
-                ascription: Some(t),
-                ..
-            } => Some(t.clone()),
-            _ => None,
+        // A binding, a type, and an array with a `: T` ascription are keyed
+        // by the type the checker recorded for them.
+        let keyed = match &self.body.patterns[pat_id] {
+            AstPattern::Bind { .. } | AstPattern::Type(_) => true,
+            AstPattern::Array { ascription, .. } => ascription.is_some(),
+            _ => false,
         };
-        if let Some(ty_expr) = ascription_ty {
-            if let Some(tir_ty) = self.tir_pat_type(pat_id) {
-                let resolved = self.runtime().convert(tir_ty);
-                return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-            }
-            let resolved = self.resolve_type_annotation(&ty_expr);
-            return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
+        if !keyed {
+            return Ok(None);
         }
-        match &pat {
-            AstPattern::Wildcard => None,
-            AstPattern::Bind { .. } => {
-                let tir_ty = self.tir_pat_type(pat_id)?;
-                let resolved = self.runtime().convert(tir_ty);
-                self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty)
-            }
-            AstPattern::Type(_) => {
-                if let Some(tir_ty) = self.tir_pat_type(pat_id) {
-                    let resolved = self.runtime().convert(tir_ty);
-                    return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-                }
-                if let AstPattern::Type(ty_expr) = &pat {
-                    let resolved = self.resolve_type_annotation(ty_expr);
-                    return self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty);
-                }
-                None
-            }
-            _ => None,
-        }
+        let resolved = self.runtime().convert(tir_ty);
+        Ok(self.ty_to_type_tags_for_switch(&resolved, scrutinee_static_ty))
     }
 
     /// [`Self::ty_to_type_tags`], additionally requiring every flattened member
@@ -17371,8 +17069,7 @@ impl LoweringContext<'_, '_> {
         scrutinee_static_ty: Option<&RuntimeTy>,
     ) -> Option<Vec<SwitchKey>> {
         let tags = self.ty_to_type_tags(ty)?;
-        let mut members = Vec::new();
-        flatten_runtime_union(ty, &mut members);
+        let members = ty.union_members();
         members
             .iter()
             .all(|m| switch_member_tag_sufficient(m, scrutinee_static_ty))
@@ -17460,24 +17157,19 @@ impl LoweringContext<'_, '_> {
         let facts = self.hir_facts();
         let mut landing_members = vec![thrown.clone()];
         for &arm in &clause.arms {
-            let Some(arm_ty) = self
-                .tir_pat_type(self.body.catch_arms[arm].pattern)
-                .map(|ty| self.convert_tir_ty_for_runtime(ty))
-            else {
-                continue;
-            };
+            let arm_ty = self.pat_ty(self.body.catch_arms[arm].pattern)?;
             let covered = {
                 use baml_type::normalize::TypeContext;
                 let (arm, landing) = (Tir2Ty::from(&arm_ty), Tir2Ty::from(&thrown));
                 facts.is_subtype(&arm, &landing)
                     || facts.is_subtype(&landing, &arm)
-                    || contract::meet(self.db, &facts, &thrown, &arm_ty).is_some()
+                    || contract::meet(&facts, &thrown, &arm_ty).is_some()
             };
             if !covered && !matches!(arm_ty, RuntimeTy::Never) {
                 landing_members.push(arm_ty);
             }
         }
-        let landing_ty = crate::ir::decl_union_of(self.db, landing_members);
+        let landing_ty = crate::ir::union_of(&self.hir_facts(), landing_members);
         let error_local = self.declare_local(binding_name, landing_ty, None);
         // A base that throws `unknown` lands `unknown`: the program's type.
         self.builder.record_checked_unknown(error_local);
@@ -17619,16 +17311,11 @@ impl LoweringContext<'_, '_> {
     /// every panic, which reaches a handler at run time whatever the `throws`
     /// contracts say.
     fn catch_landing_ty(&self, binding: AstPatId) -> Lowered<RuntimeTy> {
-        let Some(errors) = self.tir_pat_type(binding) else {
-            return Err(
-                self.internal_error_here("the checker recorded no type for a catch binding")
-            );
-        };
-        let mut members = vec![self.convert_tir_ty_for_runtime(errors)];
+        let mut members = vec![self.pat_ty(binding)?];
         if let Some(panic) = DeclName::of_lang_item(self.lang(), baml_base::PANIC_INTERFACE) {
             members.push(RuntimeTy::Interface(panic, Box::new([]), Box::new([])));
         }
-        Ok(crate::ir::decl_union_of(self.db, members))
+        Ok(crate::ir::union_of(&self.hir_facts(), members))
     }
 
     /// Create a catch clause's bindings on entry to the arm `pattern` heads,
@@ -17650,13 +17337,11 @@ impl LoweringContext<'_, '_> {
         pattern: AstPatId,
     ) -> Lowered<usize> {
         let mark = self.catch_rethrow_locals.len();
-        let arm_ty = self
-            .tir_pat_type(pattern)
-            .map(|ty| self.convert_tir_ty_for_runtime(ty))
+        let arm_ty = Some(self.pat_ty(pattern)?)
             .filter(|ty| !matches!(ty, RuntimeTy::Unknown | RuntimeTy::Never))
             .map(|ty| {
                 let landing = self.local_decl_ty(error_local);
-                contract::meet(self.db, &self.hir_facts(), &landing, &ty).unwrap_or(ty)
+                contract::meet(&self.hir_facts(), &landing, &ty).unwrap_or(ty)
             });
         let error_copy = self.install_catch_binding(bindings.error, error_local, arm_ty)?;
         self.install_catch_binding(bindings.stack_trace, context_local, None)?;
@@ -17836,7 +17521,7 @@ pub(crate) fn lower_package_init_direct<'db>(
         LocalDecl {
             name: None,
             checked_unknown,
-            ty: crate::canonical_ty(interner, bcu_ty),
+            ty: bcu_ty,
             is_captured: false,
             span: None,
             scope_span: None,
@@ -17949,13 +17634,15 @@ enum IndexAccess {
     Store(Operand),
 }
 
+/// The checker's types as the plain vocabulary its algebra reads.
+fn plain_tys(tys: &[RuntimeTy]) -> Vec<Tir2Ty> {
+    tys.iter().map(|ty| ty.as_ty().clone()).collect()
+}
+
 fn with_bare_global_paths(
     mut body: AstExprBody,
-    tables: Option<&crate::inference_provider::InferenceResult<'_>>,
+    tables: &crate::inference_provider::InferenceResult<'_>,
 ) -> AstExprBody {
-    let Some(tables) = tables else {
-        return body;
-    };
     for (&expr, root) in &tables.global_roots {
         if root.segments > 1
             && let AstExpr::Path(path) = &mut body.exprs[expr]
@@ -18011,8 +17698,10 @@ fn lower_let_body_impl<'db>(
             return Ok((body, Vec::new()));
         }
     };
-    let mut ctx =
-        LoweringContext::new_for_let(db, interner, func_id, let_loc, expr_body, source_map, opt);
+    let tables = crate::inference_provider::InferenceTables::for_let(db, let_loc)?;
+    let mut ctx = LoweringContext::new_for_let(
+        db, interner, func_id, let_loc, tables, expr_body, source_map, opt,
+    );
     let mir_body = ctx.lower_let_body_inner()?;
     let lambdas = std::mem::take(&mut ctx.pending_lambdas);
     Ok((mir_body, lambdas))
@@ -18080,11 +17769,13 @@ pub(crate) fn lower_function_direct<'db>(
 
     match body.as_ref() {
         FunctionBody::Expr(expr_body) => {
+            let tables = crate::inference_provider::InferenceTables::for_function(db, func_loc)?;
             let mut ctx = LoweringContext::new(
                 db,
                 interner,
                 func_id,
                 func_loc,
+                tables,
                 expr_body.clone(),
                 source_map,
                 opt,

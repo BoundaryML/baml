@@ -483,12 +483,10 @@ impl<H: Head> JsonInhabitance<H> {
                 self.variants.insert(head.clone(), variants);
                 Ok(())
             }
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                flatten_union(members, &mut flat);
-                flat.into_iter()
-                    .try_for_each(|member| self.discover(member, defs, path))
-            }
+            RuntimeTy::Union(_) => ty
+                .union_members()
+                .into_iter()
+                .try_for_each(|member| self.discover(member, defs, path)),
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => {
                 self.discover(inner, defs, path)
             }
@@ -701,11 +699,7 @@ impl<H: Head> JsonInhabitance<H> {
                 Some(JsonStatus::Empty) => Node::Never,
                 Some(JsonStatus::Json) | None => Node::Leaf,
             },
-            RuntimeTy::Union(members) => {
-                let mut flat = Vec::new();
-                flatten_union(members, &mut flat);
-                Node::Union(flat)
-            }
+            RuntimeTy::Union(_) => Node::Union(ty.union_members()),
             RuntimeTy::List(inner) | RuntimeTy::Map { value: inner, .. } => Node::Container(inner),
             RuntimeTy::Tuple(elements) => Node::Product(elements),
             RuntimeTy::Class(head, args) => match self.opaque.get(ty) {
@@ -961,16 +955,6 @@ fn id_args<H: Head>(id: &DefId<H>) -> Box<[RuntimeTy<H>]> {
     match id {
         DefId::Class(_, args) => args.clone(),
         DefId::Alias(_) | DefId::Enum(_) => Box::new([]),
-    }
-}
-
-/// The members of a union, nested unions spliced in.
-pub fn flatten_union<'t, H: Head>(members: &'t [RuntimeTy<H>], out: &mut Vec<&'t RuntimeTy<H>>) {
-    for member in members {
-        match member {
-            RuntimeTy::Union(inner) => flatten_union(inner, out),
-            _ => out.push(member),
-        }
     }
 }
 

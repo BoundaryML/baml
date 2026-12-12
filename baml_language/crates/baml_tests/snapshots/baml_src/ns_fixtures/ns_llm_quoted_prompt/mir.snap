@@ -2,24 +2,22 @@
 source: crates/baml_tests/src/corpus.rs
 ---
 === MIR2 ===
-fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai.Client, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)) -> string {
+fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai.Client, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)) -> string {
     // Locals:
     let _0: string // _0 // return
     let _1: string // topic // param
     let _2: null | ai.Client [maybe omitted] // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) [maybe omitted] // param
     let _4: null | ai.Client // client
     let _5: bool
-    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) // on_event
     let _7: bool
     let _8: ai.RunResult<string>
     let _9: ai.Agent
-    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _12: reflect.Type
-    let _13: ai.FunctionSpec<string>
-    let _14: trace.Options | trace.ReservedSpan
-    let _15: reflect.Type
+    let _10: reflect.Type
+    let _11: ai.FunctionSpec<string>
+    let _12: trace.Options | trace.ReservedSpan
+    let _13: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -47,28 +45,26 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt(topic: string, client: null | ai
     }
 
     bb5: {
-        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         goto -> bb6;
     }
 
     bb6: {
-        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-        _10 = copy _11;
-        _12 = load_type(unknown);
-        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
+        _10 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _10>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
     }
 
     bb7: {
-        _13 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb8];
+        _11 = call const fn user.fixtures.llm_quoted_prompt.QuotedPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _14 = call const fn trace._passthrough() -> [bb9];
+        _12 = call const fn trace._passthrough() -> [bb9];
     }
 
     bb9: {
-        _15 = load_type(string);
-        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
+        _13 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _13>(copy _9, copy _11, copy _12) -> [bb10];
     }
 
     bb10: {
@@ -595,23 +591,22 @@ fn .<lambda(QuotedPrompt@spec, 1)>(prefix: string, model: string) -> null | ai.C
     }
 }
 
-fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: null | ai.stream.StreamingClient, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)) -> ai.stream.Stream<string> {
+fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: null | ai.stream.StreamingClient, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)) -> ai.stream.Stream<string> {
     // Locals:
     let _0: ai.stream.Stream<string> // _0 // return
     let _1: string // topic // param
     let _2: null | ai.stream.StreamingClient [maybe omitted] // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) [maybe omitted] // param
     let _4: null | ai.stream.StreamingClient // client
     let _5: bool
-    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) // on_event
     let _7: bool
     let _8: ai.FunctionSpec<string>
     let _9: null | ai.stream.StreamingClient
     let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _12: trace.Options | trace.ReservedSpan
+    let _11: trace.Options | trace.ReservedSpan
+    let _12: reflect.Type
     let _13: reflect.Type
-    let _14: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -639,7 +634,7 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     }
 
     bb5: {
-        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         goto -> bb6;
     }
 
@@ -649,15 +644,14 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
 
     bb7: {
         _9 = copy _4;
-        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-        _10 = copy _11;
-        _12 = call const fn trace._passthrough() -> [bb8];
+        _10 = copy _6;
+        _11 = call const fn trace._passthrough() -> [bb8];
     }
 
     bb8: {
-        _13 = load_type(string);
-        _14 = load_type(unknown);
-        _0 = call const fn ai.stream.from_spec<copy _13, copy _14>(copy _8, client: copy _9, on_event: copy _10, copy _12) -> [bb9];
+        _12 = load_type(string);
+        _13 = load_type(unknown);
+        _0 = call const fn ai.stream.from_spec<copy _12, copy _13>(copy _8, client: copy _9, on_event: copy _10, copy _11) -> [bb9];
     }
 
     bb9: {
@@ -665,24 +659,22 @@ fn user.fixtures.llm_quoted_prompt.QuotedPrompt@stream(topic: string, client: nu
     }
 }
 
-fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | ai.Client, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)) -> string {
+fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | ai.Client, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)) -> string {
     // Locals:
     let _0: string // _0 // return
     let _1: string // topic // param
     let _2: null | ai.Client [maybe omitted] // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) [maybe omitted] // param
     let _4: null | ai.Client // client
     let _5: bool
-    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) // on_event
     let _7: bool
     let _8: ai.RunResult<string>
     let _9: ai.Agent
-    let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _12: reflect.Type
-    let _13: ai.FunctionSpec<string>
-    let _14: trace.Options | trace.ReservedSpan
-    let _15: reflect.Type
+    let _10: reflect.Type
+    let _11: ai.FunctionSpec<string>
+    let _12: trace.Options | trace.ReservedSpan
+    let _13: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -710,28 +702,26 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt(topic: string, client: null | 
     }
 
     bb5: {
-        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         goto -> bb6;
     }
 
     bb6: {
-        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-        _10 = copy _11;
-        _12 = load_type(unknown);
-        _9 = call const fn ai.Agent.new<copy _12>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _10) -> [bb7];
+        _10 = load_type(unknown);
+        _9 = call const fn ai.Agent.new<copy _10>(max_steps: <omitted>, schema_attempts: <omitted>, client: copy _4, tool_errors: <omitted>, on_event: copy _6) -> [bb7];
     }
 
     bb7: {
-        _13 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb8];
+        _11 = call const fn user.fixtures.llm_quoted_prompt.BacktickPrompt@spec(copy _1) -> [bb8];
     }
 
     bb8: {
-        _14 = call const fn trace._passthrough() -> [bb9];
+        _12 = call const fn trace._passthrough() -> [bb9];
     }
 
     bb9: {
-        _15 = load_type(string);
-        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _15>(copy _9, copy _13, copy _14) -> [bb10];
+        _13 = load_type(string);
+        _8 = call const fn ai.<(ai.Agent as ai.Runner)>.run<copy _13>(copy _9, copy _11, copy _12) -> [bb10];
     }
 
     bb10: {
@@ -1323,23 +1313,22 @@ fn .<lambda(BacktickPrompt@spec, 1)>(prefix: string, model: string) -> null | ai
     }
 }
 
-fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: null | ai.stream.StreamingClient, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)) -> ai.stream.Stream<string> {
+fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: null | ai.stream.StreamingClient, on_event: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)) -> ai.stream.Stream<string> {
     // Locals:
     let _0: ai.stream.Stream<string> // _0 // return
     let _1: string // topic // param
     let _2: null | ai.stream.StreamingClient [maybe omitted] // param
-    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) [maybe omitted] // param
+    let _3: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) [maybe omitted] // param
     let _4: null | ai.stream.StreamingClient // client
     let _5: bool
-    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) // on_event
+    let _6: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown) // on_event
     let _7: bool
     let _8: ai.FunctionSpec<string>
     let _9: null | ai.stream.StreamingClient
     let _10: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _11: null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-    let _12: trace.Options | trace.ReservedSpan
+    let _11: trace.Options | trace.ReservedSpan
+    let _12: reflect.Type
     let _13: reflect.Type
-    let _14: reflect.Type
 
     bb0: {
         _5 = is_omitted(_2);
@@ -1367,7 +1356,7 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
     }
 
     bb5: {
-        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never)
+        _6 = widen const null; // null -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
         goto -> bb6;
     }
 
@@ -1377,15 +1366,14 @@ fn user.fixtures.llm_quoted_prompt.BacktickPrompt@stream(topic: string, client: 
 
     bb7: {
         _9 = copy _4;
-        _11 = widen copy _6; // null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws never) -> null | ((ai.events.AssistantMessage | ai.events.FinalProduced | ai.events.ModelCall | ai.events.RunStarted | ai.events.ToolCompleted | ai.events.ToolFailed | ai.events.ToolRequested | ai.events.UserMessage) -> null throws unknown)
-        _10 = copy _11;
-        _12 = call const fn trace._passthrough() -> [bb8];
+        _10 = copy _6;
+        _11 = call const fn trace._passthrough() -> [bb8];
     }
 
     bb8: {
-        _13 = load_type(string);
-        _14 = load_type(unknown);
-        _0 = call const fn ai.stream.from_spec<copy _13, copy _14>(copy _8, client: copy _9, on_event: copy _10, copy _12) -> [bb9];
+        _12 = load_type(string);
+        _13 = load_type(unknown);
+        _0 = call const fn ai.stream.from_spec<copy _12, copy _13>(copy _8, client: copy _9, on_event: copy _10, copy _11) -> [bb9];
     }
 
     bb9: {
