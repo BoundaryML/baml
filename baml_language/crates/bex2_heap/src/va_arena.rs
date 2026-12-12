@@ -467,6 +467,21 @@ pub fn set_max_heap_bytes(bytes: usize) {
     MAX_HEAP_BYTES.store(bytes, Ordering::Relaxed);
 }
 
+/// Panics because `space` cannot hold another allocation. The message starts
+/// with `out of memory:`, which embeddings match on to report the failure as
+/// an exhausted heap rather than a runtime bug.
+#[cold]
+#[inline(never)]
+pub fn heap_exhausted(space: &str, detail: core::fmt::Arguments<'_>) -> ! {
+    if cfg!(target_family = "wasm") {
+        panic!(
+            "out of memory: the {space} is full ({detail}); the heap limit is {} bytes",
+            max_heap_bytes()
+        );
+    }
+    panic!("out of memory: the {space} is full ({detail})");
+}
+
 /// The bound set by [`set_max_heap_bytes`], or [`DEFAULT_WASM_MAX_HEAP_BYTES`].
 pub fn max_heap_bytes() -> usize {
     MAX_HEAP_BYTES.load(Ordering::Relaxed)

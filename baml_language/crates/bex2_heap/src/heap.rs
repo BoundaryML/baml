@@ -860,7 +860,12 @@ impl Heap {
     /// Object Space (thread-safe via `los` mutex).
     pub fn alloc_large_object(&self, aligned_size: usize, is_noscan: bool) -> *mut u8 {
         self.try_alloc_large_object(aligned_size, is_noscan)
-            .expect("bex2 Large Object Space virtual address space exhausted")
+            .unwrap_or_else(|| {
+                crate::va_arena::heap_exhausted(
+                    "large object space",
+                    format_args!("requested {aligned_size} bytes"),
+                )
+            })
     }
 
     /// Interns an immutable [`TypeObject`] with an optional `canonical_id` in this

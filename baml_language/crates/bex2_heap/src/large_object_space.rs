@@ -153,7 +153,12 @@ impl LargeObjectSpace {
         cards: &CardTable,
     ) -> *mut u8 {
         self.try_alloc(size, is_noscan, va, cards)
-            .expect("bex2 Large Object Space virtual address space exhausted")
+            .unwrap_or_else(|| {
+                crate::va_arena::heap_exhausted(
+                    "large object space",
+                    format_args!("requested {size} bytes"),
+                )
+            })
     }
 
     /// Returns the live [`LargeObjectEntry`] containing `addr`, if any.

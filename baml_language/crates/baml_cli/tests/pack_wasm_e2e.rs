@@ -1045,3 +1045,42 @@ function main() -> int throws unknown {
     assert!(msg.contains("reflect.Package.compile"), "{msg}");
     assert!(msg.contains("--wasm-flavor compiler"), "{msg}");
 }
+
+// ============================================================================
+// Heap exhaustion
+// ============================================================================
+
+/// A program that outgrows the heap limit fails with an out-of-memory error
+/// that names the limit and how to raise it, not with a bare trap.
+#[test]
+fn pack_wasm_heap_exhaustion_is_reported_as_out_of_memory() {
+    let project = tempfile::tempdir().unwrap();
+    let mjs = pack_wasm_only(
+        project.path(),
+        r#"
+function main() -> int {
+    let keep: string[][] = [];
+    let i = 0;
+    while (true) {
+        let chunk: string[] = [];
+        let j = 0;
+        while (j < 10000) {
+            chunk.push("item " + (i * 10000 + j).to_string());
+            j += 1;
+        }
+        keep.push(chunk);
+        i += 1;
+    }
+    i
+}
+"#,
+        "oom",
+    );
+    let r = run_mjs(&mjs, &[], &[("BAML_MAX_HEAP_BYTES", "67108864")]);
+    assert_eq!(r.code, 1, "{r:?}");
+    assert_eq!(r.stdout, "", "{r:?}");
+    let last = r.stderr.lines().last().unwrap_or_default();
+    assert!(last.starts_with("error: out of memory: the "), "{r:?}");
+    assert!(last.contains("the heap limit is 67108864 bytes"), "{r:?}");
+    assert!(last.ends_with("Set BAML_MAX_HEAP_BYTES to raise it."), "{r:?}");
+}

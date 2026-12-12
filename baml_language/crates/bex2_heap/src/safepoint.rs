@@ -1320,8 +1320,9 @@ impl<Ext: MutatorExt> Mutator<Ext> {
                     self.heap
                         .try_alloc_large_object(aligned, is_noscan)
                         .unwrap_or_else(|| {
-                            panic!(
-                                "bex2 Large Object Space exhausted after Major GC (requested {aligned} bytes)"
+                            crate::va_arena::heap_exhausted(
+                                "large object space",
+                                format_args!("requested {aligned} bytes after a major collection"),
                             )
                         })
                 }

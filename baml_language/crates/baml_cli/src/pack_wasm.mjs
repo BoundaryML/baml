@@ -380,6 +380,9 @@ async function pack$main() {
       after: mounts.length > 0 ? syncBack : undefined,
     });
   } catch (e) {
+    if (e?.code === "BAML_OUT_OF_MEMORY") {
+      fail(`${e.message.replace(/ Raise it with .*$/, "")} Set BAML_MAX_HEAP_BYTES to raise it.`);
+    }
     fail(e?.message ?? String(e));
   }
   process.exit(code);
