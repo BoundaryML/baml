@@ -17,7 +17,7 @@ use super::{
     apply_subst_to_statement, apply_subst_to_terminator, count_local_defs, count_local_uses,
     effects, for_each_place_in_statement, for_each_place_in_terminator, predecessors,
     rewrite_block_ids_in_terminator, rewrite_block_ids_in_terminator_with_map,
-    rewrite_locals_in_statement, rewrite_locals_in_terminator,
+    rewrite_locals_in_statement, rewrite_locals_in_terminator, terminator_defined_local,
 };
 
 /// Remove explicit [`StatementKind::Nop`] statements.
@@ -492,20 +492,8 @@ pub(crate) fn eliminate_dead_locals(body: &mut MirFunctionBody, arity: usize) {
 
     // Force-alive: terminator destination locals cannot be removed.
     for block in &body.blocks {
-        if let Some(term) = &block.terminator {
-            let dest_local = match term {
-                Terminator::Call { destination, .. }
-                | Terminator::CallValue { destination, .. }
-                | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. }
-                | Terminator::HeapCall { destination, .. } => destination.base_local(),
-                Terminator::Spawn { future, .. } => future.base_local(),
-                Terminator::NarrowBind { destination, .. } => Some(*destination),
-                _ => None,
-            };
-            if let Some(l) = dest_local {
-                uses[l.0] = uses[l.0].max(1);
-            }
+        if let Some(l) = block.terminator.as_ref().and_then(terminator_defined_local) {
+            uses[l.0] = uses[l.0].max(1);
         }
     }
 

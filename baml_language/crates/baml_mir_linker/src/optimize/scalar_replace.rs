@@ -22,7 +22,7 @@ use baml_type::{
 };
 use rustc_hash::FxHashSet;
 
-use super::{canonicalize_runtime_ty, devirtualize::ImplIndex};
+use super::{call_destination, canonicalize_runtime_ty, devirtualize::ImplIndex};
 use crate::types::{LinkedMirProgram, PackageIdx, PackageKind};
 
 /// Cached [`TypeDefId`]s for well-known `reflect` interfaces extracted once
@@ -398,7 +398,7 @@ impl Groups {
             match &block.terminator {
                 Some(Terminator::NarrowBind { destination, .. }) => defs[destination.0] += 1,
                 Some(terminator) => {
-                    if let Some(Place::Local(local)) = terminator_destination(terminator) {
+                    if let Some(Place::Local(local)) = call_destination(terminator) {
                         defs[local.0] += 1;
                     }
                 }
@@ -1306,25 +1306,6 @@ fn operand_initial_ty(locals: &[LocalDecl], operand: &Operand) -> Option<Runtime
 enum Access {
     Read,
     Write,
-}
-
-fn terminator_destination(terminator: &Terminator) -> Option<&Place> {
-    match terminator {
-        Terminator::Call { destination, .. }
-        | Terminator::CallValue { destination, .. }
-        | Terminator::VirtualCall { destination, .. }
-        | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. } => Some(destination),
-        Terminator::Spawn { future, .. } => Some(future),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::NarrowBind { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => None,
-    }
 }
 
 /// Reports every whole place an operand, statement or terminator mentions,

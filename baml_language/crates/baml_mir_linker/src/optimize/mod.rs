@@ -305,27 +305,37 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     }
 }
 
-/// Whether `terminator` writes `local` or a projection rooted in `local`.
-pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
+/// The place a call-like terminator writes its result to (`Spawn`'s future).
+pub(crate) const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
-        Terminator::NarrowBind { destination, .. } => *destination == local,
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. }
-        | Terminator::Spawn {
-            future: destination,
-            ..
-        } => destination.base_local() == Some(local),
+        | Terminator::HeapCall { destination, .. } => Some(destination),
+        Terminator::Spawn { future, .. } => Some(future),
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
+        | Terminator::NarrowBind { .. }
         | Terminator::Switch { .. }
         | Terminator::Return
         | Terminator::Unreachable
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => false,
+        | Terminator::Rethrow { .. } => None,
     }
+}
+
+/// The local `terminator` writes, or whose projection it writes.
+pub(crate) fn terminator_defined_local(terminator: &Terminator) -> Option<Local> {
+    match terminator {
+        Terminator::NarrowBind { destination, .. } => Some(*destination),
+        _ => call_destination(terminator).and_then(Place::base_local),
+    }
+}
+
+/// Whether `terminator` writes `local` or a projection rooted in `local`.
+pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
+    terminator_defined_local(terminator) == Some(local)
 }
 
 /// Count definition sites for each local across all blocks: assignments
@@ -353,18 +363,7 @@ pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                 | StatementKind::Nop => {}
             }
         }
-        if let Some(dest) = match &block.terminator {
-            Some(Terminator::NarrowBind { destination, .. }) => Some(*destination),
-            Some(
-                Terminator::Call { destination, .. }
-                | Terminator::CallValue { destination, .. }
-                | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. }
-                | Terminator::HeapCall { destination, .. },
-            ) => destination.base_local(),
-            Some(Terminator::Spawn { future, .. }) => future.base_local(),
-            _ => None,
-        } {
+        if let Some(dest) = block.terminator.as_ref().and_then(terminator_defined_local) {
             defs[dest.0] += 1;
         }
     }
