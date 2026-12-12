@@ -120,13 +120,15 @@ struct InlineContext<'a> {
 }
 
 /// Run cross-package parallel inlining across every non-init function in
-/// `funcs`, reusing a prebuilt [`ImplIndex`]. Returns a per-function mask of
-/// whether inlining modified that function (or any of its lambdas).
+/// `funcs` (only those set in `filter`, when given), reusing a prebuilt
+/// [`ImplIndex`]. Returns a per-function mask of whether inlining modified that
+/// function (or any of its lambdas).
 pub(crate) fn inline_funcs(
     packages: &[LinkedPackage],
     impl_index: &ImplIndex<'_>,
     funcs: &mut [(PackageIdx, LocalFunc)],
     hotswap: bool,
+    filter: Option<&[bool]>,
 ) -> Vec<bool> {
     // 1. Parallel pre-pass: extract compact metadata for every function.
     let meta: Vec<FuncInlineMeta> = funcs
@@ -219,7 +221,10 @@ pub(crate) fn inline_funcs(
         .par_iter_mut()
         .enumerate()
         .map(|(idx, (_, lf))| {
-            if ctx.meta[idx].is_traced || matches!(lf.key, FuncKey::PackageInit) {
+            if ctx.meta[idx].is_traced
+                || matches!(lf.key, FuncKey::PackageInit)
+                || filter.is_some_and(|mask| !mask[idx])
+            {
                 return false;
             }
             let root_id = FuncId::new(u32::try_from(idx).expect("func index fits u32"));
