@@ -2944,7 +2944,6 @@ impl BexScheduler {
                     parent_gen,
                     child_node,
                     child_gen,
-                    slot.unwrap_or(0),
                     &mut cancel_wakes,
                 )
             };
@@ -3065,7 +3064,6 @@ impl BexScheduler {
                     parent_gen,
                     child_node,
                     child_gen,
-                    slot.unwrap_or(0),
                     &mut cancel_wakes,
                 )
             } {
@@ -3375,7 +3373,7 @@ impl BexScheduler {
     /// Finalizes a task's [`CancelNode`] (atomically transitioning `TASK_DEAD`
     /// under `cancel.lock`, detaching from parent, re-parenting any escaped children
     /// to live grandparent/`ext_tokens`, and unregistering explicit `CancelToken`s).
-    fn finish_task_cancel_node(&self, slot: Option<usize>, task: *mut BexTask) {
+    fn finish_task_cancel_node(&self, task: *mut BexTask) {
         // SAFETY: Exclusive completion ownership of `task`.
         let t = unsafe { &*task };
         let task_gen = t.generation(Ordering::Acquire);
@@ -3398,19 +3396,11 @@ impl BexScheduler {
         if !outcome.escaped_children.is_empty() && !outcome.was_cancelled {
             let mut wakes = Vec::new();
             let (gp, gp_gen) = outcome.grandparent;
-            let worker_slot = slot.unwrap_or(0);
             for (child_node, child_gen) in outcome.escaped_children {
                 if !gp.is_null() {
                     // SAFETY: Both `gp` and `child_node` are non-moving slab `CancelNode`s.
                     let _ = unsafe {
-                        CancelNode::link_child(
-                            gp,
-                            gp_gen,
-                            child_node,
-                            child_gen,
-                            worker_slot,
-                            &mut wakes,
-                        )
+                        CancelNode::link_child(gp, gp_gen, child_node, child_gen, &mut wakes)
                     };
                 }
                 for tok in &outcome.ext_tokens {
@@ -3435,7 +3425,7 @@ impl BexScheduler {
         slot: Option<usize>,
         task: *mut BexTask,
     ) -> (Vec<(*mut BexTask, u32)>, Vec<(*mut BexTask, u32)>) {
-        self.finish_task_cancel_node(slot, task);
+        self.finish_task_cancel_node(task);
 
         // SAFETY: Exclusive ownership of `TASK_DEAD` `task`.
         let t = unsafe { &mut *task };

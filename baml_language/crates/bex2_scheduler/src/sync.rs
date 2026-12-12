@@ -74,8 +74,10 @@ const CANCEL_FLAG_DEAD: u32 = 1 << 2;
 
 /// One 128-byte cache-line-aligned intrusive doubly-linked child list shard.
 ///
-/// Indexed by `worker_slot & 7` so high-fanout parents (e.g., 20k+ tasks or an
-/// HTTP accept loop) incur zero cross-core spinlock contention on spawn/exit.
+/// A child goes to the shard `CancelNode::child_shard` picks from its slab slot,
+/// so consecutive children of a high-fanout parent (e.g., 20k+ tasks or an HTTP
+/// accept loop) spread over all 8 shards and exits on different workers rarely
+/// meet on one shard lock.
 #[repr(C, align(128))]
 pub struct PaddedChildShard {
     lock: SpinLock,
@@ -354,8 +356,19 @@ impl CancelNode {
         }
     }
 
-    /// Links `child` (`child_gen`) as a child of `parent` (`parent_gen`) using
-    /// `worker_slot & 7` when sharded.
+    /// Shard for `child` in a sharded parent: its `BexTask` slab slot modulo 8.
+    ///
+    /// Any index is correct (the chosen shard is recorded in `parent_shard`, and
+    /// every other path either reads that or scans all 8). This one spreads the
+    /// children of one spawner round-robin, which matters because one parent
+    /// spawns all its children from one worker while they finish on many.
+    #[inline]
+    fn child_shard(child: *mut Self) -> usize {
+        (child as usize / std::mem::size_of::<BexTask>()) & (CANCEL_SHARD_COUNT - 1)
+    }
+
+    /// Links `child` (`child_gen`) as a child of `parent` (`parent_gen`), in shard
+    /// `Self::child_shard` when sharded.
     ///
     /// - Zero heap allocation while `parent` has `<= 8` live children.
     /// - Auto-promotes `parent` to 8 cache-line-padded shards when exceeding 8.
@@ -369,7 +382,6 @@ impl CancelNode {
         parent_gen: u32,
         child: *mut Self,
         child_gen: u32,
-        worker_slot: usize,
         to_wake: &mut Vec<(*mut BexTask, u32)>,
     ) -> bool {
         if parent.is_null() || child.is_null() || parent == child {
@@ -391,7 +403,7 @@ impl CancelNode {
 
         // Sharded fast path: bypass `parent.lock` completely! (Level 3 -> Level 4)
         if (fast_flags & CANCEL_FLAG_SHARDED) != 0 {
-            let s = worker_slot & (CANCEL_SHARD_COUNT - 1);
+            let s = Self::child_shard(child);
             // Acquire pairs with promotion's Release store of `shards` and `CANCEL_FLAG_SHARDED`.
             let shards_ptr = p.shards.load(LoomOrdering::Acquire);
             if !shards_ptr.is_null() {
@@ -465,9 +477,7 @@ impl CancelNode {
             // Another worker promoted `parent` while we waited for `p.lock`.
             drop(pg);
             // SAFETY: `parent` and `child` are valid; `SHARDED` is now visible.
-            return unsafe {
-                Self::link_child(parent, parent_gen, child, child_gen, worker_slot, to_wake)
-            };
+            return unsafe { Self::link_child(parent, parent_gen, child, child_gen, to_wake) };
         }
 
         // SAFETY: Holding `p.lock`, which exclusively protects `p.inline_children`.
@@ -543,8 +553,8 @@ impl CancelNode {
         ic.head = ptr::null_mut();
         ic.count = 0;
 
-        // Insert the new `child` into `shards_ref[worker_slot & 7]`.
-        let dst_s = worker_slot & (CANCEL_SHARD_COUNT - 1);
+        // Insert the new `child` into its own shard.
+        let dst_s = Self::child_shard(child);
         let child_cancelled = {
             let _cg = c.lock.lock();
             let c_flags = c.flags.load(LoomOrdering::Acquire);
