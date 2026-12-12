@@ -823,6 +823,9 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     /// Lock-free mutator-local buffer of newly allocated droppable semi-space objects
     /// drained during Stop-The-World GC (and flushed to `heap` on drop).
     local_droppables: Vec<ThinPtr<Object>>,
+    /// Direct-mapped cache of `Future<ok, err>` types by the addresses of the two
+    /// argument types (see [`Self::alloc_future_ty_from_parts`]).
+    future_types: [Option<FutureTypeEntry>; FUTURE_TYPE_CACHE_SLOTS],
     /// Shared Cheney two-space heap.
     heap: Arc<Heap>,
     /// Shared Stop-The-World safepoint coordinator.
@@ -831,6 +834,15 @@ pub struct Mutator<Ext: MutatorExt = ()> {
     /// (or explicitly via [`Self::bind_current_thread`]) to catch cross-thread misuse.
     #[cfg(debug_assertions)]
     owner_thread: std::cell::Cell<Option<std::thread::ThreadId>>,
+}
+
+const FUTURE_TYPE_CACHE_SLOTS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct FutureTypeEntry {
+    ok: ThinPtr<TypeObject>,
+    err: ThinPtr<TypeObject>,
+    future: ThinPtr<TypeObject>,
 }
 
 const _: () = assert!(offset_of!(Mutator<()>, header) == 0);
@@ -903,6 +915,7 @@ impl<Ext: MutatorExt> Mutator<Ext> {
             root_values: Vec::with_capacity(64),
             external_roots: Vec::new(),
             local_droppables: Vec::new(),
+            future_types: [None; FUTURE_TYPE_CACHE_SLOTS],
             heap,
             safepoint,
             #[cfg(debug_assertions)]
@@ -2239,17 +2252,38 @@ impl<Ext: MutatorExt> Mutator<Ext> {
         fut
     }
 
-    /// Allocates a `TypeObject` holding `RealizedTy::Future(ok_ty, err_ty)` from
-    /// two live `TypeObject` pointers (cloning their `RealizedTy` values before
-    /// allocation so GC cannot invalidate them).
+    /// Returns the interned `TypeObject` holding `RealizedTy::Future(ok_ty, err_ty)`.
+    ///
+    /// Every `spawn` asks for this, so results are cached per mutator by the
+    /// addresses of `ok_ty` and `err_ty`. The cache is exact because no
+    /// `TypeObject` lives on the GC heap: each is interned (immutable, never moved
+    /// or freed while `self.heap` lives), static in a package arena, or a
+    /// sentinel. So an address names one unchanging type for as long as this
+    /// mutator holds `self.heap`, and interning returns one object per type, the
+    /// same one a fresh call would return.
     pub fn alloc_future_ty_from_parts(
         &mut self,
         ok_ty: ThinPtr<TypeObject>,
         err_ty: ThinPtr<TypeObject>,
     ) -> ThinPtr<TypeObject> {
+        let ok_addr = ok_ty.addr().as_ptr() as usize;
+        let err_addr = err_ty.addr().as_ptr() as usize;
+        let slot = ((ok_addr ^ err_addr.rotate_left(17)) >> 4) % FUTURE_TYPE_CACHE_SLOTS;
+        if let Some(e) = self.future_types[slot]
+            && e.ok == ok_ty
+            && e.err == err_ty
+        {
+            return e.future;
+        }
         let ok = unsafe { ok_ty.as_ref().ty.clone() };
         let err = unsafe { err_ty.as_ref().ty.clone() };
-        self.alloc_type(None, RealizedTy::Future(Box::new(ok), Box::new(err)))
+        let future_ty = self.alloc_type(None, RealizedTy::Future(Box::new(ok), Box::new(err)));
+        self.future_types[slot] = Some(FutureTypeEntry {
+            ok: ok_ty,
+            err: err_ty,
+            future: future_ty,
+        });
+        future_ty
     }
 
     /// Allocates a [`HostClosureObject`] owning `handle` and referencing
