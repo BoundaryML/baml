@@ -4807,7 +4807,7 @@ unsafe fn try_fill_direct_impl_frame_args(
 ///   as in the key), sentinels, or interned results, and interning gives one
 ///   object per type.
 /// - Entries hold no GC values; the cache starts over past
-///   [`VIRTUAL_CACHE_LIMIT`] entries.
+///   `VIRTUAL_CACHE_LIMIT` entries.
 #[allow(clippy::too_many_arguments)]
 pub unsafe fn resolve_virtual_trampoline(
     w: &mut OSWorker,
