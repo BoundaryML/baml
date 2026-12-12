@@ -74,7 +74,7 @@ const CANCEL_FLAG_DEAD: u32 = 1 << 2;
 
 /// One 128-byte cache-line-aligned intrusive doubly-linked child list shard.
 ///
-/// A child goes to the shard [`CancelNode::child_shard`] picks from its slab slot,
+/// A child goes to the shard `CancelNode::child_shard` picks from its slab slot,
 /// so consecutive children of a high-fanout parent (e.g., 20k+ tasks or an HTTP
 /// accept loop) spread over all 8 shards and exits on different workers rarely
 /// meet on one shard lock.
@@ -368,7 +368,7 @@ impl CancelNode {
     }
 
     /// Links `child` (`child_gen`) as a child of `parent` (`parent_gen`), in shard
-    /// [`Self::child_shard`] when sharded.
+    /// `Self::child_shard` when sharded.
     ///
     /// - Zero heap allocation while `parent` has `<= 8` live children.
     /// - Auto-promotes `parent` to 8 cache-line-padded shards when exceeding 8.
