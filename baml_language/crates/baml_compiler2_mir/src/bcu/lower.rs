@@ -352,17 +352,7 @@ fn build_package_local_inner(
     // 3. Lower every local function directly into `baml_bcu::mir::MirFunction`.
     let local_func_count = interner.local_func_specs.len();
     let is_stdlib_root = lang_roots(db).package_of(root).is_some();
-    let use_parallel = match force_parallel {
-        Some(flag) => flag && local_func_count > 0 && db.parallel_mir_db_handle().is_some(),
-        None => {
-            local_func_count >= PARALLEL_LOWER_THRESHOLD
-                && rayon::current_num_threads() > 1
-                && rayon::current_thread_index().is_none()
-                && db.parallel_mir_db_handle().is_some()
-        }
-    };
-
-    let local_funcs = if use_parallel {
+    let local_funcs = if fans_out(db, local_func_count, force_parallel) {
         lower_local_funcs_parallel(db, root, &mut interner, worker_base, is_stdlib_root, opt)?
     } else {
         lower_local_funcs_serial(db, root, &mut interner, is_stdlib_root, opt)?
@@ -404,6 +394,33 @@ fn build_package_local_inner(
         test_init: None,
         well_known_types,
     })
+}
+
+/// Whether `count` functions are worked on across rayon workers: as
+/// `force_parallel` says (tests), else when there are enough of them, more
+/// than one thread, and the database hands out worker handles.
+fn fans_out(db: &dyn crate::Db, count: usize, force_parallel: Option<bool>) -> bool {
+    match force_parallel {
+        Some(flag) => flag && count > 0 && db.parallel_mir_db_handle().is_some(),
+        None => {
+            count >= PARALLEL_LOWER_THRESHOLD
+                && rayon::current_num_threads() > 1
+                && rayon::current_thread_index().is_none()
+                && db.parallel_mir_db_handle().is_some()
+        }
+    }
+}
+
+/// One database handle per worker for `count` functions of a fan-out.
+fn worker_handles(db: &dyn crate::Db, count: usize) -> Vec<Box<dyn crate::Db + Send>> {
+    let num_workers = rayon::current_num_threads().min(count).max(1);
+    (0..num_workers)
+        .map(|_| {
+            db.parallel_mir_db_handle().unwrap_or_else(|| {
+                unreachable!("a fan-out runs only where the database hands out handles")
+            })
+        })
+        .collect()
 }
 
 fn lower_one_local_func<'db>(
@@ -560,14 +577,8 @@ fn lower_local_funcs_parallel<'db>(
     }
 
     let local_func_count = interner.local_func_specs.len();
-    let num_workers = rayon::current_num_threads().min(local_func_count).max(1);
-    let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
-        .map(|_| {
-            db.parallel_mir_db_handle().unwrap_or_else(|| {
-                unreachable!("parallel lowering runs only where the database hands out handles")
-            })
-        })
-        .collect();
+    let handles = worker_handles(db, local_func_count);
+    let num_workers = handles.len();
 
     let mut worker_outputs: Vec<Vec<(usize, WorkerItem)>> =
         (0..num_workers).map(|_| Vec::new()).collect();
@@ -688,16 +699,7 @@ fn inline_package_inner(
     force_parallel: Option<bool>,
 ) -> Result<Arc<BcuModule>, MirInternalError> {
     let declared_count = package_functions(db, root).len();
-    let use_parallel = match force_parallel {
-        Some(flag) => flag && declared_count > 0 && db.parallel_mir_db_handle().is_some(),
-        None => {
-            declared_count >= PARALLEL_LOWER_THRESHOLD
-                && rayon::current_num_threads() > 1
-                && rayon::current_thread_index().is_none()
-                && db.parallel_mir_db_handle().is_some()
-        }
-    };
-    if use_parallel {
+    if fans_out(db, declared_count, force_parallel) {
         inline_package_parallel(db, root, local_module, declared_count, opt)
     } else {
         inline_package_serial(db, root, local_module, opt)
@@ -802,14 +804,8 @@ fn inline_package_parallel(
         globals: local_module.globals.len(),
         funcs: local_module.funcs.len(),
     };
-    let num_workers = rayon::current_num_threads().min(declared_count).max(1);
-    let handles: Vec<Box<dyn crate::Db + Send>> = (0..num_workers)
-        .map(|_| {
-            db.parallel_mir_db_handle().unwrap_or_else(|| {
-                unreachable!("parallel inlining runs only where the database hands out handles")
-            })
-        })
-        .collect();
+    let handles = worker_handles(db, declared_count);
+    let num_workers = handles.len();
 
     let local_module_ref: &BcuModule = local_module;
     let mut worker_outputs: Vec<Vec<(usize, Option<bcu_mir::MirFunction>, ImportDelta)>> =
