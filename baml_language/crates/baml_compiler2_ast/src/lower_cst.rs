@@ -407,7 +407,7 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     };
     let span = text_size::TextRange::default();
 
-    let mut ctx = lower_expr_body::InitTestContext::new();
+    let mut ctx = lower_expr_body::LoweringContext::new();
     let test_owner = explicit_test_owner
         .map(str::to_owned)
         .unwrap_or_else(|| test_owner_from_path(file_path));
@@ -496,7 +496,7 @@ pub fn test_file_global_name(path: &std::path::Path) -> String {
 /// time, and `reflect.Package.tests` cannot name `testing.TestFile`.
 pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
     let span = text_size::TextRange::default();
-    let mut ctx = lower_expr_body::InitTestContext::new();
+    let mut ctx = lower_expr_body::LoweringContext::new();
     let elements = files
         .iter()
         .map(|file| {
@@ -539,7 +539,7 @@ pub(crate) fn synthesize_test_file_let(
     env_var_refs: &mut Vec<crate::EnvVarRef>,
 ) -> crate::ast::LetDef {
     let span = text_size::TextRange::default();
-    let mut ctx = lower_expr_body::InitTestContext::new();
+    let mut ctx = lower_expr_body::LoweringContext::new();
     let constructor = ctx.alloc_expr(Expr::Path(compiler_path!(testing.TestFile.new)), span);
     let registrar_ref = ctx.alloc_expr(Expr::Path(Path::bare(registrar.name.clone())), span);
     let file = ctx.alloc_expr(
@@ -567,8 +567,8 @@ pub(crate) fn synthesize_test_file_let(
     }
 }
 
-/// A top-level `test` or `testset` as the registrar synthesis reads it,
-/// whichever tree it came from: the pieces lower into the registrar's arena
+/// A top-level `test` or `testset` as the registrar synthesis reads it: the
+/// pieces lower into the registrar's arena
 /// at the point the call needs them, so the arenas fill in one order.
 pub(crate) trait TestRegistration {
     /// A `testset` (registers a collector lambda) rather than a `test`.
@@ -576,12 +576,12 @@ pub(crate) trait TestRegistration {
     /// The body's source range: the registered lambda's span, so HIR scope
     /// lookup by offset finds the lambda the body's statements belong to.
     fn body_span(&self) -> TextRange;
-    fn lower_name(&self, ctx: &mut lower_expr_body::InitTestContext) -> ExprId;
+    fn lower_name(&self, ctx: &mut lower_expr_body::LoweringContext) -> ExprId;
     /// The body: a test's as a plain lambda body (no collector in scope), a
     /// testset's as the collector lambda's body (`testset` bound).
-    fn lower_body(&self, ctx: &mut lower_expr_body::InitTestContext, span: TextRange) -> ExprId;
+    fn lower_body(&self, ctx: &mut lower_expr_body::LoweringContext, span: TextRange) -> ExprId;
     /// The `with` runner, or `null` when there is none.
-    fn lower_runner(&self, ctx: &mut lower_expr_body::InitTestContext, span: TextRange) -> ExprId;
+    fn lower_runner(&self, ctx: &mut lower_expr_body::LoweringContext, span: TextRange) -> ExprId;
 }
 
 /// Synthesize a single `register_test(name, lambda, runner)` or
@@ -590,7 +590,7 @@ fn synthesize_register_call<R: TestRegistration>(
     reg: &R,
     test_owner: &str,
     site: &str,
-    ctx: &mut lower_expr_body::InitTestContext,
+    ctx: &mut lower_expr_body::LoweringContext,
 ) -> ExprId {
     let span = text_size::TextRange::default();
     let collector_param = || Param {
