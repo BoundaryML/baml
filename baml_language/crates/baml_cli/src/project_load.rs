@@ -1196,6 +1196,19 @@ mod tests {
             lenient.files
         );
         assert!(lenient.files[0].0.ends_with("main.baml"));
+
+        // Removing root `main.baml` leaves only dependency sources: the root
+        // stays empty, yet the session is non-empty because `sub` has sources.
+        fs::remove_file(tmp.path().join("main.baml")).unwrap();
+        let dep_only_session =
+            crate::project_session::ProjectSession::open(Some(tmp.path())).unwrap();
+        assert!(dep_only_session.resolved.files.is_empty());
+        assert!(!dep_only_session.is_empty());
+
+        // Removing the dependency source too makes the session genuinely empty.
+        fs::remove_file(dep_dir.join("lib.baml")).unwrap();
+        let empty_session = crate::project_session::ProjectSession::open(Some(tmp.path())).unwrap();
+        assert!(empty_session.is_empty());
     }
 
     #[test]

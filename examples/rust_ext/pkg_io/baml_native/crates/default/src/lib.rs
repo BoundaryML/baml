@@ -48,16 +48,20 @@ impl baml_bindings::FileStore::Methods for FileStore {
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect();
         let pid = std::process::id();
-        let seq = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
-        let root = std::env::temp_dir().join(format!(
-            "{}-{pid}-{seq}",
-            if safe_prefix.is_empty() {
-                "baml-store"
-            } else {
-                &safe_prefix
+        let label = if safe_prefix.is_empty() {
+            "baml-store"
+        } else {
+            &safe_prefix
+        };
+        let root = loop {
+            let seq = NEXT_DIR_ID.fetch_add(1, Ordering::Relaxed);
+            let candidate = std::env::temp_dir().join(format!("{label}-{pid}-{seq}"));
+            match std::fs::create_dir(&candidate) {
+                Ok(()) => break candidate,
+                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(err) => return Err(IoError::Owned::from_display(err).into()),
             }
-        ));
-        std::fs::create_dir(&root).map_err(IoError::Owned::from_display)?;
+        };
         Ok(Self { root })
     }
 

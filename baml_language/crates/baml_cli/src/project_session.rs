@@ -91,6 +91,11 @@ impl ProjectSession {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.resolved.files.is_empty()
+            && self
+                .resolved
+                .dependencies
+                .iter()
+                .all(|dep| dep.files.is_empty())
     }
 
     pub(crate) fn root(&self) -> &PathBuf {
