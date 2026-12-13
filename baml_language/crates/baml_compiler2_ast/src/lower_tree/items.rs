@@ -1,14 +1,11 @@
-//! Items: a `SourceFile` → the `Item`s the rowan lowering (`lower_cst`)
-//! produces, read off typed fields. The desugarings — LLM companions,
-//! the `implements … for` fold, the `$init_test` registrar —
-//! are shared with the rowan path and run on the lowered declarations; only
-//! what reads a tree lives here.
+//! Items: a `SourceFile` → its `Item`s, read off typed fields. The
+//! desugarings — LLM companions, the `implements … for` fold, the
+//! `$init_test` registrar — live in `lower_cst` and run on the lowered
+//! declarations; only what reads a tree lives here.
 //!
-//! Spans are the rowan lowering's: an item starts at its keyword (its `///`
-//! lines and directives, trivia to rowan, come before that), and a member
-//! ends before the `,`/`;` it owns. Members lower in source order, each as
-//! it is met (the rowan lowering went kind by kind, which only the order of
-//! diagnostics and environment references saw).
+//! An item starts at its keyword (its `///` lines and directives come before
+//! that), and a member ends before the `,`/`;` it owns. Members lower in
+//! source order, each as it is met.
 
 use std::path::Path;
 
@@ -45,8 +42,8 @@ use crate::{
         warn_quoted_prompt_interpolation,
     },
     lower_expr_body::{
-        InitTestContext, LlmClient, LlmSpecSource, LoweringContext, ascription_type_expr,
-        strip_string_delimiters, synthesize_llm_spec_body, synthesize_spec_agent_run_body,
+        LlmClient, LlmSpecSource, LoweringContext, ascription_type_expr, strip_string_delimiters,
+        synthesize_llm_spec_body, synthesize_spec_agent_run_body,
     },
     lower_type_expr::{check_throws_wildcard, check_wildcard_type},
 };
@@ -218,7 +215,7 @@ fn span_from(start: TextRange, end: TextRange) -> TextRange {
 }
 
 impl<'t> Items<'t> {
-    /// The span the rowan lowering gave a member: from its first own token
+    /// A member's span: from its first own token
     /// (`start`) to the end of its last part before the separator it owns.
     fn member_span(&self, start: TextRange, node: TextRange, sep: Option<TokenIdx>) -> TextRange {
         let end = match sep.and_then(|sep| self.v.tree.tokens().prev_significant(sep)) {
@@ -658,7 +655,6 @@ impl<'t> Items<'t> {
                 )
             })
             .unzip();
-        let attributes = Vec::new();
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
@@ -730,7 +726,6 @@ impl<'t> Items<'t> {
                 explicit_trace_passthrough,
                 ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
             },
-            attributes,
             docstring,
             header_title,
             is_tagged_template_tag,
@@ -918,7 +913,7 @@ impl<'t> Items<'t> {
         (body, Some(DeclarativeMeta::Llm(llm_body_def)))
     }
 
-    /// The `client:` value as the name the rowan lowering recorded: a bare
+    /// The `client:` value as a recorded name: a bare
     /// identifier or a quoted string; nothing for an expression.
     fn client_name(&self, value: AnyExpr) -> Option<Name> {
         match value {
@@ -1023,10 +1018,8 @@ impl<'t> Items<'t> {
             name,
             generic_params,
             params,
-            defaults: FunctionDefaults::empty(),
             return_type,
             throws,
-            attributes: Vec::new(),
             docstring: self.docstring(sig.docs),
             span,
             name_span,
@@ -1606,7 +1599,7 @@ impl<'t> Items<'t> {
     // ── Removed forms ────────────────────────────────────────────────────────
 
     /// A removed top-level form the parser kept the shape of: the migration
-    /// diagnostic the rowan lowering gave it, one per block, no cascade.
+    /// diagnostic, one per block, no cascade.
     fn removed_item(&mut self, id: Id<RemovedItem>) {
         let v = self.v;
         let item = *v.node(id);
@@ -1782,19 +1775,19 @@ impl TestRegistration for TypedTestRegistration<'_> {
         self.v.range_of(self.body)
     }
 
-    fn lower_name(&self, ctx: &mut InitTestContext) -> ExprId {
-        body::expression(&mut ctx.inner, self.v, self.name)
+    fn lower_name(&self, ctx: &mut LoweringContext) -> ExprId {
+        body::expression(ctx, self.v, self.name)
     }
 
-    fn lower_body(&self, ctx: &mut InitTestContext, _span: TextRange) -> ExprId {
+    fn lower_body(&self, ctx: &mut LoweringContext, _span: TextRange) -> ExprId {
         if self.is_set {
-            body::testset_collector_body(&mut ctx.inner, self.v, self.body, Name::new("testset"))
+            body::testset_collector_body(ctx, self.v, self.body, Name::new("testset"))
         } else {
-            body::lambda_body(&mut ctx.inner, self.v, self.body)
+            body::lambda_body(ctx, self.v, self.body)
         }
     }
 
-    fn lower_runner(&self, ctx: &mut InitTestContext, span: TextRange) -> ExprId {
-        body::test_runner(&mut ctx.inner, self.v, self.with, span)
+    fn lower_runner(&self, ctx: &mut LoweringContext, span: TextRange) -> ExprId {
+        body::test_runner(ctx, self.v, self.with, span)
     }
 }

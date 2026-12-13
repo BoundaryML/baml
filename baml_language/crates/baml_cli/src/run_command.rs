@@ -652,7 +652,7 @@ impl RunArgs {
             globals: Vec::new(),
         };
         let pack_mode = baml_cranelift::PackMode::Single {
-            func_index: 0,
+            func: resolved.func_id,
             display_name: resolved.display_name,
         };
         self.compile_and_exec_native(
@@ -696,7 +696,7 @@ impl RunArgs {
             globals: Vec::new(),
         };
         let pack_mode = baml_cranelift::PackMode::Single {
-            func_index: 0,
+            func: entry.func_id,
             display_name: entry.display_name,
         };
         self.compile_and_exec_native(&db, package, &linked, &roots, &pack_mode, &[], reporter)

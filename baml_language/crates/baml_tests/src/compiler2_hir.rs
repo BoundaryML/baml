@@ -2409,20 +2409,20 @@ class PlainClass {
         let top_get = function_data(&db, find_function_loc(&db, file, "top_get"));
         assert_eq!(top_get.rust_crate.as_deref(), Some("http"));
         assert_eq!(
-            top_get.rust_directives,
+            top_get.directives,
             RustDirectives::NONE.with(RustDirective::Async)
         );
 
         let top_bare = function_data(&db, find_function_loc(&db, file, "top_bare"));
         assert_eq!(top_bare.rust_crate, None);
         assert_eq!(
-            top_bare.rust_directives,
+            top_bare.directives,
             RustDirectives::NONE.with(RustDirective::Gc)
         );
 
         let top_intrinsic = function_data(&db, find_function_loc(&db, file, "top_intrinsic"));
         assert_eq!(top_intrinsic.rust_crate, None);
-        assert_eq!(top_intrinsic.rust_directives, RustDirectives::NONE);
+        assert_eq!(top_intrinsic.directives, RustDirectives::NONE);
 
         // Class -> method inheritance on `rust "http" class Response`
         let status = function_data(&db, find_method_loc(&db, file, "Response", "status"));
@@ -2430,7 +2430,7 @@ class PlainClass {
 
         let new_fn = function_data(&db, find_method_loc(&db, file, "Response", "new"));
         assert_eq!(new_fn.rust_crate.as_deref(), Some("http"));
-        assert!(new_fn.rust_directives.has(RustDirective::Async));
+        assert!(new_fn.directives.has(RustDirective::Async));
 
         let dial = function_data(&db, find_method_loc(&db, file, "Response", "dial"));
         assert_eq!(dial.rust_crate.as_deref(), Some("net"));

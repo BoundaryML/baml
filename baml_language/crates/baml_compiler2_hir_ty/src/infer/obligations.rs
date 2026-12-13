@@ -32,7 +32,7 @@
 //! table's existing snapshot/rollback when a consumer arrives.
 
 use baml_compiler2_ast::ExprId;
-use baml_type::interned::{InferInterface, InferTy, Ty, TyVocabulary};
+use baml_type::interned::{InferInterface, InferTy, InterfaceVocabulary, Ty, TyVocabulary};
 
 use super::InferenceContext;
 
@@ -133,20 +133,7 @@ fn instantiate_interface(
     interface: &baml_type::interned::ClosedInterface,
     instantiation: &rustc_hash::FxHashMap<baml_type::ParamTy, Ty>,
 ) -> InferInterface {
-    InferInterface::new(
-        interface.name.clone(),
-        interface
-            .generics
-            .iter()
-            .map(|ty| ty.substitute_bindings(instantiation))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        interface
-            .associated_types
-            .iter()
-            .map(|(name, ty)| (name.clone(), ty.substitute_bindings(instantiation)))
-            .collect(),
-    )
+    (**interface).substitute_bindings(instantiation)
 }
 
 /// Whether a bound must refuse `head` before consulting any implementation:
@@ -1067,22 +1054,7 @@ impl<'db> InferenceContext<'db> {
                 .find(|(declared, _)| declared == name)
                 .map(|(_, ty)| ty.as_ty().substitute_bindings(&instantiation))
                 .or_else(|| {
-                    let implemented = InferInterface::new(
-                        facts.interface.name.clone(),
-                        facts
-                            .interface
-                            .generics
-                            .iter()
-                            .map(|ty| ty.substitute_bindings(&instantiation))
-                            .collect::<Vec<_>>()
-                            .into_boxed_slice(),
-                        facts
-                            .interface
-                            .associated_types
-                            .iter()
-                            .map(|(pin, ty)| (pin.clone(), ty.substitute_bindings(&instantiation)))
-                            .collect(),
-                    );
+                    let implemented = (*facts.interface).substitute_bindings(&instantiation);
                     crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
                 })?;
             // Normalize-then-unify (the `sub` entry's discipline): a
@@ -1335,19 +1307,7 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn resolve_interface_ref(&mut self, interface: &InferInterface) -> InferInterface {
-        InferInterface::new(
-            interface.name.clone(),
-            interface
-                .generics
-                .iter()
-                .map(|arg| self.table.resolve_completely(arg))
-                .collect(),
-            interface
-                .associated_types
-                .iter()
-                .map(|(name, ty)| (name.clone(), self.table.resolve_completely(ty)))
-                .collect(),
-        )
+        interface.map_types(|ty| self.table.resolve_completely(ty))
     }
 }
 

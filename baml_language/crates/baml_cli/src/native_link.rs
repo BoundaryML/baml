@@ -26,7 +26,7 @@ const CC_ENV: &str = "CC";
 
 /// Output artifact kind for native AOT linking (`baml pack --native [--shared]`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub(crate) enum NativeOutputKind {
+pub enum NativeOutputKind {
     #[default]
     Executable,
     SharedLibrary,
@@ -34,7 +34,7 @@ pub(crate) enum NativeOutputKind {
 
 /// Additional linker inputs produced by a BEP-092 Option A Cargo umbrella build.
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
-pub(crate) struct ExtraLinkInputs {
+pub struct ExtraLinkInputs {
     /// Additional static archives (e.g. `libbaml_native_umbrella.a`).
     #[serde(default)]
     pub archives: Vec<PathBuf>,
@@ -278,7 +278,7 @@ pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String 
 
 /// Host target triple in canonical BAML release format, falling back to
 /// Cranelift's `TargetTriple::host()` on non-release host platforms.
-pub(crate) fn host_target_triple() -> String {
+pub fn host_target_triple() -> String {
     baml_release::release_host_target_triple()
         .map(str::to_string)
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
@@ -697,6 +697,17 @@ fn resolve_sysroot_in(
     )
 }
 
+/// What [`link_native_artifact`] keeps of the artifact's symbols when it links
+/// with the `cc` driver (Darwin, and Linux host executables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSymbols {
+    /// Drop unreferenced sections, and debug info on Linux (`baml pack --native`).
+    Strip,
+    /// Keep every section, and on Linux export every symbol to the dynamic
+    /// symbol table (`-rdynamic`).
+    Export,
+}
+
 /// Link an in-memory Cranelift [`NativeObject`] into either a standalone
 /// executable or a shared library (`.so` / `.dylib` / `.dll`), using pure
 /// `baml-lld` (`rust-lld`) for Linux cross-linking / shared libraries and
@@ -705,7 +716,7 @@ fn resolve_sysroot_in(
 /// When `release_mode` is `true`, Linux `baml-lld` links pass `--strip-debug`
 /// to keep release artifacts compact.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn link_native_artifact(
+pub fn link_native_artifact(
     obj: &NativeObject,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
@@ -714,6 +725,7 @@ pub(crate) fn link_native_artifact(
     target_triple: &str,
     output_kind: NativeOutputKind,
     release_mode: bool,
+    symbols: LinkSymbols,
 ) -> Result<()> {
     let host = host_target_triple();
     let is_host = target_triple == host;
@@ -785,6 +797,7 @@ pub(crate) fn link_native_artifact(
         std_libs,
         extras,
         obj.needs_io_runtime,
+        symbols,
         &staged_out,
     )?;
 
@@ -1420,6 +1433,7 @@ fn invoke_linker(
     std_libs: &[PathBuf],
     extras: &ExtraLinkInputs,
     needs_io_runtime: bool,
+    symbols: LinkSymbols,
     staged_out: &Path,
 ) -> Result<(String, Output)> {
     let is_msvc = is_windows_msvc(target_triple);
@@ -1459,8 +1473,10 @@ fn invoke_linker(
         }
         cmd.args(&extras.native_static_libs)
             .arg("-o")
-            .arg(&safe_out)
-            .arg("-Wl,-dead_strip");
+            .arg(&safe_out);
+        if symbols == LinkSymbols::Strip {
+            cmd.arg("-Wl,-dead_strip");
+        }
         if needs_io_runtime {
             cmd.args([
                 "-framework",
@@ -1510,14 +1526,12 @@ fn invoke_linker(
             }
             cmd.args(&extras.native_static_libs)
                 .arg("-o")
-                .arg(&safe_out)
-                .args([
-                    "-Wl,--gc-sections",
-                    "-Wl,--strip-debug",
-                    "-lm",
-                    "-lpthread",
-                    "-ldl",
-                ]);
+                .arg(&safe_out);
+            match symbols {
+                LinkSymbols::Strip => cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]),
+                LinkSymbols::Export => cmd.arg("-rdynamic"),
+            };
+            cmd.args(["-lm", "-lpthread", "-ldl"]);
             run_linker_cmd(cmd, label)
         } else {
             // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.

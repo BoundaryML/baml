@@ -1,15 +1,9 @@
-//! Lowering from the typed syntax tree (`baml_syntax`) to the AST arenas:
-//! the same `ExprBody`/`TypeExpr` the rowan lowering (`lower_expr_body`,
-//! `lower_type_expr`) produces, read off typed fields instead of searched for
-//! by node kind. Developed construct by construct beside the rowan lowering
-//! and held equal to it by the per-body oracle in `baml_tests::ast_dump`; the
-//! rowan lowering is deleted once every construct is ported.
+//! Lowering from the typed syntax tree (`baml_syntax`) to the AST arenas
+//! (`ExprBody`, `TypeExpr`), read off typed fields. The arenas and the
+//! desugaring helpers live in `lower_expr_body` and `lower_type_expr`.
 //!
 //! Spans are the node's own: a node's span never includes trivia, a postfix
-//! modifier spans the type it modifies plus itself. (The rowan lowering gave a
-//! modifier chain one span; `TypeExpr` equality ignores spans, so the oracle
-//! does not see the difference, and the diagnostics tiers will show it as a
-//! reviewable change at the switch.)
+//! modifier spans the type it modifies plus itself.
 
 use baml_base::Name;
 use baml_syntax::{
