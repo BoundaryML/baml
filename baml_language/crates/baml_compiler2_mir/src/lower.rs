@@ -6758,7 +6758,7 @@ impl LoweringContext<'_, '_> {
             }
 
             AstExpr::MemberAccess { base, member } => {
-                self.lower_member_access(expr_id, base, &member, dest)?;
+                self.lower_member_access_with_base(expr_id, base, &member, dest, None)?;
             }
 
             AstExpr::Upcast { base, .. } => {
@@ -9042,7 +9042,7 @@ impl<'db> LoweringContext<'_, 'db> {
             let ty = self.expr_ty(callee)?;
             let tmp = self.checked_temp(ty);
             let member = member.clone();
-            self.lower_member_access(callee, *base, &member, Place::local(tmp))?;
+            self.lower_member_access_with_base(callee, *base, &member, Place::local(tmp), None)?;
             return Ok(LoweredCallee::Value(Operand::Copy(Place::local(tmp))));
         }
         self.lower_callee_operand(call, callee)
@@ -9389,7 +9389,7 @@ impl<'db> LoweringContext<'_, 'db> {
                     // Otherwise a non-self method or package function reference:
                     // e.g. Factory<int>.create(42), baml.Array.length(array),
                     // resolved as a plain function constant using
-                    // `MemberResolution::callable` to avoid lower_member_access emitting
+                    // `MemberResolution::callable` to avoid lower_member_access_with_base emitting
                     // MakeBoundMethod (which would try to load the base type as a
                     // runtime value). A CLASS-road `self`-less method through a
                     // VALUE receiver (`b.build(9)` on `Box<int>`): the receiver
@@ -11257,16 +11257,6 @@ impl<'db> LoweringContext<'_, 'db> {
             );
         }
         Ok(())
-    }
-
-    fn lower_member_access(
-        &mut self,
-        expr_id: AstExprId,
-        base: AstExprId,
-        field: &Name,
-        dest: Place,
-    ) -> Lowered<()> {
-        self.lower_member_access_with_base(expr_id, base, field, dest, None)
     }
 
     /// `base`'s operand: `cached`, when the caller already lowered it.
@@ -13925,7 +13915,7 @@ impl LoweringContext<'_, '_> {
                         }
                     }
                     // TIR rejects `.seg` assignment on every non-class base;
-                    // see `lower_member_access`.
+                    // see `lower_member_access_with_base`.
                     return Err(self.internal_error(
                         &format!(
                             "MIR failed to resolve assignment target .{seg} on \
@@ -13961,7 +13951,7 @@ impl LoweringContext<'_, '_> {
                     ));
                 }
                 // TIR rejects `.member` assignment on every other base; see
-                // `lower_member_access`.
+                // `lower_member_access_with_base`.
                 Err(self.internal_error(
                     &format!(
                         "MIR failed to resolve member assignment target .{member_name} on \
@@ -15935,8 +15925,7 @@ impl LoweringContext<'_, '_> {
         // match-arm's pattern, etc.), never by the inner Bind. To wire up
         // closure capture lookups correctly, we register the local against
         // that root.
-        self.bind_pattern_inner(scrutinee, pat_id, pat_id, site)?;
-        Ok(())
+        self.bind_pattern_inner(scrutinee, pat_id, pat_id, site)
     }
 
     fn bind_pattern_inner(
