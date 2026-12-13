@@ -769,10 +769,6 @@ impl<'db> ModuleInterner<'db> {
     }
 
     /// Intern an optional `baml_base::Span`.
-    pub(crate) fn intern_opt_span(&mut self, span: Option<Span>) -> Option<BcuSpan> {
-        span.and_then(|s| self.intern_span(s))
-    }
-
     /// Intern any nominal type declaration head (`Class`, `Enum`, `Interface`,
     /// or recursive `TypeAlias`) into [`TypeDefId`].
     pub(crate) fn intern_type_def(&mut self, head: &DeclName) -> TypeDefId {
