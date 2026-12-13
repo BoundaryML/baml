@@ -159,6 +159,7 @@ pub(crate) fn alias_ctx(aliases: &dyn baml_type::unify::AliasMap) -> AliasEquivC
     AliasEquivCtx {
         aliases,
         lang: lang(),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     }
 }
 

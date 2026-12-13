@@ -2025,6 +2025,7 @@ fn match_impl_head<'db>(
         &baml_type::unify::AliasEquivCtx {
             aliases,
             lang: lang_roots(db),
+            tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
         },
     )?;
 
@@ -2037,6 +2038,7 @@ fn match_impl_head<'db>(
                     Some((_, impl_ty)) => baml_type::unify::AliasEquivCtx {
                         aliases,
                         lang: lang_roots(db),
+                        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
                     }
                     .equivalent(&substitute_ty(impl_ty, &bindings), requested_ty),
                     None => true,
@@ -2115,6 +2117,7 @@ pub fn first_failing_impl_bound(
                 &baml_type::unify::AliasEquivCtx {
                     aliases,
                     lang: lang_roots(db),
+                    tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
                 },
             ) else {
                 continue;

@@ -224,3 +224,51 @@ implement<T> baml.ops.Equals for T {}
         &[Some("T")],
     );
 }
+
+/// The E0132 diagnostics of `user` compiled against `lib`, the dependency
+/// `app` mounted from its interface blob.
+fn mounted_overlap_errors(lib: &str, user: &str) -> Vec<String> {
+    let root = std::path::Path::new("/coherence-mounted");
+    let mut lib_db = ProjectDatabase::new();
+    lib_db.workspace(root);
+    lib_db.dependency("app");
+    lib_db.file("<builtin>/app/lib.baml", lib);
+    let app = lib_db.dependency_named("app");
+    let interface = baml_compiler2_hir_ty::package_interface::export_interface(&lib_db, app);
+    let blob = baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, &interface)
+        .expect("serialize app package interface");
+    let mut db = ProjectDatabase::new();
+    db.workspace(root);
+    db.mount("app", blob);
+    db.file("main.baml", user);
+    baml_db::collect_diagnostics(&db)
+        .into_iter()
+        .filter(|diagnostic| diagnostic.code() == "E0132")
+        .map(|diagnostic| diagnostic.message)
+        .collect()
+}
+
+#[test]
+fn mounted_partner_keeps_tuple_bindings_past_a_disjoint_element() {
+    // The source impl's `Iter<(string, T, AI[])>` meets the mounted row's
+    // `AI = Iter<(int, string, AI[])>` in a union. Their tuples are disjoint
+    // at the first element, yet the covering search takes the pair as a
+    // possible member, keeping `T := string` from the second element. With
+    // `U := T = string`, the mounted impl's `U extends Bound` fails (only
+    // `int` implements `Bound`), so the pair is disjoint. (Two source impls
+    // stop at the disjoint element and report this pair.)
+    let lib = r#"
+interface Iter<X> {}
+interface Bound {}
+interface Foo<A, B> {}
+class Box<T> { value T }
+type AI = Iter<(int, string, AI[])>
+implement Bound for int {}
+implement<U extends Bound, V> Foo<AI | Box<int> | Box<string>, U> for V {}
+"#;
+    let user = r#"
+class Mine { x int }
+implement<T> app.Foo<app.Iter<(string, T, app.AI[])> | app.Box<T>, T> for Mine {}
+"#;
+    assert_eq!(mounted_overlap_errors(lib, user), Vec::<String>::new());
+}

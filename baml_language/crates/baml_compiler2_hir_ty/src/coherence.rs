@@ -21,8 +21,8 @@ use baml_type::{
     interned::{ClosedInterface, InferInterface},
     normalize::TypeContext as _,
     unify::{
-        AliasEquivCtx, EnumVariants, TypeBindings, chase_var, contains_bound_typevar, nf,
-        substitute_ty, unify_into, var_under_union,
+        AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var,
+        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union,
     },
 };
 
@@ -236,6 +236,7 @@ fn impls_conflict<'db>(
     let alias_ctx = AliasEquivCtx {
         aliases,
         lang: baml_compiler2_hir::package::lang_roots(db),
+        tuple_elements: TupleElements::StopAtDisjoint,
     };
     impls_overlap(
         &a.data.subject(),
@@ -307,6 +308,7 @@ pub fn source_mounted_impl_conflict(
         &AliasEquivCtx {
             aliases: normalized_alias_map(db, source_package),
             lang: baml_compiler2_hir::package::lang_roots(db),
+            tuple_elements: TupleElements::All,
         },
         &|qtn: &DeclName| facts.enum_variants(qtn),
         |witness, bound: &ClosedInterface, param_witnesses| {
