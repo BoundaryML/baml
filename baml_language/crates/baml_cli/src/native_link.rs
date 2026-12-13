@@ -1489,10 +1489,11 @@ fn invoke_linker(
         if use_cc_driver {
             let (mut cmd, label) = cc_driver_command(linker_override);
             if output_kind == NativeOutputKind::SharedLibrary {
-                cmd.arg("-shared");
-                let mut soname_flag = OsString::from("-Wl,-soname,");
-                soname_flag.push(soname);
-                cmd.arg(soname_flag);
+                cmd.arg("-shared")
+                    .arg("-Xlinker")
+                    .arg("-soname")
+                    .arg("-Xlinker")
+                    .arg(soname);
             }
             cmd.arg(&safe_obj);
             if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {

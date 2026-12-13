@@ -1327,7 +1327,10 @@ impl<'a> Planner<'a> {
         mut candidate: String,
         collision_suffix: &str,
     ) -> TypePath {
-        while self
+        while matches!(
+            candidate.as_str(),
+            "Functions" | "Natives" | "Methods" | "Rust"
+        ) || self
             .raw_types
             .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
             || self

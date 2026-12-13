@@ -154,7 +154,8 @@ pub(crate) fn check_native_readonly(
 
 /// Plan and synchronize `pkg`'s `baml_native/` workspace to disk, returning the
 /// resolved plan and newly scaffolded relative file paths (or `Ok(None)` when
-/// `skip_empty` is `true` and the package declares no native Rust crates).
+/// `skip_empty` is `true`, the package declares no native Rust crates, and no
+/// existing `baml_native/generated/` directory needs pruning).
 fn plan_and_sync_package(
     pkg: &OrdinaryPackageInfo,
     opts: &CodegenOptions,
@@ -167,7 +168,7 @@ fn plan_and_sync_package(
             pkg.workspace_pkg_name
         )
     })?;
-    if skip_empty && plan.crates.is_empty() {
+    if skip_empty && plan.crates.is_empty() && !pkg.native_dir.join("generated").exists() {
         return Ok(None);
     }
     let ws = emit_workspace_from_plan(&plan, opts);
@@ -323,13 +324,13 @@ pub(crate) fn build_native_artifact(
             }
 
             for rel in &scaffolded {
-                if is_scaffold_lib_rs(rel) {
+                if let Some(crate_name) = scaffold_lib_rs_crate_name(rel)
+                    && wanted_crates.contains(crate_name)
+                {
                     scaffolded_lib_files.push(pkg.native_dir.join(rel));
-                }
-            }
-            for crate_name in scaffolded_crate_names(&scaffolded) {
-                if !scaffolded_crates.contains(&crate_name) {
-                    scaffolded_crates.push(crate_name);
+                    if !scaffolded_crates.iter().any(|c| c == crate_name) {
+                        scaffolded_crates.push(crate_name.to_string());
+                    }
                 }
             }
 
@@ -465,28 +466,31 @@ fn collect_umbrella_deps(
     Ok(())
 }
 
-fn is_scaffold_lib_rs(rel: &Path) -> bool {
+fn scaffold_lib_rs_crate_name(rel: &Path) -> Option<&str> {
     let mut comps = rel.components();
-    let Some(first) = comps.next() else {
-        return false;
-    };
-    if first.as_os_str() != "crates" {
-        return false;
+    if comps.next()?.as_os_str() != "crates" {
+        return None;
     }
-    let rest: Vec<_> = comps.map(|c| c.as_os_str()).collect();
-    rest.len() == 3 && rest[1] == "src" && rest[2] == "lib.rs"
+    let crate_comp = comps.next()?.as_os_str().to_str()?;
+    let src_comp = comps.next()?.as_os_str();
+    let file_comp = comps.next()?.as_os_str();
+    if comps.next().is_none() && src_comp == "src" && file_comp == "lib.rs" {
+        Some(crate_comp)
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+fn is_scaffold_lib_rs(rel: &Path) -> bool {
+    scaffold_lib_rs_crate_name(rel).is_some()
 }
 
 fn scaffolded_crate_names(scaffolded: &[PathBuf]) -> Vec<String> {
-    let mut names = Vec::new();
-    for rel in scaffolded {
-        if is_scaffold_lib_rs(rel)
-            && let Some(crate_name) = rel.components().nth(1).and_then(|c| c.as_os_str().to_str())
-        {
-            names.push(crate_name.to_string());
-        }
-    }
-    names
+    scaffolded
+        .iter()
+        .filter_map(|rel| scaffold_lib_rs_crate_name(rel).map(str::to_string))
+        .collect()
 }
 
 fn print_scaffolded_next_steps(files: &[PathBuf]) {
@@ -800,6 +804,19 @@ fn merge_manifest_patches(entries: &[(&str, Option<&Path>, String)]) -> Result<O
     Ok(Some(rendered))
 }
 
+fn resolve_explicit_rustc_path(raw: PathBuf) -> Result<PathBuf> {
+    if raw.is_relative() && raw.parent().is_some_and(|p| !p.as_os_str().is_empty()) {
+        std::path::absolute(&raw).with_context(|| {
+            format!(
+                "failed to resolve relative `{BAML_RUSTC_ENV}` path `{}`",
+                raw.display()
+            )
+        })
+    } else {
+        Ok(raw)
+    }
+}
+
 /// Configure pinned `rustc` for the umbrella build:
 /// - If `rustup` is on `PATH` (and `BAML_RUSTC` is unset), write
 ///   `rust-toolchain.toml` into `umbrella_dir` using `sdk_channel` or `"1.91.1"`.
@@ -809,12 +826,18 @@ fn configure_rust_toolchain(
     umbrella_dir: &Path,
     sdk_channel: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let explicit_rustc = native_link::non_empty_os_var(BAML_RUSTC_ENV).map(PathBuf::from);
+    let explicit_rustc = native_link::non_empty_os_var(BAML_RUSTC_ENV)
+        .map(PathBuf::from)
+        .map(resolve_explicit_rustc_path)
+        .transpose()?;
     if explicit_rustc.is_none() && native_link::find_executable_in_path("rustup").is_some() {
         let channel = sdk_channel.unwrap_or(DEFAULT_TOOLCHAIN_CHANNEL);
         let toolchain_toml = format!("[toolchain]\nchannel = \"{channel}\"\n");
-        fs::write(umbrella_dir.join("rust-toolchain.toml"), toolchain_toml)
-            .context("failed to write umbrella rust-toolchain.toml")?;
+        write_file_atomic(
+            &umbrella_dir.join("rust-toolchain.toml"),
+            toolchain_toml.as_bytes(),
+        )
+        .context("failed to write umbrella rust-toolchain.toml")?;
         return Ok(None);
     }
 
@@ -920,13 +943,37 @@ fn ensure_pic_in_rustflags(existing: Option<&str>) -> String {
     }
 }
 
-fn umbrella_staging_dir(cargo_target_dir: &Path, deps: &[UmbrellaDep]) -> PathBuf {
+fn write_file_atomic(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("tmp");
+    let nonce = uuid::Uuid::new_v4().simple();
+    let tmp_path = parent.join(format!(".{file_name}.{}.{nonce}.tmp", std::process::id()));
+    if let Err(err) = fs::write(&tmp_path, contents) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    Ok(())
+}
+
+fn umbrella_staging_dir(
+    cargo_target_dir: &Path,
+    deps: &[UmbrellaDep],
+    seed_lockfile_bytes: Option<&[u8]>,
+) -> PathBuf {
     let mut hasher = Sha256::new();
     for dep in deps {
         hasher.update(dep.package_name.as_bytes());
         hasher.update([0]);
         hasher.update(dep.path.as_os_str().as_encoded_bytes());
         hasher.update(b"\n");
+    }
+    if let Some(lock_bytes) = seed_lockfile_bytes {
+        hasher.update(b"\0lockfile\0");
+        hasher.update(lock_bytes);
     }
     let digest = hasher.finalize();
     cargo_target_dir
@@ -946,7 +993,10 @@ fn build_umbrella_staticlib(
     output_kind: NativeOutputKind,
     reporter: &Reporter,
 ) -> Result<ExtraLinkInputs> {
-    let umbrella_dir = umbrella_staging_dir(cargo_target_dir, deps);
+    let seed_lock_bytes = seed_lockfile
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read(p).ok());
+    let umbrella_dir = umbrella_staging_dir(cargo_target_dir, deps, seed_lock_bytes.as_deref());
     fs::create_dir_all(&umbrella_dir).with_context(|| {
         format!(
             "failed to create umbrella staging directory {}",
@@ -969,10 +1019,9 @@ fn build_umbrella_staticlib(
 
     let umbrella_lock = umbrella_dir.join("Cargo.lock");
     if !umbrella_lock.exists()
-        && let Some(lockfile) = seed_lockfile
-        && lockfile.is_file()
+        && let Some(lock_bytes) = seed_lock_bytes.as_deref()
     {
-        let _ = fs::copy(lockfile, &umbrella_lock);
+        let _ = write_file_atomic(&umbrella_lock, lock_bytes);
     }
 
     let host_triple = native_link::host_target_triple();
@@ -1048,7 +1097,7 @@ fn build_umbrella_staticlib(
     ));
     if !extras.native_static_libs.is_empty() {
         if let Ok(json) = serde_json::to_string(&extras) {
-            let _ = fs::write(&meta_path, json);
+            let _ = write_file_atomic(&meta_path, json.as_bytes());
         }
     } else if let Ok(raw) = fs::read_to_string(&meta_path)
         && let Ok(cached) = serde_json::from_str::<ExtraLinkInputs>(&raw)
@@ -1738,5 +1787,54 @@ mod tests {
         };
         let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
         assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+    }
+
+    #[test]
+    fn resolve_explicit_rustc_path_absolutizes_relative_paths_with_separators() {
+        assert_eq!(
+            resolve_explicit_rustc_path(PathBuf::from("rustc")).unwrap(),
+            PathBuf::from("rustc")
+        );
+
+        let resolved = resolve_explicit_rustc_path(PathBuf::from("./tools/rustc")).unwrap();
+        assert!(
+            resolved.is_absolute(),
+            "expected absolute path: {resolved:?}"
+        );
+        assert!(resolved.ends_with(Path::new("tools/rustc")), "{resolved:?}");
+    }
+
+    #[test]
+    fn umbrella_staging_dir_hashes_seed_lockfile_contents() {
+        let target_dir = Path::new("/tmp/baml_native/target");
+        let deps = vec![UmbrellaDep {
+            package_name: "baml_glue_demo_default".to_string(),
+            path: PathBuf::from("/tmp/demo/baml_native/generated/glue_default"),
+        }];
+        let no_lock = umbrella_staging_dir(target_dir, &deps, None);
+        let lock_v1 = umbrella_staging_dir(target_dir, &deps, Some(b"version = 4\n# v1\n"));
+        let lock_v2 = umbrella_staging_dir(target_dir, &deps, Some(b"version = 4\n# v2\n"));
+        let lock_v1_again = umbrella_staging_dir(target_dir, &deps, Some(b"version = 4\n# v1\n"));
+
+        assert_ne!(no_lock, lock_v1);
+        assert_ne!(lock_v1, lock_v2);
+        assert_eq!(lock_v1, lock_v1_again);
+    }
+
+    #[test]
+    fn write_file_atomic_replaces_existing_without_leaving_temp_files() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = tmp.path().join("link_meta.json");
+        write_file_atomic(&target, b"first").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"first");
+
+        write_file_atomic(&target, b"second").unwrap();
+        assert_eq!(fs::read(&target).unwrap(), b"second");
+
+        let entries: Vec<_> = fs::read_dir(tmp.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
+        assert_eq!(entries, vec![std::ffi::OsString::from("link_meta.json")]);
     }
 }

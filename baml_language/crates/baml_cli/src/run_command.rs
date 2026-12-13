@@ -553,6 +553,9 @@ impl RunArgs {
     // ========================================================================
 
     fn run_native(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--native` yet.");
+        }
         let is_default = self.target.is_none() && self.functions.is_empty();
         let print_help = || {
             Self::print_run_help_to_stderr();
@@ -668,6 +671,9 @@ impl RunArgs {
         expr_body: &str,
         reporter: &Reporter,
     ) -> Result<crate::ExitCode> {
+        if self.context.is_some() {
+            crate::usage_bail!("`--context` is not supported with `--native` yet.");
+        }
         let ExpressionDb { db, package, .. } =
             expression_db(self.file.as_deref(), self.project_dir.as_deref(), expr_body)?;
         let linked = {

@@ -507,7 +507,7 @@ pub(crate) fn needs_custom_marshal(ty: &PlannedTy) -> bool {
 #[derive(Clone, Copy)]
 pub(crate) enum MarshalContext<'a> {
     /// Normal non-generic `common_bindings` (no `rust class`es allowed).
-    PlainCommon,
+    PlainCommon { bindings_root: &'a TokenStream },
     /// Inside `Owned::__from_raw_with` / `__to_raw_with` in `common_bindings`:
     /// delegates each `rust class` leaf to callback `f_i(ctx, val)`.
     GenericCommon {
@@ -520,6 +520,16 @@ pub(crate) enum MarshalContext<'a> {
         user_root: &'a TokenStream,
         is_stdlib: bool,
     },
+}
+
+impl<'a> MarshalContext<'a> {
+    fn bindings_root(self) -> &'a TokenStream {
+        match self {
+            Self::PlainCommon { bindings_root }
+            | Self::GenericCommon { bindings_root, .. }
+            | Self::Glue { bindings_root, .. } => bindings_root,
+        }
+    }
 }
 
 /// Render an expression decoding `raw_expr: RawVal` into an owned Rust value of `ty`.
@@ -540,7 +550,7 @@ pub(crate) fn render_from_raw_expr(
             is_rust_class: true,
             ..
         } => match mctx {
-            MarshalContext::PlainCommon => {
+            MarshalContext::PlainCommon { .. } => {
                 unreachable!("rust class reached PlainCommon from_raw: {path:?}")
             }
             MarshalContext::GenericCommon { rc_callbacks, .. } => {
@@ -560,7 +570,7 @@ pub(crate) fn render_from_raw_expr(
             owned_rust_class_params,
             ..
         } if !owned_rust_class_params.is_empty() => match mctx {
-            MarshalContext::PlainCommon => {
+            MarshalContext::PlainCommon { .. } => {
                 unreachable!("generic Owned class reached PlainCommon from_raw: {path:?}")
             }
             MarshalContext::GenericCommon {
@@ -672,7 +682,11 @@ pub(crate) fn render_from_raw_expr(
 }
 
 /// Render an expression producing a runtime `TypeObject` `RawVal` for `ty`.
-pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> TokenStream {
+pub(crate) fn render_baml_type_expr(
+    ty: &PlannedTy,
+    bindings_root: &TokenStream,
+    ctx_expr: &TokenStream,
+) -> TokenStream {
     let g = quote! { ::baml_native_rt::__glue };
     match ty {
         PlannedTy::Class { symbol_name, .. } | PlannedTy::Enum { symbol_name, .. }
@@ -689,8 +703,16 @@ pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> T
                 unsafe { #g::#ctor(#ctx_expr, #sym) }
             }}
         }
+        PlannedTy::ConcreteUnion(path) => {
+            let union_path = render_type_path(bindings_root, path);
+            quote! {
+                unsafe {
+                    <#union_path as #g::__ToRawVal<::baml_native_rt::BamlCtx>>::baml_type(#ctx_expr)
+                }
+            }
+        }
         PlannedTy::List(inner) | PlannedTy::Option(inner) => {
-            let inner_ty = render_baml_type_expr(inner, &quote! { __ctx });
+            let inner_ty = render_baml_type_expr(inner, bindings_root, &quote! { __ctx });
             let ctor = if matches!(ty, PlannedTy::List(_)) {
                 quote! { type_list }
             } else {
@@ -703,8 +725,8 @@ pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> T
             }}
         }
         PlannedTy::Map { key, value } => {
-            let k_ty = render_baml_type_expr(key, &quote! { __ctx });
-            let v_ty = render_baml_type_expr(value, &quote! { __ctx });
+            let k_ty = render_baml_type_expr(key, bindings_root, &quote! { __ctx });
+            let v_ty = render_baml_type_expr(value, bindings_root, &quote! { __ctx });
             quote! {{
                 let __ctx = #ctx_expr;
                 let _g = unsafe { #g::RootMarkGuard::enter(__ctx) };
@@ -720,7 +742,7 @@ pub(crate) fn render_baml_type_expr(ty: &PlannedTy, ctx_expr: &TokenStream) -> T
                 .map(|i| rust_ident(&format!("__ts{i}")))
                 .collect();
             let pushes = elems.iter().zip(&slots).map(|(e, si)| {
-                let et = render_baml_type_expr(e, &quote! { __ctx });
+                let et = render_baml_type_expr(e, bindings_root, &quote! { __ctx });
                 quote! {
                     let __tv = #et;
                     let #si = unsafe { #g::push_root_raw(__ctx, __tv) };
@@ -784,7 +806,7 @@ fn render_to_raw_expr_inner(
             symbol_name,
             ..
         } => match mctx {
-            MarshalContext::PlainCommon => {
+            MarshalContext::PlainCommon { .. } => {
                 unreachable!("rust class reached PlainCommon to_raw: {path:?}")
             }
             MarshalContext::GenericCommon { rc_callbacks, .. } => {
@@ -840,7 +862,7 @@ fn render_to_raw_expr_inner(
             owned_rust_class_symbols,
             ..
         } if !owned_rust_class_params.is_empty() => match mctx {
-            MarshalContext::PlainCommon => {
+            MarshalContext::PlainCommon { .. } => {
                 unreachable!("generic Owned class reached PlainCommon to_raw: {path:?}")
             }
             MarshalContext::GenericCommon { rc_callbacks, .. } => {
@@ -882,8 +904,8 @@ fn render_to_raw_expr_inner(
         PlannedTy::Map { key, value } => {
             let k = render_to_raw_expr_inner(key, mctx, true, &c, &v);
             let val = render_to_raw_expr_inner(value, mctx, true, &c, &v);
-            let k_ty = render_baml_type_expr(key, &c);
-            let v_ty = render_baml_type_expr(value, &c);
+            let k_ty = render_baml_type_expr(key, mctx.bindings_root(), &c);
+            let v_ty = render_baml_type_expr(value, mctx.bindings_root(), &c);
             quote! {
                 {
                     let __ctx = #ctx_expr;
@@ -910,7 +932,7 @@ fn render_to_raw_expr_inner(
         }
         PlannedTy::List(inner) => {
             let inner_expr = render_to_raw_expr_inner(inner, mctx, true, &c, &v);
-            let inner_ty = render_baml_type_expr(inner, &c);
+            let inner_ty = render_baml_type_expr(inner, mctx.bindings_root(), &c);
             quote! {
                 {
                     let __ctx = #ctx_expr;
@@ -957,7 +979,7 @@ fn render_to_raw_expr_inner(
                 };
                 let push_ty_stmts = elems.iter().enumerate().map(|(i, e)| {
                     let tsi = &ty_slot_idents[i];
-                    let ty_expr = render_baml_type_expr(e, &quote! { __ctx });
+                    let ty_expr = render_baml_type_expr(e, mctx.bindings_root(), &quote! { __ctx });
                     quote! {
                         let __tv = #ty_expr;
                         let #tsi = unsafe { ::baml_native_rt::__glue::push_root_raw(__ctx, __tv) };

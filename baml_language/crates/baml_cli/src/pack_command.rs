@@ -525,8 +525,7 @@ impl PackArgs {
                 (root_all, basename.clone())
             } else {
                 let (_, targets) = self.resolve_native_targets(&linked)?;
-                let label =
-                    format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+                let label = format_target_label(&targets, |t| (&t.display_name, &t.display_name));
                 let roots = baml_cranelift::CompileRoots {
                     funcs: targets.iter().map(|t| t.func_id).collect(),
                     types: root_all.types,
@@ -703,7 +702,12 @@ impl PackArgs {
         &self,
         linked: &LinkedMirProgram,
     ) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
-        resolve_native_targets(linked, self.target.as_deref(), &self.functions)
+        resolve_native_targets_with_options(
+            linked,
+            self.target.as_deref(),
+            &self.functions,
+            !self.shared,
+        )
     }
 
     /// Resolve into `(mode, targets)`. Positional `<TARGET>`, or `main` when
@@ -780,6 +784,15 @@ pub(crate) fn resolve_native_targets(
     target: Option<&str>,
     functions: &[String],
 ) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+    resolve_native_targets_with_options(linked, target, functions, true)
+}
+
+fn resolve_native_targets_with_options(
+    linked: &LinkedMirProgram,
+    target: Option<&str>,
+    functions: &[String],
+    require_unique_subcommands: bool,
+) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
     let callables = collect_native_callables(linked);
 
     if let Some(target) = target {
@@ -811,9 +824,11 @@ pub(crate) fn resolve_native_targets(
     for func in functions {
         resolved.push(resolve_one_native(&callables, func)?);
     }
-    check_unique_subcommand_names(&resolved, |r| {
-        (r.subcommand_name.as_str(), r.display_name.as_str())
-    })?;
+    if require_unique_subcommands {
+        check_unique_subcommand_names(&resolved, |r| {
+            (r.subcommand_name.as_str(), r.display_name.as_str())
+        })?;
+    }
     let specs = resolved
         .iter()
         .enumerate()
@@ -1995,10 +2010,16 @@ function main() -> int { add(1, 2) }
         assert_eq!(specs[1].subcommand_name, "mul");
         assert_eq!(targets.len(), 2);
 
-        // Duplicate subcommand rejected.
+        // Duplicate subcommand rejected for executables...
         args.functions = vec!["add".into(), "user.add".into()];
         let err = args.resolve_native_targets(&linked).unwrap_err();
         assert!(format!("{err}").contains("share subcommand name"), "{err}");
+
+        // ...but allowed for `--shared` libraries (no CLI subcommand dispatch).
+        args.shared = true;
+        let (_, shared_targets) = args.resolve_native_targets(&linked).unwrap();
+        assert_eq!(shared_targets.len(), 2);
+        args.shared = false;
 
         // Unknown function suggests similar names.
         args.functions = vec!["mull".into()];

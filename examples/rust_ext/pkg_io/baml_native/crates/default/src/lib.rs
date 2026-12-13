@@ -57,7 +57,7 @@ impl baml_bindings::FileStore::Methods for FileStore {
                 &safe_prefix
             }
         ));
-        std::fs::create_dir_all(&root).map_err(IoError::Owned::from_display)?;
+        std::fs::create_dir(&root).map_err(IoError::Owned::from_display)?;
         Ok(Self { root })
     }
 

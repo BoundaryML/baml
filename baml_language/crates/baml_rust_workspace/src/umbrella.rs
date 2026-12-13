@@ -8,10 +8,14 @@
 use std::{
     fmt::Write as _,
     fs,
+    io::Write as _,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::ident::cargo_slug;
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// One glue crate dependency to link into the umbrella `staticlib`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,14 +102,48 @@ pub fn generate_umbrella_crate(
     fs::create_dir_all(&src_dir)?;
 
     let manifest_path = out_dir.join("Cargo.toml");
-    if fs::read_to_string(&manifest_path).ok().as_deref() != Some(generated.cargo_toml.as_str()) {
-        fs::write(&manifest_path, &generated.cargo_toml)?;
-    }
+    write_file_if_changed_atomic(&manifest_path, &generated.cargo_toml)?;
 
     let lib_path = src_dir.join("lib.rs");
-    if fs::read_to_string(&lib_path).ok().as_deref() != Some(generated.lib_rs.as_str()) {
-        fs::write(&lib_path, &generated.lib_rs)?;
-    }
+    write_file_if_changed_atomic(&lib_path, &generated.lib_rs)?;
 
     Ok(generated)
+}
+
+fn write_file_if_changed_atomic(path: &Path, content: &str) -> Result<(), std::io::Error> {
+    if fs::read_to_string(path).ok().as_deref() == Some(content) {
+        return Ok(());
+    }
+
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+    let pid = std::process::id();
+
+    let (mut file, tmp_path) = loop {
+        let seq = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".{file_name}.tmp.{pid}.{seq}"));
+        match fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate)
+        {
+            Ok(f) => break (f, candidate),
+            Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    };
+
+    if let Err(err) = file.write_all(content.as_bytes()) {
+        drop(file);
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    drop(file);
+
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+
+    Ok(())
 }

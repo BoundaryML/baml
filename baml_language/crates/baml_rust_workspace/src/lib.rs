@@ -29,7 +29,7 @@ pub mod umbrella;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use baml_bcu::{BcuMeta, BcuModule};
@@ -236,7 +236,7 @@ pub fn emit_workspace_from_plan(
     }
 
     let sdk_crates_dir = match &opts.runtime_dep {
-        RuntimeDepSpec::SdkSymlink(dir) => Some(dir.clone()),
+        RuntimeDepSpec::SdkSymlink(dir) => Some(resolve_sdk_dir(dir)),
         RuntimeDepSpec::Path(_) | RuntimeDepSpec::Version(_) => None,
     };
 
@@ -246,6 +246,17 @@ pub fn emit_workspace_from_plan(
         sdk_crates_dir,
         generated_files,
         scaffold_files,
+    }
+}
+
+fn resolve_sdk_dir(dir: &Path) -> PathBuf {
+    if dir.is_absolute() {
+        dir.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        let abs = cwd.join(dir);
+        std::fs::canonicalize(&abs).unwrap_or(abs)
+    } else {
+        dir.to_path_buf()
     }
 }
 

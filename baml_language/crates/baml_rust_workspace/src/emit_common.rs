@@ -10,8 +10,8 @@ use crate::{
     ident::{format_rust, rust_ident},
     plan::{PlannedLiteral, PlannedTy, PlannedTypeDef, RustWorkspacePlan, TypePath},
     ty_render::{
-        MarshalContext, RenderStyle, RustClassRender, render_from_raw_expr, render_marker_ty,
-        render_owned_ty, render_rooted_ty, render_to_raw_expr, render_type_path,
+        MarshalContext, RenderStyle, RustClassRender, render_baml_type_expr, render_from_raw_expr,
+        render_marker_ty, render_owned_ty, render_rooted_ty, render_to_raw_expr, render_type_path,
     },
 };
 
@@ -1046,8 +1046,10 @@ fn render_concrete_union(
     let mut from_impls = Vec::with_capacity(variants.len());
     let mut decode_checks = Vec::with_capacity(variants.len());
     let mut encode_arms = Vec::with_capacity(variants.len());
+    let mut type_push_stmts = Vec::with_capacity(variants.len());
+    let mut type_slot_idents = Vec::with_capacity(variants.len());
 
-    for (vname, vty) in variants {
+    for (idx, (vname, vty)) in variants.iter().enumerate() {
         let vi = rust_ident(vname);
         let ty_ts = render_owned_ty(crate_root, style, RustClassRender::Forbidden, vty);
         var_defs.push(quote! { #vi(#ty_ts) });
@@ -1061,7 +1063,9 @@ fn render_concrete_union(
         });
         let dec = render_from_raw_expr(
             vty,
-            MarshalContext::PlainCommon,
+            MarshalContext::PlainCommon {
+                bindings_root: crate_root,
+            },
             &quote! { ctx },
             &quote! { raw },
         );
@@ -1165,12 +1169,27 @@ fn render_concrete_union(
 
         let enc = render_to_raw_expr(
             vty,
-            MarshalContext::PlainCommon,
+            MarshalContext::PlainCommon {
+                bindings_root: crate_root,
+            },
             &quote! { ctx },
             &quote! { v },
         );
         encode_arms.push(quote! { Self::#vi(v) => #enc });
+
+        let si = rust_ident(&format!("__ts{idx}"));
+        let ty_expr = render_baml_type_expr(vty, crate_root, &quote! { ctx });
+        type_push_stmts.push(quote! {
+            let __tv = #ty_expr;
+            let #si = unsafe { ::baml_native_rt::__glue::push_root_raw(ctx, __tv) };
+        });
+        type_slot_idents.push(si);
     }
+
+    let type_read_exprs: Vec<TokenStream> = type_slot_idents
+        .iter()
+        .map(|si| quote! { unsafe { ::baml_native_rt::__glue::get_root_raw(ctx, #si) } })
+        .collect();
 
     let serde_attrs = serde_derive_attrs(true, true);
     let delegates = emit_throw_and_async_delegates(&quote! { #enum_ident }, false);
@@ -1212,6 +1231,15 @@ fn render_concrete_union(
                 match self {
                     #(#encode_arms,)*
                 }
+            }
+
+            unsafe fn baml_type(
+                ctx: *mut ::baml_native_rt::BamlCtx,
+            ) -> ::baml_native_rt::__glue::RawVal {
+                let _root_guard = unsafe { ::baml_native_rt::__glue::RootMarkGuard::enter(ctx) };
+                #(#type_push_stmts)*
+                let __member_tys = [#(#type_read_exprs),*];
+                unsafe { ::baml_native_rt::__glue::type_compound(ctx, 4, &__member_tys) }
             }
         }
 
@@ -1258,7 +1286,12 @@ fn render_common_node(
                         .zip(cb_idents.iter().cloned())
                         .collect();
                     let (rc_render, mctx) = if owned_rust_class_params.is_empty() {
-                        (RustClassRender::Forbidden, MarshalContext::PlainCommon)
+                        (
+                            RustClassRender::Forbidden,
+                            MarshalContext::PlainCommon {
+                                bindings_root: crate_root,
+                            },
+                        )
                     } else {
                         (
                             RustClassRender::GenericParams(&gp_map),

@@ -51,13 +51,19 @@ pub fn sync_workspace_to_disk(
 
     let sdk_link_rel = PathBuf::from("generated/.sdk");
     if let Some(sdk_target) = &workspace.sdk_crates_dir {
+        let resolved_target = if sdk_target.is_absolute() {
+            sdk_target.clone()
+        } else {
+            let abs = std::env::current_dir()?.join(sdk_target);
+            fs::canonicalize(&abs).unwrap_or(abs)
+        };
         expected_generated.insert(sdk_link_rel.as_path());
         let sdk_link_abs = native_dir.join(&sdk_link_rel);
         if let Some(parent) = sdk_link_abs.parent() {
             fs::create_dir_all(parent)?;
         }
         let already_matches =
-            fs::read_link(&sdk_link_abs).is_ok_and(|existing| existing == *sdk_target);
+            fs::read_link(&sdk_link_abs).is_ok_and(|existing| existing == resolved_target);
         if already_matches {
             report.unchanged.push(sdk_link_rel.clone());
         } else {
@@ -68,7 +74,7 @@ pub fn sync_workspace_to_disk(
                     fs::remove_file(&sdk_link_abs)?;
                 }
             }
-            create_dir_symlink(sdk_target, &sdk_link_abs)?;
+            create_dir_symlink(&resolved_target, &sdk_link_abs)?;
             report.written.push(sdk_link_rel.clone());
         }
     }

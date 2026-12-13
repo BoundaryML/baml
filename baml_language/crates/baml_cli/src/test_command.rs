@@ -1021,7 +1021,9 @@ impl TestArgs {
         // 2. Synthesize pure-delimiter-framed native test driver (never uses
         //    `baml.string.replace`, so pure-BAML tests never pull in `std_regex`).
         let framing = NativeTestFraming::fresh();
+        let driver_fn_name = synthetic_test_driver_fn_name(&session.resolved.files);
         let driver_source = render_native_test_driver(
+            &driver_fn_name,
             &framing,
             &invocation,
             selected_impact
@@ -1064,11 +1066,8 @@ impl TestArgs {
         };
 
         let callables = crate::pack_command::collect_native_callables(&linked);
-        let driver_target =
-            crate::pack_command::find_native_callable(&callables, NATIVE_TEST_DRIVER_FN)?
-                .ok_or_else(|| {
-                    anyhow!("synthetic native test driver `{NATIVE_TEST_DRIVER_FN}` not found")
-                })?;
+        let driver_target = crate::pack_command::find_native_callable(&callables, &driver_fn_name)?
+            .ok_or_else(|| anyhow!("synthetic native test driver `{driver_fn_name}` not found"))?;
 
         // 4. Build native test runner executable into a tempdir (Dev profile).
         let roots = baml_cranelift::CompileRoots {
@@ -1095,8 +1094,9 @@ impl TestArgs {
             return Ok(ExitCode::Usage);
         };
 
-        // 5. Run child test binary with captured stdout so unstructured program
-        //    prints never corrupt structured JSON/JSONL CLI output.
+        // 5. Run child test binary streaming stdout line-by-line so unstructured
+        //    program prints never corrupt structured CLI output or buffer
+        //    unbounded stdout in memory.
         reporter.spin(
             if invocation.list {
                 "Discovering"
@@ -1105,28 +1105,31 @@ impl TestArgs {
             },
             "tests",
         );
-        let output = std::process::Command::new(&exe.path)
+        let exe_display = exe.path.display().to_string();
+        let mut child = std::process::Command::new(&exe.path)
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::inherit())
-            .output()
-            .with_context(|| {
-                format!(
-                    "failed to execute native test binary {}",
-                    exe.path.display()
-                )
-            })?;
+            .spawn()
+            .with_context(|| format!("failed to execute native test binary {exe_display}"))?;
+        let stdout = child.stdout.take().expect("piped native test stdout");
+        let mut reader = std::io::BufReader::new(stdout);
+        let read_res = framing.read_payload_from(&mut reader);
+        drop(reader);
+        let status = child
+            .wait()
+            .with_context(|| format!("failed waiting for native test binary {exe_display}"))?;
         drop(exe);
+        let framed = read_res.with_context(|| {
+            format!("failed to read output from native test binary {exe_display}")
+        })?;
 
-        let stdout_text = String::from_utf8_lossy(&output.stdout);
-        let framed = framing.extract_payload(&stdout_text);
         let Some(payload) = framed else {
-            let reason = if output.status.success() {
+            let reason = if status.success() {
                 "native test runner exited without emitting a test report".to_string()
             } else {
                 format!(
-                    "native test runner crashed or exited abnormally ({}) without emitting a test report",
-                    output.status
+                    "native test runner crashed or exited abnormally ({status}) without emitting a test report"
                 )
             };
             crate::reporter::print_error(&reason);
@@ -1134,24 +1137,22 @@ impl TestArgs {
             return Ok(ExitCode::Failure);
         };
 
-        if !output.status.success() {
-            let reason = format!(
-                "native test runner exited with status {} after emitting output",
-                output.status
-            );
+        if !status.success() {
+            let reason =
+                format!("native test runner exited with status {status} after emitting output");
             crate::reporter::print_error(&reason);
             record_runner_crash(report, reason);
             return Ok(ExitCode::Failure);
         }
 
         if invocation.list {
-            let tests = parse_native_list_payload(payload, &framing)?;
+            let tests = parse_native_list_payload(&payload, &framing)?;
             let status = list_tests(reporter, tests, report);
             attach_priorities(report, &priorities);
             return Ok(status);
         }
 
-        let flat = parse_native_flat_report_payload(payload, &framing)?;
+        let flat = parse_native_flat_report_payload(&payload, &framing)?;
         let mut summary = TestSummary::default();
         let command_failed = consume_flat_report(flat, report, &mut summary);
         Ok(finalize_test_report(
@@ -1186,10 +1187,70 @@ impl NativeTestFraming {
         }
     }
 
+    fn read_payload_from<R: std::io::BufRead>(
+        &self,
+        reader: &mut R,
+    ) -> std::io::Result<Option<String>> {
+        let mut line_buf = Vec::new();
+        let mut captured = String::new();
+        // 0 = before begin marker, 1 = capturing inside markers, 2 = completed
+        let mut state = 0u8;
+
+        loop {
+            line_buf.clear();
+            let n = reader.read_until(b'\n', &mut line_buf)?;
+            if n == 0 {
+                break;
+            }
+            if state == 2 {
+                // Drain remaining stdout without retaining it so the child exits cleanly.
+                continue;
+            }
+            let line = String::from_utf8_lossy(&line_buf);
+            if state == 0 {
+                if let Some((_, after_begin)) = line.split_once(&self.begin_tag) {
+                    if let Some((payload, _)) = after_begin.split_once(&self.end_tag) {
+                        captured.push_str(payload);
+                        state = 2;
+                    } else {
+                        captured.push_str(after_begin);
+                        state = 1;
+                    }
+                }
+            } else if let Some((before_end, _)) = line.split_once(&self.end_tag) {
+                captured.push_str(before_end);
+                state = 2;
+            } else {
+                captured.push_str(&line);
+            }
+        }
+
+        if state == 2 {
+            Ok(Some(captured))
+        } else {
+            Ok(None)
+        }
+    }
+
+    #[cfg(test)]
     fn extract_payload<'a>(&self, stdout: &'a str) -> Option<&'a str> {
         let (_, after_begin) = stdout.split_once(&self.begin_tag)?;
         let (payload, _) = after_begin.split_once(&self.end_tag)?;
         Some(payload)
+    }
+}
+
+fn synthetic_test_driver_fn_name(sources: &[(PathBuf, String)]) -> String {
+    let mut suffix = 0usize;
+    loop {
+        let candidate = match suffix {
+            0 => NATIVE_TEST_DRIVER_FN.to_string(),
+            n => format!("{NATIVE_TEST_DRIVER_FN}{n}"),
+        };
+        if !sources.iter().any(|(_, text)| text.contains(&candidate)) {
+            return candidate;
+        }
+        suffix += 1;
     }
 }
 
@@ -1233,6 +1294,7 @@ fn baml_float_literal(value: f64) -> String {
 
 #[allow(clippy::too_many_arguments)]
 fn render_native_test_driver(
+    driver_fn_name: &str,
     framing: &NativeTestFraming,
     invocation: &TestInvocation,
     retain_sites: Option<(&[String], Option<&[String]>)>,
@@ -1318,7 +1380,7 @@ fn render_native_test_driver(
 
     format!(
         "\
-function {NATIVE_TEST_DRIVER_FN}() -> string {{
+function {driver_fn_name}() -> string {{
     let reg = testing.registry();
 {retain_block}    let __p_inc: string[] = {};
     let __p_exc: string[] = {};
@@ -2571,6 +2633,7 @@ args = ["--color", "never", "--log", "warn"]
         let priorities = vec![("root::suite::fast".to_string(), 0.9)];
 
         let src = render_native_test_driver(
+            NATIVE_TEST_DRIVER_FN,
             &framing,
             &invocation,
             Some((sites.as_slice(), Some(known.as_slice()))),
@@ -2612,13 +2675,45 @@ args = ["--color", "never", "--log", "warn"]
         assert_eq!(flat.messages, vec!["line1\n\"quoted\"\tline2"]);
         assert_eq!(flat.priorities.get("root::b"), Some(&0.75));
 
+        // Streaming reader extracts the exact same framed payload while discarding unrelated lines.
+        let mut cursor = std::io::Cursor::new(stdout.as_bytes());
+        let streamed = framing.read_payload_from(&mut cursor).unwrap().unwrap();
+        assert_eq!(streamed, payload);
+
         // Missing framing reports a crash/failure (never an empty green report).
         assert!(framing.extract_payload("panicked before report").is_none());
+        let mut bad_cursor = std::io::Cursor::new(b"panicked before report\n".as_slice());
+        assert!(
+            framing
+                .read_payload_from(&mut bad_cursor)
+                .unwrap()
+                .is_none()
+        );
         let mut crashed = TestReport::default();
         record_runner_crash(&mut crashed, "runner crashed".to_string());
         let summary = crashed.summary.expect("crash summary");
         assert_eq!(summary.outcome, "fail");
         assert_eq!(summary.failed, 1);
         assert_eq!(summary.total, 1);
+    }
+
+    #[test]
+    fn synthetic_test_driver_fn_name_avoids_user_collisions() {
+        let clean = vec![(
+            PathBuf::from("main.baml"),
+            "function main() -> int { 1 }".into(),
+        )];
+        assert_eq!(synthetic_test_driver_fn_name(&clean), NATIVE_TEST_DRIVER_FN);
+
+        let colliding = vec![(
+            PathBuf::from("main.baml"),
+            "function __baml_native_test_driver__() -> int { 1 }\n\
+             function __baml_native_test_driver__1() -> int { 2 }"
+                .into(),
+        )];
+        assert_eq!(
+            synthetic_test_driver_fn_name(&colliding),
+            format!("{NATIVE_TEST_DRIVER_FN}2")
+        );
     }
 }

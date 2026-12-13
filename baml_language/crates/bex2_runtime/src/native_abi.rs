@@ -384,7 +384,7 @@ pub unsafe extern "C" fn baml_native_rt_type_named(
     }
 }
 
-/// Returns a compound `TypeObject` `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`.
+/// Returns a compound `TypeObject` `Value`: `kind` `0=list`, `1=optional`, `2=map`, `3=tuple`, `4=union`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_type_compound(
     worker: *mut OSWorker,
@@ -413,6 +413,7 @@ pub unsafe extern "C" fn baml_native_rt_type_compound(
             value: Box::new(read(1)),
         },
         3 => RealizedTy::Tuple((0..slice.len()).map(read).collect()),
+        4 => RealizedTy::Union((0..slice.len()).map(read).collect()),
         _ => RealizedTy::Unknown,
     };
     let val = crate::reflect::alloc_type_val(w, ty);

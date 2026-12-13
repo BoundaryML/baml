@@ -532,7 +532,9 @@ fn render_error_enum(
             CallMode::OwnedSync { .. } | CallMode::OwnedAsync => {
                 let to_raw = render_to_raw_expr(
                     &v.ty,
-                    MarshalContext::PlainCommon,
+                    MarshalContext::PlainCommon {
+                        bindings_root: crate_root,
+                    },
                     &quote! { ctx },
                     &quote! { err },
                 );
