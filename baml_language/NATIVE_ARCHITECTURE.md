@@ -458,3 +458,35 @@ The refactor moves the stack toward the following principles. Each names the mec
 8. **Facts computed once, upstream.** Well-known types (including concurrency and ops types) come from the compiler's lang-item table; signature types, receiver types and array element templates come from TIR/MIR; reach precomputes builtin classification, virtual-dispatch plans and `PlanLayout`; ownership of linked entities comes from package ranges.
 9. **ICE instead of silent fallback.** Missing static-type slots, missing metadata pointers, malformed call shapes, unparsable literals and missing interface members are internal compiler errors, not `Unknown`, `0` or null.
 10. **States in types across stage boundaries.** Finished MIR blocks have a non-optional terminator; `Call` carries `type_args`, `args` and `trace` as separate fields; module-space and linked-space ids are distinct types; parallel vectors (`RuntimeSignature`, `generic_params`/bounds) become vectors of records, with a `FORMAT_VERSION` bump where the wire format changes.
+
+## 6. Left out, and why
+
+The refactor that produced sections 4 and 5 kept generated output byte-identical and stayed out of files that an open change to the MIR type algebra rewrites. The items below were found and not done.
+
+**Would change output or the wire format**
+- Package-local O1/O2 in `baml_compiler2_mir/src/optimize` duplicates the link-time optimizer. Removing it changes the optimization level the legacy VM sees.
+- Wire-format type states: a non-optional `Terminator` on finished blocks, `RuntimeSignature` as a vector of records, the `__vm_only` fields, `Switch` arm shape, and `FunctionThrowSets { direct, transitive }` (both maps always hold the same facts).
+- `TypeKey` could be a canonical `TyTemplate`; the static type index is the position in a `BTreeSet<TypeKey>`, so this permutes `.rodata`.
+- `AggregateKind::Array` and `Rvalue::Array` are two MIR forms for one lowering; place typing exists three times (`static_place_ty` in `baml_cranelift`, MIR dispatch, the optimizer).
+- Linked-program ownership is stored as `(PackageIdx, T)` tuples and also derivable from package ranges.
+
+**Consumers live in files the open type-algebra change rewrites**
+- `baml_compiler2_hir/src/signature.rs` (`FunctionSignature`, `SignatureTypeExpr`) and the older interface views: readers are in `hir_ty` `infer.rs`, `lower.rs`, `llm_output.rs` and MIR lowering.
+- The second impl resolver, `hir_ty/src/interfaces/impl_rules.rs`, read by `baml_db/src/check.rs` and MIR `impl_rules.rs`.
+- A table for `LoweringDiagnostic` rendering; its output feeds `baml_db/src/check.rs`.
+- The MIR-side type helpers listed in the "Type algebra" row of section 4.
+
+**Judged too risky for the saving**
+- An AST builder DSL on `LoweringContext`: every helper must reproduce the exact arena allocation order (section 3.2).
+- Merging the body-lowering near-copies in `baml_compiler2_ast`, and the three string-unquoting helpers, which differ on unterminated and single-quoted input.
+
+**Behaviour found during review and kept as it is**
+- `check_wildcard_type` does not look inside tuple elements, so `(int, _)` in a field or parameter type is accepted.
+- The source-vs-source impl overlap check and the source-vs-mounted check disagree on one shape (a recursive alias of an interface with a tuple inside): the mounted check keeps unifying tuple elements after a mismatch (`TupleElements::All`), the source check stops.
+- `baml_mir_linker/src/optimize/devirtualize.rs` ignores `structural_default` when it picks a method's default; `baml_cranelift` falls back to it.
+- Heap-op argument counts are checked only by `LinkedMirProgram::validate`, which the linker runs in debug builds only; in a release build a malformed `.bcu` reaches codegen and fails late with `UnsupportedMir` (or takes the JSON ops' defaults).
+- Resumable fallible heap ops emit two consecutive exception checks.
+- `with_field_addr` in `baml_cranelift`, when it has no static type, treats any non-instance object as a tuple without checking the layout.
+- The two optimizers classify Map builtins differently (`Map.keys`/`values` against `Map._entry_at`).
+- The plain-spawn peephole in `baml_cranelift` lowering (`lower_spawn` with a closure source) never fires on the end-to-end test corpus.
+- The MIR text parser grows the locals list to any index it reads, so a huge `_N` exhausts memory.
