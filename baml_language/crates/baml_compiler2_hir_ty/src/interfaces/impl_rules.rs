@@ -909,6 +909,27 @@ enum OrphanOutcome {
     NoLocalType,
 }
 
+/// The E0139 diagnostic for an out-of-body impl that [`orphan_check`] rejects.
+fn orphan_violation(
+    current_package: baml_base::SourceRoot,
+    iface_qtn: &DeclName,
+    for_ty: &Ty,
+    iface_args: &[Ty],
+) -> Option<(TirTypeError, ImplDiagnosticLocation)> {
+    let uncovered_param = match orphan_check(current_package, iface_qtn, for_ty, iface_args) {
+        OrphanOutcome::Ok => return None,
+        OrphanOutcome::UncoveredParam(name) => Some(name),
+        OrphanOutcome::NoLocalType => None,
+    };
+    Some((
+        TirTypeError::ImplViolatesOrphanRule {
+            interface: iface_qtn.clone(),
+            uncovered_param,
+        },
+        ImplDiagnosticLocation::InterfaceTarget,
+    ))
+}
+
 /// RFC-2451 "covered" rule (BEP-044): an out-of-body impl of a foreign
 /// interface is allowed only if — scanning `[T, args..]` left to right — a type
 /// local to `current_package` appears before any *uncovered* type parameter.
@@ -1063,28 +1084,12 @@ pub fn validate_impl_signatures<'db>(
                 return diags;
             };
             if out_of_body {
-                match orphan_check(
+                diags.extend(orphan_violation(
                     current_package,
                     &interface.name,
                     &for_ty,
                     &interface.generics,
-                ) {
-                    OrphanOutcome::Ok => {}
-                    OrphanOutcome::UncoveredParam(name) => diags.push((
-                        TirTypeError::ImplViolatesOrphanRule {
-                            interface: interface.name.clone(),
-                            uncovered_param: Some(name),
-                        },
-                        ImplDiagnosticLocation::InterfaceTarget,
-                    )),
-                    OrphanOutcome::NoLocalType => diags.push((
-                        TirTypeError::ImplViolatesOrphanRule {
-                            interface: interface.name.clone(),
-                            uncovered_param: None,
-                        },
-                        ImplDiagnosticLocation::InterfaceTarget,
-                    )),
-                }
+                ));
             }
 
             let bounds: TypeVarBoundsMap = facts
@@ -1134,41 +1139,20 @@ pub fn validate_impl_signatures<'db>(
                     }
                 }
             }
-            // An explicit `type Name = V` binding must implement the
-            // interface's declared bound for `Name` — the check the
-            // source-interface path runs below, here over the header's
-            // realized bindings and the exported row's bound, through the
-            // same fact oracle.
+            // The source-interface path's binding-bound check, here over the
+            // header's realized bindings and the exported row's bound.
             let realized_pins: Vec<(Name, baml_type::Ty)> = facts
                 .associated_types
                 .iter()
                 .map(|(name, ty)| (name.clone(), ty.to_plain()))
                 .collect();
-            let target_iface = baml_type::Interface {
-                name: interface.name.clone(),
-                generics: interface.generics.clone(),
-                associated_types: realized_pins.clone().into(),
-            };
-            for binding in &block.associated_type_bindings {
-                let Some((_, binding_ty)) = realized_pins.iter().find(|(n, _)| *n == binding.name)
-                else {
-                    continue;
-                };
-                let normalized = baml_type::normalize::normalize(binding_ty, &ctx);
-                for bound in ctx.associated_type_bound(&target_iface, binding.name.clone()) {
-                    if !normalized_arg_implements_bound(&ctx, &normalized, &bound) {
-                        diags.push((
-                            TirTypeError::AssociatedTypeBindingViolatesBound {
-                                interface: interface.name.clone(),
-                                name: binding.name.clone(),
-                                binding: binding_ty.clone(),
-                                bound,
-                            },
-                            ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
-                        ));
-                    }
-                }
-            }
+            diags.extend(associated_binding_violations(
+                &ctx,
+                &block.associated_type_bindings,
+                &interface.name,
+                &interface.generics,
+                &realized_pins,
+            ));
 
             // E0116: field-type conformance (in-body impls of mounted interfaces).
             if !iface_fields.is_empty()
@@ -1211,24 +1195,33 @@ pub fn validate_impl_signatures<'db>(
 
             // E0120 / E0153: method signature & generic-bound conformance against
             // the mounted interface's exported method signatures.
-            let pkg_items = baml_compiler2_hir::package::package_items(db, pkg_id);
             let impl_generic_names: Vec<ParamTy> = facts
                 .generic_params
                 .iter()
                 .map(|(n, _)| n.clone())
                 .collect();
-            let iface_bindings =
+            let mut iface_bindings =
                 baml_type::unify::bind_type_vars(iface_generic_params, &interface.generics);
+            iface_bindings.insert(iface_self_param.clone(), for_ty.clone());
             let self_bound = baml_type::Interface::new(
                 interface.name.clone(),
                 interface.generics.clone(),
                 Box::new([]),
             );
-            let no_bindings = TypeBindings::default();
-
+            let check = OverrideCheck {
+                db,
+                ctx: &ctx,
+                pkg_items: baml_compiler2_hir::package::package_items(db, pkg_id),
+                namespace: &pkg_info.namespace_path,
+                impl_generic_names: &impl_generic_names,
+                self_param: iface_self_param,
+                bounds: &bounds,
+                self_bound: &self_bound,
+                for_ty: &for_ty,
+                interface: &interface.name,
+            };
             for &method_loc in &block.methods {
                 let method_name = function_data(db, method_loc).name.clone();
-
                 let Some(exported_method) = required_methods
                     .iter()
                     .chain(default_methods.iter())
@@ -1236,106 +1229,24 @@ pub fn validate_impl_signatures<'db>(
                 else {
                     continue; // unknown member → E0115
                 };
-
-                let mut d = Vec::new();
-                let impl_spec = InterfaceMethodSpec::from_default(db, method_loc);
-                let impl_scope_generics =
-                    super::append_params(&impl_generic_names, &impl_spec.generic_param_names());
-                let impl_method_params = &impl_scope_generics[impl_generic_names.len()..];
-                let mut impl_fn = realize_with_symbolic_self(
-                    db,
-                    pkg_items,
-                    &pkg_info.namespace_path,
-                    &impl_scope_generics,
-                    iface_self_param,
-                    &bounds,
-                    &self_bound,
-                    &for_ty,
-                    &no_bindings,
-                    |scope| impl_spec.to_function_ty(scope, &mut d),
-                );
-                if let Ty::Function { throws, .. } = &mut impl_fn {
-                    **throws = crate::callable::callable_throws(db, method_loc).0.clone();
-                }
-
-                let method_generic_arity_matches =
-                    impl_method_params.len() == exported_method.generic_params.len();
-                let mut iface_method_bindings = iface_bindings.clone();
-                iface_method_bindings.insert(iface_self_param.clone(), for_ty.clone());
-                if method_generic_arity_matches {
-                    iface_method_bindings.extend(
-                        exported_method
-                            .generic_params
-                            .iter()
-                            .zip(impl_method_params)
-                            .map(|(iface_param, impl_param)| {
-                                (iface_param.clone(), Ty::TypeVar(impl_param.clone()))
-                            }),
-                    );
-                }
                 let raw_iface_fn = Ty::Function {
                     params: exported_method.params.clone().into(),
                     ret: Box::new(exported_method.return_type.clone()),
                     throws: Box::new(exported_method.callable_throws.clone()),
                 };
-                let iface_fn = baml_type::normalize::normalize(
-                    &substitute_ty(&raw_iface_fn, &iface_method_bindings),
-                    &ctx,
+                check.check(
+                    &mut diags,
+                    method_loc,
+                    &exported_method.generic_params,
+                    &iface_bindings,
+                    |bindings| {
+                        baml_type::normalize::normalize(
+                            &substitute_ty(&raw_iface_fn, bindings),
+                            &ctx,
+                        )
+                    },
+                    &exported_method.generic_param_bounds,
                 );
-
-                if !method_generic_arity_matches
-                    || !baml_type::normalize::is_subtype(&impl_fn, &iface_fn, &ctx)
-                {
-                    diags.push((
-                        TirTypeError::InterfaceMethodSignatureMismatch {
-                            interface: interface.name.clone(),
-                            method: method_name.clone(),
-                            expected: iface_fn,
-                            got: impl_fn,
-                        },
-                        ImplDiagnosticLocation::Method(method_name.clone()),
-                    ));
-                }
-
-                let impl_bounds = method_generic_bound_interfaces(
-                    db,
-                    pkg_items,
-                    &pkg_info.namespace_path,
-                    &impl_scope_generics,
-                    &impl_spec,
-                );
-                let iface_method_bounds: Vec<Vec<baml_type::Interface>> = exported_method
-                    .generic_param_bounds
-                    .iter()
-                    .map(|bs| {
-                        bs.iter()
-                            .map(|bound| {
-                                bound.map_tys(|ty| substitute_ty(ty, &iface_method_bindings))
-                            })
-                            .collect()
-                    })
-                    .collect();
-                for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
-                    let iface_conjunction =
-                        iface_method_bounds.get(i).map(Vec::as_slice).unwrap_or(&[]);
-                    for impl_bound in impl_conjunction {
-                        let entailed = iface_conjunction.iter().any(|iface_bound| {
-                            super::carried_bound_satisfies(&ctx, iface_bound, impl_bound)
-                                || ctx.interface_requires(iface_bound, impl_bound)
-                        });
-                        if !entailed {
-                            diags.push((
-                                TirTypeError::InterfaceMethodAddsGenericBound {
-                                    interface: interface.name.clone(),
-                                    method: method_name.clone(),
-                                    param: param.clone(),
-                                    bound: impl_bound.clone(),
-                                },
-                                ImplDiagnosticLocation::Method(method_name.clone()),
-                            ));
-                        }
-                    }
-                }
             }
             return diags;
         }
@@ -1428,54 +1339,36 @@ pub fn validate_impl_signatures<'db>(
         // (`impl_facts`), which also withholds the facts — so an impl this
         // diagnostic rejects is invisible to every consumer, and coherence
         // cannot re-derive concreteness on a different spelling and disagree.
-        if let crate::impls::ImplHeaderResolution::NotImplementor { target, .. } =
-            crate::impls::impl_facts(db, impl_loc)
-        {
-            diags.push((
+        //
+        // E0135: every declared generic param must be determined by the
+        // for-type or interface args. The list comes from the same decision,
+        // which also POISONS the impl — an undetermined param means the impl
+        // resolves nowhere, so the diagnostic and the unresolvability can
+        // never drift.
+        match crate::impls::impl_facts(db, impl_loc) {
+            crate::impls::ImplHeaderResolution::NotImplementor { target, .. } => diags.push((
                 TirTypeError::ImplTargetNotConcrete {
                     target: target.clone(),
                 },
                 ImplDiagnosticLocation::ForTarget,
-            ));
-        }
-        // E0135: every declared generic param must be determined by the
-        // for-type or interface args. The list comes from the header's ONE
-        // validity decision (`impl_facts`), which also POISONS the impl —
-        // an undetermined param means the impl resolves nowhere, so the
-        // diagnostic and the unresolvability can never drift.
-        if let crate::impls::ImplHeaderResolution::Poisoned { unconstrained } =
-            crate::impls::impl_facts(db, impl_loc)
-        {
-            for name in unconstrained {
-                diags.push((
-                    TirTypeError::UnconstrainedImplTypeParam { name: name.clone() },
-                    ImplDiagnosticLocation::Bound,
-                ));
+            )),
+            crate::impls::ImplHeaderResolution::Poisoned { unconstrained } => {
+                diags.extend(unconstrained.iter().map(|name| {
+                    (
+                        TirTypeError::UnconstrainedImplTypeParam { name: name.clone() },
+                        ImplDiagnosticLocation::Bound,
+                    )
+                }));
             }
+            _ => {}
         }
         // E0139: orphan rule (RFC-2451 covered).
-        match orphan_check(
+        diags.extend(orphan_violation(
             current_package,
             &iface_qtn,
             &data.for_ty_pattern,
             &data.interface_args,
-        ) {
-            OrphanOutcome::Ok => {}
-            OrphanOutcome::UncoveredParam(name) => diags.push((
-                TirTypeError::ImplViolatesOrphanRule {
-                    interface: iface_qtn.clone(),
-                    uncovered_param: Some(name),
-                },
-                ImplDiagnosticLocation::InterfaceTarget,
-            )),
-            OrphanOutcome::NoLocalType => diags.push((
-                TirTypeError::ImplViolatesOrphanRule {
-                    interface: iface_qtn.clone(),
-                    uncovered_param: None,
-                },
-                ImplDiagnosticLocation::InterfaceTarget,
-            )),
-        }
+        ));
     }
 
     // ── E0120: method-signature conformance. An override conforms iff its
@@ -1490,8 +1383,18 @@ pub fn validate_impl_signatures<'db>(
     let iface_bounds = interface_declared_param_bounds(db, data.interface);
     let self_bound =
         baml_type::Interface::new(iface_qtn.clone(), data.interface_args.clone(), Box::new([]));
-    let no_bindings = TypeBindings::default();
-
+    let check = OverrideCheck {
+        db,
+        ctx: &ctx,
+        pkg_items,
+        namespace: &pkg_info.namespace_path,
+        impl_generic_names: &impl_generic_names,
+        self_param: &iface_self_param,
+        bounds: &bounds,
+        self_bound: &self_bound,
+        for_ty: &for_ty,
+        interface: &iface_qtn,
+    };
     for &method_loc in &data.methods {
         let method_name = function_data(db, method_loc).name.clone();
 
@@ -1512,77 +1415,9 @@ pub fn validate_impl_signatures<'db>(
             continue; // unknown member → E0115 (impl_data)
         };
 
-        let mut d = Vec::new();
-        // The override's function type: Self = for-type; impl + method generics
-        // in scope. Its declared throws is replaced by the effective throws.
-        let impl_spec = InterfaceMethodSpec::from_default(db, method_loc);
-        let impl_scope_generics =
-            super::append_params(&impl_generic_names, &impl_spec.generic_param_names());
-        let impl_method_params = &impl_scope_generics[impl_generic_names.len()..];
-        let mut impl_fn = realize_with_symbolic_self(
-            db,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &impl_scope_generics,
-            &iface_self_param,
-            &bounds,
-            &self_bound,
-            &for_ty,
-            &no_bindings,
-            |scope| impl_spec.to_function_ty(scope, &mut d),
-        );
-        if let Ty::Function { throws, .. } = &mut impl_fn {
-            **throws = crate::callable::callable_throws(db, method_loc).0.clone();
-        }
-
         // The interface method's function type, realized at `interface_args`.
         let iface_scope_generics =
             super::append_params(&iface_generic_params, &iface_spec.generic_param_names());
-        let iface_method_params = &iface_scope_generics[iface_generic_params.len()..];
-        let method_generic_arity_matches = impl_method_params.len() == iface_method_params.len();
-        let mut iface_method_bindings = iface_bindings.clone();
-        if method_generic_arity_matches {
-            iface_method_bindings.extend(iface_method_params.iter().zip(impl_method_params).map(
-                |(iface_param, impl_param)| (iface_param.clone(), Ty::TypeVar(impl_param.clone())),
-            ));
-        }
-        let iface_fn = realize_with_symbolic_self(
-            db,
-            iface_pkg_items,
-            &iface_pkg_info.namespace_path,
-            &iface_scope_generics,
-            &iface_self_param,
-            &iface_bounds,
-            &self_bound,
-            &for_ty,
-            &iface_method_bindings,
-            |scope| iface_spec.to_function_ty(scope, &mut d),
-        );
-
-        if !method_generic_arity_matches
-            || !baml_type::normalize::is_subtype(&impl_fn, &iface_fn, &ctx)
-        {
-            diags.push((
-                TirTypeError::InterfaceMethodSignatureMismatch {
-                    interface: iface_qtn.clone(),
-                    method: method_name.clone(),
-                    expected: iface_fn,
-                    got: impl_fn,
-                },
-                ImplDiagnosticLocation::Method(method_name.clone()),
-            ));
-        }
-
-        // An override may not add a generic bound the interface method does not
-        // declare (Rust's E0276). Checked positionally: each override bound must
-        // be entailed by the interface method's bound at the same position.
-        let impl_bounds = method_generic_bound_interfaces(
-            db,
-            pkg_items,
-            &pkg_info.namespace_path,
-            &impl_scope_generics,
-            &impl_spec,
-        );
         let iface_method_bounds = method_generic_bound_interfaces(
             db,
             iface_pkg_items,
@@ -1591,37 +1426,29 @@ pub fn validate_impl_signatures<'db>(
             &iface_spec,
         )
         .into_iter()
-        .map(|(name, bounds)| {
-            let bounds: Vec<_> = bounds
-                .into_iter()
-                .map(|bound| bound.map_tys(|ty| substitute_ty(ty, &iface_method_bindings)))
-                .collect();
-            (name, bounds)
-        })
+        .map(|(_, bounds)| bounds)
         .collect::<Vec<_>>();
-        for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
-            let iface_conjunction = iface_method_bounds
-                .get(i)
-                .map(|(_, b)| b.as_slice())
-                .unwrap_or(&[]);
-            for impl_bound in impl_conjunction {
-                let entailed = iface_conjunction.iter().any(|iface_bound| {
-                    super::carried_bound_satisfies(&ctx, iface_bound, impl_bound)
-                        || ctx.interface_requires(iface_bound, impl_bound)
-                });
-                if !entailed {
-                    diags.push((
-                        TirTypeError::InterfaceMethodAddsGenericBound {
-                            interface: iface_qtn.clone(),
-                            method: method_name.clone(),
-                            param: param.clone(),
-                            bound: impl_bound.clone(),
-                        },
-                        ImplDiagnosticLocation::Method(method_name.clone()),
-                    ));
-                }
-            }
-        }
+        check.check(
+            &mut diags,
+            method_loc,
+            &iface_scope_generics[iface_generic_params.len()..],
+            &iface_bindings,
+            |bindings| {
+                realize_with_symbolic_self(
+                    db,
+                    iface_pkg_items,
+                    &iface_pkg_info.namespace_path,
+                    &iface_scope_generics,
+                    &iface_self_param,
+                    &iface_bounds,
+                    &self_bound,
+                    &for_ty,
+                    bindings,
+                    |scope| iface_spec.to_function_ty(scope, &mut Vec::new()),
+                )
+            },
+            &iface_method_bounds,
+        );
     }
 
     // ── E0125: the for-type must implement each interface the implemented one
@@ -1684,40 +1511,165 @@ pub fn validate_impl_signatures<'db>(
         }
     }
 
-    // ── Associated-type binding bound satisfaction: an explicit `type Name = V`
-    // binding must *implement* the interface's declared bound for `Name`. ──
-    {
-        let target_iface = baml_type::Interface {
-            name: iface_qtn.clone(),
-            generics: data.interface_args.clone(),
-            associated_types: data.associated_types.clone().into(),
+    diags.extend(associated_binding_violations(
+        &ctx,
+        &block.associated_type_bindings,
+        &iface_qtn,
+        &data.interface_args,
+        &data.associated_types,
+    ));
+    diags
+}
+
+/// Associated-type binding bound satisfaction: an explicit `type Name = V`
+/// binding must *implement* the interface's declared bound for `Name`.
+fn associated_binding_violations(
+    ctx: &crate::facts::Facts<'_>,
+    bindings: &[baml_compiler2_hir::item_data::AssociatedTypeBindingData],
+    interface: &DeclName,
+    generics: &[Ty],
+    pins: &[(Name, Ty)],
+) -> Vec<(TirTypeError, ImplDiagnosticLocation)> {
+    let target_iface = baml_type::Interface {
+        name: interface.clone(),
+        generics: generics.into(),
+        associated_types: pins.into(),
+    };
+    let mut diags = Vec::new();
+    for binding in bindings {
+        let Some((_, binding_ty)) = pins.iter().find(|(n, _)| *n == binding.name) else {
+            continue;
         };
-        for binding in &block.associated_type_bindings {
-            let Some((_, binding_ty)) = data
-                .associated_types
-                .iter()
-                .find(|(n, _)| *n == binding.name)
-            else {
-                continue;
-            };
-            let normalized = baml_type::normalize::normalize(binding_ty, &ctx);
-            for bound in ctx.associated_type_bound(&target_iface, binding.name.clone()) {
-                if !normalized_arg_implements_bound(&ctx, &normalized, &bound) {
+        let normalized = baml_type::normalize::normalize(binding_ty, ctx);
+        for bound in ctx.associated_type_bound(&target_iface, binding.name.clone()) {
+            if !normalized_arg_implements_bound(ctx, &normalized, &bound) {
+                diags.push((
+                    TirTypeError::AssociatedTypeBindingViolatesBound {
+                        interface: interface.clone(),
+                        name: binding.name.clone(),
+                        binding: binding_ty.clone(),
+                        bound,
+                    },
+                    ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+                ));
+            }
+        }
+    }
+    diags
+}
+
+/// The frame one impl's method overrides are checked in: the impl's own
+/// generics and bounds, and the realized interface it implements.
+struct OverrideCheck<'a, 'db> {
+    db: &'db dyn baml_compiler2_hir::Db,
+    ctx: &'a crate::facts::Facts<'db>,
+    pkg_items: &'db baml_compiler2_hir::package::PackageItems<'db>,
+    namespace: &'a [Name],
+    impl_generic_names: &'a [ParamTy],
+    self_param: &'a ParamTy,
+    bounds: &'a TypeVarBoundsMap,
+    self_bound: &'a baml_type::Interface,
+    for_ty: &'a Ty,
+    interface: &'a DeclName,
+}
+
+impl<'db> OverrideCheck<'_, 'db> {
+    /// Check one override against the interface method it targets: E0120 (its
+    /// function type must be a subtype of the interface method's, with the same
+    /// generic arity) and E0276 (it may not add a generic bound the interface
+    /// method does not declare). `iface_method_params` are the interface
+    /// method's own generic params; `iface_fn` realizes its function type and
+    /// `iface_method_bounds` are its per-param bound conjunctions, both before
+    /// `iface_bindings` plus the method-param pairing are applied.
+    fn check(
+        &self,
+        diags: &mut Vec<(TirTypeError, ImplDiagnosticLocation)>,
+        method_loc: baml_compiler2_hir::loc::FunctionLoc<'db>,
+        iface_method_params: &[ParamTy],
+        iface_bindings: &TypeBindings,
+        iface_fn: impl FnOnce(&TypeBindings) -> Ty,
+        iface_method_bounds: &[Vec<baml_type::Interface>],
+    ) {
+        let method_name = &baml_compiler2_hir::item_data::function_data(self.db, method_loc).name;
+        // The override's function type: Self = for-type; impl + method generics
+        // in scope. Its declared throws is replaced by the effective throws.
+        let impl_spec = InterfaceMethodSpec::from_default(self.db, method_loc);
+        let impl_scope_generics =
+            super::append_params(self.impl_generic_names, &impl_spec.generic_param_names());
+        let impl_method_params = &impl_scope_generics[self.impl_generic_names.len()..];
+        let mut impl_fn = realize_with_symbolic_self(
+            self.db,
+            self.pkg_items,
+            self.namespace,
+            &impl_scope_generics,
+            self.self_param,
+            self.bounds,
+            self.self_bound,
+            self.for_ty,
+            &TypeBindings::default(),
+            |scope| impl_spec.to_function_ty(scope, &mut Vec::new()),
+        );
+        if let Ty::Function { throws, .. } = &mut impl_fn {
+            **throws = crate::callable::callable_throws(self.db, method_loc).0;
+        }
+
+        let method_generic_arity_matches = impl_method_params.len() == iface_method_params.len();
+        let mut iface_method_bindings = iface_bindings.clone();
+        if method_generic_arity_matches {
+            iface_method_bindings.extend(iface_method_params.iter().zip(impl_method_params).map(
+                |(iface_param, impl_param)| (iface_param.clone(), Ty::TypeVar(impl_param.clone())),
+            ));
+        }
+        let iface_fn = iface_fn(&iface_method_bindings);
+        if !method_generic_arity_matches
+            || !baml_type::normalize::is_subtype(&impl_fn, &iface_fn, self.ctx)
+        {
+            diags.push((
+                TirTypeError::InterfaceMethodSignatureMismatch {
+                    interface: self.interface.clone(),
+                    method: method_name.clone(),
+                    expected: iface_fn,
+                    got: impl_fn,
+                },
+                ImplDiagnosticLocation::Method(method_name.clone()),
+            ));
+        }
+
+        // Checked positionally: each override bound must be entailed by the
+        // interface method's bound at the same position.
+        let impl_bounds = method_generic_bound_interfaces(
+            self.db,
+            self.pkg_items,
+            self.namespace,
+            &impl_scope_generics,
+            &impl_spec,
+        );
+        for (i, (param, impl_conjunction)) in impl_bounds.iter().enumerate() {
+            let iface_conjunction: Vec<baml_type::Interface> = iface_method_bounds
+                .get(i)
+                .into_iter()
+                .flatten()
+                .map(|bound| bound.map_tys(|ty| substitute_ty(ty, &iface_method_bindings)))
+                .collect();
+            for impl_bound in impl_conjunction {
+                let entailed = iface_conjunction.iter().any(|iface_bound| {
+                    super::carried_bound_satisfies(self.ctx, iface_bound, impl_bound)
+                        || self.ctx.interface_requires(iface_bound, impl_bound)
+                });
+                if !entailed {
                     diags.push((
-                        TirTypeError::AssociatedTypeBindingViolatesBound {
-                            interface: iface_qtn.clone(),
-                            name: binding.name.clone(),
-                            binding: binding_ty.clone(),
-                            bound,
+                        TirTypeError::InterfaceMethodAddsGenericBound {
+                            interface: self.interface.clone(),
+                            method: method_name.clone(),
+                            param: param.clone(),
+                            bound: impl_bound.clone(),
                         },
-                        ImplDiagnosticLocation::AssociatedBinding(binding.name.clone()),
+                        ImplDiagnosticLocation::Method(method_name.clone()),
                     ));
                 }
             }
         }
     }
-
-    diags
 }
 
 /// One `implements` block resolved for a specific *realized* `(interface, type)`
