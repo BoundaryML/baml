@@ -7521,8 +7521,15 @@ impl<'a> FuncLowerer<'a, '_> {
         let call_target = self.symbols.bep092_rust_funcs[&fid].call_target();
 
         match spec.abi {
-            Bep092CallAbi::BareScalar { params, ret } => {
-                let mut rt_args = Vec::with_capacity(params.len());
+            Bep092CallAbi::BareScalar {
+                params,
+                ret,
+                catch_unwind,
+            } => {
+                let mut rt_args = Vec::with_capacity(params.len() + usize::from(catch_unwind));
+                if catch_unwind {
+                    rt_args.push(RtArg::Mutator);
+                }
                 for (i, kind) in params.into_iter().enumerate() {
                     let av = eval_args.get(i).copied().ok_or_else(|| {
                         self.unsupported(
@@ -7568,6 +7575,9 @@ impl<'a> FuncLowerer<'a, '_> {
                         self.null_val()
                     }
                 };
+                if catch_unwind {
+                    self.emit_exception_check(unwind);
+                }
                 Ok(res)
             }
             Bep092CallAbi::MarshaledSync { type_arity } => {

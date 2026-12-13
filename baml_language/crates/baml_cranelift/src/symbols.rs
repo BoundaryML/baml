@@ -1182,14 +1182,21 @@ impl CompiledSymbols {
         for spec in &reach.bep092_rust_fns {
             let mut sig = Signature::new(c_conv);
             let needs_anchor = match &spec.abi {
-                Bep092CallAbi::BareScalar { params, ret } => {
+                Bep092CallAbi::BareScalar {
+                    params,
+                    ret,
+                    catch_unwind,
+                } => {
+                    if *catch_unwind {
+                        sig.params.push(AbiParam::new(types::I64)); // ctx
+                    }
                     for &k in params {
                         sig.params.push(c_abi_param(bep092_scalar_clif_type(k)));
                     }
                     if *ret != Bep092ScalarKind::Null {
                         sig.returns.push(c_abi_param(bep092_scalar_clif_type(*ret)));
                     }
-                    false
+                    *catch_unwind
                 }
                 Bep092CallAbi::MarshaledSync { .. } => {
                     sig.params.push(AbiParam::new(types::I64)); // ctx

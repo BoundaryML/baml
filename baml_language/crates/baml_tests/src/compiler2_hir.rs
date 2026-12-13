@@ -1484,22 +1484,104 @@ function foo(user: User) -> string {
     }
 
     #[test]
-    fn builtin_only_rust_function_is_rejected_in_user_file() {
-        use baml_compiler2_hir::diagnostic::Hir2Diagnostic;
+    fn user_rust_items_are_allowed_while_builtin_and_baml_runtime_remain_rejected() {
+        use baml_base::RustPayloadKind;
+        use baml_compiler_diagnostics::DiagnosticId;
+        use baml_compiler2_hir::{
+            diagnostic::Hir2Diagnostic,
+            item_data::{class_data, file_classes},
+        };
 
         let mut db = make_db();
         let file = db.file(
-            "user_rust_fn.baml",
-            "rust function deep_copy<T>(value: T) -> T",
+            "user_rust_items.baml",
+            r#"
+class MyError {
+    msg string
+}
+
+rust class ForeignHandle {}
+
+rust function deep_copy<T>(value: T) -> T throws MyError
+
+rust function bad_default(x: int = 1) -> int
+
+rust "baml_runtime" function reserved_fn() -> int
+
+rust "baml_runtime" class ReservedClass {}
+
+builtin function intrinsic_fn() -> int
+"#,
         );
 
+        let file_id = file.file_id(&db);
         let index = file_semantic_index(&db, file);
-        assert!(index.diagnostics().iter().any(|diag| {
-            matches!(
+
+        // `rust class` and `rust function` are unlocked in ordinary packages.
+        assert!(
+            !index.diagnostics().iter().any(|diag| matches!(
                 diag,
-                Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "rust function"
-            )
-        }));
+                Hir2Diagnostic::BuiltinOnlySyntax { feature, .. }
+                    if feature == "rust function" || feature == "rust class"
+            )),
+            "user rust function/class must be allowed: {:#?}",
+            index.diagnostics()
+        );
+
+        // Non-stdlib `rust class`es are forced to `RustPayloadKind::Foreign`.
+        let handle_loc = *file_classes(&db, file)
+            .iter()
+            .find(|&&loc| class_data(&db, loc).name.as_str() == "ForeignHandle")
+            .expect("ForeignHandle");
+        assert_eq!(
+            class_data(&db, handle_loc).rust_type,
+            Some(RustPayloadKind::Foreign)
+        );
+
+        // `builtin function` remains strictly stdlib-only.
+        assert!(index.diagnostics().iter().any(|diag| matches!(
+            diag,
+            Hir2Diagnostic::BuiltinOnlySyntax { feature, .. } if feature == "builtin function"
+        )));
+
+        let rendered: Vec<_> = index
+            .diagnostics()
+            .iter()
+            .map(|d| d.to_diagnostic(file_id))
+            .collect();
+
+        // `rust "baml_runtime"` is rejected with E0193 on both functions and classes.
+        let baml_runtime_errors: Vec<_> = rendered
+            .iter()
+            .filter(|d| d.id == DiagnosticId::InvalidRustCrateName)
+            .collect();
+        assert_eq!(
+            baml_runtime_errors.len(),
+            2,
+            "expected E0193 for both `rust \"baml_runtime\"` items: {rendered:#?}"
+        );
+        assert!(
+            baml_runtime_errors
+                .iter()
+                .all(|d| d.message.contains("baml_runtime")),
+            "{baml_runtime_errors:#?}"
+        );
+
+        // Parameter defaults on user `rust function` remain rejected with E0191.
+        assert!(
+            rendered
+                .iter()
+                .any(|d| d.id == DiagnosticId::RustFunctionDefault),
+            "expected E0191 on defaulted rust function param: {rendered:#?}"
+        );
+
+        // Stdlib-only throws whitelist is lifted for user `rust function`s (`throws MyError`).
+        assert!(
+            !rendered
+                .iter()
+                .any(|d| d.id == DiagnosticId::ThrowsContractViolation),
+            "user rust function should allow user error types in throws: {rendered:#?}"
+        );
     }
 
     #[test]

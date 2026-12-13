@@ -381,6 +381,20 @@ pub fn impl_data<'db>(
                 ImplDiagnosticLocation::InterfaceTarget,
             ));
         }
+        if matches!(origin, InterfaceImplOrigin::InBodyClass { .. })
+            && crate::layout::cleanup_interface_head(db).as_ref() == Some(&iface_qtn)
+            && let Some(class) = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+        {
+            let class_data = baml_compiler2_hir::item_data::class_data(db, class);
+            if class_data.rust_type.is_some() {
+                conformance_diags.push((
+                    TirTypeError::RustClassImplementsCleanup {
+                        class_name: class_data.name.clone(),
+                    },
+                    ImplDiagnosticLocation::InterfaceTarget,
+                ));
+            }
+        }
         let override_names: Vec<&Name> = block
             .methods
             .iter()
