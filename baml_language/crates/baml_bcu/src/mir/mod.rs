@@ -389,15 +389,6 @@ pub struct MirFunction {
 }
 
 impl MirFunction {
-    /// Walk `scope_id` and its ancestors (innermost first), bounded against
-    /// cycles even on unvalidated input.
-    pub fn inline_scope_chain(
-        &self,
-        scope_id: InlineScopeId,
-    ) -> impl Iterator<Item = &InlineScope> {
-        inline_scope_chain(&self.inline_scopes, scope_id)
-    }
-
     /// Append an [`InlineScope`] to this function's table and return its ID.
     pub fn push_inline_scope(&mut self, scope: InlineScope) -> InlineScopeId {
         let id = InlineScopeId::new(
@@ -700,28 +691,6 @@ pub enum TypeTest {
 }
 
 impl TypeTest {
-    /// Every template the test carries, for rewriting in place.
-    pub fn for_each_template_mut(&mut self, f: &mut impl FnMut(&mut TyTemplate)) {
-        match self {
-            Self::Class { args, .. } => args.iter_mut().for_each(f),
-            Self::Enum(_) => {}
-            Self::Template(template) => f(template),
-        }
-    }
-
-    /// Every frame type-argument slot the test reads.
-    pub fn for_each_type_arg_ref(&self, f: &mut impl FnMut(u32)) {
-        match self {
-            Self::Class { args, .. } => {
-                for arg in args {
-                    arg.for_each_type_arg_ref(f);
-                }
-            }
-            Self::Enum(_) => {}
-            Self::Template(template) => template.for_each_type_arg_ref(f),
-        }
-    }
-
     /// The type the test decides membership in, as a [`TyTemplate`].
     pub fn template(&self) -> TyTemplate {
         match self {

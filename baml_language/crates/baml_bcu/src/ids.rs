@@ -281,11 +281,6 @@ impl<K, Local, Import> SymbolTable<K, Local, Import> {
         self.locals.is_empty() && self.imports.is_empty()
     }
 
-    /// Whether `id` is a valid index within this table.
-    pub fn contains(&self, id: Id<K>) -> bool {
-        id.as_usize() < self.len()
-    }
-
     /// Whether `id` refers to a local definition (`id < local_len()`).
     pub fn is_local(&self, id: Id<K>) -> bool {
         id.as_usize() < self.locals.len()

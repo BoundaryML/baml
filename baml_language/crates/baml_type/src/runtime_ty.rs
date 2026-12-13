@@ -34,11 +34,6 @@ impl<N: Clone> RuntimeTy<N> {
         RuntimeTy::Int
     }
 
-    /// `bigint` with default attributes.
-    pub fn bigint() -> Self {
-        RuntimeTy::Bigint
-    }
-
     /// `float` with default attributes.
     pub fn float() -> Self {
         RuntimeTy::Float

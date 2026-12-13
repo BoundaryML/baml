@@ -240,17 +240,6 @@ fn package_func_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<Functi
     map
 }
 
-#[salsa::tracked(returns(ref))]
-fn package_global_init_id_map(db: &dyn crate::Db, root: SourceRoot) -> FxHashMap<LetLoc<'_>, u32> {
-    let base = package_functions(db, root).len();
-    let init_plan = baml_compiler2_hir_ty::globals::package_global_init_plan(db, root);
-    let mut map = FxHashMap::with_capacity_and_hasher(init_plan.order.len(), FxBuildHasher);
-    for (idx, &binding) in init_plan.order.iter().enumerate() {
-        map.insert(binding, u32::try_from(base + idx).expect("funcs fit u32"));
-    }
-    map
-}
-
 /// Look up the [`FuncId`] assigned to a local declared function `func_loc`
 /// inside `lower_package(db, root, _)`, or `None` if it owns no slot (e.g.
 /// required interface method or call-site intrinsic).
@@ -261,19 +250,6 @@ pub fn func_id_for_function<'db>(
 ) -> Option<FuncId> {
     package_func_id_map(db, root)
         .get(&func_loc)
-        .copied()
-        .map(FuncId::new)
-}
-
-/// Look up the [`FuncId`] assigned to a local global initializer `binding`
-/// inside `lower_package(db, root, _)`.
-pub fn func_id_for_global_init<'db>(
-    db: &'db dyn crate::Db,
-    root: SourceRoot,
-    binding: LetLoc<'db>,
-) -> Option<FuncId> {
-    package_global_init_id_map(db, root)
-        .get(&binding)
         .copied()
         .map(FuncId::new)
 }
