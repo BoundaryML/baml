@@ -2437,12 +2437,7 @@ pub fn lowering_diag_error(kind: &LoweringDiagKind) -> crate::diagnostics::TirTy
     use crate::diagnostics::TirTypeError;
     match kind {
         LoweringDiagKind::Unresolved { name, suggestions } => {
-            crate::diagnostics::removed_reflect_spelling(name).unwrap_or(
-                TirTypeError::UnresolvedType {
-                    name: name.clone(),
-                    suggestions: suggestions.clone(),
-                },
-            )
+            crate::diagnostics::unresolved_type(name.clone(), suggestions.clone())
         }
         LoweringDiagKind::WrongArgCount {
             name,

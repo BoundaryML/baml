@@ -429,12 +429,127 @@ pub fn unknown_throws_violation_help(
     text
 }
 
+/// Declares [`TirTypeError`] and its [`finalize`](TirTypeError::finalize)
+/// from one variant list.
+macro_rules! tir_type_errors {
+    (
+        $(#[$enum_attr:meta])*
+        pub enum TirTypeError<T> {
+            $(
+                $(#[$variant_attr:meta])*
+                $variant:ident $({
+                    $($(#[$field_attr:meta])* $field:ident: $field_ty:ty),* $(,)?
+                })?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$enum_attr])*
+        pub enum TirTypeError<T = Ty> {
+            $(
+                $(#[$variant_attr])*
+                $variant $({ $($(#[$field_attr])* $field: $field_ty),* })?
+            ),*
+        }
+
+        impl TirTypeError<baml_type::interned::Ty> {
+            /// The error with every inference type in it replaced by `f` of it.
+            pub(crate) fn finalize(
+                self,
+                f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty,
+            ) -> TirTypeError {
+                match self {
+                    $(Self::$variant $({ $($field),* })? => TirTypeError::$variant $({
+                        $($field: Finalize::finalize($field, f)),*
+                    })?),*
+                }
+            }
+        }
+    };
+}
+
+/// A payload field of a [`TirTypeError`] reported during inference: inference
+/// types finalize, everything else is kept.
+trait Finalize {
+    type Out;
+    fn finalize(self, f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Self::Out;
+}
+
+impl Finalize for baml_type::interned::Ty {
+    type Out = Ty;
+    fn finalize(self, f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Ty {
+        f(&self)
+    }
+}
+
+impl<X: Finalize> Finalize for Option<X> {
+    type Out = Option<X::Out>;
+    fn finalize(self, f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Self::Out {
+        self.map(|x| x.finalize(f))
+    }
+}
+
+impl<X: Finalize> Finalize for Vec<X> {
+    type Out = Vec<X::Out>;
+    fn finalize(self, f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Self::Out {
+        self.into_iter().map(|x| x.finalize(f)).collect()
+    }
+}
+
+impl<X: Finalize> Finalize for Box<[X]> {
+    type Out = Box<[X::Out]>;
+    fn finalize(self, f: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Self::Out {
+        self.into_iter().map(|x| x.finalize(f)).collect()
+    }
+}
+
+macro_rules! finalize_unchanged {
+    ($($ty:ty),* $(,)?) => {$(
+        impl Finalize for $ty {
+            type Out = Self;
+            fn finalize(self, _: &mut dyn FnMut(&baml_type::interned::Ty) -> Ty) -> Self {
+                self
+            }
+        }
+    )*};
+}
+
+finalize_unchanged!(
+    Ty,
+    Name,
+    DeclName,
+    String,
+    bool,
+    &'static str,
+    usize,
+    i64,
+    baml_type::Interface,
+    baml_compiler2_ast::BinaryOp,
+    baml_compiler2_ast::UnaryOp,
+    sys_regex::ErrorKind,
+    baml_type::type_kind::BuiltinCompanion,
+    AssocContainer,
+    ImplicitUnitForm,
+    IrrefutableContextKind,
+    LoopControlBarrier,
+    LoopHeaderSlot,
+    ReturnContext,
+    ScopedTypeEscapeKind,
+    SelfCallPosition,
+    ShadowedParamOwner,
+    SpreadContainer,
+    UnitContext,
+    UnknownThrowsHelp,
+);
+
+tir_type_errors! {
 /// What went wrong — no location info, just the semantic error.
 ///
 /// `TirTypeError` is intentionally span-free for Salsa cacheability.
 /// Each error is paired with a primary `ExprId` in `TirDiagnostic`.
+/// The payload types are `T`: plain [`Ty`] once a body is checked, inference
+/// types while inference still runs (`TirTypeError::finalize`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub enum TirTypeError {
+pub enum TirTypeError<T> {
     /// A declaration trace hook is invalid.
     InvalidTraceHook {
         message: String,
@@ -445,13 +560,13 @@ pub enum TirTypeError {
     },
     /// Type mismatch: expected vs actual.
     TypeMismatch {
-        expected: Ty,
-        got: Ty,
+        expected: T,
+        got: T,
     },
     /// A list pattern against a scrutinee none of whose values is a list:
     /// the pattern can never match.
     ListPatternNeverMatches {
-        scrutinee: Ty,
+        scrutinee: T,
     },
     /// Member not found on a known type.
     ///
@@ -460,7 +575,7 @@ pub enum TirTypeError {
     /// - Class: "Class `X` has no member `y`"
     /// - Enum: "Enum `X` has no variant `y`"
     UnresolvedMember {
-        base_type: Ty,
+        base_type: T,
         member: Name,
     },
     /// A member (method or field) accessed on a union type is not reachable because
@@ -468,7 +583,7 @@ pub enum TirTypeError {
     /// declare it independently (via distinct interfaces), but those are different
     /// members — the union has no single agreed-upon one.
     UnionMemberNoCommonInterface {
-        union: Ty,
+        union: T,
         member: Name,
     },
     /// A member reached through a union needs ONE type at a position where
@@ -477,10 +592,10 @@ pub enum TirTypeError {
     /// read and written, so neither can be typed per arm the way a return
     /// type is. `types` are the arms' types for the offending position.
     UnionMemberAssociatedTypeConflict {
-        union: Ty,
+        union: T,
         member: Name,
         is_method: bool,
-        types: Vec<Ty>,
+        types: Vec<T>,
     },
     /// A path that resolved to nothing started at an item of this namespace
     /// spelled like a package: the package is out of reach by that name.
@@ -596,15 +711,15 @@ pub enum TirTypeError {
     /// discards it with `;`.
     UnitExpected {
         context: UnitContext,
-        found: Ty,
+        found: T,
     },
     /// Expression is not callable (e.g. `42(1)` or `Foo(1)` where Foo is a class).
     NotCallable {
-        ty: Ty,
+        ty: T,
     },
     /// Expression is not iterable (e.g. `for let i in 42 { ... }` where 42 is an int).
     NotIterable {
-        ty: Ty,
+        ty: T,
     },
     /// Explicit call or method reference to `baml.Cleanup.cleanup` (E0195).
     /// Cleanup finalizers are run automatically by the garbage collector and
@@ -614,7 +729,7 @@ pub enum TirTypeError {
     /// or in a map literal no map (`[...maybe_list]` with `maybe_list: int[]?`).
     /// `ty` is the operand's type.
     InvalidSpreadOperand {
-        ty: Ty,
+        ty: T,
         container: SpreadContainer,
     },
     /// A spread operand is the right kind of container, but what it holds
@@ -623,12 +738,12 @@ pub enum TirTypeError {
     /// slot it was checked against.
     SpreadTypeMismatch {
         container: SpreadContainer,
-        expected: Ty,
-        got: Ty,
+        expected: T,
+        got: T,
     },
     /// Expression is not indexable (e.g. `true[0]`).
     NotIndexable {
-        ty: Ty,
+        ty: T,
     },
     /// A class destructuring pattern names a field the class does not declare.
     UnknownClassPatternField {
@@ -640,27 +755,27 @@ pub enum TirTypeError {
     /// Map keys are strings at runtime, so the key type must denote `string` or a
     /// subset of it.
     InvalidMapKeyType {
-        key: Ty,
+        key: T,
     },
     /// Invalid operand types for a binary operator (e.g. `true + false`).
     InvalidBinaryOp {
         op: baml_compiler2_ast::BinaryOp,
-        lhs: Ty,
-        rhs: Ty,
+        lhs: T,
+        rhs: T,
     },
     /// Ordering (`<` `<=` `>` `>=`) between two different types. Ordering is exact-type:
     /// both operands must have the same type (subtyping is not enough — only `==` spans
     /// types), so this fires even when one operand is a subtype of the other.
     OrderingDifferentTypes {
         op: baml_compiler2_ast::BinaryOp,
-        lhs: Ty,
-        rhs: Ty,
+        lhs: T,
+        rhs: T,
     },
     /// Ordering (`<` `<=` `>` `>=`) on a common type that does not implement
     /// `baml.ops.Compare`, so no ordering is defined for it.
     OrderingRequiresCompare {
         op: baml_compiler2_ast::BinaryOp,
-        ty: Ty,
+        ty: T,
     },
     /// An equality (`==` / `!=`) whose operand types are provably disjoint — no
     /// value of one can ever equal a value of the other — so the result is a
@@ -668,13 +783,13 @@ pub enum TirTypeError {
     /// error: the comparison is valid, just pointless.
     ComparisonAlwaysDisjoint {
         op: baml_compiler2_ast::BinaryOp,
-        lhs: Ty,
-        rhs: Ty,
+        lhs: T,
+        rhs: T,
     },
     /// Invalid operand type for a unary operator (e.g. `-"hello"`).
     InvalidUnaryOp {
         op: baml_compiler2_ast::UnaryOp,
-        operand: Ty,
+        operand: T,
     },
     /// A type name in a type annotation could not be resolved.
     UnresolvedType {
@@ -750,12 +865,12 @@ pub enum TirTypeError {
     FunctionFieldNeedsParens,
     TupleIndexOutOfRange {
         index: i64,
-        tuple: Ty,
-        variant: Option<Ty>,
+        tuple: T,
+        variant: Option<T>,
     },
     TupleTypeTestNeverMatches {
-        scrutinee: Ty,
-        tested: Ty,
+        scrutinee: T,
+        tested: T,
     },
     /// A named argument was supplied more than once.
     DuplicateNamedArgument {
@@ -795,7 +910,7 @@ pub enum TirTypeError {
     /// author left out must be written.
     ImplicitUnit {
         form: ImplicitUnitForm,
-        expected: Ty,
+        expected: T,
         /// `expected` admits `null`.
         admits_unit: bool,
     },
@@ -807,18 +922,9 @@ pub enum TirTypeError {
     AliasCycle {
         name: Name,
     },
-    /// Class participates in an unconstructable required-field cycle.
-    ///
-    /// Examples: `class A { b B }; class B { a A }`.
-    /// Cycles through optional, list, or map fields are valid since those can
-    /// be null/empty, breaking the construction dependency.
-    ClassCycle {
-        name: Name,
-        cycle_path: String,
-    },
     /// `match` is missing arms for one or more values.
     NonExhaustiveMatch {
-        scrutinee_type: Ty,
+        scrutinee_type: T,
         missing_cases: Vec<String>,
     },
     /// A `catch_all` / `catch_all_panics` clause is missing arms for one or
@@ -836,8 +942,8 @@ pub enum TirTypeError {
     /// is the type-level counterpart.
     OrPatternBindingTypeMismatch {
         name: Name,
-        first_type: Ty,
-        other_type: Ty,
+        first_type: T,
+        other_type: T,
     },
     /// A generic class destructure with fields must write its type arguments
     /// directly on the class pattern, e.g. `Box<int> { value }`.
@@ -855,22 +961,12 @@ pub enum TirTypeError {
     RefutablePatternInLet {
         context: IrrefutableContextKind,
     },
-    /// An `if let` pattern that covers every value of the scrutinee — the
-    /// `else` branch is unreachable. Suggests using a plain `let` instead.
-    IrrefutablePatternInIfLet,
     /// `let … else { … }` whose else block does not have type `Ty::Never`.
     /// The else branch must diverge — return, throw, break, continue, or
     /// loop forever — so that fall-through past the binding cannot occur.
     LetElseMustDiverge {
-        got: Ty,
+        got: T,
     },
-    /// A `let … else` pattern that covers every value of the initializer
-    /// type — the else branch is unreachable. Suggest using a plain `let`.
-    IrrefutablePatternInLetElse,
-    /// A `while let` pattern that covers every value of the scrutinee — the
-    /// loop never exits via pattern failure (an unconditional infinite loop).
-    /// Suggest a plain `while`/`loop` instead.
-    IrrefutablePatternInWhileLet,
     /// `return`/`break`/`continue` inside a `defer` body that would escape the
     /// defer (BEP-042). Only `throw` may leave a defer. `keyword` is the
     /// offending control-flow keyword.
@@ -888,16 +984,12 @@ pub enum TirTypeError {
         keyword: &'static str,
         slot: LoopHeaderSlot,
     },
-    /// Catch binding cannot be typed as `any` or `unknown`.
-    InvalidCatchBindingType {
-        type_name: String,
-    },
     /// Inferred escaping throws are not covered by the declared throws contract.
     ThrowsContractViolation {
-        declared: Ty,
+        declared: T,
         /// What the body may throw beyond the clause, as ONE type so the
         /// renderer parenthesizes what needs it.
-        extra: Ty,
+        extra: T,
         /// `Some` exactly when `extra` is or includes `unknown`: what the
         /// message's help lines are spelled from.
         unknown_help: Option<UnknownThrowsHelp>,
@@ -905,8 +997,8 @@ pub enum TirTypeError {
     /// Inferred escaping throws are explainable through a single callback path.
     CallbackThrowsContractViolation {
         callback_name: Name,
-        declared: Ty,
-        concrete_throws: Option<Ty>,
+        declared: T,
+        concrete_throws: Option<T>,
     },
     /// Declared throws contains extra types that never escape.
     ExtraneousThrowsDeclaration {
@@ -938,8 +1030,8 @@ pub enum TirTypeError {
     /// are named.
     ConflictingTypeArguments {
         name: Name,
-        first: Ty,
-        second: Ty,
+        first: T,
+        second: T,
     },
     /// A method's generic type parameter shadows a generic parameter of the
     /// enclosing class or interface.
@@ -955,15 +1047,6 @@ pub enum TirTypeError {
     },
     /// A generic type parameter declared more than once in the same parameter list.
     DuplicateGenericParam {
-        name: Name,
-    },
-    /// An associated type declared more than once on the same interface.
-    DuplicateAssociatedType {
-        name: Name,
-    },
-    /// An associated type sharing its name with one of the interface's own
-    /// generic parameters.
-    AssociatedTypeConflictsWithGenericParam {
         name: Name,
     },
     /// Wrong number of type arguments for a generic class or interface.
@@ -987,14 +1070,8 @@ pub enum TirTypeError {
     /// `value` is the escaping type as it mentions `T`.
     ScopedTypeEscapesBlock {
         name: Name,
-        value: Ty,
+        value: T,
         kind: ScopedTypeEscapeKind,
-    },
-    /// Type arguments were supplied for a type that is not generic
-    /// (enums and type aliases cannot take type parameters).
-    TypeIsNotGeneric {
-        type_name: Name,
-        kind: &'static str,
     },
     /// A generic function was referenced as a value without specialization
     /// (`let f = identity` where `identity<T>`). A generic function is a type
@@ -1023,35 +1100,6 @@ pub enum TirTypeError {
         /// The base expression text (e.g. `a`)
         base: String,
     },
-    /// `??` used where the left operand is non-nullable.
-    UnnecessaryNullCoalesce {
-        /// LHS expression text
-        lhs: String,
-        /// Full expression text (e.g. `a ?? b`)
-        expr: String,
-    },
-    /// `||` used where `??` was likely intended (nullable LHS).
-    SuggestNullCoalesce {
-        /// LHS expression text
-        lhs: String,
-        /// RHS expression text
-        rhs: String,
-    },
-    /// `?? null` is a no-op.
-    NullCoalesceWithNull {
-        /// LHS expression text
-        lhs: String,
-    },
-    /// Member access (`.field` or `[index]`) on a nullable type without `?.`.
-    /// Occurs when parentheses break an optional chain: `(a?.b).c`.
-    NullableMemberAccess {
-        /// The base expression text (e.g. `a`)
-        base: String,
-        /// The member being accessed (e.g. `.name`)
-        member: String,
-        /// The full expression text (e.g. `a.name`)
-        expr: String,
-    },
     /// BEP-049 §10: a backtick template was attached to a tag that resolves to
     /// something that isn't a function (so it can't be a tagged-string tag).
     TaggedTagNotAFunction {
@@ -1072,7 +1120,7 @@ pub enum TirTypeError {
     /// implicit `.to_string()` can't run on a possibly-null value; the user
     /// must coalesce (`${x ?? "…"}`) or unwrap first.
     InterpolatedValueMaybeNull {
-        ty: Ty,
+        ty: T,
     },
     /// The output-format method was referenced without being called.
     OutputFormatNotCalled,
@@ -1080,12 +1128,12 @@ pub enum TirTypeError {
     /// `ai.Role`. Only a `prompt` template turns a role marker into a message
     /// boundary; an untagged string would render it as text.
     RoleMarkerInUntaggedTemplate {
-        ty: Ty,
+        ty: T,
     },
     /// A condition whose truthiness is statically known. The type is included
     /// when it alone proves the result (rather than boolean composition).
     ConditionAlwaysConstant {
-        ty: Option<Ty>,
+        ty: Option<T>,
         always_true: bool,
     },
     /// A function value tested without being called.
@@ -1134,14 +1182,7 @@ pub enum TirTypeError {
     /// `.upcast<T>()` is an interface projection/upcast; the target must be an
     /// interface type.
     InvalidInterfaceUpcastTarget {
-        target: Ty,
-    },
-
-    /// Interface members are instance/view members, not static members on the
-    /// interface type. Call through an interface-typed value or `.upcast<I>()`.
-    InterfaceMemberRequiresReceiver {
-        interface_name: Name,
-        member_name: Name,
+        target: T,
     },
 
     /// An erased `Self` (an interface-existential or union) cannot call a
@@ -1188,41 +1229,31 @@ pub enum TirTypeError {
         method_name: Name,
         self_ty: baml_type::Ty,
     },
-
-    /// BEP-044 §"default keyword scoping rules": `default.method()` on a
-    /// required method (no default body) is a compile error.
-    DefaultOnRequiredMethod {
-        interface_name: Name,
-        method_name: Name,
-    },
-    /// BEP-044: bare `default` (not `default.method(...)`) used as a value.
-    /// `default` is only meaningful in call position.
-    BareDefaultKeyword,
     /// BEP-044: `value.upcast<I>()` where the concrete `value`'s type does not
     /// implement interface `I`. A clearer form of the generic type-mismatch.
     TypeDoesNotImplementInterface {
-        value_type: Ty,
+        value_type: T,
         /// The full interface type (with any generic args), so the diagnostic
         /// names `Cargo<int>` rather than the bare `Cargo`.
-        interface: Ty,
+        interface: T,
     },
     /// BEP-044: a value almost satisfies an interface via a blanket impl, but a
     /// generic bound (`T extends Bound`) is not met. Names the failed bound.
     BlanketBoundNotSatisfied {
-        value_type: Ty,
-        bound: Ty,
+        value_type: T,
+        bound: T,
     },
     /// More than one implementation could prove that `value_type` implements
     /// `interface`, and nothing in the program picks one (rustc's E0283).
     AmbiguousImplementation {
-        value_type: Ty,
+        value_type: T,
         /// The interface as far as inference determined it.
-        interface: Ty,
+        interface: T,
     },
     /// BEP-044: a generic parameter's bound (`<T extends X>`) resolved to a
     /// concrete non-interface type. Generic bounds must be interfaces.
     GenericBoundNotInterface {
-        bound: Ty,
+        bound: T,
     },
     /// BEP-062: an `implements` block targets a compiler-builtin interface
     /// (`reflect.AnyFunction`), whose conformance is derived by the compiler and
@@ -1246,7 +1277,7 @@ pub enum TirTypeError {
     /// (a conjunction of interfaces — a non-interface bound is a separate
     /// `GenericBoundNotInterface` error, never this one).
     BoundedTypeArgNotConcrete {
-        arg: Ty,
+        arg: T,
         bound: Box<[baml_type::Interface]>,
     },
     /// [`TYPE_SYSTEM.md` § Generics on Functions](TYPE_SYSTEM.md#generics-on-functions):
@@ -1274,17 +1305,6 @@ pub enum TirTypeError {
     InterfaceProjectionBase {
         interface: DeclName,
         member: Name,
-    },
-    /// A *bare* interface destructure pattern (`Source { value }`, no written generic
-    /// args or associated bindings) adopts its associated-type bindings from the
-    /// scrutinee — so the scrutinee must determine them uniquely. A scrutinee admitting
-    /// two distinct realizations of the pattern's interface
-    /// (`Source<Item = int> | Source<Item = string>`) is ambiguous: the pattern must
-    /// write the bindings explicitly. (A *type* pattern never infers — it is an
-    /// ordinary type and pins everything, per [`Self::MissingAssociatedTypeBindings`].)
-    AmbiguousInterfacePatternBindings {
-        interface: DeclName,
-        candidates: Vec<Ty>,
     },
     /// An `implements` block does not provide a body for a method the interface
     /// declares as required (no default). Impl conformance (E0113).
@@ -1323,9 +1343,9 @@ pub enum TirTypeError {
         interface: DeclName,
         field: Name,
         /// The interface's declared field type (realized at the impl's interface args).
-        expected: Ty,
+        expected: T,
         /// The satisfying class field's type.
-        got: Ty,
+        got: T,
     },
     /// An override's signature is not a subtype of the interface's declared signature —
     /// args/kwargs are contravariant, return/throws covariant. Impl conformance (E0120).
@@ -1333,9 +1353,9 @@ pub enum TirTypeError {
         interface: DeclName,
         method: Name,
         /// The interface's declared signature (realized at the impl's interface args).
-        expected: Ty,
+        expected: T,
         /// The override's signature.
-        got: Ty,
+        got: T,
     },
     /// An override declares a generic bound on one of its type parameters that the interface
     /// method does not require — the implementation has stricter requirements than the
@@ -1363,7 +1383,7 @@ pub enum TirTypeError {
     /// An out-of-body impl's `for` target is not a single concrete impl subject — a union,
     /// optional, interface (`dyn`), literal, `unknown`, function, `Future`, … Impl header (E0138).
     ImplTargetNotConcrete {
-        target: Ty,
+        target: T,
     },
     /// An impl declares a generic parameter that its `for` type and interface arguments do not
     /// determine, so it can never be inferred at a use site. Impl header (E0135).
@@ -1428,25 +1448,8 @@ pub enum TirTypeError {
         interface: DeclName,
         name: Name,
         /// The bound type the binding fails to implement.
-        binding: Ty,
+        binding: T,
         bound: baml_type::Interface,
-    },
-    /// `Self` appears in an interface *field* type. `Self` is only meaningful in method
-    /// signatures; a recursive field must name the interface itself. Interface-declaration well-formedness (E0136).
-    SelfInInterfaceField {
-        interface: DeclName,
-        field: Name,
-    },
-    /// Bare `Self` appears in an associated type's *default*. `Self` is universal — it
-    /// denotes each implementor, not the existential — so at an interface-existential
-    /// type (`I<…>`, where the implementor is hidden) such a default has nothing to
-    /// resolve against. Defaulting it to the existential itself would pin the member to
-    /// a type no impl ever binds, making the existential uninhabited. A `Self.Assoc`
-    /// projection is fine: the existential's own pins already fix it.
-    /// Interface-declaration well-formedness (E0157).
-    SelfInAssociatedTypeDefault {
-        interface: DeclName,
-        associated_type: Name,
     },
     /// An interface's `requires` clause names a type that is not an interface (a class, enum,
     /// alias, or any structural type — the clause parses a full type expression). Only
@@ -1454,7 +1457,7 @@ pub enum TirTypeError {
     /// [`Self::GenericBoundNotInterface`]). Interface-declaration well-formedness (E0133).
     InterfaceRequiresNonInterface {
         interface: DeclName,
-        target: Ty,
+        target: T,
     },
     /// An interface's transitive `requires` graph cycles back to itself. Interface-declaration well-formedness (E0118).
     /// `chain` is the witnessing name path `[root, …, root]`.
@@ -1467,7 +1470,7 @@ pub enum TirTypeError {
         interface: DeclName,
         name: Name,
         /// The default type that fails to implement the bound.
-        default: Ty,
+        default: T,
         bound: baml_type::Interface,
     },
     /// An impl header contains a concrete associated-type projection (`implement I for C.Item`, or
@@ -1520,19 +1523,19 @@ pub enum TirTypeError {
     /// from being created, so it must be handled where the value is made.
     InitThrowNotHandled {
         declaration: Name,
-        thrown: Ty,
+        thrown: T,
     },
     /// A member of an LLM function's return type that a model's JSON answer
     /// can never be (a warning): one with no JSON form, such as `uint8array`,
     /// or with no values. The runtime drops it from the output schema.
     LlmOutputMemberDropped {
         function: Name,
-        member: Ty,
+        member: T,
         /// The member has no values at all, rather than no JSON form.
         no_values: bool,
         /// What the function can return instead, or `None` when it can
         /// return nothing.
-        kept: Option<Ty>,
+        kept: Option<T>,
     },
     /// An optional field, in a class an LLM function returns, that a model's
     /// JSON answer can never fill (a warning): its type has no JSON form
@@ -1581,13 +1584,13 @@ pub enum TirTypeError {
     /// object.
     JsonFallbackUntaggedMember {
         fallback: Name,
-        member: Ty,
+        member: T,
     },
     /// A union with a `@json.fallback` member and two members no literal
     /// field tells apart.
     JsonFallbackOverlap {
-        first: Ty,
-        second: Ty,
+        first: T,
+        second: T,
     },
     /// An assignment targets a top-level binding. `$init` sets every global
     /// once and requests then share it, so the binding is immutable; only
@@ -1606,6 +1609,7 @@ pub enum TirTypeError {
     GlobalInitializationCycle {
         chain: Vec<Name>,
     },
+}
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2302,9 +2306,6 @@ impl TirTypeError {
                 TirTypeError::AliasCycle { name } => {
                     write!(f, "recursive type alias cycle: {name}")
                 }
-                TirTypeError::ClassCycle { cycle_path, .. } => {
-                    write!(f, "class cycle: {cycle_path}")
-                }
                 TirTypeError::NonExhaustiveMatch {
                     scrutinee_type,
                     missing_cases,
@@ -2353,22 +2354,10 @@ impl TirTypeError {
                     "refutable pattern in {} binding; refutable patterns belong in `match`",
                     context.as_str()
                 ),
-                TirTypeError::IrrefutablePatternInIfLet => write!(
-                    f,
-                    "irrefutable `if let` pattern; the `else` branch is unreachable — use a plain `let` binding instead"
-                ),
                 TirTypeError::LetElseMustDiverge { got } => write!(
                     f,
                     "`let … else` requires a diverging else block (`return`, `throw`, `break`, or `continue`); got `{}`",
                     got.spell(vp)
-                ),
-                TirTypeError::IrrefutablePatternInLetElse => write!(
-                    f,
-                    "irrefutable `let … else` pattern; the `else` branch is unreachable — use a plain `let` binding instead"
-                ),
-                TirTypeError::IrrefutablePatternInWhileLet => write!(
-                    f,
-                    "irrefutable `while let` pattern; the loop never exits by pattern failure — use a plain `while`/`loop` instead"
                 ),
                 TirTypeError::DeferControlFlowEscape { keyword } => write!(
                     f,
@@ -2396,10 +2385,6 @@ impl TirTypeError {
                         "`{keyword}` cannot appear in {slot}; a loop is left from its body - move the `{keyword}` there"
                     )
                 }
-                TirTypeError::InvalidCatchBindingType { type_name } => write!(
-                    f,
-                    "invalid catch binding type `{type_name}`; use a concrete type instead"
-                ),
                 TirTypeError::ThrowsContractViolation {
                     declared,
                     extra,
@@ -2521,12 +2506,6 @@ impl TirTypeError {
                         );
                     f.write_str(diagnostic.message.as_str())
                 }
-                TirTypeError::TypeIsNotGeneric { type_name, kind } => {
-                    write!(
-                        f,
-                        "{kind} `{type_name}` is not generic and cannot take type arguments"
-                    )
-                }
                 TirTypeError::GenericFunctionValueNotSpecialized {
                     name,
                     reference,
@@ -2595,19 +2574,6 @@ impl TirTypeError {
                         "generic type parameter `{name}` is declared more than once"
                     )
                 }
-                TirTypeError::DuplicateAssociatedType { name } => {
-                    write!(
-                        f,
-                        "associated type `{name}` is declared more than once on this interface"
-                    )
-                }
-                TirTypeError::AssociatedTypeConflictsWithGenericParam { name } => {
-                    write!(
-                        f,
-                        "associated type `{name}` conflicts with the interface's generic parameter of the same name. \
-                    Please use a different name for one of them."
-                    )
-                }
                 TirTypeError::CannotInferLambdaParamType { param_name } => {
                     write!(
                         f,
@@ -2633,41 +2599,6 @@ impl TirTypeError {
                     write!(
                         f,
                         "did you mean `{dotted}`? `{expr}` is unnecessary, because `{base}` cannot be null"
-                    )
-                }
-                TirTypeError::UnnecessaryNullCoalesce { lhs, expr } => {
-                    // e.g. "did you mean `a`? `a ?? b` is unnecessary, because `a` cannot be null"
-                    write!(
-                        f,
-                        "did you mean `{lhs}`? `{expr}` is unnecessary, because `{lhs}` cannot be null"
-                    )
-                }
-                TirTypeError::SuggestNullCoalesce { lhs, rhs } => {
-                    // e.g. "did you mean `a ?? b`? BAML uses `??` instead of `||` for null coalescing"
-                    write!(
-                        f,
-                        "did you mean `{lhs} ?? {rhs}`? BAML uses `??` instead of `||` for null coalescing"
-                    )
-                }
-                TirTypeError::NullCoalesceWithNull { lhs } => {
-                    // e.g. "did you mean `a`? `... ?? null` is unnecessary because `a` is already nullable"
-                    write!(
-                        f,
-                        "did you mean `{lhs}`? `... ?? null` is unnecessary because `{lhs}` is already nullable"
-                    )
-                }
-                TirTypeError::NullableMemberAccess { base, member, expr } => {
-                    // member is ".name" or "[...]" — construct suggestion by inserting ?
-                    // e.g. base="a", member=".name" → "a?.name"
-                    // e.g. base="a", member="[...]" → "a?.[...]"
-                    let suggested = if member.starts_with('.') {
-                        format!("{base}?{member}")
-                    } else {
-                        format!("{base}?.{member}")
-                    };
-                    write!(
-                        f,
-                        "did you mean `{suggested}`? `{expr}` does not handle the case when `{base}` is null"
                     )
                 }
                 TirTypeError::TaggedTagNotAFunction { name } => write!(
@@ -2784,13 +2715,6 @@ impl TirTypeError {
                         target.spell(vp)
                     )
                 }
-                TirTypeError::InterfaceMemberRequiresReceiver {
-                    interface_name,
-                    member_name,
-                } => write!(
-                    f,
-                    "interface member `{member_name}` on `{interface_name}` must be accessed through a value; use value.upcast<{interface_name}>().{member_name}"
-                ),
                 TirTypeError::SelflessInstanceMember {
                     interface_name,
                     method_name,
@@ -2856,19 +2780,6 @@ impl TirTypeError {
                      interface-existential or union)"
                     )
                 }
-                TirTypeError::DefaultOnRequiredMethod {
-                    interface_name,
-                    method_name,
-                } => write!(
-                    f,
-                    "`default.{method_name}()` is invalid: method `{method_name}` on interface \
-                 `{interface_name}` has no default body"
-                ),
-                TirTypeError::BareDefaultKeyword => write!(
-                    f,
-                    "`default` may only be used to call an interface default method, as \
-                 `default.method(...)`"
-                ),
                 TirTypeError::TypeDoesNotImplementInterface {
                     value_type,
                     interface,
@@ -2951,23 +2862,6 @@ impl TirTypeError {
                      the interface explicitly, write a qualified projection \
                      (`(Base as {0}).{member}`)",
                         interface.spell(vp),
-                    )
-                }
-                TirTypeError::AmbiguousInterfacePatternBindings {
-                    interface,
-                    candidates,
-                } => {
-                    let candidates = candidates
-                        .iter()
-                        .map(|ty| format!("`{}`", ty.spell(vp)))
-                        .collect::<Vec<_>>()
-                        .join(" and ");
-                    write!(
-                        f,
-                        "cannot infer the associated type bindings for the bare interface pattern \
-                     `{interface} {{ … }}`: the scrutinee admits {candidates}; write the bindings \
-                     explicitly (`{interface}<…> {{ … }}`)",
-                        interface = interface.spell(vp),
                     )
                 }
                 TirTypeError::MissingInterfaceMethod { interface, method } => {
@@ -3174,29 +3068,6 @@ impl TirTypeError {
                      by interface `{}`",
                         binding.spell(vp),
                         bound.to_ty().spell(vp),
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::SelfInInterfaceField { interface, field } => {
-                    write!(
-                        f,
-                        "`Self` is not allowed in the type of interface field `{field}` on `{}`; name \
-                     the interface itself for recursion",
-                        interface.spell(vp)
-                    )
-                }
-                TirTypeError::SelfInAssociatedTypeDefault {
-                    interface,
-                    associated_type,
-                } => {
-                    write!(
-                        f,
-                        "`Self` is not allowed in the default for associated type `{associated_type}` \
-                     on `{}`: `Self` names each implementor, so it has no meaning where `{0}` is \
-                     used as an interface-existential type and the implementor is hidden. Drop the \
-                     default and let each `implements` block bind `{associated_type}` (uses as a \
-                     bound are unaffected; uses as an interface-existential type then write \
-                     `{0}<…, {associated_type} = …>`). A `Self.Assoc` projection is allowed",
                         interface.spell(vp)
                     )
                 }
@@ -3478,7 +3349,7 @@ impl<'db> RelatedNote<'db> {
 ///
 /// Only failed lookups reach this: a local, parameter, or field actually named
 /// `type` still resolves normally and never gets here.
-pub fn removed_reflect_spelling(name: &Name) -> Option<TirTypeError> {
+pub fn removed_reflect_spelling<T>(name: &Name) -> Option<TirTypeError<T>> {
     let written = name.as_str();
     let (replacement, mentions_type_keyword) = if written == "type" {
         ("reflect.Type".to_string(), true)
@@ -3495,6 +3366,16 @@ pub fn removed_reflect_spelling(name: &Name) -> Option<TirTypeError> {
         replacement: Name::new(replacement),
         mentions_type_keyword,
     })
+}
+
+/// An unresolved value name, unless it is a removed reflection spelling.
+pub fn unresolved_name<T>(name: Name, suggestions: Box<[Name]>) -> TirTypeError<T> {
+    removed_reflect_spelling(&name).unwrap_or(TirTypeError::UnresolvedName { name, suggestions })
+}
+
+/// An unresolved type name, unless it is a removed reflection spelling.
+pub fn unresolved_type<T>(name: Name, suggestions: Box<[Name]>) -> TirTypeError<T> {
+    removed_reflect_spelling(&name).unwrap_or(TirTypeError::UnresolvedType { name, suggestions })
 }
 
 /// Primary location for a diagnostic — either an expression, a statement,

@@ -275,7 +275,7 @@ impl<'db> InferenceContext<'db> {
             Truthiness::AlwaysFalsy => false,
             Truthiness::Runtime => return,
         };
-        self.report(super::PendingDiag::ConditionAlwaysConst {
+        self.report_pending(super::PendingDiag::ConditionAlwaysConst {
             expr: condition,
             ty: resolved,
             always_true,
