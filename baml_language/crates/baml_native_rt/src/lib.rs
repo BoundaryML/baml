@@ -24,7 +24,7 @@ use std::{
     ops::{Deref, DerefMut},
     pin::Pin,
     ptr,
-    sync::Arc,
+    sync::{Arc, Mutex},
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
@@ -113,121 +113,143 @@ impl BytesLease {
     }
 }
 
-impl Deref for BytesLease {
-    type Target = [u8];
+macro_rules! impl_slice_lease {
+    (
+        $ty:ident,
+        slice: $slice:ty,
+        owned: $owned:ty,
+        as_slice: $as_slice:ident,
+        from_slice: $from_slice:ident,
+        owned_as_slice: $owned_as_slice:ident,
+        serde_ser: $serde_ser:ident
+    ) => {
+        impl Deref for $ty {
+            type Target = $slice;
 
-    #[inline]
-    fn deref(&self) -> &[u8] {
-        self.as_slice()
-    }
+            #[inline]
+            fn deref(&self) -> &$slice {
+                self.$as_slice()
+            }
+        }
+
+        impl AsRef<$slice> for $ty {
+            #[inline]
+            fn as_ref(&self) -> &$slice {
+                self.$as_slice()
+            }
+        }
+
+        impl Borrow<$slice> for $ty {
+            #[inline]
+            fn borrow(&self) -> &$slice {
+                self.$as_slice()
+            }
+        }
+
+        impl fmt::Debug for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                fmt::Debug::fmt(self.$as_slice(), f)
+            }
+        }
+
+        impl PartialEq for $ty {
+            #[inline]
+            fn eq(&self, other: &Self) -> bool {
+                self.$as_slice() == other.$as_slice()
+            }
+        }
+
+        impl Eq for $ty {}
+
+        impl PartialOrd for $ty {
+            #[inline]
+            fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
+                Some(self.cmp(other))
+            }
+        }
+
+        impl Ord for $ty {
+            #[inline]
+            fn cmp(&self, other: &Self) -> CmpOrdering {
+                self.$as_slice().cmp(other.$as_slice())
+            }
+        }
+
+        impl Hash for $ty {
+            #[inline]
+            fn hash<H: Hasher>(&self, state: &mut H) {
+                self.$as_slice().hash(state);
+            }
+        }
+
+        impl PartialEq<$slice> for $ty {
+            #[inline]
+            fn eq(&self, other: &$slice) -> bool {
+                self.$as_slice() == other
+            }
+        }
+
+        impl PartialEq<&$slice> for $ty {
+            #[inline]
+            fn eq(&self, other: &&$slice) -> bool {
+                self.$as_slice() == *other
+            }
+        }
+
+        impl PartialEq<$owned> for $ty {
+            #[inline]
+            fn eq(&self, other: &$owned) -> bool {
+                self.$as_slice() == other.$owned_as_slice()
+            }
+        }
+
+        impl From<$ty> for $owned {
+            #[inline]
+            fn from(lease: $ty) -> Self {
+                lease.$as_slice().to_owned()
+            }
+        }
+
+        impl From<&$slice> for $ty {
+            #[inline]
+            fn from(s: &$slice) -> Self {
+                Self::$from_slice(s)
+            }
+        }
+
+        impl From<$owned> for $ty {
+            #[inline]
+            fn from(s: $owned) -> Self {
+                Self::$from_slice(&s)
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl serde::Serialize for $ty {
+            fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+                serializer.$serde_ser(self.$as_slice())
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl<'de> serde::Deserialize<'de> for $ty {
+            fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+                let owned = <$owned>::deserialize(deserializer)?;
+                Ok(Self::from(owned))
+            }
+        }
+    };
 }
 
-impl AsRef<[u8]> for BytesLease {
-    #[inline]
-    fn as_ref(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
-impl Borrow<[u8]> for BytesLease {
-    #[inline]
-    fn borrow(&self) -> &[u8] {
-        self.as_slice()
-    }
-}
-
-impl fmt::Debug for BytesLease {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_slice(), f)
-    }
-}
-
-impl PartialEq for BytesLease {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.as_slice() == other.as_slice()
-    }
-}
-
-impl Eq for BytesLease {}
-
-impl PartialOrd for BytesLease {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for BytesLease {
-    #[inline]
-    fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.as_slice().cmp(other.as_slice())
-    }
-}
-
-impl Hash for BytesLease {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_slice().hash(state);
-    }
-}
-
-impl PartialEq<[u8]> for BytesLease {
-    #[inline]
-    fn eq(&self, other: &[u8]) -> bool {
-        self.as_slice() == other
-    }
-}
-
-impl PartialEq<&[u8]> for BytesLease {
-    #[inline]
-    fn eq(&self, other: &&[u8]) -> bool {
-        self.as_slice() == *other
-    }
-}
-
-impl PartialEq<Vec<u8>> for BytesLease {
-    #[inline]
-    fn eq(&self, other: &Vec<u8>) -> bool {
-        self.as_slice() == other.as_slice()
-    }
-}
-
-impl From<BytesLease> for Vec<u8> {
-    #[inline]
-    fn from(lease: BytesLease) -> Self {
-        lease.as_slice().to_vec()
-    }
-}
-
-impl From<&[u8]> for BytesLease {
-    #[inline]
-    fn from(bytes: &[u8]) -> Self {
-        Self::from_slice(bytes)
-    }
-}
-
-impl From<Vec<u8>> for BytesLease {
-    #[inline]
-    fn from(bytes: Vec<u8>) -> Self {
-        Self::from_slice(&bytes)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for BytesLease {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_bytes(self.as_slice())
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for BytesLease {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let bytes = Vec::<u8>::deserialize(deserializer)?;
-        Ok(Self::from(bytes))
-    }
-}
+impl_slice_lease!(
+    BytesLease,
+    slice: [u8],
+    owned: Vec<u8>,
+    as_slice: as_slice,
+    from_slice: from_slice,
+    owned_as_slice: as_slice,
+    serde_ser: serialize_bytes
+);
 
 #[derive(Clone)]
 enum StrLeaseRepr {
@@ -309,21 +331,15 @@ impl StrLease {
     }
 }
 
-impl Deref for StrLease {
-    type Target = str;
-
-    #[inline]
-    fn deref(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl AsRef<str> for StrLease {
-    #[inline]
-    fn as_ref(&self) -> &str {
-        self.as_str()
-    }
-}
+impl_slice_lease!(
+    StrLease,
+    slice: str,
+    owned: String,
+    as_slice: as_str,
+    from_slice: from_str_slice,
+    owned_as_slice: as_str,
+    serde_ser: serialize_str
+);
 
 impl AsRef<[u8]> for StrLease {
     #[inline]
@@ -332,109 +348,9 @@ impl AsRef<[u8]> for StrLease {
     }
 }
 
-impl Borrow<str> for StrLease {
-    #[inline]
-    fn borrow(&self) -> &str {
-        self.as_str()
-    }
-}
-
-impl fmt::Debug for StrLease {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self.as_str(), f)
-    }
-}
-
 impl fmt::Display for StrLease {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Display::fmt(self.as_str(), f)
-    }
-}
-
-impl PartialEq for StrLease {
-    #[inline]
-    fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl Eq for StrLease {}
-
-impl PartialOrd for StrLease {
-    #[inline]
-    fn partial_cmp(&self, other: &Self) -> Option<CmpOrdering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for StrLease {
-    #[inline]
-    fn cmp(&self, other: &Self) -> CmpOrdering {
-        self.as_str().cmp(other.as_str())
-    }
-}
-
-impl Hash for StrLease {
-    #[inline]
-    fn hash<H: Hasher>(&self, state: &mut H) {
-        self.as_str().hash(state);
-    }
-}
-
-impl PartialEq<str> for StrLease {
-    #[inline]
-    fn eq(&self, other: &str) -> bool {
-        self.as_str() == other
-    }
-}
-
-impl PartialEq<&str> for StrLease {
-    #[inline]
-    fn eq(&self, other: &&str) -> bool {
-        self.as_str() == *other
-    }
-}
-
-impl PartialEq<String> for StrLease {
-    #[inline]
-    fn eq(&self, other: &String) -> bool {
-        self.as_str() == other.as_str()
-    }
-}
-
-impl From<StrLease> for String {
-    #[inline]
-    fn from(s: StrLease) -> Self {
-        s.as_str().to_owned()
-    }
-}
-
-impl From<&str> for StrLease {
-    #[inline]
-    fn from(s: &str) -> Self {
-        Self::from_str_slice(s)
-    }
-}
-
-impl From<String> for StrLease {
-    #[inline]
-    fn from(s: String) -> Self {
-        Self::from_str_slice(&s)
-    }
-}
-
-#[cfg(feature = "serde")]
-impl serde::Serialize for StrLease {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-#[cfg(feature = "serde")]
-impl<'de> serde::Deserialize<'de> for StrLease {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let s = String::deserialize(deserializer)?;
-        Ok(Self::from(s))
     }
 }
 
@@ -491,42 +407,33 @@ impl BigInt {
         &self.0
     }
 
-    pub fn to_i64(&self) -> Option<i64> {
+    fn to_signed_le_array<const N: usize>(&self) -> Option<[u8; N]> {
         let Some(&last) = self.0.last() else {
-            return Some(0);
+            return Some([0u8; N]);
         };
         let sign_byte = if (last & 0x80) != 0 { 0xffu8 } else { 0x00u8 };
-        let mut buf = [sign_byte; 8];
-        let n = self.0.len().min(8);
+        let mut buf = [sign_byte; N];
+        let n = self.0.len().min(N);
         buf[..n].copy_from_slice(&self.0[..n]);
-        if self.0.len() > 8 {
-            let expected = if (buf[7] & 0x80) != 0 { 0xffu8 } else { 0x00u8 };
-            if self.0[8..].iter().any(|&b| b != expected) {
-                return None;
-            }
-        }
-        Some(i64::from_le_bytes(buf))
-    }
-
-    pub fn to_i128(&self) -> Option<i128> {
-        let Some(&last) = self.0.last() else {
-            return Some(0);
-        };
-        let sign_byte = if (last & 0x80) != 0 { 0xffu8 } else { 0x00u8 };
-        let mut buf = [sign_byte; 16];
-        let n = self.0.len().min(16);
-        buf[..n].copy_from_slice(&self.0[..n]);
-        if self.0.len() > 16 {
-            let expected = if (buf[15] & 0x80) != 0 {
+        if self.0.len() > N {
+            let expected = if (buf[N - 1] & 0x80) != 0 {
                 0xffu8
             } else {
                 0x00u8
             };
-            if self.0[16..].iter().any(|&b| b != expected) {
+            if self.0[N..].iter().any(|&b| b != expected) {
                 return None;
             }
         }
-        Some(i128::from_le_bytes(buf))
+        Some(buf)
+    }
+
+    pub fn to_i64(&self) -> Option<i64> {
+        self.to_signed_le_array::<8>().map(i64::from_le_bytes)
+    }
+
+    pub fn to_i128(&self) -> Option<i128> {
+        self.to_signed_le_array::<16>().map(i128::from_le_bytes)
     }
 }
 
@@ -560,122 +467,75 @@ pub enum Json {
     Object(BTreeMap<String, Json>),
 }
 
-impl Json {
-    #[inline]
-    pub const fn is_null(&self) -> bool {
-        matches!(self, Self::Null)
-    }
-
-    #[inline]
-    pub const fn as_bool(&self) -> Option<bool> {
-        match self {
-            Self::Bool(b) => Some(*b),
-            _ => None,
+macro_rules! impl_json_accessors {
+    (
+        $(const $c_name:ident($c_var:ident($c_bind:ident)) -> $c_ret:ty => $c_expr:expr;)*
+        $(fn $f_name:ident($f_var:ident($f_bind:ident)) -> $f_ret:ty => $f_expr:expr;)*
+    ) => {
+        impl Json {
+            #[inline]
+            pub const fn is_null(&self) -> bool {
+                matches!(self, Self::Null)
+            }
+            $(
+                #[inline]
+                pub const fn $c_name(&self) -> Option<$c_ret> {
+                    match self {
+                        Self::$c_var($c_bind) => Some($c_expr),
+                        _ => None,
+                    }
+                }
+            )*
+            $(
+                #[inline]
+                pub fn $f_name(&self) -> Option<$f_ret> {
+                    match self {
+                        Self::$f_var($f_bind) => Some($f_expr),
+                        _ => None,
+                    }
+                }
+            )*
         }
-    }
-
-    #[inline]
-    pub const fn as_i64(&self) -> Option<i64> {
-        match self {
-            Self::Int(i) => Some(*i),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub const fn as_f64(&self) -> Option<f64> {
-        match self {
-            Self::Float(f) => Some(*f),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub const fn as_bigint(&self) -> Option<&BigInt> {
-        match self {
-            Self::BigInt(bi) => Some(bi),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::String(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub fn as_array(&self) -> Option<&[Json]> {
-        match self {
-            Self::Array(arr) => Some(arr.as_slice()),
-            _ => None,
-        }
-    }
-
-    #[inline]
-    pub const fn as_object(&self) -> Option<&BTreeMap<String, Json>> {
-        match self {
-            Self::Object(map) => Some(map),
-            _ => None,
-        }
-    }
+    };
 }
 
-impl From<bool> for Json {
-    #[inline]
-    fn from(v: bool) -> Self {
-        Self::Bool(v)
-    }
+impl_json_accessors! {
+    const as_bool(Bool(b)) -> bool => *b;
+    const as_i64(Int(i)) -> i64 => *i;
+    const as_f64(Float(f)) -> f64 => *f;
+    const as_bigint(BigInt(bi)) -> &BigInt => bi;
+    const as_object(Object(map)) -> &BTreeMap<String, Json> => map;
+    fn as_str(String(s)) -> &str => s.as_str();
+    fn as_array(Array(arr)) -> &[Json] => arr.as_slice();
 }
 
-impl From<i64> for Json {
-    #[inline]
-    fn from(v: i64) -> Self {
-        Self::Int(v)
-    }
+macro_rules! impl_json_from {
+    ($($ty:ty => $variant:ident),* $(,)?) => {
+        $(
+            impl From<$ty> for Json {
+                #[inline]
+                fn from(v: $ty) -> Self {
+                    Self::$variant(v)
+                }
+            }
+        )*
+    };
 }
 
-impl From<f64> for Json {
-    #[inline]
-    fn from(v: f64) -> Self {
-        Self::Float(v)
-    }
-}
-
-impl From<BigInt> for Json {
-    #[inline]
-    fn from(v: BigInt) -> Self {
-        Self::BigInt(v)
-    }
-}
-
-impl From<String> for Json {
-    #[inline]
-    fn from(v: String) -> Self {
-        Self::String(v)
-    }
-}
+impl_json_from!(
+    bool => Bool,
+    i64 => Int,
+    f64 => Float,
+    BigInt => BigInt,
+    String => String,
+    Vec<Json> => Array,
+    BTreeMap<String, Json> => Object,
+);
 
 impl From<&str> for Json {
     #[inline]
     fn from(v: &str) -> Self {
         Self::String(v.to_owned())
-    }
-}
-
-impl From<Vec<Json>> for Json {
-    #[inline]
-    fn from(v: Vec<Json>) -> Self {
-        Self::Array(v)
-    }
-}
-
-impl From<BTreeMap<String, Json>> for Json {
-    #[inline]
-    fn from(v: BTreeMap<String, Json>) -> Self {
-        Self::Object(v)
     }
 }
 
@@ -1667,18 +1527,30 @@ impl<'s> AsyncCx<'s> {
     /// Dropping the returned future cancels the spawned BAML task.
     #[inline]
     pub fn call0<R: ?Sized>(&mut self, func: &AsyncRoot<'s, Func<(), R>>) -> Call0Future<'s, R> {
+        let notify = Arc::new(Call0Notify {
+            state: Mutex::new(Call0NotifyState {
+                settled: false,
+                waker: None,
+            }),
+        });
         let ctx = CURRENT_POLL_CTX.with(Cell::get);
         let fut_slot = if ctx.is_null() {
             None
         } else {
             let _reenter = ExitNativeGuard::enter(ctx);
             let mut slot = 0u32;
+            let wake_ctx = Arc::into_raw(Arc::clone(&notify))
+                .cast_mut()
+                .cast::<c_void>();
             let ok = unsafe {
                 ffi::baml_native_rt_call0_start(
                     ctx,
                     self.op_ptr as *mut c_void,
                     func.slot,
                     &raw mut slot,
+                    Some(call0_notify_wake),
+                    Some(call0_notify_drop),
+                    wake_ctx,
                 ) != 0
             };
             ok.then_some(slot)
@@ -1687,6 +1559,7 @@ impl<'s> AsyncCx<'s> {
             op_ptr: self.op_ptr,
             fut_slot,
             settled: fut_slot.is_none(),
+            notify,
             _marker: PhantomData,
         }
     }
@@ -1944,6 +1817,39 @@ impl<'s> Type<'s> {
     }
 }
 
+struct Call0NotifyState {
+    settled: bool,
+    waker: Option<Waker>,
+}
+
+struct Call0Notify {
+    state: Mutex<Call0NotifyState>,
+}
+
+unsafe extern "C" fn call0_notify_wake(ctx: *mut c_void) {
+    if ctx.is_null() {
+        return;
+    }
+    let notify = unsafe { &*ctx.cast::<Call0Notify>() };
+    let waker = {
+        let mut st = notify
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        st.settled = true;
+        st.waker.take()
+    };
+    if let Some(w) = waker {
+        w.wake();
+    }
+}
+
+unsafe extern "C" fn call0_notify_drop(ctx: *mut c_void) {
+    if !ctx.is_null() {
+        unsafe { drop(Arc::from_raw(ctx.cast::<Call0Notify>())) };
+    }
+}
+
 /// Error returned by [`AsyncCx::call0`].
 #[derive(Debug)]
 pub enum Call0Error<'s> {
@@ -1957,6 +1863,7 @@ pub struct Call0Future<'s, R: ?Sized> {
     op_ptr: usize,
     fut_slot: Option<u32>,
     settled: bool,
+    notify: Arc<Call0Notify>,
     _marker: PhantomData<(&'s (), MarkerFn<R>)>,
 }
 
@@ -1968,39 +1875,78 @@ impl<'s, R: ?Sized> Future for Call0Future<'s, R> {
             self.settled = true;
             return Poll::Ready(Err(Call0Error::Failed));
         };
-        let mut out_slot = 0u32;
-        let status = unsafe {
-            ffi::baml_native_rt_call_try_poll(
-                self.op_ptr as *mut c_void,
-                fut_slot,
-                &raw mut out_slot,
-            )
+        let ctx = CURRENT_POLL_CTX.with(Cell::get);
+        let op_ptr = self.op_ptr as *mut c_void;
+        let try_poll = || {
+            let _reenter = (!ctx.is_null()).then(|| ExitNativeGuard::enter(ctx));
+            let mut out_slot = 0u32;
+            let status =
+                unsafe { ffi::baml_native_rt_call_try_poll(op_ptr, fut_slot, &raw mut out_slot) };
+            (status, out_slot)
         };
-        match status {
-            0 => {
-                cx.waker().wake_by_ref();
-                Poll::Pending
+        let finish = |this: &mut Self, status: u8, out_slot: u32| -> Option<Self::Output> {
+            match status {
+                0 => None,
+                1 => {
+                    this.settled = true;
+                    Some(Ok(AsyncRoot::from_slot(out_slot)))
+                }
+                2 => {
+                    this.settled = true;
+                    Some(Err(Call0Error::Thrown(AsyncThrown(AsyncRoot::from_slot(
+                        out_slot,
+                    )))))
+                }
+                _ => {
+                    this.settled = true;
+                    Some(Err(Call0Error::Cancelled))
+                }
             }
-            1 => {
-                self.settled = true;
-                Poll::Ready(Ok(AsyncRoot::from_slot(out_slot)))
-            }
-            2 => {
-                self.settled = true;
-                Poll::Ready(Err(Call0Error::Thrown(AsyncThrown(AsyncRoot::from_slot(
-                    out_slot,
-                )))))
-            }
-            _ => {
-                self.settled = true;
-                Poll::Ready(Err(Call0Error::Cancelled))
-            }
+        };
+
+        let (status, out_slot) = try_poll();
+        if let Some(res) = finish(&mut self, status, out_slot) {
+            return Poll::Ready(res);
         }
+
+        let already_settled = {
+            let mut st = self
+                .notify
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if st.settled {
+                true
+            } else {
+                match &mut st.waker {
+                    Some(existing) => existing.clone_from(cx.waker()),
+                    None => st.waker = Some(cx.waker().clone()),
+                }
+                false
+            }
+        };
+        if already_settled {
+            let (status, out_slot) = try_poll();
+            if let Some(res) = finish(&mut self, status, out_slot) {
+                return Poll::Ready(res);
+            }
+            // Fallback only on targets where `task_await_future` is unimplemented.
+            cx.waker().wake_by_ref();
+        }
+        Poll::Pending
     }
 }
 
 impl<R: ?Sized> Drop for Call0Future<'_, R> {
     fn drop(&mut self) {
+        {
+            let mut st = self
+                .notify
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            st.waker = None;
+        }
         if !self.settled
             && let Some(fut_slot) = self.fut_slot
         {
@@ -2228,6 +2174,9 @@ mod ffi {
             op_ptr: *mut c_void,
             func_slot: u32,
             out_fut_slot: *mut u32,
+            wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+            wake_ctx: *mut c_void,
         ) -> u8;
         pub(crate) fn baml_native_rt_call_try_poll(
             op_ptr: *mut c_void,
@@ -2492,12 +2441,82 @@ pub mod __glue {
 
     // ── Primitive / Std Impl Blocks for Internal Traits ──────────────────────
 
-    impl __BamlOwned for i64 {
-        type Marker = i64;
+    macro_rules! impl_owned_marker {
+        ($($ty:ty => $marker:ty),* $(,)?) => {
+            $(
+                impl __BamlOwned for $ty {
+                    type Marker = $marker;
+                }
+                impl __BamlFromOwned for $ty {
+                    type Marker = $marker;
+                }
+            )*
+        };
     }
-    impl __BamlFromOwned for i64 {
-        type Marker = i64;
+
+    macro_rules! impl_throw_delegate {
+        ($($ty:ty),* $(,)?) => {
+            $(
+                unsafe impl __IntoThrownRawVal for $ty {
+                    #[inline]
+                    unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
+                        (unsafe { self.to_raw(ctx) }, false)
+                    }
+                }
+            )*
+        };
     }
+
+    macro_rules! impl_scalar_async_delegates {
+        ($($ty:ty),* $(,)?) => {
+            $(
+                unsafe impl __AsyncToRawVal for $ty {
+                    #[inline]
+                    unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
+                        unsafe { self.to_raw(ctx) }
+                    }
+                }
+                unsafe impl __AsyncIntoThrownRawVal for $ty {
+                    #[inline]
+                    unsafe fn async_into_thrown_raw(
+                        self,
+                        ctx: *mut BamlCtx,
+                        _op_ptr: *mut c_void,
+                    ) -> (RawVal, bool) {
+                        (unsafe { self.to_raw(ctx) }, false)
+                    }
+                }
+            )*
+        };
+    }
+
+    impl_owned_marker!(
+        i64 => i64,
+        f64 => f64,
+        bool => bool,
+        () => (),
+        String => Str,
+        Vec<u8> => Bytes,
+        StrLease => Str,
+        BytesLease => Bytes,
+        Json => Any,
+        BigInt => Bigint,
+    );
+    impl_throw_delegate!(
+        i64,
+        f64,
+        bool,
+        (),
+        Infallible,
+        String,
+        Vec<u8>,
+        StrLease,
+        BytesLease,
+        Json,
+        BigInt,
+    );
+    impl_scalar_async_delegates!(i64, f64, bool, (), Infallible);
+
     unsafe impl __FromRawVal for i64 {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2515,35 +2534,7 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_INT) }
         }
     }
-    unsafe impl __IntoThrownRawVal for i64 {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for i64 {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for i64 {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
-    impl __BamlOwned for f64 {
-        type Marker = f64;
-    }
-    impl __BamlFromOwned for f64 {
-        type Marker = f64;
-    }
     unsafe impl __FromRawVal for f64 {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2561,35 +2552,7 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_FLOAT) }
         }
     }
-    unsafe impl __IntoThrownRawVal for f64 {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for f64 {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for f64 {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
-    impl __BamlOwned for bool {
-        type Marker = bool;
-    }
-    impl __BamlFromOwned for bool {
-        type Marker = bool;
-    }
     unsafe impl __FromRawVal for bool {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2607,35 +2570,7 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_BOOL) }
         }
     }
-    unsafe impl __IntoThrownRawVal for bool {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for bool {
-        #[inline]
-        unsafe fn async_to_raw(self, ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            unsafe { self.to_raw(ctx) }
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for bool {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
-    impl __BamlOwned for () {
-        type Marker = ();
-    }
-    impl __BamlFromOwned for () {
-        type Marker = ();
-    }
     unsafe impl __FromRawVal for () {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2650,28 +2585,6 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_NULL) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for () {
-        #[inline]
-        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (RawVal::NULL, false)
-        }
-    }
-    unsafe impl __AsyncToRawVal for () {
-        #[inline]
-        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            RawVal::NULL
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for () {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            _ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            (RawVal::NULL, false)
         }
     }
 
@@ -2691,35 +2604,7 @@ pub mod __glue {
             unsafe { type_prim(ctx, PRIM_NEVER) }
         }
     }
-    unsafe impl __IntoThrownRawVal for Infallible {
-        #[inline]
-        unsafe fn into_thrown_raw(self, _ctx: *mut BamlCtx) -> (RawVal, bool) {
-            match self {}
-        }
-    }
-    unsafe impl __AsyncToRawVal for Infallible {
-        #[inline]
-        unsafe fn async_to_raw(self, _ctx: *mut BamlCtx, _op_ptr: *mut c_void) -> RawVal {
-            match self {}
-        }
-    }
-    unsafe impl __AsyncIntoThrownRawVal for Infallible {
-        #[inline]
-        unsafe fn async_into_thrown_raw(
-            self,
-            _ctx: *mut BamlCtx,
-            _op_ptr: *mut c_void,
-        ) -> (RawVal, bool) {
-            match self {}
-        }
-    }
 
-    impl __BamlOwned for String {
-        type Marker = Str;
-    }
-    impl __BamlFromOwned for String {
-        type Marker = Str;
-    }
     unsafe impl __FromRawVal for String {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2729,21 +2614,11 @@ pub mod __glue {
     unsafe impl __ToRawVal for String {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-            let mut out = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_alloc_string(ctx, self.as_ptr(), self.len(), &raw mut out);
-            }
-            out
+            unsafe { self.as_str().to_raw(ctx) }
         }
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_STRING) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for String {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
     impl __BamlOwned for &str {
@@ -2764,12 +2639,6 @@ pub mod __glue {
         }
     }
 
-    impl __BamlOwned for Vec<u8> {
-        type Marker = Bytes;
-    }
-    impl __BamlFromOwned for Vec<u8> {
-        type Marker = Bytes;
-    }
     unsafe impl __FromRawVal for Vec<u8> {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2779,21 +2648,11 @@ pub mod __glue {
     unsafe impl __ToRawVal for Vec<u8> {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-            let mut out = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_alloc_bytes(ctx, self.as_ptr(), self.len(), &raw mut out);
-            }
-            out
+            unsafe { self.as_slice().to_raw(ctx) }
         }
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_BYTES) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for Vec<u8> {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
     impl __BamlOwned for &[u8] {
@@ -2814,12 +2673,6 @@ pub mod __glue {
         }
     }
 
-    impl __BamlOwned for StrLease {
-        type Marker = Str;
-    }
-    impl __BamlFromOwned for StrLease {
-        type Marker = Str;
-    }
     unsafe impl __FromRawVal for StrLease {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2829,27 +2682,10 @@ pub mod __glue {
     unsafe impl __ToRawVal for StrLease {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-            let s = self.as_str();
-            let mut out = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_alloc_string(ctx, s.as_ptr(), s.len(), &raw mut out);
-            }
-            out
-        }
-    }
-    unsafe impl __IntoThrownRawVal for StrLease {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
+            unsafe { self.as_str().to_raw(ctx) }
         }
     }
 
-    impl __BamlOwned for BytesLease {
-        type Marker = Bytes;
-    }
-    impl __BamlFromOwned for BytesLease {
-        type Marker = Bytes;
-    }
     unsafe impl __FromRawVal for BytesLease {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2859,27 +2695,10 @@ pub mod __glue {
     unsafe impl __ToRawVal for BytesLease {
         #[inline]
         unsafe fn to_raw(self, ctx: *mut BamlCtx) -> RawVal {
-            let b = self.as_slice();
-            let mut out = RawVal::NULL;
-            unsafe {
-                ffi::baml_native_rt_alloc_bytes(ctx, b.as_ptr(), b.len(), &raw mut out);
-            }
-            out
-        }
-    }
-    unsafe impl __IntoThrownRawVal for BytesLease {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
+            unsafe { self.as_slice().to_raw(ctx) }
         }
     }
 
-    impl __BamlOwned for Json {
-        type Marker = Any;
-    }
-    impl __BamlFromOwned for Json {
-        type Marker = Any;
-    }
     unsafe impl __FromRawVal for Json {
         unsafe fn from_raw(ctx: *mut BamlCtx, raw: RawVal) -> Self {
             if raw.is_null() {
@@ -2940,19 +2759,7 @@ pub mod __glue {
             }
         }
     }
-    unsafe impl __IntoThrownRawVal for Json {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
-        }
-    }
 
-    impl __BamlOwned for BigInt {
-        type Marker = Bigint;
-    }
-    impl __BamlFromOwned for BigInt {
-        type Marker = Bigint;
-    }
     unsafe impl __FromRawVal for BigInt {
         #[inline]
         unsafe fn from_raw(_ctx: *mut BamlCtx, raw: RawVal) -> Self {
@@ -2971,12 +2778,6 @@ pub mod __glue {
         #[inline]
         unsafe fn baml_type(ctx: *mut BamlCtx) -> RawVal {
             unsafe { type_prim(ctx, PRIM_BIGINT) }
-        }
-    }
-    unsafe impl __IntoThrownRawVal for BigInt {
-        #[inline]
-        unsafe fn into_thrown_raw(self, ctx: *mut BamlCtx) -> (RawVal, bool) {
-            (unsafe { self.to_raw(ctx) }, false)
         }
     }
 

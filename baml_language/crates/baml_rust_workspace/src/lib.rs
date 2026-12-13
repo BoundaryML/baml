@@ -40,8 +40,8 @@ pub use plan::{
 };
 pub use sync::sync_workspace_to_disk;
 pub use umbrella::{
-    GeneratedUmbrellaCrate, UmbrellaCrateSpec, UmbrellaDep, extract_patch_sections,
-    generate_umbrella_crate, render_umbrella_crate,
+    GeneratedUmbrellaCrate, UmbrellaCrateSpec, UmbrellaDep, generate_umbrella_crate,
+    render_umbrella_crate,
 };
 
 /// How generated `Cargo.toml` manifests depend on `baml_native_rt`.

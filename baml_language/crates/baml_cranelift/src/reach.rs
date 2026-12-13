@@ -3890,7 +3890,188 @@ fn resolve_bep092_abi(
 
 #[cfg(test)]
 mod tests {
+    use baml_base::{ClaimedIdentity, LangPackage, Name, RustDirectives};
+    use baml_bcu::{
+        BcuMeta, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef, PackageInterface,
+        mir::{BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, RuntimeSignature},
+    };
+    use baml_mir_linker::{LinkedPackage, PackageIdx};
+    use baml_type::{CallLayout, ClassCrossing, Freshness, WireName, wire::Digest};
+
     use super::*;
+
+    fn test_mir_fn(
+        arity: usize,
+        kind: MirFunctionKind,
+        signature: Option<RuntimeSignature>,
+        origin: FunctionOrigin,
+    ) -> MirFunction {
+        MirFunction {
+            arity,
+            span: None,
+            kind,
+            lambdas: Vec::new(),
+            synthetic: None,
+            scoped_type_params: Vec::new(),
+            layout: CallLayout::positional(arity),
+            signature,
+            origin,
+            body_meta: None,
+            trace_passthrough: false,
+            has_trace_hook: false,
+            inline_scopes: Vec::new(),
+        }
+    }
+
+    fn test_caller_func(name: &str, callee: FuncId, local_ty: RuntimeTy) -> LocalFunc {
+        let mut bb0 = BasicBlock::new(BlockId(0));
+        bb0.terminator = Some(Terminator::Call {
+            has_trace: false,
+            callee: Operand::Constant(Constant::Function(callee)),
+            args: Vec::new(),
+            ntypeargs: 0,
+            destination: Place::Local(Local(0)),
+            target: BlockId(1),
+            unwind: None,
+        });
+        let mut bb1 = BasicBlock::new(BlockId(1));
+        bb1.terminator = Some(Terminator::Return);
+        let body = MirFunctionBody {
+            blocks: vec![bb0, bb1],
+            entry: BlockId(0),
+            locals: vec![LocalDecl {
+                name: None,
+                ty: local_ty,
+                span: None,
+                scope_span: None,
+                is_captured: false,
+                maybe_omitted: false,
+                checked_unknown: false,
+            }],
+            captures: Vec::new(),
+        };
+        LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new(name))),
+            file: None,
+            body: test_mir_fn(
+                0,
+                MirFunctionKind::Bytecode(body),
+                None,
+                FunctionOrigin::UserDefined,
+            ),
+        }
+    }
+
+    fn test_builtin_func(
+        name: &str,
+        arity: usize,
+        native_key: Option<&str>,
+        rust: Option<RustFnMeta>,
+        signature: Option<RuntimeSignature>,
+        origin: FunctionOrigin,
+    ) -> LocalFunc {
+        LocalFunc {
+            key: FuncKey::Free(WireName::own(Vec::new(), Name::new(name))),
+            file: None,
+            body: test_mir_fn(
+                arity,
+                MirFunctionKind::Builtin {
+                    kind: BuiltinKind::Vm,
+                    native_key__vm_only: native_key.map(str::to_string),
+                    rust,
+                },
+                signature,
+                origin,
+            ),
+        }
+    }
+
+    fn test_int_sig(params: &[&str]) -> RuntimeSignature {
+        RuntimeSignature {
+            param_names: params.iter().map(|s| (*s).to_string()).collect(),
+            param_types: vec![TyTemplate::Int; params.len()],
+            param_has_default: vec![false; params.len()],
+            return_type: TyTemplate::Int,
+            throws_type: TyTemplate::Never,
+            docstring: None,
+            display_type_params: Vec::new(),
+            type_param_names: Vec::new(),
+            generic_param_bounds: Vec::new(),
+            display_param_types: vec!["int".to_string(); params.len()],
+            display_return_type: "int".to_string(),
+        }
+    }
+
+    fn test_empty_class(name: &str) -> LocalTypeDef {
+        LocalTypeDef {
+            namespace: Vec::new(),
+            name: Name::new(name),
+            decl: LocalTypeDecl::Class(LocalClassDecl {
+                fields: Vec::new(),
+                description: None,
+                alias: None,
+                docstring: None,
+                stream_done: false,
+                redact: false,
+                is_panic: false,
+                declared_crossing: ClassCrossing::Fields,
+                media: None,
+                rust_type__vm_only: None,
+                rust: None,
+                generic_param_count: 0,
+                methods: Vec::new(),
+                cleanup: None,
+            }),
+        }
+    }
+
+    fn test_pkg(
+        idx: u32,
+        name: &str,
+        kind: PackageKind,
+        type_def_range: std::ops::Range<u32>,
+        func_range: std::ops::Range<u32>,
+    ) -> LinkedPackage {
+        LinkedPackage {
+            idx: PackageIdx::new(idx),
+            display_name: Name::new(name),
+            kind,
+            edges: Vec::new(),
+            meta_digest: Digest::default(),
+            module_digest: Digest::default(),
+            meta: BcuMeta {
+                claimed: ClaimedIdentity::default(),
+                compiler_version: String::new(),
+                dependencies: Vec::new(),
+                rows: PackageInterface::default(),
+            },
+            file_range: 0..0,
+            type_def_range,
+            global_range: 0..0,
+            func_range,
+            global_init_order: Vec::new(),
+            init_func: None,
+            test_init: None,
+        }
+    }
+
+    fn test_program(
+        packages: Vec<LinkedPackage>,
+        type_defs: Vec<(PackageIdx, LocalTypeDef)>,
+        funcs: Vec<(PackageIdx, LocalFunc)>,
+    ) -> LinkedMirProgram {
+        LinkedMirProgram {
+            packages,
+            init_order: Vec::new(),
+            root_package: PackageIdx::new(0),
+            files: Vec::new(),
+            type_defs,
+            globals: Vec::new(),
+            funcs,
+            impl_rules: Vec::new(),
+            well_known_types: Vec::new(),
+        }
+    }
 
     #[test]
     fn normalize_union_keys_flattens_optional_of_union_and_nested_unions() {
@@ -3943,167 +4124,37 @@ mod tests {
 
     #[test]
     fn reflect_call_any_is_native_intrinsic_not_unimplemented() {
-        use baml_base::{ClaimedIdentity, LangPackage, Name, RustDirectives};
-        use baml_bcu::{
-            BcuMeta, FuncKey, LocalClassDecl, LocalFunc, LocalTypeDecl, LocalTypeDef,
-            PackageInterface, TypeDefId,
-            mir::{
-                BasicBlock, BlockId, BuiltinKind, Constant, FunctionOrigin, Local, LocalDecl,
-                MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy,
-                RustFnMeta, Terminator,
-            },
-        };
-        use baml_mir_linker::{LinkedPackage, PackageIdx, PackageKind};
-        use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
-
         let make_program = |rust_meta: Option<RustFnMeta>| {
-            let call_any_fid = FuncId::new(1);
-
-            let mut bb0 = BasicBlock::new(BlockId(0));
-            bb0.terminator = Some(Terminator::Call {
-                has_trace: false,
-                callee: Operand::Constant(Constant::Function(call_any_fid)),
-                args: Vec::new(),
-                ntypeargs: 0,
-                destination: Place::Local(Local(0)),
-                target: BlockId(1),
-                unwind: None,
-            });
-            let mut bb1 = BasicBlock::new(BlockId(1));
-            bb1.terminator = Some(Terminator::Return);
-
-            let main_fn = LocalFunc {
-                key: FuncKey::Free(WireName::own(Vec::new(), Name::new("main"))),
-                file: None,
-                body: MirFunction {
-                    arity: 0,
-                    span: None,
-                    kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                        blocks: vec![bb0, bb1],
-                        entry: BlockId(0),
-                        locals: vec![LocalDecl {
-                            name: None,
-                            ty: RuntimeTy::Null,
-                            span: None,
-                            scope_span: None,
-                            is_captured: false,
-                            maybe_omitted: false,
-                            checked_unknown: false,
-                        }],
-                        captures: Vec::new(),
-                    }),
-                    lambdas: Vec::new(),
-                    synthetic: None,
-                    scoped_type_params: Vec::new(),
-                    layout: CallLayout::positional(0),
-                    signature: None,
-                    origin: FunctionOrigin::UserDefined,
-                    body_meta: None,
-                    trace_passthrough: false,
-                    has_trace_hook: false,
-                    inline_scopes: Vec::new(),
-                },
-            };
-
-            let call_any_fn = LocalFunc {
-                key: FuncKey::Free(WireName::own(Vec::new(), Name::new("call_any"))),
-                file: None,
-                body: MirFunction {
-                    arity: 2,
-                    span: None,
-                    kind: MirFunctionKind::Builtin {
-                        kind: BuiltinKind::Vm,
-                        native_key__vm_only: Some("reflect.call_any".to_string()),
-                        rust: rust_meta,
-                    },
-                    lambdas: Vec::new(),
-                    synthetic: None,
-                    scoped_type_params: Vec::new(),
-                    layout: CallLayout::positional(2),
-                    signature: None,
-                    origin: FunctionOrigin::Builtin,
-                    body_meta: None,
-                    trace_passthrough: false,
-                    has_trace_hook: false,
-                    inline_scopes: Vec::new(),
-                },
-            };
-
-            let reflect_type_def = LocalTypeDef {
-                namespace: Vec::new(),
-                name: Name::new("Type"),
-                decl: LocalTypeDecl::Class(LocalClassDecl {
-                    fields: Vec::new(),
-                    description: None,
-                    alias: None,
-                    docstring: None,
-                    stream_done: false,
-                    redact: false,
-                    is_panic: false,
-                    declared_crossing: ClassCrossing::Fields,
-                    media: None,
-                    rust_type__vm_only: None,
-                    rust: None,
-                    generic_param_count: 0,
-                    methods: Vec::new(),
-                    cleanup: None,
-                }),
-            };
-
-            let empty_meta = || BcuMeta {
-                claimed: ClaimedIdentity::default(),
-                compiler_version: String::new(),
-                dependencies: Vec::new(),
-                rows: PackageInterface::default(),
-            };
-
-            LinkedMirProgram {
-                packages: vec![
-                    LinkedPackage {
-                        idx: PackageIdx::new(0),
-                        display_name: Name::new("user"),
-                        kind: PackageKind::Ordinary,
-                        edges: Vec::new(),
-                        meta_digest: Digest::default(),
-                        module_digest: Digest::default(),
-                        meta: empty_meta(),
-                        file_range: 0..0,
-                        type_def_range: 0..0,
-                        global_range: 0..0,
-                        func_range: 0..1,
-                        global_init_order: Vec::new(),
-                        init_func: None,
-                        test_init: None,
-                    },
-                    LinkedPackage {
-                        idx: PackageIdx::new(1),
-                        display_name: Name::new("reflect"),
-                        kind: PackageKind::Language(LangPackage::Reflect),
-                        edges: Vec::new(),
-                        meta_digest: Digest::default(),
-                        module_digest: Digest::default(),
-                        meta: empty_meta(),
-                        file_range: 0..0,
-                        type_def_range: 0..1,
-                        global_range: 0..0,
-                        func_range: 1..2,
-                        global_init_order: Vec::new(),
-                        init_func: None,
-                        test_init: None,
-                    },
+            test_program(
+                vec![
+                    test_pkg(0, "user", PackageKind::Ordinary, 0..0, 0..1),
+                    test_pkg(
+                        1,
+                        "reflect",
+                        PackageKind::Language(LangPackage::Reflect),
+                        0..1,
+                        1..2,
+                    ),
                 ],
-                init_order: Vec::new(),
-                root_package: PackageIdx::new(0),
-                files: Vec::new(),
-                type_defs: vec![(PackageIdx::new(1), reflect_type_def)],
-                globals: Vec::new(),
-                funcs: vec![
-                    (PackageIdx::new(0), main_fn),
-                    (PackageIdx::new(1), call_any_fn),
+                vec![(PackageIdx::new(1), test_empty_class("Type"))],
+                vec![
+                    (
+                        PackageIdx::new(0),
+                        test_caller_func("main", FuncId::new(1), RuntimeTy::Null),
+                    ),
+                    (
+                        PackageIdx::new(1),
+                        test_builtin_func(
+                            "call_any",
+                            2,
+                            Some("reflect.call_any"),
+                            rust_meta,
+                            None,
+                            FunctionOrigin::Builtin,
+                        ),
+                    ),
                 ],
-                impl_rules: Vec::new(),
-                well_known_types: Vec::new(),
-            }
+            )
         };
 
         // Case 1: `reflect.call_any` declared as `rust function` (MirFunctionKind::Builtin { rust: Some(..) }).
@@ -4147,10 +4198,6 @@ mod tests {
 
     #[test]
     fn bep092_scalar_and_abi_enforce_literal_unit_and_non_stdlib_unwind_safety() {
-        use baml_base::RustDirectives;
-        use baml_bcu::mir::RuntimeSignature;
-        use baml_type::Freshness;
-
         // `Literal::Int` and `Literal::Bool` lower to `LiteralUnit` in `baml_rust_workspace`
         // and must NOT use `BareScalar`.
         assert_eq!(
@@ -4184,19 +4231,7 @@ mod tests {
             crate_name: None,
             directives: RustDirectives::NONE,
         };
-        let scalar_sig = RuntimeSignature {
-            param_names: vec!["x".to_string()],
-            param_types: vec![TyTemplate::Int],
-            param_has_default: vec![false],
-            return_type: TyTemplate::Int,
-            throws_type: TyTemplate::Never,
-            docstring: None,
-            display_type_params: Vec::new(),
-            type_param_names: Vec::new(),
-            generic_param_bounds: Vec::new(),
-            display_param_types: vec!["int".to_string()],
-            display_return_type: "int".to_string(),
-        };
+        let scalar_sig = test_int_sig(&["x"]);
 
         // Stdlib sync scalar fn keeps direct `BareScalar { catch_unwind: false }`.
         assert_eq!(
@@ -4221,127 +4256,8 @@ mod tests {
 
     #[test]
     fn user_rust_crate_targets_guard_io_runtime_and_seed_local_types() {
-        use baml_base::{ClaimedIdentity, Name, RustDirectives};
-        use baml_bcu::{
-            BcuMeta, LocalClassDecl, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalTypeDef,
-            PackageInterface,
-            mir::{
-                BasicBlock, BlockId, BuiltinKind, FunctionOrigin, LocalDecl, MirFunction,
-                MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeSignature, RuntimeTy,
-                Terminator,
-            },
-        };
-        use baml_mir_linker::{LinkedPackage, PackageIdx};
-        use baml_type::{CallLayout, ClassCrossing, WireName, wire::Digest};
-
         // User package declaring a `rust "std_fs"` function (same name as a stdlib IO
         // crate!) plus an unreferenced local Class and Enum.
-        let mut bb0 = BasicBlock::new(BlockId(0));
-        bb0.terminator = Some(Terminator::Call {
-            has_trace: false,
-            callee: Operand::Constant(Constant::Function(FuncId::new(1))),
-            args: Vec::new(),
-            ntypeargs: 0,
-            destination: Place::Local(Local(0)),
-            target: BlockId(1),
-            unwind: None,
-        });
-        let mut bb1 = BasicBlock::new(BlockId(1));
-        bb1.terminator = Some(Terminator::Return);
-
-        let entry_fn = LocalFunc {
-            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("entry"))),
-            file: None,
-            body: MirFunction {
-                arity: 0,
-                span: None,
-                kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                    blocks: vec![bb0, bb1],
-                    entry: BlockId(0),
-                    locals: vec![LocalDecl {
-                        name: None,
-                        ty: RuntimeTy::Int,
-                        span: None,
-                        scope_span: None,
-                        is_captured: false,
-                        maybe_omitted: false,
-                        checked_unknown: false,
-                    }],
-                    captures: Vec::new(),
-                }),
-                lambdas: Vec::new(),
-                synthetic: None,
-                scoped_type_params: Vec::new(),
-                layout: CallLayout::positional(0),
-                signature: None,
-                origin: FunctionOrigin::UserDefined,
-                body_meta: None,
-                trace_passthrough: false,
-                has_trace_hook: false,
-                inline_scopes: Vec::new(),
-            },
-        };
-
-        let user_rust_fn = LocalFunc {
-            key: FuncKey::Free(WireName::own(Vec::new(), Name::new("ext_call"))),
-            file: None,
-            body: MirFunction {
-                arity: 0,
-                span: None,
-                kind: MirFunctionKind::Builtin {
-                    kind: BuiltinKind::Vm,
-                    native_key__vm_only: None,
-                    rust: Some(RustFnMeta {
-                        crate_name: Some(Name::new("std_fs")),
-                        directives: RustDirectives::NONE,
-                    }),
-                },
-                lambdas: Vec::new(),
-                synthetic: None,
-                scoped_type_params: Vec::new(),
-                layout: CallLayout::positional(0),
-                signature: Some(RuntimeSignature {
-                    param_names: Vec::new(),
-                    param_types: Vec::new(),
-                    param_has_default: Vec::new(),
-                    return_type: TyTemplate::Int,
-                    throws_type: TyTemplate::Never,
-                    docstring: None,
-                    display_type_params: Vec::new(),
-                    type_param_names: Vec::new(),
-                    generic_param_bounds: Vec::new(),
-                    display_param_types: Vec::new(),
-                    display_return_type: "int".to_string(),
-                }),
-                origin: FunctionOrigin::UserDefined,
-                body_meta: None,
-                trace_passthrough: false,
-                has_trace_hook: false,
-                inline_scopes: Vec::new(),
-            },
-        };
-
-        let local_class = LocalTypeDef {
-            namespace: Vec::new(),
-            name: Name::new("LocalModel"),
-            decl: LocalTypeDecl::Class(LocalClassDecl {
-                fields: Vec::new(),
-                description: None,
-                alias: None,
-                docstring: None,
-                stream_done: false,
-                redact: false,
-                is_panic: false,
-                declared_crossing: ClassCrossing::Fields,
-                media: None,
-                rust_type__vm_only: None,
-                rust: None,
-                generic_param_count: 0,
-                methods: Vec::new(),
-                cleanup: None,
-            }),
-        };
-
         let local_enum = LocalTypeDef {
             namespace: Vec::new(),
             name: Name::new("LocalStatus"),
@@ -4360,43 +4276,33 @@ mod tests {
             }),
         };
 
-        let program = LinkedMirProgram {
-            packages: vec![LinkedPackage {
-                idx: PackageIdx::new(0),
-                display_name: Name::new("my_app"),
-                kind: PackageKind::Ordinary,
-                edges: Vec::new(),
-                meta_digest: Digest::default(),
-                module_digest: Digest::default(),
-                meta: BcuMeta {
-                    claimed: ClaimedIdentity::default(),
-                    compiler_version: String::new(),
-                    dependencies: Vec::new(),
-                    rows: PackageInterface::default(),
-                },
-                file_range: 0..0,
-                type_def_range: 0..2,
-                global_range: 0..0,
-                func_range: 0..2,
-                global_init_order: Vec::new(),
-                init_func: None,
-                test_init: None,
-            }],
-            init_order: Vec::new(),
-            root_package: PackageIdx::new(0),
-            files: Vec::new(),
-            type_defs: vec![
-                (PackageIdx::new(0), local_class),
+        let program = test_program(
+            vec![test_pkg(0, "my_app", PackageKind::Ordinary, 0..2, 0..2)],
+            vec![
+                (PackageIdx::new(0), test_empty_class("LocalModel")),
                 (PackageIdx::new(0), local_enum),
             ],
-            globals: Vec::new(),
-            funcs: vec![
-                (PackageIdx::new(0), entry_fn),
-                (PackageIdx::new(0), user_rust_fn),
+            vec![
+                (
+                    PackageIdx::new(0),
+                    test_caller_func("entry", FuncId::new(1), RuntimeTy::Int),
+                ),
+                (
+                    PackageIdx::new(0),
+                    test_builtin_func(
+                        "ext_call",
+                        0,
+                        None,
+                        Some(RustFnMeta {
+                            crate_name: Some(Name::new("std_fs")),
+                            directives: RustDirectives::NONE,
+                        }),
+                        Some(test_int_sig(&[])),
+                        FunctionOrigin::UserDefined,
+                    ),
+                ),
             ],
-            impl_rules: Vec::new(),
-            well_known_types: Vec::new(),
-        };
+        );
 
         // Compile only `entry` (not `roots.types`) to prove `seed_rust_crate_types`
         // seeds both `LocalModel` and `LocalStatus`.

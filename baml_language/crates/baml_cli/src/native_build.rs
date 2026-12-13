@@ -2,23 +2,25 @@
 //!
 //! Coordinates two build paths behind one pipeline:
 //! - **Pure-BAML fast path**: `LinkedMirProgram` -> `baml_cranelift::compile` ->
-//!   `native_link::link_executable` against prebuilt `bex2_runtime` + reachable
+//!   `native_link::link_native_artifact` against prebuilt `bex2_runtime` + reachable
 //!   `std_*` static archives. Never invokes `cargo` or touches `baml_native/`.
 //! - **BEP-092 Option A umbrella path**: when the compiled object references one
 //!   or more user/dependency `rust` crates, synchronizes `baml_native/generated/`
 //!   for every reachable package, builds a synthetic umbrella `staticlib` crate
-//!   in a temporary directory (forwarding `[patch.*]` sections and pinning
-//!   `rustc`), collects Cargo JSON `build-script-executed` link paths and
-//!   quote-aware `native-static-libs`, and links everything in one pass.
+//!   in a deterministic staging directory (forwarding `[patch.*]` sections and
+//!   pinning `rustc`), collects Cargo JSON `build-script-executed` link paths
+//!   and quote-aware `native-static-libs` in a single pass, and links everything.
 
 #![allow(clippy::print_stderr)]
 
 use std::{
-    collections::{BTreeMap, BTreeSet, HashSet},
-    ffi::OsString,
+    collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
     fs,
+    io::{BufRead, BufReader},
     path::{Path, PathBuf},
-    process::Command,
+    process::{Command, ExitStatus, Stdio},
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use anyhow::{Context, Result, anyhow};
@@ -33,12 +35,12 @@ use baml_db::{
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_rust_workspace::{
     CodegenOptions, RuntimeDepSpec, RustWorkspacePlan, UmbrellaCrateSpec, UmbrellaDep, build_plan,
-    emit_workspace_from_plan, extract_patch_sections, generate_umbrella_crate,
-    sync_workspace_to_disk,
+    emit_workspace_from_plan, generate_umbrella_crate, sync_workspace_to_disk,
 };
+use sha2::{Digest, Sha256};
 
 use crate::{
-    native_link::{self, ExtraLinkInputs, NativeOutputKind},
+    native_link::{self, ExtraLinkInputs, NativeOutputKind, ToolchainEnv},
     reporter::Reporter,
 };
 
@@ -101,9 +103,15 @@ pub(crate) struct ResolvedRustSdk {
 
 struct OrdinaryPackageInfo {
     root: SourceRoot,
+    /// Display name matching `baml_cranelift`'s `NeededRustCrate::package_name`
+    /// (`"user"` for the root workspace package, edge/self name for deps).
     canonical_name: String,
+    /// Stable Cargo package identifier derived from `[package].name` so a
+    /// package's `baml_native/` Cargo manifests stay identical whether it is
+    /// built standalone or depended on by another BAML package.
+    workspace_pkg_name: String,
     native_dir: PathBuf,
-    bcu: std::sync::Arc<BcuModule>,
+    bcu: Arc<BcuModule>,
     dep_metas: Vec<BcuMeta>,
 }
 
@@ -121,12 +129,13 @@ pub(crate) fn check_native_readonly(
     let dry_opts = CodegenOptions::with_runtime_dep(RuntimeDepSpec::Version("0.0.0".to_string()));
     for pkg in &packages {
         let dep_refs: Vec<&BcuMeta> = pkg.dep_metas.iter().collect();
-        let _ = build_plan(&pkg.canonical_name, &pkg.bcu, &dep_refs, &dry_opts).map_err(|e| {
-            anyhow!(
-                "invalid native Rust declaration in package `{}`: {e}",
-                pkg.canonical_name
-            )
-        })?;
+        let _ =
+            build_plan(&pkg.workspace_pkg_name, &pkg.bcu, &dep_refs, &dry_opts).map_err(|e| {
+                anyhow!(
+                    "invalid native Rust declaration in package `{}`: {e}",
+                    pkg.workspace_pkg_name
+                )
+            })?;
     }
 
     // 2. Verify Cranelift codegen in memory.
@@ -141,6 +150,34 @@ pub(crate) fn check_native_readonly(
     baml_cranelift::compile(linked, &roots, None, &target, &options)
         .map_err(|e| anyhow!("native compilation check failed: {e}"))?;
     Ok(())
+}
+
+/// Plan and synchronize `pkg`'s `baml_native/` workspace to disk, returning the
+/// resolved plan and newly scaffolded relative file paths (or `Ok(None)` when
+/// `skip_empty` is `true` and the package declares no native Rust crates).
+fn plan_and_sync_package(
+    pkg: &OrdinaryPackageInfo,
+    opts: &CodegenOptions,
+    skip_empty: bool,
+) -> Result<Option<(RustWorkspacePlan, Vec<PathBuf>)>> {
+    let dep_refs: Vec<&BcuMeta> = pkg.dep_metas.iter().collect();
+    let plan = build_plan(&pkg.workspace_pkg_name, &pkg.bcu, &dep_refs, opts).map_err(|e| {
+        anyhow!(
+            "failed to plan native Rust workspace for package `{}`: {e}",
+            pkg.workspace_pkg_name
+        )
+    })?;
+    if skip_empty && plan.crates.is_empty() {
+        return Ok(None);
+    }
+    let ws = emit_workspace_from_plan(&plan, opts);
+    let report = sync_workspace_to_disk(&pkg.native_dir, &ws).with_context(|| {
+        format!(
+            "failed to synchronize native workspace at {}",
+            pkg.native_dir.display()
+        )
+    })?;
+    Ok(Some((plan, report.scaffolded)))
 }
 
 /// Materialize `baml_native/generated/` (and missing scaffolds) for every
@@ -158,27 +195,13 @@ pub(crate) fn sync_codegen_only(
     let mut scaffolded_crates: Vec<String> = Vec::new();
 
     for pkg in &packages {
-        let dep_refs: Vec<&BcuMeta> = pkg.dep_metas.iter().collect();
-        let plan = build_plan(&pkg.canonical_name, &pkg.bcu, &dep_refs, &opts).map_err(|e| {
-            anyhow!(
-                "failed to plan native Rust workspace for package `{}`: {e}",
-                pkg.canonical_name
-            )
-        })?;
-        if plan.crates.is_empty() {
+        let Some((_, scaffolded)) = plan_and_sync_package(pkg, &opts, true)? else {
             continue;
-        }
-        let ws = emit_workspace_from_plan(&plan, &opts);
-        let report = sync_workspace_to_disk(&pkg.native_dir, &ws).with_context(|| {
-            format!(
-                "failed to synchronize native workspace at {}",
-                pkg.native_dir.display()
-            )
-        })?;
+        };
         if primary_generated_dir.is_none() || pkg.root == root {
             primary_generated_dir = Some(pkg.native_dir.join("generated"));
         }
-        for crate_name in scaffolded_crate_names(&report.scaffolded) {
+        for crate_name in scaffolded_crate_names(&scaffolded) {
             if !scaffolded_crates.contains(&crate_name) {
                 scaffolded_crates.push(crate_name);
             }
@@ -231,9 +254,6 @@ pub(crate) fn build_native_artifact(
     output_kind: NativeOutputKind,
     config: &NativeBuildConfig<'_>,
 ) -> Result<NativeBuildOutcome> {
-    // 1. Compile BAML MIR -> in-memory native `.o` object.
-    //    For `SharedLibrary`, `pack_mode` is `None` so `baml_cranelift` emits
-    //    `PACK_MODE_LIBRARY` without a C `main` entrypoint.
     let options = CompileOptions {
         opt_level: crate::project_session::CLI_OPT_LEVEL,
         profile: RuntimeProfile::Release,
@@ -241,133 +261,156 @@ pub(crate) fn build_native_artifact(
         emit_disassembly: false,
     };
     let cranelift_target = TargetTriple(config.target_triple.to_string());
-    let native_obj = baml_cranelift::compile(linked, roots, pack_mode, &cranelift_target, &options)
-        .map_err(|e| anyhow!("native compilation failed: {e}"))?;
+    let artifact_label = match output_kind {
+        NativeOutputKind::Executable => "binary",
+        NativeOutputKind::SharedLibrary => "shared library",
+    };
 
-    let needed_user_crates = native_obj.needed_user_rust_crates();
-    if needed_user_crates.is_empty() {
+    // 1. Fast reachability analysis (<5ms) on the already-verified program to
+    //    see which user/dependency Rust crates are needed before codegen.
+    let needed_user_crates = baml_cranelift::reachable_user_rust_crates(linked, roots);
+    let (native_obj, runtime_lib, extras) = if needed_user_crates.is_empty() {
         // Pure-BAML fast path: zero Cargo invocations, never touches `baml_native/`.
+        config
+            .reporter
+            .spin("Compiling", format!("BAML ({})", config.target_triple));
+        let native_obj =
+            baml_cranelift::compile(linked, roots, pack_mode, &cranelift_target, &options)
+                .map_err(|e| anyhow!("compilation failed: {e}"))?;
         let runtime_lib =
             native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
-        let std_libs = native_link::resolve_std_libs(
-            native_obj.needed_rust_crates.iter().map(String::as_str),
-            config.std_lib_dir,
-            &runtime_lib,
-            config.target_triple,
-        )?;
-        native_link::link_native_artifact(
-            &native_obj,
-            &runtime_lib,
-            &std_libs,
-            &ExtraLinkInputs::default(),
-            output_path,
-            config.target_triple,
-            output_kind,
-            config.profile == NativeBuildProfile::Release,
-        )?;
-        let size_bytes = fs::metadata(output_path).map(|m| m.len()).unwrap_or(0);
-        return Ok(NativeBuildOutcome::Built {
-            output_path: output_path.to_path_buf(),
-            size_bytes,
-        });
-    }
+        (native_obj, runtime_lib, ExtraLinkInputs::default())
+    } else {
+        // 2. Sync every reachable package declaring user `rust` items (fast, <100ms).
+        let packages = discover_ordinary_packages(db, root, Some(linked))?;
+        let sdk = resolve_rust_sdk()?;
+        let opts = CodegenOptions::with_runtime_dep(sdk.runtime_dep.clone());
 
-    // 2. BEP-092 Option A path: sync every reachable package declaring user `rust` items.
-    let packages = discover_ordinary_packages(db, root, Some(linked))?;
-    let sdk = resolve_rust_sdk()?;
-    let opts = CodegenOptions::with_runtime_dep(sdk.runtime_dep.clone());
+        let mut needed_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+        for needed in &needed_user_crates {
+            needed_by_pkg
+                .entry(needed.package_name.as_str())
+                .or_default()
+                .insert(needed.crate_name.as_str());
+        }
 
-    let mut needed_by_pkg: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    for needed in &needed_user_crates {
-        needed_by_pkg
-            .entry(needed.package_name.as_str())
-            .or_default()
-            .insert(needed.crate_name.as_str());
-    }
+        let mut umbrella_deps: Vec<UmbrellaDep> = Vec::new();
+        let mut extension_labels: Vec<String> = Vec::new();
+        let mut synced_manifests: Vec<(String, PathBuf)> = Vec::new();
+        let mut scaffolded_lib_files: Vec<PathBuf> = Vec::new();
+        let mut scaffolded_crates: Vec<String> = Vec::new();
+        let mut primary_native_dir: Option<PathBuf> = None;
+        let mut root_lockfile: Option<PathBuf> = None;
+        let mut matched_pkgs: BTreeSet<&str> = BTreeSet::new();
 
-    let mut umbrella_deps: Vec<UmbrellaDep> = Vec::new();
-    let mut synced_manifests: Vec<(String, PathBuf)> = Vec::new();
-    let mut scaffolded_lib_files: Vec<PathBuf> = Vec::new();
-    let mut scaffolded_crates: Vec<String> = Vec::new();
-    let mut primary_native_dir: Option<PathBuf> = None;
-    let mut root_lockfile: Option<PathBuf> = None;
-    let mut matched_pkgs: BTreeSet<&str> = BTreeSet::new();
+        for pkg in &packages {
+            let Some(wanted_crates) = needed_by_pkg.get(pkg.canonical_name.as_str()) else {
+                continue;
+            };
+            matched_pkgs.insert(pkg.canonical_name.as_str());
 
-    for pkg in &packages {
-        let Some(wanted_crates) = needed_by_pkg.get(pkg.canonical_name.as_str()) else {
-            continue;
-        };
-        matched_pkgs.insert(pkg.canonical_name.as_str());
+            let (plan, scaffolded) =
+                plan_and_sync_package(pkg, &opts, false)?.expect("skip_empty is false");
 
-        let dep_refs: Vec<&BcuMeta> = pkg.dep_metas.iter().collect();
-        let plan = build_plan(&pkg.canonical_name, &pkg.bcu, &dep_refs, &opts).map_err(|e| {
-            anyhow!(
-                "failed to plan native Rust workspace for package `{}`: {e}",
-                pkg.canonical_name
-            )
-        })?;
-        let ws = emit_workspace_from_plan(&plan, &opts);
-        let report = sync_workspace_to_disk(&pkg.native_dir, &ws).with_context(|| {
+            if primary_native_dir.is_none() || pkg.root == root {
+                primary_native_dir = Some(pkg.native_dir.clone());
+            }
+            if pkg.root == root {
+                let lock = pkg.native_dir.join("Cargo.lock");
+                if lock.is_file() {
+                    root_lockfile = Some(lock);
+                }
+            }
+
+            for rel in &scaffolded {
+                if is_scaffold_lib_rs(rel) {
+                    scaffolded_lib_files.push(pkg.native_dir.join(rel));
+                }
+            }
+            for crate_name in scaffolded_crate_names(&scaffolded) {
+                if !scaffolded_crates.contains(&crate_name) {
+                    scaffolded_crates.push(crate_name);
+                }
+            }
+
+            collect_umbrella_deps(&plan, &pkg.native_dir, wanted_crates, &mut umbrella_deps)?;
+            for &crate_name in wanted_crates {
+                if crate_name == "default" {
+                    extension_labels.push(pkg.workspace_pkg_name.clone());
+                } else {
+                    extension_labels.push(format!("{}::{crate_name}", pkg.workspace_pkg_name));
+                }
+            }
+            synced_manifests.push((
+                pkg.canonical_name.clone(),
+                pkg.native_dir.join("Cargo.toml"),
+            ));
+        }
+
+        for pkg_name in needed_by_pkg.keys() {
+            if !matched_pkgs.contains(pkg_name) {
+                anyhow::bail!(
+                    "compiled program requires native Rust crate(s) from package `{pkg_name}`, \
+                     but no matching ordinary package source root was found in the workspace"
+                );
+            }
+        }
+
+        let primary_native_dir =
+            primary_native_dir.unwrap_or_else(|| root.path(db).join("baml_native"));
+
+        // Fresh-scaffold early stop: avoid compiling brand-new `todo!()` stubs
+        // unless `--allow-todo` was explicitly passed.
+        if !scaffolded_lib_files.is_empty() && !config.allow_todo {
+            print_scaffolded_next_steps(&scaffolded_lib_files);
+            return Ok(NativeBuildOutcome::Scaffolded {
+                generated_dir: primary_native_dir.join("generated"),
+                scaffolded_files: scaffolded_lib_files,
+                scaffolded_crates,
+            });
+        }
+
+        // Resolve runtime archive & `[patch.*]` tables before forking parallel builds.
+        let runtime_lib =
+            native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
+        let patch_sections = collect_and_merge_patches(&synced_manifests)?;
+
+        // 3. Run BAML machine-code compilation and Cargo Rust builds IN PARALLEL.
+        //    Both kick off strictly after BAML checking/lowering succeeded.
+        extension_labels.sort();
+        extension_labels.dedup();
+        config.reporter.spin(
+            "Compiling",
             format!(
-                "failed to synchronize native workspace at {}",
-                pkg.native_dir.display()
-            )
-        })?;
-
-        if primary_native_dir.is_none() || pkg.root == root {
-            primary_native_dir = Some(pkg.native_dir.clone());
-        }
-        if pkg.root == root {
-            let lock = pkg.native_dir.join("Cargo.lock");
-            if lock.is_file() {
-                root_lockfile = Some(lock);
-            }
-        }
-
-        for rel in &report.scaffolded {
-            if is_scaffold_lib_rs(rel) {
-                scaffolded_lib_files.push(pkg.native_dir.join(rel));
-            }
-        }
-        for crate_name in scaffolded_crate_names(&report.scaffolded) {
-            if !scaffolded_crates.contains(&crate_name) {
-                scaffolded_crates.push(crate_name);
-            }
-        }
-
-        collect_umbrella_deps(&plan, &pkg.native_dir, wanted_crates, &mut umbrella_deps)?;
-        synced_manifests.push((
-            pkg.canonical_name.clone(),
-            pkg.native_dir.join("Cargo.toml"),
-        ));
-    }
-
-    for pkg_name in needed_by_pkg.keys() {
-        if !matched_pkgs.contains(pkg_name) {
-            anyhow::bail!(
-                "compiled program requires native Rust crate(s) from package `{pkg_name}`, \
-                 but no matching ordinary package source root was found in the workspace"
+                "BAML + Rust crates ({}) in parallel",
+                extension_labels.join(", ")
+            ),
+        );
+        let target_dir = primary_native_dir.join("target");
+        let (native_obj_res, extras_res) = std::thread::scope(|s| {
+            let baml_handle = s.spawn(|| {
+                baml_cranelift::compile(linked, roots, pack_mode, &cranelift_target, &options)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))
+            });
+            let cargo_res = build_umbrella_staticlib(
+                &umbrella_deps,
+                patch_sections,
+                root_lockfile.as_deref(),
+                &target_dir,
+                sdk.toolchain_channel.as_deref(),
+                config.target_triple,
+                config.profile,
+                output_kind,
+                config.reporter,
             );
-        }
-    }
-
-    let primary_native_dir =
-        primary_native_dir.unwrap_or_else(|| root.path(db).join("baml_native"));
-
-    // Fresh-scaffold early stop (Review Fix #10): avoid compiling brand-new `todo!()`
-    // stubs unless `--allow-todo` was explicitly passed.
-    if !scaffolded_lib_files.is_empty() && !config.allow_todo {
-        print_scaffolded_next_steps(&scaffolded_lib_files);
-        return Ok(NativeBuildOutcome::Scaffolded {
-            generated_dir: primary_native_dir.join("generated"),
-            scaffolded_files: scaffolded_lib_files,
-            scaffolded_crates,
+            let baml_res = baml_handle
+                .join()
+                .unwrap_or_else(|_| Err(anyhow!("BAML compilation thread panicked")));
+            (baml_res, cargo_res)
         });
-    }
+        (native_obj_res?, runtime_lib, extras_res?)
+    };
 
-    // Resolve runtime & stdlib archives before invoking Cargo so missing toolchain
-    // archives fail fast instead of after a Rust build.
-    let runtime_lib = native_link::resolve_runtime_lib(config.runtime_lib, config.target_triple)?;
     let std_libs = native_link::resolve_std_libs(
         native_obj.needed_rust_crates.iter().map(String::as_str),
         config.std_lib_dir,
@@ -375,23 +418,10 @@ pub(crate) fn build_native_artifact(
         config.target_triple,
     )?;
 
-    // Merge `[patch.*]` sections from all synced `baml_native/Cargo.toml` files.
-    let patch_sections = collect_and_merge_patches(&synced_manifests)?;
-
-    // Build synthetic umbrella `staticlib` in a temporary directory.
-    config.reporter.spin("Compiling", "native Rust extensions");
-    let target_dir = primary_native_dir.join("target");
-    let extras = build_umbrella_staticlib(
-        &umbrella_deps,
-        patch_sections,
-        root_lockfile.as_deref(),
-        &target_dir,
-        sdk.toolchain_channel.as_deref(),
-        config.target_triple,
-        config.profile,
-        output_kind,
-    )?;
-
+    config.reporter.spin(
+        "Linking",
+        format!("{artifact_label} ({})", config.target_triple),
+    );
     native_link::link_native_artifact(
         &native_obj,
         &runtime_lib,
@@ -505,6 +535,20 @@ fn discover_ordinary_packages(
             .map(|lp| lp.display_name.as_str().to_string())
             .unwrap_or_else(|| viewpoint.display_label(pkg_root).as_str().to_string());
 
+        let workspace_pkg_name = pkg_root
+            .claim(db)
+            .name
+            .clone()
+            .or_else(|| pkg_root.self_name(db).map(|n| n.as_str().to_string()))
+            .or_else(|| {
+                pkg_root
+                    .path(db)
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(str::to_string)
+            })
+            .unwrap_or_else(|| canonical_name.clone());
+
         let bcu = lower_package_local(db, pkg_root, baml_db::baml_compiler2_emit::OptLevel::Zero)
             .as_ref()
             .map_err(|err| anyhow!("failed to lower package `{canonical_name}` to BCU: {err}"))?
@@ -515,6 +559,7 @@ fn discover_ordinary_packages(
         out.push(OrdinaryPackageInfo {
             root: pkg_root,
             canonical_name,
+            workspace_pkg_name,
             native_dir,
             bcu,
             dep_metas,
@@ -546,42 +591,19 @@ fn collect_dep_metas(
 ///
 /// Resolution order:
 /// 1. `BAML_RUST_SDK_DIR` environment variable
-/// 2. `$BAML_TOOLCHAIN_DIR/rust/`
-/// 3. `<exe_dir>/../rust/`
-/// 4. `$BAML_HOME/toolchains/<VER>/rust/` (and `dev/rust/` fallback)
-/// 5. Local BAML repo checkout (`baml_language/`)
+/// 2. `<toolchain_root>/rust/` across `$BAML_TOOLCHAIN_DIR`, `<exe_dir>/..`,
+///    and `$BAML_HOME/toolchains/{<VER>,dev}`
+/// 3. Local BAML repo checkout (`baml_language/`)
 pub(crate) fn resolve_rust_sdk() -> Result<ResolvedRustSdk> {
-    let env_dir = non_empty_os_var(RUST_SDK_DIR_ENV).map(PathBuf::from);
-    let toolchain_dir = native_link::baml_toolchain_dir();
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let baml_home = native_link::baml_home_dir();
-    let manifest_dir = option_env!("CARGO_MANIFEST_DIR").map(PathBuf::from);
-    resolve_rust_sdk_with_toolchain(
-        env_dir.as_deref(),
-        toolchain_dir.as_deref(),
-        exe_dir.as_deref(),
-        baml_home.as_deref(),
-        manifest_dir.as_deref(),
-    )
+    let env_dir = native_link::non_empty_os_var(RUST_SDK_DIR_ENV).map(PathBuf::from);
+    let env = ToolchainEnv::from_process();
+    let manifest_dir = option_env!("CARGO_MANIFEST_DIR").map(Path::new);
+    resolve_rust_sdk_in(&env, env_dir.as_deref(), manifest_dir)
 }
 
-#[cfg(test)]
-fn resolve_rust_sdk_with(
+fn resolve_rust_sdk_in(
+    env: &ToolchainEnv,
     env_dir: Option<&Path>,
-    exe_dir: Option<&Path>,
-    baml_home: Option<&Path>,
-    manifest_dir: Option<&Path>,
-) -> Result<ResolvedRustSdk> {
-    resolve_rust_sdk_with_toolchain(env_dir, None, exe_dir, baml_home, manifest_dir)
-}
-
-fn resolve_rust_sdk_with_toolchain(
-    env_dir: Option<&Path>,
-    toolchain_dir: Option<&Path>,
-    exe_dir: Option<&Path>,
-    baml_home: Option<&Path>,
     manifest_dir: Option<&Path>,
 ) -> Result<ResolvedRustSdk> {
     let mut searched = Vec::new();
@@ -600,66 +622,25 @@ fn resolve_rust_sdk_with_toolchain(
         "environment variable `{RUST_SDK_DIR_ENV}` (not set)"
     ));
 
-    if let Some(tc) = toolchain_dir {
-        let tc_rust = tc.join("rust");
-        if let Some(sdk) = inspect_sdk_dir(&tc_rust) {
+    for (label, root) in env.toolchain_roots() {
+        let rust_dir = root.join("rust");
+        if let Some(sdk) = inspect_sdk_dir(&rust_dir) {
             return Ok(sdk);
         }
-        searched.push(format!(
-            "BAML_TOOLCHAIN_DIR rust SDK (`{}`)",
-            tc_rust.display()
-        ));
-    }
-
-    if let Some(exe) = exe_dir
-        && let Some(parent) = exe.parent()
-    {
-        let rel_rust = parent.join("rust");
-        if let Some(sdk) = inspect_sdk_dir(&rel_rust) {
-            return Ok(sdk);
-        }
-        searched.push(format!(
-            "toolchain rust SDK beside executable (`{}`)",
-            rel_rust.display()
-        ));
-    }
-
-    if let Some(home) = baml_home {
-        let ver = baml_version::CANONICAL_VERSION;
-        for (label, subdir) in [
-            (format!("BAML_HOME toolchain rust SDK ({ver})"), ver),
-            ("BAML_HOME dev toolchain rust SDK".to_string(), "dev"),
-        ] {
-            let home_rust = home.join("toolchains").join(subdir).join("rust");
-            if let Some(sdk) = inspect_sdk_dir(&home_rust) {
-                return Ok(sdk);
-            }
-            searched.push(format!("{label} (`{}`)", home_rust.display()));
-        }
+        searched.push(format!("{label} rust SDK (`{}`)", rust_dir.display()));
     }
 
     // Local BAML repo checkout fallback: walk ancestors of `exe_dir`, then
     // compile-time `CARGO_MANIFEST_DIR`.
-    if let Some(exe) = exe_dir {
-        for ancestor in exe.ancestors() {
-            if let Some(sdk) = inspect_repo_checkout(ancestor) {
-                return Ok(sdk);
-            }
-        }
-    }
-    if let Some(manifest) = manifest_dir {
-        for ancestor in manifest.ancestors() {
+    for start in env.exe_dir.as_deref().into_iter().chain(manifest_dir) {
+        for ancestor in start.ancestors() {
             if let Some(sdk) = inspect_repo_checkout(ancestor) {
                 return Ok(sdk);
             }
         }
     }
 
-    let searched_list = searched
-        .into_iter()
-        .map(|s| format!("  - {s}"))
-        .collect::<Vec<_>>()
-        .join("\n");
+    let searched_list = native_link::format_searched(&searched);
     anyhow::bail!(
         "could not locate the BAML Rust SDK (`baml_native_rt`).\n\
          Searched:\n\
@@ -721,11 +702,9 @@ fn collect_and_merge_patches(manifests: &[(String, PathBuf)]) -> Result<Option<S
         }
         let text = fs::read_to_string(manifest_path)
             .with_context(|| format!("failed to read {}", manifest_path.display()))?;
-        if let Some(patch_toml) = extract_patch_sections(&text) {
-            entries.push((pkg_name.as_str(), manifest_path.parent(), patch_toml));
-        }
+        entries.push((pkg_name.as_str(), manifest_path.parent(), text));
     }
-    merge_patch_sections(&entries)
+    merge_manifest_patches(&entries)
 }
 
 fn resolve_patch_dep_path(dep_val: &mut toml::Value, manifest_dir: Option<&Path>) {
@@ -762,7 +741,7 @@ fn resolve_patch_dep_path(dep_val: &mut toml::Value, manifest_dir: Option<&Path>
     }
 }
 
-fn merge_patch_sections(entries: &[(&str, Option<&Path>, String)]) -> Result<Option<String>> {
+fn merge_manifest_patches(entries: &[(&str, Option<&Path>, String)]) -> Result<Option<String>> {
     if entries.is_empty() {
         return Ok(None);
     }
@@ -770,12 +749,14 @@ fn merge_patch_sections(entries: &[(&str, Option<&Path>, String)]) -> Result<Opt
     // Map: source_name -> dep_name -> (owning_pkg_name, toml::Value)
     let mut merged: BTreeMap<String, BTreeMap<String, (String, toml::Value)>> = BTreeMap::new();
 
-    for (pkg_name, manifest_dir, patch_toml) in entries {
-        let parsed: toml::Table = toml::from_str(patch_toml).with_context(|| {
-            format!("failed to parse `[patch.*]` section in package `{pkg_name}`")
-        })?;
-        let Some(toml::Value::Table(patch_root)) = parsed.get("patch") else {
+    for (pkg_name, manifest_dir, manifest_toml) in entries {
+        let mut doc: toml::Table = toml::from_str(manifest_toml)
+            .with_context(|| format!("failed to parse `Cargo.toml` in package `{pkg_name}`"))?;
+        let Some(patch_val) = doc.remove("patch") else {
             continue;
+        };
+        let toml::Value::Table(patch_root) = patch_val else {
+            anyhow::bail!("invalid `[patch]` in package `{pkg_name}`: expected a TOML table");
         };
         for (source, source_val) in patch_root {
             let toml::Value::Table(deps) = source_val else {
@@ -784,18 +765,17 @@ fn merge_patch_sections(entries: &[(&str, Option<&Path>, String)]) -> Result<Opt
                 );
             };
             let source_entry = merged.entry(source.clone()).or_default();
-            for (dep_name, dep_val) in deps {
-                let mut resolved_val = dep_val.clone();
-                resolve_patch_dep_path(&mut resolved_val, *manifest_dir);
-                if let Some((prev_pkg, prev_val)) = source_entry.get(dep_name) {
-                    if *prev_val != resolved_val {
+            for (dep_name, mut dep_val) in deps {
+                resolve_patch_dep_path(&mut dep_val, *manifest_dir);
+                if let Some((prev_pkg, prev_val)) = source_entry.get(&dep_name) {
+                    if *prev_val != dep_val {
                         anyhow::bail!(
                             "conflicting `[patch.{source}].{dep_name}` between packages \
                              `{prev_pkg}` and `{pkg_name}`"
                         );
                     }
                 } else {
-                    source_entry.insert(dep_name.clone(), ((*pkg_name).to_string(), resolved_val));
+                    source_entry.insert(dep_name, ((*pkg_name).to_string(), dep_val));
                 }
             }
         }
@@ -829,8 +809,8 @@ fn configure_rust_toolchain(
     umbrella_dir: &Path,
     sdk_channel: Option<&str>,
 ) -> Result<Option<PathBuf>> {
-    let explicit_rustc = non_empty_os_var(BAML_RUSTC_ENV).map(PathBuf::from);
-    if explicit_rustc.is_none() && find_executable_in_path("rustup").is_some() {
+    let explicit_rustc = native_link::non_empty_os_var(BAML_RUSTC_ENV).map(PathBuf::from);
+    if explicit_rustc.is_none() && native_link::find_executable_in_path("rustup").is_some() {
         let channel = sdk_channel.unwrap_or(DEFAULT_TOOLCHAIN_CHANNEL);
         let toolchain_toml = format!("[toolchain]\nchannel = \"{channel}\"\n");
         fs::write(umbrella_dir.join("rust-toolchain.toml"), toolchain_toml)
@@ -840,7 +820,7 @@ fn configure_rust_toolchain(
 
     let rustc_bin = match explicit_rustc {
         Some(path) => path,
-        None => find_executable_in_path("rustc").ok_or_else(|| {
+        None => native_link::find_executable_in_path("rustc").ok_or_else(|| {
             anyhow!(
                 "could not find `rustup` or `rustc` on PATH.\n\
                  Building BAML projects with native `rust` declarations requires Rust >= {}.{}.{}.\n\
@@ -898,24 +878,6 @@ fn parse_rustc_version(version_output: &str) -> Option<(u64, u64, u64)> {
     Some((major, minor, patch))
 }
 
-fn find_executable_in_path(name: &str) -> Option<PathBuf> {
-    let path_var = non_empty_os_var("PATH")?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(name);
-        if candidate.is_file() {
-            return Some(candidate);
-        }
-        #[cfg(windows)]
-        {
-            let exe = dir.join(format!("{name}.exe"));
-            if exe.is_file() {
-                return Some(exe);
-            }
-        }
-    }
-    None
-}
-
 /// Compute Cargo's target-specific env var prefix for `target_triple`, e.g.
 /// `x86_64-unknown-linux-musl` -> `CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL`.
 fn cargo_target_env_prefix(target_triple: &str) -> String {
@@ -935,11 +897,7 @@ fn expected_umbrella_archive_path(
         NativeBuildProfile::Dev => "debug",
         NativeBuildProfile::Release => "release",
     };
-    let filename = if native_link::is_windows_msvc(target_triple) {
-        format!("{UMBRELLA_CRATE_NAME}.lib")
-    } else {
-        format!("lib{UMBRELLA_CRATE_NAME}.a")
-    };
+    let filename = native_link::std_lib_filename(UMBRELLA_CRATE_NAME, target_triple);
     match cross_target {
         Some(triple) => cargo_target_dir
             .join(triple)
@@ -962,6 +920,20 @@ fn ensure_pic_in_rustflags(existing: Option<&str>) -> String {
     }
 }
 
+fn umbrella_staging_dir(cargo_target_dir: &Path, deps: &[UmbrellaDep]) -> PathBuf {
+    let mut hasher = Sha256::new();
+    for dep in deps {
+        hasher.update(dep.package_name.as_bytes());
+        hasher.update([0]);
+        hasher.update(dep.path.as_os_str().as_encoded_bytes());
+        hasher.update(b"\n");
+    }
+    let digest = hasher.finalize();
+    cargo_target_dir
+        .join("baml_umbrella")
+        .join(hex::encode(&digest[..8]))
+}
+
 #[allow(clippy::too_many_arguments)]
 fn build_umbrella_staticlib(
     deps: &[UmbrellaDep],
@@ -972,11 +944,15 @@ fn build_umbrella_staticlib(
     target_triple: &str,
     profile: NativeBuildProfile,
     output_kind: NativeOutputKind,
+    reporter: &Reporter,
 ) -> Result<ExtraLinkInputs> {
-    let umbrella_tmp = tempfile::Builder::new()
-        .prefix("baml-umbrella-")
-        .tempdir()
-        .context("failed to create temporary umbrella directory")?;
+    let umbrella_dir = umbrella_staging_dir(cargo_target_dir, deps);
+    fs::create_dir_all(&umbrella_dir).with_context(|| {
+        format!(
+            "failed to create umbrella staging directory {}",
+            umbrella_dir.display()
+        )
+    })?;
 
     // Note: `bex2_runtime`'s `entry` feature is a no-op (C `main` is emitted
     // only by `baml_cranelift` when `pack_mode.is_some()`), so the synthetic
@@ -986,71 +962,320 @@ fn build_umbrella_staticlib(
         deps: deps.to_vec(),
         patch_sections,
     };
-    generate_umbrella_crate(umbrella_tmp.path(), &spec)
+    generate_umbrella_crate(&umbrella_dir, &spec)
         .context("failed to generate umbrella staticlib crate")?;
 
-    let explicit_rustc = configure_rust_toolchain(umbrella_tmp.path(), sdk_channel)?;
+    let explicit_rustc = configure_rust_toolchain(&umbrella_dir, sdk_channel)?;
 
-    if let Some(lockfile) = seed_lockfile
+    let umbrella_lock = umbrella_dir.join("Cargo.lock");
+    if !umbrella_lock.exists()
+        && let Some(lockfile) = seed_lockfile
         && lockfile.is_file()
     {
-        let _ = fs::copy(lockfile, umbrella_tmp.path().join("Cargo.lock"));
+        let _ = fs::copy(lockfile, &umbrella_lock);
     }
 
     let host_triple = native_link::host_target_triple();
     let cross_target = (target_triple != host_triple).then_some(target_triple);
+    let started = Instant::now();
 
     // Try `--offline` first so cached/air-gapped builds never hit the network;
     // fall back to online only if Cargo failed due to offline resolution.
-    let first = run_cargo_umbrella(
-        umbrella_tmp.path(),
-        cargo_target_dir,
-        explicit_rustc.as_deref(),
-        cross_target,
-        target_triple,
-        profile,
-        output_kind,
-        true,
-    )?;
-
-    let output = if first.status.success() {
-        first
-    } else if should_retry_online(&first.stderr) {
-        run_cargo_umbrella(
-            umbrella_tmp.path(),
+    let mut run = None;
+    for offline in [true, false] {
+        if !offline {
+            reporter.spin("Fetching", "Rust crate dependencies (online)");
+        }
+        let attempt = run_cargo_umbrella(
+            &umbrella_dir,
             cargo_target_dir,
             explicit_rustc.as_deref(),
             cross_target,
             target_triple,
             profile,
             output_kind,
-            false,
-        )?
-    } else {
-        first
-    };
+            offline,
+        )?;
+        let retry_online =
+            offline && !attempt.status.success() && should_retry_online(&attempt.stderr);
+        run = Some(attempt);
+        if !retry_online {
+            break;
+        }
+    }
+    let run = run.expect("at least one cargo invocation");
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !run.status.success() {
+        let stderr = String::from_utf8_lossy(&run.stderr);
         if !stderr.trim().is_empty() {
             eprintln!("{}", stderr.trim_end());
         }
         anyhow::bail!(
             "failed to compile native Rust extension(s) (cargo exited with {})",
-            output
-                .status
+            run.status
                 .code()
                 .map_or_else(|| "signal".to_string(), |c| c.to_string())
         );
     }
 
+    let elapsed = started.elapsed();
+    if run.built_crates > 0 {
+        reporter.spin(
+            "Compiled",
+            format!(
+                "{} Rust crate{} in {:.1}s",
+                run.built_crates,
+                if run.built_crates == 1 { "" } else { "s" },
+                elapsed.as_secs_f64()
+            ),
+        );
+    }
+
     let fallback_archive =
         expected_umbrella_archive_path(cargo_target_dir, cross_target, target_triple, profile);
-    parse_cargo_umbrella_output_with_fallback(
-        &output.stdout,
-        &output.stderr,
-        Some(&fallback_archive),
-    )
+    let mut extras = run.link_acc.finish(&run.stderr, Some(&fallback_archive))?;
+
+    // When Cargo hits cache for the deterministic umbrella crate, `rustc` is not
+    // re-invoked so `--print=native-static-libs` isn't emitted again. Persist
+    // and reuse link metadata alongside the staging dir so cached runs keep
+    // exact `-L` / `-l` flags.
+    let meta_path = umbrella_dir.join(format!(
+        "link_meta_{target_triple}_{}.json",
+        match profile {
+            NativeBuildProfile::Dev => "dev",
+            NativeBuildProfile::Release => "release",
+        }
+    ));
+    if !extras.native_static_libs.is_empty() {
+        if let Ok(json) = serde_json::to_string(&extras) {
+            let _ = fs::write(&meta_path, json);
+        }
+    } else if let Ok(raw) = fs::read_to_string(&meta_path)
+        && let Ok(cached) = serde_json::from_str::<ExtraLinkInputs>(&raw)
+    {
+        if extras.lib_dirs.is_empty() {
+            extras.lib_dirs = cached.lib_dirs;
+        }
+        if extras.framework_dirs.is_empty() {
+            extras.framework_dirs = cached.framework_dirs;
+        }
+        extras.native_static_libs = cached.native_static_libs;
+    }
+
+    Ok(extras)
+}
+
+#[derive(serde::Deserialize)]
+#[serde(tag = "reason")]
+enum CargoMessage {
+    #[serde(rename = "compiler-artifact")]
+    CompilerArtifact {
+        #[serde(default)]
+        fresh: bool,
+        #[serde(default)]
+        target: CargoTarget,
+        #[serde(default)]
+        filenames: Vec<String>,
+    },
+    #[serde(rename = "build-script-executed")]
+    BuildScriptExecuted {
+        #[serde(default)]
+        linked_paths: Vec<String>,
+    },
+    #[serde(rename = "compiler-message")]
+    CompilerMessage {
+        #[serde(default)]
+        message: CargoDiagnostic,
+    },
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CargoTarget {
+    #[serde(default)]
+    name: String,
+    #[serde(default)]
+    crate_types: Vec<String>,
+}
+
+#[derive(Default, serde::Deserialize)]
+struct CargoDiagnostic {
+    #[serde(default)]
+    message: Option<String>,
+    #[serde(default)]
+    rendered: Option<String>,
+}
+
+/// Single-pass Cargo JSON accumulator fed directly from the stdout reader
+/// thread, collecting [`ExtraLinkInputs`] while reporting compiled crate names
+/// to the live TTY spinner.
+#[derive(Default)]
+struct CargoLinkAccumulator {
+    archive_path: Option<PathBuf>,
+    lib_dirs: Vec<PathBuf>,
+    framework_dirs: Vec<PathBuf>,
+    native_static_libs: Vec<String>,
+    seen_lib_dirs: HashSet<PathBuf>,
+    seen_framework_dirs: HashSet<PathBuf>,
+}
+
+impl CargoLinkAccumulator {
+    fn feed_json_line(&mut self, line: &str) -> Option<(String, bool)> {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('{') {
+            return None;
+        }
+        let msg: CargoMessage = serde_json::from_str(trimmed).ok()?;
+        match msg {
+            CargoMessage::CompilerArtifact {
+                fresh,
+                target,
+                filenames,
+            } => {
+                if target.name == UMBRELLA_CRATE_NAME
+                    && target.crate_types.iter().any(|ct| ct == "staticlib")
+                {
+                    for f in filenames {
+                        if f.ends_with(".a") || f.ends_with(".lib") {
+                            self.archive_path = Some(PathBuf::from(f));
+                        }
+                    }
+                }
+                Some((target.name, fresh))
+            }
+            CargoMessage::BuildScriptExecuted { linked_paths } => {
+                for raw in linked_paths {
+                    if let Some(fw) = raw.strip_prefix("framework=") {
+                        let dir = PathBuf::from(fw);
+                        if self.seen_framework_dirs.insert(dir.clone()) {
+                            self.framework_dirs.push(dir);
+                        }
+                    } else if raw.starts_with("crate=") || raw.starts_with("dependency=") {
+                        // Rust rlib search directories — not native C library paths.
+                    } else {
+                        let native = raw
+                            .strip_prefix("native=")
+                            .or_else(|| raw.strip_prefix("all="))
+                            .unwrap_or(&raw);
+                        let dir = PathBuf::from(native);
+                        if self.seen_lib_dirs.insert(dir.clone()) {
+                            self.lib_dirs.push(dir);
+                        }
+                    }
+                }
+                None
+            }
+            CargoMessage::CompilerMessage { message } => {
+                let text = message.message.as_deref().or(message.rendered.as_deref());
+                if let Some(text) = text
+                    && let Some((_, rest)) = text.split_once("native-static-libs:")
+                {
+                    self.native_static_libs
+                        .extend(native_link::parse_native_static_libs(rest));
+                }
+                None
+            }
+            CargoMessage::Other => None,
+        }
+    }
+
+    fn finish(
+        mut self,
+        stderr_bytes: &[u8],
+        fallback_archive: Option<&Path>,
+    ) -> Result<ExtraLinkInputs> {
+        // Fallback: capture `native-static-libs:` from stderr if Cargo emitted
+        // it there instead of as a JSON compiler-message.
+        if self.native_static_libs.is_empty() {
+            let stderr = String::from_utf8_lossy(stderr_bytes);
+            for line in stderr.lines() {
+                if let Some((_, rest)) = line.split_once("native-static-libs:") {
+                    self.native_static_libs
+                        .extend(native_link::parse_native_static_libs(rest));
+                }
+            }
+        }
+
+        let archive = self
+            .archive_path
+            .or_else(|| {
+                fallback_archive
+                    .filter(|p| p.is_file())
+                    .map(Path::to_path_buf)
+            })
+            .ok_or_else(|| {
+                anyhow!(
+                    "cargo succeeded but did not report a staticlib artifact for `{UMBRELLA_CRATE_NAME}`"
+                )
+            })?;
+
+        Ok(ExtraLinkInputs {
+            archives: vec![archive],
+            lib_dirs: self.lib_dirs,
+            framework_dirs: self.framework_dirs,
+            native_static_libs: self.native_static_libs,
+        })
+    }
+}
+
+struct CargoRunResult {
+    status: ExitStatus,
+    stderr: Vec<u8>,
+    built_crates: usize,
+    link_acc: CargoLinkAccumulator,
+}
+
+#[derive(Default)]
+struct CargoProgressState {
+    in_flight: VecDeque<String>,
+    built_crates: usize,
+    phase: Option<String>,
+}
+
+impl CargoProgressState {
+    fn format_message(&self) -> String {
+        if !self.in_flight.is_empty() {
+            let shown: Vec<&str> = self.in_flight.iter().take(3).map(String::as_str).collect();
+            let extra = self.in_flight.len().saturating_sub(shown.len());
+            let suffix = if extra > 0 {
+                format!(" (+{extra} more)")
+            } else {
+                String::new()
+            };
+            format!(
+                "cargo [{} built] {}{suffix}",
+                self.built_crates,
+                shown.join(", ")
+            )
+        } else if let Some(phase) = &self.phase {
+            format!("cargo {phase}")
+        } else {
+            format!("cargo [{} built]", self.built_crates)
+        }
+    }
+}
+
+fn parse_cargo_stderr_crate(line: &str) -> Option<(&'static str, String)> {
+    let trimmed = line.trim_start();
+    for verb in ["Compiling ", "Checking "] {
+        if let Some(rest) = trimmed.strip_prefix(verb) {
+            let mut parts = rest.split_whitespace();
+            let name = parts.next()?;
+            let ver = parts.next();
+            let label = match ver {
+                Some(v) if v.starts_with('v') => format!("{name} {v}"),
+                _ => name.to_string(),
+            };
+            return Some(("compiling", label));
+        }
+    }
+    for verb in ["Updating ", "Locking ", "Downloading ", "Downloaded "] {
+        if trimmed.starts_with(verb) {
+            return Some(("phase", trimmed.to_string()));
+        }
+    }
+    None
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1063,7 +1288,7 @@ fn run_cargo_umbrella(
     profile: NativeBuildProfile,
     output_kind: NativeOutputKind,
     offline: bool,
-) -> Result<std::process::Output> {
+) -> Result<CargoRunResult> {
     let mut cmd = Command::new("cargo");
     cmd.arg("rustc")
         .arg("--manifest-path")
@@ -1080,11 +1305,11 @@ fn run_cargo_umbrella(
         // proc-macros continue to compile for the host cleanly.
         let prefix = cargo_target_env_prefix(triple);
         let linker_env = format!("{prefix}_LINKER");
-        if non_empty_os_var(&linker_env).is_none()
+        if native_link::non_empty_os_var(&linker_env).is_none()
             && native_link::is_linux(triple)
             && let Ok(lld) = native_link::resolve_baml_lld()
         {
-            cmd.env(&linker_env, lld);
+            cmd.env(linker_env, lld);
         }
     }
     // For Linux shared libraries, ensure the umbrella `staticlib` compiles
@@ -1093,19 +1318,125 @@ fn run_cargo_umbrella(
     if output_kind == NativeOutputKind::SharedLibrary && native_link::is_linux(target_triple) {
         let prefix = cargo_target_env_prefix(target_triple);
         let rustflags_env = format!("{prefix}_RUSTFLAGS");
-        let existing = non_empty_os_var(&rustflags_env).and_then(|v| v.into_string().ok());
-        cmd.env(&rustflags_env, ensure_pic_in_rustflags(existing.as_deref()));
+        let existing =
+            native_link::non_empty_os_var(&rustflags_env).and_then(|v| v.into_string().ok());
+        cmd.env(rustflags_env, ensure_pic_in_rustflags(existing.as_deref()));
     }
     if offline {
         cmd.arg("--offline");
     }
     cmd.args(["--", "--print=native-static-libs"])
         .current_dir(umbrella_dir)
-        .env("CARGO_TARGET_DIR", cargo_target_dir);
+        .env("CARGO_TARGET_DIR", cargo_target_dir)
+        // Clear any inherited rustc wrapper (e.g. repo-local `baml-sccache` /
+        // `mise` shims from `.envrc`) because `umbrella_dir` lives outside the
+        // repo root where repo-scoped shims fail to resolve.
+        .env_remove("RUSTC_WRAPPER")
+        .env_remove("RUSTC_WORKSPACE_WRAPPER")
+        .env_remove("CARGO_BUILD_RUSTC_WRAPPER")
+        .env_remove("CARGO_BUILD_RUSTC_WORKSPACE_WRAPPER")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
     if let Some(rustc) = explicit_rustc {
         cmd.env("RUSTC", rustc);
     }
-    cmd.output().context("failed to invoke `cargo rustc`")
+
+    let mut child = cmd.spawn().context("failed to invoke `cargo rustc`")?;
+    let stdout = child.stdout.take().expect("piped cargo stdout");
+    let stderr = child.stderr.take().expect("piped cargo stderr");
+
+    let show_live_spinner =
+        crate::output::progress() && !crate::reporter::quiet() && console::Term::stderr().is_term();
+    let pb = if show_live_spinner {
+        let spinner = indicatif::ProgressBar::new_spinner();
+        spinner.set_style(
+            indicatif::ProgressStyle::with_template("    {spinner:.magenta} {msg}")
+                .unwrap_or_else(|_| indicatif::ProgressStyle::default_spinner()),
+        );
+        spinner.enable_steady_tick(Duration::from_millis(80));
+        spinner.set_message("cargo resolving workspace...");
+        Some(spinner)
+    } else {
+        None
+    };
+
+    let state = Arc::new(Mutex::new(CargoProgressState::default()));
+
+    let state_out = Arc::clone(&state);
+    let pb_out = pb.clone();
+    let stdout_thread = std::thread::spawn(move || {
+        let mut acc = CargoLinkAccumulator::default();
+        let mut reader = BufReader::new(stdout);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if let Some((crate_name, fresh)) = acc.feed_json_line(&line)
+                && let Ok(mut guard) = state_out.lock()
+            {
+                if !fresh && crate_name != UMBRELLA_CRATE_NAME {
+                    guard.built_crates += 1;
+                }
+                if !crate_name.is_empty() {
+                    let normalized = crate_name.replace('-', "_");
+                    if let Some(pos) = guard.in_flight.iter().position(|entry| {
+                        entry
+                            .split_whitespace()
+                            .next()
+                            .is_some_and(|n| n.replace('-', "_") == normalized)
+                    }) {
+                        guard.in_flight.remove(pos);
+                    }
+                }
+                if let Some(spinner) = &pb_out {
+                    spinner.set_message(guard.format_message());
+                }
+            }
+            line.clear();
+        }
+        acc
+    });
+
+    let state_err = Arc::clone(&state);
+    let pb_err = pb.clone();
+    let stderr_thread = std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            if let Some((kind, label)) = parse_cargo_stderr_crate(&line)
+                && let Ok(mut guard) = state_err.lock()
+            {
+                if kind == "compiling" {
+                    if !guard.in_flight.contains(&label) {
+                        guard.in_flight.push_back(label);
+                    }
+                } else {
+                    guard.phase = Some(label);
+                }
+                if let Some(spinner) = &pb_err {
+                    spinner.set_message(guard.format_message());
+                }
+            }
+            buf.extend_from_slice(line.as_bytes());
+            line.clear();
+        }
+        buf
+    });
+
+    let status = child.wait().context("failed waiting for `cargo rustc`")?;
+    let link_acc = stdout_thread.join().unwrap_or_default();
+    let stderr_bytes = stderr_thread.join().unwrap_or_default();
+    if let Some(spinner) = pb {
+        spinner.finish_and_clear();
+    }
+    let built_crates = state.lock().map(|g| g.built_crates).unwrap_or(0);
+
+    Ok(CargoRunResult {
+        status,
+        stderr: stderr_bytes,
+        built_crates,
+        link_acc,
+    })
 }
 
 fn should_retry_online(stderr_bytes: &[u8]) -> bool {
@@ -1120,148 +1451,6 @@ fn should_retry_online(stderr_bytes: &[u8]) -> bool {
         || stderr.contains("failed to select a version")
         || stderr.contains("failed to get")
         || stderr.contains("failed to load source")
-}
-
-#[cfg(test)]
-fn parse_cargo_umbrella_output(
-    stdout_bytes: &[u8],
-    stderr_bytes: &[u8],
-) -> Result<ExtraLinkInputs> {
-    parse_cargo_umbrella_output_with_fallback(stdout_bytes, stderr_bytes, None)
-}
-
-fn parse_cargo_umbrella_output_with_fallback(
-    stdout_bytes: &[u8],
-    stderr_bytes: &[u8],
-    fallback_archive: Option<&Path>,
-) -> Result<ExtraLinkInputs> {
-    let stdout = String::from_utf8_lossy(stdout_bytes);
-    let mut archive_path: Option<PathBuf> = None;
-    let mut lib_dirs: Vec<PathBuf> = Vec::new();
-    let mut framework_dirs: Vec<PathBuf> = Vec::new();
-    let mut native_static_libs: Vec<String> = Vec::new();
-    let mut seen_lib_dirs: HashSet<PathBuf> = HashSet::new();
-    let mut seen_framework_dirs: HashSet<PathBuf> = HashSet::new();
-
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('{') {
-            continue;
-        }
-        let Ok(msg) = serde_json::from_str::<serde_json::Value>(trimmed) else {
-            continue;
-        };
-        match msg.get("reason").and_then(serde_json::Value::as_str) {
-            Some("compiler-artifact") => {
-                let is_umbrella = msg
-                    .get("target")
-                    .and_then(|t| t.get("name"))
-                    .and_then(serde_json::Value::as_str)
-                    == Some(UMBRELLA_CRATE_NAME);
-                let is_staticlib = msg
-                    .get("target")
-                    .and_then(|t| t.get("crate_types"))
-                    .and_then(serde_json::Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|v| v.as_str() == Some("staticlib")));
-                if is_umbrella
-                    && is_staticlib
-                    && let Some(filenames) =
-                        msg.get("filenames").and_then(serde_json::Value::as_array)
-                {
-                    for f in filenames {
-                        if let Some(s) = f.as_str()
-                            && (s.ends_with(".a") || s.ends_with(".lib"))
-                        {
-                            archive_path = Some(PathBuf::from(s));
-                        }
-                    }
-                }
-            }
-            Some("build-script-executed") => {
-                if let Some(paths) = msg
-                    .get("linked_paths")
-                    .and_then(serde_json::Value::as_array)
-                {
-                    for entry in paths {
-                        let Some(raw) = entry.as_str() else {
-                            continue;
-                        };
-                        if let Some(fw) = raw.strip_prefix("framework=") {
-                            let dir = PathBuf::from(fw);
-                            if seen_framework_dirs.insert(dir.clone()) {
-                                framework_dirs.push(dir);
-                            }
-                        } else if let Some(native) = raw
-                            .strip_prefix("native=")
-                            .or_else(|| raw.strip_prefix("all="))
-                        {
-                            let dir = PathBuf::from(native);
-                            if seen_lib_dirs.insert(dir.clone()) {
-                                lib_dirs.push(dir);
-                            }
-                        } else if raw.starts_with("crate=") || raw.starts_with("dependency=") {
-                            // Rust rlib search directories — not native C library paths.
-                        } else {
-                            let dir = PathBuf::from(raw);
-                            if seen_lib_dirs.insert(dir.clone()) {
-                                lib_dirs.push(dir);
-                            }
-                        }
-                    }
-                }
-            }
-            Some("compiler-message") => {
-                let text = msg
-                    .get("message")
-                    .and_then(|m| m.get("message"))
-                    .and_then(serde_json::Value::as_str)
-                    .or_else(|| {
-                        msg.get("message")
-                            .and_then(|m| m.get("rendered"))
-                            .and_then(serde_json::Value::as_str)
-                    });
-                if let Some(text) = text
-                    && let Some(rest) = text.split_once("native-static-libs:").map(|(_, r)| r)
-                {
-                    native_static_libs.extend(native_link::parse_native_static_libs(rest));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Fallback: capture `native-static-libs:` from stderr if Cargo emitted it there
-    // instead of as a JSON compiler-message.
-    if native_static_libs.is_empty() {
-        let stderr = String::from_utf8_lossy(stderr_bytes);
-        for line in stderr.lines() {
-            if let Some((_, rest)) = line.split_once("native-static-libs:") {
-                native_static_libs.extend(native_link::parse_native_static_libs(rest));
-            }
-        }
-    }
-
-    let archive = archive_path
-        .or_else(|| fallback_archive.filter(|p| p.is_file()).map(Path::to_path_buf))
-        .ok_or_else(|| {
-            anyhow!(
-                "cargo succeeded but did not report a staticlib artifact for `{UMBRELLA_CRATE_NAME}`"
-            )
-        })?;
-
-    Ok(ExtraLinkInputs {
-        archives: vec![archive],
-        lib_dirs,
-        framework_dirs,
-        native_static_libs,
-    })
-}
-
-fn non_empty_os_var(name: &str) -> Option<OsString> {
-    baml_env::os_var(name).filter(|value| match value.to_str() {
-        Some(s) => !s.trim().is_empty(),
-        None => !value.is_empty(),
-    })
 }
 
 #[cfg(test)]
@@ -1282,7 +1471,7 @@ mod tests {
     }
 
     #[test]
-    fn merge_patch_sections_merges_disjoint_and_rejects_conflicts() {
+    fn merge_manifest_patches_merges_disjoint_and_rejects_conflicts() {
         let a = (
             "pkg_a",
             None,
@@ -1293,12 +1482,12 @@ mod tests {
             None,
             "[patch.crates-io]\nbar = { path = \"/tmp/bar\" }\n".to_string(),
         );
-        let merged = merge_patch_sections(&[a.clone(), b]).unwrap().unwrap();
+        let merged = merge_manifest_patches(&[a.clone(), b]).unwrap().unwrap();
         assert!(merged.contains("foo"), "{merged}");
         assert!(merged.contains("bar"), "{merged}");
 
         // Identical patches across packages merge cleanly.
-        let same = merge_patch_sections(&[a.clone(), ("pkg_c", None, a.2.clone())])
+        let same = merge_manifest_patches(&[a.clone(), ("pkg_c", None, a.2.clone())])
             .unwrap()
             .unwrap();
         assert!(same.contains("foo"), "{same}");
@@ -1309,7 +1498,7 @@ mod tests {
             None,
             "[patch.crates-io]\nfoo = { path = \"/tmp/other_foo\" }\n".to_string(),
         );
-        let err = merge_patch_sections(&[a, conflict]).unwrap_err();
+        let err = merge_manifest_patches(&[a, conflict]).unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("conflicting"), "{msg}");
         assert!(msg.contains("pkg_a"), "{msg}");
@@ -1363,7 +1552,7 @@ mod tests {
     }
 
     #[test]
-    fn parse_cargo_umbrella_output_extracts_artifact_paths_and_libs() {
+    fn cargo_link_accumulator_extracts_artifact_paths_and_libs() {
         let json_stdout = concat!(
             r#"{"reason":"build-script-executed","linked_paths":["native=/opt/custom/lib","framework=/Library/Frameworks","dependency=/tmp/deps"]}"#,
             "\n",
@@ -1371,9 +1560,20 @@ mod tests {
             "\n",
             r#"{"reason":"compiler-artifact","target":{"name":"baml_native_umbrella","crate_types":["staticlib"]},"filenames":["/tmp/target/release/libbaml_native_umbrella.a"]}"#,
             "\n",
+            r#"{"reason":"build-finished","success":true}"#,
+            "\n",
         );
 
-        let extras = parse_cargo_umbrella_output(json_stdout.as_bytes(), b"").unwrap();
+        let mut acc = CargoLinkAccumulator::default();
+        let mut artifacts = Vec::new();
+        for line in json_stdout.lines() {
+            if let Some(item) = acc.feed_json_line(line) {
+                artifacts.push(item);
+            }
+        }
+        assert_eq!(artifacts, vec![(UMBRELLA_CRATE_NAME.to_string(), false)]);
+
+        let extras = acc.finish(b"", None).unwrap();
         assert_eq!(
             extras.archives,
             vec![PathBuf::from(
@@ -1412,7 +1612,8 @@ mod tests {
         )
         .unwrap();
 
-        let sdk = resolve_rust_sdk_with(Some(&standalone), None, None, None).unwrap();
+        let empty_env = ToolchainEnv::default();
+        let sdk = resolve_rust_sdk_in(&empty_env, Some(&standalone), None).unwrap();
         assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
         assert_eq!(sdk.toolchain_channel.as_deref(), Some("1.91.1"));
 
@@ -1429,7 +1630,7 @@ mod tests {
         )
         .unwrap();
 
-        let sdk = resolve_rust_sdk_with(Some(&repo), None, None, None).unwrap();
+        let sdk = resolve_rust_sdk_in(&empty_env, Some(&repo), None).unwrap();
         assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::Path(_)));
         assert_eq!(sdk.toolchain_channel.as_deref(), Some("1.98.0"));
     }
@@ -1517,7 +1718,11 @@ mod tests {
         )
         .unwrap();
 
-        let sdk = resolve_rust_sdk_with_toolchain(None, Some(&tc), None, None, None).unwrap();
+        let tc_env = ToolchainEnv {
+            toolchain_dir: Some(tc),
+            ..Default::default()
+        };
+        let sdk = resolve_rust_sdk_in(&tc_env, None, None).unwrap();
         assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
 
         let home = tmp.path().join("home");
@@ -1527,7 +1732,11 @@ mod tests {
             "[package]\nname = \"baml_native_rt\"\n",
         )
         .unwrap();
-        let sdk = resolve_rust_sdk_with_toolchain(None, None, None, Some(&home), None).unwrap();
+        let home_env = ToolchainEnv {
+            baml_home: Some(home),
+            ..Default::default()
+        };
+        let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
         assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
     }
 }

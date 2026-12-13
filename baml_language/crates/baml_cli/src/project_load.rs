@@ -1,9 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use baml_db::{
-    BAML_TOML, ProjectDatabase, SourceRoot, SourceRootKind, SourceRootSpec, discover_baml_files,
-    find_baml_project_root, project_search_dir, project_source_root, resolve_project_search_start,
+    BAML_TOML, Dependency, Name, ProjectDatabase, SourceRoot, SourceRootKind, SourceRootSpec,
+    discover_baml_files, find_baml_project_root, project_search_dir, project_source_root,
+    resolve_project_search_start,
 };
 
 use crate::reporter::Reporter;
@@ -157,10 +161,17 @@ pub(crate) fn resolve_project_sources_lenient(
             Ok((path, content))
         })
         .collect::<Result<Vec<_>>>()?;
+    let (dependencies, dep_edges) = manifest
+        .as_deref()
+        .and_then(|content| baml_db::manifest::parse(content).ok())
+        .and_then(|parsed| resolve_manifest_dependencies(&layout.root, &parsed).ok())
+        .unwrap_or_default();
     Ok(Some(ResolvedProject {
         root: layout.root,
         manifest,
         files,
+        dependencies,
+        dep_edges,
     }))
 }
 
@@ -325,11 +336,29 @@ impl LoadedProject {
     }
 }
 
+type DepEdge = (String, PathBuf);
+
+/// One resolved local path dependency package loaded from `[dependencies]`.
+#[derive(Clone)]
+pub(crate) struct ResolvedDependency {
+    /// Canonical root directory of the dependency package.
+    pub root: PathBuf,
+    /// Package self-name (from `[package].name` or directory name fallback).
+    pub package_name: String,
+    /// Raw `baml.toml` content when present.
+    pub manifest: Option<String>,
+    /// Discovered `.baml` files in discovery order.
+    pub files: Vec<(PathBuf, String)>,
+    /// Direct dependency edges `(edge_name, canonical_dep_root)`.
+    pub dep_edges: Vec<DepEdge>,
+}
+
 /// A resolved project with every source read into memory but no
 /// [`ProjectDatabase`] built yet.
 ///
 /// [`build_db_from_sources`] reuses these already-read contents instead of
 /// re-reading from disk.
+#[derive(Clone)]
 pub(crate) struct ResolvedProject {
     /// Canonical settings root: the directory holding the effective
     /// `baml.toml`, or the explicit standalone source root without a manifest.
@@ -338,6 +367,129 @@ pub(crate) struct ResolvedProject {
     pub manifest: Option<String>,
     /// Discovered `.baml` files with contents, in discovery (sorted) order.
     pub files: Vec<(PathBuf, String)>,
+    /// Transitive local path dependencies declared via `[dependencies]`.
+    pub dependencies: Vec<ResolvedDependency>,
+    /// Direct dependency edges `(edge_name, canonical_dep_root)` on the root project.
+    pub dep_edges: Vec<DepEdge>,
+}
+
+/// Recursively resolve local path `[dependencies]` declared in `root_manifest`.
+fn resolve_manifest_dependencies(
+    root_dir: &Path,
+    root_manifest: &baml_db::manifest::BamlToml,
+) -> Result<(Vec<ResolvedDependency>, Vec<DepEdge>)> {
+    if root_manifest.dependencies.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let mut visited: BTreeMap<PathBuf, ResolvedDependency> = BTreeMap::new();
+    let mut order: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![root_dir.to_path_buf()];
+
+    fn visit_dep(
+        parent_dir: &Path,
+        edge_name: &str,
+        rel_path: &str,
+        visited: &mut BTreeMap<PathBuf, ResolvedDependency>,
+        order: &mut Vec<PathBuf>,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<PathBuf> {
+        let joined = parent_dir.join(rel_path);
+        let canonical = std::fs::canonicalize(&joined).with_context(|| {
+            format!(
+                "dependency `{edge_name}` path `{rel_path}` (resolved to `{}`) does not exist",
+                joined.display()
+            )
+        })?;
+        if !canonical.is_dir() {
+            anyhow::bail!(
+                "dependency `{edge_name}` path `{}` is not a directory",
+                canonical.display()
+            );
+        }
+        if stack.contains(&canonical) {
+            anyhow::bail!(
+                "dependency cycle detected involving `{edge_name}` (`{}`)",
+                canonical.display()
+            );
+        }
+        if visited.contains_key(&canonical) {
+            return Ok(canonical);
+        }
+
+        stack.push(canonical.clone());
+
+        let toml_path = canonical.join(BAML_TOML);
+        let (manifest_raw, parsed_manifest, package_name) = if toml_path.exists() {
+            let content = std::fs::read_to_string(&toml_path)
+                .with_context(|| format!("failed to read {}", toml_path.display()))?;
+            let parsed = baml_db::manifest::parse(&content)
+                .with_context(|| format!("failed to parse {}", toml_path.display()))?;
+            let name = baml_db::manifest::package_name(&parsed, &toml_path)?;
+            baml_db::manifest::reject_stdlib_only_tables(&parsed, &toml_path)?;
+            (Some(content), Some(parsed), name)
+        } else {
+            let fallback = canonical
+                .file_name()
+                .and_then(|n| n.to_str())
+                .unwrap_or(edge_name)
+                .to_string();
+            (None, None, fallback)
+        };
+
+        let mut dep_edges = Vec::new();
+        if let Some(parsed) = &parsed_manifest {
+            for (child_edge, spec) in &parsed.dependencies {
+                let child_root =
+                    visit_dep(&canonical, child_edge, &spec.path, visited, order, stack)?;
+                dep_edges.push((child_edge.clone(), child_root));
+            }
+        }
+
+        let source_root = project_source_root(&canonical);
+        let files = discover_baml_files(&source_root)
+            .into_iter()
+            .map(|path| {
+                let content = std::fs::read_to_string(&path)
+                    .with_context(|| format!("failed to read {}", path.display()))?;
+                Ok((path, content))
+            })
+            .collect::<Result<Vec<_>>>()?;
+
+        stack.pop();
+
+        visited.insert(
+            canonical.clone(),
+            ResolvedDependency {
+                root: canonical.clone(),
+                package_name,
+                manifest: manifest_raw,
+                files,
+                dep_edges,
+            },
+        );
+        order.push(canonical.clone());
+        Ok(canonical)
+    }
+
+    let mut root_edges = Vec::new();
+    for (edge_name, spec) in &root_manifest.dependencies {
+        let dep_root = visit_dep(
+            root_dir,
+            edge_name,
+            &spec.path,
+            &mut visited,
+            &mut order,
+            &mut stack,
+        )?;
+        root_edges.push((edge_name.clone(), dep_root));
+    }
+
+    let dependencies = order
+        .into_iter()
+        .filter_map(|path| visited.remove(&path))
+        .collect();
+    Ok((dependencies, root_edges))
 }
 
 /// Resolve the project root, validate the manifest, and read every source
@@ -362,22 +514,23 @@ pub(crate) fn resolve_project_sources(from: Option<&Path>) -> Result<ResolvedPro
     // `Cargo.toml`, rather than crashing several seconds in when a packaging
     // verb tries to use the name. A manifest-less `baml_src/` project skips
     // this: `baml.toml` is opt-in.
-    let manifest = if toml_path.exists() {
+    let (manifest, dependencies, dep_edges) = if toml_path.exists() {
         let content = std::fs::read_to_string(&toml_path)
             .with_context(|| format!("failed to read {}", toml_path.display()))?;
-        let manifest = baml_db::manifest::parse(&content)
+        let parsed = baml_db::manifest::parse(&content)
             .with_context(|| format!("failed to parse {}", toml_path.display()))?;
-        baml_db::manifest::package_name(&manifest, &toml_path)?;
-        baml_db::manifest::reject_stdlib_only_tables(&manifest, &toml_path)?;
+        baml_db::manifest::package_name(&parsed, &toml_path)?;
+        baml_db::manifest::reject_stdlib_only_tables(&parsed, &toml_path)?;
         // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
         // `nmae = ...`) warns rather than silently no-ops, but a
         // forward-compatible manifest still loads.
-        for warning in baml_db::manifest::unknown_field_warnings(&manifest) {
+        for warning in baml_db::manifest::unknown_field_warnings(&parsed) {
             crate::reporter::print_warning(format_args!("{warning}"));
         }
-        Some(content)
+        let (deps, edges) = resolve_manifest_dependencies(&layout.root, &parsed)?;
+        (Some(content), deps, edges)
     } else {
-        None
+        (None, Vec::new(), Vec::new())
     };
 
     // Read sources across worker threads; `collect` on an indexed parallel
@@ -397,6 +550,8 @@ pub(crate) fn resolve_project_sources(from: Option<&Path>) -> Result<ResolvedPro
         root: layout.root,
         manifest,
         files,
+        dependencies,
+        dep_edges,
     })
 }
 
@@ -435,6 +590,71 @@ pub(crate) fn build_db_from_sources(
     {
         db.set_claimed_identity(workspace, baml_db::manifest::claimed_identity(&manifest));
     }
+    // Register transitive path dependency roots first, then wire dependency edges.
+    let mut dep_roots: BTreeMap<PathBuf, SourceRoot> = BTreeMap::new();
+    for dep in &resolved.dependencies {
+        let dep_root = db
+            .add_source_root(
+                SourceRootSpec::new(&dep.root, SourceRootKind::Dependency)
+                    .named(Name::new(&dep.package_name)),
+            )
+            .unwrap_or_else(|err| {
+                panic!(
+                    "failed to register dependency source root `{}`: {err}",
+                    dep.root.display()
+                )
+            });
+        if let Some(manifest) = dep
+            .manifest
+            .as_deref()
+            .and_then(|content| baml_db::manifest::parse(content).ok())
+        {
+            db.set_claimed_identity(dep_root, baml_db::manifest::claimed_identity(&manifest));
+        }
+        for (path, _) in &dep.files {
+            on_file(path);
+        }
+        db.add_or_update_files_in(
+            dep_root,
+            dep.files
+                .iter()
+                .map(|(path, content)| (path.as_path(), content.as_str())),
+        );
+        dep_roots.insert(dep.root.clone(), dep_root);
+    }
+    for dep in &resolved.dependencies {
+        let from_root = dep_roots[&dep.root];
+        for (edge_name, target_path) in &dep.dep_edges {
+            if let Some(&target_root) = dep_roots.get(target_path) {
+                db.add_dependency(
+                    from_root,
+                    Dependency {
+                        name: Name::new(edge_name),
+                        root: target_root,
+                    },
+                )
+                .unwrap_or_else(|err| {
+                    panic!(
+                        "failed to add dependency `{edge_name}` on `{}`: {err}",
+                        dep.package_name
+                    )
+                });
+            }
+        }
+    }
+    for (edge_name, target_path) in &resolved.dep_edges {
+        if let Some(&target_root) = dep_roots.get(target_path) {
+            db.add_dependency(
+                workspace,
+                Dependency {
+                    name: Name::new(edge_name),
+                    root: target_root,
+                },
+            )
+            .unwrap_or_else(|err| panic!("failed to add root dependency `{edge_name}`: {err}"));
+        }
+    }
+
     for (path, _) in &resolved.files {
         on_file(path);
     }

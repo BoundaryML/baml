@@ -544,8 +544,13 @@ fn emit_shim(
                 }
             }
         }
-        CallMode::GcSync => {
-            let mut prep_stmts = vec![quote! { let mut gc = __glue::enter_gc(ctx); }];
+        CallMode::GcSync | CallMode::GcAsync => {
+            let is_async = matches!(func.mode, CallMode::GcAsync);
+            let mut prep_stmts = if is_async {
+                Vec::new()
+            } else {
+                vec![quote! { let mut gc = __glue::enter_gc(ctx); }]
+            };
             let mut call_args = Vec::new();
             let mut slot = 0usize;
 
@@ -558,16 +563,23 @@ fn emit_shim(
                 slot += 1;
             }
 
-            call_args.push(quote! { &mut gc });
+            call_args.push(if is_async {
+                quote! { &mut cx }
+            } else {
+                quote! { &mut gc }
+            });
 
             // `argv` layout is `[args..., type_args...]`.
             let ty_args_base = slot + func.params.len();
             for (idx, _) in func.type_param_names.iter().enumerate() {
                 let ty_slot = ty_args_base + idx;
                 let val_ident = rust_ident(&format!("ty_val_{idx}"));
-                prep_stmts.push(quote! {
-                    let #val_ident = __glue::root_type(&gc, __glue::arg(argv, #ty_slot));
-                });
+                let root_expr = if is_async {
+                    quote! { __glue::root_type_async(&cx, __glue::arg(argv, #ty_slot)) }
+                } else {
+                    quote! { __glue::root_type(&gc, __glue::arg(argv, #ty_slot)) }
+                };
+                prep_stmts.push(quote! { let #val_ident = #root_expr; });
                 call_args.push(quote! { #val_ident });
             }
 
@@ -575,83 +587,49 @@ fn emit_shim(
                 let param_slot = slot + idx;
                 let val_ident = rust_ident(&format!("val_{idx}"));
                 let raw_expr = quote! { __glue::arg(argv, #param_slot) };
-                let conv = gc_param_conv(false, &p.ty, &raw_expr);
+                let conv = gc_param_conv(is_async, &p.ty, &raw_expr);
                 prep_stmts.push(quote! { let #val_ident = #conv; });
                 call_args.push(quote! { #val_ident });
             }
 
-            quote! {
-                #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(
-                    ctx: *mut BamlCtx,
-                    argv: *const RawVal,
-                    out: *mut RawVal,
-                ) {
-                    __glue::verify_abi_link();
-                    unsafe {
-                        __glue::catch_sync(ctx, out, || {
-                            #(#prep_stmts)*
-                            let res = #qualified_call_target(#(#call_args),*);
-                            __glue::finish_gc_sync(ctx, out, res);
-                            drop(gc);
-                        });
+            if is_async {
+                quote! {
+                    #[unsafe(no_mangle)]
+                    pub extern "C" fn #sym_ident(
+                        ctx: *mut BamlCtx,
+                        argv: *const RawVal,
+                    ) -> *mut ::core::ffi::c_void {
+                        __glue::verify_abi_link();
+                        unsafe {
+                            __glue::catch_async_start(ctx, || {
+                                __glue::spawn_gc_async(ctx, |cx| {
+                                    #(#prep_stmts)*
+                                    async move {
+                                        let mut cx = cx;
+                                        #qualified_call_target(#(#call_args),*).await
+                                    }
+                                })
+                            })
+                        }
                     }
                 }
-            }
-        }
-        CallMode::GcAsync => {
-            let mut prep_stmts = Vec::new();
-            let mut call_args = Vec::new();
-            let mut slot = 0usize;
-
-            if func.is_rust_class_self_method {
-                prep_stmts.push(quote! {
-                    let this_arc: ::std::sync::Arc<#impl_type_path> =
-                        __glue::share_rust_class(__glue::arg(argv, #slot));
-                });
-                call_args.push(quote! { &*this_arc });
-                slot += 1;
-            }
-
-            call_args.push(quote! { &mut cx });
-
-            // `argv` layout is `[args..., type_args...]`.
-            let ty_args_base = slot + func.params.len();
-            for (idx, _) in func.type_param_names.iter().enumerate() {
-                let ty_slot = ty_args_base + idx;
-                let val_ident = rust_ident(&format!("ty_val_{idx}"));
-                prep_stmts.push(quote! {
-                    let #val_ident = __glue::root_type_async(&cx, __glue::arg(argv, #ty_slot));
-                });
-                call_args.push(quote! { #val_ident });
-            }
-
-            for (idx, p) in func.params.iter().enumerate() {
-                let param_slot = slot + idx;
-                let val_ident = rust_ident(&format!("val_{idx}"));
-                let raw_expr = quote! { __glue::arg(argv, #param_slot) };
-                let conv = gc_param_conv(true, &p.ty, &raw_expr);
-                prep_stmts.push(quote! { let #val_ident = #conv; });
-                call_args.push(quote! { #val_ident });
-            }
-
-            quote! {
-                #[unsafe(no_mangle)]
-                pub extern "C" fn #sym_ident(
-                    ctx: *mut BamlCtx,
-                    argv: *const RawVal,
-                ) -> *mut ::core::ffi::c_void {
-                    __glue::verify_abi_link();
-                    unsafe {
-                        __glue::catch_async_start(ctx, || {
-                            __glue::spawn_gc_async(ctx, |cx| {
+            } else {
+                quote! {
+                    #[unsafe(no_mangle)]
+                    pub extern "C" fn #sym_ident(
+                        ctx: *mut BamlCtx,
+                        argv: *const RawVal,
+                        out: *mut RawVal,
+                    ) {
+                        __glue::verify_abi_link();
+                        unsafe {
+                            __glue::catch_sync(ctx, out, || {
                                 #(#prep_stmts)*
-                                async move {
-                                    let mut cx = cx;
-                                    #qualified_call_target(#(#call_args),*).await
-                                }
-                            })
-                        })
+                                let res = #qualified_call_target(#(#call_args),*);
+                                __glue::finish_gc_sync(ctx, out, res);
+                                drop(gc);
+                            });
+                        }
                     }
                 }
             }
@@ -683,26 +661,18 @@ fn gc_param_conv(is_async: bool, ty: &PlannedTy, raw_expr: &TokenStream) -> Toke
                 || matches!(inner.as_ref(), PlannedTy::TypeHandle | PlannedTy::Option(_))
             {
                 if matches!(inner.as_ref(), PlannedTy::TypeHandle) {
-                    if is_async {
-                        quote! {
-                            {
-                                let __raw = #raw_expr;
-                                if __raw.is_null() {
-                                    ::core::option::Option::None
-                                } else {
-                                    ::core::option::Option::Some(__glue::root_type_async(&cx, __raw))
-                                }
-                            }
-                        }
+                    let root_expr = if is_async {
+                        quote! { __glue::root_type_async(&cx, __raw) }
                     } else {
-                        quote! {
-                            {
-                                let __raw = #raw_expr;
-                                if __raw.is_null() {
-                                    ::core::option::Option::None
-                                } else {
-                                    ::core::option::Option::Some(__glue::root_type(&gc, __raw))
-                                }
+                        quote! { __glue::root_type(&gc, __raw) }
+                    };
+                    quote! {
+                        {
+                            let __raw = #raw_expr;
+                            if __raw.is_null() {
+                                ::core::option::Option::None
+                            } else {
+                                ::core::option::Option::Some(#root_expr)
                             }
                         }
                     }

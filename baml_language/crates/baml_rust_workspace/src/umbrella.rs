@@ -40,39 +40,6 @@ pub struct GeneratedUmbrellaCrate {
     pub lib_rs: String,
 }
 
-/// Extracts all `[patch.*]` sections from a `Cargo.toml` manifest string, returning
-/// `None` if no `[patch.*]` tables are present.
-pub fn extract_patch_sections(manifest_toml: &str) -> Option<String> {
-    let mut out = String::new();
-    let mut in_patch = false;
-
-    for line in manifest_toml.lines() {
-        let trimmed = line.trim();
-        if trimmed.starts_with('[') && !trimmed.starts_with("[[") {
-            let header = trimmed
-                .trim_start_matches('[')
-                .split(']')
-                .next()
-                .unwrap_or("")
-                .trim();
-            in_patch = header == "patch" || header.starts_with("patch.");
-        } else if trimmed.starts_with("[[") {
-            in_patch = false;
-        }
-        if in_patch {
-            out.push_str(line);
-            out.push('\n');
-        }
-    }
-
-    let trimmed = out.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(format!("{trimmed}\n"))
-    }
-}
-
 /// Renders the umbrella crate's `Cargo.toml` and `src/lib.rs` in memory.
 pub fn render_umbrella_crate(spec: &UmbrellaCrateSpec) -> GeneratedUmbrellaCrate {
     let mut cargo_toml = format!(

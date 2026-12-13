@@ -203,6 +203,19 @@ impl From<cranelift_module::ModuleError> for CompileError {
     }
 }
 
+/// Fast reachability query returning all non-stdlib (user/dependency) BEP-092
+/// Rust crate targets reachable from `roots`, without running Cranelift codegen.
+pub fn reachable_user_rust_crates(
+    program: &LinkedMirProgram,
+    roots: &CompileRoots,
+) -> Vec<NeededRustCrate> {
+    reach::analyze(program, roots)
+        .needed_rust_crate_targets
+        .into_iter()
+        .filter(|c| !c.is_stdlib)
+        .collect()
+}
+
 /// Pure AOT codegen: compiles a [`LinkedMirProgram`] into in-memory relocatable
 /// `.o` object bytes using Model B1 parallel Cranelift compilation.
 pub fn compile(

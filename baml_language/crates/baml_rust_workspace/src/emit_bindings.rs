@@ -12,6 +12,7 @@ use quote::quote;
 
 use crate::{
     CodegenOptions,
+    emit_common::{common_allow_attr, rt_reexport_names, tokio_reexport_names},
     ident::{format_rust, rust_ident},
     plan::{
         CallMode, CratePlan, PlannedRustFn, PlannedTypeDef, RustWorkspacePlan, ThrowsPlan,
@@ -113,13 +114,7 @@ pub(crate) fn compute_root_claimed(
 ) -> BTreeSet<String> {
     let mut claimed = BTreeSet::new();
     for def in plan.common_types.values() {
-        let path = match def {
-            PlannedTypeDef::Class { path, .. }
-            | PlannedTypeDef::Enum { path, .. }
-            | PlannedTypeDef::LiteralEnum { path, .. }
-            | PlannedTypeDef::LiteralUnit { path, .. }
-            | PlannedTypeDef::ConcreteUnion { path, .. } => path,
-        };
+        let path = def.path();
         if let Some(first) = path.modules.first() {
             claimed.insert(first.clone());
         } else {
@@ -174,13 +169,7 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
 
     // 1. Register every item from `common_bindings`.
     for def in plan.common_types.values() {
-        let path = match def {
-            PlannedTypeDef::Class { path, .. }
-            | PlannedTypeDef::Enum { path, .. }
-            | PlannedTypeDef::LiteralEnum { path, .. }
-            | PlannedTypeDef::LiteralUnit { path, .. }
-            | PlannedTypeDef::ConcreteUnion { path, .. } => path,
-        };
+        let path = def.path();
         root_node.insert_common_item(&path.modules, &path.name);
     }
 
@@ -221,104 +210,28 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
         &root_node,
     );
 
-    let common_reexport_names: &[&str] = if plan.is_stdlib {
-        &[
-            "Any",
-            "Array",
-            "ArrayBuilder",
-            "AsyncCx",
-            "AsyncGc",
-            "AsyncGcThrow",
-            "AsyncPanic",
-            "AsyncRoot",
-            "AsyncThrown",
-            "AsyncType",
-            "BigInt",
-            "Bigint",
-            "Bytes",
-            "BytesLease",
-            "FromBaml",
-            "Func",
-            "Gc",
-            "GcThrow",
-            "Map",
-            "MapBuilder",
-            "OwnedPanic",
-            "OwnedThrow",
-            "Panic",
-            "Ref",
-            "Root",
-            "RustClassBacking",
-            "SmallStr",
-            "Str",
-            "Thrown",
-            "ToBaml",
-            "Type",
-            "ValueKind",
-        ]
-    } else {
-        &[
-            "Any",
-            "Array",
-            "ArrayBuilder",
-            "AsyncCx",
-            "AsyncGc",
-            "AsyncGcThrow",
-            "AsyncPanic",
-            "AsyncRoot",
-            "AsyncThrown",
-            "AsyncType",
-            "BigInt",
-            "Bigint",
-            "BlockingPool",
-            "BlockingTask",
-            "Bytes",
-            "BytesLease",
-            "Call0Error",
-            "Call0Future",
-            "CancelFlag",
-            "FromBaml",
-            "Func",
-            "Gc",
-            "GcThrow",
-            "Json",
-            "Map",
-            "MapBuilder",
-            "OwnedPanic",
-            "OwnedThrow",
-            "Panic",
-            "Ref",
-            "Root",
-            "RustClassBacking",
-            "Str",
-            "StrLease",
-            "Thrown",
-            "ToBaml",
-            "Type",
-            "TypeKind",
-            "ValueKind",
-            "is_cancelled",
-            "spawn_blocking",
-            "spawn_blocking_cancellable",
-        ]
-    };
+    let mut common_reexport_names: Vec<&str> = rt_reexport_names(plan.is_stdlib).to_vec();
+    common_reexport_names.extend_from_slice(&[
+        "AsyncGcThrow",
+        "AsyncPanic",
+        "GcThrow",
+        "OwnedPanic",
+        "OwnedThrow",
+        "Panic",
+    ]);
+    common_reexport_names.sort_unstable();
     let common_reexports: Vec<proc_macro2::Ident> = common_reexport_names
+        .into_iter()
+        .filter(|name| !root_claimed.contains(*name))
+        .map(rust_ident)
+        .collect();
+
+    let tokio_reexports: Vec<proc_macro2::Ident> = tokio_reexport_names()
         .iter()
         .copied()
         .filter(|name| !root_claimed.contains(*name))
         .map(rust_ident)
         .collect();
-
-    let tokio_reexports: Vec<proc_macro2::Ident> = [
-        "TokioBridge",
-        "TokioTask",
-        "tokio_spawn",
-        "tokio_spawn_blocking",
-    ]
-    .into_iter()
-    .filter(|name| !root_claimed.contains(*name))
-    .map(rust_ident)
-    .collect();
     let tokio_reexport_stmt = (!plan.is_stdlib && !tokio_reexports.is_empty()).then(|| {
         quote! {
             #[cfg(feature = "tokio")]
@@ -326,35 +239,7 @@ pub(crate) fn emit_bindings_lib_rs_with_roots(
         }
     });
 
-    let allow_attr = if allow_workspace_lints {
-        quote! {
-            #![allow(
-                non_snake_case,
-                non_camel_case_types,
-                dead_code,
-                unused_imports,
-                unused_variables,
-                unused_unsafe,
-                unsafe_code,
-                unreachable_pub,
-                clippy::all,
-                clippy::pedantic,
-                clippy::empty_structs_with_brackets,
-                clippy::redundant_clone
-            )]
-        }
-    } else {
-        quote! {
-            #![allow(
-                non_snake_case,
-                non_camel_case_types,
-                dead_code,
-                unused_imports,
-                unused_unsafe,
-                clippy::all
-            )]
-        }
-    };
+    let allow_attr = common_allow_attr(allow_workspace_lints);
 
     let tokens = quote! {
         #allow_attr
@@ -582,200 +467,159 @@ fn render_error_enum(
     };
 
     let enum_ident = rust_ident(enum_name);
+    let is_gc = func.mode.is_gc();
+    let is_gc_async = matches!(func.mode, CallMode::GcAsync);
 
-    match func.mode {
-        CallMode::GcSync => {
-            let mut variant_defs: Vec<TokenStream> = Vec::new();
-            let mut from_impls: Vec<TokenStream> = Vec::new();
-            let mut thrown_arms: Vec<TokenStream> = Vec::new();
+    let (enum_ty_def, from_generics, enum_ty_ref, dynamic_ty, panic_ty) = match func.mode {
+        CallMode::GcSync => (
+            quote! { #enum_ident<'s> },
+            quote! { <'s> },
+            quote! { #enum_ident<'s> },
+            (*has_dynamic).then(|| quote! { ::baml_native_rt::Thrown<'s> }),
+            quote! { #crate_root::Panic<'s> },
+        ),
+        CallMode::GcAsync => (
+            quote! { #enum_ident<'s> },
+            quote! { <'s> },
+            quote! { #enum_ident<'s> },
+            (*has_dynamic).then(|| quote! { ::baml_native_rt::AsyncThrown<'s> }),
+            quote! { #crate_root::AsyncPanic<'s> },
+        ),
+        CallMode::OwnedSync { .. } | CallMode::OwnedAsync => (
+            quote! { #enum_ident },
+            quote! {},
+            quote! { #enum_ident },
+            None,
+            quote! { #crate_root::OwnedPanic },
+        ),
+    };
 
-            for v in variants {
-                let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_rooted_ty(crate_root, style, &v.ty);
-                variant_defs.push(quote! { #v_ident(#v_ty) });
-                from_impls.push(quote! {
-                    impl<'s> ::core::convert::From<#v_ty> for #enum_ident<'s> {
-                        fn from(err: #v_ty) -> Self {
-                            Self::#v_ident(err)
-                        }
-                    }
-                });
-                thrown_arms.push(quote! {
+    let mut variant_defs: Vec<TokenStream> = Vec::new();
+    let mut from_impls: Vec<TokenStream> = Vec::new();
+    let mut thrown_arms: Vec<TokenStream> = Vec::new();
+
+    let push_from = |from_impls: &mut Vec<TokenStream>,
+                     v_ident: &proc_macro2::Ident,
+                     v_ty: &TokenStream,
+                     param_name: &TokenStream| {
+        from_impls.push(quote! {
+            impl #from_generics ::core::convert::From<#v_ty> for #enum_ty_ref {
+                fn from(#param_name: #v_ty) -> Self {
+                    Self::#v_ident(#param_name)
+                }
+            }
+        });
+    };
+
+    for v in variants {
+        let v_ident = rust_ident(&v.variant_name);
+        let (v_ty, arm) = match func.mode {
+            CallMode::GcSync => (
+                render_rooted_ty(crate_root, style, &v.ty),
+                quote! {
                     Self::#v_ident(err) => (unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) }, false)
-                });
-            }
-            if *has_dynamic {
-                variant_defs.push(quote! { Dynamic(::baml_native_rt::Thrown<'s>) });
-                from_impls.push(quote! {
-                    impl<'s> ::core::convert::From<::baml_native_rt::Thrown<'s>> for #enum_ident<'s> {
-                        fn from(err: ::baml_native_rt::Thrown<'s>) -> Self {
-                            Self::Dynamic(err)
-                        }
-                    }
-                });
-                thrown_arms.push(quote! {
-                    Self::Dynamic(err) => unsafe { ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(err, ctx) }
-                });
-            }
-            variant_defs.push(quote! { Panic(#crate_root::Panic<'s>) });
-            from_impls.push(quote! {
-                impl<'s> ::core::convert::From<#crate_root::Panic<'s>> for #enum_ident<'s> {
-                    fn from(panic: #crate_root::Panic<'s>) -> Self {
-                        Self::Panic(panic)
-                    }
-                }
-            });
-            thrown_arms.push(quote! {
-                Self::Panic(panic) => unsafe { ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx) }
-            });
-
-            Some(quote! {
-                #[derive(Debug)]
-                pub enum #enum_ident<'s> {
-                    #(#variant_defs,)*
-                }
-                #(#from_impls)*
-
-                unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for #enum_ident<'_> {
-                    unsafe fn into_thrown_raw(
-                        self,
-                        ctx: *mut ::baml_native_rt::BamlCtx,
-                    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                        match self {
-                            #(#thrown_arms,)*
-                        }
-                    }
-                }
-            })
-        }
-        CallMode::GcAsync => {
-            let mut variant_defs: Vec<TokenStream> = Vec::new();
-            let mut from_impls: Vec<TokenStream> = Vec::new();
-            let mut thrown_arms: Vec<TokenStream> = Vec::new();
-
-            for v in variants {
-                let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_async_rooted_ty(crate_root, style, &v.ty);
-                variant_defs.push(quote! { #v_ident(#v_ty) });
-                from_impls.push(quote! {
-                    impl<'s> ::core::convert::From<#v_ty> for #enum_ident<'s> {
-                        fn from(err: #v_ty) -> Self {
-                            Self::#v_ident(err)
-                        }
-                    }
-                });
-                thrown_arms.push(quote! {
+                },
+            ),
+            CallMode::GcAsync => (
+                render_async_rooted_ty(crate_root, style, &v.ty),
+                quote! {
                     Self::#v_ident(err) => (
                         unsafe { ::baml_native_rt::__glue::__AsyncToRawVal::async_to_raw(err, ctx, op_ptr) },
                         false,
                     )
-                });
-            }
-            if *has_dynamic {
-                variant_defs.push(quote! { Dynamic(::baml_native_rt::AsyncThrown<'s>) });
-                from_impls.push(quote! {
-                    impl<'s> ::core::convert::From<::baml_native_rt::AsyncThrown<'s>> for #enum_ident<'s> {
-                        fn from(err: ::baml_native_rt::AsyncThrown<'s>) -> Self {
-                            Self::Dynamic(err)
-                        }
-                    }
-                });
-                thrown_arms.push(quote! {
-                    Self::Dynamic(err) => unsafe {
-                        ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(err, ctx, op_ptr)
-                    }
-                });
-            }
-            variant_defs.push(quote! { Panic(#crate_root::AsyncPanic<'s>) });
-            from_impls.push(quote! {
-                impl<'s> ::core::convert::From<#crate_root::AsyncPanic<'s>> for #enum_ident<'s> {
-                    fn from(panic: #crate_root::AsyncPanic<'s>) -> Self {
-                        Self::Panic(panic)
-                    }
-                }
-            });
-            thrown_arms.push(quote! {
-                Self::Panic(panic) => unsafe {
-                    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(panic, ctx, op_ptr)
-                }
-            });
-
-            Some(quote! {
-                #[derive(Debug)]
-                pub enum #enum_ident<'s> {
-                    #(#variant_defs,)*
-                }
-                #(#from_impls)*
-
-                unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for #enum_ident<'_> {
-                    unsafe fn async_into_thrown_raw(
-                        self,
-                        ctx: *mut ::baml_native_rt::BamlCtx,
-                        op_ptr: *mut ::core::ffi::c_void,
-                    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                        match self {
-                            #(#thrown_arms,)*
-                        }
-                    }
-                }
-            })
-        }
-        CallMode::OwnedSync { .. } | CallMode::OwnedAsync => {
-            let mut variant_defs: Vec<TokenStream> = Vec::new();
-            let mut from_impls: Vec<TokenStream> = Vec::new();
-            let mut thrown_arms: Vec<TokenStream> = Vec::new();
-
-            for v in variants {
-                let v_ident = rust_ident(&v.variant_name);
-                let v_ty = render_owned_ty(crate_root, style, RustClassRender::Forbidden, &v.ty);
+                },
+            ),
+            CallMode::OwnedSync { .. } | CallMode::OwnedAsync => {
                 let to_raw = render_to_raw_expr(
                     &v.ty,
                     MarshalContext::PlainCommon,
                     &quote! { ctx },
                     &quote! { err },
                 );
-                variant_defs.push(quote! { #v_ident(#v_ty) });
-                from_impls.push(quote! {
-                    impl ::core::convert::From<#v_ty> for #enum_ident {
-                        fn from(err: #v_ty) -> Self {
-                            Self::#v_ident(err)
-                        }
-                    }
-                });
-                thrown_arms.push(quote! {
-                    Self::#v_ident(err) => (#to_raw, false)
-                });
+                (
+                    render_owned_ty(crate_root, style, RustClassRender::Forbidden, &v.ty),
+                    quote! { Self::#v_ident(err) => (#to_raw, false) },
+                )
             }
-            variant_defs.push(quote! { Panic(#crate_root::OwnedPanic) });
-            from_impls.push(quote! {
-                impl ::core::convert::From<#crate_root::OwnedPanic> for #enum_ident {
-                    fn from(panic: #crate_root::OwnedPanic) -> Self {
-                        Self::Panic(panic)
-                    }
-                }
-            });
-            thrown_arms.push(quote! {
-                Self::Panic(panic) => unsafe { ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx) }
-            });
-
-            Some(quote! {
-                #[derive(Debug)]
-                pub enum #enum_ident {
-                    #(#variant_defs,)*
-                }
-                #(#from_impls)*
-
-                unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for #enum_ident {
-                    unsafe fn into_thrown_raw(
-                        self,
-                        ctx: *mut ::baml_native_rt::BamlCtx,
-                    ) -> (::baml_native_rt::__glue::RawVal, bool) {
-                        match self {
-                            #(#thrown_arms,)*
-                        }
-                    }
-                }
-            })
-        }
+        };
+        variant_defs.push(quote! { #v_ident(#v_ty) });
+        push_from(&mut from_impls, &v_ident, &v_ty, &quote! { err });
+        thrown_arms.push(arm);
     }
+
+    if let Some(dyn_ty) = dynamic_ty {
+        let dyn_ident = rust_ident("Dynamic");
+        variant_defs.push(quote! { Dynamic(#dyn_ty) });
+        push_from(&mut from_impls, &dyn_ident, &dyn_ty, &quote! { err });
+        thrown_arms.push(if is_gc_async {
+            quote! {
+                Self::Dynamic(err) => unsafe {
+                    ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(err, ctx, op_ptr)
+                }
+            }
+        } else {
+            quote! {
+                Self::Dynamic(err) => unsafe { ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(err, ctx) }
+            }
+        });
+    }
+
+    let panic_ident = rust_ident("Panic");
+    variant_defs.push(quote! { Panic(#panic_ty) });
+    push_from(&mut from_impls, &panic_ident, &panic_ty, &quote! { panic });
+    thrown_arms.push(if is_gc_async {
+        quote! {
+            Self::Panic(panic) => unsafe {
+                ::baml_native_rt::__glue::__AsyncIntoThrownRawVal::async_into_thrown_raw(panic, ctx, op_ptr)
+            }
+        }
+    } else {
+        quote! {
+            Self::Panic(panic) => unsafe { ::baml_native_rt::__glue::__IntoThrownRawVal::into_thrown_raw(panic, ctx) }
+        }
+    });
+
+    let into_thrown_impl = if is_gc_async {
+        quote! {
+            unsafe impl ::baml_native_rt::__glue::__AsyncIntoThrownRawVal for #enum_ident<'_> {
+                unsafe fn async_into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                    op_ptr: *mut ::core::ffi::c_void,
+                ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
+        }
+    } else {
+        let impl_target = if is_gc {
+            quote! { #enum_ident<'_> }
+        } else {
+            quote! { #enum_ident }
+        };
+        quote! {
+            unsafe impl ::baml_native_rt::__glue::__IntoThrownRawVal for #impl_target {
+                unsafe fn into_thrown_raw(
+                    self,
+                    ctx: *mut ::baml_native_rt::BamlCtx,
+                ) -> (::baml_native_rt::__glue::RawVal, bool) {
+                    match self {
+                        #(#thrown_arms,)*
+                    }
+                }
+            }
+        }
+    };
+
+    Some(quote! {
+        #[derive(Debug)]
+        pub enum #enum_ty_def {
+            #(#variant_defs,)*
+        }
+        #(#from_impls)*
+
+        #into_thrown_impl
+    })
 }

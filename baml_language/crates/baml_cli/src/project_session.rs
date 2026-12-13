@@ -58,6 +58,8 @@ impl ProjectSession {
                         root,
                         manifest: None,
                         files: Vec::new(),
+                        dependencies: Vec::new(),
+                        dep_edges: Vec::new(),
                     },
                     db,
                     package,

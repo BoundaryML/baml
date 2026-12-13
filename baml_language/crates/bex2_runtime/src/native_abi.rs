@@ -12,20 +12,21 @@ use std::{
 
 use baml_type::RealizedTy;
 use bex2_abi::{
-    OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE, WellKnownClass,
-    array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
+    FUTURE_PENDING, OSWorker, OSWorkerHeader, RtPanic, StaticRuntimeTables, TAG_OBJ_TYPE,
+    WellKnownClass, array_storage_data_ptr, instance_slots_ptr, register_async_op_root_visitor,
     rust_instance_to_value, value_as_raw_ptr,
 };
 use bex2_heap::RootVisitor;
 use bex2_heap_types::{
-    ArrayObject, BytesObject, ClassObject, EnumObject, FUTURE_CANCELLED, FUTURE_ERROR,
-    FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout, RustInstanceData,
-    RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
+    ArrayObject, BytesObject, ClassObject, ClosureObject, EnumObject, FUTURE_CANCELLED,
+    FUTURE_ERROR, FUTURE_READY, FutureObject, MapObject, Object, ObjectHeader, ObjectLayout,
+    RustInstanceData, RustPayloadVTable, ThinArc, ThinPtr, TypeHead, TypeObject, Value,
 };
 use bex2_scheduler::{
     BexTask, IoPollerOps, NativeAsyncOps, NetWaitOps, Scheduler, SchedulerWakeGate,
-    get_or_init_io_poller, io_poller_state, register_io_poller_raw, register_native_async_ops,
-    register_net_wait_ops,
+    alloc_rust_task_closure, future_mark_observed, future_status, get_or_init_io_poller,
+    io_poller_state, register_io_poller_raw, register_native_async_ops, register_net_wait_ops,
+    task_await_future,
 };
 
 use crate::static_materialize::{
@@ -224,38 +225,7 @@ pub unsafe extern "C" fn baml_native_rt_bytes_set(
     idx: usize,
     byte: u8,
 ) -> u8 {
-    let w = unsafe { &mut *worker };
-    let val = w.get_root(bytes_slot);
-    if unsafe { raw_value_layout(val) } != Some(ObjectLayout::Bytes) {
-        return 0;
-    }
-    let obj = unsafe { crate::ops::lock_container_rooted::<BytesObject>(w, bytes_slot) };
-    #[allow(clippy::cast_possible_truncation)]
-    let len = unsafe { (*obj).len as usize };
-    if idx >= len {
-        unsafe { crate::ops::unlock_container(obj) };
-        return 0;
-    }
-    let mut old_arc: Option<ThinArc<[u8]>> = None;
-    let obj_ref = unsafe { &*obj };
-    if unsafe { obj_ref.is_unique_locked() } {
-        obj_ref.as_atomic_slice()[idx].store(byte, Ordering::Release);
-    } else {
-        let mut owned = crate::ops::copy_atomic_bytes(obj_ref.as_atomic_slice());
-        owned[idx] = byte;
-        let new_arc = ThinArc::<[u8]>::from(owned.as_slice());
-        old_arc = unsafe { obj_ref.swap_arc_locked(new_arc) };
-    }
-    unsafe { crate::ops::unlock_container(obj) };
-    if let Some(old) = old_arc {
-        w.heap().retire_cow_bytes(old);
-        if w.heap().should_collect_for_external() {
-            w.collect_minor(0);
-        } else {
-            w.poll_safepoint();
-        }
-    }
-    1
+    unsafe { baml_native_rt_bytes_write_at(worker, bytes_slot, idx, &raw const byte, 1) }
 }
 
 #[unsafe(no_mangle)]
@@ -1515,15 +1485,98 @@ pub unsafe extern "C" fn baml_native_rt_type_map_kv(
     1
 }
 
+struct Call0WakeCallback {
+    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    ctx: *mut c_void,
+}
+
+unsafe impl Send for Call0WakeCallback {}
+unsafe impl Sync for Call0WakeCallback {}
+
+impl Call0WakeCallback {
+    fn wake(&self) {
+        if let Some(f) = self.wake_fn {
+            unsafe { f(self.ctx) };
+        }
+    }
+}
+
+impl Drop for Call0WakeCallback {
+    fn drop(&mut self) {
+        if let Some(f) = self.drop_fn {
+            unsafe { f(self.ctx) };
+        }
+    }
+}
+
+/// Shielded watcher task that parks on a `call0` child `FutureObject` via
+/// `task_await_future` and fires the Rust `Waker` callback once it settles.
+unsafe extern "C" fn call0_watcher_trampoline(
+    worker: *mut OSWorker,
+    args: *const Value,
+    arg_count: usize,
+    out: *mut Value,
+) -> *mut OSWorker {
+    if arg_count == 0 || args.is_null() {
+        return worker;
+    }
+    let clo_val = unsafe { *args };
+    if unsafe { raw_value_layout(clo_val) } != Some(ObjectLayout::Closure) {
+        return worker;
+    }
+    let clo = unsafe {
+        ThinPtr::<ClosureObject>::from_addr(NonNull::new_unchecked(
+            value_as_raw_ptr(clo_val).cast(),
+        ))
+    };
+    let clo_ref = unsafe { clo.as_ref() };
+    let captures = clo_ref.captures();
+    if captures.len() < 3 {
+        return worker;
+    }
+    let child_cell = unsafe { captures[1].cell };
+    let child_fut = unsafe { child_cell.as_ref() }.value.get_relaxed();
+    let cb_cell = unsafe { captures[2].cell };
+    let cb_addr = unsafe { cb_cell.as_ref() }
+        .value
+        .get_relaxed()
+        .as_int()
+        .unwrap_or(0);
+    let (w_next, _res) = unsafe { task_await_future(worker, child_fut, true) };
+    if unsafe { (*w_next).has_exception() } {
+        unsafe { (*w_next).clear_exception() };
+    }
+    if cb_addr != 0 {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let cb = unsafe { Box::from_raw(cb_addr as usize as *mut Call0WakeCallback) };
+        cb.wake();
+        drop(cb);
+    }
+    if !out.is_null() {
+        unsafe { *out = Value::NULL };
+    }
+    w_next
+}
+
 /// Spawns a 0-arg BAML callable rooted at `func_slot` inside `op_ptr`, storing
-/// the resulting `FutureObject` in `op_ptr.roots` and writing its slot to `out_fut_slot`.
+/// the resulting `FutureObject` in `op_ptr.roots`, writing its slot to `out_fut_slot`,
+/// and wiring event-driven wakeup via `(wake_fn, drop_fn, wake_ctx)` when it settles.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn baml_native_rt_call0_start(
     worker: *mut OSWorker,
     op_ptr: *mut c_void,
     func_slot: u32,
     out_fut_slot: *mut u32,
+    wake_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    drop_fn: Option<unsafe extern "C" fn(*mut c_void)>,
+    wake_ctx: *mut c_void,
 ) -> u8 {
+    let cb = Call0WakeCallback {
+        wake_fn,
+        drop_fn,
+        ctx: wake_ctx,
+    };
     if worker.is_null() || op_ptr.is_null() {
         return 0;
     }
@@ -1544,6 +1597,46 @@ pub unsafe extern "C" fn baml_native_rt_call0_start(
     op.roots.push(fut_val);
     if !out_fut_slot.is_null() {
         unsafe { *out_fut_slot = slot };
+    }
+    let fut_ptr = value_as_raw_ptr(fut_val).cast::<FutureObject>();
+    if unsafe { future_status(fut_ptr) } != FUTURE_PENDING {
+        cb.wake();
+        return 1;
+    }
+    if cb.wake_fn.is_none() {
+        return 1;
+    }
+
+    let cb_ptr = Box::into_raw(Box::new(cb));
+    #[allow(clippy::cast_possible_wrap)]
+    let watcher_clo = alloc_rust_task_closure(
+        w,
+        call0_watcher_trampoline,
+        &[op.roots[slot as usize], Value::int(cb_ptr as usize as i64)],
+    );
+    // Detach watcher from parent cancellation so it always outlives cancellation long enough
+    // to observe child settlement and fire the Rust `Waker` callback without leaking `cb`.
+    let parent = w.ext.current_task.cast::<BexTask>();
+    let prev_shielded = if !parent.is_null() {
+        let prev = unsafe { (*parent).shielded_depth };
+        unsafe { (*parent).shielded_depth = prev.saturating_add(1) };
+        prev
+    } else {
+        0
+    };
+    let watcher_fut = unsafe { (*sched_ptr).spawn_closure_direct(w, watcher_clo, Value::NULL) };
+    if !parent.is_null() {
+        unsafe { (*parent).shielded_depth = prev_shielded };
+    }
+    if unsafe { raw_value_layout(watcher_fut) } != Some(ObjectLayout::Future) {
+        let _cb = unsafe { Box::from_raw(cb_ptr) };
+        let live_child = op.roots[slot as usize];
+        if unsafe { raw_value_layout(live_child) } == Some(ObjectLayout::Future) {
+            let child_ptr = value_as_raw_ptr(live_child).cast::<FutureObject>();
+            unsafe { (*sched_ptr).cancel_future(child_ptr) };
+        }
+        w.clear_exception();
+        return 0;
     }
     1
 }
@@ -1567,9 +1660,10 @@ pub unsafe extern "C" fn baml_native_rt_call_try_poll(
         return 3;
     }
     let fut = unsafe { &*value_as_raw_ptr(fut_val).cast::<FutureObject>() };
-    let state = fut.state.load(Ordering::Acquire);
+    let state = unsafe { future_status(fut) };
     match state {
-        FUTURE_READY => {
+        FUTURE_READY | FUTURE_ERROR => {
+            unsafe { future_mark_observed(fut) };
             let val = fut.value.get_relaxed();
             let slot =
                 u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
@@ -1577,19 +1671,12 @@ pub unsafe extern "C" fn baml_native_rt_call_try_poll(
             if !out_result_slot.is_null() {
                 unsafe { *out_result_slot = slot };
             }
-            1
+            if state == FUTURE_READY { 1 } else { 2 }
         }
-        FUTURE_ERROR => {
-            let val = fut.value.get_relaxed();
-            let slot =
-                u32::try_from(op.roots.len()).expect("AsyncRootTable slot overflow (> u32::MAX)");
-            op.roots.push(val);
-            if !out_result_slot.is_null() {
-                unsafe { *out_result_slot = slot };
-            }
-            2
+        FUTURE_CANCELLED => {
+            unsafe { future_mark_observed(fut) };
+            3
         }
-        FUTURE_CANCELLED => 3,
         _ => 0,
     }
 }

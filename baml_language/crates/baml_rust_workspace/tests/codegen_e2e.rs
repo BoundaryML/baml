@@ -1143,9 +1143,7 @@ fn generated_files_are_deterministic_and_snapshot_clean() {
 
 #[test]
 fn bep092_ergonomics_pruning_sdk_symlink_and_umbrella_cargo_checks() {
-    use baml_rust_workspace::{
-        UmbrellaCrateSpec, UmbrellaDep, extract_patch_sections, generate_umbrella_crate,
-    };
+    use baml_rust_workspace::{UmbrellaCrateSpec, UmbrellaDep, generate_umbrella_crate};
 
     // Build a `baml` prelude meta with:
     // - `baml.panics.DivisionByZero` (is_panic = true -> MUST be kept)
@@ -1497,12 +1495,8 @@ impl baml_bindings::Functions for Functions {
     fs::write(native_dir.join("crates/default/src/lib.rs"), real_impl).unwrap();
     run_cargo_check_offline(&native_dir);
 
-    // 5. Verify umbrella crate generation + `[patch.*]` extraction!
-    let sample_manifest =
-        "[workspace]\nmembers = [\"crates/*\"]\n\n[patch.crates-io]\nfoo = { path = \"../foo\" }\n";
-    let patches = extract_patch_sections(sample_manifest).expect("patch extracted");
-    assert!(patches.contains("[patch.crates-io]"));
-    assert!(patches.contains("foo = { path = \"../foo\" }"));
+    // 5. Verify umbrella crate generation + `[patch.*]` forwarding!
+    let patches = "[patch.crates-io]\nfoo = { path = \"../foo\" }\n".to_string();
 
     let umbrella_dir = tmp.path().join("umbrella");
     let spec = UmbrellaCrateSpec {

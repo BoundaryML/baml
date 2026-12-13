@@ -293,11 +293,11 @@ pub(crate) fn render_marker_ty(
     }
 }
 
-/// Render a [`PlannedTy`] in its **sync rooted (`'s`)** form for sync `//rust:gc` parameters & returns.
-pub(crate) fn render_rooted_ty(
+fn render_rooted_ty_inner(
     root: &TokenStream,
     style: RenderStyle<'_>,
     ty: &PlannedTy,
+    is_async: bool,
 ) -> TokenStream {
     match ty {
         PlannedTy::Int => quote! { i64 },
@@ -309,19 +309,28 @@ pub(crate) fn render_rooted_ty(
         | PlannedTy::LiteralEnum(path)
         | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
         PlannedTy::TypeHandle => {
-            let ty_t = rt_ty(root, style, "Type");
+            let ty_t = rt_ty(root, style, if is_async { "AsyncType" } else { "Type" });
             quote! { #ty_t<'s> }
         }
         PlannedTy::Option(inner) => {
-            let inner_rooted = render_rooted_ty(root, style, inner);
+            let inner_rooted = render_rooted_ty_inner(root, style, inner, is_async);
             quote! { ::core::option::Option<#inner_rooted> }
         }
         other => {
-            let root_t = rt_ty(root, style, "Root");
+            let root_t = rt_ty(root, style, if is_async { "AsyncRoot" } else { "Root" });
             let marker = render_marker_ty(root, style, other);
             quote! { #root_t<'s, #marker> }
         }
     }
+}
+
+/// Render a [`PlannedTy`] in its **sync rooted (`'s`)** form for sync `//rust:gc` parameters & returns.
+pub(crate) fn render_rooted_ty(
+    root: &TokenStream,
+    style: RenderStyle<'_>,
+    ty: &PlannedTy,
+) -> TokenStream {
+    render_rooted_ty_inner(root, style, ty, false)
 }
 
 /// Render a [`PlannedTy`] in its **async rooted (`'s`)** form (`AsyncRoot`/`AsyncType`)
@@ -331,29 +340,7 @@ pub(crate) fn render_async_rooted_ty(
     style: RenderStyle<'_>,
     ty: &PlannedTy,
 ) -> TokenStream {
-    match ty {
-        PlannedTy::Int => quote! { i64 },
-        PlannedTy::Float => quote! { f64 },
-        PlannedTy::Bool => quote! { bool },
-        PlannedTy::Null => quote! { () },
-        PlannedTy::Never => quote! { ::core::convert::Infallible },
-        PlannedTy::Enum { path, .. }
-        | PlannedTy::LiteralEnum(path)
-        | PlannedTy::LiteralUnit(path) => render_type_path(root, path),
-        PlannedTy::TypeHandle => {
-            let ty_t = rt_ty(root, style, "AsyncType");
-            quote! { #ty_t<'s> }
-        }
-        PlannedTy::Option(inner) => {
-            let inner_rooted = render_async_rooted_ty(root, style, inner);
-            quote! { ::core::option::Option<#inner_rooted> }
-        }
-        other => {
-            let root_t = rt_ty(root, style, "AsyncRoot");
-            let marker = render_marker_ty(root, style, other);
-            quote! { #root_t<'s, #marker> }
-        }
-    }
+    render_rooted_ty_inner(root, style, ty, true)
 }
 
 /// Render the full Rust method signature (params + return type) for a [`PlannedRustFn`].

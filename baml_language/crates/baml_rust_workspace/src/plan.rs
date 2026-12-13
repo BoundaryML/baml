@@ -286,6 +286,18 @@ pub enum PlannedTypeDef {
     },
 }
 
+impl PlannedTypeDef {
+    pub const fn path(&self) -> &TypePath {
+        match self {
+            Self::Class { path, .. }
+            | Self::Enum { path, .. }
+            | Self::LiteralEnum { path, .. }
+            | Self::LiteralUnit { path, .. }
+            | Self::ConcreteUnion { path, .. } => path,
+        }
+    }
+}
+
 /// One variant of the generated `Panic<'s>` / `OwnedPanic` enums.
 #[derive(Debug, Clone)]
 pub struct PanicVariantPlan {
@@ -777,50 +789,35 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn is_baml_json_type_def_ref(&self, imp_ref: &TypeDefRef) -> bool {
-        let wire = &imp_ref.0;
-        if wire.name().as_str() != "json" {
-            return false;
-        }
-        let ns = wire.namespace();
-        let ns_ok = ns.is_empty() || (ns.len() == 1 && ns[0].as_str() == "json");
-        if !ns_ok {
-            return false;
-        }
-        let slot = *wire.key();
-        if slot == DepSlot::SELF {
-            return self.pkg_name == "baml";
-        }
-        let Some(dep_idx) = (slot.0 as usize).checked_sub(1) else {
-            return false;
-        };
+    fn is_baml_dep(&self, dep_idx: usize) -> bool {
         self.bcu.dependencies.get(dep_idx).is_some_and(|loc| {
             matches!(loc, Locator::Prelude(LangPackage::Baml))
                 || dep_package_name(loc, self.dep_metas[dep_idx]) == "baml"
         })
     }
 
+    fn is_baml_json_type_def_ref(&self, imp_ref: &TypeDefRef) -> bool {
+        let wire = &imp_ref.0;
+        if !is_json_wire_path(wire) {
+            return false;
+        }
+        let slot = *wire.key();
+        if slot == DepSlot::SELF {
+            return self.pkg_name == "baml";
+        }
+        (slot.0 as usize)
+            .checked_sub(1)
+            .is_some_and(|dep_idx| self.is_baml_dep(dep_idx))
+    }
+
     fn is_baml_json_wire_name(&self, owner_dep_idx: usize, wire: &WireName) -> bool {
-        if wire.name().as_str() != "json" {
-            return false;
-        }
-        let ns = wire.namespace();
-        let ns_ok = ns.is_empty() || (ns.len() == 1 && ns[0].as_str() == "json");
-        if !ns_ok {
-            return false;
-        }
-        let Some(target_dep) = self
-            .nested_dep_map
-            .get(&(owner_dep_idx, *wire.key()))
-            .copied()
-            .flatten()
-        else {
-            return false;
-        };
-        self.bcu.dependencies.get(target_dep).is_some_and(|loc| {
-            matches!(loc, Locator::Prelude(LangPackage::Baml))
-                || dep_package_name(loc, self.dep_metas[target_dep]) == "baml"
-        })
+        is_json_wire_path(wire)
+            && self
+                .nested_dep_map
+                .get(&(owner_dep_idx, *wire.key()))
+                .copied()
+                .flatten()
+                .is_some_and(|target_dep| self.is_baml_dep(target_dep))
     }
 
     fn resolve_type_def_ref(&self, imp_ref: &TypeDefRef) -> Option<TypePath> {
@@ -1162,7 +1159,16 @@ impl<'a> Planner<'a> {
                     1 => self.collect_template_owned_rust_classes(non_null[0], visiting, out_rcs),
                     _ => {
                         !self.is_stdlib
-                            && self.is_distinguishable_owned_template_union(&non_null, visiting)
+                            && self.is_distinguishable_owned_union(
+                                &non_null,
+                                visiting,
+                                |this, m, v| {
+                                    let mut sub_rcs = BTreeSet::new();
+                                    this.collect_template_owned_rust_classes(m, v, &mut sub_rcs)
+                                        && sub_rcs.is_empty()
+                                },
+                                Self::template_disc_key,
+                            )
                     }
                 }
             }
@@ -1178,20 +1184,19 @@ impl<'a> Planner<'a> {
         }
     }
 
-    fn is_distinguishable_owned_template_union(
+    fn is_distinguishable_owned_union<T>(
         &mut self,
-        non_null: &[&TyTemplate],
+        non_null: &[&T],
         visiting: &mut HashSet<TypePath>,
+        mut is_owned: impl FnMut(&mut Self, &T, &mut HashSet<TypePath>) -> bool,
+        disc_key: impl Fn(&Self, &T) -> Option<UnionDiscKey>,
     ) -> bool {
         let mut seen = HashSet::new();
         for m in non_null {
-            let mut sub_rcs = BTreeSet::new();
-            if !self.collect_template_owned_rust_classes(m, visiting, &mut sub_rcs)
-                || !sub_rcs.is_empty()
-            {
+            if !is_owned(self, m, visiting) {
                 return false;
             }
-            let Some(key) = self.template_disc_key(m) else {
+            let Some(key) = disc_key(self, m) else {
                 return false;
             };
             if !seen.insert(key) {
@@ -1273,8 +1278,12 @@ impl<'a> Planner<'a> {
                     1 => self.wire_ty_has_owned(dep_idx, non_null[0], visiting),
                     _ => {
                         !self.is_stdlib
-                            && self
-                                .is_distinguishable_owned_wire_union(dep_idx, &non_null, visiting)
+                            && self.is_distinguishable_owned_union(
+                                &non_null,
+                                visiting,
+                                |this, m, v| this.wire_ty_has_owned(dep_idx, m, v),
+                                |this, m| this.wire_disc_key(dep_idx, m),
+                            )
                     }
                 }
             }
@@ -1289,27 +1298,6 @@ impl<'a> Planner<'a> {
             | Ty::Unknown
             | Ty::Error => false,
         }
-    }
-
-    fn is_distinguishable_owned_wire_union(
-        &mut self,
-        dep_idx: usize,
-        non_null: &[&Ty<WireName>],
-        visiting: &mut HashSet<TypePath>,
-    ) -> bool {
-        let mut seen = HashSet::new();
-        for m in non_null {
-            if !self.wire_ty_has_owned(dep_idx, m, visiting) {
-                return false;
-            }
-            let Some(key) = self.wire_disc_key(dep_idx, m) else {
-                return false;
-            };
-            if !seen.insert(key) {
-                return false;
-            }
-        }
-        true
     }
 
     fn wire_disc_key(&self, dep_idx: usize, ty: &Ty<WireName>) -> Option<UnionDiscKey> {
@@ -1331,6 +1319,24 @@ impl<'a> Planner<'a> {
             Ty::Tuple(elems) => Some(UnionDiscKey::Tuple(elems.len())),
             _ => None,
         }
+    }
+
+    fn reserve_synthetic_type_path(
+        &self,
+        ns: &[String],
+        mut candidate: String,
+        collision_suffix: &str,
+    ) -> TypePath {
+        while self
+            .raw_types
+            .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
+            || self
+                .common_types
+                .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
+        {
+            candidate.push_str(collision_suffix);
+        }
+        TypePath::new(ns.to_vec(), candidate)
     }
 
     fn register_literal_type(
@@ -1367,17 +1373,7 @@ impl<'a> Planner<'a> {
                     p
                 }
             });
-        let mut candidate = base_name;
-        while self
-            .raw_types
-            .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
-            || self
-                .common_types
-                .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
-        {
-            candidate.push_str("Lit");
-        }
-        let path = TypePath::new(ns.to_vec(), candidate);
+        let path = self.reserve_synthetic_type_path(ns, base_name, "Lit");
         let runtime_name = path.display_dotted();
         self.literal_types.insert(lookup_key, path.clone());
 
@@ -1432,17 +1428,7 @@ impl<'a> Planner<'a> {
             let p = to_pascal_case(hint);
             if p.is_empty() { "Union".to_string() } else { p }
         };
-        let mut candidate = base_name;
-        while self
-            .raw_types
-            .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
-            || self
-                .common_types
-                .contains_key(&TypePath::new(ns.to_vec(), candidate.clone()))
-        {
-            candidate.push_str("Union");
-        }
-        let path = TypePath::new(ns.to_vec(), candidate);
+        let path = self.reserve_synthetic_type_path(ns, base_name, "Union");
         let runtime_name = path.display_dotted();
         self.concrete_union_types.insert(lookup_key, path.clone());
 
@@ -1477,6 +1463,131 @@ impl<'a> Planner<'a> {
         PlannedTy::ConcreteUnion(path)
     }
 
+    fn lower_literal(&mut self, lit: &baml_type::Literal, ns: &[String], hint: &str) -> PlannedTy {
+        match lit {
+            baml_type::Literal::Int(v) => {
+                self.register_literal_type(ns, hint, vec![PlannedLiteral::Int(*v)])
+            }
+            baml_type::Literal::String(s) => {
+                self.register_literal_type(ns, hint, vec![PlannedLiteral::Str(s.clone())])
+            }
+            baml_type::Literal::Bool(b) => {
+                self.register_literal_type(ns, hint, vec![PlannedLiteral::Bool(*b)])
+            }
+            baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
+            baml_type::Literal::Float(_) => PlannedTy::Float,
+        }
+    }
+
+    fn build_planned_enum(&self, path: TypePath) -> PlannedTy {
+        let symbol_name = self.enum_symbol.get(&path).cloned().unwrap_or_default();
+        PlannedTy::Enum { path, symbol_name }
+    }
+
+    fn build_planned_class(&self, path: TypePath) -> PlannedTy {
+        let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
+        let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
+        let rust_class_crate = self.class_rust_crate.get(&path).cloned();
+        let (owned_rust_class_params, owned_rust_class_crate) = self
+            .class_owned_rust_params
+            .get(&path)
+            .cloned()
+            .unwrap_or_default();
+        let owned_rust_class_symbols: Vec<String> = owned_rust_class_params
+            .iter()
+            .map(|rc| self.class_symbol.get(rc).cloned().unwrap_or_default())
+            .collect();
+        let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
+        PlannedTy::Class {
+            path,
+            is_rust_class,
+            has_owned,
+            rust_class_crate,
+            owned_rust_class_params,
+            owned_rust_class_symbols,
+            owned_rust_class_crate,
+            symbol_name,
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn lower_union<'b, T>(
+        &mut self,
+        lits: Option<(Vec<PlannedLiteral>, bool)>,
+        members: &'b [T],
+        ns: &[String],
+        hint: &str,
+        flatten: impl Fn(&'b [T], &mut Vec<&'b T>),
+        is_null: impl Fn(&T) -> bool,
+        disc_key: impl Fn(&Self, &T) -> Option<UnionDiscKey>,
+        mut lower_elem: impl FnMut(&mut Self, &T, &[String], &str) -> PlannedTy,
+    ) -> PlannedTy {
+        if let Some((lits, has_null)) = lits {
+            let inner = self.register_literal_type(ns, hint, lits);
+            return if has_null {
+                PlannedTy::Option(Box::new(inner))
+            } else {
+                inner
+            };
+        }
+        let mut flat = Vec::new();
+        flatten(members, &mut flat);
+        let has_null = flat.iter().any(|m| is_null(m));
+        let non_null: Vec<&T> = flat.into_iter().filter(|m| !is_null(m)).collect();
+        match non_null.len() {
+            0 => PlannedTy::Null,
+            1 => {
+                let inner = lower_elem(self, non_null[0], ns, hint);
+                if has_null {
+                    match inner {
+                        PlannedTy::Option(inner) => PlannedTy::Option(inner),
+                        other => PlannedTy::Option(Box::new(other)),
+                    }
+                } else {
+                    inner
+                }
+            }
+            _ => {
+                if !self.is_stdlib {
+                    let mut lowered_members: Vec<PlannedTy> = Vec::with_capacity(non_null.len());
+                    let mut seen_keys = HashSet::new();
+                    let mut distinguishable = true;
+                    for m in &non_null {
+                        let Some(key) = disc_key(self, m) else {
+                            distinguishable = false;
+                            break;
+                        };
+                        if !seen_keys.insert(key) {
+                            distinguishable = false;
+                            break;
+                        }
+                        let lowered = lower_elem(self, m, ns, hint);
+                        if !lowered.has_owned() {
+                            distinguishable = false;
+                            break;
+                        }
+                        if !lowered_members.contains(&lowered) {
+                            lowered_members.push(lowered);
+                        }
+                    }
+                    if distinguishable && lowered_members.len() >= 2 {
+                        let union_ty = self.register_concrete_union(ns, hint, lowered_members);
+                        return if has_null {
+                            PlannedTy::Option(Box::new(union_ty))
+                        } else {
+                            union_ty
+                        };
+                    }
+                }
+                if has_null {
+                    PlannedTy::Option(Box::new(PlannedTy::Any))
+                } else {
+                    PlannedTy::Any
+                }
+            }
+        }
+    }
+
     fn lower_template(&mut self, tmpl: &TyTemplate, ns: &[String], hint: &str) -> PlannedTy {
         match tmpl {
             TyTemplate::Int => PlannedTy::Int,
@@ -1488,55 +1599,17 @@ impl<'a> Planner<'a> {
             TyTemplate::Uint8Array => PlannedTy::Uint8Array,
             TyTemplate::Bigint => PlannedTy::Bigint,
             TyTemplate::TypeAlias(td_id) if self.json_type_defs.contains(td_id) => PlannedTy::Json,
-            TyTemplate::Literal(lit, _) => match lit {
-                baml_type::Literal::Int(v) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Int(*v)])
-                }
-                baml_type::Literal::String(s) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Str(s.clone())])
-                }
-                baml_type::Literal::Bool(b) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Bool(*b)])
-                }
-                baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
-                baml_type::Literal::Float(_) => PlannedTy::Float,
-            },
+            TyTemplate::Literal(lit, _) => self.lower_literal(lit, ns, hint),
             TyTemplate::Enum(td_id) | TyTemplate::EnumVariant(td_id, _) => self
                 .type_def_paths
                 .get(td_id)
                 .cloned()
-                .map_or(PlannedTy::Any, |path| {
-                    let symbol_name = self.enum_symbol.get(&path).cloned().unwrap_or_default();
-                    PlannedTy::Enum { path, symbol_name }
-                }),
-            TyTemplate::Class(td_id, _) => {
-                let Some(path) = self.type_def_paths.get(td_id).cloned() else {
-                    return PlannedTy::Any;
-                };
-                let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
-                let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
-                let rust_class_crate = self.class_rust_crate.get(&path).cloned();
-                let (owned_rust_class_params, owned_rust_class_crate) = self
-                    .class_owned_rust_params
-                    .get(&path)
-                    .cloned()
-                    .unwrap_or_default();
-                let owned_rust_class_symbols: Vec<String> = owned_rust_class_params
-                    .iter()
-                    .map(|rc| self.class_symbol.get(rc).cloned().unwrap_or_default())
-                    .collect();
-                let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
-                PlannedTy::Class {
-                    path,
-                    is_rust_class,
-                    has_owned,
-                    rust_class_crate,
-                    owned_rust_class_params,
-                    owned_rust_class_symbols,
-                    owned_rust_class_crate,
-                    symbol_name,
-                }
-            }
+                .map_or(PlannedTy::Any, |path| self.build_planned_enum(path)),
+            TyTemplate::Class(td_id, _) => self
+                .type_def_paths
+                .get(td_id)
+                .cloned()
+                .map_or(PlannedTy::Any, |path| self.build_planned_class(path)),
             TyTemplate::List(inner) => {
                 PlannedTy::List(Box::new(self.lower_template(inner, ns, hint)))
             }
@@ -1550,77 +1623,16 @@ impl<'a> Planner<'a> {
                     .map(|e| self.lower_template(e, ns, hint))
                     .collect(),
             ),
-            TyTemplate::Union(members) => {
-                if let Some((lits, has_null)) = extract_literal_set_from_template_union(members) {
-                    let inner = self.register_literal_type(ns, hint, lits);
-                    return if has_null {
-                        PlannedTy::Option(Box::new(inner))
-                    } else {
-                        inner
-                    };
-                }
-                let mut flat = Vec::new();
-                flatten_template_union(members, &mut flat);
-                let has_null = flat.iter().any(|m| matches!(m, TyTemplate::Null));
-                let non_null: Vec<&TyTemplate> = flat
-                    .into_iter()
-                    .filter(|m| !matches!(m, TyTemplate::Null))
-                    .collect();
-                match non_null.len() {
-                    0 => PlannedTy::Null,
-                    1 => {
-                        let inner = self.lower_template(non_null[0], ns, hint);
-                        if has_null {
-                            match inner {
-                                PlannedTy::Option(inner) => PlannedTy::Option(inner),
-                                other => PlannedTy::Option(Box::new(other)),
-                            }
-                        } else {
-                            inner
-                        }
-                    }
-                    _ => {
-                        if !self.is_stdlib {
-                            let mut lowered_members: Vec<PlannedTy> =
-                                Vec::with_capacity(non_null.len());
-                            let mut seen_keys = HashSet::new();
-                            let mut distinguishable = true;
-                            for m in &non_null {
-                                let Some(key) = self.template_disc_key(m) else {
-                                    distinguishable = false;
-                                    break;
-                                };
-                                if !seen_keys.insert(key) {
-                                    distinguishable = false;
-                                    break;
-                                }
-                                let lowered = self.lower_template(m, ns, hint);
-                                if !lowered.has_owned() {
-                                    distinguishable = false;
-                                    break;
-                                }
-                                if !lowered_members.contains(&lowered) {
-                                    lowered_members.push(lowered);
-                                }
-                            }
-                            if distinguishable && lowered_members.len() >= 2 {
-                                let union_ty =
-                                    self.register_concrete_union(ns, hint, lowered_members);
-                                return if has_null {
-                                    PlannedTy::Option(Box::new(union_ty))
-                                } else {
-                                    union_ty
-                                };
-                            }
-                        }
-                        if has_null {
-                            PlannedTy::Option(Box::new(PlannedTy::Any))
-                        } else {
-                            PlannedTy::Any
-                        }
-                    }
-                }
-            }
+            TyTemplate::Union(members) => self.lower_union(
+                extract_literal_set_from_template_union(members),
+                members,
+                ns,
+                hint,
+                flatten_template_union,
+                |m| matches!(m, TyTemplate::Null),
+                Self::template_disc_key,
+                Self::lower_template,
+            ),
             TyTemplate::Type => PlannedTy::TypeHandle,
             TyTemplate::Function { params, ret, .. } => PlannedTy::Func {
                 params: params
@@ -1661,53 +1673,13 @@ impl<'a> Planner<'a> {
             {
                 PlannedTy::Json
             }
-            Ty::Literal(lit, _) => match lit {
-                baml_type::Literal::Int(v) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Int(*v)])
-                }
-                baml_type::Literal::String(s) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Str(s.clone())])
-                }
-                baml_type::Literal::Bool(b) => {
-                    self.register_literal_type(ns, hint, vec![PlannedLiteral::Bool(*b)])
-                }
-                baml_type::Literal::Bigint(_) => PlannedTy::Bigint,
-                baml_type::Literal::Float(_) => PlannedTy::Float,
-            },
+            Ty::Literal(lit, _) => self.lower_literal(lit, ns, hint),
             Ty::Enum(wire) | Ty::EnumVariant(wire, _) => self
                 .resolve_wire_name(dep_idx, wire)
-                .map_or(PlannedTy::Any, |path| {
-                    let symbol_name = self.enum_symbol.get(&path).cloned().unwrap_or_default();
-                    PlannedTy::Enum { path, symbol_name }
-                }),
-            Ty::Class(wire, _) => {
-                let Some(path) = self.resolve_wire_name(dep_idx, wire) else {
-                    return PlannedTy::Any;
-                };
-                let is_rust_class = self.class_is_rust.get(&path).copied().unwrap_or(false);
-                let has_owned = self.class_has_owned.get(&path).copied().unwrap_or(false);
-                let rust_class_crate = self.class_rust_crate.get(&path).cloned();
-                let (owned_rust_class_params, owned_rust_class_crate) = self
-                    .class_owned_rust_params
-                    .get(&path)
-                    .cloned()
-                    .unwrap_or_default();
-                let owned_rust_class_symbols: Vec<String> = owned_rust_class_params
-                    .iter()
-                    .map(|rc| self.class_symbol.get(rc).cloned().unwrap_or_default())
-                    .collect();
-                let symbol_name = self.class_symbol.get(&path).cloned().unwrap_or_default();
-                PlannedTy::Class {
-                    path,
-                    is_rust_class,
-                    has_owned,
-                    rust_class_crate,
-                    owned_rust_class_params,
-                    owned_rust_class_symbols,
-                    owned_rust_class_crate,
-                    symbol_name,
-                }
-            }
+                .map_or(PlannedTy::Any, |path| self.build_planned_enum(path)),
+            Ty::Class(wire, _) => self
+                .resolve_wire_name(dep_idx, wire)
+                .map_or(PlannedTy::Any, |path| self.build_planned_class(path)),
             Ty::List(inner) => {
                 PlannedTy::List(Box::new(self.lower_wire_ty(dep_idx, inner, ns, hint)))
             }
@@ -1721,75 +1693,16 @@ impl<'a> Planner<'a> {
                     .map(|e| self.lower_wire_ty(dep_idx, e, ns, hint))
                     .collect(),
             ),
-            Ty::Union(members) => {
-                if let Some((lits, has_null)) = extract_literal_set_from_wire_union(members) {
-                    let inner = self.register_literal_type(ns, hint, lits);
-                    return if has_null {
-                        PlannedTy::Option(Box::new(inner))
-                    } else {
-                        inner
-                    };
-                }
-                let mut flat = Vec::new();
-                flatten_wire_union(members, &mut flat);
-                let has_null = flat.iter().any(|m| m.is_null());
-                let non_null: Vec<&Ty<WireName>> =
-                    flat.into_iter().filter(|m| !m.is_null()).collect();
-                match non_null.len() {
-                    0 => PlannedTy::Null,
-                    1 => {
-                        let inner = self.lower_wire_ty(dep_idx, non_null[0], ns, hint);
-                        if has_null {
-                            match inner {
-                                PlannedTy::Option(inner) => PlannedTy::Option(inner),
-                                other => PlannedTy::Option(Box::new(other)),
-                            }
-                        } else {
-                            inner
-                        }
-                    }
-                    _ => {
-                        if !self.is_stdlib {
-                            let mut lowered_members: Vec<PlannedTy> =
-                                Vec::with_capacity(non_null.len());
-                            let mut seen_keys = HashSet::new();
-                            let mut distinguishable = true;
-                            for m in &non_null {
-                                let Some(key) = self.wire_disc_key(dep_idx, m) else {
-                                    distinguishable = false;
-                                    break;
-                                };
-                                if !seen_keys.insert(key) {
-                                    distinguishable = false;
-                                    break;
-                                }
-                                let lowered = self.lower_wire_ty(dep_idx, m, ns, hint);
-                                if !lowered.has_owned() {
-                                    distinguishable = false;
-                                    break;
-                                }
-                                if !lowered_members.contains(&lowered) {
-                                    lowered_members.push(lowered);
-                                }
-                            }
-                            if distinguishable && lowered_members.len() >= 2 {
-                                let union_ty =
-                                    self.register_concrete_union(ns, hint, lowered_members);
-                                return if has_null {
-                                    PlannedTy::Option(Box::new(union_ty))
-                                } else {
-                                    union_ty
-                                };
-                            }
-                        }
-                        if has_null {
-                            PlannedTy::Option(Box::new(PlannedTy::Any))
-                        } else {
-                            PlannedTy::Any
-                        }
-                    }
-                }
-            }
+            Ty::Union(members) => self.lower_union(
+                extract_literal_set_from_wire_union(members),
+                members,
+                ns,
+                hint,
+                flatten_wire_union,
+                Ty::is_null,
+                |this, m| this.wire_disc_key(dep_idx, m),
+                |this, m, ns, hint| this.lower_wire_ty(dep_idx, m, ns, hint),
+            ),
             Ty::Type => PlannedTy::TypeHandle,
             Ty::Function { params, ret, .. } => PlannedTy::Func {
                 params: params
@@ -2528,34 +2441,47 @@ fn literal_to_planned(lit: &baml_type::Literal) -> Option<PlannedLiteral> {
     }
 }
 
-fn extract_literal_set_from_template_union(
-    members: &[TyTemplate],
+fn is_json_wire_path(wire: &WireName) -> bool {
+    if wire.name().as_str() != "json" {
+        return false;
+    }
+    let ns = wire.namespace();
+    ns.is_empty() || (ns.len() == 1 && ns[0].as_str() == "json")
+}
+
+fn extract_literal_set<'a, T>(
+    members: &'a [T],
+    mut inspect: impl FnMut(&'a T) -> Option<Option<&'a baml_type::Literal>>,
 ) -> Option<(Vec<PlannedLiteral>, bool)> {
     let mut lits = Vec::new();
     let mut has_null = false;
     for m in members {
-        match m {
-            TyTemplate::Null => has_null = true,
-            TyTemplate::Literal(lit, _) => lits.push(literal_to_planned(lit)?),
-            _ => return None,
+        match inspect(m)? {
+            None => has_null = true,
+            Some(lit) => lits.push(literal_to_planned(lit)?),
         }
     }
     (!lits.is_empty()).then_some((lits, has_null))
 }
 
+fn extract_literal_set_from_template_union(
+    members: &[TyTemplate],
+) -> Option<(Vec<PlannedLiteral>, bool)> {
+    extract_literal_set(members, |m| match m {
+        TyTemplate::Null => Some(None),
+        TyTemplate::Literal(lit, _) => Some(Some(lit)),
+        _ => None,
+    })
+}
+
 fn extract_literal_set_from_wire_union(
     members: &[Ty<WireName>],
 ) -> Option<(Vec<PlannedLiteral>, bool)> {
-    let mut lits = Vec::new();
-    let mut has_null = false;
-    for m in members {
-        match m {
-            Ty::Null => has_null = true,
-            Ty::Literal(lit, _) => lits.push(literal_to_planned(lit)?),
-            _ => return None,
-        }
-    }
-    (!lits.is_empty()).then_some((lits, has_null))
+    extract_literal_set(members, |m| match m {
+        Ty::Null => Some(None),
+        Ty::Literal(lit, _) => Some(Some(lit)),
+        _ => None,
+    })
 }
 
 fn extract_literal_set_from_wire_ty(ty: &Ty<WireName>) -> Option<(Vec<PlannedLiteral>, bool)> {
@@ -2720,20 +2646,20 @@ enum UnionDiscKey {
 
 fn flatten_template_union<'a>(members: &'a [TyTemplate], out: &mut Vec<&'a TyTemplate>) {
     for m in members {
-        if let TyTemplate::Union(inner) = m {
-            flatten_template_union(inner, out);
-        } else if !matches!(m, TyTemplate::Never) {
-            out.push(m);
+        match m {
+            TyTemplate::Union(inner) => flatten_template_union(inner, out),
+            TyTemplate::Never => {}
+            _ => out.push(m),
         }
     }
 }
 
 fn flatten_wire_union<'a>(members: &'a [Ty<WireName>], out: &mut Vec<&'a Ty<WireName>>) {
     for m in members {
-        if let Ty::Union(inner) = m {
-            flatten_wire_union(inner, out);
-        } else if !matches!(m, Ty::Never) {
-            out.push(m);
+        match m {
+            Ty::Union(inner) => flatten_wire_union(inner, out),
+            Ty::Never => {}
+            _ => out.push(m),
         }
     }
 }
