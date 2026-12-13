@@ -109,12 +109,15 @@ fn link_executable(dir: &Path, name: &str, native_obj: &NativeObject) -> PathBuf
         .iter()
         .map(|crate_name| archive_path(&format!("lib{crate_name}.a")))
         .collect();
-    native_link::link_executable(
+    native_link::link_native_artifact(
         native_obj,
         &archive_path("libbex2_runtime.a"),
         &std_libs,
+        &native_link::ExtraLinkInputs::default(),
         &bin_path,
         &native_link::host_target_triple(),
+        native_link::NativeOutputKind::Executable,
+        false,
         native_link::LinkSymbols::Export,
     )
     .unwrap_or_else(|e| panic!("native link failed for `{name}`: {e:#}"));
@@ -3084,7 +3087,7 @@ use std::sync::{
 };
 use std::task::{Context, Poll};
 
-pub struct Natives;
+pub struct Functions;
 
 struct ThreadedDouble {
     x: i64,
@@ -3113,7 +3116,7 @@ impl Future for ThreadedDouble {
     }
 }
 
-impl baml_bindings::Rust for Natives {
+impl baml_bindings::Functions for Functions {
     fn gcd(mut a: i64, mut b: i64) -> i64 {
         while b != 0 {
             let t = b;
@@ -3234,7 +3237,7 @@ impl baml_bindings::Rust for Natives {
         panic!("{msg}");
     }
 
-    async fn panic_async(msg: String) -> i64 {
+    async fn panic_async(msg: baml_bindings::StrLease) -> i64 {
         let _ = ThreadedDouble {
             x: 1,
             started: false,
@@ -3279,7 +3282,7 @@ pub struct Counter {
     val: AtomicI64,
 }
 
-impl baml_bindings::Counter::Rust for Counter {
+impl baml_bindings::Counter::Methods for Counter {
     fn new(initial: i64) -> Self {
         Self {
             val: AtomicI64::new(initial),

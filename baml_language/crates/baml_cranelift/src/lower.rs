@@ -5552,8 +5552,15 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<GcVal, UnsupportedMir> {
         let rt = &self.symbols.bep092_rust_funcs[&spec.fid];
         let type_arity = match &spec.abi {
-            Bep092CallAbi::BareScalar { params, .. } => {
-                let mut rt_args = Vec::with_capacity(params.len());
+            Bep092CallAbi::BareScalar {
+                params,
+                catch_unwind,
+                ..
+            } => {
+                let mut rt_args = Vec::with_capacity(params.len() + usize::from(*catch_unwind));
+                if *catch_unwind {
+                    rt_args.push(RtArg::Mutator);
+                }
                 for (i, &kind) in params.iter().enumerate() {
                     let av = eval_args.get(i).copied().ok_or_else(|| {
                         self.unsupported(
@@ -5568,7 +5575,11 @@ impl<'a> FuncLowerer<'a, '_> {
                     rt_args.push(RtArg::Raw(kind.unbox_payload(self.builder, pay)));
                 }
                 let called = self.call_rt_spec(rt, &rt_args);
-                return Ok(self.box_called(called));
+                let res = self.box_called(called);
+                if *catch_unwind {
+                    self.emit_exception_check(unwind);
+                }
+                return Ok(res);
             }
             Bep092CallAbi::MarshaledSync { type_arity } | Bep092CallAbi::Async { type_arity } => {
                 *type_arity

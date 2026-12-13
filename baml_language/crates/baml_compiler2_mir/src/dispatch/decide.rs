@@ -535,7 +535,8 @@ pub(crate) fn place_ty<'db>(
             match place_ty(lookup, declared, base)? {
                 DeclRuntimeTy::Union(containers) => {
                     let elements: Option<Vec<_>> = containers.iter().map(element).collect();
-                    Some(crate::ir::decl_union_of(db, elements?))
+                    let facts = baml_compiler2_hir_ty::facts::Facts::new(db);
+                    Some(crate::ir::union_of(&facts, elements?))
                 }
                 container => element(&container),
             }

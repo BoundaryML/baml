@@ -632,15 +632,28 @@ impl CompiledSymbols {
         let mut bep092_rust_funcs = FxHashMap::default();
         for spec in reach.rust_fns() {
             let (params, ret, kind) = match &spec.abi {
-                Bep092CallAbi::BareScalar { params, ret } => (
-                    params.iter().map(|s| s.clif_type()).collect(),
+                // `([ctx,] scalars...)`; anchored when it catches a Rust panic.
+                Bep092CallAbi::BareScalar {
+                    params,
+                    ret,
+                    catch_unwind,
+                } => (
+                    catch_unwind
+                        .then_some(P)
+                        .into_iter()
+                        .chain(params.iter().map(|s| s.clif_type()))
+                        .collect(),
                     match ret {
                         Some(ScalarAbi::Int) => RtRet::Int,
                         Some(ScalarAbi::Float) => RtRet::Float,
                         Some(ScalarAbi::Bool) => RtRet::Bool,
                         None => RtRet::Void,
                     },
-                    RtKind::Leaf,
+                    if *catch_unwind {
+                        RtKind::Anchored
+                    } else {
+                        RtKind::Leaf
+                    },
                 ),
                 // `(ctx, argv, out)`
                 Bep092CallAbi::MarshaledSync { .. } => (vec![P; 2], RtRet::Out, RtKind::Anchored),
@@ -839,7 +852,8 @@ impl CompiledSymbols {
     }
 
     /// Returns the `CraneliftFuncId::as_u32()` set of all leaf imports (runtime
-    /// helpers and bare-scalar BEP-092 functions): calls to them are not safepoints.
+    /// helpers and stdlib bare-scalar BEP-092 functions): calls to them are not
+    /// safepoints.
     #[cfg(any(debug_assertions, test))]
     pub(crate) fn non_safepoint_func_ids(&self) -> FxHashSet<u32> {
         self.runtime
