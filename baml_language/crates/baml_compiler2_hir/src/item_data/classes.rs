@@ -48,25 +48,8 @@ pub struct ClassSourceMap {
     pub field_name_spans: Vec<TextRange>,
 }
 
-/// Semantic data for one class. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn class_data<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassData<'db> {
-    lower(db, class).0
-}
+firewall_queries!("one class": ClassLoc => class_data -> ClassData<'db>, class_source_map -> ClassSourceMap);
 
-/// Spans for one class. Kept separate from [`class_data`] so that a
-/// whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn class_source_map<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> ClassSourceMap {
-    lower(db, class).1
-}
-
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
-///
 /// Type refs are allocated in a fixed order (bounds, then fields) so that ids
 /// are a pure function of the class's shape.
 fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, ClassSourceMap) {
