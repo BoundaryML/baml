@@ -16,7 +16,7 @@ use text_size::{TextRange, TextSize};
 
 use crate::{
     contributions::{Contribution, Definition, DefinitionKind, FileSymbolContributions},
-    diagnostic::{Hir2Diagnostic, MemberSite},
+    diagnostic::{Hir2Diagnostic, MagicMethod, MemberSite},
     file_package::file_package,
     ids::{ClassMarker, FunctionMarker, LocalItemId},
     item_tree::{ImplBlock, InterfaceFieldLink},
@@ -308,16 +308,11 @@ impl<'db> SemanticIndexBuilder<'db> {
     /// same `params` vector, and any name collision among them would make
     /// later references to the name ambiguous within the body.
     fn emit_duplicate_param_diagnostics(&mut self, params: &[ast::Param]) {
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for param in params {
-            seen.entry(param.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: param.name_span,
-                    kind: DefinitionKind::Parameter,
-                });
-        }
-        self.emit_duplicate_diagnostics(seen);
+        self.emit_duplicate_diagnostics(
+            params
+                .iter()
+                .map(|p| (&p.name, p.name_span, DefinitionKind::Parameter)),
+        );
     }
 
     /// `root` is the path to the package itself
@@ -338,8 +333,18 @@ impl<'db> SemanticIndexBuilder<'db> {
         }
     }
 
-    /// Emit `DuplicateDefinition` diagnostics for any name with more than one site.
-    fn emit_duplicate_diagnostics(&mut self, seen: FxHashMap<Name, Vec<MemberSite>>) {
+    /// Emit `DuplicateDefinition` diagnostics for any name declared at more
+    /// than one of `sites` (name, name span, kind), the first one first.
+    fn emit_duplicate_diagnostics<'a>(
+        &mut self,
+        sites: impl IntoIterator<Item = (&'a Name, TextRange, DefinitionKind)>,
+    ) {
+        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
+        for (name, range, kind) in sites {
+            seen.entry(name.clone())
+                .or_default()
+                .push(MemberSite { range, kind });
+        }
         let scope = self.current_scope_path();
         for (name, sites) in seen {
             if sites.len() > 1 {
@@ -586,17 +591,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         source_map: &ast::AstSourceMap,
     ) {
         match &body.exprs[expr_id] {
-            ast::Expr::If {
-                condition,
-                then_branch,
-                else_branch,
-            } => {
-                self.walk_expr(*condition, body, source_map, true);
-                self.walk_expr(*then_branch, body, source_map, true);
-                if let Some(else_branch) = else_branch {
-                    self.walk_expr(*else_branch, body, source_map, true);
-                }
-            }
             ast::Expr::IfLet {
                 pattern,
                 scrutinee,
@@ -634,12 +628,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_match_arm(arm_id, body, source_map);
                 }
             }
-            ast::Expr::Is { scrutinee, .. } => {
-                // `<expr> is <pattern>` is a one-shot pattern test that yields
-                // `bool`. Pattern bindings do NOT escape into the surrounding
-                // scope (use `match` / `let` if you need that).
-                self.walk_expr(*scrutinee, body, source_map, true);
-            }
             ast::Expr::Catch { base, clause } => {
                 self.walk_expr(*base, body, source_map, true);
                 self.walk_catch_clause(
@@ -648,21 +636,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     source_map,
                     Self::catch_clause_scope_span(clause, source_map),
                 );
-            }
-            ast::Expr::Throw { value } => {
-                self.walk_expr(*value, body, source_map, true);
-            }
-            ast::Expr::Return { value } => {
-                if let Some(value) = value {
-                    self.walk_expr(*value, body, source_map, true);
-                }
-            }
-            ast::Expr::Await { future } => {
-                self.walk_expr(*future, body, source_map, true);
-            }
-            ast::Expr::Binary { lhs, rhs, .. } => {
-                self.walk_expr(*lhs, body, source_map, true);
-                self.walk_expr(*rhs, body, source_map, true);
             }
             ast::Expr::Template { tag, .. } => match tag {
                 // Tagged (`Custom`): the tag is an ordinary value reference in
@@ -686,15 +659,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(*elaborated, body, source_map, true);
                 }
             },
-            ast::Expr::Unary { expr, .. } | ast::Expr::OptionalChain { expr } => {
-                self.walk_expr(*expr, body, source_map, true);
-            }
-            ast::Expr::Call { callee, args, .. } | ast::Expr::OptionalCall { callee, args } => {
-                self.walk_expr(*callee, body, source_map, true);
-                for arg in args {
-                    self.walk_expr(arg.expr, body, source_map, true);
-                }
-            }
             ast::Expr::Object {
                 fields, spreads, ..
             } => {
@@ -728,32 +692,6 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.walk_expr(spread.expr, body, source_map, true);
                 }
             }
-            ast::Expr::Array { elements } => {
-                for element in elements {
-                    self.walk_expr(element.expr(), body, source_map, true);
-                }
-            }
-            ast::Expr::Tuple { elements } => {
-                for &element in elements {
-                    self.walk_expr(element, body, source_map, true);
-                }
-            }
-            ast::Expr::Map { members } => {
-                for member in members {
-                    for expr in member.exprs() {
-                        self.walk_expr(expr, body, source_map, true);
-                    }
-                }
-            }
-            ast::Expr::MemberAccess { base, .. }
-            | ast::Expr::OptionalMemberAccess { base, .. }
-            | ast::Expr::Upcast { base, .. } => {
-                self.walk_expr(*base, body, source_map, true);
-            }
-            ast::Expr::Index { base, index } | ast::Expr::OptionalIndex { base, index } => {
-                self.walk_expr(*base, body, source_map, true);
-                self.walk_expr(*index, body, source_map, true);
-            }
             ast::Expr::Path(path) => {
                 if let Some(root) = path.first() {
                     let use_scope = self.current_scope_id();
@@ -768,19 +706,20 @@ impl<'db> SemanticIndexBuilder<'db> {
                     self.resolve_path_expr(expr_id, path, use_scope, use_offset);
                 }
             }
-            ast::Expr::GenericApply { base, .. } => {
-                // `foo<int>` references the base callable; walk it so the path
-                // root is recorded for name resolution. Type args are types,
-                // not value references, so they need no walking here.
-                self.walk_expr(*base, body, source_map, true);
+            // Every other node opens no scope and checks nothing: walk its
+            // children (`Block` and `Lambda` never reach here, see `walk_expr`).
+            _ => {
+                let mut children = Vec::new();
+                body.expr_children(expr_id, &mut children);
+                for child in children {
+                    match child {
+                        ast::BodyNode::Expr(child) => {
+                            self.walk_expr(child, body, source_map, true);
+                        }
+                        ast::BodyNode::Stmt(child) => self.walk_stmt(child, body, source_map),
+                    }
+                }
             }
-            ast::Expr::Literal(_)
-            | ast::Expr::ByteStringLiteral(_)
-            | ast::Expr::Null
-            | ast::Expr::Block { .. }
-            | ast::Expr::Lambda(_)
-            | ast::Expr::QualifiedPath { .. }
-            | ast::Expr::Missing => {}
         }
     }
 
@@ -1405,43 +1344,24 @@ impl<'db> SemanticIndexBuilder<'db> {
             .iter()
             .map(|f| crate::attrs::lower_attributes(&f.attributes, &mut self.diagnostics))
             .collect();
-        crate::attrs::check_serialized_keys(
-            c.fields
-                .iter()
-                .zip(&field_attrs)
-                .map(|(f, attrs)| crate::attrs::SerializedMember {
-                    name: &f.name,
-                    name_span: f.name_span,
-                    alias: attrs.schema.alias.as_deref(),
-                    skip: attrs.skip,
-                }),
+        let members: Vec<_> = c
+            .fields
+            .iter()
+            .zip(&field_attrs)
+            .map(|(f, attrs)| crate::attrs::SerializedMember {
+                name: &f.name,
+                name_span: f.name_span,
+                alias: attrs.schema.alias.as_deref(),
+                skip: attrs.skip,
+                json_rename: attrs.json_rename.as_deref(),
+                has_json_key: !attrs.json_flatten && !attrs.json_fallback,
+            })
+            .collect();
+        crate::attrs::check_member_keys(
+            &members,
             SerializedKeyContainer::Class,
             &mut self.diagnostics,
         );
-        // JSON's keys, under declared names and under aliased ones. A field
-        // holding the object's keys has no key of its own.
-        if field_attrs.iter().any(|attrs| attrs.json_rename.is_some()) {
-            for aliased in [false, true] {
-                crate::attrs::check_serialized_keys(
-                    c.fields
-                        .iter()
-                        .zip(&field_attrs)
-                        .filter(|(_, attrs)| !attrs.json_flatten && !attrs.json_fallback)
-                        .map(|(f, attrs)| crate::attrs::SerializedMember {
-                            name: &f.name,
-                            name_span: f.name_span,
-                            alias: crate::attrs::json_key(
-                                attrs.json_rename.as_deref(),
-                                attrs.schema.alias.as_deref(),
-                                aliased,
-                            ),
-                            skip: aliased && attrs.skip,
-                        }),
-                    SerializedKeyContainer::Class,
-                    &mut self.diagnostics,
-                );
-            }
-        }
         let local_id = self.item_tree.alloc_class(c, attrs, field_attrs);
         self.last_class = Some(local_id);
         let loc = ClassLoc::new(self.db, self.file, local_id);
@@ -1459,53 +1379,32 @@ impl<'db> SemanticIndexBuilder<'db> {
         let class_scope = self.current_scope_id();
         self.record_scope_owner(class_scope, ItemScopeOwner::Class(local_id));
 
-        // Unified per-scope duplicate detection: all members (fields, methods)
-        // share one name-map so cross-kind collisions are also caught.
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-
-        for field in &c.fields {
-            seen.entry(field.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: field.name_span,
-                    kind: DefinitionKind::Field,
-                });
-        }
         for method in &c.methods {
             // `to_string` / `to_json` are not magic methods: each must be provided
             // by implementing `baml.ToString` / `baml.ToJson`, never declared
             // directly on the class. (Methods inside `implements I { ... }` blocks
             // are the impl's, not `c.methods`, so an interface impl is fine.)
-            if method.name.as_str() == "to_string" {
+            if let Some(method_kind) = MagicMethod::named(method.name.as_str()) {
                 self.diagnostics
-                    .push(Hir2Diagnostic::ToStringMustImplementInterface {
+                    .push(Hir2Diagnostic::MagicMethodMustImplementInterface {
+                        method: method_kind,
                         class_name: c.name.clone(),
                         span: method.name_span,
                     });
             }
-            if method.name.as_str() == "to_json" {
-                self.diagnostics
-                    .push(Hir2Diagnostic::ToJsonMustImplementInterface {
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-            if method.name.as_str() == "from_json" {
-                self.diagnostics
-                    .push(Hir2Diagnostic::FromJsonMustImplementInterface {
-                        class_name: c.name.clone(),
-                        span: method.name_span,
-                    });
-            }
-            seen.entry(method.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: method.name_span,
-                    kind: DefinitionKind::Method,
-                });
         }
-
-        self.emit_duplicate_diagnostics(seen);
+        // Unified per-scope duplicate detection: all members (fields, methods)
+        // share one namespace so cross-kind collisions are also caught.
+        self.emit_duplicate_diagnostics(
+            c.fields
+                .iter()
+                .map(|f| (&f.name, f.name_span, DefinitionKind::Field))
+                .chain(
+                    c.methods
+                        .iter()
+                        .map(|m| (&m.name, m.name_span, DefinitionKind::Method)),
+                ),
+        );
 
         // Walk class methods — inside class scope, so methods won't be
         // contributed as top-level symbols. `Class::methods` carries ONLY the
@@ -1644,36 +1543,28 @@ impl<'db> SemanticIndexBuilder<'db> {
 
         // Member duplicate detection — interface fields and method names share
         // a single namespace (just like classes).
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for field in &i.fields {
-            seen.entry(field.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: field.name_span,
-                    kind: DefinitionKind::Field,
-                });
-        }
-        for assoc in &i.associated_types {
-            seen.entry(assoc.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: assoc.name_span,
-                    kind: DefinitionKind::AssociatedType,
-                });
-        }
-        for sig in &i.required_methods {
-            seen.entry(sig.name.clone()).or_default().push(MemberSite {
-                range: sig.name_span,
-                kind: DefinitionKind::Method,
-            });
-        }
-        for m in &i.default_methods {
-            seen.entry(m.name.clone()).or_default().push(MemberSite {
-                range: m.name_span,
-                kind: DefinitionKind::Method,
-            });
-        }
-        self.emit_duplicate_diagnostics(seen);
+        let fields = i
+            .fields
+            .iter()
+            .map(|f| (&f.name, f.name_span, DefinitionKind::Field));
+        let associated_types = i
+            .associated_types
+            .iter()
+            .map(|a| (&a.name, a.name_span, DefinitionKind::AssociatedType));
+        let required = i
+            .required_methods
+            .iter()
+            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
+        let defaults = i
+            .default_methods
+            .iter()
+            .map(|m| (&m.name, m.name_span, DefinitionKind::Method));
+        self.emit_duplicate_diagnostics(
+            fields
+                .chain(associated_types)
+                .chain(required)
+                .chain(defaults),
+        );
 
         self.pop_scope();
     }
@@ -1685,41 +1576,24 @@ impl<'db> SemanticIndexBuilder<'db> {
             .iter()
             .map(|v| crate::attrs::lower_attributes(&v.attributes, &mut self.diagnostics))
             .collect();
-        crate::attrs::check_serialized_keys(
-            e.variants.iter().zip(&variant_attrs).map(|(v, attrs)| {
-                crate::attrs::SerializedMember {
-                    name: &v.name,
-                    name_span: v.name_span,
-                    alias: attrs.schema.alias.as_deref(),
-                    skip: attrs.skip,
-                }
-            }),
+        let members: Vec<_> = e
+            .variants
+            .iter()
+            .zip(&variant_attrs)
+            .map(|(v, attrs)| crate::attrs::SerializedMember {
+                name: &v.name,
+                name_span: v.name_span,
+                alias: attrs.schema.alias.as_deref(),
+                skip: attrs.skip,
+                json_rename: attrs.json_rename.as_deref(),
+                has_json_key: true,
+            })
+            .collect();
+        crate::attrs::check_member_keys(
+            &members,
             SerializedKeyContainer::Enum,
             &mut self.diagnostics,
         );
-        if variant_attrs
-            .iter()
-            .any(|attrs| attrs.json_rename.is_some())
-        {
-            for aliased in [false, true] {
-                crate::attrs::check_serialized_keys(
-                    e.variants.iter().zip(&variant_attrs).map(|(v, attrs)| {
-                        crate::attrs::SerializedMember {
-                            name: &v.name,
-                            name_span: v.name_span,
-                            alias: crate::attrs::json_key(
-                                attrs.json_rename.as_deref(),
-                                attrs.schema.alias.as_deref(),
-                                aliased,
-                            ),
-                            skip: aliased && attrs.skip,
-                        }
-                    }),
-                    SerializedKeyContainer::Enum,
-                    &mut self.diagnostics,
-                );
-            }
-        }
         let local_id = self.item_tree.alloc_enum(e, attrs, variant_attrs);
         let loc = EnumLoc::new(self.db, self.file, local_id);
         self.reject_root_name(&e.name, e.name_span);
@@ -1735,17 +1609,11 @@ impl<'db> SemanticIndexBuilder<'db> {
         let scope = self.current_scope_id();
         self.record_scope_owner(scope, ItemScopeOwner::Enum(local_id));
 
-        let mut seen: FxHashMap<Name, Vec<MemberSite>> = FxHashMap::default();
-        for variant in &e.variants {
-            seen.entry(variant.name.clone())
-                .or_default()
-                .push(MemberSite {
-                    range: variant.name_span,
-                    kind: DefinitionKind::Variant,
-                });
-        }
-
-        self.emit_duplicate_diagnostics(seen);
+        self.emit_duplicate_diagnostics(
+            e.variants
+                .iter()
+                .map(|v| (&v.name, v.name_span, DefinitionKind::Variant)),
+        );
 
         self.pop_scope();
     }

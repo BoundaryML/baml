@@ -21,6 +21,25 @@ pub struct MemberSite {
     pub kind: DefinitionKind,
 }
 
+/// A method a class may not declare directly: an interface provides it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MagicMethod {
+    ToString,
+    ToJson,
+    FromJson,
+}
+
+impl MagicMethod {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "to_string" => Some(Self::ToString),
+            "to_json" => Some(Self::ToJson),
+            "from_json" => Some(Self::FromJson),
+            _ => None,
+        }
+    }
+}
+
 /// Per-file diagnostic produced during HIR2 semantic indexing.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Hir2Diagnostic {
@@ -191,19 +210,16 @@ pub enum Hir2Diagnostic {
         method_name: Name,
         span: TextRange,
     },
-    /// A class declares a `to_string` method directly in its body. `to_string`
-    /// is provided by the `baml.ToString` interface, not as a magic method, so
-    /// it must live inside an `implements baml.ToString { ... }` block.
-    ToStringMustImplementInterface { class_name: Name, span: TextRange },
-    /// A class declares a `to_json` method directly in its body. `to_json` is
-    /// provided by the `baml.ToJson` interface, not as a magic method, so it must
-    /// live inside an `implements baml.ToJson { ... }` block.
-    ToJsonMustImplementInterface { class_name: Name, span: TextRange },
-    /// A class declares a `from_json` method directly in its body. `from_json` is
-    /// provided by the `baml.FromJson` interface, not as a magic method, so it
-    /// must live inside an `implements baml.FromJson { ... }` block. (The
-    /// auto-derived structural-default `from_json` delegate is exempt.)
-    FromJsonMustImplementInterface { class_name: Name, span: TextRange },
+    /// A class declares `to_string`, `to_json` or `from_json` directly in its
+    /// body. Each is provided by an interface (`baml.ToString`, `baml.ToJson`,
+    /// `baml.FromJson`), not as a magic method, so it must live inside that
+    /// interface's `implements` block. (The auto-derived structural-default
+    /// `from_json` delegate is exempt.)
+    MagicMethodMustImplementInterface {
+        method: MagicMethod,
+        class_name: Name,
+        span: TextRange,
+    },
     /// A class field has a different type than the interface declares for
     /// that name.
     InterfaceFieldTypeMismatch {
@@ -817,53 +833,42 @@ impl Hir2Diagnostic {
             )
             .with_phase(DiagnosticPhase::Hir),
 
-            Hir2Diagnostic::ToStringMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::ToStringMustImplementInterface,
-                format!(
-                    "`to_string` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.ToString` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.ToString { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
-
-            Hir2Diagnostic::ToJsonMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::ToJsonMustImplementInterface,
-                format!(
-                    "`to_json` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.ToJson` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.ToJson { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
-
-            Hir2Diagnostic::FromJsonMustImplementInterface { class_name, span } => Diagnostic::error(
-                DiagnosticId::FromJsonMustImplementInterface,
-                format!(
-                    "`from_json` cannot be defined as a method on class `{class_name}`; \
-                     implement the `baml.FromJson` interface instead"
-                ),
-            )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "move this into `implements baml.FromJson { ... }`",
-            )
-            .with_phase(DiagnosticPhase::Hir),
+            Hir2Diagnostic::MagicMethodMustImplementInterface {
+                method,
+                class_name,
+                span,
+            } => {
+                let (name, interface, id) = match method {
+                    MagicMethod::ToString => (
+                        "to_string",
+                        "ToString",
+                        DiagnosticId::ToStringMustImplementInterface,
+                    ),
+                    MagicMethod::ToJson => {
+                        ("to_json", "ToJson", DiagnosticId::ToJsonMustImplementInterface)
+                    }
+                    MagicMethod::FromJson => (
+                        "from_json",
+                        "FromJson",
+                        DiagnosticId::FromJsonMustImplementInterface,
+                    ),
+                };
+                Diagnostic::error(
+                    id,
+                    format!(
+                        "`{name}` cannot be defined as a method on class `{class_name}`; \
+                         implement the `baml.{interface}` interface instead"
+                    ),
+                )
+                .with_primary(
+                    Span {
+                        file_id,
+                        range: *span,
+                    },
+                    format!("move this into `implements baml.{interface} {{ ... }}`"),
+                )
+                .with_phase(DiagnosticPhase::Hir)
+            }
 
             Hir2Diagnostic::InterfaceFieldTypeMismatch {
                 class_name,
