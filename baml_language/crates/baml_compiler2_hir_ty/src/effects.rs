@@ -327,6 +327,7 @@ pub fn builtin_effect_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionLoc<'db>,
 ) -> Option<EffectTags> {
+    let is_stdlib = func.file(db).source_root(db).kind(db) == baml_base::SourceRootKind::Stdlib;
     match baml_compiler2_hir::body::function_body(db, func).as_ref() {
         FunctionBody::Builtin(BuiltinKind::Io) => {
             let declared = baml_compiler2_hir::item_data::function_data(db, func)
@@ -348,6 +349,23 @@ pub fn builtin_effect_tags<'db>(
         }
         FunctionBody::Builtin(BuiltinKind::Vm) if is_await_any(db, func) => {
             Some(EffectTags::NONE.with(EffectTag::Suspend))
+        }
+        FunctionBody::Builtin(BuiltinKind::Vm) if !is_stdlib => {
+            // Non-stdlib `rust function`s execute arbitrary user Rust code, so
+            // even sync / `//rust:gc` / `//rust:gc + //rust:async` declarations
+            // conservatively report `EffectTags::IO` + `EffectTag::RustIo`
+            // (blocking them from top-level `$init` initializers) unless
+            // explicitly annotated pure (`//baml:effects none`) on a sync fn.
+            let data = baml_compiler2_hir::item_data::function_data(db, func);
+            let declared = data.effects.unwrap_or(EffectTags::IO);
+            let is_async = data
+                .directives
+                .has(baml_compiler2_ast::RustDirective::Async);
+            Some(if declared.is_empty() && !is_async {
+                EffectTags::NONE
+            } else {
+                declared.with(EffectTag::RustIo)
+            })
         }
         FunctionBody::Builtin(BuiltinKind::Vm | BuiltinKind::Intrinsic) => Some(EffectTags::NONE),
         FunctionBody::Expr(_) => {
@@ -3452,4 +3470,191 @@ fn is_root_package(db: &dyn baml_compiler2_hir::Db, func: FunctionRef<'_>) -> bo
                 "Package",
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use baml_base::{FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable};
+    use baml_compiler2_ast::{EffectTag, EffectTags};
+    use salsa::Setter;
+
+    use super::builtin_effect_tags;
+
+    #[salsa::db]
+    #[derive(Clone)]
+    struct EffectsTestDb {
+        storage: salsa::Storage<Self>,
+        roots: Option<SourceRootTable>,
+    }
+
+    #[salsa::db]
+    impl salsa::Database for EffectsTestDb {}
+
+    #[salsa::db]
+    impl baml_compiler2_hir::Db for EffectsTestDb {
+        fn source_roots(&self) -> SourceRootTable {
+            self.roots.expect("roots initialized")
+        }
+    }
+
+    fn setup_db(stdlib_src: &str, user_src: &str) -> (EffectsTestDb, SourceFile, SourceFile) {
+        let mut db = EffectsTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let stdlib_root = SourceRoot::new(
+            &db,
+            PathBuf::from("<builtin>/std_test"),
+            SourceRootKind::Stdlib,
+            Some(Name::new("std_test")),
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let user_root = SourceRoot::new(
+            &db,
+            PathBuf::from("/user_pkg"),
+            SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let stdlib_file = SourceFile::new(
+            &db,
+            stdlib_src.to_string(),
+            PathBuf::from("<builtin>/std_test/lib.baml"),
+            FileId::new(1),
+            stdlib_root,
+        );
+        let user_file = SourceFile::new(
+            &db,
+            user_src.to_string(),
+            PathBuf::from("/user_pkg/main.baml"),
+            FileId::new(2),
+            user_root,
+        );
+        stdlib_root.set_files(&mut db).to(vec![stdlib_file]);
+        user_root.set_files(&mut db).to(vec![user_file]);
+        db.roots = Some(SourceRootTable::new(&db, vec![stdlib_root, user_root]));
+        (db, stdlib_file, user_file)
+    }
+
+    fn find_fn<'db>(
+        db: &'db dyn baml_compiler2_hir::Db,
+        file: SourceFile,
+        name: &str,
+    ) -> baml_compiler2_hir::loc::FunctionLoc<'db> {
+        *baml_compiler2_hir::item_data::file_functions(db, file)
+            .iter()
+            .find(|&&f| {
+                baml_compiler2_hir::item_data::function_data(db, f)
+                    .name
+                    .as_str()
+                    == name
+            })
+            .unwrap_or_else(|| panic!("missing function `{name}`"))
+    }
+
+    #[test]
+    fn non_stdlib_rust_functions_report_io_effects_and_block_init_unless_annotated_pure() {
+        let stdlib_src = r#"
+rust function std_sync(x: int) -> int
+"#;
+        let user_src = r#"
+rust function user_sync(x: int) -> int
+
+//rust:gc
+rust function user_gc_sync(x: int) -> int
+
+//rust:async
+rust function user_async(x: int) -> int
+
+//rust:gc
+//rust:async
+rust function user_gc_async(x: int) -> int
+
+//baml:effects none
+rust function user_pure_sync(x: int) -> int
+
+//baml:effects none
+//rust:gc
+//rust:async
+rust function user_pure_gc_async(x: int) -> int
+
+let bad_init = user_sync(1)
+let good_init = user_pure_sync(1)
+"#;
+        let (db, stdlib_file, user_file) = setup_db(stdlib_src, user_src);
+
+        // Stdlib `BuiltinKind::Vm` stays `EffectTags::NONE`.
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, stdlib_file, "std_sync")),
+            Some(EffectTags::NONE),
+        );
+
+        // All unannotated non-stdlib `rust function`s conservatively report IO + RustIo.
+        let expected_io = Some(EffectTags::IO.with(EffectTag::RustIo));
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_sync")),
+            expected_io,
+        );
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_gc_sync")),
+            expected_io,
+        );
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_async")),
+            expected_io,
+        );
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_gc_async")),
+            expected_io,
+        );
+
+        // Explicit `//baml:effects none` on a sync user `rust function` opts into pure.
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_pure_sync")),
+            Some(EffectTags::NONE),
+        );
+        // Async user `rust function` still carries `RustIo` even with `//baml:effects none`
+        // so `$init` cannot suspend on it.
+        assert_eq!(
+            builtin_effect_tags(&db, find_fn(&db, user_file, "user_pure_gc_async")),
+            Some(EffectTags::NONE.with(EffectTag::RustIo)),
+        );
+
+        // Verify `init_io` blocks unannotated user sync `rust function` in `$init`
+        // and allows explicitly pure `//baml:effects none` sync `rust function`.
+        let lets = baml_compiler2_hir::item_data::file_lets(&db, user_file);
+        let bad_let = *lets
+            .iter()
+            .find(|&&l| {
+                baml_compiler2_hir::item_data::let_data(&db, l)
+                    .name
+                    .as_str()
+                    == "bad_init"
+            })
+            .expect("bad_init");
+        let good_let = *lets
+            .iter()
+            .find(|&&l| {
+                baml_compiler2_hir::item_data::let_data(&db, l)
+                    .name
+                    .as_str()
+                    == "good_init"
+            })
+            .expect("good_init");
+
+        assert!(
+            !crate::init_io::let_init_io_diagnostics(&db, bad_let).is_empty(),
+            "unannotated user sync rust function must be rejected in top-level $init"
+        );
+        assert!(
+            crate::init_io::let_init_io_diagnostics(&db, good_let).is_empty(),
+            "explicitly pure user sync rust function should be allowed in top-level $init"
+        );
+    }
 }

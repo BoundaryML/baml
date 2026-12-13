@@ -128,13 +128,17 @@ fn lower<'db>(db: &'db dyn crate::Db, class: ClassLoc<'db>) -> (ClassData<'db>, 
 }
 
 /// The kind of Rust state of the `rust class` named `name` in `file`, looked
-/// up by the class's path (`baml.regex.Regex`).
+/// up by the class's path (`baml.regex.Regex`). Non-stdlib `rust class`es
+/// always use [`baml_base::RustPayloadKind::Foreign`].
 fn rust_payload_kind(
     db: &dyn crate::Db,
     file: baml_base::SourceFile,
     name: &Name,
 ) -> baml_base::RustPayloadKind {
     let package = crate::file_package::file_package(db, file);
+    if package.root.kind(db) != baml_base::SourceRootKind::Stdlib {
+        return baml_base::RustPayloadKind::Foreign;
+    }
     let path = package
         .root
         .self_name(db)
