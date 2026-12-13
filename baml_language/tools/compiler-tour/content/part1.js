@@ -476,6 +476,7 @@ ${quiz("dangling")}`,
       html: `
 <h2>1. The picture</h2>
 <p>A CPU is a loop with almost no state. It holds a few dozen 64-bit numbers called registers. One of them, the <b>program counter</b>, holds the address of the next instruction. The loop is: read the instruction at that address, do what it says, advance the program counter by the size of an instruction. Everything a program does is built from that.</p>
+<p>The instructions themselves are in memory. Compiled code is bytes in the executable file, and when the process starts the operating system maps those bytes into the process's memory, marked readable and executable but not writable. The program counter is an ordinary memory address that points into that region. This is true of every native program, not just of the simulator below. Code and data share one address space, which is why the address of a function can be stored in a variable like any other number.</p>
 <p>Four registers carry the whole mechanism of calling a function. Nothing else is involved:</p>
 ${table([
   ["Register", "arm64 name", "Holds", "Changed by"],

@@ -1999,5 +1999,158 @@ ${quiz("preempt")}`,
         },
       },
     },
+    {
+      id: "task-stacks",
+      title: "A task is not a thread",
+      lede: "A BAML task has its own stack but no thread of its own. A small, fixed set of OS threads moves from stack to stack. This page is one long animation of that, which you can pause and drag to any moment.",
+      html: `
+<h2>1. The picture</h2>
+<p>You write a BAML program that spawns three tasks and awaits them. It is tempting to picture four threads. There are two, because this machine was given two workers, and there would still be two if you spawned ten thousand tasks.</p>
+<ul>
+  <li>A <b>worker</b> is an OS thread. The operating system schedules it onto a CPU core. BAML starts between 1 and 64 of them and never more.</li>
+  <li>A <b>task</b> is a call chain in progress: a stack of frames plus a small record of where it stopped. It runs only while some worker's stack pointer is inside its stack.</li>
+</ul>
+<p>In the animation, the two coloured <b>sp</b> badges are the two workers' stack pointers. Follow them. Wherever a badge sits, that is the code the thread is executing. The lettered chips are the tasks as the scheduler sees them: in a queue, running, or parked. The tall columns are the tasks' stacks: dark blue is in use now, light blue is every page the task has ever touched.</p>
+<p>Press Play, or drag the slider. Dragging backwards works: every frame is computed from the time alone. The chapter buttons jump to the start of each event.</p>
+${widget("tasks")}
+<p>Four things to notice while scrubbing:</p>
+<ul>
+  <li><b>Around 0:16 and 0:25</b>, a badge slides from the thread's own stack onto a task's stack. That movement is the whole of "running a task": one register changes.</li>
+  <li><b>Between 0:31 and 0:50</b>, task A's column does not change at all. A parked task is frames sitting in memory.</li>
+  <li><b>At 0:50</b>, the <em>red</em> badge lands on A's stack, which the <em>green</em> one left earlier. The task changed threads. Its memory did not move.</li>
+  <li><b>At 0:59</b>, C's frames reach the orange line and stop. That line is a comparison in generated code, not a hardware trap.</li>
+</ul>
+
+<h2>2. The precise version</h2>
+${table([
+  ["", "Worker (OS thread)", "Task"],
+  ["Created by", "The runtime at start-up, through the OS", "<code>spawn</code>, by taking a stack from a pool. Normally no system call."],
+  ["How many", "<code>BAML_WORKERS</code>, or the number of cores, clamped to 1 to 64", "As many as the program spawns"],
+  ["Its stack", "The 8 MiB stack the OS gave the thread. The scheduler loop and heavy Rust code run here.", "256 KiB usable for a spawned task, 8 MiB for the main task"],
+  ["Scheduled by", "The operating system, which can interrupt it at any instruction", "The BAML scheduler, only at an <code>await</code>, a function entry, or a loop iteration"],
+  ["Cost of switching", "A trip through the kernel", "Save about a dozen registers, change <code>sp</code>, restore, jump"],
+  ["Blocked on the network", "Would occupy a whole thread", "Parked: frames stay on its stack, no thread is used"],
+  ["Can move between cores", "Yes, the OS decides", "Yes: any worker may resume it, because its stack stays at the same addresses"],
+])}
+<h3>Terms</h3>
+<ul>
+  <li><b>M:N scheduling.</b> M tasks multiplexed over N OS threads. The source describes the scheduler as a "unified M:N work-stealing" scheduler.</li>
+  <li><b>Stackful.</b> Each task owns a real stack, so it can be suspended at any depth of calls without the compiler rewriting those functions. The wasm backend cannot do this and has to rewrite them.</li>
+  <li><b>Stack arena.</b> One 64 MiB region of address space divided into 256 stacks of 256 KiB. Reserving it is one request to the OS.</li>
+  <li><b>Resident memory.</b> The part of a mapping that is backed by real RAM. A page becomes resident the first time it is written. The light-blue area in the animation is resident; the white area is not.</li>
+  <li><b>Switch frame.</b> The block of saved registers that a task leaves at the top of its own stack when it stops, drawn as the violet line. Resuming the task means loading them back.</li>
+  <li><b>Work stealing.</b> A worker with an empty queue takes tasks from another worker's queue.</li>
+  <li><b>Cooperative preemption.</b> The runtime cannot interrupt a task. It sets a flag that generated code checks often, and the task stops itself.</li>
+</ul>
+<h3>Why a fixed 256 KiB and not a growing stack</h3>
+<p>A stack that can grow must be able to move, and moving a stack means finding and rewriting every pointer into it. BAML's generated code hands out addresses of stack slots to runtime functions, so its stacks stay put. A fixed size is affordable because of the difference between reserved and resident memory: 256 KiB of addresses costs nothing until pages are touched, and a returned stack can have its pages handed back to the OS while keeping its address range.</p>
+<h3>Why 256 stacks per mapping</h3>
+<p>Linux limits how many separate mappings one process may have (<code>vm.max_map_count</code>, 65,530 by default). One mapping per task stack, plus a guard page each, would hit that limit at a few tens of thousands of tasks. Carving 256 stacks from one mapping makes the count 256 times smaller. The price is that there is no unmapped guard page between neighbouring stacks, which is why the overflow check has to be done in generated code.</p>
+
+<h2>3. Real code</h2>
+<p><b>Example 1: the design, in the module comment.</b> Most of this page is a picture of these lines:</p>
+${code("crates/bex2_scheduler/src/stack.rs", `
+//! ## Default Arena Mode (Solving Linux \`vm.max_map_count\`)
+//! Standard spawned-task stacks (\`256 KiB\` default) are carved out of contiguous
+//! \`64 MiB\` virtual arenas (\`256 × 256 KiB\` stacks = **1 single OS VMA** per
+//! 256 concurrent \`BexTask\`s). Stack overflow safety relies on Cranelift's
+//! existing prologue \`fp < worker.stack_limit\` software check with
+//! [\`RUNTIME_STACK_RESERVE\`] (\`32 KiB\`), while all heavy Rust \`Future\` polling
+//! runs on \`OSWorker.scheduler_sp\` (8 MiB OS thread stack).
+//!
+//! - Per-\`OSWorker\` LIFO stack cache ([\`LOCAL_STACK_CACHE_CAP\`] = 32): zero
+//!   mutexes, zero atomics, zero syscalls on hot task churn.
+//! - Central pool retains up to \`max(256, 32 * max_workers)\` warm stacks; excess
+//!   returned stacks are physically scavenged via \`madvise(MADV_FREE)\` (macOS/BSD)
+//!   or \`madvise(MADV_DONTNEED)\` (Linux) and parked on \`cold_free\` so physical
+//!   RSS returns toward 0 without \`munmap\` or \`mmap_lock\` churn.`)}
+<p><b>Example 2: where the orange line comes from.</b> The limit is the low end of the stack plus the reserve:</p>
+${code("crates/bex2_scheduler/src/stack.rs", `
+    /// Overflow threshold written into \`OSWorkerHeader.stack_limit\` while running
+    /// (\`stack_lo + RUNTIME_STACK_RESERVE\`).
+    #[inline]
+    pub fn stack_limit(&self) -> *mut u8 {
+        // SAFETY: \`usable_size >= RUNTIME_STACK_RESERVE + page\`, so \`stack_lo + reserve\` is in bounds.
+        unsafe { self.stack_lo().add(RUNTIME_STACK_RESERVE) }
+    }`)}
+<p><b>Example 3: a worker running one task.</b> This is the centre of the scheduler loop, with the bookkeeping between the numbered steps removed. Step 5 is the moment a badge slides onto a task's stack, and step 6 is the moment it slides back:</p>
+${code("crates/bex2_scheduler/src/scheduler.rs (abridged)", `
+            // 4. Transition \`TASK_RUNNABLE -> TASK_RUNNING\`, record coarse run start
+            //    for cooperative preemption, and load task state onto \`worker\`.
+            t.set_state(TASK_RUNNING, Ordering::Release);
+            // ...
+            worker.set_task_stack_limit(t.stack_limit);
+
+            // 5. Switch from \`worker.scheduler_sp\` to \`task.sp\` and run compiled BAML code!
+            // SAFETY: \`task.sp\` points to a valid \`SwitchFrame\` on \`task.stack\`.
+            unsafe { enter_task(ptr::from_mut(worker), task) };
+
+            // 6. Returned on \`worker.scheduler_sp\`! Clear preemption timer & save task state.
+            ws.run_start_ns.store(0, Ordering::Release);
+            // ...
+            worker.set_task_stack_limit(ptr::null_mut());
+            // ...
+            // 7. Dispatch \`ParkOp\` on \`worker.scheduler_sp\` (zero Rust frames on \`task.stack\`).
+            match self.handle_park_op(slot, worker, task, op) {`)}
+<p><code>enter_task</code> looks like a function call that returns. Between the call and the return, the thread executed an arbitrary amount of BAML code on a different stack. The task says why it came back by leaving a <code>ParkOp</code>: finished, awaiting, sleeping, waiting on the network, yielding.</p>
+<p><b>Example 4: where a worker looks for its next task.</b> The order matters. Local work first, because it is cheapest and its data is likely still in this core's cache. Stealing last:</p>
+${code("crates/bex2_scheduler/src/scheduler.rs", `
+    /// Finds the next runnable [\`RunItem\`] for \`OSWorker\` \`slot\`:
+    /// 1. Time-bounded netpoll (\`>= 1 ms\` stale) + 1-in-61 fairness tick (\`global_queue\` + netpoll).
+    /// 2. Local \`next_run_item\` slot.
+    /// 3. Local 256-slot \`ChaseLevDeque::pop_bottom\`.
+    /// 4. Global Vyukov MPSC batch pop.
+    /// 5. Non-blocking \`IoPollerOps::poll_nonblocking\`.
+    /// 6. Adaptive spinning (\`<= max(1, N / 2)\` searching workers, 4 randomized steal
+    ///    rounds across peer deques, peer timers, and peer \`next_run_item\`).`)}
+<p><b>Example 5: the preemption numbers.</b> The 10 ms and 5 ms in chapter 6 of the animation:</p>
+${code("crates/bex2_scheduler/src/scheduler.rs", `
+/// Time slice before cooperative preemption poisons \`worker.header.stack_limit = usize::MAX\` (10 ms).
+const PREEMPT_SLICE_NS: u64 = 10_000_000;
+/// Polling cadence for the lazy cooperative-preemption watchdog thread (5 ms).
+const PREEMPT_POLL_MS: u64 = 5;`)}
+${note("warn", "What the animation simplifies", `<p>The sizes, limits, queue order, and the switch itself are taken from the source above. The schedule is one plausible run made up for this page: which worker steals which task, and exactly when, differs on every real run. Timings are stretched so the steps can be seen; real switches take well under a microsecond. Stack depths are illustrative. The animation shows two workers; a real machine usually has one per core.</p>`)}
+${bridge(`<p>Workers are the machines in a pool and tasks are jobs in its queue. A job that is waiting on a downstream service holds no machine: its state is checkpointed and any free machine can pick it up when the reply arrives. The unusual part is the checkpoint format. In Node, an <code>async</code> function's state is a heap object the compiler built, and the call stack really is emptied at every <code>await</code>. In native BAML the checkpoint is the stack itself, left in place. That is the same trade Go makes with goroutines, except that Go's stacks start small and are copied to grow, and BAML reserves a fixed 256 KiB of addresses up front.</p>`)}
+${quiz("how-many")}
+${quiz("what-moves")}
+${quiz("cost")}
+${quiz("no-guard")}
+${quiz("migrate")}`,
+      quizzes: {
+        "how-many": {
+          type: "mc",
+          q: "A native BAML program on a 4-core machine spawns 10,000 tasks that each await an HTTP reply. With default settings, about how many OS threads are running BAML code or the scheduler?",
+          options: ["10,000", "10,001", "4", "1"],
+          answer: 2,
+          explain: "The number of workers is fixed at start-up from the core count (or <code>BAML_WORKERS</code>). Tasks waiting on the network are parked and hold no thread.",
+        },
+        "what-moves": {
+          type: "mc",
+          q: "A worker starts running a parked task. Which of these physically changes?",
+          options: ["The task's frames are copied onto the worker's OS thread stack", "The worker's stack pointer register is set to an address inside the task's stack", "The OS creates a thread for the task", "The task's stack is moved next to the worker"],
+          answer: 1,
+          explain: "<code>enter_task</code> loads the saved stack pointer and restores registers from the switch frame. No frames are copied, in either direction.",
+        },
+        cost: {
+          type: "mc",
+          q: "A task is spawned, makes two shallow calls, and finishes. Roughly how much real memory did its 256 KiB stack consume?",
+          options: ["256 KiB", "288 KiB, including the reserve", "A few kilobytes: only the pages it touched", "64 MiB"],
+          answer: 2,
+          explain: "The 256 KiB is reserved address space. Pages become resident only when written, and the stack is used from the top down, so a shallow task touches one or two pages.",
+        },
+        "no-guard": {
+          type: "mc",
+          q: "In the default arena mode, neighbouring task stacks have no unmapped page between them. What stops a deeply recursive task from writing into its neighbour's stack?",
+          options: ["The OS raises a fault at the boundary", "Generated code compares the frame pointer with <code>stack_limit</code> at function entry and calls the runtime when it is below", "Stacks grow automatically into the next free slot", "Nothing: it is undefined behaviour"],
+          answer: 1,
+          explain: "The limit sits 32 KiB above the bottom of the slot, so the check fires while there is still room for the runtime to raise a BAML error. Setting <code>BAML_STACK_GUARD_PAGES=1</code> switches to one guarded mapping per stack for debugging.",
+        },
+        migrate: {
+          type: "text",
+          q: "In the animation, task A starts on worker 0, parks on the network, and resumes on worker 1. Explain why that is safe for A's local variables and return addresses, and name one thing generated code must therefore never assume.",
+          rubric: "A's frames (locals, saved frame pointers, return addresses) live on A's own stack, a fixed slice of the stack arena. Parking saves the registers into a switch frame on that same stack and records the stack pointer in the task object; nothing is copied. Resuming on worker 1 just loads that stack pointer and restores the registers, so every address inside the stack, including pointers from one frame to another and frame-pointer links, is still valid because the stack never moved. Return addresses point into code, which is the same for every thread. What generated code must not assume: that it is still on the same OS thread/worker after any call that might park (so it must not cache the worker pointer or thread-local state across an await; the worker is reached through the pinned register that enter_task sets on every entry). A good answer has (1) the stack stays at the same addresses, (2) only the stack pointer/registers change hands, (3) the thread identity can change across a suspension.",
+        },
+      },
+    },
   ],
 };
