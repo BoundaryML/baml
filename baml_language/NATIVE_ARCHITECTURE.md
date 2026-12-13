@@ -88,10 +88,10 @@ The two paths share the front end and `baml_compiler2_mir`, and diverge at these
 - Entry point `lower_tree::lower_file(&FileTree, ..) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>)`, called only from `baml_compiler2_hir::file_ast`.
 - `LoweringContext` (`lower_expr_body.rs`) owns the `ExprBody` arenas and a parallel `AstSourceMap`; synthesis of LLM spec bodies, test registrars, defaults and templates allocates through `alloc_*`.
 - Lambdas share the enclosing arena, and template segments share `ExprId`s with the elaborated body, so a body is a DAG.
-- `TypeExpr` has span-insensitive `Eq`/`Hash`. `traverse.rs` (`expr_children`, `stmt_children`) is the shared expression walker.
+- `TypeExpr` has span-insensitive `Eq`/`Hash`. `traverse.rs` (`expr_children`, `stmt_children`) is the shared expression walker; `TypeExprKind::children`/`children_mut` is the shared type-expression walker.
 
 **`baml_compiler2_hir`**
-- `file_semantic_index` (scope tree in DFS pre-order, bindings, captures, path resolutions) → `ItemTree` → firewall queries `{function,class,enum,interface,type_alias,let,impl_block}_data` and their `_source_map`s → body queries → `namespace_items` → `package_items`.
+- `file_semantic_index` (scope tree in DFS pre-order, bindings, captures, path resolutions) → `ItemTree` → firewall queries `{function,class,enum,interface,type_alias,let,impl_block}_data` and their `_source_map`s (each pair declared by one macro) → body queries → `namespace_items` → `package_items`.
 - `package.rs` owns package-graph logic (`edge_table`, `program_order`, `DependencyTable`).
 - `signature.rs` is an older span-carrying view (`FunctionSignature`, `SignatureTypeExpr`) still read by hir_ty and MIR.
 
@@ -435,8 +435,8 @@ Each row names a fact, where it is authoritatively computed or declared, and whe
 | Function signature types | `baml_compiler2_hir_ty::lower::function_signature` and friends | `baml_compiler2_mir/src/signature.rs::compute_function_metadata` re-lowers params, return and bounds |
 | Receiver type at a call | TIR | `baml_compiler2_mir/src/lower.rs::lower_call_with_callee` fallback chain (`tir_path_segment_type` → `Self` bound → `lambda_param_tir_types` → `source_param_tir_ty_for_binding`) |
 | Impl headers, resolution, coherence | `baml_compiler2_hir_ty/src/impls.rs` | `interfaces/impl_rules.rs` (second resolver); `baml_compiler2_mir/src/impl_rules.rs` re-lowers headers |
-| Rust directives of a function | `ast::FunctionDef::directives` | `item_tree`/`item_data` carry both `directives` and `rust_directives` |
-| Type-expression rendering and walking | `baml_compiler2_ast::TypeExprKind` | `ast.rs` `Display`, `collect_spans`; `hir/src/type_ref.rs` `TypeRefDisplay`; `hir/src/builder.rs::render_type_expr`; `lower_type_expr.rs::check_wildcard_type` (misses `Tuple`) |
+| Rust directives of a function | `ast::FunctionDef::directives` | none: the item tree and `FunctionData` carry `directives` only |
+| Type-expression rendering and walking | `baml_compiler2_ast::TypeExprKind` | walking is one place (`TypeExprKind::children`/`children_mut`, used by `collect_spans` and `check_wildcard_type`, which still skips `Tuple` on purpose to keep behaviour); rendering is still three: `ast.rs` `Display`, `hir/src/type_ref.rs` `TypeRefDisplay`, `hir/src/builder.rs::render_type_expr` |
 | MIR text syntax | `baml_bcu/src/mir/text.rs` (`MirPrinter` and the mnemonic tables; `pretty.rs` output is the snapshot format) | The grammar itself is still written twice: once in the printer and once in `parse.rs`'s recursive descent. The spellings that differ between MIR dumps and `.bcu` text are explicit `MirTextStyle` cases. |
 | Diagnostics | `baml_compiler2_hir_ty::TirTypeError` | `infer.rs::PendingDiag` + `finish` conversion; `diagnostics.rs::render`; `baml_db/src/check.rs` code-id and message tables; `hir/src/diagnostic.rs` nine duplicate-site loops and `namespace.rs::NameConflict::to_diagnostic`; `ast/src/lowering_diagnostic.rs` enum plus match |
 | Native build orchestration | `baml_db/src/program.rs` (`program_packages`, `ProgramPackages::link`), `baml_cli/src/native_link.rs` | None in the native path. `pack_command.rs` still has the legacy VM `load_and_compile` beside `load_and_compile_linked_mir`; both go through `load_and_check`. |
