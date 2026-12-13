@@ -467,16 +467,19 @@ mod slot {
     unsafe fn cmpxchg16b_raw(slot: *mut [u64; 2], expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
         let cur_lo: u64;
         let cur_hi: u64;
-        // SAFETY: caller's contract. `rbx` is reserved by LLVM, so we swap
-        // `new[0]` into `rbx` for the instruction and restore `rbx` before
-        // exiting the asm block.
+        // SAFETY: caller's contract. `rbx` cannot be named as an operand, so
+        // `new[0]` comes in through `rsi`, is swapped into `rbx` for the
+        // instruction, and `rbx` is restored before the block ends. Every
+        // operand is a fixed register: LLVM may give a `reg` operand `rbx`,
+        // and a slot pointer in `rbx` would be swapped for `new[0]` before
+        // the instruction reads it.
         unsafe {
             asm!(
-                "xchg {new_lo}, rbx",
-                "lock cmpxchg16b xmmword ptr [{slot}]",
-                "mov rbx, {new_lo}",
-                slot = in(reg) slot,
-                new_lo = inout(reg) new[0] => _,
+                "xchg rsi, rbx",
+                "lock cmpxchg16b xmmword ptr [rdi]",
+                "mov rbx, rsi",
+                in("rdi") slot,
+                inout("rsi") new[0] => _,
                 in("rcx") new[1],
                 inout("rax") expected[0] => cur_lo,
                 inout("rdx") expected[1] => cur_hi,
