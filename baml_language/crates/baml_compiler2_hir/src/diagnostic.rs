@@ -8,6 +8,7 @@
 use baml_base::{AttributePosition, FileId, Name, Span};
 use baml_compiler_diagnostics::{
     diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase},
+    message::DiagnosticText,
     runtime_type::{self, DuplicateMemberKind, SerializedKeyContainer},
 };
 use text_size::TextRange;
@@ -322,12 +323,29 @@ pub enum Hir2Diagnostic {
     },
 }
 
+/// `diag` with a secondary label on the first of `sites` and a primary label
+/// on each of the rest (a default range stands in for an empty `sites`).
+fn first_then_rest(
+    diag: Diagnostic,
+    at: impl Fn(TextRange) -> Span,
+    sites: &[TextRange],
+    first: impl Into<DiagnosticText>,
+    rest: &str,
+) -> Diagnostic {
+    let mut diag = diag.with_secondary(at(sites.first().copied().unwrap_or_default()), first);
+    for range in sites.get(1..).unwrap_or(&[]) {
+        diag = diag.with_primary(at(*range), rest);
+    }
+    diag.with_phase(DiagnosticPhase::Hir)
+}
+
 impl Hir2Diagnostic {
     /// Convert to the shared `Diagnostic` type for rendering.
     ///
     /// `file_id` is the file this diagnostic was produced in — needed to
     /// construct `Span` values from the stored `TextRange`s.
     pub fn to_diagnostic(&self, file_id: FileId) -> Diagnostic {
+        let at = |range: TextRange| Span { file_id, range };
         match self {
             Hir2Diagnostic::DuplicateDefinition { name, scope, sites } => {
                 let first = &sites[0];
@@ -378,17 +396,11 @@ impl Hir2Diagnostic {
                     };
                     Diagnostic::error(DiagnosticId::DuplicateField, message)
                 };
-                let first_span = Span {
-                    file_id,
-                    range: first.range,
-                };
+                let first_span = at(first.range);
                 diag = diag
                     .with_secondary(first_span, format!("first defined as {} here", first.kind));
                 for site in rest {
-                    let span = Span {
-                        file_id,
-                        range: site.range,
-                    };
+                    let span = at(site.range);
                     diag = diag.with_primary(span, format!("duplicate {} definition", site.kind));
                 }
                 diag.with_phase(DiagnosticPhase::Hir)
@@ -411,7 +423,7 @@ impl Hir2Diagnostic {
                     DiagnosticId::UnknownAttribute,
                     format!("unknown attribute `{sigil}{attr_name}`; {valid}"),
                 )
-                .with_primary(Span { file_id, range: *span }, "unknown attribute")
+                .with_primary(at(*span), "unknown attribute")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::AttributeNotAllowedHere {
@@ -435,7 +447,7 @@ impl Hir2Diagnostic {
                         position.describe(),
                     ),
                 )
-                .with_primary(Span { file_id, range: *span }, "not valid here")
+                .with_primary(at(*span), "not valid here")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::RustClassHasFields { class_name, span } => Diagnostic::error(
@@ -445,13 +457,7 @@ impl Hir2Diagnostic {
                      Rust value"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "field on a rust class",
-            )
+            .with_primary(at(*span), "field on a rust class")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InvalidRustCrateName { crate_name, span } => Diagnostic::error(
                 DiagnosticId::InvalidRustCrateName,
@@ -460,13 +466,7 @@ impl Hir2Diagnostic {
                      identifier matching `[a-z][a-z0-9_]*`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "invalid rust crate name",
-            )
+            .with_primary(at(*span), "invalid rust crate name")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::RustMethodCrateMismatch {
                 class_name,
@@ -483,10 +483,7 @@ impl Hir2Diagnostic {
                 ),
             )
             .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
+                at(*span),
                 format!("conflicts with enclosing class crate `{class_crate}`"),
             )
             .with_phase(DiagnosticPhase::Hir),
@@ -496,13 +493,7 @@ impl Hir2Diagnostic {
                  type parameter"
                     .to_string(),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "`root` is this package",
-            )
+            .with_primary(at(*span), "`root` is this package")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::RootNamespace { span } => Diagnostic::error(
                 DiagnosticId::RootIsReserved,
@@ -510,158 +501,81 @@ impl Hir2Diagnostic {
                  directory `ns_root/`"
                     .to_string(),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "this file is in `ns_root/`",
-            )
+            .with_primary(at(*span), "this file is in `ns_root/`")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::BuiltinOnlySyntax { feature, span } => Diagnostic::error(
                 DiagnosticId::InvalidAttributeContext,
                 format!("builtin-only syntax `{feature}` is only allowed in builtin stdlib files"),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "builtin-only syntax",
-            )
+            .with_primary(at(*span), "builtin-only syntax")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DiagnosticMessage {
                 diagnostic_id,
                 message,
                 span,
             } => Diagnostic::error(*diagnostic_id, message.clone())
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    "invalid builtin declaration",
-                )
+                .with_primary(at(*span), "invalid builtin declaration")
                 .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicatePatternBinding { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateBinding,
-                    format!("duplicate binding `{name}` in pattern"),
-                )
-                .with_secondary(
-                    Span { file_id, range: first },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateBinding,
+                        format!("duplicate binding `{name}` in pattern"),
+                    ),
+                    at,
+                    sites,
                     format!("`{name}` first bound here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span { file_id, range: *range },
-                        format!("`{name}` bound again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("`{name}` bound again here"),
+                )
             }
             Hir2Diagnostic::DuplicatePatternField { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateField,
-                    format!("duplicate field `{name}` in class destructure pattern"),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateField,
+                        format!("duplicate field `{name}` in class destructure pattern"),
+                    ),
+                    at,
+                    sites,
                     format!("field `{name}` first destructured here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("field `{name}` destructured again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("field `{name}` destructured again here"),
+                )
             }
             Hir2Diagnostic::DuplicateObjectField { name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateField,
-                    format!("duplicate field `{name}` in class literal"),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateField,
+                        format!("duplicate field `{name}` in class literal"),
+                    ),
+                    at,
+                    sites,
                     format!("field `{name}` first set here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("field `{name}` set again here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("field `{name}` set again here"),
+                )
             }
             Hir2Diagnostic::DuplicateFieldAlias {
                 key,
                 sites,
                 container,
             } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = runtime_type::duplicate_serialized_key(key, *container)
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    runtime_type::duplicate_serialized_key(key, *container),
+                    at,
+                    sites,
                     format!("key `{key}` first serialized here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("also serialized as `{key}` here"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("also serialized as `{key}` here"),
+                )
             }
             Hir2Diagnostic::DuplicateAttribute { attr_name, sites } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateAttribute,
-                    format!("duplicate attribute `@{attr_name}`"),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateAttribute,
+                        format!("duplicate attribute `@{attr_name}`"),
+                    ),
+                    at,
+                    sites,
                     format!("`@{attr_name}` first applied here"),
-                );
-                for range in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *range,
-                        },
-                        format!("duplicate `@{attr_name}` — only the last takes effect"),
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    &format!("duplicate `@{attr_name}` — only the last takes effect"),
+                )
             }
             Hir2Diagnostic::OrPatternBindingMismatch {
                 or_span,
@@ -679,10 +593,7 @@ impl Hir2Diagnostic {
                          Inconsistent across branches: {names_str}",
                     ),
                 )
-                .with_primary(
-                    Span { file_id, range: *or_span },
-                    "alternatives bind different names",
-                )
+                .with_primary(at(*or_span), "alternatives bind different names")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::UnknownInterface {
@@ -696,13 +607,7 @@ impl Hir2Diagnostic {
                      no interface with that name is in scope"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "interface not found",
-            )
+            .with_primary(at(*span), "interface not found")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::NotAnInterface {
                 class_name,
@@ -715,13 +620,7 @@ impl Hir2Diagnostic {
                      class `{class_name}` can only implement interfaces"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not an interface",
-            )
+            .with_primary(at(*span), "not an interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceRequiresNonInterface {
                 interface_name,
@@ -734,13 +633,7 @@ impl Hir2Diagnostic {
                      interface `{interface_name}` can only require interfaces"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not an interface",
-            )
+            .with_primary(at(*span), "not an interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::UnknownRequiredInterface {
                 interface_name,
@@ -753,13 +646,7 @@ impl Hir2Diagnostic {
                      no interface with that name is in scope"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "interface not found",
-            )
+            .with_primary(at(*span), "interface not found")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::MissingInterfaceMethod {
                 class_name,
@@ -773,45 +660,26 @@ impl Hir2Diagnostic {
                      interface `{interface_name}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                format!("missing `{method_name}` here"),
-            )
+            .with_primary(at(*span), format!("missing `{method_name}` here"))
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicateImplementsBlock {
                 class_name,
                 interface_name,
                 sites,
             } => {
-                let first = sites.first().copied().unwrap_or_default();
-                let rest = sites.get(1..).unwrap_or(&[]);
-                let mut diag = Diagnostic::error(
-                    DiagnosticId::DuplicateImplementsBlock,
-                    format!(
-                        "class `{class_name}` has multiple `implements {interface_name}` blocks; \
-                         a class may implement each interface at most once"
+                first_then_rest(
+                    Diagnostic::error(
+                        DiagnosticId::DuplicateImplementsBlock,
+                        format!(
+                            "class `{class_name}` has multiple `implements {interface_name}` blocks; \
+                             a class may implement each interface at most once"
+                        ),
                     ),
-                )
-                .with_secondary(
-                    Span {
-                        file_id,
-                        range: first,
-                    },
+                    at,
+                    sites,
                     "first `implements` block here",
-                );
-                for r in rest {
-                    diag = diag.with_primary(
-                        Span {
-                            file_id,
-                            range: *r,
-                        },
-                        "duplicate `implements` block",
-                    );
-                }
-                diag.with_phase(DiagnosticPhase::Hir)
+                    "duplicate `implements` block",
+                )
             }
             Hir2Diagnostic::UnknownInterfaceMember {
                 interface_name,
@@ -824,13 +692,7 @@ impl Hir2Diagnostic {
                      remove it or add it to the interface"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a member of the interface",
-            )
+            .with_primary(at(*span), "not a member of the interface")
             .with_phase(DiagnosticPhase::Hir),
 
             Hir2Diagnostic::MagicMethodMustImplementInterface {
@@ -861,10 +723,7 @@ impl Hir2Diagnostic {
                     ),
                 )
                 .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
+                    at(*span),
                     format!("move this into `implements baml.{interface} {{ ... }}`"),
                 )
                 .with_phase(DiagnosticPhase::Hir)
@@ -885,13 +744,7 @@ impl Hir2Diagnostic {
                      interface `{interface_name}` requires `{interface_field_name}` to have type `{interface_type}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                format!("expected `{interface_type}`, found `{class_type}`"),
-            )
+            .with_primary(at(*span), format!("expected `{interface_type}`, found `{class_type}`"))
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::ConflictingInterfaceFieldTypes {
                 class_name,
@@ -909,13 +762,7 @@ impl Hir2Diagnostic {
                      in `{first_interface}` but `{second_type}` in `{second_interface}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "conflicting field types from two interfaces",
-            )
+            .with_primary(at(*span), "conflicting field types from two interfaces")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceExtendsCycle { chain, span } => {
                 let chain_str = chain
@@ -927,13 +774,7 @@ impl Hir2Diagnostic {
                     DiagnosticId::InterfaceExtendsCycle,
                     format!("interface `requires` chain forms a cycle: {chain_str}"),
                 )
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    "cyclic `requires`",
-                )
+                .with_primary(at(*span), "cyclic `requires`")
                 .with_phase(DiagnosticPhase::Hir)
             }
             Hir2Diagnostic::InterfaceExtendsFieldConflict {
@@ -951,13 +792,7 @@ impl Hir2Diagnostic {
                      `{first_type}` from `{first_interface}`, `{second_type}` from `{second_interface}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "conflicting field types inherited via `requires`",
-            )
+            .with_primary(at(*span), "conflicting field types inherited via `requires`")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::InterfaceMethodSignatureMismatch {
                 class_name,
@@ -973,13 +808,7 @@ impl Hir2Diagnostic {
                      `{interface_name}`: expected `{expected}`, found `{actual}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "signature mismatch",
-            )
+            .with_primary(at(*span), "signature mismatch")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::AmbiguousInterfaceMethod {
                 class_name,
@@ -1006,18 +835,12 @@ impl Hir2Diagnostic {
                 );
                 if let Some(((first_iface, first_span), rest)) = sources.split_first() {
                     diag = diag.with_secondary(
-                        Span {
-                            file_id,
-                            range: *first_span,
-                        },
+                        at(*first_span),
                         format!("first declared in `implements {first_iface}` here"),
                     );
                     for (iface, span) in rest {
                         diag = diag.with_primary(
-                            Span {
-                                file_id,
-                                range: *span,
-                            },
+                            at(*span),
                             format!("also declared in `implements {iface}`"),
                         );
                     }
@@ -1037,10 +860,7 @@ impl Hir2Diagnostic {
                 ),
             )
             .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
+                at(*span),
                 format!("add class field `{field_name}`, or link it with `{field_name} as class_field`"),
             )
             .with_phase(DiagnosticPhase::Hir),
@@ -1052,13 +872,7 @@ impl Hir2Diagnostic {
                 DiagnosticId::UnknownInterfaceFieldLink,
                 format!("interface `{interface_name}` has no field `{field_name}`"),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a field of the interface",
-            )
+            .with_primary(at(*span), "not a field of the interface")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::UnknownClassFieldInInterfaceLink {
                 class_name,
@@ -1071,13 +885,7 @@ impl Hir2Diagnostic {
                     "class `{class_name}` has no field `{field_name}` to link for interface `{interface_name}`"
                 ),
             )
-            .with_primary(
-                Span {
-                    file_id,
-                    range: *span,
-                },
-                "not a field of the class",
-            )
+            .with_primary(at(*span), "not a field of the class")
             .with_phase(DiagnosticPhase::Hir),
             Hir2Diagnostic::DuplicateInterfaceFieldLink {
                 interface_name,
@@ -1091,21 +899,9 @@ impl Hir2Diagnostic {
                     ),
                 );
                 if let Some((first, rest)) = sites.split_first() {
-                    diag = diag.with_secondary(
-                        Span {
-                            file_id,
-                            range: *first,
-                        },
-                        "first link here",
-                    );
+                    diag = diag.with_secondary(at(*first), "first link here");
                     for span in rest {
-                        diag = diag.with_primary(
-                            Span {
-                                file_id,
-                                range: *span,
-                            },
-                            "duplicate link here",
-                        );
+                        diag = diag.with_primary(at(*span), "duplicate link here");
                     }
                 }
                 diag.with_phase(DiagnosticPhase::Hir)
@@ -1128,13 +924,7 @@ impl Hir2Diagnostic {
                          {list}, but `{class_name}` does not implement them"
                     ),
                 )
-                .with_primary(
-                    Span {
-                        file_id,
-                        range: *span,
-                    },
-                    format!("requires {list}"),
-                )
+                .with_primary(at(*span), format!("requires {list}"))
                 .with_phase(DiagnosticPhase::Hir)
             }
         }
