@@ -320,21 +320,23 @@ pub fn builtin_effect_tags<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     func: FunctionLoc<'db>,
 ) -> Option<EffectTags> {
-    match baml_compiler2_hir::body::function_body(db, func).as_ref() {
-        FunctionBody::Builtin(BuiltinKind::Io) => {
-            let declared = baml_compiler2_hir::item_data::function_data(db, func)
-                .effects
-                // Unreachable for compiled sources (lowering requires the
-                // declaration); assume the worst if it is ever missing.
-                .unwrap_or(EffectTags::IO);
-            Some(if is_sync_wait(db, func) {
-                // `baml.sync._wait` parks on a lock another task holds. `$init`
-                // runs with no other task alive, so the wait never runs there.
-                declared
-            } else {
-                declared.with(EffectTag::RustIo)
-            })
+    // The declared tags of an I/O builtin, plus `RustIo` - except for
+    // `baml.sync._wait`, which parks on a lock another task holds: `$init`
+    // runs with no other task alive, so the wait never runs there.
+    let io = |declared: Option<EffectTags>| {
+        // Unreachable for compiled sources (lowering requires the
+        // declaration); assume the worst if it is ever missing.
+        let declared = declared.unwrap_or(EffectTags::IO);
+        if is_sync_wait(db, func) {
+            declared
+        } else {
+            declared.with(EffectTag::RustIo)
         }
+    };
+    match baml_compiler2_hir::body::function_body(db, func).as_ref() {
+        FunctionBody::Builtin(BuiltinKind::Io) => Some(io(
+            baml_compiler2_hir::item_data::function_data(db, func).effects,
+        )),
         FunctionBody::Builtin(BuiltinKind::Spawn) => {
             Some(EffectTags::NONE.with(EffectTag::Suspend))
         }
@@ -349,12 +351,7 @@ pub fn builtin_effect_tags<'db>(
                     if is_await_any(db, func) {
                         Some(EffectTags::NONE.with(EffectTag::Suspend))
                     } else {
-                        let declared = data.effects.unwrap_or(EffectTags::IO);
-                        Some(if is_sync_wait(db, func) {
-                            declared
-                        } else {
-                            declared.with(EffectTag::RustIo)
-                        })
+                        Some(io(data.effects))
                     }
                 }
                 Some(baml_compiler2_ast::TrustMeBroKind::Sync) => {
@@ -1052,19 +1049,8 @@ fn analyze<'db>(
             walker.solve();
             walker.region(root, owner_scope, &mut analysis.effects);
             analysis.returns = walker.value(root, owner_scope);
-            for (&expr, &scope) in &walker.scope_of {
-                if scope == owner_scope
-                    && let Expr::Return { value: Some(value) } = &body.exprs[expr]
-                {
-                    analysis.returns.join(&walker.value(*value, scope));
-                }
-            }
-            for (&stmt, &scope) in &walker.stmt_scope {
-                if scope == owner_scope
-                    && let Stmt::Return(Some(value)) = &body.stmts[stmt]
-                {
-                    analysis.returns.join(&walker.value(*value, scope));
-                }
+            for value in walker.returns_in(owner_scope).flatten() {
+                analysis.returns.join(&walker.value(value, owner_scope));
             }
             for (&binding, &class) in &walker.class_of {
                 let class = walker.find(class);
@@ -1132,33 +1118,15 @@ fn analyze<'db>(
             walker.callback_summaries(root, owner_scope);
 
         let mut returned = param_holes(walker.value(root, owner_scope));
-        for (&expr, &scope) in &walker.scope_of {
-            if scope == owner_scope
-                && let Expr::Return { value } = &body.exprs[expr]
-            {
-                returned.retain(|name| {
-                    value.is_some_and(|value| {
-                        walker
-                            .value(value, scope)
-                            .holes
-                            .contains(&Hole::Param(name.clone()))
-                    })
-                });
-            }
-        }
-        for (&stmt, &scope) in &walker.stmt_scope {
-            if scope == owner_scope
-                && let Stmt::Return(value) = &body.stmts[stmt]
-            {
-                returned.retain(|name| {
-                    value.is_some_and(|value| {
-                        walker
-                            .value(value, scope)
-                            .holes
-                            .contains(&Hole::Param(name.clone()))
-                    })
-                });
-            }
+        for value in walker.returns_in(owner_scope) {
+            returned.retain(|name| {
+                value.is_some_and(|value| {
+                    walker
+                        .value(value, owner_scope)
+                        .holes
+                        .contains(&Hole::Param(name.clone()))
+                })
+            });
         }
         analysis.returned_params = returned;
     }
@@ -2636,6 +2604,26 @@ impl<'db> Walker<'_, 'db> {
             Some(binding) => self.binding_value(binding),
             None => Effects::default(),
         }
+    }
+
+    /// The value of each `return` (expression or statement) directly in
+    /// `scope`; `None` for a bare `return`.
+    fn returns_in(&self, scope: FileScopeId) -> impl Iterator<Item = Option<ExprId>> + '_ {
+        let exprs =
+            self.scope_of
+                .iter()
+                .filter_map(move |(&expr, &at)| match &self.body.exprs[expr] {
+                    Expr::Return { value } if at == scope => Some(*value),
+                    _ => None,
+                });
+        let stmts =
+            self.stmt_scope
+                .iter()
+                .filter_map(move |(&stmt, &at)| match &self.body.stmts[stmt] {
+                    Stmt::Return(value) if at == scope => Some(*value),
+                    _ => None,
+                });
+        exprs.chain(stmts)
     }
 
     /// The value effect of `expr`: what calling any callable its value is or
