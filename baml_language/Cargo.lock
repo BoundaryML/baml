@@ -1278,6 +1278,7 @@ dependencies = [
  "bex2_heap",
  "bex2_heap_types",
  "borsh",
+ "thiserror 2.0.18",
 ]
 
 [[package]]
