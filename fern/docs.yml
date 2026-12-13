@@ -824,6 +824,9 @@ navigation:
           - page: "Hugging Face (openai-generic)"
             slug: huggingface
             path: 03-reference/baml/clients/providers/huggingface.mdx
+          - page: "Inference.net (openai-generic)"
+            slug: inference-net
+            path: 03-reference/baml/clients/providers/inference-net.mdx
           - page: "Respan (openai-generic)"
             slug: respan
             path: 03-reference/baml/clients/providers/respan.mdx
