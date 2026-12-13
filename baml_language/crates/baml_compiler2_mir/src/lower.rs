@@ -1985,6 +1985,44 @@ impl SyntheticOrdinals {
     }
 }
 
+/// The parent body's state a closure body is lowered without, restored by
+/// [`LoweringContext::exit_closure`].
+struct ParentBody {
+    builder: MirBuilder,
+    binding_locals: HashMap<BindingId, Local>,
+    catch_rethrow_locals: Vec<(Local, Local)>,
+    exit_block: BlockId,
+    loop_context: Option<LoopContext>,
+    /// `Some` when the closure body has a cleanup region of its own.
+    defer_stack: Option<Vec<ArmedDefer>>,
+    current_scope: FileScopeId,
+    metadata_scope: MetadataScope,
+    pending_lambdas: Vec<MirFunction>,
+    capture_indices: Option<HashMap<BindingId, usize>>,
+    transitive_captures_needed: Vec<BindingId>,
+}
+
+/// A closure body being lowered: what [`LoweringContext::enter_closure`]
+/// set up.
+struct ClosureBody {
+    callee: InlineCallee,
+    scope: FileScopeId,
+    /// The HIR captures of `scope`, in capture-slot order.
+    captures: Vec<(Name, BindingId)>,
+    arity: usize,
+    parent: ParentBody,
+}
+
+/// The names of `frame`'s type parameters, in slot order, as a signature
+/// records them.
+pub(crate) fn frame_type_param_names(frame: &[ParamTy]) -> Vec<String> {
+    RuntimeGenericLayout::new(frame)
+        .params()
+        .iter()
+        .map(|param| param.name().to_string())
+        .collect()
+}
+
 struct LoweringContext<'a, 'db> {
     db: &'db dyn crate::Db,
     interner: &'a mut ModuleInterner<'db>,
@@ -2113,15 +2151,6 @@ struct LoweringContext<'a, 'db> {
     // Collected here and moved into MirFunction.lambdas at the end of lowering.
     // Each entry is a fully-lowered MirFunction for one lambda expression.
     pending_lambdas: Vec<MirFunction>,
-
-    // Generic params of the enclosing lambda(s), accumulated outermost-first.
-    // Empty at top-level; `lower_lambda` extends it with the lambda's own
-    // `generic_params` while lowering its body and restores it afterward.
-    // `enclosing_generic_params()` appends this so that `reflect.Type.of<T>`
-    // (and other type-arg resolution) inside a generic lambda body resolves the
-    // lambda's `T` to the correct `TypeArgRef` slot — `func_loc` only knows the
-    // enclosing top-level function's (and class's) params, never a lambda's.
-    lambda_generic_params: Vec<ParamTy>,
 
     /// The lexical `let type T = …` parameters currently visible, innermost last.
     /// Pushed at the binding statement and truncated at the closing brace, so
@@ -2945,7 +2974,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             source_param_scope: Some(func_scope_id),
             scope_func_name: Some(func_data.name.clone()),
             pending_lambdas: Vec::new(),
-            lambda_generic_params: Vec::new(),
             scoped_type_binding_params: Vec::new(),
             capture_indices: None,
             transitive_captures_needed: Vec::new(),
@@ -3026,7 +3054,6 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             defer_stack: Vec::new(),
             synthetic_ordinals: SyntheticOrdinals::default(),
             pending_lambdas: Vec::new(),
-            lambda_generic_params: Vec::new(),
             scoped_type_binding_params: Vec::new(),
             capture_indices: None,
             transitive_captures_needed: Vec::new(),
@@ -5086,12 +5113,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                     span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
                 }
             })?;
-            let frame_params = self.enclosing_generic_params();
-            let type_param_names: Vec<String> = baml_type::RuntimeGenericLayout::new(&frame_params)
-                .params()
-                .iter()
-                .map(|param| param.name().to_string())
-                .collect();
+            let type_param_names = frame_type_param_names(&self.enclosing_generic_params());
             let preseeded_locals = self.builder.take_locals();
             let parsed_body =
                 crate::parse::parse_mir_body_text(&mir_text, preseeded_locals, &type_param_names)
@@ -5107,9 +5129,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                         span: Some(baml_base::Span::new(self.file.file_id(self.db), func_span)),
                     })?;
             let callee = self.builder.callee().clone();
-            let dummy = MirBuilder::new(callee.clone(), 0);
-            let builder = std::mem::replace(&mut self.builder, dummy);
-            let mut mir = builder.build_from_body(
+            let mut mir = self.take_builder().build_from_body(
                 crate::function_layout(self.db, DeclRef::Source(func_loc)),
                 parsed_body,
             );
@@ -5117,11 +5137,7 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             return Ok(mir);
         }
 
-        // Entry and exit blocks
-        let entry = self.builder.create_block();
-        let exit = self.builder.create_block();
-        self.exit_block = exit;
-        self.builder.set_current_block(entry);
+        self.open_body();
         if takes_never {
             self.never_entered();
         }
@@ -5138,22 +5154,11 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
 
-        // Goto exit, emit Return terminator
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(self.exit_block);
-        }
-        self.builder.set_current_block(self.exit_block);
-        self.builder.return_();
-
-        if cfg!(debug_assertions) {
-            self.verify_bindings_recorded(self.current_scope, None);
-        }
-
-        // Take the builder out of self to call `build()` which consumes it
+        self.close_body(self.current_scope, None);
         let callee = self.builder.callee().clone();
-        let dummy = MirBuilder::new(callee.clone(), 0);
-        let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut mir = builder.build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
+        let mut mir = self
+            .take_builder()
+            .build(crate::function_layout(self.db, DeclRef::Source(func_loc)));
         optimize::optimize_function(self.interner, &callee, &mut mir, self.opt);
 
         // Drain any lambda functions lowered during this function's body into the
@@ -5162,6 +5167,33 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         mir.lambdas = std::mem::take(&mut self.pending_lambdas);
 
         Ok(mir)
+    }
+
+    /// Open a body's entry and exit blocks and continue in the entry.
+    fn open_body(&mut self) {
+        let entry = self.builder.create_block();
+        self.exit_block = self.builder.create_block();
+        self.builder.set_current_block(entry);
+    }
+
+    /// Close the body [`Self::open_body`] opened: fall through to its exit
+    /// block, which returns. `scope`'s bindings must all have been recorded
+    /// (except under `skipped`).
+    fn close_body(&mut self, scope: FileScopeId, skipped: Option<AstExprId>) {
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(self.exit_block);
+        }
+        self.builder.set_current_block(self.exit_block);
+        self.builder.return_();
+        if cfg!(debug_assertions) {
+            self.verify_bindings_recorded(scope, skipped);
+        }
+    }
+
+    /// Take the finished body's builder, leaving an empty one in its place.
+    fn take_builder(&mut self) -> MirBuilder {
+        let empty = MirBuilder::new(self.builder.callee().clone(), 0);
+        std::mem::replace(&mut self.builder, empty)
     }
 
     /// The entry of a function with a parameter declared `never`: no call
@@ -5476,48 +5508,22 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         };
         let ret = self.declare_local(Some(Name::new("_0")), ret_ty, None);
 
-        // Entry and exit blocks
-        let entry = self.builder.create_block();
-        let exit = self.builder.create_block();
-        self.exit_block = exit;
-        self.builder.set_current_block(entry);
-
-        // Lower root expression into return place
+        self.open_body();
         if let Some(root) = self.body.root_expr {
             self.lower_expr(root, Place::local(ret))?;
         } else {
             self.assign_constant(Place::local(ret), Constant::Null);
         }
-
-        // Goto exit, emit Return terminator
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(self.exit_block);
-        }
-        self.builder.set_current_block(self.exit_block);
-        self.builder.return_();
-
-        if cfg!(debug_assertions) {
-            self.verify_bindings_recorded(self.current_scope, None);
-        }
-
-        // Take the builder out and build the MirFunctionBody
-        let dummy = MirBuilder::new(self.builder.callee().clone(), 0);
-        let builder = std::mem::replace(&mut self.builder, dummy);
-        let mut body = builder.build_body();
+        self.close_body(self.current_scope, None);
+        let mut body = self.take_builder().build_body();
         optimize::optimize_function_body(self.interner, &mut body, self.opt, self.file);
         Ok(body)
     }
 
     /// Lower a lambda expression into a nested `MirFunction` and emit a
-    /// `Rvalue::MakeClosure` assignment into `dest`.
-    ///
-    /// Saves all parent-body state, sets up a fresh builder for the lambda,
-    /// lowers the lambda body, then restores the parent state.  The completed
+    /// `Rvalue::MakeClosure` assignment into `dest`. The completed
     /// `MirFunction` is pushed into `self.pending_lambdas`; its index becomes
     /// the `lambda_idx` in the emitted `MakeClosure` rvalue.
-    ///
-    /// Captures are empty in Phase 3 (non-capturing lambdas only).
-    #[allow(clippy::cast_possible_truncation)]
     fn lower_lambda(
         &mut self,
         func_def: &baml_compiler2_ast::LambdaDef,
@@ -5530,96 +5536,18 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Lambda),
         };
         let lambda_definition_span = self.span_for_expr(expr_id);
-
-        // Find the lambda's FileScopeId from the HIR index.
-        // The HIR builder registered a ScopeKind::Lambda at the lambda expression's span.
-        let lambda_scope_id: FileScopeId = if let Some(ref sm) = self.source_map {
-            let lambda_span = sm.expr_span(expr_id);
-            let index = file_semantic_index(self.db, self.file);
-            // Two functions can carry a lambda at the *same* source span — an
-            // LLM function and its synthesized companions all share the parent's
-            // ranges (e.g. the `@spec` companion's prompt closure vs the
-            // parent's prompt-tag closure). A bare range match would pick
-            // whichever lambda scope appears first in the file, binding this
-            // lambda to the *other* function's captures. Disambiguate by
-            // preferring the lambda scope nested within the function currently
-            // being lowered; fall back to the first range match (mirrors
-            // `build_tagged_body_closure`).
-            index
-                .lambda_scope_for_within(self.current_scope, lambda_span)
-                .or_else(|| index.lambda_scope_for(lambda_span))
-                .unwrap_or(self.current_scope)
-        } else {
-            self.current_scope
-        };
+        let lambda_scope_id = self.closure_scope(expr_id).unwrap_or(self.current_scope);
 
         // The body is an expression in the arena already installed — a lambda
         // owns no `ExprBody`, so there is nothing to swap in.
         let Some(lambda_root) = func_def.body else {
-            // No body — emit a panic stub and return.
             return Err(self.internal_error("lambda without body", expr_id));
         };
 
-        // Read HIR captures for this lambda scope.
-        // `captures` lists the exact binding identities that the lambda reads
-        // from enclosing scopes. We build `capture_indices` so path/lvalue
-        // lowering can emit `Place::Capture(idx)` without collapsing shadows by name.
-        let hir_captures: Vec<(Name, BindingId)> = {
-            let index = file_semantic_index(self.db, self.file);
-            index
-                .scope_bindings
-                .get(lambda_scope_id.index() as usize)
-                .map(|sb| sb.captures.clone())
-                .unwrap_or_default()
-        };
-        let lambda_capture_indices: HashMap<BindingId, usize> = hir_captures
-            .iter()
-            .enumerate()
-            .map(|(i, (_, binding_id))| (*binding_id, i))
-            .collect();
-
-        // Save parent state.
-        let saved_builder =
-            std::mem::replace(&mut self.builder, MirBuilder::new(lambda_callee.clone(), 0));
-        let saved_binding_locals = std::mem::take(&mut self.binding_locals);
-        let saved_catch_rethrow_locals = std::mem::take(&mut self.catch_rethrow_locals);
-        let saved_exit_block = self.exit_block;
-        let saved_loop_context = self.loop_context.take();
-        // BEP-042: a lambda body is its own cleanup region — reset the defer
-        // stack so it never replays the parent's defers, restore it after.
-        let saved_defer_stack = std::mem::take(&mut self.defer_stack);
-        let saved_current_scope = self.current_scope;
-        let saved_metadata_scope = self.current_metadata_scope;
-        // A lambda declares no generic parameters of its own, so its frame is
-        // exactly the enclosing one and nothing is appended for the body. The
-        // save/restore stays because the body may itself contain lambdas.
-        let saved_lambda_generic_params = self.lambda_generic_params.clone();
-        // NOTE: synthetic_ordinals is intentionally NOT saved — its counters
-        // keep incrementing across the whole function for uniqueness.
-        //
-        // pending_lambdas IS saved so each lambda collects only its own direct
-        // children. The lambda body's nested lambdas are collected separately
-        // and attached to the lambda as its `.lambdas` field.
-        let saved_pending_lambdas = std::mem::take(&mut self.pending_lambdas);
-        let saved_capture_indices = self.capture_indices.take();
-        // Save transitive_captures_needed: after lowering this lambda's body,
-        // newly discovered transitive captures will be in this field.  We save
-        // the parent's list and restore it after collecting.
-        let saved_transitive_captures = std::mem::take(&mut self.transitive_captures_needed);
-
-        // Switch to the lambda scope and install capture map.
-        // Always use Some(map) — even for empty HIR captures — so that
-        // add_transitive_capture can extend it at runtime.
-        self.current_scope = lambda_scope_id;
-        self.current_metadata_scope = MetadataScope::Body(lambda_scope_id);
-        self.capture_indices = Some(lambda_capture_indices);
-
-        // Set up a fresh builder with the correct arity.
-        let arity = func_def.params.len();
-        self.builder = MirBuilder::new(lambda_callee.clone(), arity);
-        for (index, (_, binding)) in hir_captures.iter().enumerate() {
-            self.declare_capture(index, *binding);
-        }
+        // BEP-042: a lambda body is its own cleanup region, so it never
+        // replays the parent's defers.
+        let closure =
+            self.enter_closure(lambda_callee, lambda_scope_id, func_def.params.len(), true);
         // The lambda's definition span is its expression, so its metadata
         // names the file its body's line table points into.
         if let Some(span) = lambda_definition_span
@@ -5631,12 +5559,8 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         // Keep the checked parameter types for interface dispatch inside the
         // lambda, including inferred parameters and enclosing generic bounds.
         let saved_lambda_param_tir_types = self.lambda_param_tir_types.clone();
-        // BEP-062: collect the runtime signature alongside, so emit can stamp
-        // it onto the compiled `Function` object. Top-level declarations get
-        // theirs from TIR `func_data` during emit; lambdas have no `func_data`,
-        // and without this a closure value carries no signature at all (which
-        // `reflect.signature` / `reflect.call_any` consume).
-        // A lambda's signature is templated over the *enclosing* frame's slots:
+        // BEP-062: the runtime signature (`reflect.signature`,
+        // `reflect.call_any`) is templated over the *enclosing* frame's slots:
         // `MakeClosure` captures that frame's type args onto the closure, and
         // the body's own `TypeArgRef`s index the same list, so substituting a
         // closure value's captured args reconstructs its signature exactly.
@@ -5692,126 +5616,187 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
         }
         let sig_throws_type = sig_template(self, &throws_type);
 
-        // Create entry and exit blocks.
-        let entry = self.builder.create_block();
-        let exit_blk = self.builder.create_block();
-        self.exit_block = exit_blk;
-        self.builder.set_current_block(entry);
+        self.open_body();
         if takes_never {
             self.never_entered();
         }
-
-        // Lower the body expression into the return place.
         self.lower_expr(lambda_root, Place::local(ret))?;
 
-        // Terminate: goto exit, then return.
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(self.exit_block);
-        }
-        self.builder.set_current_block(self.exit_block);
-        self.builder.return_();
-
-        if cfg!(debug_assertions) {
-            self.verify_bindings_recorded(lambda_scope_id, None);
-        }
-
-        // Build the lambda MirFunction.
-        // First, collect any nested lambdas that were encountered while lowering
-        // this lambda's body (direct children only — saved_pending_lambdas holds
-        // any lambdas from the parent scope that were already pending before
-        // entering this lambda).
-        let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
-
-        let dummy = MirBuilder::new(lambda_callee.clone(), 0);
-        let lambda_builder = std::mem::replace(&mut self.builder, dummy);
-        // A lambda cannot declare a default.
-        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
-        lambda_mir.scoped_type_params = self.scoped_type_params();
-        optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
-        // Attach nested lambdas as direct children.
-        lambda_mir.lambdas = nested_lambdas;
-        let bcu_param_types = sig_param_types
-            .iter()
-            .map(|t| self.interner.intern_template(t))
-            .collect();
-        let bcu_return_type = self.interner.intern_template(&sig_return_type);
-        let bcu_throws_type = self.interner.intern_template(&sig_throws_type);
-        lambda_mir.signature = Some(crate::ir::RuntimeSignature {
-            // A lambda carries neither a docstring nor generic parameters.
-            docstring: None,
-            display_type_params: Vec::new(),
-            // Its frame is the enclosing one, captured by `MakeClosure`.
-            type_param_names: RuntimeGenericLayout::new(&sig_frame_params)
-                .params()
+        let closure = self.exit_closure(closure, expr_id, None, |this, lambda_mir| {
+            let param_types = sig_param_types
                 .iter()
-                .map(|param| param.name().to_string())
-                .collect(),
-            generic_param_bounds: Vec::new(),
-            display_param_types: sig_display_param_types,
-            display_return_type: sig_display_return_type,
-            param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
-            param_has_default: func_def
-                .params
-                .iter()
-                .map(|p| p.default.is_some())
-                .collect(),
-            param_types: bcu_param_types,
-            return_type: bcu_return_type,
-            throws_type: bcu_throws_type,
+                .map(|t| this.interner.intern_template(t))
+                .collect();
+            let return_type = this.interner.intern_template(&sig_return_type);
+            let throws_type = this.interner.intern_template(&sig_throws_type);
+            lambda_mir.signature = Some(crate::ir::RuntimeSignature {
+                // A lambda carries neither a docstring nor generic parameters.
+                docstring: None,
+                display_type_params: Vec::new(),
+                // Its frame is the enclosing one, captured by `MakeClosure`.
+                type_param_names: frame_type_param_names(&sig_frame_params),
+                generic_param_bounds: Vec::new(),
+                display_param_types: sig_display_param_types,
+                display_return_type: sig_display_return_type,
+                param_names: func_def.params.iter().map(|p| p.name.to_string()).collect(),
+                param_has_default: func_def
+                    .params
+                    .iter()
+                    .map(|p| p.default.is_some())
+                    .collect(),
+                param_types,
+                return_type,
+                throws_type,
+            });
         });
+        self.lambda_param_tir_types = saved_lambda_param_tir_types;
+        self.builder.assign(dest, closure?);
+        Ok(())
+    }
 
-        // Collect transitive captures that inner lambda bodies discovered were
-        // needed (names that weren't in hir_captures but that inner lambdas
-        // required via transitive capture).
+    /// The HIR lambda scope registered at `expr_id`'s span: the current
+    /// scope when the body has no source map, `None` when no scope is
+    /// registered there.
+    ///
+    /// Two functions can carry a closure at the *same* source span — an LLM
+    /// function and its synthesized companions (e.g. the `@spec` companion's
+    /// prompt closure) share the parent's ranges. A bare range match would
+    /// pick whichever lambda scope appears first in the file, binding the
+    /// closure to the *other* function's captures, so a scope nested within
+    /// the function being lowered is preferred.
+    fn closure_scope(&self, expr_id: AstExprId) -> Option<FileScopeId> {
+        let Some(sm) = &self.source_map else {
+            return Some(self.current_scope);
+        };
+        let span = sm.expr_span(expr_id);
+        let index = file_semantic_index(self.db, self.file);
+        index
+            .lambda_scope_for_within(self.current_scope, span)
+            .or_else(|| index.lambda_scope_for(span))
+    }
+
+    /// Start lowering a closure body of `arity` parameters in HIR scope
+    /// `scope`: the parent body's state is set aside, and the closure's HIR
+    /// captures become `Place::Capture` slots. `own_defers` gives the body a
+    /// cleanup region of its own.
+    fn enter_closure(
+        &mut self,
+        callee: InlineCallee,
+        scope: FileScopeId,
+        arity: usize,
+        own_defers: bool,
+    ) -> ClosureBody {
+        // `captures` lists the exact binding identities the closure reads
+        // from enclosing scopes, so shadows are never collapsed by name.
+        let captures: Vec<(Name, BindingId)> = file_semantic_index(self.db, self.file)
+            .scope_bindings
+            .get(scope.index() as usize)
+            .map(|sb| sb.captures.clone())
+            .unwrap_or_default();
+        // Always `Some`, even for no HIR captures, so that
+        // `ensure_transitive_capture` can extend it.
+        let capture_indices = captures
+            .iter()
+            .enumerate()
+            .map(|(i, (_, binding_id))| (*binding_id, i))
+            .collect();
+        let parent = ParentBody {
+            builder: std::mem::replace(&mut self.builder, MirBuilder::new(callee.clone(), arity)),
+            binding_locals: std::mem::take(&mut self.binding_locals),
+            catch_rethrow_locals: std::mem::take(&mut self.catch_rethrow_locals),
+            exit_block: self.exit_block,
+            loop_context: self.loop_context.take(),
+            defer_stack: own_defers.then(|| std::mem::take(&mut self.defer_stack)),
+            current_scope: std::mem::replace(&mut self.current_scope, scope),
+            metadata_scope: std::mem::replace(
+                &mut self.current_metadata_scope,
+                MetadataScope::Body(scope),
+            ),
+            // Each closure collects only its own direct children; the
+            // synthetic ordinals keep counting across the whole function.
+            pending_lambdas: std::mem::take(&mut self.pending_lambdas),
+            capture_indices: self.capture_indices.replace(capture_indices),
+            transitive_captures_needed: std::mem::take(&mut self.transitive_captures_needed),
+        };
+        for (index, (_, binding)) in captures.iter().enumerate() {
+            self.declare_capture(index, *binding);
+        }
+        ClosureBody {
+            callee,
+            scope,
+            captures,
+            arity,
+            parent,
+        }
+    }
+
+    /// Finish the closure body `closure` (its body lowered into the current
+    /// block), restore the parent body, and return the `MakeClosure` that
+    /// builds it there. `finish` completes the built function before the
+    /// parent is restored.
+    fn exit_closure(
+        &mut self,
+        closure: ClosureBody,
+        expr_id: AstExprId,
+        skipped: Option<AstExprId>,
+        finish: impl FnOnce(&mut Self, &mut MirFunction),
+    ) -> Lowered<Rvalue> {
+        let ClosureBody {
+            callee,
+            scope,
+            captures,
+            arity,
+            parent,
+        } = closure;
+        self.close_body(scope, skipped);
+        let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
+        // A lambda cannot declare a default.
+        let mut lambda_mir = self
+            .take_builder()
+            .build(baml_type::CallLayout::positional(arity));
+        lambda_mir.scoped_type_params = self.scoped_type_params();
+        optimize::optimize_function(self.interner, &callee, &mut lambda_mir, self.opt);
+        lambda_mir.lambdas = nested_lambdas;
+        finish(self, &mut lambda_mir);
+
+        // Bindings inner closures needed that are not among this closure's
+        // HIR captures (an inner lambda reading a grandparent's variable).
         let newly_needed_transitive = std::mem::take(&mut self.transitive_captures_needed);
 
-        // Restore parent state.
-        self.lambda_param_tir_types = saved_lambda_param_tir_types;
-        self.builder = saved_builder;
-        self.binding_locals = saved_binding_locals;
-        self.catch_rethrow_locals = saved_catch_rethrow_locals;
-        self.exit_block = saved_exit_block;
-        self.loop_context = saved_loop_context;
-        self.defer_stack = saved_defer_stack;
-        self.current_scope = saved_current_scope;
-        self.current_metadata_scope = saved_metadata_scope;
-        self.lambda_generic_params = saved_lambda_generic_params;
-        self.capture_indices = saved_capture_indices;
-        // Restore parent's pending_lambdas (siblings of this lambda).
-        self.pending_lambdas = saved_pending_lambdas;
-        // Restore the parent's transitive captures (not ours).
-        self.transitive_captures_needed = saved_transitive_captures;
+        self.builder = parent.builder;
+        self.binding_locals = parent.binding_locals;
+        self.catch_rethrow_locals = parent.catch_rethrow_locals;
+        self.exit_block = parent.exit_block;
+        self.loop_context = parent.loop_context;
+        if let Some(defer_stack) = parent.defer_stack {
+            self.defer_stack = defer_stack;
+        }
+        self.current_scope = parent.current_scope;
+        self.current_metadata_scope = parent.metadata_scope;
+        self.capture_indices = parent.capture_indices;
+        self.pending_lambdas = parent.pending_lambdas;
+        self.transitive_captures_needed = parent.transitive_captures_needed;
 
-        // Extend hir_captures with any transitively-needed names discovered
-        // during body lowering (for inner lambdas that needed grandparent vars).
-        // Do NOT propagate here — the capture operands building loop below will
-        // handle propagation by pushing to `transitive_captures_needed` when a
-        // name is not found in the current scope's locals or captures.
-        let mut extended_hir_captures = hir_captures;
+        let mut extended_captures = captures;
         for binding_id in newly_needed_transitive {
-            if !extended_hir_captures
+            if !extended_captures
                 .iter()
                 .any(|(_, existing)| *existing == binding_id)
             {
-                extended_hir_captures.push((Name::new("_capture"), binding_id));
+                extended_captures.push((Name::new("_capture"), binding_id));
             }
         }
 
-        // Build capture operands from restored parent locals/captures.
-        // Each captured name must be in the parent's locals map; we pass the cell
-        // pointer (the slot itself, not the inner value) via Operand::Copy(Place::Local(local)).
-        // The emit phase later replaces this with a LoadVar of the cell slot (not LoadDeref).
-        //
-        // If a name is not in the parent's locals AND not in the parent's
-        // capture_indices, we add it as a transitive capture of the current
-        // lambda — i.e. the current lambda (f) will need to capture it from ITS
-        // parent, and g will receive it via f's capture slot.
-        let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_hir_captures.len());
-        for (_, binding_id) in &extended_hir_captures {
+        // Each capture operand is the cell pointer itself, read in the
+        // restored parent: its local, its own capture, or — when the parent
+        // has neither — a new transitive capture of the parent, which its own
+        // parent passes through.
+        let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_captures.len());
+        for (_, binding_id) in &extended_captures {
             if let Some(&local) = self.binding_locals.get(binding_id) {
-                // The operand is the cell pointer, which the local holds only
-                // because HIR's capture analysis marked the binding when it
-                // was declared. A miss here is a HIR/MIR disagreement.
+                // The local holds the cell pointer only because HIR's capture
+                // analysis marked the binding when it was declared. A miss
+                // here is a HIR/MIR disagreement.
                 if !self.builder.local_decl(local).is_captured {
                     return Err(self.internal_error(
                         &format!("closure captures {local}, which was not declared captured"),
@@ -5825,39 +5810,28 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .and_then(|m| m.get(binding_id))
                 .copied()
             {
-                // The variable is itself a capture in the current scope.
                 capture_operands.push(Operand::Copy(Place::Capture(cap_idx)));
             } else {
-                // Not in current scope's locals or captures: a new transitive
-                // capture of the current lambda, which our parent passes
-                // through to us and we forward to the inner lambda.
                 let new_idx = self.ensure_transitive_capture(*binding_id);
                 capture_operands.push(Operand::Copy(Place::Capture(new_idx)));
             }
         }
 
-        // Push this lambda into the parent's pending_lambdas and emit MakeClosure.
-        let lambda_pending_idx = self.pending_lambdas.len();
+        let lambda_idx = self.pending_lambdas.len();
         self.pending_lambdas.push(lambda_mir);
 
-        // Build TyTemplate entries for each enclosing generic type param so
-        // the closure can materialise them at runtime.  These resolve in the
-        // **outer** frame (TypeArgRef(N) → outer frame.type_args[N]).
+        // The enclosing frame's type parameters, materialised by the closure
+        // at runtime; they resolve in the **outer** frame.
         let type_arg_templates = self
             .enclosing_runtime_type_arg_templates()
             .iter()
             .map(|t| self.intern_template(t))
             .collect();
-
-        self.builder.assign(
-            dest,
-            Rvalue::MakeClosure {
-                lambda_idx: lambda_pending_idx,
-                captures: capture_operands,
-                type_arg_templates,
-            },
-        );
-        Ok(())
+        Ok(Rvalue::MakeClosure {
+            lambda_idx,
+            captures: capture_operands,
+            type_arg_templates,
+        })
     }
 }
 
@@ -6128,65 +6102,25 @@ impl<'db> LoweringContext<'_, 'db> {
             ordinal: self.synthetic_ordinals.next(SyntheticKind::Tagged),
         };
 
-        // Find the HIR Lambda scope registered for this tagged template (its
-        // span == the tagged-template expr span; see HIR walk_tagged_template_body).
-        let lambda_scope_id: FileScopeId = if let Some(ref sm) = self.source_map {
-            let span = sm.expr_span(expr_id);
-            let index = file_semantic_index(self.db, self.file);
-            // Two functions can carry a tagged template at the *same* source
-            // span — notably a new-mode LLM function and its `@spec`
-            // companion, both synthesized from the one `prompt`…`` at
-            // `llm_body_def.span`. A bare range match would pick whichever
-            // lambda scope appears first in the file (the oneshot body's),
-            // binding the companion's `${param}` interps to the *other*
-            // function's captures. Disambiguate by preferring the lambda scope
-            // nested within the function currently being lowered; fall back to
-            // the first range match.
-            index
-                .lambda_scope_for_within(self.current_scope, span)
-                .or_else(|| index.lambda_scope_for(span))
-                .ok_or_else(|| {
-                    self.internal_error(
-                        &format!("no HIR lambda scope for the tagged template at {span:?}"),
-                        expr_id,
-                    )
-                })?
-        } else {
-            self.current_scope
-        };
+        // The HIR Lambda scope registered for this tagged template (its span
+        // == the tagged-template expr span; see HIR walk_tagged_template_body).
+        let lambda_scope_id = self.closure_scope(expr_id).ok_or_else(|| {
+            let span = self
+                .source_map
+                .as_ref()
+                .map(|sm| sm.expr_span(expr_id))
+                .unwrap_or_default();
+            self.internal_error(
+                &format!("no HIR lambda scope for the tagged template at {span:?}"),
+                expr_id,
+            )
+        })?;
 
-        let hir_captures: Vec<(Name, BindingId)> = {
-            let index = file_semantic_index(self.db, self.file);
-            index
-                .scope_bindings
-                .get(lambda_scope_id.index() as usize)
-                .map(|sb| sb.captures.clone())
-                .unwrap_or_default()
-        };
-        let lambda_capture_indices: HashMap<BindingId, usize> = hir_captures
-            .iter()
-            .enumerate()
-            .map(|(i, (_, binding_id))| (*binding_id, i))
-            .collect();
-
-        // Save parent state. NOTE: body/source_map are intentionally NOT saved
-        // — the interpolation exprs live in the current (enclosing) ExprBody.
-        let saved_builder =
-            std::mem::replace(&mut self.builder, MirBuilder::new(lambda_callee.clone(), 0));
-        let saved_binding_locals = std::mem::take(&mut self.binding_locals);
-        let saved_catch_rethrow_locals = std::mem::take(&mut self.catch_rethrow_locals);
-        let saved_exit_block = self.exit_block;
-        let saved_loop_context = self.loop_context.take();
-        let saved_current_scope = self.current_scope;
-        let saved_metadata_scope = self.current_metadata_scope;
-        let saved_pending_lambdas = std::mem::take(&mut self.pending_lambdas);
-        let saved_capture_indices = self.capture_indices.take();
-        let saved_transitive_captures = std::mem::take(&mut self.transitive_captures_needed);
+        // NOTE: body/source_map are not swapped — the interpolation exprs live
+        // in the current (enclosing) ExprBody.
+        let closure = self.enter_closure(lambda_callee, lambda_scope_id, body_params.len(), false);
+        let saved_metadata_scope = closure.parent.metadata_scope;
         let saved_tagged_body_params = std::mem::take(&mut self.tagged_body_param_bindings);
-
-        self.current_scope = lambda_scope_id;
-        self.current_metadata_scope = MetadataScope::Body(lambda_scope_id);
-        self.capture_indices = Some(lambda_capture_indices);
         // Body params have no HIR binding — record each
         // name with the synthetic `BindingId::parameter` it is given below (same
         // `self.current_scope` and index order as the declare loop), so
@@ -6197,12 +6131,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .enumerate()
             .map(|(idx, (n, _))| (n.clone(), BindingId::parameter(self.current_scope, idx)))
             .collect();
-
-        let arity = body_params.len();
-        self.builder = MirBuilder::new(lambda_callee.clone(), arity);
-        for (index, (_, binding)) in hir_captures.iter().enumerate() {
-            self.declare_capture(index, *binding);
-        }
 
         // Return place _0: the body builds a `baml.TaggedString`.
         let tagged_string = RuntimeTy::Class(
@@ -6223,10 +6151,7 @@ impl<'db> LoweringContext<'_, 'db> {
             self.record_binding(BindingId::parameter(self.current_scope, param_idx), local);
         }
 
-        let entry = self.builder.create_block();
-        let exit_blk = self.builder.create_block();
-        self.exit_block = exit_blk;
-        self.builder.set_current_block(entry);
+        self.open_body();
 
         // ── Body: construct `baml.TaggedString { parts, values }`. ──
         // The static layout stands in for the desugared `body` block, whose
@@ -6320,91 +6245,11 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         }
 
-        if !self.builder.is_current_terminated() {
-            self.builder.goto(self.exit_block);
-        }
-        self.builder.set_current_block(self.exit_block);
-        self.builder.return_();
-
-        if cfg!(debug_assertions) {
-            self.verify_bindings_recorded(lambda_scope_id, skipped_desugar);
-        }
-
-        let nested_lambdas = std::mem::take(&mut self.pending_lambdas);
-        let dummy = MirBuilder::new(lambda_callee.clone(), 0);
-        let lambda_builder = std::mem::replace(&mut self.builder, dummy);
-        // A lambda cannot declare a default.
-        let mut lambda_mir = lambda_builder.build(baml_type::CallLayout::positional(arity));
-        lambda_mir.scoped_type_params = self.scoped_type_params();
-        optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
-        lambda_mir.lambdas = nested_lambdas;
-
-        let newly_needed_transitive = std::mem::take(&mut self.transitive_captures_needed);
-
-        // Restore parent state.
-        self.builder = saved_builder;
-        self.binding_locals = saved_binding_locals;
-        self.catch_rethrow_locals = saved_catch_rethrow_locals;
-        self.exit_block = saved_exit_block;
-        self.loop_context = saved_loop_context;
-        self.current_scope = saved_current_scope;
-        self.current_metadata_scope = saved_metadata_scope;
-        self.capture_indices = saved_capture_indices;
-        self.pending_lambdas = saved_pending_lambdas;
-        self.transitive_captures_needed = saved_transitive_captures;
+        let make_closure = self.exit_closure(closure, expr_id, skipped_desugar, |_, _| {});
         self.tagged_body_param_bindings = saved_tagged_body_params;
-
-        let mut extended_hir_captures = hir_captures;
-        for binding_id in newly_needed_transitive {
-            if !extended_hir_captures
-                .iter()
-                .any(|(_, existing)| *existing == binding_id)
-            {
-                extended_hir_captures.push((Name::new("_capture"), binding_id));
-            }
-        }
-
-        let mut capture_operands: Vec<Operand> = Vec::with_capacity(extended_hir_captures.len());
-        for (_, binding_id) in &extended_hir_captures {
-            if let Some(&local) = self.binding_locals.get(binding_id) {
-                if !self.builder.local_decl(local).is_captured {
-                    return Err(self.internal_error(
-                        &format!("closure captures {local}, which was not declared captured"),
-                        expr_id,
-                    ));
-                }
-                capture_operands.push(Operand::Copy(Place::Local(local)));
-            } else if let Some(cap_idx) = self
-                .capture_indices
-                .as_ref()
-                .and_then(|m| m.get(binding_id))
-                .copied()
-            {
-                capture_operands.push(Operand::Copy(Place::Capture(cap_idx)));
-            } else {
-                let new_idx = self.ensure_transitive_capture(*binding_id);
-                capture_operands.push(Operand::Copy(Place::Capture(new_idx)));
-            }
-        }
-
-        let lambda_pending_idx = self.pending_lambdas.len();
-        self.pending_lambdas.push(lambda_mir);
-
-        let type_arg_templates = self
-            .enclosing_runtime_type_arg_templates()
-            .iter()
-            .map(|t| self.intern_template(t))
-            .collect();
-
         let closure_local = self.checked_temp(closure_ty);
-        self.builder.assign(
-            Place::local(closure_local),
-            Rvalue::MakeClosure {
-                lambda_idx: lambda_pending_idx,
-                captures: capture_operands,
-                type_arg_templates,
-            },
-        );
+        self.builder
+            .assign(Place::local(closure_local), make_closure?);
         Ok(Operand::Copy(Place::Local(closure_local)))
     }
 }
@@ -10461,7 +10306,6 @@ impl<'db> LoweringContext<'_, 'db> {
             .func_loc
             .map(|fl| baml_compiler2_hir_ty::lower::function_generic_frame(self.db, fl))
             .unwrap_or_default();
-        params.extend(self.lambda_generic_params.iter().cloned());
         params.extend(self.scoped_type_binding_params.iter().cloned());
         params
     }
@@ -11019,11 +10863,8 @@ impl<'db> LoweringContext<'_, 'db> {
             .span_for_expr(expr_id)
             .and_then(|s| self.interner.intern_span(s));
         let generic_params = self.enclosing_generic_params();
-        let sig_frame_params = generic_params.clone();
 
         let (
-            arity,
-            layout,
             mut lambda_mir,
             sig_param_names,
             sig_param_has_default,
@@ -11033,8 +10874,7 @@ impl<'db> LoweringContext<'_, 'db> {
             sig_display_return_type,
         ) = match kind {
             CallSiteBuiltinThunk::Log(level) => {
-                let arity = 2;
-                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                let mut b = MirBuilder::new(lambda_callee.clone(), 2);
                 if let Some(s) = span {
                     b.set_span(s);
                 }
@@ -11094,11 +10934,11 @@ impl<'db> LoweringContext<'_, 'db> {
                 );
                 b.return_();
 
-                let layout = baml_type::CallLayout(vec![None, Some(Name::new("event_name"))]);
-                let mir = b.build(layout.clone());
+                let mir = b.build(baml_type::CallLayout(vec![
+                    None,
+                    Some(Name::new("event_name")),
+                ]));
                 (
-                    arity,
-                    layout,
                     mir,
                     vec!["data".to_string(), "event_name".to_string()],
                     vec![false, true],
@@ -11115,7 +10955,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 )
             }
             CallSiteBuiltinThunk::CurrentPackage => {
-                let arity = 0;
                 let Tir2Ty::Function { ret, .. } = self.tir_expr_type(expr_id)? else {
                     return Err(self.internal_error(
                         "the checker typed a builtin function item as no function",
@@ -11129,7 +10968,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
                 let ret_display = ret_tir.render_with(&self.display_viewpoint());
 
-                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                let mut b = MirBuilder::new(lambda_callee.clone(), 0);
                 if let Some(s) = span {
                     b.set_span(s);
                 }
@@ -11139,11 +10978,8 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.assign(Place::local(ret), Rvalue::CurrentPackage);
                 b.return_();
 
-                let layout = baml_type::CallLayout::positional(0);
-                let mir = b.build(layout.clone());
+                let mir = b.build(baml_type::CallLayout::positional(0));
                 (
-                    arity,
-                    layout,
                     mir,
                     Vec::new(),
                     Vec::new(),
@@ -11154,7 +10990,6 @@ impl<'db> LoweringContext<'_, 'db> {
                 )
             }
             CallSiteBuiltinThunk::Spawn => {
-                let arity = 1;
                 let Tir2Ty::Function { params, ret, .. } = self.tir_expr_type(expr_id)? else {
                     return Err(self.internal_error(
                         "the checker typed a builtin function item as no function",
@@ -11180,7 +11015,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 let plan_display = plan_tir.render_with(&self.display_viewpoint());
                 let ret_display = ret_tir.render_with(&self.display_viewpoint());
 
-                let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+                let mut b = MirBuilder::new(lambda_callee.clone(), 1);
                 if let Some(s) = span {
                     b.set_span(s);
                 }
@@ -11198,11 +11033,8 @@ impl<'db> LoweringContext<'_, 'db> {
                 b.set_current_block(bb_done);
                 b.return_();
 
-                let layout = baml_type::CallLayout::positional(1);
-                let mir = b.build(layout.clone());
+                let mir = b.build(baml_type::CallLayout::positional(1));
                 (
-                    arity,
-                    layout,
                     mir,
                     vec!["plan".to_string()],
                     vec![false],
@@ -11214,17 +11046,12 @@ impl<'db> LoweringContext<'_, 'db> {
             }
         };
 
-        let _ = (arity, layout);
         lambda_mir.scoped_type_params = self.scoped_type_params();
         optimize::optimize_function(self.interner, &lambda_callee, &mut lambda_mir, self.opt);
         lambda_mir.signature = Some(crate::ir::RuntimeSignature {
             docstring: None,
             display_type_params: Vec::new(),
-            type_param_names: RuntimeGenericLayout::new(&sig_frame_params)
-                .params()
-                .iter()
-                .map(|param| param.name().to_string())
-                .collect(),
+            type_param_names: frame_type_param_names(&generic_params),
             generic_param_bounds: Vec::new(),
             display_param_types: sig_display_param_types,
             display_return_type: sig_display_return_type,
