@@ -1,10 +1,7 @@
 //! Tests for network operations that require Rust-side infrastructure.
 //!
-//! These tests need host-created TCP/UDP servers (to write raw bytes to
-//! accepted connections or provide UDP echo peers with a known address,
-//! since `baml.net` lacks `local_addr`) and insta bytecode snapshots.
-
-use std::hash::{BuildHasher, Hasher, RandomState};
+//! Most of these tests need host-created TCP/UDP peers (to write raw bytes to
+//! accepted connections or to echo datagrams) and insta bytecode snapshots.
 
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
@@ -360,55 +357,50 @@ async fn net_udp_recv_succeeds_within_timeout() {
 
 #[tokio::test]
 async fn net_listener_accepts_a_connection() {
-    // A port for the BAML listener that no other socket can take. The client
-    // below dials it until the BAML listener is up, so if a port handed out
-    // for `127.0.0.1:0` went to another test's listener in the meantime, the
-    // client would connect there and take that test's connection. Ports below
-    // 32768 are outside every OS's ephemeral range (Linux starts there, macOS
-    // and Windows at 49152), so only an explicit bind takes one; the probe
-    // checks that none has.
-    let addr = (0..64)
-        .find_map(|_| {
-            let port = 20000 + (RandomState::new().build_hasher().finish() % 12000) as u16;
-            std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
-            Some(format!("127.0.0.1:{port}"))
-        })
-        .expect("a free port below the ephemeral range");
-
-    // The client retries until the BAML listener is bound, then sends.
-    let client_addr = addr.clone();
-    let client = tokio::spawn(async move {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut socket = loop {
-            match tokio::net::TcpStream::connect(&client_addr).await {
-                Ok(socket) => break socket,
-                Err(_) if tokio::time::Instant::now() < deadline => {
-                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
-                }
-                Err(error) => panic!("the BAML listener never bound: {error}"),
-            }
-        };
-        socket.write_all(b"accepted").await.unwrap();
-        socket.shutdown().await.unwrap();
-    });
-
-    // `accept` hands back a stream the listener's own operation built.
-    let output = baml_test!(&format!(
+    // The listener binds port 0 and reports the port the OS chose, so the
+    // client dials this listener and no other.
+    let output = baml_test!(
         r#"
-            function main() -> uint8array? {{
-                let listener = baml.net.TcpListener.bind("{addr}");
+            function main() -> uint8array? {
+                let listener = baml.net.TcpListener.bind("127.0.0.1:0");
+                let addr = listener.local_addr();
+                let client = spawn {
+                    let sock = baml.net.TcpStream.connect(addr);
+                    sock.write("accepted");
+                    sock.close()
+                };
                 let conn = listener.accept();
                 let data = conn.read(1024);
+                await client;
                 conn.close();
                 listener.close();
                 data
-            }}
+            }
         "#
-    ));
-    client.await.unwrap();
+    );
 
     assert_eq!(
         output.result,
         Ok(BexExternalValue::Uint8Array(b"accepted".to_vec()))
+    );
+}
+
+#[tokio::test]
+async fn net_udp_socket_receives_from_its_own_address() {
+    let output = baml_test!(
+        r#"
+            function main() -> uint8array {
+                let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+                sock.send_to("ping".to_utf8(), sock.local_addr());
+                let datagram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
+                sock.close();
+                datagram.data
+            }
+        "#
+    );
+
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::Uint8Array(b"ping".to_vec()))
     );
 }
