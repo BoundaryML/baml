@@ -226,11 +226,7 @@ fn elaborate_callback_param_root(
         } => {
             let effect_param = fresh_effect_param_name(used_names);
             synthetic_effect_params.push(effect_param.clone());
-            let throws = TypeExprKind::Path {
-                path: baml_base::Path::bare(effect_param),
-                generic_args: Vec::new(),
-                associated_type_bindings: Vec::new(),
-            };
+            let throws = TypeExprKind::named(baml_base::Path::bare(effect_param));
             TypeExprKind::Function {
                 params,
                 ret,

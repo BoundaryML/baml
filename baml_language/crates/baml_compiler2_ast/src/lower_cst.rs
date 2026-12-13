@@ -48,12 +48,7 @@ pub(crate) fn append_spec_client_param(
         defaults.source_map.expr_spans.alloc(span);
         id
     };
-    let client_ty = TypeExprKind::Path {
-        path: baml_base::compiler_path!(ai.Client),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-    }
-    .at(span);
+    let client_ty = TypeExprKind::named(baml_base::compiler_path!(ai.Client)).at(span);
     params.push(Param {
         name: Name::new("client"),
         type_expr: Some(
@@ -85,12 +80,7 @@ pub(crate) fn append_spec_on_event_param(
         defaults.source_map.expr_spans.alloc(span);
         id
     };
-    let event_ty = TypeExprKind::Path {
-        path: baml_base::compiler_path!(ai.events.Event),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-    }
-    .at(span);
+    let event_ty = TypeExprKind::named(baml_base::compiler_path!(ai.events.Event)).at(span);
     let listener_ty = TypeExprKind::Function {
         params: vec![crate::ast::FunctionTypeParam {
             name: None,
@@ -449,12 +439,8 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
     let registry_param = Param {
         name: Name::new(" __registry"),
         type_expr: Some(
-            crate::ast::TypeExprKind::Path {
-                path: baml_base::compiler_path!(testing.TestCollector),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-            .at(span),
+            crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
+                .at(span),
         ),
         default: None,
         span,
@@ -525,12 +511,7 @@ pub fn synthesize_test_list_let(files: &[Path]) -> crate::ast::LetDef {
         type_annotation: Some(
             crate::ast::TypeExprKind::List {
                 inner: Box::new(
-                    crate::ast::TypeExprKind::Path {
-                        path: compiler_path!(reflect._TestSource),
-                        generic_args: vec![],
-                        associated_type_bindings: vec![],
-                    }
-                    .at(span),
+                    crate::ast::TypeExprKind::named(compiler_path!(reflect._TestSource)).at(span),
                 ),
             }
             .at(span),
@@ -615,12 +596,8 @@ fn synthesize_register_call<R: TestRegistration>(
     let collector_param = || Param {
         name: Name::new("testset"),
         type_expr: Some(
-            crate::ast::TypeExprKind::Path {
-                path: baml_base::compiler_path!(testing.TestCollector),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-            .at(span),
+            crate::ast::TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector))
+                .at(span),
         ),
         default: None,
         span,

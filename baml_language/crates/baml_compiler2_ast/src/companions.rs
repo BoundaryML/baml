@@ -161,12 +161,7 @@ fn llm_render_prompt(
         owner_generic_param_names,
         parent.span,
     );
-    let return_type = (TypeExprKind::Path {
-        path: baml_base::compiler_path!(ai.Prompt),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-    })
-    .at(parent.span);
+    let return_type = TypeExprKind::named(baml_base::compiler_path!(ai.Prompt)).at(parent.span);
     Some(companion_def(
         parent,
         Name::new(format!("{}@render_prompt", parent.name)),
@@ -211,14 +206,7 @@ fn llm_build_request(
         parent,
         Name::new(format!("{}@build_request", parent.name)),
         params,
-        Some(
-            (TypeExprKind::Path {
-                path: baml_base::compiler_path!(baml.http.Request),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            })
-            .at(parent.span),
-        ),
+        Some(TypeExprKind::named(baml_base::compiler_path!(baml.http.Request)).at(parent.span)),
         body,
     ))
 }
@@ -277,12 +265,9 @@ fn llm_stream(
         .cloned()
         .map(|mut param| {
             if param.name.as_str() == "client" {
-                let streaming_client = (TypeExprKind::Path {
-                    path: baml_base::compiler_path!(ai.stream.StreamingClient),
-                    generic_args: vec![],
-                    associated_type_bindings: vec![],
-                })
-                .at(span);
+                let streaming_client =
+                    TypeExprKind::named(baml_base::compiler_path!(ai.stream.StreamingClient))
+                        .at(span);
                 param.type_expr = Some(
                     (TypeExprKind::Optional {
                         inner: Box::new(streaming_client),

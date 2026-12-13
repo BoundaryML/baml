@@ -481,14 +481,7 @@ pub(crate) fn synthesize_llm_spec_body(
     );
     let of_param = Param {
         name: of_param_name,
-        type_expr: Some(
-            (TypeExprKind::Path {
-                path: baml_base::compiler_path!(ai.OutputFormat),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            })
-            .at(span),
-        ),
+        type_expr: Some(TypeExprKind::named(baml_base::compiler_path!(ai.OutputFormat)).at(span)),
         default: None,
         span,
         name_span: span,
@@ -710,12 +703,7 @@ fn synthesize_shorthand_providers(ctx: &mut LoweringContext, span: TextRange) ->
         span,
     );
 
-    let client_ty = (TypeExprKind::Path {
-        path: baml_base::compiler_path!(ai.Client),
-        generic_args: vec![],
-        associated_type_bindings: vec![],
-    })
-    .at(span);
+    let client_ty = TypeExprKind::named(baml_base::compiler_path!(ai.Client)).at(span);
     let return_type = (TypeExprKind::Optional {
         inner: Box::new(client_ty),
     })
@@ -1069,14 +1057,7 @@ fn companion_type_args(
         .iter()
         .filter(|_| include_owner)
         .chain(function_names)
-        .map(|name| {
-            TypeExprKind::Path {
-                path: baml_base::Path::bare(name.clone()),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
-            .at(span)
-        })
+        .map(|name| TypeExprKind::named(baml_base::Path::bare(name.clone())).at(span))
         .collect()
 }
 

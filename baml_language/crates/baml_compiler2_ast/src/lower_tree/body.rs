@@ -295,12 +295,7 @@ fn nested_test_register_call(
         let collector_param = Param {
             name: Name::new("testset"),
             type_expr: Some(
-                TypeExprKind::Path {
-                    path: baml_base::compiler_path!(testing.TestCollector),
-                    generic_args: vec![],
-                    associated_type_bindings: vec![],
-                }
-                .at(span),
+                TypeExprKind::named(baml_base::compiler_path!(testing.TestCollector)).at(span),
             ),
             default: None,
             span,
