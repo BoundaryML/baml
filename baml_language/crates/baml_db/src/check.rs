@@ -482,7 +482,6 @@ impl ProjectDatabase {
 pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diagnostic> {
     let file_id = file.file_id(db);
     let mut diagnostics: Vec<Diagnostic> = Vec::new();
-    let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
 
     // ── 1. Parse errors ───────────────────────────────────────────────────────
     //
@@ -604,14 +603,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         baml_compiler2_hir_ty::lower::signature_lowering_diagnostics(db, func_loc),
                     )
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
             for diagnostic in
                 baml_compiler2_hir_ty::infer::trace_hooks::declaration_diagnostics(db, func_loc)
@@ -643,14 +641,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                         no_values: *no_values,
                         kept: findings.kept.clone(),
                     };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
                         range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    ));
                 }
             }
         }
@@ -680,14 +677,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             let annotation = baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc);
             if tainted_decl {
                 for (range, error) in annotation {
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
                         range,
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                    ));
                 }
                 continue;
             }
@@ -723,14 +719,9 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 })
                 .chain(throws)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
-                    error,
-                    range,
-                    severity,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db, file, error, range, severity,
+                ));
             }
         }
         // CLASS generic-bound diagnostics.
@@ -738,14 +729,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             for (range, error) in
                 baml_compiler2_hir_ty::lower::class_lowering_diagnostics(db, class_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
         }
         // `@json` ATTRIBUTE errors: a declaration's own, and each union its
@@ -810,14 +800,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             }
         }
         for (range, error) in errors {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
+            diagnostics.push(tir_error_to_diagnostic_for_file(
+                db,
+                file,
                 error,
                 range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+            ));
         }
         // LLM OUTPUT field warnings: an optional field an LLM function's
         // output reaches, which a model can never fill (E0185), at the
@@ -845,14 +834,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     let error = TirTypeError::LlmOutputFieldAlwaysNull {
                         field: field.name.clone(),
                     };
-                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                        message: error.render(&vp),
+                    diagnostics.push(tir_error_to_diagnostic_for_file(
+                        db,
+                        file,
                         error,
-                        range: source_map.type_refs.span(field.type_ref),
-                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
-                        related: Vec::new(),
-                    };
-                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                        source_map.type_refs.span(field.type_ref),
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                    ));
                 }
             }
         }
@@ -861,14 +849,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
             for (range, error) in
                 baml_compiler2_hir_ty::lower::interface_lowering_diagnostics(db, iface_loc)
             {
-                let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                    message: error.render(&vp),
+                diagnostics.push(tir_error_to_diagnostic_for_file(
+                    db,
+                    file,
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                    related: Vec::new(),
-                };
-                diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                ));
             }
         }
     }
@@ -892,14 +879,13 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                 .cloned()
                 .chain(untagged.map(|error| (declaration_span, error)))
         {
-            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
-                message: error.render(&vp),
+            diagnostics.push(tir_error_to_diagnostic_for_file(
+                db,
+                file,
                 error,
                 range,
-                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
-                related: Vec::new(),
-            };
-            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+            ));
         }
     }
 
@@ -1863,6 +1849,29 @@ fn tir_rendered_to_diagnostic_for_file(
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
 }
 
+/// [`tir_rendered_to_diagnostic_for_file`] for an error found outside a body,
+/// with no related notes. The rendered `message` is not read on this path:
+/// the source-aware text replaces it.
+fn tir_error_to_diagnostic_for_file(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    error: TirTypeError,
+    range: TextRange,
+    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity,
+) -> Diagnostic {
+    tir_rendered_to_diagnostic_for_file(
+        db,
+        file,
+        baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+            error,
+            message: String::new(),
+            range,
+            severity,
+            related: Vec::new(),
+        },
+    )
+}
+
 fn new_tir_diagnostic(
     vp: &baml_compiler2_hir_ty::render::Viewpoint<'_>,
     error: &TirTypeError,
@@ -2062,161 +2071,52 @@ fn rich_source_aware_tir_type_error_message(
                 .type_expr(ty(found))
                 .text(after)
         }
-        _ => DiagnosticText::from(source_aware_tir_type_error_message(db, file, error)),
-    }
-}
-
-fn source_aware_tir_type_error_message(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    error: &TirTypeError,
-) -> String {
-    let ty = |ty: &Ty| display_ty_for_file(db, file, ty);
-    match error {
-        TirTypeError::TypeMismatch { expected, got } => {
-            format!("type mismatch: expected {}, got {}", ty(expected), ty(got))
-        }
-        TirTypeError::UnresolvedMember {
-            base_type: Ty::Unknown,
-            member,
-        } => {
-            format!("cannot access field `{member}` on `unknown`")
-        }
-        TirTypeError::UnresolvedMember { base_type, member } => {
-            format!("type `{}` has no member `{member}`", ty(base_type))
-        }
-        TirTypeError::NotCallable { ty: callee_ty } => {
-            format!(
-                "`{}` is not a function — it cannot be called",
-                ty(callee_ty)
-            )
-        }
-        TirTypeError::NotIterable { ty: iter_ty } => {
-            format!("cannot iterate over type `{}`", ty(iter_ty))
-        }
-        TirTypeError::NotIndexable { ty: index_ty } => {
-            format!("type `{}` is not indexable", ty(index_ty))
-        }
-        TirTypeError::InvalidBinaryOp { op, lhs, rhs } => {
-            format!(
-                "operator `{op}` cannot be applied to `{}` and `{}`",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::InvalidUnaryOp { op, operand } => {
-            format!("operator `{op}` cannot be applied to `{}`", ty(operand))
-        }
-        TirTypeError::OrderingDifferentTypes { op, lhs, rhs } => {
-            format!(
-                "cannot order `{}` and `{}` with `{op}`: ordering requires both operands \
-                 to have the same type",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
-        TirTypeError::OrderingRequiresCompare { op, ty: operand_ty } => {
-            format!(
-                "`{}` does not implement `Compare`, so it cannot be ordered with `{op}`",
-                ty(operand_ty)
-            )
-        }
-        TirTypeError::ComparisonAlwaysDisjoint { op, lhs, rhs } => {
-            let always = if matches!(op, baml_compiler2_ast::BinaryOp::Ne) {
-                "true"
-            } else {
-                "false"
-            };
-            format!(
-                "`{}` and `{}` share no value, so this comparison is always {always}",
-                ty(lhs),
-                ty(rhs)
-            )
-        }
         TirTypeError::NonExhaustiveMatch {
             scrutinee_type,
             missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive match on type {}", ty(scrutinee_type))
-            } else {
-                format!(
-                    "non-exhaustive match on type {}; missing: {}",
-                    ty(scrutinee_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
+        } => DiagnosticText::from(if missing_cases.is_empty() {
+            format!("non-exhaustive match on type {}", ty(scrutinee_type))
+        } else {
+            format!(
+                "non-exhaustive match on type {}; missing: {}",
+                ty(scrutinee_type),
+                missing_cases.join(", ")
+            )
+        }),
         TirTypeError::NonExhaustiveCatchAll {
             keyword,
             caught_type,
             missing_cases,
-        } => {
-            if missing_cases.is_empty() {
-                format!("non-exhaustive {keyword} on type {}", ty(caught_type))
-            } else {
-                format!(
-                    "non-exhaustive {keyword} on type {}; missing: {}",
-                    ty(caught_type),
-                    missing_cases.join(", ")
-                )
-            }
-        }
+        } => DiagnosticText::from(if missing_cases.is_empty() {
+            format!("non-exhaustive {keyword} on type {}", ty(caught_type))
+        } else {
+            format!(
+                "non-exhaustive {keyword} on type {}; missing: {}",
+                ty(caught_type),
+                missing_cases.join(", ")
+            )
+        }),
         TirTypeError::OrPatternBindingTypeMismatch {
             name,
             first_type,
             other_type,
-        } => {
-            format!(
-                "or-pattern binding `{name}` has conflicting types: {} and {}",
-                ty(first_type),
-                ty(other_type)
-            )
-        }
-        TirTypeError::ThrowsContractViolation {
-            declared,
-            extra,
-            unknown_help,
-        } => {
-            let help = unknown_help.as_ref().map_or_else(String::new, |help| {
-                baml_compiler2_hir_ty::diagnostics::unknown_throws_violation_help(
-                    declared, help, &ty,
-                )
-            });
-            format!(
-                "declared throws is `{}`, but this function may also throw `{}`{help}",
-                ty(declared),
-                ty(extra)
-            )
-        }
-        TirTypeError::CallbackThrowsContractViolation {
-            callback_name,
-            declared,
-            concrete_throws,
-        } => {
-            if let Some(concrete_throws) = concrete_throws {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. Add `throws {}` to the callback, catch the call, or make the callback non-throwing.",
-                    ty(declared),
-                    ty(concrete_throws)
-                )
-            } else {
-                format!(
-                    "this body may throw through callback `{callback_name}`, but declared throws is `{}`. The callback type does not say what it can throw. If `{callback_name}` is an infallible host callback, annotate it with `throws never`; otherwise catch the call or let the enclosing function declare/propagate the callback's throws.",
-                    ty(declared)
-                )
-            }
-        }
+        } => DiagnosticText::from(format!(
+            "or-pattern binding `{name}` has conflicting types: {} and {}",
+            ty(first_type),
+            ty(other_type)
+        )),
         // Both spellings that write an interface qualifier report here:
         // `x.upcast<T>()` and `(Base as T).item`.
-        TirTypeError::InvalidInterfaceUpcastTarget { target } => {
-            format!("expected an interface qualifier, got {}", ty(target))
-        }
-        _ => error.render(&baml_compiler2_hir_ty::render::Viewpoint::for_file(
-            db, file,
+        TirTypeError::InvalidInterfaceUpcastTarget { target } => DiagnosticText::from(format!(
+            "expected an interface qualifier, got {}",
+            ty(target)
+        )),
+        _ => DiagnosticText::from(error.render(
+            &baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file),
         )),
     }
 }
+
 // ── File-contextual type rendering ───────────────────────────────────────────
 
 /// Render `ty` as seen from `file`: a declaration of the file's namespace
