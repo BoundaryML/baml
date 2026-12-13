@@ -34,7 +34,7 @@ pub struct RawAttributeArg {
 
 /// Full recursive type expression — all structural content in memory.
 ///
-/// Corresponds to `TypeRef` in `baml_compiler_hir/src/type_ref.rs` but lives
+/// The HIR lowers it into `TypeRef`s (`baml_compiler2_hir::type_ref`); this lives
 /// in the AST layer (before any name resolution). CST → `TypeExpr` conversion
 /// happens once during `lower_file` and is never repeated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

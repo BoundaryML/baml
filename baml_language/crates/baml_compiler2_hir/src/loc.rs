@@ -4,7 +4,6 @@
 //!   `SourceFile` (Salsa input) + `LocalItemId<Marker>`.
 //!
 //! Seven `#[salsa::interned]` structs — one per item kind.
-//! Modeled after `baml_compiler_hir::loc` but independent types.
 //!
 //! Manual `Debug` impls are required because Salsa-generated interned types
 //! don't auto-derive `Debug` (their repr is opaque).

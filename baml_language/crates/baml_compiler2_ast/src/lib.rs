@@ -985,7 +985,7 @@ function Broken(: int, b: string = "x") -> string {
         assert_eq!(
             function.defaults.exprs.exprs.len(),
             1,
-            "lower_expr_body::lower_default_expr_nodes should only lower b's default"
+            "only b's default should be lowered"
         );
 
         let default_id = function.params[0]
