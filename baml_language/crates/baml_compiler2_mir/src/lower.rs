@@ -6200,9 +6200,10 @@ impl<'db> LoweringContext<'_, 'db> {
 
         let make_closure = self.exit_closure(closure, expr_id, skipped_desugar, |_, _| {});
         self.tagged_body_param_bindings = saved_tagged_body_params;
+        let make_closure = make_closure?;
         let closure_local = self.checked_temp(closure_ty);
         self.builder
-            .assign(Place::local(closure_local), make_closure?);
+            .assign(Place::local(closure_local), make_closure);
         Ok(Operand::Copy(Place::Local(closure_local)))
     }
 }
