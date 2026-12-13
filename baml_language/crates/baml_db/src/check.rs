@@ -1890,23 +1890,32 @@ fn new_tir_diagnostic(
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
     }
-    if let TirTypeError::ComputedGenericArgumentRequiresLetType { name } = error {
-        return runtime_type::computed_generic_argument_requires_let_type(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::BoundedLetTypeRequiresElse { name } = error {
-        return runtime_type::bounded_let_type_requires_else(name.as_str())
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::LetTypePendingOperand = error {
-        return runtime_type::let_type_pending_operand()
-            .with_primary_span(span)
-            .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::CannotConstructReflectionKind { class_name } = error {
-        return runtime_type::cannot_construct_reflection_kind(&vp.path(class_name))
+    // The errors whose whole diagnostic the shared runtime-type vocabulary
+    // spells, at the primary span.
+    let runtime = match error {
+        TirTypeError::ComputedGenericArgumentRequiresLetType { name } => Some(
+            runtime_type::computed_generic_argument_requires_let_type(name.as_str()),
+        ),
+        TirTypeError::BoundedLetTypeRequiresElse { name } => {
+            Some(runtime_type::bounded_let_type_requires_else(name.as_str()))
+        }
+        TirTypeError::LetTypePendingOperand => Some(runtime_type::let_type_pending_operand()),
+        TirTypeError::CannotConstructReflectionKind { class_name } => Some(
+            runtime_type::cannot_construct_reflection_kind(&vp.path(class_name)),
+        ),
+        TirTypeError::CannotConstructBuiltinCompanion {
+            class_name,
+            companion,
+        } => Some(runtime_type::cannot_construct_builtin_companion(
+            &vp.path(class_name),
+            companion.builtin,
+            companion.origin,
+            companion.carries_methods,
+        )),
+        _ => None,
+    };
+    if let Some(diagnostic) = runtime {
+        return diagnostic
             .with_primary_span(span)
             .with_phase(DiagnosticPhase::Type);
     }
@@ -1934,20 +1943,6 @@ fn new_tir_diagnostic(
         return runtime_type::scoped_type_escapes_block(name.as_str())
             .with_primary(span, label)
             .with_phase(DiagnosticPhase::Type);
-    }
-    if let TirTypeError::CannotConstructBuiltinCompanion {
-        class_name,
-        companion,
-    } = error
-    {
-        return runtime_type::cannot_construct_builtin_companion(
-            &vp.path(class_name),
-            companion.builtin,
-            companion.origin,
-            companion.carries_methods,
-        )
-        .with_primary_span(span)
-        .with_phase(DiagnosticPhase::Type);
     }
     if matches!(
         error,

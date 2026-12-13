@@ -3450,6 +3450,25 @@ pub struct TirDiagnostic<'db> {
 }
 
 impl<'db> TirDiagnostic<'db> {
+    /// A diagnostic with no related notes.
+    pub fn new(
+        error: TirTypeError,
+        severity: DiagnosticSeverity,
+        primary: DiagnosticLocation,
+    ) -> Self {
+        Self {
+            error,
+            severity,
+            primary,
+            related: Vec::new(),
+        }
+    }
+
+    /// An error with no related notes.
+    pub fn error(error: TirTypeError, primary: DiagnosticLocation) -> Self {
+        Self::new(error, DiagnosticSeverity::Error, primary)
+    }
+
     /// Resolve this diagnostic's arena IDs to source ranges and produce a
     /// rendered diagnostic with a human-readable message and `TextRange`.
     ///

@@ -143,12 +143,11 @@ impl<'db> InferenceContext<'db> {
                     | Expr::Call { .. }
             ))
         .then(|| format!("{name}()"));
-        TirDiagnostic {
-            error: TirTypeError::UncalledFunctionInCondition { name, suggestion },
-            severity: DiagnosticSeverity::Warning,
-            primary: DiagnosticLocation::Expr(expr),
-            related: Vec::new(),
-        }
+        TirDiagnostic::new(
+            TirTypeError::UncalledFunctionInCondition { name, suggestion },
+            DiagnosticSeverity::Warning,
+            DiagnosticLocation::Expr(expr),
+        )
     }
 
     /// Type a branch condition (`if`/`while`/guard) and return what each

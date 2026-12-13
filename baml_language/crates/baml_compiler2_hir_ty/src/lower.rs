@@ -2080,23 +2080,13 @@ pub fn class_generic_bounds<'db>(
     let ctx = lower_ctx_for_file(db, class.file(db)).with_frame(frame.clone());
     let data = baml_compiler2_hir::item_data::class_data(db, class);
     let mut out = FxHashMap::default();
-    for (param, declared) in frame.iter().zip(&data.generic_params) {
-        let refs: Vec<_> = declared
-            .bounds
-            .iter()
-            .filter_map(|&type_ref| {
-                reject_holes(&ctx.lower_type_ref_at(
-                    &data.type_refs,
-                    type_ref,
-                    TypePosition::ConstraintHead,
-                ))
-                .as_interface()
-            })
-            .collect();
-        if !refs.is_empty() {
-            out.insert(param.clone(), refs);
-        }
-    }
+    insert_declared_bounds(
+        &mut out,
+        &ctx,
+        &data.type_refs,
+        &data.generic_params,
+        &mut frame.iter(),
+    );
     out
 }
 
@@ -2110,10 +2100,6 @@ pub fn function_generic_bounds<'db>(
     let frame = function_generic_frame(db, function);
     let ctx = lower_ctx_for_file(db, function.file(db)).with_frame(frame.clone());
     let mut out = FxHashMap::default();
-    // A lowered constraint head enters the bounds vocabulary through the
-    // reject fold: a hole inside a written bound degrades to `Error` (its
-    // diagnostic is the WF walk's), never panics.
-    let as_ref = |ty: &LoweringTy| reject_holes(ty).as_interface();
     let mut frame_iter = frame.iter();
     match baml_compiler2_hir::item_data::method_owner(db, function) {
         Some(MethodOwner::Class(class)) => {
@@ -2142,49 +2128,57 @@ pub fn function_generic_bounds<'db>(
             // starts with: the block's declared generics (an in-body block
             // carries its class's).
             let impl_data = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            for param_data in &impl_data.generics {
-                let Some(param) = frame_iter.next() else {
-                    break;
-                };
-                let bounds: Vec<_> = param_data
-                    .bounds
-                    .iter()
-                    .filter_map(|&type_ref| {
-                        as_ref(&ctx.lower_type_ref_at(
-                            &impl_data.type_refs,
-                            type_ref,
-                            TypePosition::ConstraintHead,
-                        ))
-                    })
-                    .collect();
-                if !bounds.is_empty() {
-                    out.insert(param.clone(), bounds);
-                }
-            }
+            insert_declared_bounds(
+                &mut out,
+                &ctx,
+                &impl_data.type_refs,
+                &impl_data.generics,
+                &mut frame_iter,
+            );
         }
         None => {}
     }
     let data = baml_compiler2_hir::item_data::function_data(db, function);
-    for declared in &data.generic_params {
-        let Some(param) = frame_iter.next() else {
-            break;
-        };
+    insert_declared_bounds(
+        &mut out,
+        &ctx,
+        &data.type_refs,
+        &data.generic_params,
+        &mut frame_iter,
+    );
+    out
+}
+
+/// The written bounds of `generics`, lowered as constraint heads in `ctx`
+/// and keyed by the frame slots `frame` yields for them in order (a param
+/// with no written bound gets no entry; `frame` is not advanced past the
+/// last param). A lowered constraint head enters the bounds vocabulary
+/// through the reject fold: a hole inside a written bound degrades to
+/// `Error` (its diagnostic is the WF walk's), never panics.
+fn insert_declared_bounds<'a>(
+    out: &mut FxHashMap<ParamTy, Vec<baml_type::Interface>>,
+    ctx: &LowerCtx<'_>,
+    type_refs: &TypeRefStore,
+    generics: &[baml_compiler2_hir::item_data::GenericParamData],
+    frame: &mut impl Iterator<Item = &'a ParamTy>,
+) {
+    for (declared, param) in generics.iter().zip(frame) {
         let refs: Vec<_> = declared
             .bounds
             .iter()
             .filter_map(|&type_ref| {
-                as_ref(&ctx.lower_type_ref_at(
-                    &data.type_refs,
+                reject_holes(&ctx.lower_type_ref_at(
+                    type_refs,
                     type_ref,
                     TypePosition::ConstraintHead,
                 ))
+                .as_interface()
             })
             .collect();
         if !refs.is_empty() {
             out.insert(param.clone(), refs);
         }
     }
-    out
 }
 
 /// The interface scope's param env, keyed by `interface_frame`
@@ -2204,10 +2198,6 @@ pub fn interface_scope_bounds<'db>(
     let data = baml_compiler2_hir::item_data::interface_data(db, interface);
     let frame = interface_frame(db, interface);
     let ctx = lower_ctx_for_file(db, interface.file(db)).with_frame(frame.clone());
-    // A lowered constraint head enters the bounds vocabulary through the
-    // reject fold: a hole inside a written bound degrades to `Error` (its
-    // diagnostic is the WF walk's), never panics.
-    let as_ref = |ty: &LoweringTy| reject_holes(ty).as_interface();
     let mut out = FxHashMap::default();
     let mut frame_iter = frame.iter();
     if let Some(self_param) = frame_iter.next() {
@@ -2229,25 +2219,13 @@ pub fn interface_scope_bounds<'db>(
             )],
         );
     }
-    for declared in &data.generic_params {
-        let Some(param) = frame_iter.next() else {
-            break;
-        };
-        let refs: Vec<_> = declared
-            .bounds
-            .iter()
-            .filter_map(|&type_ref| {
-                as_ref(&ctx.lower_type_ref_at(
-                    &data.type_refs,
-                    type_ref,
-                    TypePosition::ConstraintHead,
-                ))
-            })
-            .collect();
-        if !refs.is_empty() {
-            out.insert(param.clone(), refs);
-        }
-    }
+    insert_declared_bounds(
+        &mut out,
+        &ctx,
+        &data.type_refs,
+        &data.generic_params,
+        &mut frame_iter,
+    );
     out
 }
 

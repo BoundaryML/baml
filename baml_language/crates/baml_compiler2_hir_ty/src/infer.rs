@@ -918,35 +918,18 @@ struct ChainFrame {
     skip: Option<flow::SkipPoint>,
 }
 
-/// How many constructs of each [`Suppress`] kind enclose the current point.
+/// How many constructs of each [`Suppress`] kind enclose the current point,
+/// indexed by the kind (`RestReject` is the last).
 #[derive(Debug, Default)]
-struct Suppressions {
-    member_probe: u32,
-    optional_callee: u32,
-    or_pattern: u32,
-    silent_test: u32,
-    rest_reject: u32,
-}
+struct Suppressions([u32; Suppress::RestReject as usize + 1]);
 
 impl Suppressions {
     fn depth(&self, what: Suppress) -> u32 {
-        match what {
-            Suppress::MemberProbe => self.member_probe,
-            Suppress::OptionalCallee => self.optional_callee,
-            Suppress::OrPattern => self.or_pattern,
-            Suppress::SilentTest => self.silent_test,
-            Suppress::RestReject => self.rest_reject,
-        }
+        self.0[what as usize]
     }
 
     fn depth_mut(&mut self, what: Suppress) -> &mut u32 {
-        match what {
-            Suppress::MemberProbe => &mut self.member_probe,
-            Suppress::OptionalCallee => &mut self.optional_callee,
-            Suppress::OrPattern => &mut self.or_pattern,
-            Suppress::SilentTest => &mut self.silent_test,
-            Suppress::RestReject => &mut self.rest_reject,
-        }
+        &mut self.0[what as usize]
     }
 }
 
@@ -1663,7 +1646,7 @@ fn infer_let_body_cycle_initial<'db>(
     _id: salsa::Id,
     let_binding: baml_compiler2_hir::loc::LetLoc<'db>,
 ) -> InferenceResult<'db> {
-    use crate::diagnostics::{DiagnosticLocation, DiagnosticSeverity, TirDiagnostic, TirTypeError};
+    use crate::diagnostics::{DiagnosticLocation, TirDiagnostic, TirTypeError};
 
     let mut result = InferenceResult::default();
     let body = baml_compiler2_hir::body::let_body(db, let_binding);
@@ -1671,12 +1654,10 @@ fn infer_let_body_cycle_initial<'db>(
         && let Some(root) = body.root_expr
     {
         result.type_of_expr.insert(root, baml_type::Ty::error());
-        result.diagnostics.push(TirDiagnostic {
-            error: TirTypeError::CannotInferType,
-            severity: DiagnosticSeverity::Error,
-            primary: DiagnosticLocation::Expr(root),
-            related: Vec::new(),
-        });
+        result.diagnostics.push(TirDiagnostic::error(
+            TirTypeError::CannotInferType,
+            DiagnosticLocation::Expr(root),
+        ));
     }
     result
 }
@@ -2016,14 +1997,9 @@ fn infer_body_impl<'db>(
         });
         let mut result = ctx.finish(None);
         if let Some(anchor) = invalid_anchor {
-            result.diagnostics.push(crate::diagnostics::TirDiagnostic {
-                error: crate::diagnostics::TirTypeError::InvalidTrustMeBroBody {
+            result.diagnostics.push(crate::diagnostics::TirDiagnostic::error(crate::diagnostics::TirTypeError::InvalidTrustMeBroBody {
                     message: "`//baml:trust_me_bro` function body must be a single string or plain backtick literal containing inline MIR".to_string(),
-                },
-                severity: crate::diagnostics::DiagnosticSeverity::Error,
-                primary: anchor,
-                related: Vec::new(),
-            });
+                }, anchor));
         }
         return result;
     } else if let Some(expr_body) = body.expr_body() {
@@ -2950,6 +2926,22 @@ impl<'db> InferenceContext<'db> {
             severity: crate::diagnostics::DiagnosticSeverity::Warning,
             error,
         });
+    }
+
+    /// [`Self::report_pending`] for a failed member lookup, unless it is a
+    /// [`Suppress::MemberProbe`].
+    fn report_member_pending(&mut self, diag: PendingDiag<'db>) {
+        if !self.suppressed(Suppress::MemberProbe) {
+            self.report_pending(diag);
+        }
+    }
+
+    /// [`Self::report`] for a failed member lookup, unless it is a
+    /// [`Suppress::MemberProbe`].
+    fn report_member(&mut self, at: At, error: TirTypeError<Ty>) {
+        if !self.suppressed(Suppress::MemberProbe) {
+            self.report(at, error);
+        }
     }
 
     /// An object-literal entry naming no declared field of `class_name`; the
@@ -5772,22 +5764,15 @@ impl<'db> InferenceContext<'db> {
                 self.rejoin_skipped(skip, &reassigned);
                 self.null_coalesce(inner, &rhs_ty)
             }
-            BinaryOp::Add | BinaryOp::Sub | BinaryOp::Mul | BinaryOp::Div | BinaryOp::Mod => {
-                let lhs_ty = self.infer_expr(body, lhs, &Expectation::None);
-                let rhs_ty = self.infer_expr(body, rhs, &Expectation::None);
-                let lhs_ty = self.table.resolve_completely(&lhs_ty);
-                let rhs_ty = self.table.resolve_completely(&rhs_ty);
-                if let Some(folded) = const_fold_binary(op, &lhs_ty, &rhs_ty) {
-                    return folded;
-                }
-                let dispatch = crate::ops::binary_operator(op)
-                    .unwrap_or_else(|| unreachable!("outer match arm covers dispatching ops"));
-                self.operator_or_obligation(expr, dispatch.interface, &lhs_ty, Some(&rhs_ty))
-            }
             // Bitwise dispatches through the `baml.ops` interfaces like
             // every other operator (decision 3B); the stdlib grew them
             // with B-1075 and the hack table is gone.
-            BinaryOp::BitAnd
+            BinaryOp::Add
+            | BinaryOp::Sub
+            | BinaryOp::Mul
+            | BinaryOp::Div
+            | BinaryOp::Mod
+            | BinaryOp::BitAnd
             | BinaryOp::BitOr
             | BinaryOp::BitXor
             | BinaryOp::Shl
@@ -7306,43 +7291,37 @@ impl<'db> InferenceContext<'db> {
                     is_method,
                     types,
                 } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report(
-                            At::Expr(member_expr),
-                            TirTypeError::UnionMemberAssociatedTypeConflict {
-                                union: resolved.clone(),
-                                member: member.clone(),
-                                is_method,
-                                types,
-                            },
-                        );
-                    }
+                    self.report_member(
+                        At::Expr(member_expr),
+                        TirTypeError::UnionMemberAssociatedTypeConflict {
+                            union: resolved.clone(),
+                            member: member.clone(),
+                            is_method,
+                            types,
+                        },
+                    );
                     return (Ty::error(), false, None);
                 }
                 crate::method_resolution::UnionMemberLookup::Ambiguous { sources, is_field } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report_pending(PendingDiag::AmbiguousMember {
-                            expr: member_expr,
-                            base: resolved.clone(),
-                            member: member.clone(),
-                            sources,
-                            is_field,
-                        });
-                    }
+                    self.report_member_pending(PendingDiag::AmbiguousMember {
+                        expr: member_expr,
+                        base: resolved.clone(),
+                        member: member.clone(),
+                        sources,
+                        is_field,
+                    });
                     return (Ty::error(), false, None);
                 }
                 crate::method_resolution::UnionMemberLookup::SelfRestricted {
                     interface,
                     position,
                 } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report_pending(PendingDiag::SelfRestrictedMember {
-                            expr: member_expr,
-                            interface,
-                            member: member.clone(),
-                            position,
-                        });
-                    }
+                    self.report_member_pending(PendingDiag::SelfRestrictedMember {
+                        expr: member_expr,
+                        interface,
+                        member: member.clone(),
+                        position,
+                    });
                     return (Ty::error(), false, None);
                 }
                 crate::method_resolution::UnionMemberLookup::NoCommonInterface => {}
@@ -7360,15 +7339,13 @@ impl<'db> InferenceContext<'db> {
                 member,
             )
         {
-            if !self.suppressed(Suppress::MemberProbe) {
-                self.report_pending(PendingDiag::AmbiguousMember {
-                    expr: member_expr,
-                    base: resolved.clone(),
-                    member: member.clone(),
-                    sources,
-                    is_field,
-                });
-            }
+            self.report_member_pending(PendingDiag::AmbiguousMember {
+                expr: member_expr,
+                base: resolved.clone(),
+                member: member.clone(),
+                sources,
+                is_field,
+            });
             return (Ty::error(), false, None);
         }
         let Some(candidate) = candidate else {
@@ -7401,28 +7378,24 @@ impl<'db> InferenceContext<'db> {
                     sources,
                     is_field,
                 } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report_pending(PendingDiag::AmbiguousMember {
-                            expr: member_expr,
-                            base: resolved.clone(),
-                            member: member.clone(),
-                            sources,
-                            is_field,
-                        });
-                    }
+                    self.report_member_pending(PendingDiag::AmbiguousMember {
+                        expr: member_expr,
+                        base: resolved.clone(),
+                        member: member.clone(),
+                        sources,
+                        is_field,
+                    });
                     return (Ty::error(), false, None);
                 }
                 crate::method_resolution::InterfaceMemberLookup::FieldRequiresProjection {
                     interface,
                 } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report_pending(PendingDiag::FieldRequiresProjection {
-                            expr: member_expr,
-                            base: resolved.clone(),
-                            member: member.clone(),
-                            interface,
-                        });
-                    }
+                    self.report_member_pending(PendingDiag::FieldRequiresProjection {
+                        expr: member_expr,
+                        base: resolved.clone(),
+                        member: member.clone(),
+                        interface,
+                    });
                     // Reported above: `Error` taints the expression so the
                     // missing view is not restated as a type mismatch.
                     return (Ty::error(), false, None);
@@ -7431,14 +7404,12 @@ impl<'db> InferenceContext<'db> {
                     interface,
                     position,
                 } => {
-                    if !self.suppressed(Suppress::MemberProbe) {
-                        self.report_pending(PendingDiag::SelfRestrictedMember {
-                            expr: member_expr,
-                            interface,
-                            member: member.clone(),
-                            position,
-                        });
-                    }
+                    self.report_member_pending(PendingDiag::SelfRestrictedMember {
+                        expr: member_expr,
+                        interface,
+                        member: member.clone(),
+                        position,
+                    });
                     return (Ty::error(), false, None);
                 }
                 crate::method_resolution::InterfaceMemberLookup::NotFound => {}
@@ -7874,7 +7845,7 @@ impl<'db> InferenceContext<'db> {
                         param,
                     )
                 });
-                let inference_evidence = user_params
+                let inference_evidence: Vec<Ty> = user_params
                     .iter()
                     .filter_map(|param| instantiation.get(param.index() as usize).cloned())
                     .collect();
@@ -7886,13 +7857,8 @@ impl<'db> InferenceContext<'db> {
                         .map(baml_type::Name::as_str)
                         .collect::<Vec<_>>()
                         .join("."),
-                    inference_evidence,
-                    specialization_args: Some(
-                        user_params
-                            .iter()
-                            .filter_map(|param| instantiation.get(param.index() as usize).cloned())
-                            .collect(),
-                    ),
+                    inference_evidence: inference_evidence.clone(),
+                    specialization_args: Some(inference_evidence),
                     unconditional: !had_context,
                     had_expected_type: had_context,
                     generic_params,
@@ -7970,7 +7936,7 @@ impl<'db> InferenceContext<'db> {
                 let has_phantom_param = user_params
                     .iter()
                     .any(|param| !ty_mentions_param(&shape_ty, param));
-                let inference_evidence = user_params
+                let inference_evidence: Vec<Ty> = user_params
                     .iter()
                     .filter_map(|param| instantiation.get(param.index() as usize).cloned())
                     .collect();
@@ -7982,13 +7948,8 @@ impl<'db> InferenceContext<'db> {
                         .map(baml_type::Name::as_str)
                         .collect::<Vec<_>>()
                         .join("."),
-                    inference_evidence,
-                    specialization_args: Some(
-                        user_params
-                            .iter()
-                            .filter_map(|param| instantiation.get(param.index() as usize).cloned())
-                            .collect(),
-                    ),
+                    inference_evidence: inference_evidence.clone(),
+                    specialization_args: Some(inference_evidence),
                     unconditional: !had_context,
                     had_expected_type: had_context,
                     generic_params,
@@ -8507,14 +8468,12 @@ impl<'db> InferenceContext<'db> {
         let realized = match determination {
             crate::interfaces::Determination::Determined(realized) => realized,
             crate::interfaces::Determination::SubjectDoesNotImplementQualifier { .. } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::DoesNotImplement {
-                        expr,
-                        value: qself,
-                        interface,
-                        required_for: Vec::new(),
-                    });
-                }
+                self.report_member_pending(PendingDiag::DoesNotImplement {
+                    expr,
+                    value: qself,
+                    interface,
+                    required_for: Vec::new(),
+                });
                 return Ty::error();
             }
             crate::interfaces::Determination::Undeclared { .. }
@@ -8812,28 +8771,26 @@ impl<'db> InferenceContext<'db> {
         let realized = match determination {
             crate::interfaces::Determination::Determined(realized) => realized,
             crate::interfaces::Determination::Ambiguous(candidates) => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::AmbiguousMember {
-                        expr: anchor,
-                        base: qself,
-                        member: member.clone(),
-                        sources: candidates
-                            .iter()
-                            .map(|iface| {
-                                InferInterface::new(
-                                    iface.name.clone(),
-                                    iface.generics.iter().map(Ty::from_plain).collect(),
-                                    iface
-                                        .associated_types
-                                        .iter()
-                                        .map(|(name, ty)| (name.clone(), Ty::from_plain(ty)))
-                                        .collect(),
-                                )
-                            })
-                            .collect(),
-                        is_field: false,
-                    });
-                }
+                self.report_member_pending(PendingDiag::AmbiguousMember {
+                    expr: anchor,
+                    base: qself,
+                    member: member.clone(),
+                    sources: candidates
+                        .iter()
+                        .map(|iface| {
+                            InferInterface::new(
+                                iface.name.clone(),
+                                iface.generics.iter().map(Ty::from_plain).collect(),
+                                iface
+                                    .associated_types
+                                    .iter()
+                                    .map(|(name, ty)| (name.clone(), Ty::from_plain(ty)))
+                                    .collect(),
+                            )
+                        })
+                        .collect(),
+                    is_field: false,
+                });
                 return Some(Ty::error());
             }
             crate::interfaces::Determination::Undeclared { .. }
@@ -10411,15 +10368,13 @@ impl<'db> InferenceContext<'db> {
                 &resolved,
                 member,
             ) {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                    });
-                }
+                self.report_member_pending(PendingDiag::AmbiguousMember {
+                    expr: at,
+                    base: resolved.clone(),
+                    member: member.clone(),
+                    sources,
+                    is_field,
+                });
                 return (Ty::error(), None);
             }
             let crate::method_resolution::MethodCandidate { method, class_args } = candidate;
@@ -10482,28 +10437,24 @@ impl<'db> InferenceContext<'db> {
                 );
             }
             crate::method_resolution::InterfaceMemberLookup::Ambiguous { sources, is_field } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                    });
-                }
+                self.report_member_pending(PendingDiag::AmbiguousMember {
+                    expr: at,
+                    base: resolved.clone(),
+                    member: member.clone(),
+                    sources,
+                    is_field,
+                });
                 return (Ty::error(), None);
             }
             crate::method_resolution::InterfaceMemberLookup::FieldRequiresProjection {
                 interface,
             } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::FieldRequiresProjection {
-                        expr: at,
-                        base: resolved.clone(),
-                        member: member.clone(),
-                        interface,
-                    });
-                }
+                self.report_member_pending(PendingDiag::FieldRequiresProjection {
+                    expr: at,
+                    base: resolved.clone(),
+                    member: member.clone(),
+                    interface,
+                });
                 // Reported above: `Error` taints the expression so the
                 // missing view is not restated as a type mismatch.
                 return (Ty::error(), None);
@@ -10512,14 +10463,12 @@ impl<'db> InferenceContext<'db> {
                 interface,
                 position,
             } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::SelfRestrictedMember {
-                        expr: at,
-                        interface,
-                        member: member.clone(),
-                        position,
-                    });
-                }
+                self.report_member_pending(PendingDiag::SelfRestrictedMember {
+                    expr: at,
+                    interface,
+                    member: member.clone(),
+                    position,
+                });
                 return (Ty::error(), None);
             }
             crate::method_resolution::InterfaceMemberLookup::NotFound => {}
@@ -10592,43 +10541,37 @@ impl<'db> InferenceContext<'db> {
                 is_method,
                 types,
             } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report(
-                        At::Expr(at),
-                        TirTypeError::UnionMemberAssociatedTypeConflict {
-                            union: union_ty.clone(),
-                            member: member.clone(),
-                            is_method,
-                            types,
-                        },
-                    );
-                }
+                self.report_member(
+                    At::Expr(at),
+                    TirTypeError::UnionMemberAssociatedTypeConflict {
+                        union: union_ty.clone(),
+                        member: member.clone(),
+                        is_method,
+                        types,
+                    },
+                );
                 (Ty::error(), None)
             }
             crate::method_resolution::UnionMemberLookup::Ambiguous { sources, is_field } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::AmbiguousMember {
-                        expr: at,
-                        base: union_ty.clone(),
-                        member: member.clone(),
-                        sources,
-                        is_field,
-                    });
-                }
+                self.report_member_pending(PendingDiag::AmbiguousMember {
+                    expr: at,
+                    base: union_ty.clone(),
+                    member: member.clone(),
+                    sources,
+                    is_field,
+                });
                 (Ty::error(), None)
             }
             crate::method_resolution::UnionMemberLookup::SelfRestricted {
                 interface,
                 position,
             } => {
-                if !self.suppressed(Suppress::MemberProbe) {
-                    self.report_pending(PendingDiag::SelfRestrictedMember {
-                        expr: at,
-                        interface,
-                        member: member.clone(),
-                        position,
-                    });
-                }
+                self.report_member_pending(PendingDiag::SelfRestrictedMember {
+                    expr: at,
+                    interface,
+                    member: member.clone(),
+                    position,
+                });
                 (Ty::error(), None)
             }
             crate::method_resolution::UnionMemberLookup::NoCommonInterface => {
@@ -13610,12 +13553,7 @@ impl<'db> InferenceContext<'db> {
             };
             let mut diags: Vec<TirDiagnostic<'db>> = Vec::new();
             for (location, error) in unresolved_infer_diagnostics {
-                diags.push(TirDiagnostic {
-                    error,
-                    severity: DiagnosticSeverity::Error,
-                    primary: location,
-                    related: Vec::new(),
-                });
+                diags.push(TirDiagnostic::error(error, location));
             }
             // Expressions with a nominal does-not-implement verdict, keyed
             // by the interface that failed: a mismatch there AGAINST THAT
@@ -13656,31 +13594,27 @@ impl<'db> InferenceContext<'db> {
                 if let Some(&(tail, context)) = self.unit_positions.get(&expr)
                     && self.cached_equivalent(expected, &Ty::null())
                 {
-                    diags.push(TirDiagnostic {
-                        error: TirTypeError::UnitExpected {
+                    diags.push(TirDiagnostic::error(
+                        TirTypeError::UnitExpected {
                             context,
                             found: self.materialize_ty(actual),
                         },
-                        severity: crate::diagnostics::DiagnosticSeverity::Error,
-                        primary: DiagnosticLocation::Expr(tail),
-                        related: Vec::new(),
-                    });
+                        DiagnosticLocation::Expr(tail),
+                    ));
                     continue;
                 }
                 // A spread operand's mismatch compares what the operand
                 // contributes (its element, key or value type) with the
                 // literal's slot, and says so.
                 if let Some(&container) = self.spread_sites.get(&expr) {
-                    diags.push(TirDiagnostic {
-                        error: TirTypeError::SpreadTypeMismatch {
+                    diags.push(TirDiagnostic::error(
+                        TirTypeError::SpreadTypeMismatch {
                             container,
                             expected: self.materialize_ty(expected),
                             got: self.materialize_ty(actual),
                         },
-                        severity: crate::diagnostics::DiagnosticSeverity::Error,
-                        primary: DiagnosticLocation::Expr(expr),
-                        related: Vec::new(),
-                    });
+                        DiagnosticLocation::Expr(expr),
+                    ));
                     continue;
                 }
                 // The for-desugar's iterability failure reads as its own
@@ -13719,12 +13653,7 @@ impl<'db> InferenceContext<'db> {
                         got: self.materialize_ty(actual),
                     },
                 };
-                diags.push(TirDiagnostic {
-                    error,
-                    severity: DiagnosticSeverity::Error,
-                    primary: DiagnosticLocation::Expr(expr),
-                    related: Vec::new(),
-                });
+                diags.push(TirDiagnostic::error(error, DiagnosticLocation::Expr(expr)));
             }
             // One implicit unit can fail both its join and its expectation;
             // it reports once.
@@ -13737,21 +13666,18 @@ impl<'db> InferenceContext<'db> {
                         severity,
                         error,
                     } => {
-                        diags.push(TirDiagnostic {
-                            error: error.finalize(&mut |ty| self.plain_finalized(ty)),
+                        diags.push(TirDiagnostic::new(
+                            error.finalize(&mut |ty| self.plain_finalized(ty)),
                             severity,
-                            primary: at,
-                            related: Vec::new(),
-                        });
+                            at,
+                        ));
                         continue;
                     }
                     PendingDiag::AnnotWf { type_ref, error } => {
-                        diags.push(TirDiagnostic {
+                        diags.push(TirDiagnostic::error(
                             error,
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::BodyTypeRef(type_ref),
-                            related: Vec::new(),
-                        });
+                            DiagnosticLocation::BodyTypeRef(type_ref),
+                        ));
                         continue;
                     }
                     PendingDiag::TaggedTagInvalid {
@@ -14044,15 +13970,14 @@ impl<'db> InferenceContext<'db> {
                             ));
                             continue;
                         }
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ConditionAlwaysConstant {
+                        diags.push(TirDiagnostic::new(
+                            TirTypeError::ConditionAlwaysConstant {
                                 ty: Some(ty),
                                 always_true,
                             },
-                            severity: DiagnosticSeverity::Warning,
-                            primary: DiagnosticLocation::Expr(expr),
-                            related: Vec::new(),
-                        });
+                            DiagnosticSeverity::Warning,
+                            DiagnosticLocation::Expr(expr),
+                        ));
                         continue;
                     }
                     PendingDiag::ItemProjectionSelfSlot {
@@ -14071,18 +13996,16 @@ impl<'db> InferenceContext<'db> {
                         // `Self`-returning method would produce a base-typed
                         // value inhabiting the literal type.
                         if matches!(slot.kind(), InferTy::Never | InferTy::Literal(..)) {
-                            diags.push(TirDiagnostic {
-                                error: TirTypeError::SelflessMethodNeedsConcreteSelf {
+                            diags.push(TirDiagnostic::error(
+                                TirTypeError::SelflessMethodNeedsConcreteSelf {
                                     interface_name: baml_type::Name::new(
                                         self.qualified_interface_display(&interface),
                                     ),
                                     method_name: member,
                                     self_ty: self.materialize_ty(&slot),
                                 },
-                                severity: crate::diagnostics::DiagnosticSeverity::Error,
-                                primary: DiagnosticLocation::Expr(expr),
-                                related: Vec::new(),
-                            });
+                                DiagnosticLocation::Expr(expr),
+                            ));
                             continue;
                         }
                         if !matches!(slot.kind(), InferTy::Interface(..) | InferTy::Union(..)) {
@@ -14185,16 +14108,14 @@ impl<'db> InferenceContext<'db> {
                             UnitSiteForm::BareReturn => (ImplicitUnitForm::BareReturn, site.at),
                         };
                         let admits_unit = whole && self.cached_subtype(&Ty::null(), &context);
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ImplicitUnit {
+                        diags.push(TirDiagnostic::error(
+                            TirTypeError::ImplicitUnit {
                                 form,
                                 expected: context.to_plain(),
                                 admits_unit,
                             },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
                             primary,
-                            related: Vec::new(),
-                        });
+                        ));
                         continue;
                     }
                     PendingDiag::ThrowsViolation {
@@ -14219,16 +14140,14 @@ impl<'db> InferenceContext<'db> {
                             && baml_type::is_synthetic_effect_param(param.name())
                             && let Some(callback) = self.callback_param_for_effect(param)
                         {
-                            diags.push(TirDiagnostic {
-                                error: TirTypeError::CallbackThrowsContractViolation {
+                            diags.push(TirDiagnostic::error(
+                                TirTypeError::CallbackThrowsContractViolation {
                                     callback_name: callback,
                                     declared: declared.to_plain(),
                                     concrete_throws: None,
                                 },
-                                severity: crate::diagnostics::DiagnosticSeverity::Error,
-                                primary: DiagnosticLocation::Expr(at),
-                                related: Vec::new(),
-                            });
+                                DiagnosticLocation::Expr(at),
+                            ));
                             continue;
                         }
                         let Some(extra_union) = throws_clause_union(
@@ -14254,16 +14173,14 @@ impl<'db> InferenceContext<'db> {
                             .type_mismatches
                             .entry(at)
                             .or_insert((declared.clone().into_ty(), extra.clone().into_ty()));
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::ThrowsContractViolation {
+                        diags.push(TirDiagnostic::error(
+                            TirTypeError::ThrowsContractViolation {
                                 declared: declared_plain,
                                 extra: extra_union,
                                 unknown_help,
                             },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Expr(at),
-                            related: Vec::new(),
-                        });
+                            DiagnosticLocation::Expr(at),
+                        ));
                         continue;
                     }
                     PendingDiag::PatternScrutMismatch {
@@ -14278,12 +14195,10 @@ impl<'db> InferenceContext<'db> {
                         if expected == got {
                             continue;
                         }
-                        diags.push(TirDiagnostic {
-                            error: TirTypeError::TypeMismatch { expected, got },
-                            severity: crate::diagnostics::DiagnosticSeverity::Error,
-                            primary: DiagnosticLocation::Pat(pat),
-                            related: Vec::new(),
-                        });
+                        diags.push(TirDiagnostic::error(
+                            TirTypeError::TypeMismatch { expected, got },
+                            DiagnosticLocation::Pat(pat),
+                        ));
                         continue;
                     }
                 };
@@ -14321,12 +14236,10 @@ impl<'db> InferenceContext<'db> {
                 }
             }
             for expr in explicit_cleanup_exprs {
-                diags.push(TirDiagnostic {
-                    error: TirTypeError::ExplicitCleanupCall,
-                    severity: DiagnosticSeverity::Error,
-                    primary: DiagnosticLocation::Expr(expr),
-                    related: Vec::new(),
-                });
+                diags.push(TirDiagnostic::error(
+                    TirTypeError::ExplicitCleanupCall,
+                    DiagnosticLocation::Expr(expr),
+                ));
             }
             // The finish fixpoint may re-attempt a failing obligation
             // once per round - identical findings collapse to one.
