@@ -1193,12 +1193,9 @@ dependency's `{partner}`)"
             for (error, loc) in &mounted_structural {
                 for span in impl_diagnostic_spans(loc, sm) {
                     diagnostics.push(
-                        Diagnostic::error(
-                            tir_type_error_to_diagnostic_id(error),
-                            error.render(&vp),
-                        )
-                        .with_primary_span(span)
-                        .with_phase(DiagnosticPhase::Type),
+                        Diagnostic::error(error.diagnostic_id(), error.render(&vp))
+                            .with_primary_span(span)
+                            .with_phase(DiagnosticPhase::Type),
                     );
                 }
             }
@@ -1217,7 +1214,7 @@ dependency's `{partner}`)"
         for (error, loc) in structural.into_iter().flatten().chain(signatures) {
             for span in impl_diagnostic_spans(loc, sm) {
                 diagnostics.push(
-                    Diagnostic::error(tir_type_error_to_diagnostic_id(error), error.render(&vp))
+                    Diagnostic::error(error.diagnostic_id(), error.render(&vp))
                         .with_primary_span(span)
                         .with_phase(DiagnosticPhase::Type),
                 );
@@ -1960,7 +1957,7 @@ fn new_tir_diagnostic(
             .with_primary(span, message)
             .with_phase(DiagnosticPhase::Type);
     }
-    let id = tir_type_error_to_diagnostic_id(error);
+    let id = error.diagnostic_id();
     let headline = match error {
         TirTypeError::ImplicitUnit { .. } => Some("missing value"),
         _ => None,
@@ -2220,228 +2217,6 @@ fn source_aware_tir_type_error_message(
         )),
     }
 }
-
-/// Map a `TirTypeError` to an approximate `DiagnosticId` for structural items.
-///
-/// This is used when we have access to the typed `TirTypeError` (for class field
-/// and type alias diagnostics) rather than just the rendered string.
-fn tir_type_error_to_diagnostic_id(
-    error: &baml_compiler2_hir_ty::diagnostics::TirTypeError,
-) -> DiagnosticId {
-    use baml_compiler2_hir_ty::diagnostics::TirTypeError;
-    match error {
-        TirTypeError::InvalidTraceHook { .. } | TirTypeError::InvalidTrustMeBroBody { .. } => {
-            DiagnosticId::MalformedAttribute
-        }
-        TirTypeError::TypeMismatch { .. } | TirTypeError::ListPatternNeverMatches { .. } => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::UnresolvedMember { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::UnionMemberNoCommonInterface { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::UnionMemberAssociatedTypeConflict { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnknownClassField { .. } | TirTypeError::UnknownClassPatternField { .. } => {
-            DiagnosticId::NoSuchField
-        }
-        TirTypeError::UnknownClassPropertyShorthand { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::MissingRequiredClassFields { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnresolvedName { .. } | TirTypeError::UnresolvedPropertyShorthand { .. } => {
-            DiagnosticId::UnknownVariable
-        }
-        TirTypeError::ComputedGenericArgumentRequiresLetType { name } => {
-            runtime_type::computed_generic_argument_requires_let_type(name.as_str()).id
-        }
-        TirTypeError::BoundedLetTypeRequiresElse { name } => {
-            runtime_type::bounded_let_type_requires_else(name.as_str()).id
-        }
-        TirTypeError::LetTypePendingOperand => runtime_type::let_type_pending_operand().id,
-        TirTypeError::MountedPackageCallUnsupported { path } => {
-            runtime_type::mounted_package_call_unsupported(path.as_str()).id
-        }
-        TirTypeError::InvalidAssignmentTarget { .. } => DiagnosticId::InvalidSyntax,
-        TirTypeError::InvalidRegexPattern { .. } => DiagnosticId::InvalidRegexPattern,
-        TirTypeError::CannotConstructReflectionKind { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::CannotConstructAlias { .. }
-        | TirTypeError::ConstructedTypeParameter { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::CannotConstructBuiltinCompanion { .. } => {
-            DiagnosticId::CannotConstructBuiltinCompanion
-        }
-        TirTypeError::DeadCode { .. } => DiagnosticId::UnreachableCode,
-        TirTypeError::ConditionAlwaysConstant { .. }
-        | TirTypeError::UncalledFunctionInCondition { .. } => DiagnosticId::ConditionAlwaysConstant,
-        TirTypeError::UnitExpected { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SpreadTypeMismatch { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
-        TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
-        TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
-        TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
-        TirTypeError::InvalidMapKeyType { .. } => DiagnosticId::InvalidMapKeyType,
-        TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::OrderingDifferentTypes { .. }
-        | TirTypeError::OrderingRequiresCompare { .. }
-        | TirTypeError::ComparisonAlwaysDisjoint { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::InvalidUnaryOp { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::UnresolvedType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
-        TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
-        TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
-        TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::TupleIndexOutOfRange { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TupleTypeTestNeverMatches { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::UnknownAssociatedType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::AmbiguousAssociatedTypeProjection { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ArgumentCountMismatch { .. }
-        | TirTypeError::PositionalArgumentAfterNamed
-        | TirTypeError::DuplicateNamedArgument { .. }
-        | TirTypeError::UnknownNamedArgument { .. }
-        | TirTypeError::TraceUnsupportedCall
-        | TirTypeError::DefaultedParamPassedPositionally { .. }
-        | TirTypeError::MissingRequiredArgument { .. } => DiagnosticId::ArgumentCountMismatch,
-        TirTypeError::RequiredParamAfterDefault { .. }
-        | TirTypeError::SelfParamDefault
-        | TirTypeError::SelfParamOutsideMethod
-        | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
-        TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
-        TirTypeError::NonExhaustiveMatch { .. } | TirTypeError::NonExhaustiveCatchAll { .. } => {
-            DiagnosticId::NonExhaustiveMatch
-        }
-        TirTypeError::UnreachableArm => DiagnosticId::UnreachableArm,
-        TirTypeError::OrPatternBindingTypeMismatch { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericClassDestructureRequiresTypeArgs { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::RestSubPatternNotBinding => DiagnosticId::TypeMismatch,
-        TirTypeError::RefutablePatternInLet { .. } => DiagnosticId::RefutablePatternInLet,
-        TirTypeError::LetElseMustDiverge { .. } => DiagnosticId::LetElseMustDiverge,
-        TirTypeError::DeferControlFlowEscape { .. } => DiagnosticId::DeferControlFlowEscape,
-        TirTypeError::LoopControlOutsideLoop { .. } => DiagnosticId::LoopControlOutsideLoop,
-        TirTypeError::LoopControlInLoopHeader { .. } => DiagnosticId::LoopControlInLoopHeader,
-        TirTypeError::ThrowsContractViolation { .. }
-        | TirTypeError::CallbackThrowsContractViolation { .. } => {
-            DiagnosticId::ThrowsContractViolation
-        }
-        TirTypeError::ExtraneousThrowsDeclaration { .. }
-        | TirTypeError::ImpreciseUnknownThrows { .. } => DiagnosticId::ThrowsContractExtraneous,
-        TirTypeError::CannotInferTypeParameter { .. }
-        | TirTypeError::CannotInferAssociatedType { .. }
-        | TirTypeError::ConflictingTypeArguments { .. } => DiagnosticId::UnknownType,
-        TirTypeError::CannotInferLambdaParamType { .. } => DiagnosticId::UnknownType,
-        TirTypeError::WrongNumberOfTypeArgs { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericFunctionValueNotSpecialized { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::WrongTypeArgArity { .. } => DiagnosticId::ArgumentCountMismatch,
-        TirTypeError::ScopedTypeEscapesBlock { .. } => DiagnosticId::ScopedTypeEscapesBlock,
-        TirTypeError::CannotConstructOpaqueClass { .. } => DiagnosticId::CannotConstructOpaqueClass,
-        // Optional chaining diagnostics
-        TirTypeError::UnnecessaryOptionalChaining { .. } => DiagnosticId::InvalidOperator,
-        TirTypeError::TaggedTagNotAFunction { .. } => DiagnosticId::NotCallable,
-        TirTypeError::TaggedTagNotMarked { .. } | TirTypeError::TaggedTagBadBodyParam { .. } => {
-            DiagnosticId::TypeMismatch
-        }
-        TirTypeError::InterpolatedValueMaybeNull { .. }
-        | TirTypeError::RoleMarkerInUntaggedTemplate { .. }
-        | TirTypeError::OutputFormatNotCalled => DiagnosticId::TypeMismatch,
-        TirTypeError::AmbiguousInterfaceMethod { .. } => DiagnosticId::AmbiguousInterfaceMethod,
-        TirTypeError::AmbiguousInterfaceField { .. } => DiagnosticId::AmbiguousInterfaceField,
-        TirTypeError::InterfaceFieldRequiresProjection { .. } => DiagnosticId::NoSuchField,
-        TirTypeError::InterfaceFieldRequiresQualifiedConstruction { .. } => {
-            DiagnosticId::NoSuchField
-        }
-        TirTypeError::InvalidInterfaceUpcastTarget { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InvalidSelfCallThroughInterface { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SelflessMethodNeedsConcreteSelf { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::SelflessInstanceMember { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::ErasedSelfMethodValue { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
-        // Builtin interfaces (BEP-062, E0153/E0154).
-        TirTypeError::BuiltinInterfaceNotImplementable { .. } => {
-            DiagnosticId::BuiltinInterfaceNotImplementable
-        }
-        TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
-        // A `_` placeholder in a non-inferable position.
-        TirTypeError::CannotInferType | TirTypeError::WildcardInProjectionSubject => {
-            DiagnosticId::WildcardTypeNotAllowed
-        }
-        TirTypeError::TypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
-        TirTypeError::ReceiverTypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
-        TirTypeError::AmbiguousImplementation { .. } => DiagnosticId::TypeMustBeKnown,
-        // Generic-parameter / associated-type declaration hygiene.
-        TirTypeError::TypeParamShadowed { .. }
-        | TirTypeError::TypeParamShadowedImplParam { .. }
-        | TirTypeError::DuplicateGenericParam { .. } => DiagnosticId::DuplicateField,
-        // Generic type-argument constraints.
-        TirTypeError::BoundedTypeArgNotConcrete { .. }
-        | TirTypeError::MissingAssociatedTypeBindings { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
-        // `$init` effect rules.
-        TirTypeError::InitIoNotAllowed { .. } => DiagnosticId::InitIoNotAllowed,
-        TirTypeError::InitSuspendNotAllowed { .. } => DiagnosticId::InitSuspendNotAllowed,
-        TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
-        TirTypeError::LlmOutputMemberDropped { .. } => DiagnosticId::LlmOutputMemberDropped,
-        TirTypeError::LlmOutputFieldAlwaysNull { .. } => DiagnosticId::LlmOutputFieldAlwaysNull,
-        TirTypeError::JsonAttributesWithOverride { .. }
-        | TirTypeError::JsonRestFieldType { .. }
-        | TirTypeError::JsonRestRenamed { .. }
-        | TirTypeError::JsonRestRepeated { .. }
-        | TirTypeError::JsonAttributeSkipped { .. }
-        | TirTypeError::JsonFallbackFieldNotLiteral { .. }
-        | TirTypeError::JsonFallbackNoTag { .. }
-        | TirTypeError::JsonFallbackUntaggedMember { .. }
-        | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
-        // Global variables.
-        TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
-        TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
-        TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
-        // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
-        // check.rs surfaces them via `check_interfaces`.
-        TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,
-        TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
-            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
-        }
-        TirTypeError::RustClassImplementsCleanup { .. } => DiagnosticId::RustClassImplementsCleanup,
-        TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
-        TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
-        TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,
-        TirTypeError::InterfaceMethodSignatureMismatch { .. }
-        | TirTypeError::InterfaceMethodAddsGenericBound { .. } => {
-            DiagnosticId::InterfaceMethodSignatureMismatch
-        }
-        TirTypeError::MissingRequiredInterface { .. } => DiagnosticId::MissingRequiredInterface,
-        TirTypeError::ImplTargetNotInterface { .. } => DiagnosticId::NotAnInterface,
-        TirTypeError::ImplTargetNotConcrete { .. } => DiagnosticId::ImplTargetNotConcrete,
-        TirTypeError::UnconstrainedImplTypeParam { .. } => DiagnosticId::UnconstrainedImplTypeParam,
-        TirTypeError::ImplViolatesOrphanRule { .. } => DiagnosticId::ImplViolatesOrphanRule,
-        TirTypeError::UnknownInterfaceFieldLink { .. } => DiagnosticId::UnknownInterfaceFieldLink,
-        TirTypeError::UnknownClassFieldInInterfaceLink { .. } => {
-            DiagnosticId::UnknownClassFieldInInterfaceLink
-        }
-        TirTypeError::DuplicateInterfaceFieldLink { .. } => {
-            DiagnosticId::DuplicateInterfaceFieldLink
-        }
-        TirTypeError::InterfaceRequiresNonInterface { .. } => {
-            DiagnosticId::InterfaceRequiresNonInterface
-        }
-        // The `requires` graph is the trait-model successor to `extends`; it shares E0118.
-        TirTypeError::InterfaceRequiresCycle { .. } => DiagnosticId::InterfaceExtendsCycle,
-        // Associated-binding hygiene and cyclic/throwless impl-header
-        // well-formedness have no dedicated codes yet; surface as generic type
-        // errors.
-        TirTypeError::UnknownAssociatedTypeBinding { .. }
-        | TirTypeError::DuplicateAssociatedTypeBinding { .. }
-        | TirTypeError::MissingImplAssociatedTypeBinding { .. }
-        | TirTypeError::AssociatedTypeBindingsOnImplementsTarget { .. }
-        | TirTypeError::AssociatedTypeBindingViolatesBound { .. }
-        | TirTypeError::AssociatedTypeDefaultViolatesBound { .. }
-        | TirTypeError::CyclicImplHeader => DiagnosticId::TypeMismatch,
-        TirTypeError::InterfaceMethodMissingThrows { .. } => {
-            DiagnosticId::InterfaceMethodMissingThrows
-        }
-        TirTypeError::FunctionTypeMissingThrows => DiagnosticId::FunctionTypeMissingThrows,
-    }
-}
-
 // ── File-contextual type rendering ───────────────────────────────────────────
 
 /// Render `ty` as seen from `file`: a declaration of the file's namespace
