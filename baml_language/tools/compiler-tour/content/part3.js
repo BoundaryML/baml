@@ -67,6 +67,39 @@ const LANES = `<svg class="dia" viewBox="0 0 904 170" role="img">
   ${laneRow(4, 16, "16 lanes of 8 bits   (i8x16)")}${laneRow(46, 8, "8 lanes of 16 bits   (i16x8)")}${laneRow(88, 4, "4 lanes of 32 bits   (i32x4)")}${laneRow(130, 2, "2 lanes of 64 bits   (i64x2)")}
 </svg>`;
 
+
+// Native address space and a wasm instance, side by side.
+const mrow = (x, y, w, h, t, sub, tone = "") =>
+  `<g class="box ${tone}"><rect x="${x}" y="${y}" width="${w}" height="${h}" rx="6"/><text x="${x + 12}" y="${y + 19}" class="bt" style="text-anchor:start">${esc(t)}</text><text x="${x + 12}" y="${y + 35}" class="bs" style="text-anchor:start">${esc(sub)}</text></g>`;
+const gap = (x, y, w, t) => `<text x="${x + w / 2}" y="${y + 13}" class="bs" style="text-anchor:middle;opacity:.7">${esc(t)}</text>`;
+const hdr = (x, y, t) => `<text x="${x}" y="${y}" class="bs" style="text-anchor:start;font-weight:600;letter-spacing:.06em">${esc(t)}</text>`;
+const MEM_SIDES = `<svg class="dia" viewBox="0 0 932 470" role="img" aria-label="Native process memory and wasm instance memory side by side">
+  ${hdr(2, 14, "NATIVE PROCESS · ONE 64-BIT ADDRESS SPACE")}
+  ${mrow(2, 24, 440, 44, "Code", "your functions + runtime · read, execute", "accent")}
+  ${mrow(2, 72, 440, 44, "Read-only data", "stack maps, export table, type metadata, strings", "accent")}
+  ${gap(2, 118, 440, "· · · unmapped · · ·")}
+  ${mrow(2, 138, 440, 44, "Nursery", "2 halves × 16 MiB · bump allocation in 64 KiB buffers", "good")}
+  ${mrow(2, 186, 440, 44, "Old space + large objects", "32 KiB blocks, 128 B lines · over 8 KiB kept apart", "good")}
+  ${gap(2, 232, 440, "· · · unmapped · · ·")}
+  ${mrow(2, 252, 216, 44, "Task A stack", "256 KiB usable")}
+  ${mrow(226, 252, 216, 44, "Task B stack", "256 KiB usable")}
+  ${gap(2, 298, 440, "· · · unmapped · · ·")}
+  ${mrow(2, 318, 440, 44, "OS thread stacks, libc, loader", "one per worker thread")}
+  ${hdr(2, 392, "CPU REGISTERS · NOT MEMORY")}
+  ${mrow(2, 402, 440, 44, "pc   sp   x29   x30   x21", "next instr · stack top · frame · return addr · runtime state", "warn")}
+  ${hdr(490, 14, "WASM INSTANCE · HELD BY THE ENGINE, NOT ADDRESSABLE")}
+  ${mrow(490, 24, 440, 44, "Compiled code", "functions known by index only")}
+  ${mrow(490, 72, 440, 44, "Call stack", "return addresses, locals, operand stack")}
+  ${mrow(490, 120, 440, 44, "Globals + function table", "shadow stack pointer, heap top · indirect-call targets", "warn")}
+  ${hdr(490, 196, "LINEAR MEMORY · ONE ARRAY, OFFSET 0 AT THE TOP")}
+  ${mrow(490, 206, 440, 34, "offset 0: unused", "", "violet")}
+  ${mrow(490, 244, 440, 44, "Static data", "data segments: strings, type metadata", "violet")}
+  ${mrow(490, 292, 440, 44, "Shadow stack + saved task frames", "what the collector must be able to read", "violet")}
+  ${mrow(490, 340, 440, 62, "GC heap", "nursery and old space as ranges of the same array", "violet")}
+  <rect x="490" y="406" width="440" height="40" rx="6" fill="none" stroke="currentColor" stroke-dasharray="5 4" opacity=".45"/>
+  ${gap(490, 418, 440, "memory.grow adds 64 KiB pages here · beyond it: trap")}
+</svg>`;
+
 export const wasm = {
   id: "wasm",
   title: "The wasm backend",
@@ -468,6 +501,163 @@ ${quiz("spill-min")}`,
           type: "text",
           q: "At a suspension site the emitter saves only some locals to linear memory. Which ones, and why does saving fewer matter?",
           rubric: "Only the locals that are live across the site: those whose current value may still be read after the function resumes. Locals that are dead (never read again, or always overwritten before the next read) and the value being produced by the awaited operation itself need not be saved. This is a liveness analysis over the CFG. Saving fewer matters because every spilled local costs a store before the site and a load after it, on every execution of that path whether or not it actually suspends, plus frame space per task; smaller spill sets make code both smaller and faster. (On the branch, an optimised spill planner reduced program module size by about 37%.) Correctness needs the set to be a superset of the truly live locals.",
+        },
+      },
+    },
+    {
+      id: "memory",
+      title: "Memory layout: native and wasm side by side",
+      lede: "The same BAML program needs the same things in both builds: code, constants, call frames, a garbage-collected heap, and somewhere to keep a paused task. This page puts the two layouts next to each other and follows one run through both.",
+      html: `
+<h2>1. The picture</h2>
+<p>You run a native BAML binary. The operating system gives the process a 64-bit address space, which is mostly empty, and the program's parts are placed in it as separate ranges: the code here, a 16 MiB nursery there, a block of task stacks somewhere else. A pointer is an address in that space, and the CPU uses it directly.</p>
+<p>You run the same program compiled to WebAssembly. The module gets one array of bytes called linear memory. A pointer is an index into that array. The code, the call stack, and the local variables are not in the array at all: the engine keeps them where the module cannot reach.</p>
+${fig(MEM_SIDES, "Left: a native process, low addresses at the top, not to scale. Regions are separate mappings with unmapped gaps between them. Right: a wasm instance. Only the violet column is memory the program can address, and it has no gaps. The grouping of ranges inside linear memory is chosen by the compiler that produced the module; the one shown is the common convention.")}
+<p>Now follow one run through both. Each step lights up the regions involved on each side, and the chips and bars show what was added:</p>
+${widget("memsides")}
+<p>And one field read, at the level of single instructions:</p>
+${widget("frames", { id: "field-read" })}
+
+<h2>2. The precise version</h2>
+${table([
+  ["", "Native build (Cranelift)", "Wasm build"],
+  ["What a reference is", "A 64-bit virtual address", "A 32-bit offset into linear memory (on <code>wasm32</code>)"],
+  ["Where code lives", "In the same address space, readable, at known addresses", "Inside the engine. Functions are known by index only."],
+  ["Return addresses and saved registers", "On the task's stack, in ordinary memory", "On the engine's stack, not addressable"],
+  ["Locals", "Registers, or slots in the frame on the task's stack", "Wasm locals, held by the engine. Copied to linear memory when something outside the function must see them."],
+  ["How the collector finds references in frames", "Walks each task stack using the frame-pointer chain and stack maps", "Reads the shadow stack and saved task frames in linear memory"],
+  ["Where a paused task lives", "Its own stack, left in place (256 KiB usable by default)", "A frame object in linear memory holding the live locals and a state number"],
+  ["Getting more memory", "Map a new region anywhere; release pages back to the OS", "<code>memory.grow</code> appends 64 KiB pages at the end; never shrinks"],
+  ["Upper limit", "The address space (about 128 TiB of user space on typical 64-bit systems)", "4 GiB for a 32-bit memory"],
+  ["An access outside what you own", "A fault if unmapped. Silent corruption if mapped.", "A trap past the end. Corruption of your own data inside. Never the engine or the call stack."],
+  ["Stack overflow", "Checked by generated code: frame pointer against a limit", "Detected by the engine, which traps"],
+])}
+<h3>Terms</h3>
+<ul>
+  <li><b>Virtual address space.</b> The range of addresses a process may use. The OS maps parts of it to real memory on demand. Unmapped addresses cost nothing and fault when touched.</li>
+  <li><b>Mapping.</b> One contiguous range the process asked the OS for (<code>mmap</code> on Unix, <code>VirtualAlloc</code> on Windows), with permissions: read, write, execute.</li>
+  <li><b>Linear memory.</b> A wasm instance's single byte array. Its size is a whole number of 64 KiB <b>pages</b>.</li>
+  <li><b>Data segment.</b> Bytes stored in the <code>.wasm</code> file that the engine copies into linear memory at a fixed offset when the instance is created. The counterpart of a native binary's read-only data section, except that nothing makes it read-only afterwards.</li>
+  <li><b>Shadow stack.</b> A stack that generated code maintains by hand inside linear memory, using a wasm global as its stack pointer. It exists because the real stack is hidden.</li>
+  <li><b>Global.</b> A numbered variable owned by the instance, read with <code>global.get</code>. Not part of linear memory.</li>
+</ul>
+<h3>Why 32-bit offsets matter</h3>
+<p>BAML's native values are 16 bytes, and a reference occupies 8 of them. A heap object that holds references is laid out around that size. On <code>wasm32</code> an address is 4 bytes. So object layouts, field offsets, and the tables that describe them differ between the two builds, and anything that hard-codes "a pointer is 8 bytes" has to be found and parameterised. This is a large share of the porting work in the runtime, and it has nothing to do with instructions.</p>
+<h3>Why the nursery numbers do not carry over</h3>
+<p>The native heap starts by mapping two 16 MiB nursery halves. That is cheap natively because untouched pages of a mapping use no real memory. In wasm, growing linear memory to hold them commits the whole range as far as the module can tell, and the memory can never be given back. Initial sizes for a wasm build therefore have to be chosen much more carefully.</p>
+
+<h2>3. Real code</h2>
+<p><b>Example 1: native task stacks.</b> These constants set the left-hand "Task stacks" box. Stacks are slices of one large mapping, so creating a task does not involve the OS:</p>
+${code("crates/bex2_scheduler/src/stack.rs", `
+/// Stack reserve below \`stack_limit\` for leaf/runtime calls on \`BexTaskStack\`
+/// before switching to \`OSWorker.scheduler_sp\` (32 KiB).
+pub const RUNTIME_STACK_RESERVE: usize = 32 * 1024;
+
+/// Default usable virtual size for spawned \`BexTask\` stacks (256 KiB).
+pub const DEFAULT_TASK_STACK_USABLE: usize = 256 * 1024;
+
+/// Number of [\`BexTaskStack\`] slices carved from one contiguous [\`BexStackArena\`]
+/// (\`256 × 256 KiB = 64 MiB\` per single OS VMA).
+pub const STACKS_PER_ARENA: usize = 256;
+
+/// Usable virtual size for the root entry \`BexTask\` stack (8 MiB).
+pub const MAIN_STACK_USABLE: usize = 8 * 1024 * 1024;`)}
+<p>64 MiB of address space for 256 stacks sounds expensive. It is not, because only the pages a task actually touches are backed by real memory. That trick is unavailable inside linear memory, which is one reason the wasm design stores a paused task as a small frame object and not as a stack.</p>
+<p><b>Example 2: native heap regions.</b> The sizes behind the nursery, old-space, and large-object boxes come from three files:</p>
+${code("crates/bex2_heap/src/heap.rs", `
+/// Default initial Nursery semi-space size (16 MiB for production heaps;
+/// smaller \`with_initial_size\` values are honored for tests).
+pub const INITIAL_SPACE_SIZE: usize = 16 * 1024 * 1024;
+
+/// Default private TLAB refill chunk size (64 KiB).
+pub const DEFAULT_TLAB_SIZE: usize = 64 * 1024;`)}
+${code("crates/bex2_heap/src/immix.rs", `
+/// Log2 of an Immix block size (\`1 << 15 == 32 KiB\`).
+pub const IMMIX_BLOCK_SHIFT: usize = 15;
+
+/// Log2 of an Immix line size (\`1 << 7 == 128 B\`).
+pub const IMMIX_LINE_SHIFT: usize = 7;`)}
+${code("crates/bex2_heap/src/large_object_space.rs", `
+/// Objects strictly larger than 8 KiB (1/4 of a 32 KiB Immix block) allocate
+/// directly in the non-moving Large Object Space.
+pub const LARGE_OBJECT_THRESHOLD: usize = 8 * 1024;`)}
+<p><b>Example 3: where the native heap gets its memory.</b> The nursery is described in the source as "a contiguous semi-space backed directly by OS virtual memory", and the rest of the heap as a reservation with pages committed lazily:</p>
+${code("crates/bex2_heap/src/va_arena.rs (module comment)", `
+//! ... with lazy page commit and physical-page release (\`madvise\` / \`VirtualAlloc\`).
+//!
+/// A contiguous virtual address reservation backed by \`mmap(PROT_NONE)\` on Unix`)}
+<p>Reserve a large range, commit pages when first used, release them when a block empties. None of those three operations exists for linear memory.</p>
+<p><b>Example 4: a complete wasm memory layout in 25 lines.</b> This module has static data, a shadow stack, a bump-allocated heap, and growth. It was assembled and run under Node for this page:</p>
+${code("hand-written wasm: static data, shadow stack, heap, growth", `
+(module
+  (memory (export "memory") 2)                    ;; 2 pages = 131,072 bytes
+  (data (i32.const 1024) "hello")                 ;; static data, copied in at start-up
+  (global $sp   (mut i32) (i32.const 65536))      ;; shadow stack pointer: grows down from 64 KiB
+  (global $heap (mut i32) (i32.const 65536))      ;; next free heap byte: grows up from 64 KiB
+
+  ;; Bump allocation. Returns an offset into linear memory, growing it when full.
+  (func $alloc (export "alloc") (param $n i32) (result i32)
+    (local $p i32)
+    (local.set $p (global.get $heap))
+    (global.set $heap (i32.add (local.get $p) (local.get $n)))
+    (if (i32.gt_u (global.get $heap) (i32.mul (memory.size) (i32.const 65536)))
+      (then (drop (memory.grow (i32.const 1)))))  ;; one more 64 KiB page at the end
+    (local.get $p))
+
+  ;; Keeps a reference where a collector could find it while a second call runs.
+  (func (export "pair") (result i32)
+    (local $a i32)
+    (local.set $a (call $alloc (i32.const 16)))
+    (global.set $sp (i32.sub (global.get $sp) (i32.const 4)))   ;; push one 4-byte slot
+    (i32.store (global.get $sp) (local.get $a))                 ;; spill the reference
+    (drop (call $alloc (i32.const 65536)))                      ;; may collect and move $a
+    (local.set $a (i32.load (global.get $sp)))                  ;; reload: it may have changed
+    (global.set $sp (i32.add (global.get $sp) (i32.const 4)))   ;; pop
+    (local.get $a))
+
+  (func (export "pages") (result i32) (memory.size)))`)}
+<p>Results: <code>pages()</code> returned 2, <code>pair()</code> returned 65536 (the first object's offset), and <code>pages()</code> then returned 3, because the second allocation ran past the end and grew the memory. Reading bytes 1024 to 1028 from JavaScript gave <code>hello</code>. An <code>ArrayBuffer</code> obtained from <code>memory.buffer</code> before the growth had length 0 afterwards: it was detached.</p>
+<p>The four lines around the second <code>alloc</code> call are the whole cost of a shadow stack: move the pointer, store, load, move it back. A native build does none of that at run time, because the stack map already says where the reference is.</p>
+${note("warn", "What is verified here and what is not", `<p>Everything on the native side is taken from this checkout: the constants, the mapping calls, the pinned register, and the frame-pointer setting. The wasm side describes how WebAssembly works and the convention most compilers follow for arranging linear memory. The exact ranges, sizes, and frame format that BAML's wasm backend uses are on the branch that is not in this checkout, so they are not shown as fact.</p>`)}
+${bridge(`<p>A native process is a machine in a data centre: it has a large address range, attaches volumes wherever it likes, and can corrupt its own boot disk. A wasm instance is a process handed one pre-sized, append-only volume and nothing else. Its code and its call stack are on the host's side of the boundary, like the control plane of a managed service: they exist, they run your workload, and no request you can form will address them.</p>`)}
+${quiz("where-ret")}
+${quiz("ptr-size")}
+${quiz("grow")}
+${quiz("reload")}
+${quiz("paused")}`,
+      quizzes: {
+        "where-ret": {
+          type: "mc",
+          q: "A buggy function writes 64 bytes past the end of a local buffer. In which build can this overwrite the function's own return address?",
+          options: ["Both", "Only the native build", "Only the wasm build", "Neither"],
+          answer: 1,
+          explain: "Natively the return address is saved in the frame, in ordinary memory next to the locals. In wasm it is on the engine's stack, and no offset into linear memory refers to it. The wasm write still corrupts something: whatever follows the buffer in linear memory.",
+        },
+        "ptr-size": {
+          type: "mc",
+          q: "An object holds three references and nothing else. Ignoring headers and padding, how much smaller is its payload on <code>wasm32</code> than on a 64-bit native build, counting only the addresses?",
+          options: ["The same size", "12 bytes smaller: 3 × 4 instead of 3 × 8", "24 bytes smaller", "It is larger, because of bounds checks"],
+          answer: 1,
+          explain: "A native address is 8 bytes and a wasm32 offset is 4. Bounds checks are performed by the engine and take no space in the object.",
+        },
+        grow: {
+          type: "mc",
+          q: "A wasm module's heap is full and a large allocation arrives. Which of these can it do?",
+          options: ["Map a new region at a high address, leaving a gap", "Append pages to the end of linear memory with <code>memory.grow</code>", "Return unused pages in the middle to the host", "Ask the engine for a second, separate heap array at any time"],
+          answer: 1,
+          explain: "Linear memory only grows, only at the end, and only in 64 KiB pages. There are no gaps and no way to give memory back, which is why initial heap sizes that are free natively are costly in wasm.",
+        },
+        reload: {
+          type: "mc",
+          q: "In Example 4, after the second call the code reloads <code>$a</code> from the shadow stack instead of using the local it already had. Why?",
+          options: ["Wasm locals are cleared by every call", "A moving collector may have relocated the object and updated the slot in linear memory; the local would still hold the old offset", "<code>i32.load</code> is faster than <code>local.get</code>", "The local was needed for the call's argument"],
+          answer: 1,
+          explain: "The collector can only rewrite what it can see. It sees the shadow-stack slot, not the local, so after any call that might collect, the slot is the up-to-date copy.",
+        },
+        paused: {
+          type: "text",
+          q: "Task A is suspended at an <code>await</code> inside a function three calls deep. Describe where task A's state physically is in the native build and in the wasm build, and explain why the wasm build cannot use the native approach.",
+          rubric: "Native: task A has its own stack (a slice of a stack arena, 256 KiB usable by default). Its three frames, including saved frame pointers, return addresses and spilled locals, stay in place on that stack; the scheduler saved the callee-saved registers and switched the stack pointer to another stack. Resuming switches sp back. Wasm: the call stack is held by the engine and cannot be addressed, saved, or switched by the module, so the three functions must each save their live locals and a resume-state number into a frame in linear memory and return, unwinding the engine stack back to the scheduler loop; resuming re-calls them and jumps to the saved state. A good answer states (1) native = frames left on the task's own stack plus an sp switch, (2) wasm = live locals copied to linear memory and the functions actually return, (3) the reason is that wasm hides the stack/stack pointer.",
         },
       },
     },

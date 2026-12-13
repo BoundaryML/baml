@@ -469,6 +469,151 @@ ${quiz("dangling")}`,
         },
       },
     },
+    {
+      id: "cpu",
+      title: "The program counter, the stack pointer, and a call",
+      lede: "Every later page talks about registers, frames, return addresses, and function pointers. This page runs a real instruction sequence one step at a time, so that each of those words refers to something you have watched move.",
+      html: `
+<h2>1. The picture</h2>
+<p>A CPU is a loop with almost no state. It holds a few dozen 64-bit numbers called registers. One of them, the <b>program counter</b>, holds the address of the next instruction. The loop is: read the instruction at that address, do what it says, advance the program counter by the size of an instruction. Everything a program does is built from that.</p>
+<p>Four registers carry the whole mechanism of calling a function. Nothing else is involved:</p>
+${table([
+  ["Register", "arm64 name", "Holds", "Changed by"],
+  ["Program counter", "<code>pc</code>", "The address of the next instruction", "Every instruction (+4), and every branch, call, and return"],
+  ["Stack pointer", "<code>sp</code>", "The lowest address of the stack that is in use. Everything below it is free.", "Function entry (down) and exit (up)"],
+  ["Frame pointer", "<code>x29</code>", "The address, inside the current frame, where the caller's frame pointer and the return address were saved", "Function entry and exit"],
+  ["Link register", "<code>x30</code>", "The address to return to", "Every call instruction; restored before returning"],
+])}
+<p>The simulator below is a real interpreter for a handful of arm64 instructions. It is not a scripted slideshow: the register and memory values are computed by executing the code on the left. Step through the first tab slowly. Each step flashes exactly what changed.</p>
+${widget("cpu")}
+<p>Three things to look for:</p>
+<ul>
+  <li><b>A call does not touch the stack.</b> <code>bl</code> changes two registers, <code>pc</code> and <code>x30</code>. The return address reaches the stack only when the callee's first instruction saves it. A function that calls nothing (<code>inc</code>) never saves it at all.</li>
+  <li><b><code>sp</code> and <code>x29</code> are just numbers that move.</b> "Pushing a frame" is a subtraction. "Popping" is an addition. The memory is not cleared, which is why the freed cells still show their old values.</li>
+  <li><b>A function pointer is an address in a register.</b> In the second and third tabs the instruction <code>blr x8</code> is identical. Only the number in <code>x8</code> differs, and the program goes somewhere else.</li>
+</ul>
+
+<h2>2. The precise version</h2>
+<ul>
+  <li><b>Instruction.</b> On arm64 every instruction is exactly 4 bytes, so "the next instruction" is <code>pc + 4</code>. On x86-64 instructions vary from 1 to 15 bytes and the same idea holds with different arithmetic.</li>
+  <li><b>Branch.</b> An instruction that writes <code>pc</code>. A loop is a branch backwards; an <code>if</code> is a branch that happens only when a condition holds.</li>
+  <li><b>Call.</b> A branch that first writes the address of the following instruction into <code>x30</code>. <code>bl label</code> is a direct call: the destination is part of the instruction. <code>blr x8</code> is an indirect call: the destination is read from a register.</li>
+  <li><b>Return.</b> <code>ret</code> copies <code>x30</code> into <code>pc</code>.</li>
+  <li><b>Frame.</b> The bytes between <code>sp</code> at function entry and <code>sp</code> after the first instruction. It holds the saved pair, and any locals that could not stay in registers.</li>
+  <li><b>Prologue and epilogue.</b> The instructions at the start of a function that open the frame, and the ones at the end that close it.</li>
+  <li><b>Function pointer.</b> The address of a function's first instruction, held as an ordinary 64-bit value.</li>
+</ul>
+${table([
+  ["Instruction", "What it does to the four registers", "What it does to memory"],
+  ["<code>stp x29, x30, [sp, #-16]!</code>", "<code>sp</code> = <code>sp</code> − 16", "writes <code>x29</code> at <code>[sp]</code> and <code>x30</code> at <code>[sp+8]</code>"],
+  ["<code>mov x29, sp</code>", "<code>x29</code> = <code>sp</code>", "nothing"],
+  ["<code>bl f</code>", "<code>x30</code> = <code>pc</code> + 4, then <code>pc</code> = address of <code>f</code>", "nothing"],
+  ["<code>blr x8</code>", "<code>x30</code> = <code>pc</code> + 4, then <code>pc</code> = <code>x8</code>", "nothing"],
+  ["<code>ldp x29, x30, [sp], #16</code>", "reloads <code>x29</code> and <code>x30</code>, then <code>sp</code> = <code>sp</code> + 16", "reads only"],
+  ["<code>ret</code>", "<code>pc</code> = <code>x30</code>", "nothing"],
+])}
+<h3>Why keep a frame pointer at all</h3>
+<p><code>sp</code> alone is enough to run the program. The frame pointer exists for whoever needs to look at the stack from outside. Each frame's saved <code>x29</code> holds the address of the previous frame's saved pair, so the frames form a linked list that starts in the <code>x29</code> register. Next to each link sits the return address, which identifies the function. Following that list is how a stack trace is produced, and it is how BAML's collector visits every frame to find references.</p>
+<p>x86-64 has the same four roles under different names: <code>rip</code> is the program counter, <code>rsp</code> the stack pointer, <code>rbp</code> the frame pointer. It has no link register: its <code>call</code> instruction pushes the return address straight onto the stack, and <code>ret</code> pops it.</p>
+
+<h2>3. Real code</h2>
+<p><b>Example 1: BAML asks Cranelift to keep frame pointers.</b> A compiler may drop the frame pointer to free a register. BAML turns that off, because its runtime walks the chain. The same block reserves one more register for the runtime:</p>
+${code("crates/baml_cranelift/src/codegen.rs", `
+    flag_builder
+        .set("preserve_frame_pointers", "true")
+        .map_err(|e| {
+            CompileError::Codegen(format!("failed to set preserve_frame_pointers: {e}"))
+        })?;
+    // ...
+    // Reserve the target pinned register (\`x21\` on AArch64, \`r15\` on x86_64)
+    // to carry \`mutator: *mut Mutator\` across internal BAML calls without
+    // passing it as an explicit argument. Both registers are callee-saved in
+    // AppleAarch64, SystemV, and WindowsFastcall and are saved/restored by
+    // every C->BAML entry stub in \`trampoline.rs\`.
+    flag_builder
+        .set("enable_pinned_reg", "true")`)}
+<p>So in BAML-generated code there is a fifth special register. <code>x21</code> always holds a pointer to the runtime state of the thread running this code (the comment calls it the mutator). Generated code reaches fields such as the stack limit with one load from <code>[x21 + offset]</code>, with no function call and no argument passed.</p>
+<p><b>Example 2: the frame pointer used as a measurement.</b> On entry to most functions, generated code compares the frame pointer with a limit to detect a stack that is nearly full. This is the instruction sequence from the page on how BAML uses Cranelift:</p>
+${code("arm64, as generated (illustrative registers)", `
+ldr  x9, [x21, #stack_limit]   ; load the limit from the runtime state
+cmp  x29, x9                   ; is the frame pointer below it?
+b.lo slow_path                 ; unsigned "lower": yes, ask the runtime what to do`)}
+<p><b>Example 3: an indirect call in the code generator.</b> When BAML calls through a function value, the generator emits Cranelift's <code>call_indirect</code>, which becomes <code>blr</code> on arm64 and <code>call *reg</code> on x86-64. <code>fn_ptr</code> is an ordinary 64-bit value, exactly like <code>x8</code> in the simulator:</p>
+${code("crates/baml_cranelift/src/lower.rs", `
+    pub(super) fn emit_call_indirect_trampoline(
+        builder: &mut FunctionBuilder<'_>,
+        sig_ref: ir::SigRef,
+        fn_ptr: ir::Value,
+        args_slice: &[GcVal],
+        ta_ptr: ir::Value,
+        nta: ir::Value,
+    ) -> GcVal {
+        let out_slot = alloc_value_slot(builder);
+        let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
+        zero_value_slot(builder, out_addr);
+        let raw = expand_rt_args(
+            builder,
+            &[
+                RtArg::Mutator,
+                RtArg::ValSliceWithLen(args_slice),
+                RtArg::Raw(out_addr),
+                RtArg::Raw(ta_ptr),
+                RtArg::Raw(nta),
+            ],
+        );
+        let _ = builder.ins().call_indirect(sig_ref, fn_ptr, &raw);
+        load_value_from_slot(builder, out_slot)
+    }`)}
+<p>Notice <code>stack_addr</code>: the result is written into a slot in the caller's own frame, and the callee is handed the address of that slot. That is a pointer into the stack, which is legal natively and impossible in WebAssembly.</p>
+<p><b>Example 4: the same indirect call in WebAssembly.</b> Wasm code has no addresses, so a function pointer cannot be a number that means "jump here". It is an index into a table that the engine owns, and the engine checks the type before calling:</p>
+${code("hand-written wasm", `
+(table 2 funcref)
+(elem (i32.const 0) $triple $square)        ;; slot 0 = $triple, slot 1 = $square
+(func $apply (param $x i64) (param $f i32) (result i64)
+  (call_indirect (type $unary) (local.get $x) (local.get $f)))`)}
+${bridge(`<p>The program counter is a cursor into an array of instructions, like the index variable of an interpreter loop. A call is "remember my cursor, set it to the callee's start". A return is "set the cursor back". A function pointer is what you get when you store a cursor position in a variable: in JavaScript terms, <code>const f = square</code> stores which function to run, and <code>f(7)</code> is the indirect call. The difference is that the CPU does no checking. It will jump to any number you give it.</p>`)}
+${quiz("bl")}
+${quiz("leaf")}
+${quiz("after-ret")}
+${quiz("fnptr")}
+${quiz("chain")}`,
+      quizzes: {
+        bl: {
+          type: "mc",
+          q: "The instruction at address <code>0x100c</code> is <code>bl double_inc</code>, and <code>double_inc</code> starts at <code>0x101c</code>. Immediately after it executes, what do <code>pc</code> and <code>x30</code> hold?",
+          options: ["<code>pc</code> = 0x1010, <code>x30</code> = 0x101c", "<code>pc</code> = 0x101c, <code>x30</code> = 0x1010", "<code>pc</code> = 0x101c, <code>x30</code> = 0x100c", "<code>pc</code> = 0x101c, and 0x1010 has been pushed on the stack"],
+          answer: 1,
+          explain: "<code>bl</code> writes the address of the following instruction into the link register and the destination into the program counter. On arm64 the stack is not involved until the callee chooses to save <code>x30</code>.",
+          hints: { 2: "Returning to 0x100c would execute the call again, forever.", 3: "That is what x86-64's call instruction does. arm64 uses a register." },
+        },
+        leaf: {
+          type: "mc",
+          q: "In the simulator, <code>inc</code> has no <code>stp</code>/<code>ldp</code> pair. Why is that safe for <code>inc</code> but not for <code>double_inc</code>?",
+          options: ["<code>inc</code> is shorter than 16 bytes", "<code>inc</code> makes no call, so nothing overwrites <code>x30</code> before its <code>ret</code>", "<code>inc</code> does not use <code>x0</code>", "Leaf functions return through <code>x29</code> instead"],
+          answer: 1,
+          explain: "The only reason to save <code>x30</code> is that a later <code>bl</code> or <code>blr</code> will overwrite it. A function that calls nothing can return through the value it was given.",
+        },
+        "after-ret": {
+          type: "mc",
+          q: "After <code>double_inc</code> returns, the simulator still shows its saved values in the cells below <code>sp</code>. What does that tell you?",
+          options: ["The simulator has a bug", "Returning releases memory by moving <code>sp</code>; it does not erase anything", "Those cells are now owned by <code>main</code>", "The values are kept so the function can be resumed"],
+          answer: 1,
+          explain: "Freeing a frame is one addition. The bytes stay until a later call writes over them, which is why reading an uninitialised local in C yields leftovers from an earlier call.",
+        },
+        fnptr: {
+          type: "mc",
+          q: "In the function-pointer tabs, <code>apply</code> contains <code>blr x8</code>. What decides which function runs?",
+          options: ["The linker, when the program is built", "The type of <code>x0</code>", "Whatever 64-bit value is in <code>x8</code> at that moment", "The order of the functions in the file"],
+          answer: 2,
+          explain: "An indirect call reads its destination from a register at run time. The value came from a table in memory, so changing which entry is loaded changes the callee without changing <code>apply</code>.",
+        },
+        chain: {
+          type: "text",
+          q: "A profiler interrupts a running native program and wants to print the chain of functions currently in progress. It can read the registers and memory. Describe how it finds that chain, and say what would break if the compiler had been allowed to omit frame pointers.",
+          rubric: "Start from the x29 (frame pointer) register. It holds the address of the current frame's saved pair: at [x29] is the caller's saved frame pointer and at [x29+8] is the saved return address (x30). The return address identifies which function the caller is (by looking up which function contains that address). Then follow the saved frame pointer to the caller's pair and repeat until reaching the bottom of the stack. The current function itself is identified by pc. Without frame pointers there is no linked list: x29 would be a general register, so the walker would need separate unwind tables describing every function's frame size at every instruction to find where each return address is stored. A good answer mentions the linked list of saved frame pointers, the adjacent return address, and that omitting frame pointers removes the links.",
+        },
+      },
+    },
   ],
 };
 

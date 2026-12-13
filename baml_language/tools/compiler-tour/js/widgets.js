@@ -2,6 +2,7 @@
 import { esc, highlight } from "./h.js";
 import { FRAMES, CLASSIFY, STAGES } from "../content/data.js";
 import { registerAnimated } from "./anim.js";
+import { registerMachine } from "./machine.js";
 
 const WIDGETS = {};
 const timers = new Set();
@@ -690,3 +691,4 @@ WIDGETS.tear = (el) => {
 };
 
 registerAnimated(WIDGETS, { shell, stepper, timers });
+registerMachine(WIDGETS, { shell, stepper, timers });
