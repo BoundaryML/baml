@@ -1116,112 +1116,38 @@ impl<'db> LowerCtx<'db> {
                 self.record_arity(short, args.len(), data.generic_params.len());
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
-                // A binding naming an undeclared member, or re-binding an
-                // already-bound one, is diagnosed and dropped - the lowered
-                // instantiation carries only the interface's declared shape.
-                let mut checked: Vec<(Name, LoweringTy)> = Vec::with_capacity(bindings.len());
-                for (name, value) in bindings {
-                    if !data.associated_types.iter().any(|assoc| assoc.name == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::UnresolvedType {
-                                name: name.clone(),
-                                suggestions: data
-                                    .associated_types
-                                    .iter()
-                                    .map(|assoc| assoc.name.clone())
-                                    .collect(),
-                            },
-                        ]);
-                        continue;
-                    }
-                    if checked.iter().any(|(seen, _)| *seen == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
-                                interface: qtn.clone(),
-                                name,
-                            },
-                        ]);
-                        continue;
-                    }
-                    checked.push((name, value));
-                }
-                let mut bindings = checked;
-                // An existential denotes one complete instantiation
-                // (BEP-048 1.7(a)): each omitted defaulted member fills
-                // eagerly - `Self` is the existential itself, so a
-                // Self-referencing default reduces against the pins so
-                // far - and a member with neither a written pin nor a
-                // default is an error (E0191-analog), its slot recovering
-                // as `Ty::Error` so the instantiation keeps the declared
-                // shape. A constraint head pins only what it writes.
-                // Written pins stay VERBATIM: their values live in the
-                // REFERENCING scope's vocabulary, and re-deriving them
-                // through the interface's own frame (whose `Self`/slot
-                // `ParamTy`s collide with any other frame's) would capture
-                // foreign variables. Only the omitted defaults - lowered
-                // once in the interface's frame - realize here.
-                if position == TypePosition::Existential && !data.associated_types.is_empty() {
-                    let iface_params = interface_declared_params(self.db, interface_loc);
-                    let self_param = interface_frame(self.db, interface_loc)
-                        .first()
-                        .cloned()
-                        .expect("interface frame starts with Self");
-                    // Default realization speaks the finalized vocabulary; a
-                    // hole inside an argument degrades to `Error` within the
-                    // realized default only (the argument itself stays a hole
-                    // in the built node, so inference still fills it).
-                    let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
-                    for assoc in &data.associated_types {
-                        if bindings.iter().any(|(name, _)| name == &assoc.name) {
-                            continue;
-                        }
-                        let Some((default, _diags)) =
+                let assoc_names: Vec<Name> = data
+                    .associated_types
+                    .iter()
+                    .map(|assoc| assoc.name.clone())
+                    .collect();
+                self.lower_interface_instance(
+                    qtn,
+                    args,
+                    bindings,
+                    position,
+                    InterfaceShape {
+                        assoc_names: &assoc_names,
+                        frame: || {
+                            let self_param = interface_frame(self.db, interface_loc)
+                                .first()
+                                .cloned()
+                                .expect("interface frame starts with Self");
+                            (
+                                interface_declared_params(self.db, interface_loc),
+                                self_param,
+                            )
+                        },
+                        default_of: |name: &Name| {
                             crate::interfaces::interface_associated_type_default(
                                 self.db,
                                 interface_loc,
-                                assoc.name.clone(),
+                                name.clone(),
                             )
-                        else {
-                            continue;
-                        };
-                        let self_ty = baml_type::Ty::Interface(
-                            qtn.clone(),
-                            plain_args.clone().into(),
-                            bindings
-                                .iter()
-                                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                                .collect(),
-                        );
-                        let realized = crate::interfaces::realize_associated_default(
-                            &default,
-                            &iface_params,
-                            &plain_args,
-                            &self_param,
-                            &self_ty,
-                        );
-                        bindings.push((assoc.name.clone(), realized.into()));
-                    }
-                    let missing: Vec<Name> = data
-                        .associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .filter(|name| !bindings.iter().any(|(bound, _)| bound == name))
-                        .collect();
-                    if !missing.is_empty() {
-                        for name in &missing {
-                            bindings.push((name.clone(), LoweringTy::error()));
-                        }
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
-                                interface: qtn.clone(),
-                                missing,
-                            },
-                        ]);
-                    }
-                }
-                // Sorted for order-insensitive identity.
-                bindings.sort_by(|(a, _), (b, _)| a.cmp(b));
-                LoweringTy::Interface(qtn, args.into(), bindings.into())
+                            .map(|(default, _diags)| default)
+                        },
+                    },
+                )
             }
             Definition::Enum(_) => LoweringTy::Enum(self.qualify(def, short)),
             // Aliases stay nominal at lowering; expansion is lazy and
@@ -1275,83 +1201,134 @@ impl<'db> LowerCtx<'db> {
             } => {
                 self.record_arity(short, args.len(), generic_params.len());
                 enforce_arity(&mut args, generic_params.len());
-
-                let mut checked = Vec::with_capacity(bindings.len());
-                for (name, value) in bindings {
-                    if !associated_types.iter().any(|assoc| assoc.name == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::UnresolvedType {
-                                name,
-                                suggestions: associated_types
-                                    .iter()
-                                    .map(|assoc| assoc.name.clone())
-                                    .collect(),
-                            },
-                        ]);
-                        continue;
-                    }
-                    if checked.iter().any(|(seen, _)| seen == &name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
-                                interface: qtn.clone(),
-                                name,
-                            },
-                        ]);
-                        continue;
-                    }
-                    checked.push((name, value));
-                }
-
-                if position == TypePosition::Existential {
-                    let plain_args: Vec<_> = args.iter().map(reject_holes).collect();
-                    for assoc in &associated_types {
-                        if checked.iter().any(|(name, _)| name == &assoc.name) {
-                            continue;
-                        }
-                        let Some(default) = &assoc.default else {
-                            continue;
-                        };
-                        let self_ty = baml_type::Ty::Interface(
-                            qtn.clone(),
-                            plain_args.clone().into(),
-                            checked
+                let assoc_names: Vec<Name> = associated_types
+                    .iter()
+                    .map(|assoc| assoc.name.clone())
+                    .collect();
+                self.lower_interface_instance(
+                    qtn,
+                    args,
+                    bindings,
+                    position,
+                    InterfaceShape {
+                        assoc_names: &assoc_names,
+                        frame: || (generic_params, self_param),
+                        default_of: |name: &Name| {
+                            associated_types
                                 .iter()
-                                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                                .collect(),
-                        );
-                        let realized = crate::interfaces::realize_associated_default(
-                            default,
-                            &generic_params,
-                            &plain_args,
-                            &self_param,
-                            &self_ty,
-                        );
-                        checked.push((assoc.name.clone(), realized.into()));
-                    }
-                    let missing: Vec<Name> = associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .filter(|name| !checked.iter().any(|(bound, _)| bound == name))
-                        .collect();
-                    if !missing.is_empty() {
-                        checked.extend(
-                            missing
-                                .iter()
-                                .cloned()
-                                .map(|name| (name, LoweringTy::error())),
-                        );
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
-                                interface: qtn.clone(),
-                                missing,
-                            },
-                        ]);
-                    }
-                }
-                checked.sort_by(|(a, _), (b, _)| a.cmp(b));
-                LoweringTy::Interface(qtn, args.into_boxed_slice(), checked.into_boxed_slice())
+                                .find(|assoc| assoc.name == *name)
+                                .and_then(|assoc| assoc.default.clone())
+                        },
+                    },
+                )
             }
         }
+    }
+
+    /// An interface instantiation, from either lane. A binding naming an
+    /// undeclared member, or re-binding an already-bound one, is diagnosed
+    /// and dropped - the lowered instantiation carries only the interface's
+    /// declared shape (its [`InterfaceShape`]).
+    ///
+    /// An existential denotes one complete instantiation (BEP-048 1.7(a)):
+    /// each omitted defaulted member fills eagerly - `Self` is the
+    /// existential itself, so a Self-referencing default reduces against the
+    /// pins so far - and a member with neither a written pin nor a default is
+    /// an error (E0191-analog), its slot recovering as `Ty::Error` so the
+    /// instantiation keeps the declared shape. A constraint head pins only
+    /// what it writes. Written pins stay VERBATIM: their values live in the
+    /// REFERENCING scope's vocabulary, and re-deriving them through the
+    /// interface's own frame (whose `Self`/slot `ParamTy`s collide with any
+    /// other frame's) would capture foreign variables. Only the omitted
+    /// defaults - lowered once in the interface's frame - realize here.
+    fn lower_interface_instance(
+        &self,
+        qtn: DeclName,
+        args: Vec<LoweringTy>,
+        bindings: Vec<(Name, LoweringTy)>,
+        position: TypePosition,
+        shape: InterfaceShape<
+            '_,
+            impl FnOnce() -> (Vec<ParamTy>, ParamTy),
+            impl FnMut(&Name) -> Option<baml_type::Ty>,
+        >,
+    ) -> LoweringTy {
+        let InterfaceShape {
+            assoc_names,
+            frame,
+            mut default_of,
+        } = shape;
+        let mut checked: Vec<(Name, LoweringTy)> = Vec::with_capacity(bindings.len());
+        for (name, value) in bindings {
+            if !assoc_names.contains(&name) {
+                self.record_type_errors(vec![crate::diagnostics::TirTypeError::UnresolvedType {
+                    name,
+                    suggestions: assoc_names.into(),
+                }]);
+                continue;
+            }
+            if checked.iter().any(|(seen, _)| *seen == name) {
+                self.record_type_errors(vec![
+                    crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
+                        interface: qtn.clone(),
+                        name,
+                    },
+                ]);
+                continue;
+            }
+            checked.push((name, value));
+        }
+        if position == TypePosition::Existential && !assoc_names.is_empty() {
+            let (iface_params, self_param) = frame();
+            // Default realization speaks the finalized vocabulary; a hole
+            // inside an argument degrades to `Error` within the realized
+            // default only (the argument itself stays a hole in the built
+            // node, so inference still fills it).
+            let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
+            for assoc in assoc_names {
+                if checked.iter().any(|(name, _)| name == assoc) {
+                    continue;
+                }
+                let Some(default) = default_of(assoc) else {
+                    continue;
+                };
+                let self_ty = baml_type::Ty::Interface(
+                    qtn.clone(),
+                    plain_args.clone().into(),
+                    checked
+                        .iter()
+                        .map(|(name, ty)| (name.clone(), reject_holes(ty)))
+                        .collect(),
+                );
+                let realized = crate::interfaces::realize_associated_default(
+                    &default,
+                    &iface_params,
+                    &plain_args,
+                    &self_param,
+                    &self_ty,
+                );
+                checked.push((assoc.clone(), realized.into()));
+            }
+            let missing: Vec<Name> = assoc_names
+                .iter()
+                .filter(|name| !checked.iter().any(|(bound, _)| bound == *name))
+                .cloned()
+                .collect();
+            if !missing.is_empty() {
+                for name in &missing {
+                    checked.push((name.clone(), LoweringTy::error()));
+                }
+                self.record_type_errors(vec![
+                    crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
+                        interface: qtn.clone(),
+                        missing,
+                    },
+                ]);
+            }
+        }
+        // Sorted for order-insensitive identity.
+        checked.sort_by(|(a, _), (b, _)| a.cmp(b));
+        LoweringTy::Interface(qtn, args.into(), checked.into())
     }
 
     fn reject_non_interface_bindings(&self, bindings: Vec<(Name, LoweringTy)>) {
@@ -2421,6 +2398,16 @@ pub fn owner_impl_target<'db>(
         interface.generics,
         pins.into_boxed_slice(),
     ))
+}
+
+/// An interface's declared shape as `LowerCtx::lower_interface_instance`
+/// reads it, from either lane: the associated-type names in declaration
+/// order, the frame (declared params and `Self`) its defaults are lowered
+/// in, asked once before the first default, and one member's default.
+struct InterfaceShape<'a, F, D> {
+    assoc_names: &'a [Name],
+    frame: F,
+    default_of: D,
 }
 
 /// TRACKED (S2/S3): the signature firewall - a body edit that leaves the

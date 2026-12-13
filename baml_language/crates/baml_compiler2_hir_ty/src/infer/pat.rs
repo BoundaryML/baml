@@ -61,6 +61,29 @@ pub(super) struct PatternOutcome {
 }
 
 impl<'db> InferenceContext<'db> {
+    /// The interface's declared field names, whichever lane declares it;
+    /// `None` when `qtn` names no interface.
+    fn interface_field_names(&self, qtn: &baml_type::DeclName) -> Option<Vec<baml_type::Name>> {
+        use baml_compiler2_hir::contributions::Definition;
+        Some(match self.facts.definition_of(qtn) {
+            Some(Definition::Interface(interface)) => {
+                baml_compiler2_hir::item_data::interface_data(self.db, interface)
+                    .fields
+                    .iter()
+                    .map(|field| field.name.clone())
+                    .collect()
+            }
+            _ => crate::extern_loc::extern_interface_row(
+                self.db,
+                crate::extern_loc::mounted_interface_loc(self.db, qtn)?,
+            )
+            .fields
+            .iter()
+            .map(|(name, ..)| name.clone())
+            .collect(),
+        })
+    }
+
     /// Match typing: lower every arm's pattern against the scrutinee,
     /// narrow the scrutinee binding per arm, type the bodies against the
     /// branch expectation, then run the usefulness matrix over the
@@ -2326,24 +2349,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
         let Some(Definition::Class(class)) = facts.definition_of(class_qtn) else {
             return None;
         };
-        // The interface's declared field list, whichever lane declares it.
-        let iface_fields: Vec<baml_type::Name> = match facts.definition_of(iface_qtn) {
-            Some(Definition::Interface(iface_loc)) => {
-                baml_compiler2_hir::item_data::interface_data(db, iface_loc)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
-                    .collect()
-            }
-            _ => {
-                let interface = crate::extern_loc::mounted_interface_loc(db, iface_qtn)?;
-                crate::extern_loc::extern_interface_row(db, interface)
-                    .fields
-                    .iter()
-                    .map(|(name, ..)| name.clone())
-                    .collect()
-            }
-        };
+        let iface_fields = self.infer.interface_field_names(iface_qtn)?;
         // The impl by which THIS realized class type implements THIS realized
         // interface — selected like every other impl goal, so a class that
         // implements one interface at several argument lists (`Foo<int>` and
@@ -2424,30 +2430,13 @@ impl PatCtx for HirPatCtx<'_, '_> {
     /// The struct-view field types of an existential column, in declared
     /// order - the same member instantiation field access uses.
     fn interface_field_types(&self, iface_ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        use baml_compiler2_hir::contributions::Definition;
         let baml_type::Ty::Interface(qtn, args, pins) = iface_ty else {
             return Vec::new();
         };
-        // The interface's declared field list, whichever lane declares it;
-        // each field's type comes from the same member lookup either way.
-        let field_names: Vec<baml_type::Name> = match self.infer.facts.definition_of(qtn) {
-            Some(Definition::Interface(interface)) => {
-                baml_compiler2_hir::item_data::interface_data(self.infer.db, interface)
-                    .fields
-                    .iter()
-                    .map(|field| field.name.clone())
-                    .collect()
-            }
-            _ => match crate::extern_loc::mounted_interface_loc(self.infer.db, qtn) {
-                Some(interface) => {
-                    crate::extern_loc::extern_interface_row(self.infer.db, interface)
-                        .fields
-                        .iter()
-                        .map(|(name, ..)| name.clone())
-                        .collect()
-                }
-                None => return Vec::new(),
-            },
+        // Each field's type comes from the same member lookup, whichever
+        // lane declares the interface.
+        let Some(field_names) = self.infer.interface_field_names(qtn) else {
+            return Vec::new();
         };
         let head = Ty::from_plain(iface_ty);
         let target = InferInterface::new(
