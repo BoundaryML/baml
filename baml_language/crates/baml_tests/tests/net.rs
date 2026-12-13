@@ -4,6 +4,8 @@
 //! accepted connections or provide UDP echo peers with a known address,
 //! since `baml.net` lacks `local_addr`) and insta bytecode snapshots.
 
+use std::hash::{BuildHasher, Hasher, RandomState};
+
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
 use tokio::{
@@ -358,11 +360,20 @@ async fn net_udp_recv_succeeds_within_timeout() {
 
 #[tokio::test]
 async fn net_listener_accepts_a_connection() {
-    // A free port for the BAML listener: bind, read the address, release it.
-    let addr = {
-        let probe = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        probe.local_addr().unwrap().to_string()
-    };
+    // A port for the BAML listener that no other socket can take. The client
+    // below dials it until the BAML listener is up, so if a port handed out
+    // for `127.0.0.1:0` went to another test's listener in the meantime, the
+    // client would connect there and take that test's connection. Ports below
+    // 32768 are outside every OS's ephemeral range (Linux starts there, macOS
+    // and Windows at 49152), so only an explicit bind takes one; the probe
+    // checks that none has.
+    let addr = (0..64)
+        .find_map(|_| {
+            let port = 20000 + (RandomState::new().build_hasher().finish() % 12000) as u16;
+            std::net::TcpListener::bind(("127.0.0.1", port)).ok()?;
+            Some(format!("127.0.0.1:{port}"))
+        })
+        .expect("a free port below the ephemeral range");
 
     // The client retries until the BAML listener is bound, then sends.
     let client_addr = addr.clone();
