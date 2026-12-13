@@ -10393,6 +10393,13 @@ impl<'db> LoweringContext<'_, 'db> {
             .span_for_expr(expr_id)
             .and_then(|s| self.interner.intern_span(s));
         let generic_params = self.enclosing_generic_params();
+        let thunk_builder = |arity| {
+            let mut b = MirBuilder::new(lambda_callee.clone(), arity);
+            if let Some(s) = span {
+                b.set_span(s);
+            }
+            b
+        };
 
         let (
             mut lambda_mir,
@@ -10404,10 +10411,7 @@ impl<'db> LoweringContext<'_, 'db> {
             sig_display_return_type,
         ) = match kind {
             CallSiteBuiltinThunk::Log(level) => {
-                let mut b = MirBuilder::new(lambda_callee.clone(), 2);
-                if let Some(s) = span {
-                    b.set_span(s);
-                }
+                let mut b = thunk_builder(2);
                 let opt_string =
                     baml_bcu::mir::RuntimeTy::optional(baml_bcu::mir::RuntimeTy::String);
                 let ret = b.declare_local(None, baml_bcu::mir::RuntimeTy::Null);
@@ -10495,10 +10499,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 let ret_tmpl = self.interner.intern_template(&ret_tmpl_decl);
                 let ret_display = ret_tir.render_with(&self.display_viewpoint());
 
-                let mut b = MirBuilder::new(lambda_callee.clone(), 0);
-                if let Some(s) = span {
-                    b.set_span(s);
-                }
+                let mut b = thunk_builder(0);
                 let ret = b.declare_local(None, ret_bcu);
                 let bb_entry = b.create_block();
                 b.set_current_block(bb_entry);
@@ -10542,10 +10543,7 @@ impl<'db> LoweringContext<'_, 'db> {
                 let plan_display = plan_tir.render_with(&self.display_viewpoint());
                 let ret_display = ret_tir.render_with(&self.display_viewpoint());
 
-                let mut b = MirBuilder::new(lambda_callee.clone(), 1);
-                if let Some(s) = span {
-                    b.set_span(s);
-                }
+                let mut b = thunk_builder(1);
                 let ret = b.declare_local(None, ret_bcu);
                 let p_plan = b.declare_local(Some(Name::new("plan")), plan_bcu);
 
@@ -14392,17 +14390,9 @@ impl LoweringContext<'_, '_> {
             }
             None => Operand::Copy(Place::Local(scrutinee)),
         };
-        // An arm's body: its bindings, then its expression into `dest`.
-        let lower_arm = |this: &mut Self, arm_idx: usize, dest: Place| -> Lowered<()> {
+        let lower_arm = |this: &mut Self, arm_idx: usize, dest: Place| {
             let (pattern, body, _) = arms[arm_idx];
-            let rethrow_mark = this.enter_switch_arm(otherwise, pattern)?;
-            this.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
-            this.lower_expr(body, dest)?;
-            this.catch_rethrow_locals.truncate(rethrow_mark);
-            if !this.builder.is_current_terminated() {
-                this.builder.goto(join);
-            }
-            Ok(())
+            this.lower_taken_arm(otherwise, scrutinee, pattern, body, dest, join)
         };
 
         // Build body blocks for each arm. Union sub-patterns sharing the same
@@ -16512,18 +16502,14 @@ impl LoweringContext<'_, '_> {
         let arms_out_of_line =
             self.builder
                 .begin_out_of_line(bb_handler, outer_unwind, Some(bb_handler));
-        let lowered_as_switch = self.try_lower_as_switch(
+        let otherwise = SwitchOtherwise::Catch {
             error_local,
-            &switch_arms,
-            dest.clone(),
-            bb_join,
-            SwitchOtherwise::Catch {
-                error_local,
-                context_local,
-                wildcard_skips_panics: arms.iter().any(|(_, skips)| *skips),
-                bindings: clause_bindings,
-            },
-        )?;
+            context_local,
+            wildcard_skips_panics: arms.iter().any(|(_, skips)| *skips),
+            bindings: clause_bindings,
+        };
+        let lowered_as_switch =
+            self.try_lower_as_switch(error_local, &switch_arms, dest.clone(), bb_join, otherwise)?;
         if lowered_as_switch {
             self.builder.end_out_of_line(arms_out_of_line);
             self.builder.set_current_block(bb_join);
@@ -16564,18 +16550,14 @@ impl LoweringContext<'_, '_> {
         // Lower each arm body.
         for &(ref arm, body_block, _) in &arms_with_blocks {
             self.builder.set_current_block(body_block);
-            let rethrow_mark =
-                self.enter_catch_arm(error_local, context_local, clause_bindings, arm.pattern)?;
-            self.bind_pattern(
+            self.lower_taken_arm(
+                otherwise,
                 error_local,
                 arm.pattern,
-                DefinitionSite::PatternBinding(arm.pattern),
+                arm.body,
+                dest.clone(),
+                bb_join,
             )?;
-            self.lower_expr(arm.body, dest.clone())?;
-            self.catch_rethrow_locals.truncate(rethrow_mark);
-            if !self.builder.is_current_terminated() {
-                self.builder.goto(bb_join);
-            }
         }
 
         self.builder.end_out_of_line(arms_out_of_line);
@@ -16631,6 +16613,28 @@ impl LoweringContext<'_, '_> {
     /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
     /// its clause's bindings; a match's has none. The mark is the current one
     /// for a match.
+    /// A match or catch arm's body once its pattern took `scrutinee`: a
+    /// catch's clause bindings, the pattern's names, then `body` into
+    /// `dest`, on to `join`.
+    fn lower_taken_arm(
+        &mut self,
+        otherwise: SwitchOtherwise,
+        scrutinee: Local,
+        pattern: AstPatId,
+        body: AstExprId,
+        dest: Place,
+        join: BlockId,
+    ) -> Lowered<()> {
+        let rethrow_mark = self.enter_switch_arm(otherwise, pattern)?;
+        self.bind_pattern(scrutinee, pattern, DefinitionSite::PatternBinding(pattern))?;
+        self.lower_expr(body, dest)?;
+        self.catch_rethrow_locals.truncate(rethrow_mark);
+        if !self.builder.is_current_terminated() {
+            self.builder.goto(join);
+        }
+        Ok(())
+    }
+
     fn enter_switch_arm(
         &mut self,
         otherwise: SwitchOtherwise,
