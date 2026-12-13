@@ -191,11 +191,7 @@ pub(crate) fn llm_shape_hint(ctx: &SysOpContext, ty: &SapTy) -> Option<String> {
 /// string, or the string literals it is a union of. Any other key type has no
 /// JSON object form.
 pub(crate) fn map_keys(key: &SapTy) -> Result<Option<Vec<String>>, String> {
-    let mut members = Vec::new();
-    match key {
-        SapTy::Union(union) => baml_type::json_inhabit::flatten_union(union, &mut members),
-        _ => members.push(key),
-    }
+    let members = key.union_members();
     let mut literals = Vec::new();
     let mut any_string = false;
     for member in members {

@@ -781,6 +781,9 @@ pub enum TirTypeError {
     },
     /// The special `self` receiver cannot declare a default.
     SelfParamDefault,
+    /// A `self` parameter on a function that no class, interface or
+    /// `implements` block owns: there is no receiver type for it to take.
+    SelfParamOutsideMethod,
     /// A default expression referenced a later parameter from the same signature.
     DefaultParamForwardReference {
         param: Name,
@@ -2270,6 +2273,13 @@ impl TirTypeError {
                 }
                 TirTypeError::SelfParamDefault => {
                     write!(f, "`self` cannot have a default value")
+                }
+                TirTypeError::SelfParamOutsideMethod => {
+                    write!(
+                        f,
+                        "`self` is the receiver of a method; this function is not declared in a \
+                         class, interface or `implements` block"
+                    )
                 }
                 TirTypeError::DefaultParamForwardReference { param, referenced } => {
                     write!(
