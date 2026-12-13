@@ -363,6 +363,15 @@ mod tests {
         (items, diags)
     }
 
+    fn parse_and_lower_stdlib_with_diagnostics(
+        source: &str,
+    ) -> (Vec<Item>, Vec<crate::LoweringDiagnostic>) {
+        let tree = parse(source);
+        let (items, diags, _env_var_refs) =
+            crate::lower_tree::lower_file_with_stdlib(&tree, None, None, true);
+        (items, diags)
+    }
+
     /// Lower source written in a removed spelling: the parser's E0098 reports
     /// are the only parse errors allowed, and lowering must add nothing.
     fn lower_removed_syntax(source: &str) -> Vec<Item> {
@@ -1391,8 +1400,7 @@ class Array<T> {
     #[test]
     fn rust_io_function_effects_are_declared_or_rejected() {
         use crate::ast::{EffectTag, EffectTags};
-        let (items, diags) = parse_and_lower_with_diagnostics(
-            r#"
+        let source = r#"
 //baml:effects FsRead Net
 //rust:async
 rust function tagged() -> string
@@ -1403,20 +1411,22 @@ rust function pure() -> string
 
 //rust:async
 rust function untagged() -> string
-"#,
-        );
-        let effects: Vec<_> = items
+"#;
+        let read_net = EffectTags::NONE
+            .with(EffectTag::FsRead)
+            .with(EffectTag::Net);
+
+        // Stdlib files require explicit `//baml:effects` on `//rust:async` functions.
+        let (stdlib_items, stdlib_diags) = parse_and_lower_stdlib_with_diagnostics(source);
+        let stdlib_effects: Vec<_> = stdlib_items
             .iter()
             .filter_map(|item| match item {
                 Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
                 _ => None,
             })
             .collect();
-        let read_net = EffectTags::NONE
-            .with(EffectTag::FsRead)
-            .with(EffectTag::Net);
         assert_eq!(
-            effects,
+            stdlib_effects,
             [
                 ("tagged".to_string(), Some(read_net)),
                 ("pure".to_string(), Some(EffectTags::NONE)),
@@ -1425,11 +1435,30 @@ rust function untagged() -> string
         );
         assert!(
             matches!(
-                diags.as_slice(),
+                stdlib_diags.as_slice(),
                 [crate::LoweringDiagnostic::IoBuiltinWithoutEffects { .. }]
             ),
-            "{diags:#?}"
+            "{stdlib_diags:#?}"
         );
+
+        // Non-stdlib files default omitted `//baml:effects` on `BuiltinKind::Io` to `EffectTags::IO`.
+        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
+        let user_effects: Vec<_> = user_items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Function(f) => Some((f.name.as_str().to_string(), f.effects)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            user_effects,
+            [
+                ("tagged".to_string(), Some(read_net)),
+                ("pure".to_string(), Some(EffectTags::NONE)),
+                ("untagged".to_string(), Some(EffectTags::IO)),
+            ]
+        );
+        assert!(user_diags.is_empty(), "{user_diags:#?}");
     }
 
     #[test]
@@ -1456,8 +1485,7 @@ rust function twice(path: string) -> string
 
     #[test]
     fn a_native_that_can_call_back_declares_what_it_dispatches() {
-        let (items, diags) = parse_and_lower_with_diagnostics(
-            r#"
+        let source = r#"
 //rust:gc
 //rust:async
 //baml:dispatches hash eq
@@ -1469,8 +1497,10 @@ rust function undeclared(x: int) -> int
 
 //baml:dispatches to_string
 rust function cannot_call_back(x: int) -> string
-"#,
-        );
+"#;
+
+        // Stdlib files require explicit `//baml:dispatches` on `//rust:gc` + `//rust:async`.
+        let (items, diags) = parse_and_lower_stdlib_with_diagnostics(source);
         let declared = items
             .iter()
             .find_map(|item| match item {
@@ -1490,6 +1520,31 @@ rust function cannot_call_back(x: int) -> string
             })
             .collect();
         assert_eq!(flagged, [true, false], "{diags:#?}");
+
+        // Non-stdlib files default omitted `//baml:dispatches` on `//rust:gc` + `//rust:async`
+        // to all `DispatchMethods::NAMES`, while still rejecting `//baml:dispatches` on
+        // functions that cannot yield.
+        let (user_items, user_diags) = parse_and_lower_with_diagnostics(source);
+        let undeclared = user_items
+            .iter()
+            .find_map(|item| match item {
+                Item::Function(f) if f.name.as_str() == "undeclared" => Some(f),
+                _ => None,
+            })
+            .expect("undeclared");
+        let all_methods: Vec<&str> = undeclared.dispatches.expect("defaulted").iter().collect();
+        assert_eq!(all_methods, crate::ast::DispatchMethods::NAMES);
+        let user_flagged: Vec<bool> = user_diags
+            .iter()
+            .filter_map(|d| match d {
+                crate::LoweringDiagnostic::MayYieldWithoutDispatches { may_yield, .. } => {
+                    Some(*may_yield)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(user_flagged, [false], "{user_diags:#?}");
+
         assert_eq!(crate::ast::DispatchMethods::parse("hash hash"), None);
         assert_eq!(crate::ast::DispatchMethods::parse("frobnicate"), None);
         assert_eq!(

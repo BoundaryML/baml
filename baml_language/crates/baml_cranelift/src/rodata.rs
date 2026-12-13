@@ -1120,8 +1120,24 @@ pub(crate) fn emit_all_rodata<M: Module>(
     )?;
     emit_global_count(module, program, symbols)?;
     emit_unwind_table(module, symbols)?;
+    emit_abi_guard_ref(module)?;
 
     Ok(())
+}
+
+/// Link-time ABI guard symbol defined by `bex2_runtime/src/native_abi.rs` (`NB-76`).
+///
+/// Emits a read-only pointer anchor referencing `baml_abi_v6_4a2e8c1b` so linking
+/// a `program.o` produced by `baml_cranelift` against an ABI-mismatched
+/// `libbex2_runtime.a` fails at link time.
+const NATIVE_ABI_GUARD_SYMBOL: &str = "baml_abi_v6_4a2e8c1b";
+
+fn emit_abi_guard_ref<M: Module>(module: &mut M) -> EmitResult<()> {
+    let guard_sym = module.declare_data(NATIVE_ABI_GUARD_SYMBOL, Linkage::Import, false, false)?;
+    let anchor = module.declare_data("__baml_abi_guard_ref", Linkage::Local, false, false)?;
+    let mut w = StructWriter::new(8);
+    w.write_data_ptr(0, guard_sym);
+    w.define(module, anchor, 8)
 }
 
 /// Emits static 32-byte `SmallStringObject` literals directly in `.rodata` for

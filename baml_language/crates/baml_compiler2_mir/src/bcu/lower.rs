@@ -675,7 +675,7 @@ fn lower_local_funcs_parallel<'db>(
         let (mut local_func, delta) = slot.expect("every local function index was lowered");
         let remap = interner.merge_delta(worker_base, delta);
         if !remap.is_identity() {
-            remap_local_func_in_place(&mut local_func, &remap, interner);
+            remap_local_func_in_place(&mut local_func, &remap);
         }
         local_funcs.push(local_func);
     }
@@ -944,7 +944,7 @@ fn inline_package_parallel(
             let remap = interner.merge_delta(worker_base, delta);
             if let Some(mut body) = opt_body {
                 if !remap.is_identity() {
-                    remap_mir_function_in_place(&mut body, &remap, &interner);
+                    remap_mir_function_in_place(&mut body, &remap);
                 }
                 local_funcs.push(LocalFunc {
                     key: orig.key.clone(),

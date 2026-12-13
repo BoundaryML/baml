@@ -68,16 +68,41 @@ pub fn has_top_level_tests(tree: &FileTree) -> bool {
         })
 }
 
+/// All interface dispatch methods (used as the conservative default for
+/// non-stdlib `//rust:gc` + `//rust:async` functions that omit `//baml:dispatches`).
+static ALL_DISPATCH_METHODS: std::sync::LazyLock<ast::DispatchMethods> =
+    std::sync::LazyLock::new(|| {
+        ast::DispatchMethods::parse(&ast::DispatchMethods::NAMES.join(" "))
+            .expect("DispatchMethods::NAMES are all valid")
+    });
+
 /// Lower a source file's items. `file_path` names the `$init_test_<path>`
 /// registrar and, with `test_owner` absent, the tests' owner.
+///
+/// Defaults to non-stdlib rules (`is_stdlib = false`). Use
+/// [`lower_file_with_stdlib`] when lowering stdlib files that enforce explicit
+/// `//baml:effects` and `//baml:dispatches` directives.
 pub fn lower_file(
     tree: &FileTree,
     file_path: Option<&Path>,
     test_owner: Option<&str>,
 ) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
+    lower_file_with_stdlib(tree, file_path, test_owner, false)
+}
+
+/// Lower a source file's items, applying stdlib-strict directive checks when
+/// `is_stdlib` is `true` and conservative defaults for user `rust function`s
+/// when `is_stdlib` is `false`.
+pub fn lower_file_with_stdlib(
+    tree: &FileTree,
+    file_path: Option<&Path>,
+    test_owner: Option<&str>,
+    is_stdlib: bool,
+) -> (Vec<Item>, Vec<LoweringDiagnostic>, Vec<EnvVarRef>) {
     let v = View::new(tree);
     let mut items = Items {
         v,
+        is_stdlib,
         diags: Vec::new(),
         env_var_refs: Vec::new(),
     };
@@ -182,6 +207,7 @@ pub fn test_decls(tree: &FileTree) -> Vec<TestDecl> {
 /// The file being lowered and what the lowering collects.
 struct Items<'t> {
     v: View<'t>,
+    is_stdlib: bool,
     diags: Vec<LoweringDiagnostic>,
     env_var_refs: Vec<EnvVarRef>,
 }
@@ -643,8 +669,8 @@ impl<'t> Items<'t> {
         } else {
             None
         };
-        let effects = self.effect_tags(func.docs);
-        let dispatches = self.dispatch_methods(func.docs);
+        let mut effects = self.effect_tags(func.docs);
+        let mut dispatches = self.dispatch_methods(func.docs);
         for (directive, count) in self.payload_directive_counts(func.docs) {
             if count > 1 {
                 self.diags.push(LoweringDiagnostic::DuplicateDirective {
@@ -656,21 +682,35 @@ impl<'t> Items<'t> {
         // A native that can call back into BAML code (`//rust:gc` + `//rust:async`)
         // says what it calls back for; `//baml:trust_me_bro` inline-MIR wrappers may
         // also declare `//baml:dispatches`; no other function has anything to say.
+        // Non-stdlib `rust function`s default conservatively to all dispatch methods
+        // when `//baml:dispatches` is omitted.
         let may_yield =
             directives.has(ast::RustDirective::Gc) && directives.has(ast::RustDirective::Async);
-        if (may_yield && dispatches.is_none())
-            || (!may_yield && trust_me_bro.is_none() && dispatches.is_some())
-        {
+        if may_yield && dispatches.is_none() {
+            if self.is_stdlib {
+                self.diags
+                    .push(LoweringDiagnostic::MayYieldWithoutDispatches {
+                        span: name_span,
+                        may_yield: true,
+                    });
+            } else {
+                dispatches = Some(*ALL_DISPATCH_METHODS);
+            }
+        } else if !may_yield && trust_me_bro.is_none() && dispatches.is_some() {
             self.diags
                 .push(LoweringDiagnostic::MayYieldWithoutDispatches {
                     span: name_span,
-                    may_yield,
+                    may_yield: false,
                 });
         }
         if effects.is_none() && matches!(body, Some(FunctionBodyDef::Builtin(ast::BuiltinKind::Io)))
         {
-            self.diags
-                .push(LoweringDiagnostic::IoBuiltinWithoutEffects { span: name_span });
+            if self.is_stdlib {
+                self.diags
+                    .push(LoweringDiagnostic::IoBuiltinWithoutEffects { span: name_span });
+            } else {
+                effects = Some(ast::EffectTags::IO);
+            }
         }
         let trace_hook = self.trace_hook(func.docs);
         let explicit_trace_passthrough =
