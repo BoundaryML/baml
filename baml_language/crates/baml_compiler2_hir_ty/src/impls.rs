@@ -2418,25 +2418,7 @@ fn direct_requires(
             .iter()
             .map(InferInterface::from_constraint)
             .map(|required| {
-                InferInterface::new(
-                    required.name.clone(),
-                    required
-                        .generics
-                        .iter()
-                        .map(|arg| crate::lower::substitute_params(arg, &instantiation))
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice(),
-                    required
-                        .associated_types
-                        .iter()
-                        .map(|(name, ty)| {
-                            (
-                                name.clone(),
-                                crate::lower::substitute_params(ty, &instantiation),
-                            )
-                        })
-                        .collect(),
-                )
+                required.map_types(|ty| crate::lower::substitute_params(ty, &instantiation))
             })
             .collect();
     }
@@ -2461,25 +2443,7 @@ fn direct_requires(
                     crate::lower::TypePosition::ConstraintHead,
                 ),
             )))?;
-            Some(InferInterface::new(
-                target.name.clone(),
-                target
-                    .generics
-                    .iter()
-                    .map(|arg| crate::lower::substitute_params(arg, &instantiation))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice(),
-                target
-                    .associated_types
-                    .iter()
-                    .map(|(name, ty)| {
-                        (
-                            name.clone(),
-                            crate::lower::substitute_params(ty, &instantiation),
-                        )
-                    })
-                    .collect(),
-            ))
+            Some(target.map_types(|ty| crate::lower::substitute_params(ty, &instantiation)))
         })
         .collect()
 }

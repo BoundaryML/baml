@@ -1098,8 +1098,8 @@ impl<'db> InferenceContext<'db> {
     /// match - `Dog` matches an `Animal` scrutinee, and vice-versa).
     fn pattern_matchable(&self, pat: &baml_type::Ty, scrut: &baml_type::Ty) -> bool {
         use baml_type::Ty as P;
-        let pat = self.expand_alias_chain(pat);
-        let scrut = self.expand_alias_chain(scrut);
+        let pat = self.facts.unfold_alias(pat.clone(), 64);
+        let scrut = self.facts.unfold_alias(scrut.clone(), 64);
         match (&pat, &scrut) {
             (P::Never, _) => true,
             (P::List(a), P::List(b)) => self.pattern_matchable(a, b),
@@ -1151,30 +1151,13 @@ impl<'db> InferenceContext<'db> {
     }
 
     fn flatten_union_members(&self, ty: &baml_type::Ty) -> Vec<baml_type::Ty> {
-        match self.expand_alias_chain(ty) {
+        match self.facts.unfold_alias(ty.clone(), 64) {
             baml_type::Ty::Union(members) => members
                 .iter()
                 .flat_map(|member| self.flatten_union_members(member))
                 .collect(),
             other => vec![other],
         }
-    }
-
-    /// Follow a top-level alias chain to its target (bounded; a cyclic or
-    /// unknown alias stays as written).
-    fn expand_alias_chain(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        use baml_type::normalize::TypeContext as _;
-        let mut ty = ty.clone();
-        for _ in 0..64 {
-            let baml_type::Ty::TypeAlias(qtn) = &ty else {
-                return ty;
-            };
-            match self.facts.alias_def(qtn) {
-                Some(next) => ty = next,
-                None => return ty,
-            }
-        }
-        ty
     }
 
     fn type_pattern_outcome_inner(&mut self, scrut: &Ty, pat_ty: &Ty) -> PatternOutcome {
@@ -2370,7 +2353,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
 
     fn enumerate_ctors(&self, ty: &baml_type::Ty) -> Vec<Ctor> {
         use baml_type::Ty as P;
-        let ty = self.peel_aliases(ty.clone(), 8);
+        let ty = self.infer.facts.unfold_alias(ty.clone(), 8);
         match &ty {
             P::Bool => vec![
                 Ctor::Type(P::Literal(
@@ -2386,7 +2369,7 @@ impl PatCtx for HirPatCtx<'_, '_> {
             P::Never => vec![],
             P::Union(members) => members
                 .iter()
-                .map(|member| Ctor::UnionMember(self.peel_aliases(member.clone(), 8)))
+                .map(|member| Ctor::UnionMember(self.infer.facts.unfold_alias(member.clone(), 8)))
                 .collect(),
             P::Enum(qtn) => self
                 .infer
@@ -2505,24 +2488,9 @@ impl PatCtx for HirPatCtx<'_, '_> {
     }
 
     fn list_element_type(&self, ty: &baml_type::Ty) -> baml_type::Ty {
-        match self.peel_aliases(ty.clone(), 8) {
+        match self.infer.facts.unfold_alias(ty.clone(), 8) {
             baml_type::Ty::List(element) => *element,
             other => other,
-        }
-    }
-}
-
-impl HirPatCtx<'_, '_> {
-    fn peel_aliases(&self, ty: baml_type::Ty, fuel: u32) -> baml_type::Ty {
-        if fuel == 0 {
-            return ty;
-        }
-        match &ty {
-            baml_type::Ty::TypeAlias(qtn) => match self.infer.facts.alias_def(qtn) {
-                Some(target) => self.peel_aliases(target, fuel - 1),
-                None => ty,
-            },
-            _ => ty,
         }
     }
 }
