@@ -254,7 +254,6 @@ pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'
     let builder = SemanticIndexBuilder::new(db, file);
     builder
         .with_lowering_diagnostics(ast.diagnostics.clone())
-        .with_env_var_refs(ast.env_var_refs.clone())
         .build(&ast.items, file_range)
 }
 
@@ -316,5 +315,5 @@ pub fn scope_bindings_query<'db>(
 
 /// Returns the env var references found in a file's expression bodies.
 pub fn file_env_var_refs(db: &dyn Db, file: SourceFile) -> &[baml_compiler2_ast::EnvVarRef] {
-    &file_semantic_index(db, file).env_var_refs
+    &file_ast(db, file).env_var_refs
 }

@@ -53,8 +53,6 @@ pub struct FunctionData {
     /// when omitted. `None` for bare `rust function` (default crate) and
     /// non-rust functions.
     pub rust_crate: Option<Name>,
-    /// The `//rust:` directives (`//rust:async`, `//rust:gc`) on a `rust function`.
-    pub rust_directives: baml_base::RustDirectives,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -501,7 +499,6 @@ fn lower<'db>(
             dispatches: data.dispatches,
             trust_me_bro: data.trust_me_bro,
             rust_crate,
-            rust_directives: data.rust_directives,
         },
         FunctionSourceMap {
             span: data.span,

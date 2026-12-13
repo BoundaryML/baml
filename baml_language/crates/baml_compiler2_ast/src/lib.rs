@@ -1164,7 +1164,6 @@ class Response {
         assert_eq!(class.attributes[0].args.len(), 1);
         assert_eq!(class.attributes[0].args[0].value, "engine_ctx");
         let method = class.methods.first().expect("expected method");
-        assert!(method.attributes.is_empty());
         let throws = method.throws.as_ref().expect("expected throws contract");
         assert_eq!(
             throws.kind,

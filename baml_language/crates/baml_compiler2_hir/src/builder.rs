@@ -11,7 +11,7 @@ use std::sync::Arc;
 use baml_base::{AttributePosition, Name, SourceFile};
 use baml_compiler_diagnostics::{diagnostic::DiagnosticId, runtime_type::SerializedKeyContainer};
 use baml_compiler2_ast::{self as ast, LoweringDiagnostic};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use text_size::{TextRange, TextSize};
 
 use crate::{
@@ -37,13 +37,9 @@ struct PathRootReference {
     owner_lambda: Option<FileScopeId>,
 }
 
-#[derive(Default)]
-struct PatternNames {
-    /// Per introduced name: its source range and the `Pattern::Bind` node
-    /// that introduces it.
-    names: FxHashMap<Name, (TextRange, ast::PatId)>,
-    duplicates: FxHashSet<Name>,
-}
+/// Per introduced name: its source range and the `Pattern::Bind` node that
+/// introduces it.
+type PatternNames = FxHashMap<Name, (TextRange, ast::PatId)>;
 
 /// The head name used to seed an impl's stable `ImplId` from a target
 /// `TypeExpr`: the last path segment (interface/class name), or a coarse shape
@@ -99,9 +95,6 @@ pub struct SemanticIndexBuilder<'db> {
     value_contributions: Vec<(Name, Contribution<'db>)>,
     diagnostics: Vec<Hir2Diagnostic>,
     lowering_diagnostics: Vec<LoweringDiagnostic>,
-    invalid_pattern_bindings: FxHashMap<(FileScopeId, ast::PatId), FxHashSet<Name>>,
-    invalid_pattern_binding_scopes: FxHashMap<(TextRange, ast::PatId), FileScopeId>,
-    env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
 }
 
 impl<'db> SemanticIndexBuilder<'db> {
@@ -127,9 +120,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             value_contributions: Vec::new(),
             diagnostics: Vec::new(),
             lowering_diagnostics: Vec::new(),
-            invalid_pattern_bindings: FxHashMap::default(),
-            invalid_pattern_binding_scopes: FxHashMap::default(),
-            env_var_refs: Vec::new(),
         }
     }
 
@@ -137,13 +127,6 @@ impl<'db> SemanticIndexBuilder<'db> {
     #[must_use]
     pub fn with_lowering_diagnostics(mut self, diags: Vec<LoweringDiagnostic>) -> Self {
         self.lowering_diagnostics = diags;
-        self
-    }
-
-    /// Set env var references collected during CST → AST lowering.
-    #[must_use]
-    pub fn with_env_var_refs(mut self, refs: Vec<baml_compiler2_ast::EnvVarRef>) -> Self {
-        self.env_var_refs = refs;
         self
     }
 
@@ -210,17 +193,12 @@ impl<'db> SemanticIndexBuilder<'db> {
             })
             .collect();
 
-        let extra = if self.diagnostics.is_empty()
-            && self.lowering_diagnostics.is_empty()
-            && self.invalid_pattern_bindings.is_empty()
-        {
+        let extra = if self.diagnostics.is_empty() && self.lowering_diagnostics.is_empty() {
             None
         } else {
             Some(Box::new(SemanticIndexExtra {
                 diagnostics: self.diagnostics,
                 lowering_diagnostics: self.lowering_diagnostics,
-                invalid_pattern_bindings: self.invalid_pattern_bindings,
-                invalid_pattern_binding_scopes: self.invalid_pattern_binding_scopes,
             }))
         };
 
@@ -242,7 +220,6 @@ impl<'db> SemanticIndexBuilder<'db> {
             }),
             extra,
             path_resolutions: self.path_resolutions,
-            env_var_refs: self.env_var_refs,
         }
     }
 
@@ -857,7 +834,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         // resolve. For a non-block body this matches the old `walk_expr(.., true)`
         // — `push_block_scope` is consulted only for `Expr::Block`.
         self.walk_expr(flatten_body, body, source_map, false);
-        self.analyze_lambda_captures(scope_id, body, source_map);
+        self.analyze_lambda_captures(scope_id);
 
         // BEP-049 §10 — transitive capture through a *synthetic* lambda. When a
         // tagged template sits inside a user lambda `f`, every var the template
@@ -903,14 +880,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             Self::collect_pattern_names(&body.patterns, pat_id, source_map, &mut self.diagnostics);
 
         let scope_id = self.current_scope_id();
-        if !names.duplicates.is_empty() {
-            self.invalid_pattern_bindings
-                .insert((scope_id, pat_id), names.duplicates);
-            self.invalid_pattern_binding_scopes
-                .insert((source_map.pattern_span(pat_id), pat_id), scope_id);
-        }
-
-        for (name, (name_range, bind_pattern)) in names.names {
+        for (name, (name_range, bind_pattern)) in names {
             self.reject_root_name(&name, name_range);
             self.scope_bindings[scope_id.index() as usize]
                 .bindings
@@ -947,9 +917,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             ast::Pattern::Wildcard | ast::Pattern::Type(_) => PatternNames::default(),
             ast::Pattern::Bind { name, subpat } => {
                 let mut result = PatternNames::default();
-                result
-                    .names
-                    .insert(name.clone(), (source_map.pattern_span(pat_id), pat_id));
+                result.insert(name.clone(), (source_map.pattern_span(pat_id), pat_id));
                 if let Some(sp) = subpat {
                     let inner = Self::collect_pattern_names(patterns, *sp, source_map, diagnostics);
                     Self::merge_with_dup_check(&mut result, inner, diagnostics);
@@ -1016,19 +984,14 @@ impl<'db> SemanticIndexBuilder<'db> {
                     .map(|id| Self::collect_pattern_names(patterns, *id, source_map, diagnostics))
                     .collect();
 
-                let duplicates = branch_sets
-                    .iter()
-                    .flat_map(|branch| branch.duplicates.iter().cloned())
-                    .collect();
                 let mut has_mismatch = false;
                 if let Some(first) = branch_sets.first() {
-                    let first_names: std::collections::BTreeSet<&Name> =
-                        first.names.keys().collect();
+                    let first_names: std::collections::BTreeSet<&Name> = first.keys().collect();
                     let mut mismatched: std::collections::BTreeSet<Name> =
                         std::collections::BTreeSet::new();
                     for branch in &branch_sets[1..] {
                         let branch_names: std::collections::BTreeSet<&Name> =
-                            branch.names.keys().collect();
+                            branch.keys().collect();
                         for n in first_names.symmetric_difference(&branch_names) {
                             mismatched.insert((*n).clone());
                         }
@@ -1059,20 +1022,11 @@ impl<'db> SemanticIndexBuilder<'db> {
                     // (`let x | _` vs `_ | let x` would otherwise behave
                     // differently). The primary diagnostic above captures
                     // the error.
-                    PatternNames {
-                        names: FxHashMap::default(),
-                        duplicates,
-                    }
+                    PatternNames::default()
                 } else {
                     // Every branch introduces the same set, so the first
                     // branch's contribution is representative.
-                    PatternNames {
-                        names: branch_sets
-                            .into_iter()
-                            .next()
-                            .map_or_else(FxHashMap::default, |branch| branch.names),
-                        duplicates,
-                    }
+                    branch_sets.into_iter().next().unwrap_or_default()
                 }
             }
         }
@@ -1085,16 +1039,14 @@ impl<'db> SemanticIndexBuilder<'db> {
         source: PatternNames,
         diagnostics: &mut Vec<Hir2Diagnostic>,
     ) {
-        target.duplicates.extend(source.duplicates);
-        for (name, (range, bind_pattern)) in source.names {
-            if let Some((prev, _)) = target.names.get(&name) {
+        for (name, (range, bind_pattern)) in source {
+            if let Some((prev, _)) = target.get(&name) {
                 diagnostics.push(Hir2Diagnostic::DuplicatePatternBinding {
                     name: name.clone(),
                     sites: vec![*prev, range],
                 });
-                target.duplicates.insert(name);
             } else {
-                target.names.insert(name, (range, bind_pattern));
+                target.insert(name, (range, bind_pattern));
             }
         }
     }
@@ -1229,7 +1181,7 @@ impl<'db> SemanticIndexBuilder<'db> {
             // misses, flow narrowing silently stops inside every lambda, and
             // reconstructed closure signatures silently degrade to `unknown`.
             self.walk_expr(lambda_body, body, source_map, false);
-            self.analyze_lambda_captures(scope_id, body, source_map);
+            self.analyze_lambda_captures(scope_id);
         }
         let popped = self.expr_metadata_scope_stack.pop();
         debug_assert_eq!(popped, Some(metadata_scope));
@@ -1237,12 +1189,7 @@ impl<'db> SemanticIndexBuilder<'db> {
         self.pop_scope();
     }
 
-    fn analyze_lambda_captures(
-        &mut self,
-        lambda_scope: FileScopeId,
-        _lambda_body: &ast::ExprBody,
-        _lambda_source_map: &ast::AstSourceMap,
-    ) {
+    fn analyze_lambda_captures(&mut self, lambda_scope: FileScopeId) {
         let lambda_idx = lambda_scope.index() as usize;
         let mut captures: Vec<(Name, BindingId)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -1378,11 +1325,6 @@ impl<'db> SemanticIndexBuilder<'db> {
     }
 
     fn lower_function(&mut self, f: &ast::FunctionDef) -> LocalItemId<FunctionMarker> {
-        crate::attrs::reject_attributes(
-            &f.attributes,
-            AttributePosition::Function,
-            &mut self.diagnostics,
-        );
         if let Some(ref crate_name) = f.rust_crate {
             self.validate_rust_crate_name(crate_name, f.rust_crate_span.unwrap_or(f.span));
         }
@@ -1665,11 +1607,6 @@ impl<'db> SemanticIndexBuilder<'db> {
         // (r-a's shape); no body walk, so no scope coverage needed — but
         // the names a signature declares are checked like a body's.
         method_ids.extend(i.required_methods.iter().map(|m| {
-            crate::attrs::reject_attributes(
-                &m.attributes,
-                AttributePosition::Function,
-                &mut self.diagnostics,
-            );
             self.reject_root_generics(&m.generic_params);
             for param in &m.params {
                 self.reject_root_name(&param.name, param.name_span);

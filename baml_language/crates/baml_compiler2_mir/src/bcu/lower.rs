@@ -496,7 +496,7 @@ fn lower_one_local_func<'db>(
                         });
                         Some(bcu_mir::RustFnMeta {
                             crate_name,
-                            directives: func_data.rust_directives,
+                            directives: func_data.directives,
                         })
                     }
                     bcu_mir::BuiltinKind::Intrinsic | bcu_mir::BuiltinKind::Spawn => None,

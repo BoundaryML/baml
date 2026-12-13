@@ -254,8 +254,6 @@ impl TypeExpr {
     }
 }
 
-impl TypeExprKind {}
-
 impl std::fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}", self.kind)
@@ -1827,7 +1825,6 @@ pub struct FunctionDef {
     pub body: Option<FunctionBodyDef>,
     pub declarative_meta: Option<DeclarativeMeta>,
     pub metadata: FunctionMetadata,
-    pub attributes: Vec<RawAttribute>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     /// The title of the `//#` header line directly above this declaration,
@@ -2070,10 +2067,8 @@ pub struct MethodSigDef {
     pub name: Name,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
-    pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
-    pub attributes: Vec<RawAttribute>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
     pub name_span: TextRange,

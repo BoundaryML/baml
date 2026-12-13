@@ -632,7 +632,6 @@ impl<'t> Items<'t> {
                 )
             })
             .unzip();
-        let attributes = Vec::new();
         let docstring = self.docstring(func.docs);
         let header_title = self.header_title(func.docs);
         let is_tagged_template_tag = self.has_directive(func.docs, DirectiveKind::TaggedString);
@@ -690,7 +689,6 @@ impl<'t> Items<'t> {
                 explicit_trace_passthrough,
                 ..FunctionMetadata::user_facing(FunctionOrigin::UserDefined)
             },
-            attributes,
             docstring,
             header_title,
             is_tagged_template_tag,
@@ -983,10 +981,8 @@ impl<'t> Items<'t> {
             name,
             generic_params,
             params,
-            defaults: FunctionDefaults::empty(),
             return_type,
             throws,
-            attributes: Vec::new(),
             docstring: self.docstring(sig.docs),
             span,
             name_span,

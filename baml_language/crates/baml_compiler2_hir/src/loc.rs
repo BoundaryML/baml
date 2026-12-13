@@ -163,29 +163,3 @@ impl std::fmt::Debug for ImplLoc<'_> {
         write!(f, "ImplLoc(..)")
     }
 }
-
-// ── ItemId ───────────────────────────────────────────────────────────────────
-
-/// Sum type for any top-level item location.
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-pub enum ItemId<'db> {
-    Function(FunctionLoc<'db>),
-    Class(ClassLoc<'db>),
-    Enum(EnumLoc<'db>),
-    Interface(InterfaceLoc<'db>),
-    TypeAlias(TypeAliasLoc<'db>),
-    Let(LetLoc<'db>),
-}
-
-impl std::fmt::Debug for ItemId<'_> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            ItemId::Function(_) => write!(f, "ItemId::Function(..)"),
-            ItemId::Class(_) => write!(f, "ItemId::Class(..)"),
-            ItemId::Enum(_) => write!(f, "ItemId::Enum(..)"),
-            ItemId::Interface(_) => write!(f, "ItemId::Interface(..)"),
-            ItemId::TypeAlias(_) => write!(f, "ItemId::TypeAlias(..)"),
-            ItemId::Let(_) => write!(f, "ItemId::Let(..)"),
-        }
-    }
-}

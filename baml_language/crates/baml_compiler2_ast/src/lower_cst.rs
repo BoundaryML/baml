@@ -475,7 +475,6 @@ pub(crate) fn synthesize_init_test_function<R: TestRegistration>(
         metadata: crate::ast::FunctionMetadata::language_internal(
             crate::ast::FunctionOrigin::TestInitializer,
         ),
-        attributes: vec![],
         docstring: None,
         header_title: None,
         is_tagged_template_tag: false,

@@ -95,7 +95,6 @@ fn companion_def(
             trace_passthrough,
             ..crate::ast::FunctionMetadata::user_facing(crate::ast::FunctionOrigin::Companion)
         },
-        attributes: vec![],
         docstring: parent.docstring.clone(),
         header_title: None,
         is_tagged_template_tag: parent.is_tagged_template_tag,
