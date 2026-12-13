@@ -1597,9 +1597,6 @@ async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_
     assert_eq!(put.headers["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
 }
 
-/// A plan with one file and one 64 KiB blob uploaded on its own, against a
-/// server that takes `delay` to accept the blob and lets its URL live for
-/// `lifetime`. Each request is given [`LARGE_UPLOAD_TIMEOUT`].
 /// Long enough for a loaded CI runner to get a request to the mock server
 /// before the client gives up on it. The server records a request only once
 /// it has read the whole body, so at 100 ms a retry could time out before it
@@ -1607,6 +1604,9 @@ async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_
 /// sent.
 const LARGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// A plan with one file and one 64 KiB blob uploaded on its own, against a
+/// server that takes `delay` to accept the blob and lets its URL live for
+/// `lifetime`. Each request is given [`LARGE_UPLOAD_TIMEOUT`].
 async fn large_upload(
     delay: Duration,
     lifetime: Duration,
