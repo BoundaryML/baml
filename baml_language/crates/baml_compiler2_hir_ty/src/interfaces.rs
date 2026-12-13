@@ -8,7 +8,6 @@
 //! block, and interface `A <: B` iff `B` is in `A`'s `requires` closure — there is no
 //! shape-matching escape hatch.
 
-mod coherence;
 mod impl_rules;
 
 use baml_base::{Literal, Name};
@@ -19,10 +18,10 @@ use baml_type::{
     pattern_overlap::TypeVarBoundsMap,
     unify::{AliasEquivCtx, TypeBindings, contains_bound_typevar},
 };
-pub use coherence::*;
 pub use impl_rules::*;
 use rustc_hash::FxHashSet;
 
+pub use crate::coherence::{CoherenceViolation, package_coherence_diagnostics};
 use crate::{diagnostics::TirTypeError, lower::qualify_def};
 
 pub type AssociatedBindings = Vec<(Name, Ty)>;

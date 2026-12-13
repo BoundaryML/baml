@@ -145,16 +145,6 @@ pub(crate) fn local(name: Name) -> DeclName {
     DeclName::in_root(root("user"), Vec::new(), name)
 }
 
-/// `Class(name)` at the nameless workspace root, no type args.
-pub(crate) fn class(name: &str) -> Ty {
-    Ty::Class(local(Name::new(name)), Box::new([]))
-}
-
-/// `Class(name, args)` at the nameless workspace root.
-pub(crate) fn class_with_args(name: &str, args: Vec<Ty>) -> Ty {
-    Ty::Class(local(Name::new(name)), args.into())
-}
-
 /// The language-root table over the test roots.
 pub(crate) fn lang() -> LangRoots {
     LangPackage::ALL

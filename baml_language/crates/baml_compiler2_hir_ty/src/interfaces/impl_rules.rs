@@ -2200,6 +2200,79 @@ mod tests {
         crate::test_heads::new(Name::new(pkg), Vec::new(), Name::new(name))
     }
 
+    fn local_class(package: &str, name: &str) -> Ty {
+        Ty::Class(qtn(package, name), Box::new([]))
+    }
+
+    #[test]
+    fn orphan_local_interface_is_ok() {
+        assert!(matches!(
+            orphan_check(
+                crate::test_heads::root("me"),
+                &qtn("me", "I"),
+                &local_class("dep", "C"),
+                &[]
+            ),
+            OrphanOutcome::Ok
+        ));
+    }
+
+    #[test]
+    fn orphan_foreign_interface_local_for_type_is_ok() {
+        assert!(matches!(
+            orphan_check(
+                crate::test_heads::root("me"),
+                &qtn("dep", "I"),
+                &local_class("me", "C"),
+                &[]
+            ),
+            OrphanOutcome::Ok
+        ));
+    }
+
+    #[test]
+    fn orphan_foreign_interface_no_local_type_is_violation() {
+        assert!(matches!(
+            orphan_check(
+                crate::test_heads::root("me"),
+                &qtn("dep", "I"),
+                &local_class("dep", "C"),
+                &[]
+            ),
+            OrphanOutcome::NoLocalType
+        ));
+    }
+
+    #[test]
+    fn orphan_uncovered_param_before_local_type_is_violation() {
+        // `implement<T> dep.I<me.C> for T`: the bare param precedes the
+        // first local type (RFC-2451's covered rule).
+        assert!(matches!(
+            orphan_check(
+                crate::test_heads::root("me"),
+                &qtn("dep", "I"),
+                &Ty::type_var("T"),
+                &[local_class("me", "C")]
+            ),
+            OrphanOutcome::UncoveredParam(_)
+        ));
+    }
+
+    #[test]
+    fn orphan_local_type_in_interface_args_is_ok() {
+        // `implement dep.I<me.C> for int`: the local type may appear in the
+        // interface args, not only the for-type.
+        assert!(matches!(
+            orphan_check(
+                crate::test_heads::root("me"),
+                &qtn("dep", "I"),
+                &Ty::int(),
+                &[local_class("me", "C")]
+            ),
+            OrphanOutcome::Ok
+        ));
+    }
+
     #[test]
     fn collect_ty_packages_covers_head_and_nested_covered_args() {
         let ty = Ty::Class(
