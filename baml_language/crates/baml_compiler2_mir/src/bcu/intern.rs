@@ -768,7 +768,6 @@ impl<'db> ModuleInterner<'db> {
         ))
     }
 
-    /// Intern an optional `baml_base::Span`.
     /// Intern any nominal type declaration head (`Class`, `Enum`, `Interface`,
     /// or recursive `TypeAlias`) into [`TypeDefId`].
     pub(crate) fn intern_type_def(&mut self, head: &DeclName) -> TypeDefId {

@@ -15589,8 +15589,9 @@ impl LoweringContext<'_, '_> {
 
         match &pat {
             AstPattern::Wildcard | AstPattern::Bind { .. } => {
-                // A wildcard takes what reaches it. So does a bare `let e` (no annotation — annotated binds carry the
-                // annotation as a subpattern and recursed above) is
+                // A wildcard takes what reaches it. A bare `let e` (no
+                // annotation — annotated binds carry the annotation as a
+                // subpattern and recursed above) is likewise
                 // IRREFUTABLE: arm dispatch is sequential, so the bind takes
                 // whatever reaches it; its `pat_types` entry is exhaustiveness
                 // bookkeeping, not a runtime dispatch condition. Emitting a
@@ -16600,9 +16601,6 @@ impl LoweringContext<'_, '_> {
         Ok(mark)
     }
 
-    /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
-    /// its clause's bindings; a match's has none. The mark is the current one
-    /// for a match.
     /// A match or catch arm's body once its pattern took `scrutinee`: a
     /// catch's clause bindings, the pattern's names, then `body` into
     /// `dest`, on to `join`.
@@ -16625,6 +16623,9 @@ impl LoweringContext<'_, '_> {
         Ok(())
     }
 
+    /// [`Self::enter_catch_arm`] for an arm of a switch: a catch's arm enters
+    /// its clause's bindings; a match's has none. The mark is the current one
+    /// for a match.
     fn enter_switch_arm(
         &mut self,
         otherwise: SwitchOtherwise,
