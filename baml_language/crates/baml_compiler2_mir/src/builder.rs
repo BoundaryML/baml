@@ -765,24 +765,18 @@ impl MirBuilder {
         };
 
         MirFunction {
-            arity: self.arity,
-            span: self.span,
-            kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                blocks: self.blocks,
-                entry: BlockId(0),
-                locals: self.locals,
-                captures: self.captures,
-            }),
-            lambdas: vec![],
             synthetic,
-            scoped_type_params: Vec::new(),
-            layout,
-            signature: None,
-            origin: FunctionOrigin::default(),
-            body_meta: None,
-            trace_passthrough: false,
-            has_trace_hook: false,
-            inline_scopes: Vec::new(),
+            ..bare_function(
+                self.arity,
+                self.span,
+                MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: self.blocks,
+                    entry: BlockId(0),
+                    locals: self.locals,
+                    captures: self.captures,
+                }),
+                layout,
+            )
         }
     }
 
@@ -814,5 +808,30 @@ impl MirBuilder {
             self.current_handling,
             self.shield_depth,
         );
+    }
+}
+
+/// A function of `kind` with nothing else on it: no children, signature,
+/// metadata or inline scopes yet.
+pub(crate) fn bare_function(
+    arity: usize,
+    span: Option<BcuSpan>,
+    kind: MirFunctionKind,
+    layout: baml_type::CallLayout,
+) -> MirFunction {
+    MirFunction {
+        arity,
+        span,
+        kind,
+        lambdas: Vec::new(),
+        synthetic: None,
+        scoped_type_params: Vec::new(),
+        layout,
+        signature: None,
+        origin: FunctionOrigin::default(),
+        body_meta: None,
+        trace_passthrough: false,
+        has_trace_hook: false,
+        inline_scopes: Vec::new(),
     }
 }
