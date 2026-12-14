@@ -525,6 +525,56 @@ impl<'db, L: BcuLookup<'db> + ?Sized> Types<'_, 'db, L> {
         both
     }
 
+    /// What `add_shown` makes of one place.
+    fn shown_at(
+        &self,
+        known: &BTreeMap<usize, Possible>,
+        shown: &BTreeMap<usize, Possible>,
+        place: usize,
+    ) -> Option<Possible> {
+        let Some(shown) = shown.get(&place) else {
+            return known.get(&place).cloned();
+        };
+        Some(match known.get(&place) {
+            Some(known) if known.is_subset(shown) => known.clone(),
+            Some(known) if !shown.is_subset(known) => self.all_both(known, shown),
+            _ => shown.clone(),
+        })
+    }
+
+    /// Where two paths meet, what one side of a test shows beyond `met`,
+    /// which holds either way: on each path, what is known there with what
+    /// the test shows added. Only the places a test names can differ from
+    /// `met`, so only those are visited.
+    fn shown_on_both(
+        &self,
+        here: &BTreeMap<usize, Possible>,
+        here_shown: &BTreeMap<usize, Possible>,
+        there: &BTreeMap<usize, Possible>,
+        there_shown: &BTreeMap<usize, Possible>,
+        met: &BTreeMap<usize, Possible>,
+    ) -> BTreeMap<usize, Possible> {
+        let places: BTreeSet<usize> = here_shown
+            .keys()
+            .chain(there_shown.keys())
+            .copied()
+            .collect();
+        let mut side = BTreeMap::new();
+        for place in places {
+            let (Some(a), Some(b)) = (
+                self.shown_at(here, here_shown, place),
+                self.shown_at(there, there_shown, place),
+            ) else {
+                continue;
+            };
+            let both = &a | &b;
+            if met.get(&place) != Some(&both) {
+                side.insert(place, both);
+            }
+        }
+        side
+    }
+
     /// Adds what is `shown` of places to what is known of them, both of
     /// which hold.
     fn add_shown(&self, known: &mut BTreeMap<usize, Possible>, shown: &BTreeMap<usize, Possible>) {
@@ -739,7 +789,8 @@ impl Known {
         }
         let possible = either(&self.possible, &other.possible);
         let mut says = BTreeMap::new();
-        for local in self.says.keys().chain(other.says.keys()) {
+        let locals: BTreeSet<&Local> = self.says.keys().chain(other.says.keys()).collect();
+        for local in locals {
             let met = match (self.says.get(local), other.says.get(local)) {
                 (Some(Says::KindOf(here)), Some(Says::KindOf(there))) => Says::KindOf(here & there),
                 (Some(Says::VariantOf(here)), Some(Says::VariantOf(there))) => {
@@ -749,6 +800,32 @@ impl Known {
                     Says::LengthOf(here & there)
                 }
                 (here @ (None | Some(Says::When(_))), there @ (None | Some(Says::When(_)))) => {
+                    // What a side shows: `None` where the local never is
+                    // it, else the places it narrows (none without a test).
+                    static NOTHING: BTreeMap<usize, Possible> = BTreeMap::new();
+                    fn shown(says: Option<&Says>, at: usize) -> Option<&BTreeMap<usize, Possible>> {
+                        match says {
+                            Some(Says::When(sides)) => sides[at].as_ref(),
+                            _ => Some(&NOTHING),
+                        }
+                    }
+                    let fast = [0, 1].map(|at| match (shown(here, at), shown(there, at)) {
+                        (Some(here_shown), Some(there_shown)) => Some(types.shown_on_both(
+                            &self.possible,
+                            here_shown,
+                            &other.possible,
+                            there_shown,
+                            &possible,
+                        )),
+                        _ => None,
+                    });
+                    if let [Some(false_side), Some(true_side)] = fast {
+                        if false_side.is_empty() && true_side.is_empty() {
+                            continue;
+                        }
+                        says.insert(*local, Says::When([Some(false_side), Some(true_side)]));
+                        continue;
+                    }
                     let side = |known: &Self, says: Option<&Says>, side: usize| match says {
                         Some(Says::When(sides)) => sides[side].as_ref().map(|says| {
                             let mut possible = known.possible.clone();
@@ -1279,6 +1356,116 @@ fn scoped_params(body: &MirFunctionBody) -> HashMap<u32, ParamTy> {
 
 /// The `narrow`s of `body` that no test before them proves, and the
 /// `narrow_bind`s whose test does not show the type they bind.
+/// The places of `bound` whose value can reach a `narrow`: those a copy,
+/// a binding or a tuple slot joins to a narrowed one. What a test shows of
+/// any other place proves no `narrow`, and tracking it is what makes large
+/// bodies slow: their state grows with every tested place, and every join
+/// of paths merges all of it.
+fn reaching_narrows<'p>(
+    body: &'p MirFunctionBody,
+    bound: &'p [Place],
+) -> std::collections::HashSet<&'p Place> {
+    fn find(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    fn id<'p>(
+        place: &'p Place,
+        ids: &mut HashMap<&'p Place, usize>,
+        parent: &mut Vec<usize>,
+    ) -> usize {
+        *ids.entry(place).or_insert_with(|| {
+            parent.push(parent.len());
+            parent.len() - 1
+        })
+    }
+    let mut ids: HashMap<&Place, usize> = HashMap::new();
+    let mut parent: Vec<usize> = Vec::new();
+    let union = |a: &'p Place,
+                 b: &'p Place,
+                 ids: &mut HashMap<&'p Place, usize>,
+                 parent: &mut Vec<usize>| {
+        let (a, b) = (id(a, ids, parent), id(b, ids, parent));
+        let (a, b) = (find(parent, a), find(parent, b));
+        parent[a] = b;
+    };
+    let mut narrowed: Vec<&Place> = Vec::new();
+    for block in &body.blocks {
+        for statement in &block.statements {
+            let StatementKind::Assign { destination, value } = &statement.kind else {
+                continue;
+            };
+            match value {
+                Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+                    if let Some(source) = read(operand) {
+                        union(destination, source, &mut ids, &mut parent);
+                        if matches!(value, Rvalue::Narrow(_)) {
+                            narrowed.push(source);
+                        }
+                    }
+                }
+                // A length, tag or variant says what its place holds once
+                // compared, and a comparison reads what the other side is.
+                Rvalue::Len(place) | Rvalue::TypeTag(place) | Rvalue::Discriminant(place) => {
+                    union(destination, place, &mut ids, &mut parent);
+                }
+                Rvalue::BinaryOp { left, right, .. } => {
+                    if let (Some(left), Some(right)) = (read(left), read(right)) {
+                        union(left, right, &mut ids, &mut parent);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if let Some(Terminator::NarrowBind { source, .. }) = &block.terminator
+            && let Some(source) = read(source)
+        {
+            narrowed.push(source);
+        }
+    }
+    // A bound destination of a `NarrowBind` is a local the walk joins to its
+    // source.
+    for block in &body.blocks {
+        if let Some(Terminator::NarrowBind {
+            source,
+            destination,
+            ..
+        }) = &block.terminator
+            && let Some(source) = read(source)
+        {
+            let destination = bound
+                .iter()
+                .find(|place| **place == Place::Local(*destination));
+            if let Some(destination) = destination {
+                union(destination, source, &mut ids, &mut parent);
+            }
+        }
+    }
+    // A slot and the tuple it is in narrow each other.
+    let mut pending: Vec<&Place> = bound.iter().chain(narrowed.iter().copied()).collect();
+    while let Some(place) = pending.pop() {
+        if let Place::Field { base, .. } = place {
+            union(place, base, &mut ids, &mut parent);
+            pending.push(base);
+        }
+    }
+    let roots: std::collections::HashSet<usize> = narrowed
+        .iter()
+        .filter_map(|place| ids.get(place).copied())
+        .map(|at| find(&mut parent, at))
+        .collect();
+    bound
+        .iter()
+        .filter(|place| {
+            ids.get(place)
+                .is_some_and(|&at| roots.contains(&find(&mut parent, at)))
+        })
+        .collect()
+}
+
 pub(super) fn unproven<'db>(
     lookup: &(impl BcuLookup<'db> + ?Sized),
     facts: &Facts<'db>,
@@ -1409,7 +1596,11 @@ pub(super) fn unproven<'db>(
         .into_iter()
         .filter_map(|(local, only)| only.is_none().then_some(local))
         .collect();
+    let reaching = reaching_narrows(body, &bound);
     for place in &bound {
+        if !reaching.contains(place) {
+            continue;
+        }
         // Another task can write any other place.
         let is_own = match place {
             Place::Local(_) => true,
@@ -1814,5 +2005,58 @@ mod tests {
         ] {
             assert_eq!(unproven(blocks), 1, "{why}");
         }
+    }
+
+    /// A body with many tests of values that never reach its one `narrow`,
+    /// inside a loop, as generated code has: one dispatch loop over every
+    /// block. Tracking those values made each join of paths cost the
+    /// product of the tests and the places, which took minutes.
+    #[test]
+    fn tests_that_reach_no_narrow_stay_cheap() {
+        use std::fmt::Write as _;
+
+        const TESTS: usize = 300;
+        let mut locals = String::new();
+        let mut blocks = String::new();
+        for i in 0..TESTS {
+            let (copy, test) = (6 + 2 * i, 7 + 2 * i);
+            writeln!(
+                locals,
+                "let _{copy}: int | string | null\nlet _{test}: bool"
+            )
+            .unwrap();
+            // Each value is named in two blocks, so the walk carries it.
+            let (copied, tested, next) = (2 * i + 1, 2 * i + 2, 2 * i + 3);
+            write!(
+                blocks,
+                "bb{copied}: {{ _{copy} = copy _2; goto -> bb{tested}; }}\n\
+                 bb{tested}: {{ _{test} = is_type(copy _{copy}, string); \
+                 branch copy _{test} -> [bb{next}, bb{next}]; }}\n"
+            )
+            .unwrap();
+        }
+        let (back, test, narrow, other) =
+            (2 * TESTS + 1, 2 * TESTS + 2, 2 * TESTS + 3, 2 * TESTS + 4);
+        let source = format!(
+            "fn f(a: int | string | null) -> int {{
+                let _0: int
+                let _1: int | string | null
+                let _2: int | string | null
+                let _3: bool
+                let _4: bool
+                let _5: int
+                {locals}
+                bb0: {{ goto -> bb1; }}
+                {blocks}
+                bb{back}: {{ branch copy _3 -> [bb1, bb{test}]; }}
+                bb{test}: {{ _4 = is_type(copy _1, int); branch copy _4 -> [bb{narrow}, bb{other}]; }}
+                bb{narrow}: {{ _5 = narrow copy _1; _0 = copy _5; return; }}
+                bb{other}: {{ _0 = const 0_i64; return; }}
+            }}"
+        );
+        let body = crate::parse::parse_pretty_function(&source).expect("a well-formed body");
+        let mut function = as_function(&body);
+        function.arity = 3;
+        assert_eq!(judge_function(&function, Rule::UntestedNarrow), (0, false));
     }
 }
