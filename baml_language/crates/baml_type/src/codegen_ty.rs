@@ -16,7 +16,12 @@ impl CodegenTy {
         match self {
             Self::Literal(literal, _) => Self::Literal(literal, Freshness::Regular),
             Self::Union(members) => canonical_union(members),
-            other => other.map_children(&mut |child| child.clone().canonicalize()),
+            mut other => {
+                other.visit_children_mut(&mut |child| {
+                    *child = std::mem::replace(child, Self::Never).canonicalize();
+                });
+                other
+            }
         }
     }
 }
