@@ -1429,6 +1429,7 @@ impl<'a> ReachState<'a> {
             "std_ws" => |ns, name| ns == ["ws"] || (ns == ["time"] && name == "Duration"),
             "std_fs" => |ns, _| ns == ["fs"],
             "std_sap" => |ns, _| ns == ["sap"],
+            "std_url" => |ns, _| ns == ["url"],
             "std_json" => return self.enqueue_json_errors(),
             _ => return,
         };

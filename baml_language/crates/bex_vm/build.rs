@@ -9,9 +9,16 @@ fn main() {
         ("reflect", "reflectfunctions_generated.rs"),
         ("trace", "tracefunctions_generated.rs"),
     ] {
-        let (vm_builtins, _io_builtins, class_defs) =
+        let (mut vm_builtins, _io_builtins, mut class_defs) =
             baml_builtins2_codegen::extract_native_builtins_for(package)
                 .unwrap_or_else(|e| panic!("{e}"));
+        if package == "baml" {
+            // Native-only stdlib namespaces (implemented exclusively in `std_*`
+            // crates for the `bex2` / Cranelift runtime) are not wired into the
+            // legacy VM.
+            vm_builtins.retain(|b| !b.path.starts_with("baml.url."));
+            class_defs.retain(|c| c.namespace_prefix != "baml.url");
+        }
         let code =
             baml_builtins2_codegen::generate_native_trait_for(package, &vm_builtins, &class_defs);
         std::fs::write(format!("{out_dir}/{file}"), code).unwrap();

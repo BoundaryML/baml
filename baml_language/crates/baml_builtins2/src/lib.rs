@@ -212,6 +212,7 @@ pub const ALL: &[BuiltinFile] = &[
     builtin!("baml", "ns_csv/csv.baml"),
     builtin!("baml", "ns_sap/sap.baml"),
     builtin!("baml", "ns_ws/ws.baml"),
+    builtin!("baml", "ns_url/url.baml"),
     builtin!("baml", "ns_iter/iter.baml"),
     builtin!("baml", "ns_future/future.baml"),
     builtin!("baml", "ns_spawn/spawn.baml"),

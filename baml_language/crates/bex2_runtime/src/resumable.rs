@@ -959,6 +959,28 @@ impl FormatDriver {
                             });
                         }
                     }
+                    Some(ObjectLayout::RustInstance) => {
+                        let inst = unsafe {
+                            ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                                value_as_raw_ptr(val).cast(),
+                            ))
+                        };
+                        let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+                        self.active.push(r_val);
+                        if !skip_hook
+                            && let Some(to_str_fn) =
+                                lookup_class_hook(w, cls_ref, HookKind::ToString)
+                        {
+                            self.frames.push(FormatFrame::AfterToStringHook);
+                            return DriverStep::Call(HookCall::one_arg(
+                                to_str_fn.cast::<c_void>(),
+                                r_val,
+                            ));
+                        }
+                        self.buf.push_str(cls_ref.name());
+                        self.budget.bytes = self.budget.bytes.saturating_sub(cls_ref.name().len());
+                        self.active.pop();
+                    }
                     _ => unreachable!("format_value_depth handles all non-container layouts"),
                 }
                 continue;
@@ -3952,6 +3974,24 @@ impl JsonEncodeDriver {
                     out: Vec::new(),
                 });
             }
+            Some(ObjectLayout::RustInstance) => {
+                let raw = value_as_raw_ptr(val);
+                let inst = unsafe {
+                    ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
+                };
+                let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+                if !task.opts.skip_top_custom_hook
+                    && let Some(to_json_fn) = lookup_class_hook(w, cls_ref, HookKind::ToJson)
+                {
+                    self.frames.push(EncodeFrame::AfterToJsonHook);
+                    return Some(HookCall::one_arg(to_json_fn.cast::<c_void>(), task.r_val));
+                }
+                let cname = cls_ref.name().to_string();
+                self.pending_res = Some(Err(SerializeErr::new(
+                    "unserializable",
+                    format!("cannot serialize native class `{cname}` to JSON"),
+                )));
+            }
             _ => unreachable!("value_to_json_node_depth_fast handles all other layouts"),
         }
         None
@@ -4455,22 +4495,35 @@ pub unsafe extern "C" fn baml_rt_value_to_string_start(
     let val = w.get_root(r_val);
     w.pop_roots_to(mark);
     // Single-step tail call when top-level `val` has `$hook.to_string`!
-    if unsafe { value_layout(val) } == Some(ObjectLayout::Instance) {
-        let inst = unsafe {
-            ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
-                value_as_raw_ptr(val).cast(),
-            ))
-        };
-        let cls_ref = unsafe { inst.as_ref().class().as_ref() };
-        if let Some(to_str_fn) = lookup_class_hook(w, cls_ref, HookKind::ToString) {
-            return step.write_tail_call(
-                to_str_fn.cast::<c_void>(),
-                [val, Value::NULL],
-                1,
-                Value::NULL,
-                0,
-            );
+    let top_cls_ref = match unsafe { value_layout(val) } {
+        Some(ObjectLayout::Instance) => {
+            let inst = unsafe {
+                ThinPtr::<InstanceObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            Some(unsafe { inst.as_ref().class().as_ref() })
         }
+        Some(ObjectLayout::RustInstance) => {
+            let inst = unsafe {
+                ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(
+                    value_as_raw_ptr(val).cast(),
+                ))
+            };
+            Some(unsafe { inst.as_ref().class().as_ref() })
+        }
+        _ => None,
+    };
+    if let Some(cls_ref) = top_cls_ref
+        && let Some(to_str_fn) = lookup_class_hook(w, cls_ref, HookKind::ToString)
+    {
+        return step.write_tail_call(
+            to_str_fn.cast::<c_void>(),
+            [val, Value::NULL],
+            1,
+            Value::NULL,
+            0,
+        );
     }
     start_with_1_root(
         w,

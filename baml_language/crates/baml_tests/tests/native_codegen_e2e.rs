@@ -288,6 +288,7 @@ fn std_crates_match_baml_stdlib_bcu() {
         "std_sys",
         "std_time",
         "std_toml",
+        "std_url",
         "std_ws",
         "std_yaml",
     ]
@@ -297,7 +298,7 @@ fn std_crates_match_baml_stdlib_bcu() {
     let actual_crates: BTreeSet<String> = bundle.crates.keys().cloned().collect();
     assert_eq!(
         actual_crates, expected_crates,
-        "every stdlib rust item must target one of the 20 std_* crates (or baml_runtime)"
+        "every stdlib rust item must target one of the 21 std_* crates (or baml_runtime)"
     );
 
     let crates_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -435,31 +435,41 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                             name: function.name(),
                         });
                     };
-                    // Only VM-owned packages resolve here; keyed functions
-                    // from other stdlib packages (assert, testing, …) stay
-                    // unresolved for a future implementation to wire up.
-                    let owner = VM_NATIVE_PACKAGES
-                        .iter()
-                        .find(|(prefix, _)| key.starts_with(prefix))
-                        .map(|(_, resolve)| resolve);
-                    match owner {
-                        Some(resolve) => match resolve(key) {
-                            Some(native_function) => bex_vm_types::FunctionKind::Native(
-                                native_function as *const (),
-                                resolve(&format!("{key}$local")).map(|local| local as *const ()),
-                            ),
-                            // A VM-owned key with no native is a build error,
-                            // not a deferral: the package's generated trait
-                            // requires an implementation for every
-                            // `rust function` it declares. Report the KEY —
-                            // it is what the generated dispatch matched on.
-                            None => {
-                                return Err(VmInternalError::MissingNativeFunction {
-                                    name: key.to_string(),
-                                });
-                            }
-                        },
-                        None => bex_vm_types::FunctionKind::NativeUnresolved,
+                    // Native-only stdlib namespaces (implemented exclusively in
+                    // `std_*` crates for the `bex2` / Cranelift runtime) stay
+                    // `NativeUnresolved` on the legacy VM so programs referencing
+                    // their types (e.g. `baml.http.fetch`'s `string | baml.url.Url`)
+                    // still load cleanly and only fail if invoked on the legacy VM.
+                    if key.starts_with("baml.url.") {
+                        bex_vm_types::FunctionKind::NativeUnresolved
+                    } else {
+                        // Only VM-owned packages resolve here; keyed functions
+                        // from other stdlib packages (assert, testing, …) stay
+                        // unresolved for a future implementation to wire up.
+                        let owner = VM_NATIVE_PACKAGES
+                            .iter()
+                            .find(|(prefix, _)| key.starts_with(prefix))
+                            .map(|(_, resolve)| resolve);
+                        match owner {
+                            Some(resolve) => match resolve(key) {
+                                Some(native_function) => bex_vm_types::FunctionKind::Native(
+                                    native_function as *const (),
+                                    resolve(&format!("{key}$local"))
+                                        .map(|local| local as *const ()),
+                                ),
+                                // A VM-owned key with no native is a build error,
+                                // not a deferral: the package's generated trait
+                                // requires an implementation for every
+                                // `rust function` it declares. Report the KEY —
+                                // it is what the generated dispatch matched on.
+                                None => {
+                                    return Err(VmInternalError::MissingNativeFunction {
+                                        name: key.to_string(),
+                                    });
+                                }
+                            },
+                            None => bex_vm_types::FunctionKind::NativeUnresolved,
+                        }
                     }
                 }
                 bex_vm_types::FunctionKind::Native(ptr, local) => {

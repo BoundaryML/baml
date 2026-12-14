@@ -62,11 +62,18 @@ class CloseEvent {
 /// - `baml.errors.Io` if the connection or the opening handshake fails.
 /// - `baml.errors.Timeout` if neither completes within `timeout`.
 function connect(
-    url: string,
+    url: string | root.url.Url,
     headers: map<string, string>,
     timeout: root.time.Duration = root.time.Duration.from_seconds(30),
 ) -> WebSocket throws root.errors.Io | root.errors.Timeout {
-    _connect(url, headers, timeout.to_nanoseconds())
+    let raw_url = match (url) {
+        let s: string => s,
+        _ => {
+            let erased: unknown = url;
+            string.from<unknown>(erased)
+        },
+    };
+    _connect(raw_url, headers, timeout.to_nanoseconds())
 }
 
 //baml:effects Net

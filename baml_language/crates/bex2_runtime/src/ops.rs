@@ -1205,6 +1205,9 @@ pub(crate) unsafe fn format_value_depth(
             };
             let inst_ref = unsafe { inst.as_ref() };
             let cls_ref = unsafe { inst_ref.class().as_ref() };
+            if !skip_top_hook && lookup_class_hook(worker, cls_ref, HookKind::ToString).is_some() {
+                return Err(NeedsResumable);
+            }
             Ok(take_format_leaf(depth, budget, cls_ref.name().to_string()))
         }
         ObjectLayout::Instance => {
