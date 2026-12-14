@@ -24,7 +24,7 @@ use baml_bcu::{
     },
 };
 use baml_mir_linker::LinkedMirProgram;
-use baml_type::typetag;
+use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
     BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
@@ -3930,6 +3930,15 @@ impl<'a> FuncLowerer<'a, '_> {
                     ns.has_tag(vh, tag)
                 }));
             }
+        }
+        // A value is of the literal type `"s"` exactly when it is a string
+        // equal to `s` (literal types are equal by value; the runtime's test
+        // realizes the value's string as a literal type and compares the two).
+        // `baml_rt_string_eq` answers that without allocating, and false for
+        // a value that is not a string.
+        if let TypeTest::Template(TyTemplate::Literal(Literal::String(s), _)) = test {
+            let lit = self.load_string_val(s);
+            return Ok(self.call_rt(|r| &r.string_eq, &[RtArg::Val(val), RtArg::Val(lit)]));
         }
         let ty_arg = match test {
             TypeTest::Class { class, args } => {
