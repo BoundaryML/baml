@@ -436,9 +436,11 @@ func callWithTypeArgs(ctx context.Context, function string, args map[string]Inpu
 	transaction.commit()
 	cancelTransaction.commit()
 
-	payload, err := waitForCallResult(waitContext, call.result)
+	payload, received, err := waitForCallResult(waitContext, call.result)
 	if err != nil {
-		pendingCalls.Delete(callbackID)
+		if !received {
+			abandonPendingCall(callbackID, call)
+		}
 		nativeCancel(engineCallID)
 		return Value{}, err
 	}
@@ -490,16 +492,22 @@ func callHandle(ctx context.Context, handleKey uint64, args map[string]Input, co
 	transaction.commit()
 	cancelTransaction.commit()
 
-	payload, err := waitForCallResult(ctx, call.result)
+	payload, received, err := waitForCallResult(ctx, call.result)
 	if err != nil {
-		pendingCalls.Delete(callbackID)
+		if !received {
+			abandonPendingCall(callbackID, call)
+		}
 		nativeCancel(engineCallID)
 		return Value{}, err
 	}
 	return decodeResult(payload)
 }
 
-func waitForCallResult(ctx context.Context, result <-chan []byte) ([]byte, error) {
+// waitForCallResult waits for a call's result or for ctx to end. received
+// reports whether the result was taken from the channel. A result taken
+// alongside a context error is released here, since the caller never decodes
+// it.
+func waitForCallResult(ctx context.Context, result <-chan []byte) (payload []byte, received bool, err error) {
 	select {
 	case payload := <-result:
 		// Cancellation is part of the public Go API contract. If the native
@@ -507,18 +515,52 @@ func waitForCallResult(ctx context.Context, result <-chan []byte) ([]byte, error
 		// error instead of nondeterministically exposing the runtime's
 		// cancellation panic envelope.
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			releaseAbandonedResult(payload)
+			return nil, true, err
 		}
 		// The runtime and Go timer can observe the same deadline in different
 		// orders. Once the caller deadline has elapsed, wait for its timer to
 		// publish the exact context error instead of exposing a native panic.
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) && ctx.Done() != nil {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			releaseAbandonedResult(payload)
+			return nil, true, ctx.Err()
 		}
-		return payload, nil
+		return payload, true, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
+	}
+}
+
+// abandonPendingCall withdraws a call whose caller stopped waiting before
+// its result arrived. If the result callback has already claimed the call,
+// it sends exactly one result, which is released here. Otherwise the callback
+// finds no pending call and releases the result itself.
+//
+// A result can hold handles to engine values and to Go host values, such as
+// a HostCallable's late error. Dropping it without releasing them pins those
+// values for the life of the process.
+func abandonPendingCall(callbackID uint32, call *pendingCall) {
+	if _, pending := pendingCalls.LoadAndDelete(callbackID); pending {
+		return
+	}
+	releaseAbandonedResult(<-call.result)
+}
+
+// releaseAbandonedResult gives back the engine references held by a result
+// that nobody will decode.
+func releaseAbandonedResult(payload []byte) {
+	result := &cffi.BamlOutboundResult{}
+	if proto.Unmarshal(payload, result) != nil {
+		return
+	}
+	switch item := result.Result.(type) {
+	case *cffi.BamlOutboundResult_Ok:
+		releaseOutboundHandles(item.Ok)
+	case *cffi.BamlOutboundResult_Error:
+		releaseOutboundHandles(item.Error.GetValue())
+	case *cffi.BamlOutboundResult_Panic:
+		releaseOutboundHandles(item.Panic.GetValue())
 	}
 }
 

@@ -143,14 +143,10 @@ impl HookStepOut {
     /// Populates `self` as a completed step returning `result` and returns [`HOOK_STEP_DONE`].
     #[inline]
     pub fn write_done(&mut self, result: Value) -> u8 {
-        self.state_or_result = result;
-        self.roots = Value::NULL;
-        self.fn_ptr = ptr::null();
-        self.argc = 0;
-        self.args = [Value::NULL; 2];
-        self.type_arg_count = 0;
-        self.pad = 0;
-        self.type_args_arr = Value::NULL;
+        *self = Self {
+            state_or_result: result,
+            ..Self::ZERO
+        };
         HOOK_STEP_DONE
     }
 
@@ -164,14 +160,15 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        self.state_or_result = Value::NULL;
-        self.roots = Value::NULL;
-        self.fn_ptr = fn_ptr;
-        self.argc = argc as u64;
-        self.args = args;
-        self.type_arg_count = type_arg_count as u64;
-        self.pad = 0;
-        self.type_args_arr = type_args_arr;
+        self.write_call(
+            Value::NULL,
+            Value::NULL,
+            fn_ptr,
+            args,
+            argc,
+            type_args_arr,
+            type_arg_count,
+        );
         HOOK_STEP_TAIL_CALL
     }
 
@@ -188,14 +185,16 @@ impl HookStepOut {
         type_args_arr: Value,
         type_arg_count: usize,
     ) -> u8 {
-        self.state_or_result = state;
-        self.roots = roots;
-        self.fn_ptr = fn_ptr;
-        self.argc = argc as u64;
-        self.args = args;
-        self.type_arg_count = type_arg_count as u64;
-        self.pad = 0;
-        self.type_args_arr = type_args_arr;
+        *self = Self {
+            state_or_result: state,
+            roots,
+            fn_ptr,
+            argc: argc as u64,
+            args,
+            type_arg_count: type_arg_count as u64,
+            pad: 0,
+            type_args_arr,
+        };
         HOOK_STEP_CALL
     }
 }
@@ -645,116 +644,6 @@ pub struct UnwindTable {
 // SAFETY: unwind tables live in read-only static memory.
 unsafe impl Sync for UnwindTable {}
 
-// ============================================================================
-// Pinned Export / Pack / Unwind Table Offsets
-// ============================================================================
-
-pub const EXPORTED_PARAM_NAME_PTR_OFFSET: usize = offset_of!(ExportedParam, name_ptr);
-pub const EXPORTED_PARAM_NAME_LEN_OFFSET: usize = offset_of!(ExportedParam, name_len);
-pub const EXPORTED_PARAM_TY_OFFSET: usize = offset_of!(ExportedParam, ty);
-pub const EXPORTED_PARAM_HAS_DEFAULT_OFFSET: usize = offset_of!(ExportedParam, has_default);
-pub const EXPORTED_PARAM_SIZE: usize = size_of::<ExportedParam>();
-
-const _: () = assert!(EXPORTED_PARAM_NAME_PTR_OFFSET == 0);
-const _: () = assert!(EXPORTED_PARAM_NAME_LEN_OFFSET == 8);
-const _: () = assert!(EXPORTED_PARAM_TY_OFFSET == 16);
-const _: () = assert!(EXPORTED_PARAM_HAS_DEFAULT_OFFSET == 24);
-const _: () = assert!(EXPORTED_PARAM_SIZE == 32);
-
-pub const EXPORTED_FUNC_NAME_PTR_OFFSET: usize = offset_of!(ExportedFunc, name_ptr);
-pub const EXPORTED_FUNC_NAME_LEN_OFFSET: usize = offset_of!(ExportedFunc, name_len);
-pub const EXPORTED_FUNC_DOC_PTR_OFFSET: usize = offset_of!(ExportedFunc, doc_ptr);
-pub const EXPORTED_FUNC_DOC_LEN_OFFSET: usize = offset_of!(ExportedFunc, doc_len);
-pub const EXPORTED_FUNC_TRAMPOLINE_OFFSET: usize = offset_of!(ExportedFunc, trampoline);
-pub const EXPORTED_FUNC_PARAMS_PTR_OFFSET: usize = offset_of!(ExportedFunc, params_ptr);
-pub const EXPORTED_FUNC_PARAM_COUNT_OFFSET: usize = offset_of!(ExportedFunc, param_count);
-pub const EXPORTED_FUNC_RETURN_TY_OFFSET: usize = offset_of!(ExportedFunc, return_ty);
-pub const EXPORTED_FUNC_SIZE: usize = size_of::<ExportedFunc>();
-
-const _: () = assert!(EXPORTED_FUNC_NAME_PTR_OFFSET == 0);
-const _: () = assert!(EXPORTED_FUNC_NAME_LEN_OFFSET == 8);
-const _: () = assert!(EXPORTED_FUNC_DOC_PTR_OFFSET == 16);
-const _: () = assert!(EXPORTED_FUNC_DOC_LEN_OFFSET == 24);
-const _: () = assert!(EXPORTED_FUNC_TRAMPOLINE_OFFSET == 32);
-const _: () = assert!(EXPORTED_FUNC_PARAMS_PTR_OFFSET == 40);
-const _: () = assert!(EXPORTED_FUNC_PARAM_COUNT_OFFSET == 48);
-const _: () = assert!(EXPORTED_FUNC_RETURN_TY_OFFSET == 56);
-const _: () = assert!(EXPORTED_FUNC_SIZE == 64);
-
-pub const EXPORTED_TYPE_NAME_PTR_OFFSET: usize = offset_of!(ExportedType, name_ptr);
-pub const EXPORTED_TYPE_NAME_LEN_OFFSET: usize = offset_of!(ExportedType, name_len);
-pub const EXPORTED_TYPE_TY_OFFSET: usize = offset_of!(ExportedType, ty);
-pub const EXPORTED_TYPE_SIZE: usize = size_of::<ExportedType>();
-
-const _: () = assert!(EXPORTED_TYPE_NAME_PTR_OFFSET == 0);
-const _: () = assert!(EXPORTED_TYPE_NAME_LEN_OFFSET == 8);
-const _: () = assert!(EXPORTED_TYPE_TY_OFFSET == 16);
-const _: () = assert!(EXPORTED_TYPE_SIZE == 24);
-
-pub const EXPORTED_GLOBAL_NAME_PTR_OFFSET: usize = offset_of!(ExportedGlobal, name_ptr);
-pub const EXPORTED_GLOBAL_NAME_LEN_OFFSET: usize = offset_of!(ExportedGlobal, name_len);
-pub const EXPORTED_GLOBAL_SLOT_INDEX_OFFSET: usize = offset_of!(ExportedGlobal, slot_index);
-pub const EXPORTED_GLOBAL_TY_OFFSET: usize = offset_of!(ExportedGlobal, ty);
-pub const EXPORTED_GLOBAL_SIZE: usize = size_of::<ExportedGlobal>();
-
-const _: () = assert!(EXPORTED_GLOBAL_NAME_PTR_OFFSET == 0);
-const _: () = assert!(EXPORTED_GLOBAL_NAME_LEN_OFFSET == 8);
-const _: () = assert!(EXPORTED_GLOBAL_SLOT_INDEX_OFFSET == 16);
-const _: () = assert!(EXPORTED_GLOBAL_TY_OFFSET == 24);
-const _: () = assert!(EXPORTED_GLOBAL_SIZE == 32);
-
-pub const EXPORT_TABLE_VERSION_OFFSET: usize = offset_of!(ExportTable, version);
-pub const EXPORT_TABLE_FUNCS_PTR_OFFSET: usize = offset_of!(ExportTable, funcs_ptr);
-pub const EXPORT_TABLE_FUNC_COUNT_OFFSET: usize = offset_of!(ExportTable, func_count);
-pub const EXPORT_TABLE_TYPES_PTR_OFFSET: usize = offset_of!(ExportTable, types_ptr);
-pub const EXPORT_TABLE_TYPE_COUNT_OFFSET: usize = offset_of!(ExportTable, type_count);
-pub const EXPORT_TABLE_GLOBALS_PTR_OFFSET: usize = offset_of!(ExportTable, globals_ptr);
-pub const EXPORT_TABLE_GLOBAL_COUNT_OFFSET: usize = offset_of!(ExportTable, global_count);
-pub const EXPORT_TABLE_SIZE: usize = size_of::<ExportTable>();
-
-const _: () = assert!(EXPORT_TABLE_VERSION_OFFSET == 0);
-const _: () = assert!(EXPORT_TABLE_FUNCS_PTR_OFFSET == 8);
-const _: () = assert!(EXPORT_TABLE_FUNC_COUNT_OFFSET == 16);
-const _: () = assert!(EXPORT_TABLE_TYPES_PTR_OFFSET == 24);
-const _: () = assert!(EXPORT_TABLE_TYPE_COUNT_OFFSET == 32);
-const _: () = assert!(EXPORT_TABLE_GLOBALS_PTR_OFFSET == 40);
-const _: () = assert!(EXPORT_TABLE_GLOBAL_COUNT_OFFSET == 48);
-const _: () = assert!(EXPORT_TABLE_SIZE == 56);
-
-pub const PACK_TARGET_SUBCOMMAND_PTR_OFFSET: usize = offset_of!(PackTarget, subcommand_ptr);
-pub const PACK_TARGET_SUBCOMMAND_LEN_OFFSET: usize = offset_of!(PackTarget, subcommand_len);
-pub const PACK_TARGET_FUNC_INDEX_OFFSET: usize = offset_of!(PackTarget, func_index);
-pub const PACK_TARGET_SIZE: usize = size_of::<PackTarget>();
-
-const _: () = assert!(PACK_TARGET_SUBCOMMAND_PTR_OFFSET == 0);
-const _: () = assert!(PACK_TARGET_SUBCOMMAND_LEN_OFFSET == 8);
-const _: () = assert!(PACK_TARGET_FUNC_INDEX_OFFSET == 16);
-const _: () = assert!(PACK_TARGET_SIZE == 24);
-
-pub const PACK_DISPATCH_MODE_OFFSET: usize = offset_of!(PackDispatch, mode);
-pub const PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET: usize = offset_of!(PackDispatch, program_name_ptr);
-pub const PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET: usize = offset_of!(PackDispatch, program_name_len);
-pub const PACK_DISPATCH_TARGETS_PTR_OFFSET: usize = offset_of!(PackDispatch, targets_ptr);
-pub const PACK_DISPATCH_TARGET_COUNT_OFFSET: usize = offset_of!(PackDispatch, target_count);
-pub const PACK_DISPATCH_SIZE: usize = size_of::<PackDispatch>();
-
-const _: () = assert!(PACK_DISPATCH_MODE_OFFSET == 0);
-const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_PTR_OFFSET == 8);
-const _: () = assert!(PACK_DISPATCH_PROGRAM_NAME_LEN_OFFSET == 16);
-const _: () = assert!(PACK_DISPATCH_TARGETS_PTR_OFFSET == 24);
-const _: () = assert!(PACK_DISPATCH_TARGET_COUNT_OFFSET == 32);
-const _: () = assert!(PACK_DISPATCH_SIZE == 40);
-
-pub const UNWIND_ENTRY_CALL_RET_PC_OFFSET: usize = offset_of!(UnwindEntry, call_ret_pc);
-pub const UNWIND_ENTRY_HANDLER_PC_OFFSET: usize = offset_of!(UnwindEntry, handler_pc);
-pub const UNWIND_ENTRY_SIZE: usize = size_of::<UnwindEntry>();
-
-const _: () = assert!(UNWIND_ENTRY_CALL_RET_PC_OFFSET == 0);
-const _: () = assert!(UNWIND_ENTRY_HANDLER_PC_OFFSET == 8);
-const _: () = assert!(UNWIND_ENTRY_SIZE == 16);
-
-pub const UNWIND_TABLE_ENTRIES_PTR_OFFSET: usize = offset_of!(UnwindTable, entries_ptr);
-pub const UNWIND_TABLE_ENTRY_COUNT_OFFSET: usize = offset_of!(UnwindTable, entry_count);
 /// Binary arithmetic / bitwise operator tag shared between `baml_cranelift`
 /// and `bex2_runtime` (`baml_rt_bigint_binop` & `dispatch_binary_op_fast`).
 #[repr(u8)]
@@ -791,9 +680,3 @@ impl BigintOp {
         }
     }
 }
-
-pub const UNWIND_TABLE_SIZE: usize = size_of::<UnwindTable>();
-
-const _: () = assert!(UNWIND_TABLE_ENTRIES_PTR_OFFSET == 0);
-const _: () = assert!(UNWIND_TABLE_ENTRY_COUNT_OFFSET == 8);
-const _: () = assert!(UNWIND_TABLE_SIZE == 16);
