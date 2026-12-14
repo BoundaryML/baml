@@ -15,16 +15,15 @@
 use std::sync::Arc;
 
 use baml_base::{Dependency, Name, SourceRoot, SourceRootKind};
-use baml_bcu::{BcuMeta, BcuModule};
+use baml_bcu::BcuModule;
 use baml_compiler_diagnostics::Severity;
 use baml_compiler2_emit::{OptLevel, emit_linked_program};
-use baml_compiler2_hir::package::{edge_table, lang_roots, program_order, world_roots};
-use baml_compiler2_hir_ty::{package_interface::export_interface, render::Viewpoint};
+use baml_compiler2_hir_ty::package_interface::export_interface;
 use baml_compiler2_mir::lower_package_local;
 use baml_db::{
     CheckedWorld, NoCache, ProjectDatabase, SourceRootSpec, collect_compiler2_diagnostics,
 };
-use baml_mir_linker::{MirPackageInput, PackageEdge, PackageIdx, PackageKind};
+use baml_mir_linker::{MirPackageInput, PackageIdx, PackageKind};
 use baml_tests::engine::TestDbExt;
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder};
 use bex_vm_types::{Instruction, Object, Program};
@@ -358,16 +357,6 @@ fn build_multi_package_db() -> (ProjectDatabase, SourceRoot) {
     (db, app)
 }
 
-/// Pure POD record holding raw serialized `.bmeta` / `.bcu` bytes for one
-/// package after dropping Salsa.
-struct SerializedPackage {
-    kind: PackageKind,
-    name: Name,
-    edges: Vec<PackageEdge>,
-    meta_bytes: Vec<u8>,
-    bcu_bytes: Vec<u8>,
-}
-
 async fn call_fn_args(
     engine: &Arc<BexEngine>,
     name: &str,
@@ -504,99 +493,26 @@ fn assert_expected_results(results: &[(&'static str, BexExternalValue)]) {
 /// -> `baml_compiler2_emit::emit_linked_program(Two)` -> `BexEngine` execution!
 #[tokio::test]
 async fn drop_salsa_multi_package_bcu_e2e_vm_execution() {
-    let (serialized, root_idx) = {
+    let serialized = {
         let (db, app) = build_multi_package_db();
-
-        // Collect all source-backed roots in the same deterministic order as `CheckedWorld`.
-        let mut raw_roots: Vec<SourceRoot> = Vec::new();
-        for &pkg in world_roots(&db, app) {
-            if pkg != app && pkg.files(&db).is_empty() && pkg.interface(&db).is_none() {
-                continue;
-            }
-            raw_roots.push(pkg);
-        }
-        let ordered_roots = program_order(&db, app, &raw_roots);
-        let root_to_idx: std::collections::HashMap<SourceRoot, PackageIdx> = ordered_roots
-            .iter()
-            .enumerate()
-            .map(|(i, &r)| (r, PackageIdx::new(u32::try_from(i).expect("idx fits u32"))))
-            .collect();
-        let root_idx = root_to_idx[&app];
-
-        let lang = lang_roots(&db);
-        let viewpoint = Viewpoint::user_facing(&db, app);
-
-        let mut serialized = Vec::with_capacity(ordered_roots.len());
-        for &pkg in &ordered_roots {
-            let meta = export_interface(&db, pkg);
-            let module = lower_package_local(&db, pkg, OptLevel::Zero)
-                .as_ref()
-                .unwrap_or_else(|e| panic!("O0 lowering failed: {e:?}"));
-
-            let meta_bytes = meta
-                .encode_artifact()
-                .expect("BcuMeta::encode_artifact succeeds");
-            let bcu_bytes = module
-                .encode_artifact()
-                .expect("BcuModule::encode_artifact succeeds");
-            assert!(!meta_bytes.is_empty());
-            assert!(!bcu_bytes.is_empty());
-
-            let kind = match lang.package_of(pkg) {
-                Some(language) => PackageKind::Language(language),
-                None => PackageKind::Ordinary,
-            };
-            let name = viewpoint.display_label(pkg);
-            let mut edges = Vec::new();
-            for (edge_name, target_root) in edge_table(&db, pkg) {
-                if let Some(&target) = root_to_idx.get(target_root) {
-                    edges.push(PackageEdge {
-                        name: edge_name.clone(),
-                        target,
-                    });
-                }
-            }
-
-            serialized.push(SerializedPackage {
-                kind,
-                name,
-                edges,
-                meta_bytes,
-                bcu_bytes,
-            });
-        }
-
+        let serialized = CheckedWorld::collect(&db, app)
+            .expect("world checks clean")
+            .serialize()
+            .expect("serialize the world");
         // Explicitly destroy the Salsa database before linking, optimizing, or emitting!
         drop(db);
-        (serialized, root_idx)
+        serialized
     };
+    for package in &serialized.packages {
+        assert!(!package.artifacts.bmeta.is_empty());
+        assert!(!package.artifacts.bcu.is_empty());
+    }
 
     // Everything from here on is 100% Salsa-free: raw bytes -> link -> O2 -> emit -> VM.
-    let decoded: Vec<(PackageKind, Name, Vec<PackageEdge>, BcuMeta, BcuModule)> = serialized
-        .into_iter()
-        .map(|pkg| {
-            let meta = BcuMeta::decode_artifact(&pkg.meta_bytes)
-                .expect("BcuMeta::decode_artifact succeeds");
-            let module = BcuModule::decode_artifact(&pkg.bcu_bytes)
-                .expect("BcuModule::decode_artifact succeeds");
-            (pkg.kind, pkg.name, pkg.edges, meta, module)
-        })
-        .collect();
-
-    let inputs: Vec<MirPackageInput<'_>> = decoded
-        .iter()
-        .map(
-            |(kind, display_name, edges, meta, module)| MirPackageInput {
-                display_name: display_name.clone(),
-                kind: *kind,
-                edges: edges.clone(),
-                meta,
-                module,
-            },
-        )
-        .collect();
-
-    let mut linked = baml_mir_linker::link(&inputs, root_idx).expect("MIR link succeeds");
+    let mut linked = serialized
+        .decode_and_link(OptLevel::Zero, false)
+        .expect("MIR link succeeds");
+    let root_idx = linked.root_package;
     let mut linked2 = linked.clone();
     baml_mir_linker::optimize(&mut linked, OptLevel::Two);
     baml_mir_linker::optimize(&mut linked2, OptLevel::Two);

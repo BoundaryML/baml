@@ -81,6 +81,7 @@ impl PatternOverlapEnv<'_> {
         AliasEquivCtx {
             aliases: self.aliases,
             lang: self.lang,
+            tuple_elements: crate::unify::TupleElements::StopAtDisjoint,
         }
     }
 }
