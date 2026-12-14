@@ -710,28 +710,6 @@ impl<N: Clone> TyTemplateInterface<N> {
         )
     }
 
-    /// Every template position of the constraint, for rewriting in place:
-    /// the generic arguments, then the associated-type bindings.
-    pub fn for_each_template_mut(&mut self, f: &mut impl FnMut(&mut TyTemplate<N>)) {
-        for generic in &mut self.generics {
-            f(generic);
-        }
-        for (_, binding) in &mut self.associated_types {
-            f(binding);
-        }
-    }
-
-    /// [`TyTemplate::for_each_type_arg_ref`] over every template position of
-    /// the constraint: the generic arguments, then the associated-type bindings.
-    pub fn for_each_type_arg_ref(&self, f: &mut impl FnMut(u32)) {
-        for generic in &self.generics {
-            generic.for_each_type_arg_ref(f);
-        }
-        for (_, binding) in &self.associated_types {
-            binding.for_each_type_arg_ref(f);
-        }
-    }
-
     /// Compile-time counterpart to [`Self::substitute`] (see
     /// [`TyTemplate::substitute_symbolic`]): resolve frame refs but leave
     /// unresolved positions symbolic, producing a `RuntimeInterface`.
