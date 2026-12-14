@@ -111,6 +111,29 @@ jobs:
           } >> "$GITHUB_ENV"
       - name: Build CLI and pack host
         run: ${CARGO} build --manifest-path baml_language/Cargo.toml --release --bin baml-cli --bin baml-pack-host --target "${{ matrix.target }}"
+      # `--native` builds link against the prebuilt runtime and stdlib archives
+      # (`lib/<target>/`) and build user `rust` crates against the standalone
+      # Rust SDK (`rust/`). The CLI finds both beside `bin/baml-cli`.
+      - name: Build native runtime and stdlib archives
+        env:
+          TARGET: ${{ matrix.target }}
+          # GNU targets also stage a glibc link sysroot for cross-building to
+          # them. Take it from the image that builds the release, so
+          # cross-built programs keep the toolchain's glibc floor.
+          GLIBC_IMAGE: ${{ matrix.cross_image }}
+        run: |
+          set -euo pipefail
+          # Windows `python3` may be the Store stub; manylinux keeps modern
+          # interpreters under /opt/python.
+          if [[ "$TARGET" == *windows-msvc ]]; then py=python
+          elif [[ -x /opt/python/cp312-cp312/bin/python ]]; then py=/opt/python/cp312-cp312/bin/python
+          else py=python3; fi
+          echo "BAML_PY=$py" >> "$GITHUB_ENV"
+          glibc=()
+          if [[ -n "$GLIBC_IMAGE" ]]; then glibc=(--glibc-image "$GLIBC_IMAGE"); fi
+          "$py" scripts/baml-native-toolchain build-libs --out native-staging --target "$TARGET" ${glibc[@]+"${glibc[@]}"}
+          "$py" scripts/baml-native-toolchain stage-sdk --out native-staging
+          "$py" scripts/baml-native-toolchain check native-staging --target "$TARGET"
       - name: Archive layout smoke
         env:
           TARGET: ${{ matrix.target }}
@@ -127,6 +150,9 @@ jobs:
           cp "$vsix" staging/assets/baml-vscode.vsix
           mkdir -p staging/assets/playground
           cp -R playground-dist/. staging/assets/playground/
+          cp -R native-staging/lib staging/lib
+          cp -R native-staging/rust staging/rust
+          "$BAML_PY" scripts/baml-native-toolchain check staging --target "$TARGET"
           if test -f "staging/bin/baml$suffix"; then
             exit 1
           fi

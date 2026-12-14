@@ -660,8 +660,14 @@ fn inspect_sdk_dir(dir: &Path) -> Option<ResolvedRustSdk> {
         let canonical = fs::canonicalize(dir).unwrap_or_else(|_| dir.to_path_buf());
         let channel = read_toolchain_channel(&canonical)
             .or_else(|| canonical.parent().and_then(read_toolchain_channel));
+        // One absolute path shared by every package. Per-package
+        // `generated/.sdk` symlinks would give Cargo a different path to the
+        // same SDK crates for each package an umbrella build links, which it
+        // rejects as a lockfile collision. `generated/` is rebuilt on every
+        // sync and `Cargo.lock` records no paths, so nothing machine-specific
+        // is committed.
         return Some(ResolvedRustSdk {
-            runtime_dep: RuntimeDepSpec::SdkSymlink(canonical),
+            runtime_dep: RuntimeDepSpec::Path(canonical.join("baml_native_rt")),
             toolchain_channel: channel,
         });
     }
@@ -1392,7 +1398,17 @@ fn run_cargo_umbrella(
         cmd.env("RUSTC", rustc);
     }
 
-    let mut child = cmd.spawn().context("failed to invoke `cargo rustc`")?;
+    let mut child = cmd.spawn().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            anyhow!(
+                "`cargo` was not found on PATH. Building BAML projects with native `rust` \
+                 declarations requires Rust: install it from https://rustup.rs (Homebrew's \
+                 `rustup` keeps `cargo` in `$(brew --prefix rustup)/bin`; add that to PATH)."
+            )
+        } else {
+            anyhow::Error::new(err).context("failed to invoke `cargo rustc`")
+        }
+    })?;
     let stdout = child.stdout.take().expect("piped cargo stdout");
     let stderr = child.stderr.take().expect("piped cargo stderr");
 
@@ -1647,7 +1663,7 @@ mod tests {
     }
 
     #[test]
-    fn resolve_rust_sdk_prefers_symlink_for_standalone_and_path_for_repo() {
+    fn resolve_rust_sdk_uses_one_absolute_path_for_standalone_and_repo() {
         let tmp = tempfile::tempdir().unwrap();
         let standalone = tmp.path().join("sdk_rust");
         fs::create_dir_all(standalone.join("baml_native_rt")).unwrap();
@@ -1664,7 +1680,14 @@ mod tests {
 
         let empty_env = ToolchainEnv::default();
         let sdk = resolve_rust_sdk_in(&empty_env, Some(&standalone), None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert_eq!(
+            sdk.runtime_dep,
+            RuntimeDepSpec::Path(
+                fs::canonicalize(&standalone)
+                    .unwrap()
+                    .join("baml_native_rt")
+            )
+        );
         assert_eq!(sdk.toolchain_channel.as_deref(), Some("1.91.1"));
 
         let repo = tmp.path().join("repo");
@@ -1773,7 +1796,7 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&tc_env, None, None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::Path(_)));
 
         let home = tmp.path().join("home");
         fs::create_dir_all(home.join("toolchains/dev/rust/baml_native_rt")).unwrap();
@@ -1787,7 +1810,7 @@ mod tests {
             ..Default::default()
         };
         let sdk = resolve_rust_sdk_in(&home_env, None, None).unwrap();
-        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::SdkSymlink(_)));
+        assert!(matches!(sdk.runtime_dep, RuntimeDepSpec::Path(_)));
     }
 
     #[test]

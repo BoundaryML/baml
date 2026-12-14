@@ -192,6 +192,17 @@ impl Fetcher {
         let archive = self.download_and_verify()?;
         extract_binary_from_archive(&archive, &url, binary_name)
     }
+
+    /// Pull every regular file under `prefix` (a relative directory such as
+    /// `lib/x86_64-unknown-linux-musl`) out of the release archive. Used by
+    /// `--native --target <T>` to fetch the target's runtime and stdlib
+    /// archives. Paths are returned relative to `prefix`; any entry that
+    /// would escape it is rejected.
+    pub fn fetch_dir(&self, prefix: &str) -> Result<Vec<(PathBuf, Vec<u8>)>, FetchError> {
+        let url = self.artifact_url();
+        let archive = self.download_and_verify()?;
+        extract_dir_from_archive(&archive, &url, prefix)
+    }
 }
 
 pub fn manifest_base_url() -> String {
@@ -470,6 +481,67 @@ fn extract_binary_from_zip(archive_bytes: &[u8], binary_name: &str) -> Result<Ve
     })
 }
 
+/// Extract every regular file below `prefix` from a toolchain archive, keyed by
+/// its path relative to `prefix`. Errors with `BinaryNotInArchive` when the
+/// archive holds nothing below `prefix`.
+pub fn extract_dir_from_archive(
+    archive_bytes: &[u8],
+    url: &str,
+    prefix: &str,
+) -> Result<Vec<(PathBuf, Vec<u8>)>, FetchError> {
+    let prefix = Path::new(prefix.trim_matches('/'));
+    let mut files = Vec::new();
+    let mut take = |raw: &str, read: &mut dyn Read| -> Result<(), FetchError> {
+        let path = Path::new(raw.trim_start_matches("./"));
+        let Ok(relative) = path.strip_prefix(prefix) else {
+            return Ok(());
+        };
+        if relative.as_os_str().is_empty() {
+            return Ok(());
+        }
+        if !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+        {
+            return Err(FetchError::UnsafeArchivePath {
+                path: raw.to_string(),
+            });
+        }
+        let mut bytes = Vec::new();
+        read.read_to_end(&mut bytes)?;
+        files.push((relative.to_path_buf(), bytes));
+        Ok(())
+    };
+    if archive_url_is_zip(url) {
+        let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))?;
+        for i in 0..archive.len() {
+            let mut file = archive.by_index(i)?;
+            if !file.is_file() {
+                continue;
+            }
+            let name = file.name().replace('\\', "/");
+            take(&name, &mut file)?;
+        }
+    } else {
+        let decoder = flate2::read::GzDecoder::new(Cursor::new(archive_bytes));
+        let mut archive = tar::Archive::new(decoder);
+        for entry in archive.entries()? {
+            let mut entry = entry?;
+            if !entry.header().entry_type().is_file() {
+                continue;
+            }
+            let name = entry.path()?.to_string_lossy().into_owned();
+            take(&name, &mut entry)?;
+        }
+    }
+    if files.is_empty() {
+        return Err(FetchError::BinaryNotInArchive {
+            name: format!("{}/", prefix.display()),
+        });
+    }
+    Ok(files)
+}
+
 fn archive_url_is_zip(url: &str) -> bool {
     Path::new(url)
         .extension()
@@ -642,6 +714,69 @@ mod tests {
             )
             .unwrap(),
             b"fake windows host"
+        );
+    }
+
+    #[test]
+    fn test_extract_dir_from_archive_takes_only_the_prefix() {
+        use std::io::Write;
+
+        let tar_url = "https://example.com/baml-language-1.2.3-x86_64-unknown-linux-musl.tar.gz";
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        {
+            let mut builder = tar::Builder::new(&mut gzip);
+            for (path, bytes) in [
+                (
+                    "./lib/x86_64-unknown-linux-musl/libbex2_runtime.a",
+                    &b"runtime"[..],
+                ),
+                (
+                    "./lib/x86_64-unknown-linux-musl/sysroot/libc.a",
+                    &b"libc"[..],
+                ),
+                ("./lib/other/libbex2_runtime.a", &b"other"[..]),
+                ("./bin/baml-cli", &b"cli"[..]),
+            ] {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(bytes.len() as u64);
+                header.set_mode(0o644);
+                header.set_cksum();
+                builder.append_data(&mut header, path, bytes).unwrap();
+            }
+            builder.finish().unwrap();
+        }
+        let mut files = extract_dir_from_archive(
+            &gzip.finish().unwrap(),
+            tar_url,
+            "lib/x86_64-unknown-linux-musl",
+        )
+        .unwrap();
+        files.sort();
+        assert_eq!(
+            files,
+            vec![
+                (PathBuf::from("libbex2_runtime.a"), b"runtime".to_vec()),
+                (PathBuf::from("sysroot/libc.a"), b"libc".to_vec()),
+            ]
+        );
+
+        let mut archive = Cursor::new(Vec::new());
+        {
+            let mut zip = zip::ZipWriter::new(&mut archive);
+            zip.start_file("bin/baml-cli.exe", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(b"cli").unwrap();
+            zip.finish().unwrap();
+        }
+        let err = extract_dir_from_archive(
+            &archive.into_inner(),
+            "https://example.com/baml-language-1.2.3-x86_64-pc-windows-msvc.zip",
+            "lib/x86_64-pc-windows-msvc",
+        )
+        .unwrap_err();
+        assert!(
+            matches!(err, FetchError::BinaryNotInArchive { .. }),
+            "got: {err}"
         );
     }
 }

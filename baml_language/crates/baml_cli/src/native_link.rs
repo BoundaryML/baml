@@ -286,10 +286,109 @@ pub fn host_target_triple() -> String {
 
 /// Discover the prebuilt `bex2_runtime` static library (`libbex2_runtime.a` /
 /// `bex2_runtime.lib`) for `target_triple`.
+///
+/// An installed toolchain carries only its own host's archives. When building
+/// for another release target, the missing `lib/<target>/` directory is
+/// fetched once from that target's release archive and kept beside the host's.
 pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
     let env_val = non_empty_os_var(RUNTIME_LIB_ENV);
     let env = ToolchainEnv::from_process();
-    resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
+    let not_found = match resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
+    {
+        Ok(path) => return Ok(path),
+        Err(err) => err,
+    };
+    if explicit.is_some() || env_val.is_some() || target_triple == env.host_triple {
+        return Err(not_found);
+    }
+    let Some(toolchain_root) = installed_toolchain_root(&env) else {
+        return Err(not_found);
+    };
+    fetch_release_target_libs(&toolchain_root, target_triple).map_err(|fetch_err| {
+        not_found.context(format!(
+            "could not download native libraries for `{target_triple}` from the \
+             {} release: {fetch_err:#}",
+            baml_version::CANONICAL_VERSION
+        ))
+    })?;
+    resolve_runtime_lib_in(&env, None, None, target_triple)
+}
+
+/// The root of the installed toolchain this executable runs from
+/// (`$BAML_HOME/toolchains/<VER>`), recognised by the `VERSION` file the
+/// installer writes. Development builds have none and never download.
+fn installed_toolchain_root(env: &ToolchainEnv) -> Option<PathBuf> {
+    let root = env.exe_dir.as_deref()?.parent()?;
+    let version = fs::read_to_string(root.join("VERSION")).ok()?;
+    (version.trim() == baml_version::CANONICAL_VERSION).then(|| root.to_path_buf())
+}
+
+/// Download `lib/<target_triple>/` from the matching release toolchain archive
+/// into `<toolchain_root>/lib/<target_triple>/`, atomically.
+#[allow(clippy::print_stderr)]
+fn fetch_release_target_libs(toolchain_root: &Path, target_triple: &str) -> Result<PathBuf> {
+    baml_release::validate_release_target_triple(target_triple)?;
+    eprintln!(
+        "  Downloading native runtime for {target_triple} ({})",
+        baml_version::CANONICAL_VERSION
+    );
+    let fetcher = baml_release::Fetcher::from_toolchain_manifest(baml_release::ReleaseSpec {
+        version: baml_version::CANONICAL_VERSION.to_string(),
+        target: target_triple.to_string(),
+    })
+    .map_err(|err| anyhow!("{err}"))?;
+    let prefix = format!("lib/{target_triple}");
+    let files = fetcher.fetch_dir(&prefix).map_err(|err| anyhow!("{err}"))?;
+    install_target_lib_files(toolchain_root, target_triple, &files)
+}
+
+fn install_target_lib_files(
+    toolchain_root: &Path,
+    target_triple: &str,
+    files: &[(PathBuf, Vec<u8>)],
+) -> Result<PathBuf> {
+    let lib_root = toolchain_root.join("lib");
+    fs::create_dir_all(&lib_root)
+        .with_context(|| format!("failed to create {}", lib_root.display()))?;
+    let staging = tempfile::Builder::new()
+        .prefix(&format!(".{target_triple}."))
+        .tempdir_in(&lib_root)
+        .with_context(|| {
+            format!(
+                "failed to create staging directory in {}",
+                lib_root.display()
+            )
+        })?;
+    for (relative, bytes) in files {
+        let path = staging.path().join(relative);
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("failed to create {}", parent.display()))?;
+        }
+        fs::write(&path, bytes).with_context(|| format!("failed to write {}", path.display()))?;
+    }
+    let destination = lib_root.join(target_triple);
+    match fs::rename(staging.path(), &destination) {
+        Ok(()) => {
+            // The directory now lives at `destination`; keep `TempDir` from
+            // deleting it.
+            let _ = staging.keep();
+        }
+        // A concurrent build installed the same files first.
+        Err(_)
+            if destination
+                .join(runtime_lib_filename(target_triple))
+                .is_file() => {}
+        Err(err) => {
+            return Err(err).with_context(|| {
+                format!(
+                    "failed to install native libraries at {}",
+                    destination.display()
+                )
+            });
+        }
+    }
+    Ok(destination)
 }
 
 fn resolve_runtime_lib_in(
