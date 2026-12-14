@@ -878,24 +878,10 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
     };
     let val = value_from_parts(val_hdr, val_pay);
     let mut skipped = Vec::new();
-    match ch.try_send(val, &mut skipped) {
-        TrySendOutcome::Sent {
-            wake,
-            stored_in_channel,
-        } => {
-            if stored_in_channel && val.is_object() {
-                // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
-                unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, val) };
-            }
-            wake_channel_peers(w, wake, skipped);
-            i64::from(CHANNEL_WAIT_OK)
-        }
-        TrySendOutcome::Full => {
-            wake_channel_peers(w, None, skipped);
-            i64::from(CHANNEL_WAIT_TIMED_OUT)
-        }
-        TrySendOutcome::Closed => i64::from(CHANNEL_WAIT_CLOSED),
-    }
+    let (status, wake) =
+        Scheduler::apply_try_send_outcome(w.heap(), ch, val, ch.try_send(val, &mut skipped));
+    wake_channel_peers(w, wake, skipped);
+    i64::from(status)
 }
 
 /// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block, `2` = closed).
@@ -914,27 +900,9 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let mut skipped = Vec::new();
-    let (status, val) = match ch.try_recv(&mut skipped) {
-        TryRecvOutcome::Received {
-            value,
-            wake,
-            refilled_val,
-        } => {
-            if let Some(rv) = refilled_val
-                && rv.is_object()
-            {
-                // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
-                unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, rv) };
-            }
-            wake_channel_peers(w, wake, skipped);
-            (CHANNEL_WAIT_OK, value)
-        }
-        TryRecvOutcome::Empty => {
-            wake_channel_peers(w, None, skipped);
-            (CHANNEL_WAIT_TIMED_OUT, Value::NULL)
-        }
-        TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL),
-    };
+    let (status, val, wake) =
+        Scheduler::apply_try_recv_outcome(w.heap(), ch, ch.try_recv(&mut skipped));
+    wake_channel_peers(w, wake, skipped);
     if !out.is_null() {
         unsafe { *out = val };
     }
@@ -996,10 +964,9 @@ pub unsafe extern "C" fn baml_rt_channel_deadline_ns(ns_hdr: usize, ns_pay: usiz
     if delay_ns == 0 {
         return 0;
     }
-    if delay_ns == u64::MAX {
-        return u64::MAX;
-    }
-    monotonic_now_ns().saturating_add(delay_ns).max(1)
+    monotonic_now_ns()
+        .saturating_add(delay_ns)
+        .clamp(1, u64::MAX - 1)
 }
 
 /// Reads and clears the status (`0 = OK`, `1 = TIMED_OUT`, `2 = CLOSED`) recorded

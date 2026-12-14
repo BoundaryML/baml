@@ -35,11 +35,11 @@ use bex2_heap_types::{
 use bex2_scheduler::{
     AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
     DEQUE_CAPACITY, MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, TaskIdInner,
-    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_new,
-    baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast, baml_rt_future_id,
-    baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids, extract_delay_nanos,
-    extract_rust_handle_arc, future_read_settled, future_settle, future_status,
-    future_try_push_waiter, instance_identity_id,
+    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_deadline_ns,
+    baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
+    baml_rt_future_id, baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids,
+    extract_delay_nanos, extract_rust_handle_arc, future_read_settled, future_settle,
+    future_status, future_try_push_waiter, instance_identity_id,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
@@ -2660,4 +2660,102 @@ fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
     }
 
     run_rust_class_test("Channel", &CH_CLS_ADDR, 4, root_body, 500);
+}
+
+#[test]
+fn unreachable_nursery_channel_does_not_resurrect_buffered_payload_on_minor_gc() {
+    struct DropCounter(Arc<AtomicUsize>);
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::Release);
+        }
+    }
+
+    let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let mut worker = OSWorker::new_standalone(2, StackMaps::empty(), ptr::null());
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    // 1. Allocate a Nursery Channel<T> and send a Nursery DropCounter into it, then
+    //    leave both unreachable and run ONE Minor GC. Neither may be resurrected!
+    let drops = Arc::new(AtomicUsize::new(0));
+    {
+        let mark = worker.root_mark();
+        let (ty_h, ty_p) = value_to_parts(Value::NULL);
+        let mut ch = Value::NULL;
+        unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+        let r_ch = worker.push_root(ch);
+        let guard = worker.alloc_rust_handle(None, DropCounter(Arc::clone(&drops)));
+        let (ch_h, ch_p) = value_to_parts(worker.get_root(r_ch));
+        let (g_h, g_p) = value_to_parts(guard);
+        assert_eq!(
+            unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, g_h, g_p) },
+            i64::from(CHANNEL_WAIT_OK)
+        );
+        worker.pop_roots_to(mark);
+    }
+    worker.collect_minor(0);
+    assert_eq!(
+        drops.load(Ordering::Acquire),
+        1,
+        "unreachable Nursery Channel<T> resurrected its buffered Nursery payload on Minor GC"
+    );
+
+    // 2. A live Nursery Channel<T> promoted directly by Major GC must still register
+    //    subsequent Nursery sends in the Minor-GC remembered set.
+    let (ty_h, ty_p) = value_to_parts(Value::NULL);
+    let mut ch = Value::NULL;
+    unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+    worker.set_global(0, ch);
+    worker.collect_major(0);
+    let ch_addr = worker
+        .get_global(0)
+        .as_ptr()
+        .expect("channel ptr")
+        .addr()
+        .as_ptr() as usize;
+    assert!(!worker.heap().in_nursery(ch_addr));
+
+    let msg = "post-major-gc-nursery-string-survives-minor-gc";
+    let s = worker.alloc_string_val(msg);
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let (s_h, s_p) = value_to_parts(s);
+    assert_eq!(
+        unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, s_h, s_p) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    let major_before = worker.heap().major_collections();
+    worker.collect_minor(0);
+    worker.collect_minor(0);
+    assert_eq!(worker.heap().major_collections(), major_before);
+
+    let (ch_h, ch_p) = value_to_parts(worker.get_global(0));
+    let mut got = Value::NULL;
+    assert_eq!(
+        unsafe { baml_rt_channel_try_recv_fast(w_ptr, ch_h, ch_p, &raw mut got) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    assert_eq!(unsafe { bex2_heap::read_string_str(got) }, Some(msg));
+}
+
+#[test]
+fn huge_finite_channel_timeout_does_not_collide_with_infinite_sentinel() {
+    let rt = Runtime::new(0, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+
+    let (nh, np) = value_to_parts(Value::NULL);
+    assert_eq!(unsafe { baml_rt_channel_deadline_ns(nh, np) }, u64::MAX);
+
+    let (zh, zp) = value_to_parts(Value::int(0));
+    assert_eq!(unsafe { baml_rt_channel_deadline_ns(zh, zp) }, 0);
+
+    for raw in [i128::from(u64::MAX), i128::from(u64::MAX) + 10] {
+        let big = worker.alloc_bigint_i128_val(raw);
+        let (bh, bp) = value_to_parts(big);
+        let dl = unsafe { baml_rt_channel_deadline_ns(bh, bp) };
+        assert!(
+            dl > 0 && dl < u64::MAX,
+            "huge finite timeout {raw} must stay finite (< u64::MAX), got {dl}"
+        );
+    }
 }

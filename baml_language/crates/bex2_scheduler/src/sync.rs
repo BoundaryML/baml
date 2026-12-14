@@ -2085,7 +2085,7 @@ struct ChannelState {
 unsafe impl Send for ChannelState {}
 
 /// Outcome of a non-blocking [`ChannelInner::try_send`] (or `begin_send_wait` fast path).
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum TrySendOutcome {
     Sent {
         wake: Option<(*mut BexTask, u32)>,
@@ -2096,7 +2096,7 @@ pub enum TrySendOutcome {
 }
 
 /// Outcome of a non-blocking [`ChannelInner::try_recv`] (or `begin_recv_wait` fast path).
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum TryRecvOutcome {
     Received {
         value: Value,

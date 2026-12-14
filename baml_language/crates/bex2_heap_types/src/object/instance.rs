@@ -4,8 +4,8 @@ use std::{
     marker::PhantomData,
     ptr,
     sync::{
-        Arc,
-        atomic::{AtomicU8, AtomicU32, AtomicU64},
+        Arc, Weak,
+        atomic::{AtomicU8, AtomicU32, AtomicU64, Ordering},
     },
 };
 
@@ -81,18 +81,39 @@ unsafe impl ObjectTail for RustInstanceObject {
     }
 }
 
+/// Bit set in [`TraceRustPayload::gc_nursery_dirty`] once any wrapper
+/// [`RustInstanceObject`] for this payload resides in Old-Gen. Only Old-Gen
+/// payloads participate in the Minor-GC remembered set; live Nursery wrappers
+/// are traced directly in Cheney BFS and dead Nursery wrappers are swept
+/// without resurrecting their buffered values.
+pub const TRACE_PAYLOAD_OLD_GEN_BIT: u8 = 0x80;
+
+/// Mask for the remaining Minor-GC scan countdown in [`TraceRustPayload::gc_nursery_dirty`].
+pub const TRACE_PAYLOAD_DIRTY_MASK: u8 = 0x7f;
+
+/// Stop-The-World GC hooks for a [`TraceRustPayload`] owned by a [`RustInstanceObject`].
+pub struct TracedPayloadOps {
+    /// Visits every GC-managed [`crate::Value`] slot owned by the payload during STW GC.
+    pub visit_roots: unsafe fn(*mut c_void, &mut dyn RootVisitor),
+    /// Marks the payload as having an Old-Gen wrapper. If `register_cycles > 0`,
+    /// sets the Minor-GC countdown to `register_cycles` and returns a `Weak` to
+    /// push onto the heap's remembered set iff it was not already registered.
+    pub on_promote_to_old_gen:
+        unsafe fn(*mut c_void, register_cycles: u8) -> Option<Weak<dyn TraceRustPayload>>,
+}
+
 /// Static vtable describing the Rust payload owned by a [`RustInstanceObject`].
 ///
 /// Carries runtime type identity (`type_id`), post-STW drop glue (`drop_fn`),
 /// optional value-forking glue (`clone_fn`) for `baml.deep_copy`, and optional
-/// Stop-The-World GC root tracing glue (`visit_roots`) for payloads that hold
-/// GC-managed [`crate::Value`]s (e.g., `baml.sync.Channel<T>`).
+/// Stop-The-World GC hooks (`traced`) for payloads that hold GC-managed
+/// [`crate::Value`]s (e.g., `baml.sync.Channel<T>`).
 #[repr(C)]
 pub struct RustPayloadVTable {
     pub type_id: fn() -> TypeId,
     pub drop_fn: unsafe extern "C" fn(*mut c_void),
     pub clone_fn: Option<unsafe extern "C" fn(*const c_void) -> *mut c_void>,
-    pub visit_roots: Option<unsafe fn(*mut c_void, &mut dyn RootVisitor)>,
+    pub traced: Option<&'static TracedPayloadOps>,
 }
 
 /// Type-erased, vtable-typed payload stored inline in [`RustInstanceObject`].
@@ -152,7 +173,7 @@ impl<T: Send + Sync + 'static> ArcPayloadVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: Self::drop_arc,
         clone_fn: None,
-        visit_roots: None,
+        traced: None,
     };
 }
 
@@ -173,7 +194,7 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: Some(Self::clone_arc),
-        visit_roots: None,
+        traced: None,
     };
 }
 
@@ -210,11 +231,47 @@ impl<T: TraceRustPayload> ArcPayloadTracedVTableStorage<T> {
         }
     }
 
+    #[expect(unsafe_code)]
+    unsafe fn on_promote_arc(
+        ptr: *mut c_void,
+        register_cycles: u8,
+    ) -> Option<Weak<dyn TraceRustPayload>> {
+        if ptr.is_null() {
+            return None;
+        }
+        let raw = ptr.cast::<T>();
+        // SAFETY: `raw` points to a live `T` produced by `Arc::<T>::into_raw` during STW GC.
+        let dirty = unsafe { (&*raw).gc_nursery_dirty() };
+        if register_cycles == 0 {
+            dirty.fetch_or(TRACE_PAYLOAD_OLD_GEN_BIT, Ordering::Relaxed);
+            return None;
+        }
+        let prev = dirty.swap(
+            TRACE_PAYLOAD_OLD_GEN_BIT | (register_cycles & TRACE_PAYLOAD_DIRTY_MASK),
+            Ordering::Relaxed,
+        );
+        if (prev & TRACE_PAYLOAD_DIRTY_MASK) != 0 {
+            return None;
+        }
+        // SAFETY: Incrementing the refcount around `Arc::from_raw` yields a temporary
+        // handle without consuming the `RustInstanceObject`'s own strong reference.
+        let arc: Arc<T> = unsafe {
+            Arc::increment_strong_count(raw);
+            Arc::from_raw(raw)
+        };
+        Some(Arc::downgrade(&arc) as Weak<dyn TraceRustPayload>)
+    }
+
+    const TRACED_OPS: TracedPayloadOps = TracedPayloadOps {
+        visit_roots: Self::visit_arc,
+        on_promote_to_old_gen: Self::on_promote_arc,
+    };
+
     const VTABLE: RustPayloadVTable = RustPayloadVTable {
         type_id: TypeId::of::<T>,
         drop_fn: ArcPayloadVTableStorage::<T>::drop_arc,
         clone_fn: None,
-        visit_roots: Some(Self::visit_arc),
+        traced: Some(&Self::TRACED_OPS),
     };
 }
 

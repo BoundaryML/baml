@@ -1641,6 +1641,74 @@ impl BexScheduler {
         self.pkg_init.allocate_dynamic_package_id(has_own_init)
     }
 
+    /// Resolves an immediate [`TrySendOutcome`] into `(CHANNEL_WAIT_*, wake)` while
+    /// marking `channel` dirty for Minor GC if a Nursery `Value` was buffered.
+    #[inline]
+    pub(crate) fn apply_try_send_outcome(
+        heap: &bex2_heap::Heap,
+        channel: &ChannelInner,
+        val: Value,
+        outcome: TrySendOutcome,
+    ) -> (u8, Option<(*mut BexTask, u32)>) {
+        match outcome {
+            TrySendOutcome::Sent {
+                wake,
+                stored_in_channel,
+            } => {
+                if stored_in_channel && val.is_object() {
+                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
+                    // for the duration of this call.
+                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, val) };
+                }
+                (CHANNEL_WAIT_OK, wake)
+            }
+            TrySendOutcome::Full => (CHANNEL_WAIT_TIMED_OUT, None),
+            TrySendOutcome::Closed => (CHANNEL_WAIT_CLOSED, None),
+        }
+    }
+
+    /// Resolves an immediate [`TryRecvOutcome`] into `(CHANNEL_WAIT_*, Value, wake)` while
+    /// marking `channel` dirty for Minor GC if a refilled Nursery `Value` was buffered.
+    #[inline]
+    pub(crate) fn apply_try_recv_outcome(
+        heap: &bex2_heap::Heap,
+        channel: &ChannelInner,
+        outcome: TryRecvOutcome,
+    ) -> (u8, Value, Option<(*mut BexTask, u32)>) {
+        match outcome {
+            TryRecvOutcome::Received {
+                value,
+                wake,
+                refilled_val,
+            } => {
+                if let Some(rv) = refilled_val
+                    && rv.is_object()
+                {
+                    // SAFETY: `channel` lives inside an `Arc<ChannelInner>` that stays alive
+                    // for the duration of this call.
+                    unsafe { heap.mark_traced_payload_ref_dirty_if_nursery(channel, rv) };
+                }
+                (CHANNEL_WAIT_OK, value, wake)
+            }
+            TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL, None),
+            TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL, None),
+        }
+    }
+
+    /// Runs `f` with a fresh `direct_task_id` scope on `worker`, restoring the
+    /// prior ID afterwards (used by non-stack-switching direct-call fallbacks).
+    #[inline]
+    #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
+    fn with_fresh_direct_task_id<R>(
+        worker: &mut OSWorker,
+        f: impl FnOnce(&mut OSWorker) -> R,
+    ) -> R {
+        let prev = worker.replace_direct_task_id(0);
+        let res = f(worker);
+        worker.replace_direct_task_id(prev);
+        res
+    }
+
     /// Executes static `baml_program_init` at most once per [`Runtime`] inside a
     /// clean zero-Rust-frame root [`BexTask`].
     pub unsafe fn run_program_init_once(
@@ -1706,13 +1774,15 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            // SAFETY: Fallback for unsupported architectures.
-            unsafe {
-                baml_rt_program_init_once(
-                    ptr::from_mut(worker).cast::<OSWorkerHeader>(),
-                    Some(init_fn),
-                );
-            }
+            Self::with_fresh_direct_task_id(worker, |w| {
+                // SAFETY: Fallback for unsupported architectures.
+                unsafe {
+                    baml_rt_program_init_once(
+                        ptr::from_mut(w).cast::<OSWorkerHeader>(),
+                        Some(init_fn),
+                    );
+                }
+            });
         }
     }
 
@@ -1743,9 +1813,11 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            let mut out = Value::NULL;
-            let _ = unsafe { entry(ptr::from_mut(worker), args_ptr, arg_count, &raw mut out) };
-            out
+            Self::with_fresh_direct_task_id(worker, |w| {
+                let mut out = Value::NULL;
+                let _ = unsafe { entry(ptr::from_mut(w), args_ptr, arg_count, &raw mut out) };
+                out
+            })
         }
     }
 
@@ -1773,18 +1845,20 @@ impl BexScheduler {
         }
         #[cfg(not(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows)))))]
         {
-            let mut out = Value::NULL;
-            unsafe {
-                trampoline(
-                    ptr::from_mut(worker).cast::<c_void>(),
-                    args_ptr,
-                    arg_count,
-                    &raw mut out,
-                    ptr::null(),
-                    0,
-                );
-            }
-            out
+            Self::with_fresh_direct_task_id(worker, |w| {
+                let mut out = Value::NULL;
+                unsafe {
+                    trampoline(
+                        ptr::from_mut(w).cast::<c_void>(),
+                        args_ptr,
+                        arg_count,
+                        &raw mut out,
+                        ptr::null(),
+                        0,
+                    );
+                }
+                out
+            })
         }
     }
 
@@ -5040,21 +5114,12 @@ impl BexScheduler {
             ) {
                 Ok(outcome) => {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    let (st, wake) = match outcome {
-                        TrySendOutcome::Sent {
-                            wake,
-                            stored_in_channel,
-                        } => {
-                            if stored_in_channel {
-                                self.runtime
-                                    .heap
-                                    .mark_traced_arc_dirty_if_nursery(&channel, send_val);
-                            }
-                            (CHANNEL_WAIT_OK, wake)
-                        }
-                        TrySendOutcome::Closed => (CHANNEL_WAIT_CLOSED, None),
-                        TrySendOutcome::Full => (CHANNEL_WAIT_TIMED_OUT, None),
-                    };
+                    let (st, wake) = Self::apply_try_send_outcome(
+                        &self.runtime.heap,
+                        &channel,
+                        send_val,
+                        outcome,
+                    );
                     self.wake_channel_tasks(wake, skipped_wakes);
                     Self::finish_channel_wait(t, true, st, Value::NULL);
                     return StepNext::ContinueSameTask;
@@ -5078,22 +5143,8 @@ impl BexScheduler {
             ) {
                 Ok(outcome) => {
                     t.set_state(TASK_RUNNABLE, Ordering::Release);
-                    let (st, val, wake) = match outcome {
-                        TryRecvOutcome::Received {
-                            value,
-                            wake,
-                            refilled_val,
-                        } => {
-                            if let Some(rv) = refilled_val {
-                                self.runtime
-                                    .heap
-                                    .mark_traced_arc_dirty_if_nursery(&channel, rv);
-                            }
-                            (CHANNEL_WAIT_OK, value, wake)
-                        }
-                        TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL, None),
-                        TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL, None),
-                    };
+                    let (st, val, wake) =
+                        Self::apply_try_recv_outcome(&self.runtime.heap, &channel, outcome);
                     self.wake_channel_tasks(wake, skipped_wakes);
                     Self::finish_channel_wait(t, false, st, val);
                     return StepNext::ContinueSameTask;

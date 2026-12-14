@@ -1157,9 +1157,11 @@ impl Heap {
         self.finalizer_queue.enqueued_epoch()
     }
 
-    /// Records an `Arc<T>` [`TraceRustPayload`] in this heap's Minor-GC remembered
-    /// set whenever `val` points into the Nursery. Lock-free fast path once dirty
-    /// (zero refcount or mutex traffic unless transitioning `0 -> 2`).
+    /// Records an Old-Gen `Arc<T>` [`TraceRustPayload`] in this heap's Minor-GC
+    /// remembered set whenever `val` points into the Nursery. Nursery-only
+    /// wrappers skip registration (they are traced directly in Cheney BFS and
+    /// swept without resurrection if dead), and already-dirty Old-Gen payloads
+    /// take a zero-write, lock-free fast path.
     #[inline]
     pub fn mark_traced_arc_dirty_if_nursery<T: TraceRustPayload>(
         &self,
@@ -1168,12 +1170,19 @@ impl Heap {
     ) {
         if let Some(obj) = val.as_ptr()
             && self.in_nursery(obj.addr().as_ptr() as usize)
-            && payload
-                .gc_nursery_dirty()
-                .swap(NURSERY_PROMOTION_MINOR_CYCLES, Ordering::AcqRel)
-                == 0
         {
-            self.register_dirty_traced_arc(payload);
+            let dirty = payload.gc_nursery_dirty();
+            let target =
+                bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT | NURSERY_PROMOTION_MINOR_CYCLES;
+            let prev = dirty.load(Ordering::Acquire);
+            if (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) != 0
+                && prev != target
+                && (dirty.swap(target, Ordering::AcqRel)
+                    & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK)
+                    == 0
+            {
+                self.register_dirty_traced_arc(payload);
+            }
         }
     }
 
@@ -1192,13 +1201,20 @@ impl Heap {
     ) {
         if let Some(obj) = val.as_ptr()
             && self.in_nursery(obj.addr().as_ptr() as usize)
-            && payload
-                .gc_nursery_dirty()
-                .swap(NURSERY_PROMOTION_MINOR_CYCLES, Ordering::AcqRel)
-                == 0
         {
-            // SAFETY: Caller guarantees `payload` lives inside a live `Arc<T>`.
-            unsafe { self.register_dirty_traced_ref(payload) };
+            let dirty = payload.gc_nursery_dirty();
+            let target =
+                bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT | NURSERY_PROMOTION_MINOR_CYCLES;
+            let prev = dirty.load(Ordering::Acquire);
+            if (prev & bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT) != 0
+                && prev != target
+                && (dirty.swap(target, Ordering::AcqRel)
+                    & bex2_heap_types::TRACE_PAYLOAD_DIRTY_MASK)
+                    == 0
+            {
+                // SAFETY: Caller guarantees `payload` lives inside a live `Arc<T>`.
+                unsafe { self.register_dirty_traced_ref(payload) };
+            }
         }
     }
 

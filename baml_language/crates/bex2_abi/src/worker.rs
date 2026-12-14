@@ -1009,6 +1009,13 @@ impl OSWorker {
             RustInstanceData::new(raw, Some(bex2_heap_types::arc_payload_vtable_traced::<T>()))
         };
         let ri = unsafe { self.alloc_rust_instance(cls, payload, type_args) };
+        if !self.heap().in_nursery(ri.addr().as_ptr() as usize) {
+            // SAFETY: `raw` is live inside `ri` and owned by `Arc<T>`.
+            unsafe { (&*raw.cast::<T>()).gc_nursery_dirty() }.fetch_or(
+                bex2_heap_types::TRACE_PAYLOAD_OLD_GEN_BIT,
+                Ordering::Release,
+            );
+        }
         unsafe { rust_instance_to_value(ri) }
     }
 
