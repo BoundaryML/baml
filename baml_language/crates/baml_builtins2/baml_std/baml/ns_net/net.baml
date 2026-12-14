@@ -82,6 +82,12 @@ rust "std_net" class TcpListener {
     //rust:async
     rust function accept(self) -> TcpStream throws root.errors.Io
 
+    /// The address the listener is bound to, e.g. `"127.0.0.1:54321"`. After
+    /// binding port `0`, this is the port the OS chose.
+    //baml:effects Net
+    //rust:async
+    rust function local_addr(self) -> string throws root.errors.Io
+
     //baml:effects Net
     //rust:async
     rust function close(self) -> null throws root.errors.Io
@@ -95,6 +101,12 @@ rust "std_net" class UdpSocket {
     //baml:effects Net
     //rust:async
     rust function bind(addr: string) -> UdpSocket throws root.errors.Io
+
+    /// The address the socket is bound to, e.g. `"127.0.0.1:54321"`. After
+    /// binding port `0`, this is the port the OS chose.
+    //baml:effects Net
+    //rust:async
+    rust function local_addr(self) -> string throws root.errors.Io
 
     /// Sends `data` as a single datagram to `addr`. Returns the number of bytes sent.
     ///

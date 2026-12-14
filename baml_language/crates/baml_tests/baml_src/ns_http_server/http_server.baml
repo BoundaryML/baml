@@ -377,7 +377,10 @@ function streaming_hangup_reaches_the_writer() -> string {
         url: "http://" + server.addr() + "/",
         headers: {},
         body: "",
-        timeout: baml.time.Duration.from_milliseconds(250),
+        // The client hangs up when this runs out while reading the body. It
+        // also covers waiting for the headers, so it must outlast a server
+        // slowed by everything else running; the writer keeps writing for 5 s.
+        timeout: baml.time.Duration.from_milliseconds(2000),
     });
     r.text() catch_all (e) { _ => "" };
     let i = 0;

@@ -1,8 +1,6 @@
 // This is a BAML file, which extends the Jinja2 templating language to write LLM functions.
 // Run a test to see how it works!
 
-// https://docs.boundaryml.com
-
 // We want the LLM to extract this info from an image receipt
 class Receipt {
   establishment_name string
@@ -164,7 +162,6 @@ test Test1 {
 // For this playground, we have setup a few clients for you to use already with some free credits.
 
 client<llm> GPT4 {
-  // Use one of the following: https://docs.boundaryml.com/docs/snippets/clients/providers/openai
   provider openai
   // You can pass in any parameters from the OpenAI Python documentation into the options block.
   options {
@@ -208,7 +205,7 @@ client<llm> Gemini {
 
 // A fallback will attempt to use the first client, and if it fails, it will try the second client, and so on.
 
-// https://docs.boundaryml.com/docs/snippets/clients/fallback
+// Fallback client
 
 client<llm> SuperDuperClient {
   provider fallback
@@ -224,7 +221,7 @@ client<llm> SuperDuperClient {
 
 // An example of a BAML client with a retry policy
 
-// https://docs.boundaryml.com/docs/snippets/clients/retry
+// Retry policy
 
 
 retry_policy MyPolicyName {
@@ -353,7 +350,6 @@ test TestNTools {
  
 // BAML supports multi-modal inputs!
 
-// How to call this BAML function in python or Typescript: https://docs.boundaryml.com/docs/snippets/supported-types#image
 
 function AudioInput(audioInput: audio) -> string {
   client Gemini
@@ -378,7 +374,6 @@ test TestURLAudioInput{
 
 // BAML supports multi-modal inputs! Check the raw cURL request toggle in the playground to see the prompt is transformed into an API call
 
-// How to call this BAML function in python or Typescript: https://docs.boundaryml.com/docs/snippets/supported-types#image
 
 class ImageDescription {
   description string
@@ -407,7 +402,6 @@ test ImageTest {
 
 // BAML supports multi-modal inputs including Pdfs!
 
-// How to call this BAML function in python or Typescript: https://docs.boundaryml.com/docs/snippets/supported-types#pdf
 
 function PdfInput(pdfInput: pdf) -> string {
   client GPT4o
@@ -430,7 +424,6 @@ test TestFilePdfInput {
 } 
 // BAML supports multi-modal inputs including videos!
 
-// How to call this BAML function in python or Typescript: https://docs.boundaryml.com/docs/snippets/supported-types#video
 // Note: Video input only works with Google models (Gemini)
 
 function VideoInput(videoInput: video) -> string {
@@ -553,7 +546,6 @@ test OllamaTest1 {
   }
 }
 client<llm> Llama3 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -566,7 +558,6 @@ client<llm> Llama3 {
 }
 
 client<llm> Mistral {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -579,7 +570,6 @@ client<llm> Mistral {
 }
 
 client<llm> Gemma2 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -592,7 +582,6 @@ client<llm> Gemma2 {
 }
 
 client<llm> Phi3 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
