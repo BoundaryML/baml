@@ -338,6 +338,16 @@ impl crate::bindings::net::TcpListener::Rust for crate::net::TcpListener {
         Ok(crate::net::TcpStream::new(stream))
     }
 
+    async fn local_addr(&self) -> Result<String, OwnedThrow<Io::Owned>> {
+        if self.is_closed() {
+            return Err(io_owned("TCP listener is closed".to_string()));
+        }
+        self.listener
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .map_err(|e| io_owned(format!("Failed to read the listener's address: {e}")))
+    }
+
     async fn close(&self) -> Result<(), OwnedThrow<Io::Owned>> {
         if !self.closed.swap(true, Ordering::AcqRel) {
             self.listener.close();
@@ -455,6 +465,16 @@ impl crate::bindings::net::UdpSocket::Rust for crate::net::UdpSocket {
             .await
             .map_err(|e| io_owned(format!("Failed to bind UDP socket '{addr}': {e}")))?;
         Ok(Self::new(sock))
+    }
+
+    async fn local_addr(&self) -> Result<String, OwnedThrow<Io::Owned>> {
+        if self.is_closed() {
+            return Err(io_owned("UDP socket is closed".to_string()));
+        }
+        self.socket
+            .local_addr()
+            .map(|addr| addr.to_string())
+            .map_err(|e| io_owned(format!("Failed to read the socket's address: {e}")))
     }
 
     async fn _send_to(
@@ -730,8 +750,14 @@ mod tests {
             let listener = crate::net::TcpListener::bind("127.0.0.1:0".to_string())
                 .await
                 .unwrap();
+            let addr = listener.local_addr().await.unwrap();
+            assert!(
+                addr.starts_with("127.0.0.1:") && !addr.ends_with(":0"),
+                "{addr}"
+            );
             listener.close().await.unwrap();
             listener.close().await.unwrap();
+            assert!(listener.local_addr().await.is_err());
         });
     }
 
