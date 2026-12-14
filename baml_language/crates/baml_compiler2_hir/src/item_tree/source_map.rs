@@ -27,8 +27,8 @@ pub struct ItemTreeSourceMap {
     pub interface_name_spans: FxHashMap<LocalItemId<InterfaceMarker>, TextRange>,
     /// `name_span` for each interface's fields, parallel to `Interface::fields`.
     pub interface_field_spans: FxHashMap<LocalItemId<InterfaceMarker>, Vec<TextRange>>,
-    /// `name_span` for each interface's required methods, parallel to
-    /// `Interface::required_methods`.
+    /// `name_span` for each interface's required (bodyless) methods, in
+    /// declaration order.
     pub interface_method_spans: FxHashMap<LocalItemId<InterfaceMarker>, Vec<TextRange>>,
     /// `name_span` for each type alias.
     pub type_alias_name_spans: FxHashMap<LocalItemId<TypeAliasMarker>, TextRange>,

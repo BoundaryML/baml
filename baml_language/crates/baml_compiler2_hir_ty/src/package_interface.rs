@@ -1287,11 +1287,11 @@ fn lower_class_export<'db>(
         qtn,
         body,
         methods,
-        generic_params: class_frame,
         generic_param_bounds: plain_bounds(
-            &crate::lower::class_generic_frame(db, class_loc),
+            &class_frame,
             &crate::lower::class_generic_bounds(db, class_loc),
         ),
+        generic_params: class_frame,
         is_panic: crate::layout::class_is_panic(db, crate::extern_loc::ClassRef::Source(class_loc)),
     }
 }
@@ -2031,33 +2031,19 @@ impl<'db> PackageResolutionContext<'db> {
 /// non-type arms are unreachable for its results, but a caller that resolved
 /// `def` some other way gets a resolution failure rather than a stand-in type.
 fn def_to_ty<'db>(db: &'db dyn baml_compiler2_hir::Db, def: Definition<'db>) -> Option<Ty> {
-    let name = match def {
-        Definition::Class(loc) => baml_compiler2_hir::item_data::class_data(db, loc)
-            .name
-            .clone(),
-        Definition::Enum(loc) => baml_compiler2_hir::item_data::enum_data(db, loc)
-            .name
-            .clone(),
-        Definition::Interface(loc) => baml_compiler2_hir::item_data::interface_data(db, loc)
-            .name
-            .clone(),
-        Definition::TypeAlias(loc) => baml_compiler2_hir::item_data::type_alias_data(db, loc)
-            .name
-            .clone(),
-        Definition::Function(_) | Definition::Let(_) => return None,
-    };
+    use baml_compiler2_hir::item_data::{enum_data, interface_data, type_alias_data};
+    let qtn = |name: &Name| qualify_def(db, def, name);
     match def {
         // The class at its own generic params, a builtin's carrier bridged
         // to the builtin, as for a dependency's row in `resolve_type`.
         Definition::Class(loc) => Some(crate::lower::class_self_ty(db, loc)),
-        Definition::Interface(_) => Some(Ty::Interface(
-            qualify_def(db, def, &name),
+        Definition::Interface(loc) => Some(Ty::Interface(
+            qtn(&interface_data(db, loc).name),
             Box::new([]),
             Box::new([]),
         )),
-        Definition::Enum(_) => Some(Ty::Enum(qualify_def(db, def, &name))),
-        Definition::TypeAlias(_) => Some(Ty::TypeAlias(qualify_def(db, def, &name))),
-        // The non-type definitions returned above, before `name` was bound.
+        Definition::Enum(loc) => Some(Ty::Enum(qtn(&enum_data(db, loc).name))),
+        Definition::TypeAlias(loc) => Some(Ty::TypeAlias(qtn(&type_alias_data(db, loc).name))),
         Definition::Function(_) | Definition::Let(_) => None,
     }
 }

@@ -573,11 +573,9 @@ mod tests {
         let sp = span(0, 0);
         let prim = |k: TypeExprKind| k.at(sp);
         let path = |name: &str| {
-            TypeExprKind::Path {
-                path: baml_base::Path::new(name.split('.').map(Name::new).collect()),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
+            TypeExprKind::named(baml_base::Path::new(
+                name.split('.').map(Name::new).collect(),
+            ))
             .at(sp)
         };
         let func = |params, ret, throws| {
