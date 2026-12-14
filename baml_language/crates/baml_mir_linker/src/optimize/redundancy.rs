@@ -5,16 +5,13 @@
 
 use baml_bcu::mir::{
     BasicBlock, BinOp, BlockId, Constant, Local, MirFunctionBody, Operand, OperandKind, Place,
-    RuntimeTy, Rvalue, StatementKind, Terminator, UnaryOp,
+    RuntimeTy, Rvalue, StatementKind, Terminator, UnaryOp, cfg,
+    memory::{self, Resources},
 };
 use indexmap::IndexMap;
 use rustc_hash::FxHashMap;
 
 use super::escape_local::{self, EscapeLocalEnv, LocalEscapeFacts};
-use crate::{
-    memory::{self, Resources},
-    reducible,
-};
 
 /// The redundancy passes, then the loop passes over what they left.
 pub(super) fn optimize(body: &mut MirFunctionBody, arity: usize, escape_env: &EscapeLocalEnv<'_>) {
@@ -328,7 +325,7 @@ fn available_on_entry(
         }
     }
 
-    let loop_headers = loop_headers(body);
+    let loop_headers = cfg::loop_headers(body);
 
     let mut entries: Vec<Option<Available>> = vec![None; blocks];
     let mut exits: Vec<Option<Available>> = vec![None; blocks];
@@ -376,45 +373,6 @@ fn available_on_entry(
         }
     }
     None
-}
-
-fn loop_headers(body: &MirFunctionBody) -> Vec<bool> {
-    let entry = body.entry.0;
-    let succs: Vec<Vec<usize>> = body
-        .blocks
-        .iter()
-        .map(|block| {
-            block
-                .terminator
-                .iter()
-                .flat_map(Terminator::successors)
-                .chain(block.unwind)
-                .map(|b| b.0)
-                .collect()
-        })
-        .collect();
-    let rpo = reducible::reverse_postorder(entry, &succs);
-    let mut headers = vec![false; body.blocks.len()];
-    if !reducible::has_cycle(&succs, &rpo) {
-        return headers;
-    }
-    let idom = reducible::immediate_dominators(entry, &succs, &rpo);
-    for &block in &rpo {
-        for &successor in &succs[block] {
-            let mut dominator = block;
-            loop {
-                if dominator == successor {
-                    headers[successor] = true;
-                    break;
-                }
-                if dominator == entry {
-                    break;
-                }
-                dominator = idom[dominator];
-            }
-        }
-    }
-    headers
 }
 
 fn feeds_next_evaluation(block: &BasicBlock, statement: usize, holder: Local) -> bool {
@@ -473,7 +431,7 @@ fn reuse_available_values(body: &mut MirFunctionBody) {
         holder_on_stack: bool,
     }
 
-    let model = memory::ClobberModel::for_body(body);
+    let model = super::clobber_model(body);
     let mut expressions = Expressions::default();
     let Some(entries) = available_on_entry(body, model, &mut expressions) else {
         return;

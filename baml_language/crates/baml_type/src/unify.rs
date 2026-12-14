@@ -63,6 +63,21 @@ pub struct AliasEquivCtx<'a> {
     /// Which roots hold the language packages, so the well-known `reflect`
     /// heads resolve by identity.
     pub lang: LangRoots,
+    /// How [`unify_into`] unifies the elements of two tuples.
+    pub tuple_elements: TupleElements,
+}
+
+/// How [`unify_into`] unifies the elements of two same-arity tuples. The
+/// verdict is the same either way; only the bindings left behind by a `No`
+/// differ, and `cover`'s conservative `Yes` for an interface member opposite
+/// an alias of that interface keeps them for the rest of the covering search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TupleElements {
+    /// Stop at the first disjoint element, as for every other constructor.
+    StopAtDisjoint,
+    /// Unify every element, also after a disjoint one: how coherence decides
+    /// a source impl against a mounted dependency's impl row.
+    All,
 }
 
 /// A type-alias environment: the target each alias head expands to. Any map
@@ -618,9 +633,15 @@ fn unify_into_at(
             ))
         }
         (Ty::List(xi), Ty::List(yi)) => unify_into_at(xi, yi, vars, env, bindings, depth + 1),
-        (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => {
-            unify_all(xs, ys, vars, env, bindings, depth + 1)
-        }
+        (Ty::Tuple(xs), Ty::Tuple(ys)) if xs.len() == ys.len() => match env.tuple_elements {
+            TupleElements::StopAtDisjoint => unify_all(xs, ys, vars, env, bindings, depth + 1),
+            TupleElements::All => xs
+                .iter()
+                .zip(ys.iter())
+                .fold(Overlap::Yes, |result, (x, y)| {
+                    result.and(unify_into_at(x, y, vars, env, bindings, depth + 1))
+                }),
+        },
         (
             Ty::Map {
                 key: xk, value: xv, ..
@@ -1641,6 +1662,50 @@ mod tests {
             Overlap::Yes
         );
         assert_eq!(bindings.get(&param("T")), Some(&Ty::int()));
+    }
+
+    #[test]
+    fn tuple_elements_all_keeps_bindings_after_a_disjoint_element() {
+        // `I<(string, T)>` opposite `AI = I<(int, string)>`: the tuples are
+        // disjoint at their first element, and `cover` still answers `Yes`
+        // (an interface member opposite an alias). `All` binds `T := string`
+        // from the second element on the way; `StopAtDisjoint` binds nothing.
+        let ai = crate::test_roots::local(Name::new("AI"));
+        let mut aliases = std::collections::HashMap::new();
+        aliases.insert(
+            ai.clone(),
+            interface("I", vec![Ty::Tuple(Box::new([Ty::int(), Ty::string()]))]),
+        );
+        let member = interface(
+            "I",
+            vec![Ty::Tuple(Box::new([Ty::string(), Ty::type_var("T")]))],
+        );
+        let vars = vec![param("T")];
+        for (tuple_elements, expected) in [
+            (TupleElements::StopAtDisjoint, None),
+            (TupleElements::All, Some(Ty::string())),
+        ] {
+            let env = AliasEquivCtx {
+                tuple_elements,
+                ..crate::test_roots::alias_ctx(&aliases)
+            };
+            let mut bindings = TypeBindings::default();
+            assert_eq!(
+                cover(
+                    &member,
+                    &Ty::TypeAlias(ai.clone()),
+                    &vars,
+                    &env,
+                    &mut bindings
+                ),
+                Overlap::Yes
+            );
+            assert_eq!(
+                bindings.get(&param("T")),
+                expected.as_ref(),
+                "{tuple_elements:?}"
+            );
+        }
     }
 
     #[test]

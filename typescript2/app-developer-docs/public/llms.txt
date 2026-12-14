@@ -1,0 +1,19 @@
+# BAML v1
+
+> BAML is a programming language for building AI applications. The guides here use Canary.
+
+From the project root, run `baml agent install` to install or refresh the BAML skill bundled with the active toolchain. Restart any running coding agent to load the skill.
+
+Use `baml describe` before writing code to check what the project's toolchain supports. Prefer its output when the online guides differ from the installed version.
+
+- `baml describe` lists functions, types, and other symbols in the project.
+- `baml describe String.split` shows a method's signature and documentation. Substitute a project symbol, package, or keyword to look it up.
+- `baml describe --search 'read a file'` finds symbols by name or documentation when you know the task but not the API.
+
+## Guides and reference
+
+- [Get started](https://developer.boundaryml.com/baml/get-started) covers installation, project setup, and running your first function.
+- [The BAML book](https://developer.boundaryml.com/baml/book) explains language concepts with examples.
+- [Standard packages](https://developer.boundaryml.com/baml/packages) lists library APIs by toolchain version.
+- [BAML CLI](https://developer.boundaryml.com/cli) documents commands and flags by version.
+- [Examples](https://developer.boundaryml.com/examples) show how to classify text and work with images.

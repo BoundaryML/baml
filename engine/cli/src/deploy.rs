@@ -375,8 +375,6 @@ Next steps:
     https://dashboard.boundaryml.com/projects/{project_id}/api-keys
 
     3. Call your functions!
-
-Read the docs to learn more: https://docs.boundaryml.com/cloud
         "#
         );
 
