@@ -1983,8 +1983,8 @@ pub fn impl_self_ty<'db>(
 /// - If any parameter's bounds are still changing at the iteration limit
 ///   (cyclic growth like `A extends Has<B.Out>, B extends Has<A.Out>`), those
 ///   unstable entries are dropped so the diagnostic pass reports them cleanly.
-pub(crate) fn lower_generic_bounds_fixpoint<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+pub(crate) fn lower_generic_bounds_fixpoint(
+    db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
     frame: &[ParamTy],
     params: &[ParamTy],
@@ -2006,8 +2006,11 @@ pub(crate) fn lower_generic_bounds_fixpoint<'db>(
         for (param, param_data) in params.iter().zip(declared.iter()) {
             let mut bounds = Vec::with_capacity(param_data.bounds.len());
             for &type_ref in &param_data.bounds {
-                let lowered =
-                    reject_holes(&ctx.lower_type_ref_at(store, type_ref, TypePosition::ConstraintHead));
+                let lowered = reject_holes(&ctx.lower_type_ref_at(
+                    store,
+                    type_ref,
+                    TypePosition::ConstraintHead,
+                ));
                 if baml_type::contains_error(&lowered) {
                     any_incomplete = true;
                 }
@@ -3680,6 +3683,8 @@ fn alias_head_may_be_interface(db: &dyn baml_compiler2_hir::Db, head: &DeclName)
     )
 }
 
+type UnfoldedInterfaceHead = (DeclName, Vec<LoweringTy>, Vec<(Name, LoweringTy)>);
+
 /// If `qtn<args..>` unfolds (through a chain of aliases) to an interface head,
 /// returns `(interface_qtn, interface_args, interface_pins)` with `args`
 /// substituted (preserving `_` holes). Cycle-guarded.
@@ -3687,7 +3692,7 @@ fn unfold_alias_to_interface(
     db: &dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
     args: &[LoweringTy],
-) -> Option<(DeclName, Vec<LoweringTy>, Vec<(Name, LoweringTy)>)> {
+) -> Option<UnfoldedInterfaceHead> {
     if !alias_head_may_be_interface(db, qtn) {
         return None;
     }
@@ -3724,9 +3729,6 @@ fn substitute_plain_ty_with_lowering(
     params: &[ParamTy],
     args: &[LoweringTy],
 ) -> LoweringTy {
-    if params.is_empty() {
-        return ty.as_lowering_ty().clone();
-    }
     fn walk(ty: &baml_type::Ty, params: &[ParamTy], args: &[LoweringTy]) -> LoweringTy {
         match ty {
             baml_type::Ty::TypeVar(param) => params
@@ -3804,6 +3806,9 @@ fn substitute_plain_ty_with_lowering(
             },
             other => other.as_lowering_ty().clone(),
         }
+    }
+    if params.is_empty() {
+        return ty.as_lowering_ty().clone();
     }
     walk(ty, params, args)
 }

@@ -522,7 +522,9 @@ fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool 
             if let Some(expanded) = resolved.aliases.expand_generic_alias(qtn, type_args) {
                 tir_contains_projection(&expanded, resolved)
             } else {
-                type_args.iter().any(|t| tir_contains_projection(t, resolved))
+                type_args
+                    .iter()
+                    .any(|t| tir_contains_projection(t, resolved))
             }
         }
         Tir2Ty::List(inner) => tir_contains_projection(inner, resolved),
@@ -532,11 +534,13 @@ fn tir_contains_projection(ty: &Tir2Ty, resolved: &RuntimeLowering<'_>) -> bool 
         Tir2Ty::Union(members) | Tir2Ty::Tuple(members) => {
             members.iter().any(|t| tir_contains_projection(t, resolved))
         }
-        Tir2Ty::Class(_, type_args) => {
-            type_args.iter().any(|t| tir_contains_projection(t, resolved))
-        }
+        Tir2Ty::Class(_, type_args) => type_args
+            .iter()
+            .any(|t| tir_contains_projection(t, resolved)),
         Tir2Ty::Interface(_, type_args, associated_bindings) => {
-            type_args.iter().any(|t| tir_contains_projection(t, resolved))
+            type_args
+                .iter()
+                .any(|t| tir_contains_projection(t, resolved))
                 || associated_bindings
                     .iter()
                     .any(|(_, ty)| tir_contains_projection(ty, resolved))
@@ -3831,16 +3835,15 @@ impl<'a, 'db> LoweringContext<'a, 'db> {
                 .aliases
                 .get(qtn)
                 .and_then(|target| self.interface_dispatch_target_for_member(target, member)),
-            Tir2Ty::GenericTypeAlias(qtn, args) => {
-                self.resolved_aliases
-                    .generic_aliases
-                    .get(qtn)
-                    .and_then(|(params, body)| {
-                        let bindings = baml_type::unify::bind_type_vars(params, args);
-                        let target = baml_type::unify::substitute_ty(body, &bindings);
-                        self.interface_dispatch_target_for_member(&target, member)
-                    })
-            }
+            Tir2Ty::GenericTypeAlias(qtn, args) => self
+                .resolved_aliases
+                .generic_aliases
+                .get(qtn)
+                .and_then(|(params, body)| {
+                    let bindings = baml_type::unify::bind_type_vars(params, args);
+                    let target = baml_type::unify::substitute_ty(body, &bindings);
+                    self.interface_dispatch_target_for_member(&target, member)
+                }),
             Tir2Ty::Interface(..)
             | Tir2Ty::TypeVar(..)
             | Tir2Ty::AssociatedTypeProjection { .. } => self.canonical_dispatch_view(ty, member),
@@ -11608,8 +11611,8 @@ impl<'db> LoweringContext<'_, 'db> {
         }
 
         if let Some(Tir2Ty::GenericTypeAlias(alias, args)) = tir_prefix_ty {
-            let unfolded = self
-                .resolve_ty_projections(&Tir2Ty::GenericTypeAlias(alias.clone(), args.clone()));
+            let unfolded =
+                self.resolve_ty_projections(&Tir2Ty::GenericTypeAlias(alias.clone(), args.clone()));
             if let Some(target) = self.class_dispatch_target_for_tir_ty(&unfolded) {
                 return Some(target);
             }

@@ -310,7 +310,7 @@ fn mentions_literal(vm: &BexVm, ty: &Ty, seen: &mut Vec<HeapPtr>) -> bool {
         | Ty::PromptAst
         | Ty::TypeVar(_)
         | Ty::GenericTypeAlias(..)
-                | Ty::AssociatedTypeProjection { .. }
+        | Ty::AssociatedTypeProjection { .. }
         | Ty::Unknown
         | Ty::Never => {
             let mut found = false;

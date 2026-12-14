@@ -220,12 +220,10 @@ pub const MAX_UNIFY_DEPTH: usize = 256;
 pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => generic_params.contains(name),
-        Ty::Class(_, args)
-        | Ty::GenericTypeAlias(_, args)
-        | Ty::Union(args)
-        | Ty::Tuple(args) => args
-            .iter()
-            .any(|arg| contains_bound_typevar(arg, generic_params)),
+        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
+            args.iter()
+                .any(|arg| contains_bound_typevar(arg, generic_params))
+        }
         Ty::Interface(_, args, associated_bindings) => {
             args.iter()
                 .any(|arg| contains_bound_typevar(arg, generic_params))
@@ -264,10 +262,7 @@ pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
 pub fn all_typevars_within(ty: &Ty, vars: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => vars.contains(name),
-        Ty::Class(_, args)
-        | Ty::GenericTypeAlias(_, args)
-        | Ty::Union(args)
-        | Ty::Tuple(args) => {
+        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
             args.iter().all(|arg| all_typevars_within(arg, vars))
         }
         Ty::Interface(_, args, associated_bindings) => {
@@ -1310,10 +1305,7 @@ fn occurs_in(n: &ParamTy, t: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> 
     let t = chase_var(t, vars, bindings);
     match &t {
         Ty::TypeVar(m) => m == n,
-        Ty::Class(_, args)
-        | Ty::GenericTypeAlias(_, args)
-        | Ty::Union(args)
-        | Ty::Tuple(args) => {
+        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
             args.iter().any(|a| occurs_in(n, a, vars, bindings))
         }
         Ty::Interface(_, args, assoc) => {

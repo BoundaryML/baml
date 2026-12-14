@@ -25,8 +25,8 @@ pub mod trace_hooks;
 pub(crate) mod truthy;
 pub mod unify;
 
-use std::{cell::RefCell, path::PathBuf, sync::Arc};
 use baml_type::interned::TyVocabulary as _;
+use std::{cell::RefCell, path::PathBuf, sync::Arc};
 
 use baml_compiler2_ast::{
     ArrayExprElement, Expr, ExprBody, ExprId, MapExprMember, ObjectExprField, PatId, Pattern,
@@ -9026,13 +9026,8 @@ impl<'db> InferenceContext<'db> {
                 (instantiation, 0)
             }
             (OwnArgs::CallSkip(call, skip), None) => {
-                let instantiation = self.instantiation_args_at_offset(
-                    call,
-                    skip,
-                    &frame,
-                    Some(member),
-                    position,
-                );
+                let instantiation =
+                    self.instantiation_args_at_offset(call, skip, &frame, Some(member), position);
                 (instantiation, 0)
             }
             (OwnArgs::Fresh, Some(mut owner_args)) => {
@@ -10392,45 +10387,43 @@ impl<'db> InferenceContext<'db> {
             return Err(ConstructorMiss::TypeParameter);
         }
         let db = self.db;
-        let (alias_params, alias_bounds, alias_value) = match self
-            .lower
-            .resolve_type(head, type_name.segments())
-        {
-            None => return Err(ConstructorMiss::Unresolved),
-            Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
-                return Ok((DeclRef::Source(class), None));
-            }
-            Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => (
-                crate::lower::type_alias_generic_frame(db, alias),
-                crate::lower::type_alias_generic_bounds(db, alias),
-                crate::lower::type_alias_value(db, alias),
-            ),
-            Some(ResolvedTypeDefinition::Source(_)) => return Err(ConstructorMiss::Unresolved),
-            Some(ResolvedTypeDefinition::Exported(exported)) => match exported.as_ref() {
-                ExportedType::Class { qtn, .. } => {
-                    return mounted_class_loc(db, qtn)
-                        .map(|class| (DeclRef::External(class), None))
-                        .ok_or(ConstructorMiss::Unresolved);
+        let (alias_params, alias_bounds, alias_value) =
+            match self.lower.resolve_type(head, type_name.segments()) {
+                None => return Err(ConstructorMiss::Unresolved),
+                Some(ResolvedTypeDefinition::Source(Definition::Class(class))) => {
+                    return Ok((DeclRef::Source(class), None));
                 }
-                ExportedType::TypeAlias {
-                    generic_params,
-                    generic_param_bounds,
-                    resolved,
-                    ..
-                } => {
-                    let bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>> =
-                        generic_params
-                            .iter()
-                            .cloned()
-                            .zip(generic_param_bounds.iter().cloned())
-                            .collect();
-                    (generic_params.clone(), bounds, resolved.clone())
-                }
-                ExportedType::Enum { .. } | ExportedType::Interface { .. } => {
-                    return Err(ConstructorMiss::Unresolved);
-                }
-            },
-        };
+                Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(alias))) => (
+                    crate::lower::type_alias_generic_frame(db, alias),
+                    crate::lower::type_alias_generic_bounds(db, alias),
+                    crate::lower::type_alias_value(db, alias),
+                ),
+                Some(ResolvedTypeDefinition::Source(_)) => return Err(ConstructorMiss::Unresolved),
+                Some(ResolvedTypeDefinition::Exported(exported)) => match exported.as_ref() {
+                    ExportedType::Class { qtn, .. } => {
+                        return mounted_class_loc(db, qtn)
+                            .map(|class| (DeclRef::External(class), None))
+                            .ok_or(ConstructorMiss::Unresolved);
+                    }
+                    ExportedType::TypeAlias {
+                        generic_params,
+                        generic_param_bounds,
+                        resolved,
+                        ..
+                    } => {
+                        let bounds: FxHashMap<baml_type::ParamTy, Vec<baml_type::Interface>> =
+                            generic_params
+                                .iter()
+                                .cloned()
+                                .zip(generic_param_bounds.iter().cloned())
+                                .collect();
+                        (generic_params.clone(), bounds, resolved.clone())
+                    }
+                    ExportedType::Enum { .. } | ExportedType::Interface { .. } => {
+                        return Err(ConstructorMiss::Unresolved);
+                    }
+                },
+            };
         let short = baml_type::Name::new(type_name.leaf().as_str());
         let alias_args = if alias_params.is_empty() {
             // A non-generic alias takes no arguments of its own: written ones
@@ -10461,10 +10454,8 @@ impl<'db> InferenceContext<'db> {
             });
             return Err(ConstructorMiss::Reported);
         };
-        let bindings: FxHashMap<baml_type::ParamTy, Ty> = alias_params
-            .into_iter()
-            .zip(alias_args)
-            .collect();
+        let bindings: FxHashMap<baml_type::ParamTy, Ty> =
+            alias_params.into_iter().zip(alias_args).collect();
         let pinned = Some(
             args.iter()
                 .map(|arg| {

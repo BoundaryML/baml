@@ -425,7 +425,9 @@ pub fn substitute_params<N: Head>(ty: &Ty<N>, params: &[ParamTy], args: &[Ty<N>]
                     _ => Ty::Union(flat.into()),
                 }
             }
-            Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| go(e, params, args)).collect()),
+            Ty::Tuple(elements) => {
+                Ty::Tuple(elements.iter().map(|e| go(e, params, args)).collect())
+            }
             Ty::Function {
                 params: fn_params,
                 ret,

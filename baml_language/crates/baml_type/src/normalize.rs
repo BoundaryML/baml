@@ -2359,10 +2359,9 @@ impl<H: Head> NormalTy<H> {
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => Ty::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => Ty::GenericTypeAlias(
-                qn,
-                args.into_iter().map(NormalTy::into_ty).collect(),
-            ),
+            NormalTy::OpaqueGenericAlias(qn, args) => {
+                Ty::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_ty).collect())
+            }
         }
     }
 }
@@ -3133,10 +3132,9 @@ impl NormalTy {
                  are closed and render recursion via their binder's display"
             ),
             NormalTy::OpaqueAlias(qn) => K::TypeAlias(qn),
-            NormalTy::OpaqueGenericAlias(qn, args) => K::GenericTypeAlias(
-                qn,
-                args.into_iter().map(NormalTy::into_interned).collect(),
-            ),
+            NormalTy::OpaqueGenericAlias(qn, args) => {
+                K::GenericTypeAlias(qn, args.into_iter().map(NormalTy::into_interned).collect())
+            }
         })
     }
 

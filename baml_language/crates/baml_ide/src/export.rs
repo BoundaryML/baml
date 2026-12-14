@@ -438,9 +438,9 @@ impl TyRef {
             // `Error` sentinel and the `Infer` hole) while keeping symbolic
             // projections and type variables — the precise "is this a real
             // type" oracle.
-            unresolved: RuntimeTy::try_from(
-                &baml_compiler2_hir_ty::facts::expand_generic_aliases(db, ty),
-            )
+            unresolved: RuntimeTy::try_from(&baml_compiler2_hir_ty::facts::expand_generic_aliases(
+                db, ty,
+            ))
             .is_err(),
         }
     }

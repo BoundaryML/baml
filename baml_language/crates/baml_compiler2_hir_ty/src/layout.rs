@@ -949,6 +949,8 @@ pub fn alias_generic_params<'db>(
 ) -> Vec<ParamTy> {
     match alias {
         DeclRef::Source(alias) => crate::lower::type_alias_generic_frame(db, alias),
-        DeclRef::External(alias) => crate::extern_loc::extern_alias_generic_params(db, alias).to_vec(),
+        DeclRef::External(alias) => {
+            crate::extern_loc::extern_alias_generic_params(db, alias).to_vec()
+        }
     }
 }

@@ -16,6 +16,9 @@ use baml_type::{
     normalize::{ProjectionStep, TypeContext, WellKnownHead, well_known_decl},
 };
 
+type GenericAliasTemplateCache =
+    std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<(Vec<ParamTy>, Ty)>>>;
+
 pub struct Facts<'db> {
     db: &'db dyn baml_compiler2_hir::Db,
     /// The current scope's param env (I2): each rigid variable's declared
@@ -25,8 +28,7 @@ pub struct Facts<'db> {
     /// times inside one body. Cache the owned plain rows at the oracle boundary
     /// instead of repeatedly materializing them from interned compiler data.
     alias_defs: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Ty>>>,
-    generic_alias_templates:
-        std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<(Vec<ParamTy>, Ty)>>>,
+    generic_alias_templates: GenericAliasTemplateCache,
     enum_variants: std::cell::RefCell<rustc_hash::FxHashMap<DeclName, Option<Vec<Name>>>>,
 }
 

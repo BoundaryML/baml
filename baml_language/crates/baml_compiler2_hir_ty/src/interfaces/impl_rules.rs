@@ -137,6 +137,7 @@ pub enum ImplDataError {
 /// into `diags`. `store` is the arena the bound ids index (the declaring item's
 /// `type_refs`); `generic_param_names` are the in-scope type-var names so a
 /// bound naming a sibling param doesn't read as an unresolved type.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_generic_param_interface_bounds<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     store: &baml_compiler2_hir::type_ref::TypeRefStore,
@@ -880,8 +881,8 @@ fn split_params(
 /// *conjunction* (declaration order), for comparing an override's bounds
 /// against the interface method's. A non-interface / unresolved conjunct is
 /// dropped (already diagnosed at its own declaration).
-fn method_generic_bound_interfaces<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
+fn method_generic_bound_interfaces(
+    db: &dyn baml_compiler2_hir::Db,
     file: baml_base::SourceFile,
     scope_generics: &[ParamTy],
     owner_bounds: &TypeVarBoundsMap,
