@@ -470,78 +470,15 @@ fn cmp_bound(a: &RuntimeInterfaceBound, b: &RuntimeInterfaceBound) -> Ordering {
 /// sort union members with structural [`cmp_template`] and sort interface
 /// associated-type bindings by `Name`.
 fn canonicalize_template(tmpl: &mut TyTemplate) {
+    tmpl.visit_children_mut(&mut canonicalize_template);
+    let by_name = |(a, _): &(Name, TyTemplate), (b, _): &(Name, TyTemplate)| a.cmp(b);
     match tmpl {
-        TyTemplate::List(inner) => canonicalize_template(inner),
-        TyTemplate::Map { key, value } => {
-            canonicalize_template(key);
-            canonicalize_template(value);
+        TyTemplate::Union(parts) => parts.sort_by(cmp_template),
+        TyTemplate::Interface(_, _, assoc) => assoc.sort_by(by_name),
+        TyTemplate::AssociatedTypeProjection { interface, .. } => {
+            interface.associated_types.sort_by(by_name);
         }
-        TyTemplate::Union(parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-            parts.sort_by(cmp_template);
-        }
-        TyTemplate::Tuple(parts) | TyTemplate::Class(_, parts) => {
-            for part in parts.iter_mut() {
-                canonicalize_template(part);
-            }
-        }
-        TyTemplate::Interface(_, args, assoc) => {
-            for arg in args.iter_mut() {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in assoc.iter_mut() {
-                canonicalize_template(ty);
-            }
-            assoc.sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            for param in params.iter_mut() {
-                canonicalize_template(&mut param.ty);
-            }
-            canonicalize_template(ret);
-            canonicalize_template(throws);
-        }
-        TyTemplate::Future(val, err) => {
-            canonicalize_template(val);
-            canonicalize_template(err);
-        }
-        TyTemplate::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            canonicalize_template(base);
-            for arg in &mut interface.generics {
-                canonicalize_template(arg);
-            }
-            for (_, ty) in &mut interface.associated_types {
-                canonicalize_template(ty);
-            }
-            interface
-                .associated_types
-                .sort_by(|(a, _), (b, _)| a.cmp(b));
-        }
-        TyTemplate::Int
-        | TyTemplate::Bigint
-        | TyTemplate::Float
-        | TyTemplate::String
-        | TyTemplate::Bool
-        | TyTemplate::Null
-        | TyTemplate::Uint8Array
-        | TyTemplate::Literal(..)
-        | TyTemplate::Enum(_)
-        | TyTemplate::EnumVariant(..)
-        | TyTemplate::Type
-        | TyTemplate::Resource
-        | TyTemplate::PromptAst
-        | TyTemplate::TypeAlias(_)
-        | TyTemplate::TypeArgRef(_)
-        | TyTemplate::Unknown
-        | TyTemplate::Never => {}
+        _ => {}
     }
 }
 
