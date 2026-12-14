@@ -5477,11 +5477,34 @@ impl<'db> InferenceContext<'db> {
                 let (naked, targets): (Vec<Ty>, Vec<Ty>) = members
                     .into_iter()
                     .partition(|member| matches!(member.kind(), InferTy::InferVar { .. }));
-                let closed_targets: Vec<Ty> = targets
-                    .iter()
-                    .filter(|target| !target.has_infer())
-                    .cloned()
-                    .collect();
+                let closed_targets: Vec<Ty> = if naked.is_empty() {
+                    targets
+                        .iter()
+                        .filter(|target| !target.has_infer())
+                        .cloned()
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                let expanded_targets: Vec<Ty> = if !naked.is_empty()
+                    && (targets.iter().any(|target| {
+                        matches!(
+                            target.kind(),
+                            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+                        )
+                    }) || actual_members.iter().any(|member| {
+                        matches!(
+                            member.kind(),
+                            InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
+                        )
+                    })) {
+                    targets
+                        .iter()
+                        .map(|target| self.expand_alias_ty(target))
+                        .collect()
+                } else {
+                    Vec::new()
+                };
                 let mut closed_union: Option<Ty> = None;
                 let remainder: Vec<Ty> = actual_members
                     .into_iter()
@@ -5489,7 +5512,13 @@ impl<'db> InferenceContext<'db> {
                         if targets.contains(member) {
                             return false;
                         }
-                        if member.has_infer() {
+                        if !expanded_targets.is_empty() {
+                            let expanded_member = self.expand_alias_ty(member);
+                            if expanded_targets.contains(&expanded_member) {
+                                return false;
+                            }
+                        }
+                        if !naked.is_empty() || member.has_infer() {
                             return true;
                         }
                         if closed_targets
