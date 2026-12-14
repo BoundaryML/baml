@@ -77,11 +77,6 @@ impl PackageArena {
         }
     }
 
-    /// Size of `data` in bytes.
-    pub const fn size(&self) -> u64 {
-        self.size
-    }
-
     /// Reads the `size` field from a [`ThinPtr<PackageArena>`].
     ///
     /// # Safety
@@ -424,18 +419,6 @@ impl<K, V> ArenaMap<K, V> {
 
     pub const fn from_list(list: ArenaList<(K, V)>) -> Self {
         Self(list)
-    }
-
-    pub const fn as_list(&self) -> &ArenaList<(K, V)> {
-        &self.0
-    }
-
-    pub const fn len(&self) -> u64 {
-        self.0.len()
-    }
-
-    pub const fn is_empty(&self) -> bool {
-        self.0.is_empty()
     }
 
     pub fn entries<'a>(&'a self, arena: &'a PackageArena) -> Option<&'a [(K, V)]> {

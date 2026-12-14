@@ -2,7 +2,7 @@
 
 // A fallback will attempt to use the first client, and if it fails, it will try the second client, and so on.
 
-// https://docs.boundaryml.com/docs/snippets/clients/fallback
+// Fallback client
 
 client<llm> SuperDuperClient {
   provider fallback

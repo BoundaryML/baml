@@ -9,8 +9,8 @@
 //! let mut builder = MirBuilder::new(FunctionOwner::Function(func_loc), 1);
 //!
 //! // Declare return place and parameter
-//! let ret = builder.declare_local(Some("_return".into()), RuntimeTy::Int, None);
-//! let param = builder.declare_local(Some("x".into()), RuntimeTy::Int, None);
+//! let ret = builder.declare_local(Some("_return".into()), RuntimeTy::Int);
+//! let param = builder.declare_local(Some("x".into()), RuntimeTy::Int);
 //!
 //! // Create blocks
 //! let entry = builder.create_block();
@@ -29,9 +29,9 @@
 use baml_base::Name;
 
 use crate::{
-    BasicBlock, BcuLookup, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local,
-    LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue,
-    Statement, StatementKind, SwitchKey, Terminator, TypeTest,
+    BasicBlock, BcuSpan, BlockId, FunctionOrigin, InlineCallee, Landing, Local, LocalDecl,
+    MirFunction, MirFunctionBody, MirFunctionKind, Operand, Place, RuntimeTy, Rvalue, Statement,
+    StatementKind, SwitchKey, Terminator, TypeTest,
 };
 
 /// Builder for constructing MIR functions.
@@ -123,17 +123,12 @@ impl MirBuilder {
     /// - `_0` is the return place
     /// - `_1..=_n` are parameters (where n = arity)
     /// - `_n+1...` are user locals and temporaries
-    pub(crate) fn declare_local(
-        &mut self,
-        name: Option<Name>,
-        ty: RuntimeTy,
-        span: Option<BcuSpan>,
-    ) -> Local {
+    pub(crate) fn declare_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let id = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
             ty,
-            span,
+            span: None,
             scope_span: None,
             is_captured: false,
             maybe_omitted: false,
@@ -147,7 +142,7 @@ impl MirBuilder {
     /// value the body reads by the parameter's name is another local, which
     /// the default prologue writes.
     pub(crate) fn declare_maybe_omitted(&mut self, ty: RuntimeTy) -> Local {
-        let id = self.declare_local(None, ty, None);
+        let id = self.declare_local(None, ty);
         self.locals[id.0].maybe_omitted = true;
         id
     }
@@ -160,17 +155,12 @@ impl MirBuilder {
     /// cell. Emit the initializing store after this, never before. A
     /// parameter (`_1..=_n`) is celled by the frame preamble instead, since the
     /// caller has already written its value into the slot.
-    pub(crate) fn declare_captured_local(
-        &mut self,
-        name: Option<Name>,
-        ty: RuntimeTy,
-        span: Option<BcuSpan>,
-    ) -> Local {
+    pub(crate) fn declare_captured_local(&mut self, name: Option<Name>, ty: RuntimeTy) -> Local {
         let local = Local(self.locals.len());
         self.locals.push(LocalDecl {
             name,
             ty,
-            span,
+            span: None,
             scope_span: None,
             is_captured: true,
             maybe_omitted: false,
@@ -190,7 +180,7 @@ impl MirBuilder {
 
     /// Allocate a temporary (unnamed local).
     pub(crate) fn temp(&mut self, ty: RuntimeTy) -> Local {
-        self.declare_local(None, ty, None)
+        self.declare_local(None, ty)
     }
 
     /// Allocate a temporary declared `ty`, the type the program gives the
@@ -729,34 +719,21 @@ impl MirBuilder {
     // Build
     // ========================================================================
 
-    fn canonicalize_types<'db>(&mut self, lookup: &(impl BcuLookup<'db> + ?Sized)) {
-        for local in &mut self.locals {
-            let ty = std::mem::replace(&mut local.ty, RuntimeTy::Never);
-            local.ty = crate::canonical_ty(lookup, ty);
-        }
-        for cap in &mut self.captures {
-            if let Some(ty) = cap.take() {
-                *cap = Some(crate::canonical_ty(lookup, ty));
-            }
-        }
-    }
-
     /// Consume the builder's declared locals (for `//baml:trust_me_bro` inline MIR).
     pub(crate) fn take_locals(&mut self) -> Vec<LocalDecl> {
         std::mem::take(&mut self.locals)
     }
 
     /// Consume the builder and wrap a parsed `MirFunctionBody` (for `//baml:trust_me_bro`).
-    pub(crate) fn build_from_body<'db>(
+    pub(crate) fn build_from_body(
         mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
         layout: baml_type::CallLayout,
         body: MirFunctionBody,
     ) -> MirFunction {
         self.blocks = body.blocks;
         self.locals = body.locals;
         self.captures = body.captures;
-        self.build(lookup, layout)
+        self.build(layout)
     }
 
     /// Consume the builder and produce the MIR function.
@@ -764,14 +741,9 @@ impl MirBuilder {
     /// Panics if:
     /// - No blocks were created
     /// - Any block is unterminated
-    pub(crate) fn build<'db>(
-        mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
-        layout: baml_type::CallLayout,
-    ) -> MirFunction {
+    pub(crate) fn build(self, layout: baml_type::CallLayout) -> MirFunction {
         assert!(!self.blocks.is_empty(), "function has no blocks");
         self.assert_regions_closed();
-        self.canonicalize_types(lookup);
 
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
@@ -783,24 +755,18 @@ impl MirBuilder {
         };
 
         MirFunction {
-            arity: self.arity,
-            span: self.span,
-            kind: MirFunctionKind::Bytecode(MirFunctionBody {
-                blocks: self.blocks,
-                entry: BlockId(0),
-                locals: self.locals,
-                captures: self.captures,
-            }),
-            lambdas: vec![],
             synthetic,
-            scoped_type_params: Vec::new(),
-            layout,
-            signature: None,
-            origin: FunctionOrigin::default(),
-            body_meta: None,
-            trace_passthrough: false,
-            has_trace_hook: false,
-            inline_scopes: Vec::new(),
+            ..bare_function(
+                self.arity,
+                self.span,
+                MirFunctionKind::Bytecode(MirFunctionBody {
+                    blocks: self.blocks,
+                    entry: BlockId(0),
+                    locals: self.locals,
+                    captures: self.captures,
+                }),
+                layout,
+            )
         }
     }
 
@@ -808,13 +774,9 @@ impl MirBuilder {
     ///
     /// Used when building a let-binding initializer, which is a body and
     /// never a `MirFunction` of its own.
-    pub(crate) fn build_body<'db>(
-        mut self,
-        lookup: &(impl BcuLookup<'db> + ?Sized),
-    ) -> MirFunctionBody {
+    pub(crate) fn build_body(self) -> MirFunctionBody {
         assert!(!self.blocks.is_empty(), "let body has no blocks");
         self.assert_regions_closed();
-        self.canonicalize_types(lookup);
         for (i, block) in self.blocks.iter().enumerate() {
             assert!(block.terminator.is_some(), "block bb{i} is not terminated");
         }
@@ -836,5 +798,30 @@ impl MirBuilder {
             self.current_handling,
             self.shield_depth,
         );
+    }
+}
+
+/// A function of `kind` with nothing else on it: no children, signature,
+/// metadata or inline scopes yet.
+pub(crate) fn bare_function(
+    arity: usize,
+    span: Option<BcuSpan>,
+    kind: MirFunctionKind,
+    layout: baml_type::CallLayout,
+) -> MirFunction {
+    MirFunction {
+        arity,
+        span,
+        kind,
+        lambdas: Vec::new(),
+        synthetic: None,
+        scoped_type_params: Vec::new(),
+        layout,
+        signature: None,
+        origin: FunctionOrigin::default(),
+        body_meta: None,
+        trace_passthrough: false,
+        has_trace_hook: false,
+        inline_scopes: Vec::new(),
     }
 }
