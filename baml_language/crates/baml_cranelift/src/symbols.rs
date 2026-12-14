@@ -305,8 +305,9 @@ runtime_funcs! {
     map_get: Anchored "baml_rt_map_get_start" [P, P, P, P, P] -> Resumable;
     map_set: Anchored "baml_rt_map_set_start" [P, P, P, P, P, P, P] -> Resumable;
     map_remove: Anchored "baml_rt_map_remove_start" [P, P, P, P, P] -> Resumable;
-    // Non-safepoint `int`/string-key fast paths, tried before the `_start` ops.
-    map_read_leaf: Leaf "baml_rt_map_read_leaf" [P, P, P, P, P] -> StatusOut;
+    // Non-safepoint fast paths for `int`, string and field-hashed keys, tried
+    // before the `_start` ops.
+    map_read_leaf: Leaf "baml_rt_map_read_leaf" [P, P, P, P, P, P] -> StatusOut;
     map_set_leaf: Leaf "baml_rt_map_set_leaf" [P, P, P, P, P, P, P] -> StatusOut;
     map_remove_leaf: Leaf "baml_rt_map_remove_leaf" [P, P, P, P, P] -> StatusOut;
     map_clear: Anchored "baml_rt_map_clear" [P, P, P] -> Void;

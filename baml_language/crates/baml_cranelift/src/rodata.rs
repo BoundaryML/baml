@@ -7,7 +7,8 @@ use std::mem::{offset_of, size_of};
 
 use baml_bcu::{
     FuncId, FuncKey, LocalTypeDecl, TypeDefId, WellKnownType, mangle_class_symbol,
-    mangle_enum_symbol, mangle_package_id, mir::TyTemplate,
+    mangle_enum_symbol, mangle_package_id,
+    mir::{RuntimeTy, TyTemplate},
 };
 use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use baml_type::typetag;
@@ -330,6 +331,17 @@ pub(crate) fn prepare_static_metadata(
                     push_indexed(&mut methods, (method_name.to_owned(), func_idx))
                 };
                 let mut cleanup: Option<u32> = None;
+                let hash_fields = class_hook_funcs
+                    .get(&tid)
+                    .and_then(|h| h[HookKind::Hash as usize])
+                    .and_then(|(cfid, _)| {
+                        let hook = reach.funcs[cfid.as_usize()].key.resolve(program);
+                        baml_mir_linker::hash_hook_fields(hook, |i| {
+                            cls.fields
+                                .get(i)
+                                .is_some_and(|f| matches!(f.ty, RuntimeTy::Int | RuntimeTy::String))
+                        })
+                    });
                 if let Some(h) = class_hook_funcs.get(&tid) {
                     for (kind, hook) in HookKind::ALL.into_iter().zip(h) {
                         if let Some((_, adapter_cl_id)) = *hook {
@@ -369,6 +381,7 @@ pub(crate) fn prepare_static_metadata(
                     fields,
                     methods,
                     cleanup,
+                    hash_fields,
                 });
             }
             LocalTypeDecl::Enum(en) => {
