@@ -1080,10 +1080,10 @@ impl Heap {
         self.owned_since_gc.fetch_add(1, Ordering::Relaxed);
     }
 
-    #[inline]
     /// An empty buffer for a collection's dead resources, with the capacity
-    /// the last one reached. Never waits: a mutator still emptying the spare
-    /// leaves this collection a new buffer.
+    /// the last one reached. The spare is empty while the last collection's
+    /// buffer is still out being entombed, and this collection then starts a
+    /// new one. Never waits for the lock, which is only held for a swap.
     pub(crate) fn take_deferred_drop_buffer(&self) -> Vec<DeferredDrop> {
         self.spare_deferred_drops
             .try_lock()
@@ -1092,18 +1092,22 @@ impl Heap {
     }
 
     /// Keeps the emptied `buffer` for the next collection, unless the spare
-    /// already holds a larger one.
+    /// already holds a larger one. Called inside the STW pause when a
+    /// collection found nothing dead, so it never waits for the lock: if
+    /// another thread holds it for its swap, `buffer` is freed instead.
     pub(crate) fn return_deferred_drop_buffer(&self, buffer: Vec<DeferredDrop>) {
         debug_assert!(buffer.is_empty());
-        let mut spare = self
-            .spare_deferred_drops
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut spare = match self.spare_deferred_drops.try_lock() {
+            Ok(spare) => spare,
+            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return,
+        };
         if buffer.capacity() > spare.capacity() {
             *spare = buffer;
         }
     }
 
+    #[inline]
     pub(crate) fn record_external_bytes(&self, byte_len: usize) {
         self.external_bytes_since_gc
             .fetch_add(byte_len, Ordering::Relaxed);
