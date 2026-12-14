@@ -984,7 +984,7 @@ mod gc_guard {
             self.builder.ins().atomic_store(flags, val.0, addr);
         }
 
-        fn emit_card_mark(&mut self, slot_addr: ir::Value) {
+        pub(super) fn emit_card_mark(&mut self, slot_addr: ir::Value) {
             let mem = MemFlagsData::trusted();
             let m = self.mutator();
             let ct_bias =
@@ -2741,6 +2741,90 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.switch_to_block(merge_bb);
             merge_val
         })
+    }
+
+    /// `arr.pop()`: the last element, or null when the array is empty.
+    ///
+    /// The fast path is the runtime's (`array_pop`) and is safe for the
+    /// reasons [`Self::emit_array_push`] gives: take the lock without
+    /// waiting, read the last element, publish the shorter length with the
+    /// same storage in one 128-bit store, release the lock. The popped slot
+    /// keeps its value: a reader holding the older snapshot may still read
+    /// it, and the collector clears slots past the length. It dirties the
+    /// array's cards as the runtime's publication does: the collector clears
+    /// the slots past the length only in arrays on dirty cards, so an old
+    /// array would otherwise keep the popped value reachable until a major
+    /// collection. A held lock or an object that is not an array takes the
+    /// runtime call.
+    fn emit_array_pop(&mut self, arr_val: GcVal) -> GcVal {
+        const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+
+        let (slow_bb, merge_bb, merge_val) = self.no_safepoint(|ns| {
+            let mem = MemFlagsData::trusted();
+            let (ah, ap) = ns.unpack_val(arr_val);
+            let is_array = ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Array);
+
+            let lock_bb = ns.create_block();
+            let locked_bb = ns.create_block();
+            let take_bb = ns.create_block();
+            let empty_bb = ns.create_block();
+            let slow_bb = ns.create_block();
+            let merge_bb = ns.create_block();
+            ns.set_cold_block(slow_bb);
+            let merge_val = ns.append_gc_block_param(merge_bb);
+            ns.ins().brif(is_array, lock_bb, &[], slow_bb, &[]);
+
+            ns.switch_to_block(lock_bb);
+            let flags_addr = ns.ins().iadd_imm_s(ap, imm(OBJECT_HEADER_FLAGS_OFFSET));
+            let lock_bit = ns.ins().iconst(types::I8, i64::from(LOCKED));
+            let before = ns
+                .ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::Or, flags_addr, lock_bit);
+            let held = ns.ins().band_imm_u(before, i64::from(LOCKED));
+            ns.ins().brif(held, slow_bb, &[], locked_bb, &[]);
+
+            ns.switch_to_block(locked_bb);
+            let len_addr = ns.ins().iadd_imm_s(ap, imm(ARRAY_LEN_OFFSET));
+            let len_storage = ns
+                .ins()
+                .atomic_load(types::I128, mem.with_relaxed(true), len_addr);
+            let (len, storage) = ns.ins().isplit(len_storage);
+            ns.ins().brif(len, take_bb, &[], empty_bb, &[]);
+
+            ns.switch_to_block(take_bb);
+            let new_len = ns.ins().iadd_imm_s(len, -1);
+            let slot = ns.array_elem_addr(storage, new_len);
+            let popped = ns.load_value_atomic(slot, 0);
+            let published = ns.ins().iconcat(new_len, storage);
+            ns.ins()
+                .atomic_store(mem.with_relaxed(true), published, len_addr);
+            ns.emit_card_mark(ap);
+            let last_byte = ns.ins().iadd_imm_s(ap, imm(ARRAY_SIZE - 1));
+            ns.emit_card_mark(last_byte);
+            let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
+            ns.ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            ns.ins().jump(merge_bb, &[popped.as_block_arg()]);
+
+            ns.switch_to_block(empty_bb);
+            let unlock_mask = ns.ins().iconst(types::I8, i64::from(!LOCKED));
+            ns.ins()
+                .atomic_rmw(types::I8, mem, AtomicRmwOp::And, flags_addr, unlock_mask);
+            let zero = ns.ins().iconst(types::I64, 0);
+            let null = ns.pack_val(zero, zero);
+            ns.ins().jump(merge_bb, &[null.as_block_arg()]);
+
+            (slow_bb, merge_bb, merge_val)
+        });
+
+        self.builder.switch_to_block(slow_bb);
+        let slow_val = self.call_rt(|r| &r.array_pop, &[RtArg::Mutator, RtArg::Val(arr_val)]);
+        self.builder
+            .ins()
+            .jump(merge_bb, &[slow_val.as_block_arg()]);
+
+        self.builder.switch_to_block(merge_bb);
+        merge_val
     }
 
     /// `arr.push(val)`, returning the new length.
@@ -5731,6 +5815,7 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         let required = match lowering {
             Lowering::Rt { args, .. } => Opnd::required_args(args),
+            Lowering::ArrayPopFast => 1,
             Lowering::ArrayAtFast | Lowering::ArrayPushFast => 2,
             Lowering::Unimplemented(_) => 0,
         };
@@ -5765,6 +5850,7 @@ impl<'a> FuncLowerer<'a, '_> {
                 return Ok(self.emit_array_at_fast(args[0], idx));
             }
             Lowering::ArrayPushFast => return Ok(self.emit_array_push(args[0], args[1])),
+            Lowering::ArrayPopFast => return Ok(self.emit_array_pop(args[0])),
             Lowering::Unimplemented(name) => {
                 return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
             }

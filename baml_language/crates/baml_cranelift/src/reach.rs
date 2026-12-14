@@ -1779,7 +1779,7 @@ impl<'a> ReachState<'a> {
     fn visit_heap_op(&mut self, lowering: Lowering) {
         let (args, hint) = match lowering {
             Lowering::Rt { args, hint, .. } => (args, hint),
-            Lowering::ArrayAtFast | Lowering::ArrayPushFast => return,
+            Lowering::ArrayAtFast | Lowering::ArrayPushFast | Lowering::ArrayPopFast => return,
             Lowering::Unimplemented(name) => return self.register_raw_bytes(name.as_bytes()),
         };
         for &arg in args {

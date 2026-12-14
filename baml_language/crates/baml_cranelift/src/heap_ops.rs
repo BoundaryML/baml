@@ -114,6 +114,9 @@ pub(crate) enum Lowering {
     /// The inline `array_push` fast path, calling `baml_rt_array_push` when
     /// the lock is held or the storage is full.
     ArrayPushFast,
+    /// The inline `array_pop` fast path, calling `baml_rt_array_pop` when the
+    /// lock is held.
+    ArrayPopFast,
     /// No runtime helper yet: raises through `baml_rt_unimplemented_native_stdlib`
     /// with the op's MIR name.
     Unimplemented(&'static str),
@@ -130,6 +133,9 @@ macro_rules! lowering {
     };
     ($name:ident [array_push_fast]) => {
         Lowering::ArrayPushFast
+    };
+    ($name:ident [array_pop_fast]) => {
+        Lowering::ArrayPopFast
     };
     ($name:ident [unimplemented]) => {
         Lowering::Unimplemented(stringify!($name))

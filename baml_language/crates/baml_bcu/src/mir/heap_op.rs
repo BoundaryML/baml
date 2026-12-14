@@ -93,7 +93,7 @@ macro_rules! heap_op_table {
             /// Has observable side effects (cannot be eliminated or reordered), but never
             /// allocates or throws.
             InPlaceMut(InPlaceMutHeapOp) {
-                ArrayPop = array_pop(arr) escape ELEMENT => [array_pop(M, V(0))];
+                ArrayPop = array_pop(arr) escape ELEMENT => [array_pop_fast];
                 ArrayClear = array_clear(arr) escape READS => [array_clear(M, V(0))];
                 ArrayRemoveAt = array_remove_at(arr, idx) escape ELEMENT => [array_remove_at(M, V(0), I(1))];
                 MapClear = map_clear(map) escape READS => [map_clear(M, V(0))];
