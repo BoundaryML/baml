@@ -1171,12 +1171,72 @@ pub unsafe fn string_chars(w: &mut OSWorker, val: Value) -> Value {
     out
 }
 
+/// The layout and byte length of the string object `obj`, read from the
+/// object itself (never from its `SharedStr`), or `None` when `obj` is not a
+/// string.
+#[inline]
+unsafe fn string_object_len(obj: ThinPtr<Object>) -> Option<(ObjectLayout, usize)> {
+    let ptr = obj.addr().as_ptr().cast::<u8>();
+    let layout = unsafe { obj.as_ref().layout() };
+    let len = match layout {
+        ObjectLayout::SmallString => usize::from(unsafe { (*ptr.cast::<SmallStringObject>()).len }),
+        ObjectLayout::String => {
+            usize::try_from(unsafe { (*ptr.cast::<StringObject>()).byte_len }).ok()?
+        }
+        ObjectLayout::StringSlice => {
+            usize::try_from(unsafe { (*ptr.cast::<StringSliceObject>()).byte_len }).ok()?
+        }
+        _ => return None,
+    };
+    Some((layout, len))
+}
+
+/// The `len` bytes of the string object `obj` of `layout`, as
+/// [`string_object_len`] reported them.
+#[inline]
+unsafe fn string_object_bytes<'a>(
+    obj: ThinPtr<Object>,
+    layout: ObjectLayout,
+    len: usize,
+) -> &'a [u8] {
+    let ptr = obj.addr().as_ptr().cast::<u8>();
+    let bytes = match layout {
+        ObjectLayout::SmallString => unsafe { &(*ptr.cast::<SmallStringObject>()).text }.get(..len),
+        ObjectLayout::String => unsafe { (*ptr.cast::<StringObject>()).text.as_deref() }
+            .and_then(|text| text.as_bytes().get(..len)),
+        ObjectLayout::StringSlice => {
+            let slice = unsafe { &*ptr.cast::<StringSliceObject>() };
+            let start = slice.offset as usize;
+            slice
+                .text
+                .as_deref()
+                .and_then(|text| text.as_bytes().get(start..start + len))
+        }
+        _ => None,
+    };
+    bytes.unwrap_or_default()
+}
+
 /// Compares two BAML strings for UTF-8 byte equality.
+///
+/// A string object equals itself (strings are immutable). Otherwise the byte
+/// lengths stored in the two objects are compared before either text is
+/// read, so strings of different lengths never load a `SharedStr`.
+#[inline]
 pub unsafe fn string_eq(a: Value, b: Value) -> bool {
-    match (unsafe { read_string_bytes(a) }, unsafe {
-        read_string_bytes(b)
-    }) {
-        (Some(sa), Some(sb)) => sa == sb,
+    let (Some(pa), Some(pb)) = (a.as_ptr(), b.as_ptr()) else {
+        return false;
+    };
+    let Some((layout_a, len)) = (unsafe { string_object_len(pa) }) else {
+        return false;
+    };
+    if pa.addr() == pb.addr() {
+        return true;
+    }
+    match unsafe { string_object_len(pb) } {
+        Some((layout_b, len_b)) if len_b == len => unsafe {
+            string_object_bytes(pa, layout_a, len) == string_object_bytes(pb, layout_b, len)
+        },
         _ => false,
     }
 }
