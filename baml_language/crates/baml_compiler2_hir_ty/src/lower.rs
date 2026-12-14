@@ -141,6 +141,29 @@ pub enum TypePosition {
     ExtractionContract,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InnerPosition {
+    Existential,
+    ConstraintHead,
+    /// Top-level RHS of a `type` alias declaration: behaves like
+    /// [`Self::ConstraintHead`] for a direct interface head (no existential
+    /// completeness required at declaration), while keeping a bare alias head
+    /// (`bindings.is_empty()`) nominal so `type_alias_value` stays O(1) per
+    /// alias instead of recursively unfolding predecessor chains.
+    AliasRhs,
+}
+
+impl From<TypePosition> for InnerPosition {
+    fn from(position: TypePosition) -> Self {
+        match position {
+            TypePosition::Existential | TypePosition::ExtractionContract => {
+                InnerPosition::Existential
+            }
+            TypePosition::ConstraintHead => InnerPosition::ConstraintHead,
+        }
+    }
+}
+
 pub struct LowerCtx<'db> {
     /// A short-lived sink used only by the one-shot diagnostic lowering APIs.
     /// Persistent lowering contexts never retain diagnostics across stores.
@@ -347,8 +370,38 @@ impl<'db> LowerCtx<'db> {
         id: TypeRefId,
         position: TypePosition,
     ) -> LoweringTy {
+        self.lower_type_ref_with_inner_position(
+            store,
+            id,
+            position == TypePosition::ExtractionContract,
+            InnerPosition::from(position),
+        )
+    }
+
+    fn lower_alias_rhs(&self, store: &TypeRefStore, id: TypeRefId) -> LoweringTy {
+        self.lower_type_ref_with_inner_position(store, id, false, InnerPosition::AliasRhs)
+    }
+
+    fn lower_alias_rhs_with_diagnostics(
+        &self,
+        store: &TypeRefStore,
+        id: TypeRefId,
+    ) -> (LoweringTy, Vec<LoweringDiag>) {
+        let mut fork = self.fork_with_overlay_and_diagnostics(&[]);
+        fork.holes = self.holes;
+        let ty = fork.lower_alias_rhs(store, id);
+        (ty, fork.take_diagnostics())
+    }
+
+    fn lower_type_ref_with_inner_position(
+        &self,
+        store: &TypeRefStore,
+        id: TypeRefId,
+        extraction_contract: bool,
+        position: InnerPosition,
+    ) -> LoweringTy {
         let saved = self.current_ref.replace(Some(id));
-        let ty = self.lower_type_ref_inner(store, id, position);
+        let ty = self.lower_type_ref_inner(store, id, extraction_contract, position);
         self.current_ref.set(saved);
         ty
     }
@@ -421,14 +474,9 @@ impl<'db> LowerCtx<'db> {
         &self,
         store: &TypeRefStore,
         id: TypeRefId,
-        position: TypePosition,
+        extraction_contract: bool,
+        position: InnerPosition,
     ) -> LoweringTy {
-        let extraction_contract = position == TypePosition::ExtractionContract;
-        let position = if extraction_contract {
-            TypePosition::Existential
-        } else {
-            position
-        };
         match &store[id].kind {
             TypeRefKind::Int => LoweringTy::int(),
             TypeRefKind::Bigint => LoweringTy::Bigint,
@@ -624,7 +672,7 @@ impl<'db> LowerCtx<'db> {
             prefix,
             Vec::new(),
             Vec::new(),
-            TypePosition::ConstraintHead,
+            InnerPosition::ConstraintHead,
         );
         let clean = match (&self.diags, saved) {
             (Some(diags), Some(saved)) => {
@@ -764,7 +812,7 @@ impl<'db> LowerCtx<'db> {
         segments: &[Name],
         args: Vec<LoweringTy>,
         bindings: Vec<(Name, LoweringTy)>,
-        position: TypePosition,
+        position: InnerPosition,
     ) -> LoweringTy {
         let short = segments.last().expect("type paths are never empty");
 
@@ -1103,7 +1151,7 @@ impl<'db> LowerCtx<'db> {
         short: &Name,
         mut args: Vec<LoweringTy>,
         bindings: Vec<(Name, LoweringTy)>,
-        position: TypePosition,
+        position: InnerPosition,
     ) -> LoweringTy {
         match def {
             Definition::Class(class_loc) => {
@@ -1162,7 +1210,7 @@ impl<'db> LowerCtx<'db> {
                 // `ParamTy`s collide with any other frame's) would capture
                 // foreign variables. Only the omitted defaults - lowered
                 // once in the interface's frame - realize here.
-                if position == TypePosition::Existential && !data.associated_types.is_empty() {
+                if position == InnerPosition::Existential && !data.associated_types.is_empty() {
                     let iface_params = interface_declared_params(self.db, interface_loc);
                     let self_param = interface_frame(self.db, interface_loc)
                         .first()
@@ -1244,7 +1292,7 @@ impl<'db> LowerCtx<'db> {
         short: &Name,
         mut args: Vec<LoweringTy>,
         bindings: Vec<(Name, LoweringTy)>,
-        position: TypePosition,
+        position: InnerPosition,
     ) -> LoweringTy {
         use crate::package_interface::ExportedType;
         match exported {
@@ -1308,7 +1356,7 @@ impl<'db> LowerCtx<'db> {
                     checked.push((name, value));
                 }
 
-                if position == TypePosition::Existential {
+                if position == InnerPosition::Existential {
                     let plain_args: Vec<_> = args.iter().map(reject_holes).collect();
                     for assoc in &associated_types {
                         if checked.iter().any(|(name, _)| name == &assoc.name) {
@@ -1367,30 +1415,50 @@ impl<'db> LowerCtx<'db> {
         alias_params: &[ParamTy],
         mut args: Vec<LoweringTy>,
         bindings: Vec<(Name, LoweringTy)>,
-        position: TypePosition,
+        position: InnerPosition,
     ) -> LoweringTy {
         self.record_arity(short, args.len(), alias_params.len());
         enforce_arity(&mut args, alias_params.len());
 
-        // When an existential generic alias carries `_` holes (e.g. `let x: A<_> = v`)
-        // and no extra associated-type bindings, keep the `GenericTypeAlias` head
-        // intact so inference can solve the holes and then enforce `A`'s declared
-        // generic bounds rather than losing the alias head at lowering time.
-        let preserve_hole_alias = position == TypePosition::Existential
+        // Inside a type alias's own top-level RHS (`type A<T> = B<T>`), keep a
+        // bare alias head nominal when there are no explicit associated-type
+        // bindings to attach. This keeps `type_alias_value` O(1) per alias
+        // instead of recursively unfolding predecessor chains.
+        if position == InnerPosition::AliasRhs && bindings.is_empty() {
+            return if alias_params.is_empty() {
+                LoweringTy::TypeAlias(qtn)
+            } else {
+                LoweringTy::GenericTypeAlias(qtn, args.into())
+            };
+        }
+
+        // When an existential bounded generic alias carries `_` holes (e.g.
+        // `let x: A<_> = v` where `type A<T extends Marker> = ...`) and no
+        // extra associated-type bindings, keep the `GenericTypeAlias` head
+        // intact so inference can solve the holes and then enforce `A`'s
+        // declared generic bounds rather than losing the alias head at
+        // lowering time. Unbounded aliases (`type A<T> = I<T>`) can unfold
+        // immediately so existential completion (defaulted/missing associated
+        // types) still applies.
+        let preserve_hole_alias = position == InnerPosition::Existential
             && !alias_params.is_empty()
             && bindings.is_empty()
-            && args.iter().any(LoweringTy::contains_hole);
-        let should_unfold_interface = !preserve_hole_alias
-            && (position == TypePosition::ConstraintHead
-                || !bindings.is_empty()
-                || !alias_params.is_empty());
-        if should_unfold_interface
+            && args.iter().any(LoweringTy::contains_hole)
+            && alias_has_generic_bounds(self.db, &qtn);
+
+        let bare_existential = position == InnerPosition::Existential
+            && alias_params.is_empty()
+            && bindings.is_empty();
+
+        if !preserve_hole_alias
             && let Some((iface_qtn, iface_args, mut existing_pins)) =
                 unfold_alias_to_interface(self.db, &qtn, &args)
+            && (!bare_existential || interface_has_associated_types(self.db, &iface_qtn))
         {
-            // An interface alias unfolds here (so `implements`, `extends`, and
-            // existential `Iter<Item = int>` see the target interface). Check
-            // the alias's own declared bounds before its head vanishes.
+            // An interface alias unfolds here (so `implements`, `extends`,
+            // `Iter<Item = int>`, and bare existential aliases to interfaces
+            // with associated types see the target interface). Check the
+            // alias's own declared bounds before its head vanishes.
             if self.diags.is_some()
                 && !alias_params.is_empty()
                 && !args.iter().any(LoweringTy::contains_hole)
@@ -1653,7 +1721,7 @@ impl<'db> LowerCtx<'db> {
             segments,
             Vec::new(),
             Vec::new(),
-            TypePosition::Existential,
+            InnerPosition::Existential,
         )
     }
 
@@ -3497,11 +3565,7 @@ pub fn type_alias_lowering_diagnostics<'db>(
         // Guard against self-referential alias unfolding during declaration
         // lowering (`type Loop = Loop`, `type Bad<T> = Bad<T>`).
         let (lowered, diagnostics) = with_active_alias_lowering(&head, || {
-            ctx.lower_type_ref_at_with_diagnostics(
-                &data.type_refs,
-                value,
-                TypePosition::ConstraintHead,
-            )
+            ctx.lower_alias_rhs_with_diagnostics(&data.type_refs, value)
         });
         extend_lowering_diagnostics(&mut out, &source_map.type_refs, diagnostics);
         // The RHS judges for generic-argument well-formedness under the alias's
@@ -3731,13 +3795,35 @@ pub fn class_field_types<'db>(
         .collect()
 }
 
+#[salsa::tracked(returns(ref))]
+fn type_alias_value_tracked<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: TypeAliasLoc<'db>,
+) -> baml_type::Ty {
+    type_alias_value_uncached(db, alias)
+}
+
 /// A type alias's right-hand side, lowered in its own generic frame and bounds.
 ///
-/// The top-level head lowers at [`TypePosition::ConstraintHead`] so an
-/// interface alias (`type Iter = dep.Iterator`) keeps its written pins without
-/// demanding existential completeness at the declaration; nested positions
-/// still lower at [`TypePosition::Existential`].
+/// The top-level head lowers at [`InnerPosition::AliasRhs`] so an interface
+/// alias (`type Iter = dep.Iterator`) keeps its written pins without demanding
+/// existential completeness at the declaration and a bare alias chain
+/// (`type A1<T> = A0<T>`) stays nominal in O(1); nested positions still lower
+/// at [`TypePosition::Existential`].
 pub fn type_alias_value<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    alias: TypeAliasLoc<'db>,
+) -> baml_type::Ty {
+    // Only read/populate the Salsa memo when no alias is actively lowering on
+    // this thread, so the tracked query is a pure function of `(db, alias)` and
+    // can never cache a cycle-truncated result.
+    if ACTIVE_ALIAS_LOWERING.with(|active| active.borrow().is_empty()) {
+        return type_alias_value_tracked(db, alias).clone();
+    }
+    type_alias_value_uncached(db, alias)
+}
+
+fn type_alias_value_uncached<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     alias: TypeAliasLoc<'db>,
 ) -> baml_type::Ty {
@@ -3753,13 +3839,7 @@ pub fn type_alias_value<'db>(
             .with_frame(frame)
             .with_bounds(bounds);
         data.value
-            .map(|value| {
-                reject_holes(&ctx.lower_type_ref_at(
-                    &data.type_refs,
-                    value,
-                    TypePosition::ConstraintHead,
-                ))
-            })
+            .map(|value| reject_holes(&ctx.lower_alias_rhs(&data.type_refs, value)))
             .unwrap_or_else(baml_type::Ty::error)
     })
 }
@@ -3789,38 +3869,103 @@ fn is_active_alias_lowering(head: &DeclName) -> bool {
     ACTIVE_ALIAS_LOWERING.with(|active| active.borrow().contains(head))
 }
 
-/// Whether `head` could possibly denote an interface at its top level — a fast
-/// syntactic pre-filter so union/list/tuple aliases (`Json`, `Message<T>`,
-/// `Bad<T> = T | Bad<T[]>`) never re-enter `type_alias_value` during lowering.
-fn alias_head_may_be_interface(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
-    if is_active_alias_lowering(head) {
-        return false;
-    }
-    if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, head) {
-        let data = baml_compiler2_hir::item_data::type_alias_data(db, alias);
-        let Some(value) = data.value else {
-            return false;
-        };
-        return matches!(data.type_refs[value].kind, TypeRefKind::Path { .. });
+fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
+    if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
+        return !baml_compiler2_hir::item_data::interface_data(db, iface_loc)
+            .associated_types
+            .is_empty();
     }
     matches!(
-        crate::package_interface::mounted_type_row(db, head),
-        Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. })
-            if matches!(
-                resolved,
-                baml_type::Ty::Interface(..)
-                    | baml_type::Ty::TypeAlias(..)
-                    | baml_type::Ty::GenericTypeAlias(..)
-                    | baml_type::Ty::TypeVar(_)
-            )
+        crate::package_interface::mounted_type_row(db, qtn),
+        Some(crate::package_interface::ExportedType::Interface {
+            associated_types,
+            ..
+        }) if !associated_types.is_empty()
     )
+}
+
+fn alias_has_generic_bounds(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
+    if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, qtn) {
+        return baml_compiler2_hir::item_data::type_alias_data(db, alias)
+            .generic_params
+            .iter()
+            .any(|param| !param.bounds.is_empty());
+    }
+    matches!(
+        crate::package_interface::mounted_type_row(db, qtn),
+        Some(crate::package_interface::ExportedType::TypeAlias {
+            generic_param_bounds,
+            ..
+        }) if generic_param_bounds.iter().any(|bounds| !bounds.is_empty())
+    )
+}
+
+/// Whether `head` could possibly denote an interface at its top level — a fast
+/// multi-hop syntactic pre-filter over HIR/exported alias heads so non-interface
+/// alias chains (`Json`, `Message<T>`, `A20<T> -> ... -> A0<T> = T[]`,
+/// `Bad<T> = T | Bad<T[]>`) never enter `type_alias_value` during lowering.
+fn alias_head_may_be_interface(db: &dyn baml_compiler2_hir::Db, head: &DeclName) -> bool {
+    let mut cur = head.clone();
+    let mut seen: Vec<DeclName> = Vec::new();
+    for _ in 0..64 {
+        if is_active_alias_lowering(&cur) || seen.contains(&cur) {
+            return false;
+        }
+        seen.push(cur.clone());
+        if let Some(Definition::TypeAlias(alias)) = crate::facts::definition_of(db, &cur) {
+            let data = baml_compiler2_hir::item_data::type_alias_data(db, alias);
+            let Some(value) = data.value else {
+                return false;
+            };
+            let TypeRefKind::Path { path, .. } = &data.type_refs[value].kind else {
+                return false;
+            };
+            let ctx = lower_ctx_for_file(db, alias.file(db));
+            let path_head = ctx.type_path_head(path.origin(), path);
+            if !matches!(path_head, PathHead::Lang(_))
+                && path.len() == 1
+                && data
+                    .generic_params
+                    .iter()
+                    .any(|param| param.name == path[0])
+            {
+                return true;
+            }
+            match ctx.resolve_type(path_head, path) {
+                Some(ResolvedTypeDefinition::Source(Definition::Interface(_))) => return true,
+                Some(ResolvedTypeDefinition::Source(Definition::TypeAlias(next))) => {
+                    let next_data = baml_compiler2_hir::item_data::type_alias_data(db, next);
+                    cur = qualify_def(db, Definition::TypeAlias(next), &next_data.name);
+                }
+                Some(ResolvedTypeDefinition::Exported(exported)) => match *exported {
+                    crate::package_interface::ExportedType::Interface { .. } => return true,
+                    crate::package_interface::ExportedType::TypeAlias { qtn, .. } => cur = qtn,
+                    _ => return false,
+                },
+                _ => return false,
+            }
+        } else if let Some(crate::package_interface::ExportedType::TypeAlias { resolved, .. }) =
+            crate::package_interface::mounted_type_row(db, &cur)
+        {
+            match resolved {
+                baml_type::Ty::Interface(..) | baml_type::Ty::TypeVar(_) => return true,
+                baml_type::Ty::TypeAlias(next) | baml_type::Ty::GenericTypeAlias(next, _) => {
+                    cur = next.clone();
+                }
+                _ => return false,
+            }
+        } else {
+            return false;
+        }
+    }
+    false
 }
 
 type UnfoldedInterfaceHead = (DeclName, Vec<LoweringTy>, Vec<(Name, LoweringTy)>);
 
 /// If `qtn<args..>` unfolds (through a chain of aliases) to an interface head,
 /// returns `(interface_qtn, interface_args, interface_pins)` with `args`
-/// substituted (preserving `_` holes). Cycle-guarded.
+/// substituted (preserving `_` holes). Cycle-guarded and linear in chain depth.
 fn unfold_alias_to_interface(
     db: &dyn baml_compiler2_hir::Db,
     qtn: &DeclName,
@@ -3833,21 +3978,28 @@ fn unfold_alias_to_interface(
     let mut cur_args: Vec<LoweringTy> = args.to_vec();
     let mut seen: Vec<DeclName> = Vec::new();
     for _ in 0..64 {
-        if seen.contains(&cur_qtn) || !alias_head_may_be_interface(db, &cur_qtn) {
+        if seen.contains(&cur_qtn) || is_active_alias_lowering(&cur_qtn) {
             return None;
         }
         seen.push(cur_qtn.clone());
         let (params, body) = crate::facts::uncached_generic_alias_template(db, &cur_qtn)?;
+        let from_type_var = matches!(body, baml_type::Ty::TypeVar(_));
         let expanded = substitute_plain_ty_with_lowering(&body, &params, &cur_args);
         match expanded {
             LoweringTy::Interface(iface_qtn, iface_args, iface_pins) => {
                 return Some((iface_qtn, iface_args.into_vec(), iface_pins.into_vec()));
             }
             LoweringTy::TypeAlias(next) => {
+                if from_type_var && !alias_head_may_be_interface(db, &next) {
+                    return None;
+                }
                 cur_qtn = next;
                 cur_args = Vec::new();
             }
             LoweringTy::GenericTypeAlias(next, next_args) => {
+                if from_type_var && !alias_head_may_be_interface(db, &next) {
+                    return None;
+                }
                 cur_qtn = next;
                 cur_args = next_args.into_vec();
             }

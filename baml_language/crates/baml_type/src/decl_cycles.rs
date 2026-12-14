@@ -388,9 +388,10 @@ pub fn find_invalid_class_cycles_with_generics(
         .collect()
 }
 
-/// Fuel bound on generic-alias expansions per field during class-cycle extraction,
-/// guarding against invalid cyclic generic aliases while still allowing nested
-/// applications like `Id<Id<Node>>`.
+/// Per-expansion-path depth bound on generic-alias expansions during
+/// class-cycle extraction, guarding against deeply nested or cyclic generic
+/// aliases while still allowing nested applications like `Id<Id<Node>>` and
+/// wide tuples/unions with many sibling generic-alias applications.
 const MAX_GENERIC_ALIAS_EXPANSIONS: usize = 256;
 
 /// Build a dependency graph of classes based on required field types.
@@ -401,6 +402,20 @@ fn build_class_graph(
 ) -> HashMap<DeclName, HashSet<DeclName>> {
     let mut graph: HashMap<DeclName, HashSet<DeclName>> = HashMap::new();
 
+    // Identify cyclic generic aliases once so invalid branching cycles like
+    // `type Boom<T> = (Boom<T>, Boom<T>)` are cycle-guarded via `visiting`
+    // rather than expanding exponentially along the per-path budget.
+    let cyclic_generic_aliases = if generic_aliases.is_empty() {
+        HashSet::new()
+    } else {
+        let mut combined = type_aliases.clone();
+        for (name, (_, body)) in generic_aliases {
+            combined.insert(name.clone(), body.clone());
+        }
+        let generic_names: HashSet<DeclName> = generic_aliases.keys().cloned().collect();
+        find_invalid_alias_cycles_with_generics(&combined, &generic_names)
+    };
+
     // All classes must be in the graph (even if they have no required deps)
     for class_name in class_fields.keys() {
         graph.entry(class_name.clone()).or_default();
@@ -409,17 +424,17 @@ fn build_class_graph(
     for (class_name, fields) in class_fields {
         let mut deps = HashSet::new();
         for (_field_name, field_ty) in fields {
-            let mut generic_fuel = MAX_GENERIC_ALIAS_EXPANSIONS;
             extract_required_class_deps(
                 field_ty,
                 class_fields,
                 type_aliases,
                 generic_aliases,
+                &cyclic_generic_aliases,
                 &mut deps,
                 false, // not optional
                 false, // not in list/map
                 &mut HashSet::new(),
-                &mut generic_fuel,
+                MAX_GENERIC_ALIAS_EXPANSIONS,
             );
         }
         graph.insert(class_name.clone(), deps);
@@ -439,11 +454,12 @@ fn extract_required_class_deps(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
     generic_aliases: &HashMap<DeclName, (Vec<ParamTy>, Ty)>,
+    cyclic_generic_aliases: &HashSet<DeclName>,
     deps: &mut HashSet<DeclName>,
     optional: bool,
     in_list_or_map: bool,
     visiting: &mut HashSet<DeclName>,
-    generic_fuel: &mut usize,
+    remaining_generic_expansions: usize,
 ) {
     match ty {
         // Only add if the field is truly required.
@@ -460,31 +476,41 @@ fn extract_required_class_deps(
                     class_fields,
                     type_aliases,
                     generic_aliases,
+                    cyclic_generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
-                    generic_fuel,
+                    remaining_generic_expansions,
                 );
                 visiting.remove(qn);
             }
         }
         Ty::GenericTypeAlias(qn, args) if !optional && !in_list_or_map => {
             if let Some((params, body)) = generic_aliases.get(qn) {
-                if *generic_fuel > 0 {
-                    *generic_fuel -= 1;
+                let is_cyclic = cyclic_generic_aliases.contains(qn);
+                if (!is_cyclic || !visiting.contains(qn))
+                    && let Some(next_budget) = remaining_generic_expansions.checked_sub(1)
+                {
+                    if is_cyclic {
+                        visiting.insert(qn.clone());
+                    }
                     let substituted = crate::substitute_params(body, params, args);
                     extract_required_class_deps(
                         &substituted,
                         class_fields,
                         type_aliases,
                         generic_aliases,
+                        cyclic_generic_aliases,
                         deps,
                         optional,
                         in_list_or_map,
                         visiting,
-                        generic_fuel,
+                        next_budget,
                     );
+                    if is_cyclic {
+                        visiting.remove(qn);
+                    }
                 }
             } else if !visiting.contains(qn)
                 && let Some(alias_ty) = type_aliases.get(qn)
@@ -495,11 +521,12 @@ fn extract_required_class_deps(
                     class_fields,
                     type_aliases,
                     generic_aliases,
+                    cyclic_generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
-                    generic_fuel,
+                    remaining_generic_expansions,
                 );
                 visiting.remove(qn);
             }
@@ -515,11 +542,12 @@ fn extract_required_class_deps(
                 class_fields,
                 type_aliases,
                 generic_aliases,
+                cyclic_generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
-                generic_fuel,
+                remaining_generic_expansions,
             );
         }
         Ty::Map { key, value, .. } => {
@@ -529,22 +557,24 @@ fn extract_required_class_deps(
                 class_fields,
                 type_aliases,
                 generic_aliases,
+                cyclic_generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
-                generic_fuel,
+                remaining_generic_expansions,
             );
             extract_required_class_deps(
                 value,
                 class_fields,
                 type_aliases,
                 generic_aliases,
+                cyclic_generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
-                generic_fuel,
+                remaining_generic_expansions,
             );
         }
         Ty::Union(members) => {
@@ -558,11 +588,12 @@ fn extract_required_class_deps(
                     class_fields,
                     type_aliases,
                     generic_aliases,
+                    cyclic_generic_aliases,
                     &mut variant_deps,
                     optional,
                     in_list_or_map,
                     visiting,
-                    generic_fuel,
+                    remaining_generic_expansions,
                 );
                 variant_deps_list.push(variant_deps);
             }
@@ -581,11 +612,12 @@ fn extract_required_class_deps(
                     class_fields,
                     type_aliases,
                     generic_aliases,
+                    cyclic_generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
-                    generic_fuel,
+                    remaining_generic_expansions,
                 );
             }
         }
@@ -840,6 +872,57 @@ mod tests {
                 &generic_aliases,
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn class_cycle_wide_tuple_does_not_exhaust_sibling_generic_budget() {
+        let t_param = ParamTy::new(0, Name::new("T"));
+        let generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)> =
+            HashMap::from([(qn("Id"), (vec![t_param.clone()], Ty::TypeVar(t_param)))]);
+
+        // 260 `Id<int>` elements (> MAX_GENERIC_ALIAS_EXPANSIONS) followed by `Id<Node>`:
+        // sibling tuple elements must each receive a full per-path expansion budget so
+        // `Node -> Node` is still detected.
+        let mut elements: Vec<Ty> = (0..260)
+            .map(|_| Ty::GenericTypeAlias(qn("Id"), Box::new([Ty::Int])))
+            .collect();
+        elements.push(Ty::GenericTypeAlias(
+            qn("Id"),
+            Box::new([Ty::Class(qn("Node"), Box::new([]))]),
+        ));
+
+        let wide_tuple_cycle: HashMap<DeclName, Vec<(Name, Ty)>> =
+            HashMap::from([(qn("Node"), vec![(Name::new("items"), tuple(elements))])]);
+        let cycles = find_invalid_class_cycles_with_generics(
+            &wide_tuple_cycle,
+            &HashMap::new(),
+            &generic_aliases,
+        );
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].members, vec![qn("Node")]);
+    }
+
+    #[test]
+    fn class_cycle_branching_cyclic_generic_alias_terminates() {
+        let t_param = ParamTy::new(0, Name::new("T"));
+        // Invalid branching recursive generic alias `type Boom<T> = (Boom<T>, Boom<T>)`
+        // must terminate cleanly rather than expanding exponentially.
+        let boom_app = Ty::GenericTypeAlias(qn("Boom"), Box::new([Ty::TypeVar(t_param.clone())]));
+        let generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)> = HashMap::from([(
+            qn("Boom"),
+            (vec![t_param], tuple(vec![boom_app.clone(), boom_app])),
+        )]);
+        let fields: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
+            qn("Node"),
+            vec![(
+                Name::new("x"),
+                Ty::GenericTypeAlias(qn("Boom"), Box::new([Ty::Class(qn("Node"), Box::new([]))])),
+            )],
+        )]);
+        assert!(
+            find_invalid_class_cycles_with_generics(&fields, &HashMap::new(), &generic_aliases)
+                .is_empty()
         );
     }
 }

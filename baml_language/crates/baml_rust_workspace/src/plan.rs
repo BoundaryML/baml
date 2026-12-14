@@ -871,18 +871,15 @@ impl<'a> Planner<'a> {
             planner: &Planner<'_>,
             ty: &Ty<ResolvedWireName>,
             active: &mut Vec<ResolvedWireName>,
-            depth: usize,
+            remaining_alias_expansions: usize,
         ) -> Ty<ResolvedWireName> {
-            if depth >= MAX_GENERIC_ALIAS_EXPAND_DEPTH {
-                return ty.clone();
-            }
             match ty {
                 Ty::GenericTypeAlias(head, args) => {
                     let expanded_args: Box<[Ty<ResolvedWireName>]> = args
                         .iter()
-                        .map(|arg| expand(planner, arg, active, depth + 1))
+                        .map(|arg| expand(planner, arg, active, remaining_alias_expansions))
                         .collect();
-                    if active.contains(head) {
+                    if remaining_alias_expansions == 0 || active.contains(head) {
                         return Ty::GenericTypeAlias(head.clone(), expanded_args);
                     }
                     let Some(target_dep) = *head.key() else {
@@ -907,16 +904,49 @@ impl<'a> Planner<'a> {
                     let instantiated =
                         baml_type::substitute_params(&body, generic_params, &expanded_args);
                     active.push(head.clone());
-                    let out = expand(planner, &instantiated, active, depth + 1);
+                    let out = expand(
+                        planner,
+                        &instantiated,
+                        active,
+                        remaining_alias_expansions - 1,
+                    );
                     active.pop();
                     out
                 }
-                _ => ty.map_children(&mut |child| expand(planner, child, active, depth + 1)),
+                Ty::Union(members) => {
+                    let mut flat: Vec<Ty<ResolvedWireName>> = Vec::with_capacity(members.len());
+                    for member in members {
+                        let expanded = expand(planner, member, active, remaining_alias_expansions);
+                        match expanded {
+                            Ty::Union(inner) => {
+                                for m in inner {
+                                    if !matches!(m, Ty::Never) && !flat.contains(&m) {
+                                        flat.push(m);
+                                    }
+                                }
+                            }
+                            Ty::Never => {}
+                            other => {
+                                if !flat.contains(&other) {
+                                    flat.push(other);
+                                }
+                            }
+                        }
+                    }
+                    match flat.as_slice() {
+                        [] => Ty::Never,
+                        [_] => flat.swap_remove(0),
+                        _ => Ty::Union(flat.into_boxed_slice()),
+                    }
+                }
+                _ => ty.map_children(&mut |child| {
+                    expand(planner, child, active, remaining_alias_expansions)
+                }),
             }
         }
         let resolved = self.resolve_wire_ty(owner_dep_idx, ty);
         let mut active = Vec::new();
-        expand(self, &resolved, &mut active, 0)
+        expand(self, &resolved, &mut active, MAX_GENERIC_ALIAS_EXPAND_DEPTH)
     }
 
     /// Compute owned eligibility for every class (preventing infinite recursion on
@@ -3075,5 +3105,217 @@ mod tests {
             "recursive generic alias must not be owned-eligible"
         );
         assert_eq!(alloc_fields[0].1, PlannedTy::Any);
+    }
+
+    #[test]
+    fn imported_generic_type_alias_deduplicates_union_members_and_preserves_ambiguity() {
+        let param_t = ParamTy::new(0, Name::new("T"));
+
+        let mut root = IndexMap::new();
+        root.insert(
+            Name::new("Id"),
+            ExportedType::TypeAlias {
+                qtn: WireName::own(vec![], Name::new("Id")),
+                generic_params: vec![param_t.clone()],
+                generic_param_bounds: vec![Vec::new()],
+                resolved: Ty::TypeVar(param_t),
+            },
+        );
+        root.insert(
+            Name::new("DedupHolder"),
+            ExportedType::Class {
+                qtn: WireName::own(vec![], Name::new("DedupHolder")),
+                body: ExportedClassBody::Fields(vec![(
+                    Name::new("same"),
+                    Ty::Union(Box::new([
+                        Ty::GenericTypeAlias(
+                            WireName::own(vec![], Name::new("Id")),
+                            Box::new([Ty::Int]),
+                        ),
+                        Ty::Int,
+                    ])),
+                    ExportedFieldAttrs::default(),
+                )]),
+                methods: Vec::new(),
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                is_panic: false,
+            },
+        );
+        root.insert(
+            Name::new("AmbiguousHolder"),
+            ExportedType::Class {
+                qtn: WireName::own(vec![], Name::new("AmbiguousHolder")),
+                body: ExportedClassBody::Fields(vec![(
+                    Name::new("lists"),
+                    Ty::Union(Box::new([
+                        Ty::GenericTypeAlias(
+                            WireName::own(vec![], Name::new("Id")),
+                            Box::new([Ty::List(Box::new(Ty::Int))]),
+                        ),
+                        Ty::List(Box::new(Ty::String)),
+                    ])),
+                    ExportedFieldAttrs::default(),
+                )]),
+                methods: Vec::new(),
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                is_panic: false,
+            },
+        );
+        let mut types = IndexMap::new();
+        types.insert(vec![], root);
+        let meta = BcuMeta {
+            claimed: ClaimedIdentity {
+                name: Some("lib_u".to_string()),
+                ..ClaimedIdentity::default()
+            },
+            compiler_version: "0.0.0-test".to_string(),
+            dependencies: Vec::new(),
+            rows: PackageInterface {
+                types,
+                functions: IndexMap::new(),
+                values: IndexMap::new(),
+                throw_sets: FunctionThrowSets::default(),
+                namespaces: BTreeSet::new(),
+                impls: Vec::new(),
+                reexports: IndexMap::new(),
+            },
+        };
+        let digest = meta.payload_digest();
+        let bcu = make_empty_bcu(vec![Locator::Direct {
+            edge: Name::new("lib_u"),
+            digest,
+        }]);
+        let opts = test_opts();
+        let dep_metas = [&meta];
+        let mut planner = Planner::new("app", &bcu, &dep_metas, &opts);
+        planner.collect_all_types();
+        planner.compute_owned_eligibility();
+        let plan = planner.finish();
+
+        let dedup_path = TypePath::new(
+            vec!["vendor".to_string(), "lib_u".to_string()],
+            "DedupHolder".to_string(),
+        );
+        let PlannedTypeDef::Class {
+            owned_fields: Some(owned_fields),
+            ..
+        } = plan
+            .common_types
+            .get(&dedup_path)
+            .expect("DedupHolder planned")
+        else {
+            panic!("DedupHolder should be owned-eligible");
+        };
+        assert_eq!(owned_fields.len(), 1);
+        assert_eq!(owned_fields[0].1, PlannedTy::Int);
+
+        let ambig_path = TypePath::new(
+            vec!["vendor".to_string(), "lib_u".to_string()],
+            "AmbiguousHolder".to_string(),
+        );
+        let PlannedTypeDef::Class {
+            owned_fields,
+            alloc_fields: Some(alloc_fields),
+            ..
+        } = plan
+            .common_types
+            .get(&ambig_path)
+            .expect("AmbiguousHolder planned")
+        else {
+            panic!("AmbiguousHolder should be planned");
+        };
+        assert!(
+            owned_fields.is_none(),
+            "int[] | string[] must remain ambiguous and non-owned"
+        );
+        assert_eq!(alloc_fields[0].1, PlannedTy::Any);
+    }
+
+    #[test]
+    fn imported_generic_type_alias_expands_under_deep_list_nesting() {
+        let param_t = ParamTy::new(0, Name::new("T"));
+
+        let mut nested_wire: Ty<WireName> =
+            Ty::GenericTypeAlias(WireName::own(vec![], Name::new("Id")), Box::new([Ty::Int]));
+        let mut expected_planned = PlannedTy::Int;
+        for _ in 0..40 {
+            nested_wire = Ty::List(Box::new(nested_wire));
+            expected_planned = PlannedTy::List(Box::new(expected_planned));
+        }
+
+        let mut root = IndexMap::new();
+        root.insert(
+            Name::new("Id"),
+            ExportedType::TypeAlias {
+                qtn: WireName::own(vec![], Name::new("Id")),
+                generic_params: vec![param_t.clone()],
+                generic_param_bounds: vec![Vec::new()],
+                resolved: Ty::TypeVar(param_t),
+            },
+        );
+        root.insert(
+            Name::new("DeepHolder"),
+            ExportedType::Class {
+                qtn: WireName::own(vec![], Name::new("DeepHolder")),
+                body: ExportedClassBody::Fields(vec![(
+                    Name::new("deep"),
+                    nested_wire,
+                    ExportedFieldAttrs::default(),
+                )]),
+                methods: Vec::new(),
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
+                is_panic: false,
+            },
+        );
+        let mut types = IndexMap::new();
+        types.insert(vec![], root);
+        let meta = BcuMeta {
+            claimed: ClaimedIdentity {
+                name: Some("lib_d".to_string()),
+                ..ClaimedIdentity::default()
+            },
+            compiler_version: "0.0.0-test".to_string(),
+            dependencies: Vec::new(),
+            rows: PackageInterface {
+                types,
+                functions: IndexMap::new(),
+                values: IndexMap::new(),
+                throw_sets: FunctionThrowSets::default(),
+                namespaces: BTreeSet::new(),
+                impls: Vec::new(),
+                reexports: IndexMap::new(),
+            },
+        };
+        let digest = meta.payload_digest();
+        let bcu = make_empty_bcu(vec![Locator::Direct {
+            edge: Name::new("lib_d"),
+            digest,
+        }]);
+        let opts = test_opts();
+        let dep_metas = [&meta];
+        let mut planner = Planner::new("app", &bcu, &dep_metas, &opts);
+        planner.collect_all_types();
+        planner.compute_owned_eligibility();
+        let plan = planner.finish();
+
+        let deep_path = TypePath::new(
+            vec!["vendor".to_string(), "lib_d".to_string()],
+            "DeepHolder".to_string(),
+        );
+        let PlannedTypeDef::Class {
+            owned_fields: Some(owned_fields),
+            ..
+        } = plan
+            .common_types
+            .get(&deep_path)
+            .expect("DeepHolder planned")
+        else {
+            panic!("DeepHolder should be owned-eligible");
+        };
+        assert_eq!(owned_fields.len(), 1);
+        assert_eq!(owned_fields[0].1, expected_planned);
     }
 }

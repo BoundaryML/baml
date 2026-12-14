@@ -2033,19 +2033,9 @@ fn match_impl_head<'db>(
     {
         return None;
     }
-    let expanded_iface_args: Vec<Ty> = data
-        .interface_args
-        .iter()
-        .map(|arg| baml_type::unify::expand_alias_head(arg, &alias_ctx))
-        .collect();
-    let expanded_requested_args: Vec<Ty> = requested_iface
-        .generics
-        .iter()
-        .map(|arg| baml_type::unify::expand_alias_head(arg, &alias_ctx))
-        .collect();
     let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
     pairs.push((&for_ty_pattern, &concrete));
-    pairs.extend(expanded_iface_args.iter().zip(&expanded_requested_args));
+    pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
     let bindings = match_ty_patterns(&pairs, &param_names, &alias_ctx)?;
 
     let associated_types_agree =
@@ -2277,5 +2267,76 @@ mod tests {
                 "missing {pkg}, got {out:?}"
             );
         }
+    }
+
+    #[test]
+    fn coherence_detects_overlap_through_nested_generic_alias_in_impl_pattern() {
+        use salsa::Setter as _;
+
+        #[salsa::db]
+        #[derive(Clone)]
+        struct CoherenceTestDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<baml_base::SourceRootTable>,
+        }
+
+        #[salsa::db]
+        impl salsa::Database for CoherenceTestDb {}
+
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for CoherenceTestDb {
+            fn source_roots(&self) -> baml_base::SourceRootTable {
+                self.roots.expect("roots initialized")
+            }
+        }
+
+        let mut db = CoherenceTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let source = r#"
+type Id<T> = T
+
+class Box<T> {
+    value T
+}
+
+interface Ready {}
+interface Marker {}
+
+implement<T> Ready for Box<Id<T>> {}
+implement<T extends Ready> Marker for T {}
+implement Marker for Box<int> {}
+"#;
+        let root = baml_base::SourceRoot::new(
+            &db,
+            std::path::PathBuf::from("<test>/user"),
+            baml_base::SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            Vec::new(),
+        );
+        let file = baml_base::SourceFile::new(
+            &db,
+            source.to_string(),
+            std::path::PathBuf::from("<test>/user/test.baml"),
+            baml_base::FileId::new(0),
+            root,
+        );
+        root.set_files(&mut db).to(vec![file]);
+        db.roots = Some(baml_base::SourceRootTable::new(&db, vec![root]));
+
+        let violations = crate::coherence::package_coherence_diagnostics(&db, root);
+        assert_eq!(
+            violations.len(),
+            1,
+            "expected overlap between `implement<T extends Ready> Marker for T` and `implement Marker for Box<int>` when `Ready` is implemented for `Box<Id<T>>`, got {violations:?}"
+        );
+        assert!(
+            !violations[0].indeterminate,
+            "expected definite overlap violation, got {:?}",
+            violations[0]
+        );
     }
 }

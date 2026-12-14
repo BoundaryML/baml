@@ -1692,18 +1692,20 @@ pub fn resolve_impl<'db>(
     )
 }
 
-/// `ty` with its alias head unfolded to the type it denotes. An alias is a
-/// spelling device, so an impl goal is decided for what the alias names;
-/// the nested ones unfold where a pattern needs them (`match_pattern`
-/// itself, and [`unfold_aliases_against`] ahead of selection's unifier).
-pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
+const MAX_ALIAS_EXPAND_DEPTH: usize = 64;
+
+fn expand_alias_head_bounded(ty: &Ty, aliases: &impl TypeContext, remaining: usize) -> (Ty, usize) {
     let mut head = ty.clone();
+    let mut left = remaining;
     // Bounded: an alias chain leading back to itself is rejected at its
     // declaration (E0068).
-    for _ in 0..64 {
+    while left > 0 {
         match head.kind() {
             InferTy::TypeAlias(name) => match aliases.alias_def(name) {
-                Some(expanded) => head = Ty::from_plain(&expanded),
+                Some(expanded) => {
+                    head = Ty::from_plain(&expanded);
+                    left -= 1;
+                }
                 None => break,
             },
             InferTy::GenericTypeAlias(name, args) => match aliases.generic_alias_template(name) {
@@ -1711,13 +1713,22 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
                     let bindings: FxHashMap<ParamTy, Ty> =
                         params.into_iter().zip(args.iter().cloned()).collect();
                     head = Ty::from_plain(&body).substitute_bindings(&bindings);
+                    left -= 1;
                 }
                 _ => break,
             },
             _ => break,
         }
     }
-    head
+    (head, left)
+}
+
+/// `ty` with its alias head unfolded to the type it denotes. An alias is a
+/// spelling device, so an impl goal is decided for what the alias names;
+/// the nested ones unfold where a pattern needs them (`match_pattern`
+/// itself, and [`unfold_aliases_against`] ahead of selection's unifier).
+pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
+    expand_alias_head_bounded(ty, aliases, MAX_ALIAS_EXPAND_DEPTH).0
 }
 
 /// `target` with an alias unfolded wherever `pattern` has structure at the
@@ -1729,21 +1740,26 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
 ///
 /// Unfolding never changes what a type denotes, so a position unfolded
 /// needlessly costs nothing; one left folded fails a match that holds. The
-/// walk terminates because each step consumes a level of the finite pattern,
-/// even through a recursive alias.
+/// walk terminates because each step either consumes alias-expansion budget
+/// or descends strictly into a child of the finite AST.
 pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl TypeContext) -> Ty {
-    fn go(pattern: &Ty, target: &Ty, aliases: &impl TypeContext, depth: usize) -> Ty {
-        if depth >= MAX_MATCH_PATTERN_DEPTH {
-            return target.clone();
-        }
-        let pattern = expand_alias_head(pattern, aliases);
+    fn go(
+        pattern: &Ty,
+        target: &Ty,
+        aliases: &impl TypeContext,
+        pattern_alias_budget: usize,
+        target_alias_budget: usize,
+    ) -> Ty {
+        let (pattern, pattern_alias_budget) =
+            expand_alias_head_bounded(pattern, aliases, pattern_alias_budget);
         if matches!(
             pattern.kind(),
             InferTy::TypeVar(..) | InferTy::InferVar { .. }
         ) {
             return target.clone();
         }
-        let target = expand_alias_head(target, aliases);
+        let (target, target_alias_budget) =
+            expand_alias_head_bounded(target, aliases, target_alias_budget);
         let mut pattern_children = Vec::new();
         baml_type::interned::for_each_child(pattern.kind(), |child| {
             pattern_children.push(child.clone());
@@ -1761,10 +1777,22 @@ pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl T
             let pattern = pattern_children
                 .next()
                 .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
-            go(pattern, child, aliases, depth + 1)
+            go(
+                pattern,
+                child,
+                aliases,
+                pattern_alias_budget,
+                target_alias_budget,
+            )
         }))
     }
-    go(pattern, target, aliases, 0)
+    go(
+        pattern,
+        target,
+        aliases,
+        MAX_ALIAS_EXPAND_DEPTH,
+        MAX_ALIAS_EXPAND_DEPTH,
+    )
 }
 
 fn is_realized(ty: &Ty) -> bool {
@@ -2034,16 +2062,22 @@ pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty
     rebuilt
 }
 
-const MAX_MATCH_PATTERN_DEPTH: usize = 64;
-
 fn match_pattern(
     pattern: &Ty,
     target: &Ty,
     params: &[ParamTy],
     bindings: &mut FxHashMap<ParamTy, Ty>,
-    eq: &AliasOnlyFacts<'_>,
+    eq: &impl TypeContext,
 ) -> bool {
-    match_pattern_at(pattern, target, params, bindings, eq, 0)
+    match_pattern_at(
+        pattern,
+        target,
+        params,
+        bindings,
+        eq,
+        MAX_ALIAS_EXPAND_DEPTH,
+        MAX_ALIAS_EXPAND_DEPTH,
+    )
 }
 
 fn match_pattern_at(
@@ -2051,13 +2085,13 @@ fn match_pattern_at(
     target: &Ty,
     params: &[ParamTy],
     bindings: &mut FxHashMap<ParamTy, Ty>,
-    eq: &AliasOnlyFacts<'_>,
-    depth: usize,
+    eq: &impl TypeContext,
+    pattern_alias_budget: usize,
+    target_alias_budget: usize,
 ) -> bool {
-    if depth >= MAX_MATCH_PATTERN_DEPTH {
-        return false;
-    }
-    let pattern = &expand_alias_head(pattern, eq);
+    let (pattern, pattern_alias_budget) =
+        expand_alias_head_bounded(pattern, eq, pattern_alias_budget);
+    let pattern = &pattern;
     if let InferTy::TypeVar(param) = pattern.kind()
         && params.contains(param)
     {
@@ -2082,40 +2116,79 @@ fn match_pattern_at(
         }
     }
     // The pattern has structure here, so the target is matched for what an
-    // alias spelling it denotes.
-    let target = &expand_alias_head(target, eq);
-    let next = depth + 1;
+    // alias spelling it denotes. Structural container descent does NOT consume
+    // alias-expansion budget; only expanding alias heads does.
+    let (target, target_alias_budget) = expand_alias_head_bounded(target, eq, target_alias_budget);
+    let target = &target;
     match (pattern.kind(), target.kind()) {
         (InferTy::Class(a, a_args), InferTy::Class(b, b_args)) => {
             a == b
                 && a_args.len() == b_args.len()
-                && a_args
-                    .iter()
-                    .zip(b_args.iter())
-                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
+                && a_args.iter().zip(b_args.iter()).all(|(p, t)| {
+                    match_pattern_at(
+                        p,
+                        t,
+                        params,
+                        bindings,
+                        eq,
+                        pattern_alias_budget,
+                        target_alias_budget,
+                    )
+                })
         }
         (InferTy::Interface(a, a_args, a_pins), InferTy::Interface(b, b_args, b_pins)) => {
             a == b
                 && a_args.len() == b_args.len()
-                && a_args
-                    .iter()
-                    .zip(b_args.iter())
-                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
+                && a_args.iter().zip(b_args.iter()).all(|(p, t)| {
+                    match_pattern_at(
+                        p,
+                        t,
+                        params,
+                        bindings,
+                        eq,
+                        pattern_alias_budget,
+                        target_alias_budget,
+                    )
+                })
                 // Every concrete target pin must find a pattern
                 // counterpart.
                 && b_pins.iter().all(|(name, target_pin)| {
                     a_pins.iter().any(|(pattern_name, pattern_pin)| {
                         pattern_name == name
-                            && match_pattern_at(pattern_pin, target_pin, params, bindings, eq, next)
+                            && match_pattern_at(
+                                pattern_pin,
+                                target_pin,
+                                params,
+                                bindings,
+                                eq,
+                                pattern_alias_budget,
+                                target_alias_budget,
+                            )
                     })
                 })
         }
-        (InferTy::List(p), InferTy::List(t)) => match_pattern_at(p, t, params, bindings, eq, next),
+        (InferTy::List(p), InferTy::List(t)) => match_pattern_at(
+            p,
+            t,
+            params,
+            bindings,
+            eq,
+            pattern_alias_budget,
+            target_alias_budget,
+        ),
         (InferTy::Tuple(p), InferTy::Tuple(t)) => {
             p.len() == t.len()
-                && p.iter()
-                    .zip(t.iter())
-                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
+                && p.iter().zip(t.iter()).all(|(p, t)| {
+                    match_pattern_at(
+                        p,
+                        t,
+                        params,
+                        bindings,
+                        eq,
+                        pattern_alias_budget,
+                        target_alias_budget,
+                    )
+                })
         }
         (
             InferTy::Map {
@@ -2125,16 +2198,52 @@ fn match_pattern_at(
                 key: tk, value: tv, ..
             },
         ) => {
-            match_pattern_at(pk, tk, params, bindings, eq, next)
-                && match_pattern_at(pv, tv, params, bindings, eq, next)
+            match_pattern_at(
+                pk,
+                tk,
+                params,
+                bindings,
+                eq,
+                pattern_alias_budget,
+                target_alias_budget,
+            ) && match_pattern_at(
+                pv,
+                tv,
+                params,
+                bindings,
+                eq,
+                pattern_alias_budget,
+                target_alias_budget,
+            )
         }
         (InferTy::Future(pv, pe), InferTy::Future(tv, te)) => {
-            match_pattern_at(pv, tv, params, bindings, eq, next)
-                && match_pattern_at(pe, te, params, bindings, eq, next)
+            match_pattern_at(
+                pv,
+                tv,
+                params,
+                bindings,
+                eq,
+                pattern_alias_budget,
+                target_alias_budget,
+            ) && match_pattern_at(
+                pe,
+                te,
+                params,
+                bindings,
+                eq,
+                pattern_alias_budget,
+                target_alias_budget,
+            )
         }
-        (InferTy::Union(p_members), InferTy::Union(t_members)) => {
-            match_union_members(p_members, t_members, params, bindings, eq, next)
-        }
+        (InferTy::Union(p_members), InferTy::Union(t_members)) => match_union_members(
+            p_members,
+            t_members,
+            params,
+            bindings,
+            eq,
+            pattern_alias_budget,
+            target_alias_budget,
+        ),
         (
             InferTy::Function {
                 params: pp,
@@ -2151,10 +2260,35 @@ fn match_pattern_at(
         ) => {
             pp.len() == tp.len()
                 && pp.iter().zip(tp.iter()).all(|(p, t)| {
-                    p.mode == t.mode && match_pattern_at(&p.ty, &t.ty, params, bindings, eq, next)
+                    p.mode == t.mode
+                        && match_pattern_at(
+                            &p.ty,
+                            &t.ty,
+                            params,
+                            bindings,
+                            eq,
+                            pattern_alias_budget,
+                            target_alias_budget,
+                        )
                 })
-                && match_pattern_at(pr, tr, params, bindings, eq, next)
-                && match_pattern_at(pt, tt, params, bindings, eq, next)
+                && match_pattern_at(
+                    pr,
+                    tr,
+                    params,
+                    bindings,
+                    eq,
+                    pattern_alias_budget,
+                    target_alias_budget,
+                )
+                && match_pattern_at(
+                    pt,
+                    tt,
+                    params,
+                    bindings,
+                    eq,
+                    pattern_alias_budget,
+                    target_alias_budget,
+                )
         }
         // Widenings: a literal target matches its base primitive; an
         // enum-variant target matches its enum.
@@ -2175,17 +2309,20 @@ fn match_union_members(
     target_members: &[Ty],
     params: &[ParamTy],
     bindings: &mut FxHashMap<ParamTy, Ty>,
-    eq: &AliasOnlyFacts<'_>,
-    depth: usize,
+    eq: &impl TypeContext,
+    pattern_alias_budget: usize,
+    target_alias_budget: usize,
 ) -> bool {
+    #[allow(clippy::too_many_arguments)]
     fn search(
         patterns: &[Ty],
         targets: &[Ty],
         used: &mut Vec<bool>,
         params: &[ParamTy],
         bindings: &mut FxHashMap<ParamTy, Ty>,
-        eq: &AliasOnlyFacts<'_>,
-        depth: usize,
+        eq: &impl TypeContext,
+        pattern_alias_budget: usize,
+        target_alias_budget: usize,
     ) -> bool {
         let Some(pattern) = patterns.first() else {
             return true;
@@ -2195,9 +2332,26 @@ fn match_union_members(
                 continue;
             }
             let saved = bindings.clone();
-            if match_pattern_at(pattern, target, params, bindings, eq, depth) {
+            if match_pattern_at(
+                pattern,
+                target,
+                params,
+                bindings,
+                eq,
+                pattern_alias_budget,
+                target_alias_budget,
+            ) {
                 used[index] = true;
-                if search(&patterns[1..], targets, used, params, bindings, eq, depth) {
+                if search(
+                    &patterns[1..],
+                    targets,
+                    used,
+                    params,
+                    bindings,
+                    eq,
+                    pattern_alias_budget,
+                    target_alias_budget,
+                ) {
                     return true;
                 }
                 used[index] = false;
@@ -2217,7 +2371,8 @@ fn match_union_members(
         params,
         bindings,
         eq,
-        depth,
+        pattern_alias_budget,
+        target_alias_budget,
     )
 }
 
@@ -2528,4 +2683,136 @@ fn interface_requires_inner(
     }
     visited.pop();
     holds
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct TestAliasCtx {
+        aliases: FxHashMap<DeclName, baml_type::Ty>,
+        generic_aliases: FxHashMap<DeclName, (Vec<ParamTy>, baml_type::Ty)>,
+    }
+
+    impl TestAliasCtx {
+        fn empty() -> Self {
+            Self {
+                aliases: FxHashMap::default(),
+                generic_aliases: FxHashMap::default(),
+            }
+        }
+    }
+
+    impl TypeContext for TestAliasCtx {
+        fn well_known(&self, head: baml_type::normalize::WellKnownHead) -> Option<DeclName> {
+            baml_type::normalize::well_known_decl(crate::test_heads::lang(), head)
+        }
+
+        fn alias_def(&self, name: &DeclName) -> Option<baml_type::Ty> {
+            self.aliases.get(name).cloned()
+        }
+
+        fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, baml_type::Ty)> {
+            self.generic_aliases.get(name).cloned()
+        }
+
+        fn enum_variants(&self, _name: &DeclName) -> Option<Vec<Name>> {
+            None
+        }
+
+        fn implements_interface(
+            &self,
+            _concrete: &baml_type::Ty,
+            _interface: &baml_type::Interface,
+        ) -> bool {
+            false
+        }
+
+        fn type_var_bound(&self, _param: &ParamTy) -> Vec<baml_type::Interface> {
+            Vec::new()
+        }
+
+        fn interface_requires(
+            &self,
+            _sub: &baml_type::Interface,
+            _sup: &baml_type::Interface,
+        ) -> bool {
+            false
+        }
+
+        fn associated_type_bound(
+            &self,
+            _interface: &baml_type::Interface,
+            _member: Name,
+        ) -> Vec<baml_type::Interface> {
+            Vec::new()
+        }
+
+        fn project(
+            &self,
+            _base: &baml_type::Ty,
+            _interface: &baml_type::Interface,
+            _member: &Name,
+            _fuel: u32,
+        ) -> baml_type::normalize::ProjectionStep {
+            baml_type::normalize::ProjectionStep::Opaque
+        }
+    }
+
+    fn wrap_lists(mut ty: Ty, layers: usize) -> Ty {
+        for _ in 0..layers {
+            ty = Ty::list(ty);
+        }
+        ty
+    }
+
+    #[test]
+    fn match_pattern_handles_deep_finite_structural_nesting() {
+        let ctx = TestAliasCtx::empty();
+        let t_param = ParamTy::new(0, Name::new("T"));
+        let pattern = wrap_lists(Ty::intern(InferTy::TypeVar(t_param.clone())), 70);
+        let target = wrap_lists(Ty::int(), 70);
+        let mut bindings = FxHashMap::default();
+
+        assert!(
+            match_pattern(
+                &pattern,
+                &target,
+                std::slice::from_ref(&t_param),
+                &mut bindings,
+                &ctx
+            ),
+            "70 nested List wrappers should match T cleanly"
+        );
+        assert_eq!(bindings.get(&t_param), Some(&Ty::int()));
+    }
+
+    #[test]
+    fn match_pattern_terminates_on_cyclic_generic_alias() {
+        let mut ctx = TestAliasCtx::empty();
+        let t_param = ParamTy::new(0, Name::new("T"));
+        let loop_name = crate::test_heads::local(Name::new("Loop"));
+        ctx.generic_aliases.insert(
+            loop_name.clone(),
+            (
+                vec![t_param.clone()],
+                baml_type::Ty::List(Box::new(baml_type::Ty::GenericTypeAlias(
+                    loop_name.clone(),
+                    Box::new([baml_type::Ty::TypeVar(t_param.clone())]),
+                ))),
+            ),
+        );
+
+        let pattern = Ty::intern(InferTy::GenericTypeAlias(
+            loop_name.clone(),
+            Box::new([Ty::intern(InferTy::TypeVar(t_param.clone()))]),
+        ));
+        let target = Ty::intern(InferTy::GenericTypeAlias(loop_name, Box::new([Ty::int()])));
+        let mut bindings = FxHashMap::default();
+
+        assert!(
+            !match_pattern(&pattern, &target, &[t_param], &mut bindings, &ctx),
+            "cyclic alias pattern must terminate without matching"
+        );
+    }
 }

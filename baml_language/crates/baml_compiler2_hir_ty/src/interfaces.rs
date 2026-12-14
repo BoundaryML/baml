@@ -1001,6 +1001,8 @@ pub fn match_ty_patterns(
     Some(bindings)
 }
 
+const MAX_PATTERN_ALIAS_EXPANSIONS: usize = 64;
+
 /// Incrementally match `pattern` against `concrete`, recording type-variable bindings into
 /// `bindings` (params already bound must match consistently).
 pub fn match_ty_pattern_into(
@@ -1010,6 +1012,57 @@ pub fn match_ty_pattern_into(
     aliases: &AliasEquivCtx<'_>,
     bindings: &mut TypeBindings,
 ) -> Option<()> {
+    match_ty_pattern_into_bounded(
+        pattern,
+        concrete,
+        generic_params,
+        aliases,
+        bindings,
+        MAX_PATTERN_ALIAS_EXPANSIONS,
+        MAX_PATTERN_ALIAS_EXPANSIONS,
+    )
+}
+
+fn match_ty_pattern_into_bounded(
+    pattern: &Ty,
+    concrete: &Ty,
+    generic_params: &[ParamTy],
+    aliases: &AliasEquivCtx<'_>,
+    bindings: &mut TypeBindings,
+    pattern_alias_budget: usize,
+    concrete_alias_budget: usize,
+) -> Option<()> {
+    // Expand alias heads on BOTH `pattern` and `concrete` before the TypeVar
+    // check and structural match so nested generic aliases like `Box<Id<T>>`
+    // unfold into their underlying type and bind `T`. Only alias expansions
+    // consume budget, so arbitrary finite container nesting is unaffected while
+    // cyclic aliases still terminate.
+    let (pattern_owned, pattern_alias_budget) =
+        if matches!(pattern, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..))
+            && pattern_alias_budget > 0
+        {
+            (
+                Some(baml_type::unify::expand_alias_head(pattern, aliases)),
+                pattern_alias_budget - 1,
+            )
+        } else {
+            (None, pattern_alias_budget)
+        };
+    let pattern = pattern_owned.as_ref().unwrap_or(pattern);
+
+    let (concrete_owned, concrete_alias_budget) =
+        if matches!(concrete, Ty::TypeAlias(_) | Ty::GenericTypeAlias(..))
+            && concrete_alias_budget > 0
+        {
+            (
+                Some(baml_type::unify::expand_alias_head(concrete, aliases)),
+                concrete_alias_budget - 1,
+            )
+        } else {
+            (None, concrete_alias_budget)
+        };
+    let concrete = concrete_owned.as_ref().unwrap_or(concrete);
+
     if let Ty::TypeVar(name) = pattern
         && generic_params.contains(name)
     {
@@ -1040,7 +1093,15 @@ pub fn match_ty_pattern_into(
             if p_qtn == c_qtn && p_args.len() == c_args.len() =>
         {
             for (p, c) in p_args.iter().zip(c_args.iter()) {
-                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
+                match_ty_pattern_into_bounded(
+                    p,
+                    c,
+                    generic_params,
+                    aliases,
+                    bindings,
+                    pattern_alias_budget,
+                    concrete_alias_budget,
+                )?;
             }
             Some(())
         }
@@ -1048,20 +1109,50 @@ pub fn match_ty_pattern_into(
             if p_qtn == c_qtn && p_args.len() == c_args.len() =>
         {
             for (p, c) in p_args.iter().zip(c_args.iter()) {
-                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
+                match_ty_pattern_into_bounded(
+                    p,
+                    c,
+                    generic_params,
+                    aliases,
+                    bindings,
+                    pattern_alias_budget,
+                    concrete_alias_budget,
+                )?;
             }
             for (name, concrete_ty) in c_assoc {
                 let (_, pattern_ty) = p_assoc.iter().find(|(p_name, _)| p_name == name)?;
-                match_ty_pattern_into(pattern_ty, concrete_ty, generic_params, aliases, bindings)?;
+                match_ty_pattern_into_bounded(
+                    pattern_ty,
+                    concrete_ty,
+                    generic_params,
+                    aliases,
+                    bindings,
+                    pattern_alias_budget,
+                    concrete_alias_budget,
+                )?;
             }
             Some(())
         }
-        (Ty::List(p), Ty::List(c)) => {
-            match_ty_pattern_into(p, c, generic_params, aliases, bindings)
-        }
+        (Ty::List(p), Ty::List(c)) => match_ty_pattern_into_bounded(
+            p,
+            c,
+            generic_params,
+            aliases,
+            bindings,
+            pattern_alias_budget,
+            concrete_alias_budget,
+        ),
         (Ty::Tuple(p), Ty::Tuple(c)) if p.len() == c.len() => {
             for (p, c) in p.iter().zip(c.iter()) {
-                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
+                match_ty_pattern_into_bounded(
+                    p,
+                    c,
+                    generic_params,
+                    aliases,
+                    bindings,
+                    pattern_alias_budget,
+                    concrete_alias_budget,
+                )?;
             }
             Some(())
         }
@@ -1073,15 +1164,55 @@ pub fn match_ty_pattern_into(
                 key: ck, value: cv, ..
             },
         ) => {
-            match_ty_pattern_into(pk, ck, generic_params, aliases, bindings)?;
-            match_ty_pattern_into(pv, cv, generic_params, aliases, bindings)
+            match_ty_pattern_into_bounded(
+                pk,
+                ck,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )?;
+            match_ty_pattern_into_bounded(
+                pv,
+                cv,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )
         }
         (Ty::Future(pv, pe), Ty::Future(cv, ce)) => {
-            match_ty_pattern_into(pv, cv, generic_params, aliases, bindings)?;
-            match_ty_pattern_into(pe, ce, generic_params, aliases, bindings)
+            match_ty_pattern_into_bounded(
+                pv,
+                cv,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )?;
+            match_ty_pattern_into_bounded(
+                pe,
+                ce,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )
         }
         (Ty::Union(p_members), Ty::Union(c_members)) if p_members.len() == c_members.len() => {
-            match_union_members(p_members, c_members, generic_params, aliases, bindings)
+            match_union_members(
+                p_members,
+                c_members,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )
         }
         (Ty::Int, Ty::Literal(Literal::Int(_), _))
         | (Ty::Bigint, Ty::Literal(Literal::Bigint(_), _))
@@ -1113,10 +1244,34 @@ pub fn match_ty_pattern_into(
             // Function values are realized: neither type carries generic binders,
             // so match the param/ret/throws components directly.
             for (p, c) in p_params.iter().zip(c_params.iter()) {
-                match_ty_pattern_into(&p.ty, &c.ty, generic_params, aliases, bindings)?;
+                match_ty_pattern_into_bounded(
+                    &p.ty,
+                    &c.ty,
+                    generic_params,
+                    aliases,
+                    bindings,
+                    pattern_alias_budget,
+                    concrete_alias_budget,
+                )?;
             }
-            match_ty_pattern_into(p_ret, c_ret, generic_params, aliases, bindings)?;
-            match_ty_pattern_into(p_throws, c_throws, generic_params, aliases, bindings)
+            match_ty_pattern_into_bounded(
+                p_ret,
+                c_ret,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )?;
+            match_ty_pattern_into_bounded(
+                p_throws,
+                c_throws,
+                generic_params,
+                aliases,
+                bindings,
+                pattern_alias_budget,
+                concrete_alias_budget,
+            )
         }
         _ if aliases.equivalent(pattern, concrete) => Some(()),
         _ => None,
@@ -1129,6 +1284,8 @@ fn match_union_members(
     generic_params: &[ParamTy],
     aliases: &AliasEquivCtx<'_>,
     bindings: &mut TypeBindings,
+    pattern_alias_budget: usize,
+    concrete_alias_budget: usize,
 ) -> Option<()> {
     let Some((pattern_head, pattern_tail)) = pattern_members.split_first() else {
         return concrete_members.is_empty().then_some(());
@@ -1136,12 +1293,14 @@ fn match_union_members(
 
     for idx in 0..concrete_members.len() {
         let mut trial_bindings = bindings.clone();
-        if match_ty_pattern_into(
+        if match_ty_pattern_into_bounded(
             pattern_head,
             &concrete_members[idx],
             generic_params,
             aliases,
             &mut trial_bindings,
+            pattern_alias_budget,
+            concrete_alias_budget,
         )
         .is_none()
         {
@@ -1160,6 +1319,8 @@ fn match_union_members(
             generic_params,
             aliases,
             &mut trial_bindings,
+            pattern_alias_budget,
+            concrete_alias_budget,
         )
         .is_some()
         {
@@ -2847,5 +3008,102 @@ mod tests {
         )
         .expect("union members should be matched by type, not position");
         assert_eq!(bindings.get(&param("T")), Some(&int()));
+    }
+
+    struct TestAliasMap {
+        aliases: std::collections::HashMap<DeclName, Ty>,
+        generic: std::collections::HashMap<DeclName, (Vec<ParamTy>, Ty)>,
+    }
+
+    impl baml_type::unify::AliasMap for TestAliasMap {
+        fn get(&self, name: &DeclName) -> Option<&Ty> {
+            self.aliases.get(name)
+        }
+
+        fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
+            self.generic
+                .get(name)
+                .map(|(params, body)| (params.as_slice(), body))
+        }
+    }
+
+    #[test]
+    fn match_ty_pattern_expands_nested_generic_alias_in_pattern_and_concrete() {
+        let mut aliases = TestAliasMap {
+            aliases: std::collections::HashMap::new(),
+            generic: std::collections::HashMap::new(),
+        };
+        let id_qtn = qtn(&[], "Id");
+        let wrap_qtn = qtn(&[], "Wrap");
+        let int_list_qtn = qtn(&[], "IntList");
+        aliases
+            .generic
+            .insert(id_qtn.clone(), (vec![param("T")], type_var("T")));
+        aliases.generic.insert(
+            wrap_qtn.clone(),
+            (vec![param("T")], Ty::List(Box::new(type_var("T")))),
+        );
+        aliases
+            .aliases
+            .insert(int_list_qtn.clone(), Ty::List(Box::new(int())));
+
+        let pattern = class(
+            &[],
+            "Box",
+            vec![Ty::GenericTypeAlias(id_qtn, Box::new([type_var("T")]))],
+        );
+        let actual = class(&[], "Box", vec![int()]);
+        let params = vec![param("T")];
+        let bindings = match_ty_patterns(
+            &[(&pattern, &actual)],
+            &params,
+            &crate::test_heads::alias_ctx(&aliases),
+        )
+        .expect("nested generic alias in pattern should expand and bind T");
+        assert_eq!(bindings.get(&param("T")), Some(&int()));
+
+        let wrap_pattern = class(
+            &[],
+            "Box",
+            vec![Ty::GenericTypeAlias(wrap_qtn, Box::new([type_var("T")]))],
+        );
+        let alias_actual = class(&[], "Box", vec![Ty::TypeAlias(int_list_qtn)]);
+        let wrap_bindings = match_ty_patterns(
+            &[(&wrap_pattern, &alias_actual)],
+            &params,
+            &crate::test_heads::alias_ctx(&aliases),
+        )
+        .expect("nested generic alias in pattern should match nested alias in concrete");
+        assert_eq!(wrap_bindings.get(&param("T")), Some(&int()));
+    }
+
+    #[test]
+    fn match_ty_pattern_terminates_on_cyclic_generic_alias() {
+        let mut aliases = TestAliasMap {
+            aliases: std::collections::HashMap::new(),
+            generic: std::collections::HashMap::new(),
+        };
+        let loop_qtn = qtn(&[], "Loop");
+        aliases.generic.insert(
+            loop_qtn.clone(),
+            (
+                vec![param("T")],
+                Ty::List(Box::new(Ty::GenericTypeAlias(
+                    loop_qtn.clone(),
+                    Box::new([type_var("T")]),
+                ))),
+            ),
+        );
+        let pattern = Ty::GenericTypeAlias(loop_qtn.clone(), Box::new([type_var("T")]));
+        let actual = Ty::GenericTypeAlias(loop_qtn, Box::new([int()]));
+        assert!(
+            match_ty_patterns(
+                &[(&pattern, &actual)],
+                &[param("T")],
+                &crate::test_heads::alias_ctx(&aliases),
+            )
+            .is_none(),
+            "cyclic generic alias must terminate without matching"
+        );
     }
 }

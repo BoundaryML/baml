@@ -103,6 +103,14 @@ impl OwnArgs {
             OwnArgs::Fresh => None,
         }
     }
+
+    fn call_with_skip(self) -> Option<(ExprId, usize)> {
+        match self {
+            OwnArgs::Call(call) => Some((call, 0)),
+            OwnArgs::CallSkip(call, skip) => Some((call, skip)),
+            OwnArgs::Fresh => None,
+        }
+    }
 }
 
 /// A hole-carrying body annotation whose generic-argument well-formedness check
@@ -4030,11 +4038,21 @@ impl<'db> InferenceContext<'db> {
             || (matches!(
                 resolved.kind(),
                 InferTy::TypeAlias(_) | InferTy::GenericTypeAlias(..)
-            ) && matches!(
-                self.resolve_structure_operand(&resolved, &mut FxHashSet::default())
-                    .kind(),
-                InferTy::Never
-            ));
+            ) && {
+                let expanded = self.expand_alias_ty(&resolved);
+                matches!(expanded.kind(), InferTy::Never)
+                    || (!expanded.has_error()
+                        && matches!(expanded.kind(), InferTy::Union(..))
+                        && ClosedTy::try_from(&expanded).is_ok_and(|closed| {
+                            matches!(
+                                self.canonical_cache
+                                    .normalize(&closed, &self.facts)
+                                    .as_ty()
+                                    .kind(),
+                                InferTy::Never
+                            )
+                        }))
+            });
         if is_never {
             self.set_diverges(Diverges::Always);
         }
@@ -5459,9 +5477,36 @@ impl<'db> InferenceContext<'db> {
                 let (naked, targets): (Vec<Ty>, Vec<Ty>) = members
                     .into_iter()
                     .partition(|member| matches!(member.kind(), InferTy::InferVar { .. }));
+                let closed_targets: Vec<Ty> = targets
+                    .iter()
+                    .filter(|target| !target.has_infer())
+                    .cloned()
+                    .collect();
+                let mut closed_union: Option<Ty> = None;
                 let remainder: Vec<Ty> = actual_members
                     .into_iter()
-                    .filter(|member| !targets.contains(member))
+                    .filter(|member| {
+                        if targets.contains(member) {
+                            return false;
+                        }
+                        if member.has_infer() {
+                            return true;
+                        }
+                        if closed_targets
+                            .iter()
+                            .any(|target| self.cached_subtype(member, target))
+                        {
+                            return false;
+                        }
+                        if closed_targets.len() > 1 {
+                            let union = closed_union
+                                .get_or_insert_with(|| union_of_tys(&self.facts, &closed_targets));
+                            if self.cached_subtype(member, union) {
+                                return false;
+                            }
+                        }
+                        true
+                    })
                     .collect();
                 if remainder.is_empty() {
                     // Every source constituent found an identical target
@@ -8715,20 +8760,17 @@ impl<'db> InferenceContext<'db> {
             crate::lower::TypePosition::Existential,
         );
         instantiation.extend(own_args);
-        match own {
-            OwnArgs::Call(call) | OwnArgs::CallSkip(call, _) => {
-                instantiation = self.write_call_type_args(call, &instantiation, 0);
-            }
-            OwnArgs::Fresh => {
-                // A VALUE reference has no call site, but MIR still needs the
-                // (eventually solved) frame to resolve the callable — record
-                // it as a plan keyed by the reference expression itself, the
-                // same channel a call's instantiation rides. Writeback
-                // grounds it once inference finishes.
-                let plan = self.result.call_plans.entry(anchor).or_default();
-                plan.type_args.clone_from(&instantiation);
-                plan.own_offset = 0;
-            }
+        if let Some((call, skip)) = own.call_with_skip() {
+            instantiation = self.write_call_type_args_with_skip(call, &instantiation, 0, skip);
+        } else {
+            // A VALUE reference has no call site, but MIR still needs the
+            // (eventually solved) frame to resolve the callable — record
+            // it as a plan keyed by the reference expression itself, the
+            // same channel a call's instantiation rides. Writeback
+            // grounds it once inference finishes.
+            let plan = self.result.call_plans.entry(anchor).or_default();
+            plan.type_args.clone_from(&instantiation);
+            plan.own_offset = 0;
         }
         let self_pins = written
             .filter(|written| !written.associated_types.is_empty())
@@ -9093,8 +9135,9 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        let instantiation = if let Some(call) = own.call_id() {
-            let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
+        let instantiation = if let Some((call, skip)) = own.call_with_skip() {
+            let instantiation =
+                self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
             self.register_callable_instantiation(callable, &instantiation, anchor);
             instantiation
         } else {
@@ -9304,8 +9347,9 @@ impl<'db> InferenceContext<'db> {
                 0,
             ),
         };
-        if let Some(call) = own.call_id() {
-            let instantiation = self.write_call_type_args(call, &instantiation, own_offset);
+        if let Some((call, skip)) = own.call_with_skip() {
+            let instantiation =
+                self.write_call_type_args_with_skip(call, &instantiation, own_offset, skip);
             self.register_callable_instantiation(DeclRef::Source(method), &instantiation, anchor);
             if let Some(record_at) = record_at {
                 self.write_member_resolution(
@@ -12411,7 +12455,7 @@ impl<'db> InferenceContext<'db> {
         // declared bounds. Hole-carrying annotations defer to `finish`
         // so their holes solve first and then every head (generic aliases,
         // classes, interfaces) has its declared bounds checked.
-        let instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
+        let mut instantiated = self.instantiate_holes(&lowered, HoleAnchor::TypeRef(type_ref));
         if lowered.contains_hole() {
             let scoped_bounds = self
                 .scoped_type_bindings
@@ -12424,6 +12468,7 @@ impl<'db> InferenceContext<'db> {
                 ty: instantiated.clone(),
                 scoped_bounds,
             });
+            instantiated = self.complete_preserved_hole_interface_aliases(&instantiated, type_ref);
         } else {
             let owner_env = self
                 .wf_scope_env
@@ -12455,6 +12500,132 @@ impl<'db> InferenceContext<'db> {
         }
         self.annotation_cache.insert(type_ref, instantiated.clone());
         instantiated
+    }
+
+    /// Existential completion for bounded generic interface aliases preserved
+    /// through lowering because they carried `_` holes (e.g. `let x: A<_> = v`
+    /// where `type A<T extends Marker> = I<T>` and `I` declares associated
+    /// types). The unexpanded `GenericTypeAlias` remains in
+    /// `deferred_annotation_wf` so `A`'s declared bounds are still enforced
+    /// after holes solve, while the binding itself receives the completed
+    /// existential interface (defaulted pins filled, missing required pins
+    /// reported).
+    fn complete_preserved_hole_interface_aliases(
+        &mut self,
+        ty: &Ty,
+        type_ref: baml_compiler2_hir::body_type_refs::BodyTypeRefId,
+    ) -> Ty {
+        if matches!(ty.kind(), InferTy::GenericTypeAlias(..)) {
+            let expanded = self.expand_alias_ty(ty);
+            if let InferTy::Interface(iface_qtn, iface_args, existing_pins) = expanded.kind() {
+                let iface_qtn = iface_qtn.clone();
+                let iface_args: Vec<Ty> = iface_args
+                    .iter()
+                    .map(|arg| self.complete_preserved_hole_interface_aliases(arg, type_ref))
+                    .collect();
+                let mut pins: Vec<(Name, Ty)> = existing_pins
+                    .iter()
+                    .map(|(n, t)| {
+                        (
+                            n.clone(),
+                            self.complete_preserved_hole_interface_aliases(t, type_ref),
+                        )
+                    })
+                    .collect();
+                let assoc_meta = if let Some(Definition::Interface(iface_loc)) =
+                    crate::facts::definition_of(self.db, &iface_qtn)
+                {
+                    let data = baml_compiler2_hir::item_data::interface_data(self.db, iface_loc);
+                    if data.associated_types.is_empty() {
+                        None
+                    } else {
+                        let iface_params =
+                            crate::lower::interface_declared_params(self.db, iface_loc);
+                        let self_param = crate::lower::interface_frame(self.db, iface_loc)
+                            .first()
+                            .cloned()
+                            .expect("interface frame starts with Self");
+                        let assocs: Vec<(Name, Option<baml_type::Ty>)> = data
+                            .associated_types
+                            .iter()
+                            .map(|assoc| {
+                                let default = crate::interfaces::interface_associated_type_default(
+                                    self.db,
+                                    iface_loc,
+                                    assoc.name.clone(),
+                                )
+                                .map(|(d, _)| d);
+                                (assoc.name.clone(), default)
+                            })
+                            .collect();
+                        Some((self_param, iface_params, assocs))
+                    }
+                } else if let Some(crate::package_interface::ExportedType::Interface {
+                    self_param,
+                    generic_params,
+                    associated_types,
+                    ..
+                }) = crate::package_interface::mounted_type_row(self.db, &iface_qtn)
+                {
+                    if associated_types.is_empty() {
+                        None
+                    } else {
+                        let assocs = associated_types
+                            .iter()
+                            .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
+                            .collect();
+                        Some((self_param.clone(), generic_params.clone(), assocs))
+                    }
+                } else {
+                    None
+                };
+                if let Some((self_param, iface_params, assocs)) = assoc_meta {
+                    let mut missing = Vec::new();
+                    for (assoc_name, default) in &assocs {
+                        if pins.iter().any(|(n, _)| n == assoc_name) {
+                            continue;
+                        }
+                        if let Some(default) = default {
+                            let self_ty = Ty::intern(InferTy::Interface(
+                                iface_qtn.clone(),
+                                iface_args.clone().into(),
+                                pins.clone().into(),
+                            ));
+                            let mut bindings: FxHashMap<baml_type::ParamTy, Ty> = iface_params
+                                .iter()
+                                .cloned()
+                                .zip(iface_args.iter().cloned())
+                                .collect();
+                            bindings.insert(self_param.clone(), self_ty);
+                            let realized = Ty::from_plain(default).substitute_bindings(&bindings);
+                            pins.push((assoc_name.clone(), realized));
+                        } else {
+                            missing.push(assoc_name.clone());
+                        }
+                    }
+                    if !missing.is_empty() {
+                        for name in &missing {
+                            pins.push((name.clone(), Ty::error()));
+                        }
+                        self.report(PendingDiag::AnnotWf {
+                            type_ref,
+                            error:
+                                crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
+                                    interface: iface_qtn.clone(),
+                                    missing,
+                                },
+                        });
+                    }
+                    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+                    return Ty::intern(InferTy::Interface(
+                        iface_qtn,
+                        iface_args.into(),
+                        pins.into(),
+                    ));
+                }
+            }
+        }
+        ty.map_children(|child| self.complete_preserved_hole_interface_aliases(child, type_ref))
     }
 
     /// Re-checks generic-argument bounds for hole-carrying body annotations
@@ -13713,7 +13884,21 @@ impl<'db> InferenceContext<'db> {
         type_args: &[Ty],
         own_offset: usize,
     ) -> Vec<Ty> {
-        let explicit = self.type_refs.expr_type_args.contains_key(&call);
+        self.write_call_type_args_with_skip(call, type_args, own_offset, 0)
+    }
+
+    fn write_call_type_args_with_skip(
+        &mut self,
+        call: ExprId,
+        type_args: &[Ty],
+        own_offset: usize,
+        skip: usize,
+    ) -> Vec<Ty> {
+        let explicit = self
+            .type_refs
+            .expr_type_args
+            .get(&call)
+            .is_some_and(|args| args.len() > skip);
         let type_args = type_args.to_vec();
         let plan = self.result.call_plans.entry(call).or_default();
         plan.type_args.clone_from(&type_args);

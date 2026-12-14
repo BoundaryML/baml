@@ -317,7 +317,11 @@ fn members_of(
                 unfolding.pop();
             }
         }
-        _ => out.push(ty.clone()),
+        _ => {
+            if !out.contains(ty) {
+                out.push(ty.clone());
+            }
+        }
     }
 }
 
