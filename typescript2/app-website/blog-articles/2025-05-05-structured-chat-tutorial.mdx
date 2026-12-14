@@ -63,7 +63,7 @@ Our streaming should look like this:
    streamed in to the UI.
 
 This is exactly the kind of fine-grained behavior that
-[Semantic Streaming](https://docs.boundaryml.com/guide/baml-basics/streaming#semantic-streaming)
+Semantic Streaming
 lets you specify. We will see how to use Semantic Streaming in your
 Todo app when we craft your BAML LLM function.
 
@@ -75,9 +75,7 @@ the `Extensions` tab. We'll be building a NextJS app, so you need to have
 
 ## Scaffolding
 
-We'll set up the basic structure of the project first, following the
-[QuickStart Guide](https://docs.boundaryml.com/guide/framework-integration/react-next-js/quick-start)
-for a new NextJS app. The only prerequisite is that you have `nodejs` installed.
+We'll set up the basic structure of a new NextJS app first. The only prerequisite is that you have `nodejs` installed.
 
 ```bash
 npx create-next-app@latest todo-llm
@@ -283,7 +281,7 @@ type Tool = AddItem | AdjustItem | MessageToUser
 There are a few things to point out here.
 
   1. `@@stream.done` comes from
-     [SemanticStreaming](https://docs.boundaryml.com/guide/baml-basics/streaming#semantic-streaming).
+     SemanticStreaming.
      It indicates that this class will never reach your React code in partial
      form, you will always recive it as a completed whole.
   1. The class `MessageToUser` uses `@stream.not_null` and `@stream.with_state`
