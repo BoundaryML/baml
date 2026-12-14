@@ -72,9 +72,10 @@ test "named associated type binding on non-interface generic alias is rejected" 
     let diags = root.compiler.CompileDiagnostics({ "main.baml": `
         class Response { id: int }
         type Message<T> = Response | T;
-        function f(x: Message<Item = int>) -> void throws never {}
+        function f(x: Message<int, Item = int>) -> void throws never {}
     ` });
     assert.is_true(diags.length() > 0);
+    assert.is_true(diags.some((d) -> bool { d.message.includes("Item") }));
 }
 
 test "implements for union generic alias is rejected" {
@@ -211,4 +212,29 @@ test "coherence detects overlapping impl through generic class alias" {
         }
     ` });
     assert.is_true(diags.length() > 0);
+}
+
+test "self-referential generic alias bound is rejected without stack overflow" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface I<T> {}
+        type A<T extends I<A<T>>> = I<T>;
+    ` });
+    assert.is_true(diags.length() > 0);
+}
+
+test "associated type pin inherited through generic alias validates bound" {
+    let diags = root.compiler.CompileDiagnostics({ "main.baml": `
+        interface Marker {
+            function mark(self) -> int throws never;
+        }
+        interface Iter {
+            type Item extends Marker;
+        }
+        type Pinned<T> = Iter<Item = T>;
+        function f<X extends Pinned<int>>(x: X) -> void throws never {}
+    ` });
+    assert.is_true(diags.length() > 0);
+    assert.is_true(diags.some((d) -> bool {
+        d.message.includes("int") && d.message.includes("Marker")
+    }));
 }

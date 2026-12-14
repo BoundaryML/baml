@@ -22,7 +22,7 @@ use baml_type::{
     normalize::TypeContext as _,
     unify::{
         AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var,
-        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union,
+        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union_with_aliases,
     },
 };
 
@@ -246,14 +246,8 @@ fn impls_conflict<'db>(
         |witness, bound, param_witnesses| {
             let bound = bound.map_tys(|t| substitute_ty(t, param_witnesses));
             bound.tys().all(|t| RealizedTy::try_from(t).is_ok())
-                && crate::interfaces::get_implements_block(
-                    db,
-                    pkg_id,
-                    witness,
-                    &bound,
-                    &aliases.aliases,
-                )
-                .is_none()
+                && crate::interfaces::get_implements_block(db, pkg_id, witness, &bound, aliases)
+                    .is_none()
         },
     )
 }
@@ -386,9 +380,23 @@ fn impls_overlap<B>(
     // carries a bound the common instance provably violates.
     let a_subject: Vec<&Ty> = std::iter::once(&a_for).chain(a_args.iter()).collect();
     let b_subject: Vec<&Ty> = std::iter::once(&b_for).chain(b_args.iter()).collect();
-    if !bounds_hold_at_common_instance(a, 'a', &vars, &bindings, &a_subject, &bound_violated)
-        || !bounds_hold_at_common_instance(b, 'b', &vars, &bindings, &b_subject, &bound_violated)
-    {
+    if !bounds_hold_at_common_instance(
+        a,
+        'a',
+        &vars,
+        &bindings,
+        &a_subject,
+        aliases,
+        &bound_violated,
+    ) || !bounds_hold_at_common_instance(
+        b,
+        'b',
+        &vars,
+        &bindings,
+        &b_subject,
+        aliases,
+        &bound_violated,
+    ) {
         return Overlap::No;
     }
     result
@@ -405,6 +413,7 @@ fn bounds_hold_at_common_instance<B>(
     vars: &[ParamTy],
     bindings: &TypeBindings,
     subject: &[&Ty],
+    aliases: &AliasEquivCtx<'_>,
     bound_violated: &impl Fn(&Ty, &B, &TypeBindings) -> bool,
 ) -> bool {
     // Each of this impl's params, resolved to the ground type it takes at the
@@ -427,7 +436,10 @@ fn bounds_hold_at_common_instance<B>(
         }
         let var_i = renamed_var(prefix, i);
         // Non-principal (union-cover) binding ⇒ the witness is arbitrary; don't disprove.
-        if subject.iter().any(|t| var_under_union(&var_i, t)) {
+        if subject
+            .iter()
+            .any(|t| var_under_union_with_aliases(&var_i, t, aliases))
+        {
             continue;
         }
         let witness = &param_witnesses[param];
@@ -495,6 +507,10 @@ fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
                 .collect(),
         ),
         Ty::Class(name, args) => Ty::Class(
+            name.clone(),
+            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
+        ),
+        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
             name.clone(),
             args.iter().map(|a| substitute_plain(a, bindings)).collect(),
         ),

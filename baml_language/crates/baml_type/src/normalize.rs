@@ -769,7 +769,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::contains_mu)
             }
-            NormalTy::Class(_, args) => args.iter().any(NormalTy::contains_mu),
+            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
+                args.iter().any(NormalTy::contains_mu)
+            }
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::contains_mu)
                     || bindings.iter().any(|(_, t)| t.contains_mu())
@@ -801,7 +803,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::EnumVariant(_, _)
             | NormalTy::TypeVar(_)
             | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..)
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error => false,
@@ -2548,7 +2549,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Union(members) | NormalTy::Tuple(members) => {
                 members.iter().any(NormalTy::has_unguarded_mu)
             }
-            NormalTy::Class(_, args) => args.iter().any(NormalTy::has_unguarded_mu),
+            NormalTy::Class(_, args) | NormalTy::OpaqueGenericAlias(_, args) => {
+                args.iter().any(NormalTy::has_unguarded_mu)
+            }
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::has_unguarded_mu)
                     || bindings.iter().any(|(_, t)| t.has_unguarded_mu())
@@ -2580,7 +2583,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::EnumVariant(_, _)
             | NormalTy::TypeVar(_)
             | NormalTy::OpaqueAlias(_)
-            | NormalTy::OpaqueGenericAlias(..)
             | NormalTy::Never
             | NormalTy::Unknown
             | NormalTy::Error => false,

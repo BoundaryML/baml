@@ -1749,7 +1749,7 @@ pub fn get_implements_block<'db>(
     pkg_id: baml_base::SourceRoot,
     concrete_ty: &Ty,
     requested_iface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
+    aliases: &dyn baml_type::unify::AliasMap,
 ) -> Option<ResolvedImpl<'db>> {
     get_implements_block_within_depth(
         db,
@@ -1925,7 +1925,7 @@ fn get_implements_block_within_depth<'db>(
     pkg_id: baml_base::SourceRoot,
     concrete_ty: &Ty,
     requested_iface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
+    aliases: &dyn baml_type::unify::AliasMap,
     depth: u32,
 ) -> Option<ResolvedImpl<'db>> {
     debug_assert!(
@@ -2008,36 +2008,45 @@ fn match_impl_head<'db>(
     data: &ImplData<'db>,
     concrete: &Ty,
     requested_iface: &baml_type::Interface,
-    aliases: &HashMap<DeclName, Ty>,
+    aliases: &dyn baml_type::unify::AliasMap,
 ) -> Option<TypeBindings> {
     if interface_loc_qtn(db, data.interface).as_ref() != Some(&requested_iface.name)
         || data.interface_args.len() != requested_iface.generics.len()
     {
         return None;
     }
+    let alias_ctx = baml_type::unify::AliasEquivCtx {
+        aliases,
+        lang: lang_roots(db),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
+    };
     let param_names: Vec<ParamTy> = data
         .generic_params
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    if let Ty::TypeVar(name) = &data.for_ty_pattern
+    let for_ty_pattern = baml_type::unify::expand_alias_head(&data.for_ty_pattern, &alias_ctx);
+    let concrete = baml_type::unify::expand_alias_head(concrete, &alias_ctx);
+    if let Ty::TypeVar(name) = &for_ty_pattern
         && param_names.contains(name)
-        && !is_concrete_receiver(concrete)
+        && !is_concrete_receiver(&concrete)
     {
         return None;
     }
+    let expanded_iface_args: Vec<Ty> = data
+        .interface_args
+        .iter()
+        .map(|arg| baml_type::unify::expand_alias_head(arg, &alias_ctx))
+        .collect();
+    let expanded_requested_args: Vec<Ty> = requested_iface
+        .generics
+        .iter()
+        .map(|arg| baml_type::unify::expand_alias_head(arg, &alias_ctx))
+        .collect();
     let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
-    pairs.push((&data.for_ty_pattern, concrete));
-    pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
-    let bindings = match_ty_patterns(
-        &pairs,
-        &param_names,
-        &baml_type::unify::AliasEquivCtx {
-            aliases,
-            lang: lang_roots(db),
-            tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
-        },
-    )?;
+    pairs.push((&for_ty_pattern, &concrete));
+    pairs.extend(expanded_iface_args.iter().zip(&expanded_requested_args));
+    let bindings = match_ty_patterns(&pairs, &param_names, &alias_ctx)?;
 
     let associated_types_agree =
         requested_iface
@@ -2045,12 +2054,9 @@ fn match_impl_head<'db>(
             .iter()
             .all(|(name, requested_ty)| {
                 match data.associated_types.iter().find(|(n, _)| n == name) {
-                    Some((_, impl_ty)) => baml_type::unify::AliasEquivCtx {
-                        aliases,
-                        lang: lang_roots(db),
-                        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
+                    Some((_, impl_ty)) => {
+                        alias_ctx.equivalent(&substitute_ty(impl_ty, &bindings), requested_ty)
                     }
-                    .equivalent(&substitute_ty(impl_ty, &bindings), requested_ty),
                     None => true,
                 }
             });

@@ -158,24 +158,30 @@ pub fn uncached_generic_alias_def(
 }
 
 /// Recursively expands every `Ty::GenericTypeAlias` application in `ty`
-/// (fuel-bounded against malformed cyclic declarations) so the result can be
+/// (cycle-guarded along the active expansion path) so the result can be
 /// narrowed into [`baml_type::RuntimeTy`].
 pub fn expand_generic_aliases(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, fuel: u8) -> Ty {
-        if fuel == 0 {
-            return ty.clone();
-        }
+    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, active: &mut Vec<DeclName>) -> Ty {
         baml_type::unify::rewrite_ty(ty, &mut |node| {
             if let Ty::GenericTypeAlias(name, args) = node {
-                let expanded_args: Vec<Ty> = args.iter().map(|a| go(db, a, fuel)).collect();
+                if active.contains(name) {
+                    return None;
+                }
+                // Expand arguments before pushing `name` so nested applications
+                // like `Id<Id<int>>` expand all layers without tripping the
+                // cycle guard on `name`.
+                let expanded_args: Vec<Ty> = args.iter().map(|a| go(db, a, active)).collect();
                 if let Some(expanded) = uncached_generic_alias_def(db, name, &expanded_args) {
-                    return Some(go(db, &expanded, fuel - 1));
+                    active.push(name.clone());
+                    let result = go(db, &expanded, active);
+                    active.pop();
+                    return Some(result);
                 }
             }
             None
         })
     }
-    go(db, ty, 32)
+    go(db, ty, &mut Vec::new())
 }
 
 /// Resolves enum variants without retaining the result in a memo. One-shot

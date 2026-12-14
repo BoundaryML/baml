@@ -1246,15 +1246,16 @@ fn impls_for_type_cached<'db>(
         return Vec::new();
     }
     let eq = AliasOnlyFacts::memoized(db);
+    let concrete = expand_alias_head(&concrete, &eq);
     let mut out = Vec::new();
     for &package in baml_compiler2_hir::package::visible_packages(db, type_key.viewer(db)) {
         // Do not short-circuit this iterator: `impl_facts` dependencies are
         // registered lazily as source rows are visited. This memoized query
         // must exhaust every visible package so later fact changes invalidate it.
         for facts in package_impl_candidates(db, package) {
-            let pattern = &facts.for_ty_pattern;
+            let pattern = expand_alias_head(&facts.for_ty_pattern, &eq);
             let pattern_has_typevar = pattern.has_typevar();
-            if !pattern_has_typevar && !eq_admitted(pattern, &concrete, &eq) {
+            if !pattern_has_typevar && !eq_admitted(&pattern, &concrete, &eq) {
                 continue;
             }
             let params: Vec<ParamTy> = facts
@@ -1271,7 +1272,7 @@ fn impls_for_type_cached<'db>(
             }
             let mut bindings = FxHashMap::default();
             if pattern_has_typevar
-                && !match_pattern(pattern, &concrete, &params, &mut bindings, &eq)
+                && !match_pattern(&pattern, &concrete, &params, &mut bindings, &eq)
             {
                 continue;
             }
@@ -1298,6 +1299,7 @@ fn impls_for_type_cached<'db>(
                     .associated_types
                     .iter()
                     .any(|(_, ty)| undetermined(ty))
+                || params.iter().any(|param| !bindings.contains_key(param))
             {
                 continue;
             }
@@ -1705,12 +1707,12 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
                 None => break,
             },
             InferTy::GenericTypeAlias(name, args) => match aliases.generic_alias_template(name) {
-                Some((params, body)) => {
+                Some((params, body)) if params.len() == args.len() => {
                     let bindings: FxHashMap<ParamTy, Ty> =
                         params.into_iter().zip(args.iter().cloned()).collect();
                     head = Ty::from_plain(&body).substitute_bindings(&bindings);
                 }
-                None => break,
+                _ => break,
             },
             _ => break,
         }
@@ -1730,32 +1732,39 @@ pub(crate) fn expand_alias_head(ty: &Ty, aliases: &impl TypeContext) -> Ty {
 /// walk terminates because each step consumes a level of the finite pattern,
 /// even through a recursive alias.
 pub(crate) fn unfold_aliases_against(pattern: &Ty, target: &Ty, aliases: &impl TypeContext) -> Ty {
-    if matches!(
-        pattern.kind(),
-        InferTy::TypeVar(..) | InferTy::InferVar { .. }
-    ) {
-        return target.clone();
+    fn go(pattern: &Ty, target: &Ty, aliases: &impl TypeContext, depth: usize) -> Ty {
+        if depth >= MAX_MATCH_PATTERN_DEPTH {
+            return target.clone();
+        }
+        let pattern = expand_alias_head(pattern, aliases);
+        if matches!(
+            pattern.kind(),
+            InferTy::TypeVar(..) | InferTy::InferVar { .. }
+        ) {
+            return target.clone();
+        }
+        let target = expand_alias_head(target, aliases);
+        let mut pattern_children = Vec::new();
+        baml_type::interned::for_each_child(pattern.kind(), |child| {
+            pattern_children.push(child.clone());
+        });
+        let mut target_arity = 0;
+        baml_type::interned::for_each_child(target.kind(), |_| target_arity += 1);
+        if pattern_children.is_empty()
+            || target_arity != pattern_children.len()
+            || std::mem::discriminant(pattern.kind()) != std::mem::discriminant(target.kind())
+        {
+            return target;
+        }
+        let mut pattern_children = pattern_children.iter();
+        Ty::intern(target.kind().map_children(|child| {
+            let pattern = pattern_children
+                .next()
+                .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
+            go(pattern, child, aliases, depth + 1)
+        }))
     }
-    let target = expand_alias_head(target, aliases);
-    let mut pattern_children = Vec::new();
-    baml_type::interned::for_each_child(pattern.kind(), |child| {
-        pattern_children.push(child.clone());
-    });
-    let mut target_arity = 0;
-    baml_type::interned::for_each_child(target.kind(), |_| target_arity += 1);
-    if pattern_children.is_empty()
-        || target_arity != pattern_children.len()
-        || std::mem::discriminant(pattern.kind()) != std::mem::discriminant(target.kind())
-    {
-        return target;
-    }
-    let mut pattern_children = pattern_children.iter();
-    Ty::intern(target.kind().map_children(|child| {
-        let pattern = pattern_children
-            .next()
-            .unwrap_or_else(|| unreachable!("the target was counted to the pattern's arity"));
-        unfold_aliases_against(pattern, child, aliases)
-    }))
+    go(pattern, target, aliases, 0)
 }
 
 fn is_realized(ty: &Ty) -> bool {
@@ -1877,7 +1886,7 @@ fn match_impl_head(
     {
         return None;
     }
-    let pattern = &facts.for_ty_pattern;
+    let pattern = expand_alias_head(&facts.for_ty_pattern, eq);
     // Bare-blanket guard: `implement<T> I for T` applies only to
     // concrete receivers - never existentials, unions, or vars.
     if let InferTy::TypeVar(param) = pattern.kind()
@@ -1892,7 +1901,7 @@ fn match_impl_head(
         .map(|(param, _)| param.clone())
         .collect();
     let mut bindings = FxHashMap::default();
-    if !match_pattern(pattern, concrete, &params, &mut bindings, eq) {
+    if !match_pattern(&pattern, concrete, &params, &mut bindings, eq) {
         return None;
     }
     for (pattern, target) in facts.interface.generics.iter().zip(&interface.generics) {
@@ -1900,6 +1909,11 @@ fn match_impl_head(
         if !match_pattern(pattern, &target, &params, &mut bindings, eq) {
             return None;
         }
+    }
+    // An impl generic that was dropped during alias expansion (e.g. a phantom
+    // generic alias param) leaves a frame slot undetermined and cannot match.
+    if params.iter().any(|param| !bindings.contains_key(param)) {
+        return None;
     }
     // Every pin the REQUEST carries must equal what this impl realizes
     // for that member: the impl's binding substituted through the match,
@@ -2020,6 +2034,8 @@ pub(crate) fn reduce_closed_projections(facts: &crate::facts::Facts<'_>, ty: &Ty
     rebuilt
 }
 
+const MAX_MATCH_PATTERN_DEPTH: usize = 64;
+
 fn match_pattern(
     pattern: &Ty,
     target: &Ty,
@@ -2027,6 +2043,21 @@ fn match_pattern(
     bindings: &mut FxHashMap<ParamTy, Ty>,
     eq: &AliasOnlyFacts<'_>,
 ) -> bool {
+    match_pattern_at(pattern, target, params, bindings, eq, 0)
+}
+
+fn match_pattern_at(
+    pattern: &Ty,
+    target: &Ty,
+    params: &[ParamTy],
+    bindings: &mut FxHashMap<ParamTy, Ty>,
+    eq: &AliasOnlyFacts<'_>,
+    depth: usize,
+) -> bool {
+    if depth >= MAX_MATCH_PATTERN_DEPTH {
+        return false;
+    }
+    let pattern = &expand_alias_head(pattern, eq);
     if let InferTy::TypeVar(param) = pattern.kind()
         && params.contains(param)
     {
@@ -2053,6 +2084,7 @@ fn match_pattern(
     // The pattern has structure here, so the target is matched for what an
     // alias spelling it denotes.
     let target = &expand_alias_head(target, eq);
+    let next = depth + 1;
     match (pattern.kind(), target.kind()) {
         (InferTy::Class(a, a_args), InferTy::Class(b, b_args)) => {
             a == b
@@ -2060,7 +2092,7 @@ fn match_pattern(
                 && a_args
                     .iter()
                     .zip(b_args.iter())
-                    .all(|(p, t)| match_pattern(p, t, params, bindings, eq))
+                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
         }
         (InferTy::Interface(a, a_args, a_pins), InferTy::Interface(b, b_args, b_pins)) => {
             a == b
@@ -2068,22 +2100,22 @@ fn match_pattern(
                 && a_args
                     .iter()
                     .zip(b_args.iter())
-                    .all(|(p, t)| match_pattern(p, t, params, bindings, eq))
+                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
                 // Every concrete target pin must find a pattern
                 // counterpart.
                 && b_pins.iter().all(|(name, target_pin)| {
                     a_pins.iter().any(|(pattern_name, pattern_pin)| {
                         pattern_name == name
-                            && match_pattern(pattern_pin, target_pin, params, bindings, eq)
+                            && match_pattern_at(pattern_pin, target_pin, params, bindings, eq, next)
                     })
                 })
         }
-        (InferTy::List(p), InferTy::List(t)) => match_pattern(p, t, params, bindings, eq),
+        (InferTy::List(p), InferTy::List(t)) => match_pattern_at(p, t, params, bindings, eq, next),
         (InferTy::Tuple(p), InferTy::Tuple(t)) => {
             p.len() == t.len()
                 && p.iter()
                     .zip(t.iter())
-                    .all(|(p, t)| match_pattern(p, t, params, bindings, eq))
+                    .all(|(p, t)| match_pattern_at(p, t, params, bindings, eq, next))
         }
         (
             InferTy::Map {
@@ -2093,15 +2125,15 @@ fn match_pattern(
                 key: tk, value: tv, ..
             },
         ) => {
-            match_pattern(pk, tk, params, bindings, eq)
-                && match_pattern(pv, tv, params, bindings, eq)
+            match_pattern_at(pk, tk, params, bindings, eq, next)
+                && match_pattern_at(pv, tv, params, bindings, eq, next)
         }
         (InferTy::Future(pv, pe), InferTy::Future(tv, te)) => {
-            match_pattern(pv, tv, params, bindings, eq)
-                && match_pattern(pe, te, params, bindings, eq)
+            match_pattern_at(pv, tv, params, bindings, eq, next)
+                && match_pattern_at(pe, te, params, bindings, eq, next)
         }
         (InferTy::Union(p_members), InferTy::Union(t_members)) => {
-            match_union_members(p_members, t_members, params, bindings, eq)
+            match_union_members(p_members, t_members, params, bindings, eq, next)
         }
         (
             InferTy::Function {
@@ -2119,10 +2151,10 @@ fn match_pattern(
         ) => {
             pp.len() == tp.len()
                 && pp.iter().zip(tp.iter()).all(|(p, t)| {
-                    p.mode == t.mode && match_pattern(&p.ty, &t.ty, params, bindings, eq)
+                    p.mode == t.mode && match_pattern_at(&p.ty, &t.ty, params, bindings, eq, next)
                 })
-                && match_pattern(pr, tr, params, bindings, eq)
-                && match_pattern(pt, tt, params, bindings, eq)
+                && match_pattern_at(pr, tr, params, bindings, eq, next)
+                && match_pattern_at(pt, tt, params, bindings, eq, next)
         }
         // Widenings: a literal target matches its base primitive; an
         // enum-variant target matches its enum.
@@ -2144,6 +2176,7 @@ fn match_union_members(
     params: &[ParamTy],
     bindings: &mut FxHashMap<ParamTy, Ty>,
     eq: &AliasOnlyFacts<'_>,
+    depth: usize,
 ) -> bool {
     fn search(
         patterns: &[Ty],
@@ -2152,6 +2185,7 @@ fn match_union_members(
         params: &[ParamTy],
         bindings: &mut FxHashMap<ParamTy, Ty>,
         eq: &AliasOnlyFacts<'_>,
+        depth: usize,
     ) -> bool {
         let Some(pattern) = patterns.first() else {
             return true;
@@ -2161,9 +2195,9 @@ fn match_union_members(
                 continue;
             }
             let saved = bindings.clone();
-            if match_pattern(pattern, target, params, bindings, eq) {
+            if match_pattern_at(pattern, target, params, bindings, eq, depth) {
                 used[index] = true;
-                if search(&patterns[1..], targets, used, params, bindings, eq) {
+                if search(&patterns[1..], targets, used, params, bindings, eq, depth) {
                     return true;
                 }
                 used[index] = false;
@@ -2183,6 +2217,7 @@ fn match_union_members(
         params,
         bindings,
         eq,
+        depth,
     )
 }
 

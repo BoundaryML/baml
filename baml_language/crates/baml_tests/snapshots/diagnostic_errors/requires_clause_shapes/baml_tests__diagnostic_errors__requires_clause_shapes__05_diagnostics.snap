@@ -20,14 +20,6 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [type] E0133
 
-  × interface `RequiresAlias` cannot require `PlainAlias`, which is not an interface
-    ╭─[requires_clause_shapes.baml:39:34]
- 39 │ interface RequiresAlias requires PlainAlias {
-    ·                                  ──────────
-    ╰────
-
-  [type] E0133
-
   × interface `RequiresClass` cannot require `NotIface`, which is not an interface
     ╭─[requires_clause_shapes.baml:43:34]
  43 │ interface RequiresClass requires NotIface {

@@ -14,7 +14,7 @@ use std::collections::{HashMap, HashSet};
 
 use baml_base::Name;
 
-use crate::{DeclName, Ty};
+use crate::{DeclName, ParamTy, Ty};
 
 // ═══════════════════════════════════════════════════════════════════════════
 // RECURSIVE ALIAS DETECTION
@@ -368,7 +368,19 @@ pub fn find_invalid_class_cycles(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
 ) -> Vec<ClassCycleInfo> {
-    let graph = build_class_graph(class_fields, type_aliases);
+    find_invalid_class_cycles_with_generics(class_fields, type_aliases, &HashMap::new())
+}
+
+/// Like [`find_invalid_class_cycles`], but substitutes generic type alias
+/// arguments before collecting required class dependencies so applications like
+/// `Id<Node>` (`type Id<T> = T`) produce a `Node` edge while cycle-breaking
+/// aliases like `Many<Node>` (`type Many<T> = T[]`) do not.
+pub fn find_invalid_class_cycles_with_generics(
+    class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
+    type_aliases: &HashMap<DeclName, Ty>,
+    generic_aliases: &HashMap<DeclName, (Vec<ParamTy>, Ty)>,
+) -> Vec<ClassCycleInfo> {
+    let graph = build_class_graph(class_fields, type_aliases, generic_aliases);
     let sccs = Tarjan::components(&graph);
 
     sccs.into_iter()
@@ -376,10 +388,16 @@ pub fn find_invalid_class_cycles(
         .collect()
 }
 
+/// Fuel bound on generic-alias expansions per field during class-cycle extraction,
+/// guarding against invalid cyclic generic aliases while still allowing nested
+/// applications like `Id<Id<Node>>`.
+const MAX_GENERIC_ALIAS_EXPANSIONS: usize = 256;
+
 /// Build a dependency graph of classes based on required field types.
 fn build_class_graph(
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
+    generic_aliases: &HashMap<DeclName, (Vec<ParamTy>, Ty)>,
 ) -> HashMap<DeclName, HashSet<DeclName>> {
     let mut graph: HashMap<DeclName, HashSet<DeclName>> = HashMap::new();
 
@@ -391,14 +409,17 @@ fn build_class_graph(
     for (class_name, fields) in class_fields {
         let mut deps = HashSet::new();
         for (_field_name, field_ty) in fields {
+            let mut generic_fuel = MAX_GENERIC_ALIAS_EXPANSIONS;
             extract_required_class_deps(
                 field_ty,
                 class_fields,
                 type_aliases,
+                generic_aliases,
                 &mut deps,
                 false, // not optional
                 false, // not in list/map
                 &mut HashSet::new(),
+                &mut generic_fuel,
             );
         }
         graph.insert(class_name.clone(), deps);
@@ -410,15 +431,19 @@ fn build_class_graph(
 /// Extract required class dependencies from a field type.
 ///
 /// A class reference is "required" only if it is NOT behind Optional, List,
-/// or Map. Type aliases are resolved transparently.
+/// or Map. Type aliases (including generic type aliases) are resolved
+/// transparently.
+#[allow(clippy::too_many_arguments)]
 fn extract_required_class_deps(
     ty: &Ty,
     class_fields: &HashMap<DeclName, Vec<(Name, Ty)>>,
     type_aliases: &HashMap<DeclName, Ty>,
+    generic_aliases: &HashMap<DeclName, (Vec<ParamTy>, Ty)>,
     deps: &mut HashSet<DeclName>,
     optional: bool,
     in_list_or_map: bool,
     visiting: &mut HashSet<DeclName>,
+    generic_fuel: &mut usize,
 ) {
     match ty {
         // Only add if the field is truly required.
@@ -434,25 +459,47 @@ fn extract_required_class_deps(
                     alias_ty,
                     class_fields,
                     type_aliases,
+                    generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
+                    generic_fuel,
                 );
                 visiting.remove(qn);
             }
         }
-        Ty::GenericTypeAlias(qn, _) if !optional && !in_list_or_map && !visiting.contains(qn) => {
-            if let Some(alias_ty) = type_aliases.get(qn) {
+        Ty::GenericTypeAlias(qn, args) if !optional && !in_list_or_map => {
+            if let Some((params, body)) = generic_aliases.get(qn) {
+                if *generic_fuel > 0 {
+                    *generic_fuel -= 1;
+                    let substituted = crate::substitute_params(body, params, args);
+                    extract_required_class_deps(
+                        &substituted,
+                        class_fields,
+                        type_aliases,
+                        generic_aliases,
+                        deps,
+                        optional,
+                        in_list_or_map,
+                        visiting,
+                        generic_fuel,
+                    );
+                }
+            } else if !visiting.contains(qn)
+                && let Some(alias_ty) = type_aliases.get(qn)
+            {
                 visiting.insert(qn.clone());
                 extract_required_class_deps(
                     alias_ty,
                     class_fields,
                     type_aliases,
+                    generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
+                    generic_fuel,
                 );
                 visiting.remove(qn);
             }
@@ -467,10 +514,12 @@ fn extract_required_class_deps(
                 inner,
                 class_fields,
                 type_aliases,
+                generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
+                generic_fuel,
             );
         }
         Ty::Map { key, value, .. } => {
@@ -479,19 +528,23 @@ fn extract_required_class_deps(
                 key,
                 class_fields,
                 type_aliases,
+                generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
+                generic_fuel,
             );
             extract_required_class_deps(
                 value,
                 class_fields,
                 type_aliases,
+                generic_aliases,
                 deps,
                 optional,
                 true,
                 visiting,
+                generic_fuel,
             );
         }
         Ty::Union(members) => {
@@ -504,10 +557,12 @@ fn extract_required_class_deps(
                     member,
                     class_fields,
                     type_aliases,
+                    generic_aliases,
                     &mut variant_deps,
                     optional,
                     in_list_or_map,
                     visiting,
+                    generic_fuel,
                 );
                 variant_deps_list.push(variant_deps);
             }
@@ -525,10 +580,12 @@ fn extract_required_class_deps(
                     element,
                     class_fields,
                     type_aliases,
+                    generic_aliases,
                     deps,
                     optional,
                     in_list_or_map,
                     visiting,
+                    generic_fuel,
                 );
             }
         }
@@ -714,5 +771,75 @@ mod tests {
             )],
         )]);
         assert!(find_invalid_class_cycles(&optional_field, &HashMap::new()).is_empty());
+    }
+
+    #[test]
+    fn class_cycle_substitutes_generic_alias_arguments() {
+        let t_param = ParamTy::new(0, Name::new("T"));
+        let generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)> = HashMap::from([
+            (
+                qn("Id"),
+                (vec![t_param.clone()], Ty::TypeVar(t_param.clone())),
+            ),
+            (
+                qn("Many"),
+                (
+                    vec![t_param.clone()],
+                    Ty::List(Box::new(Ty::TypeVar(t_param))),
+                ),
+            ),
+        ]);
+
+        // `type Id<T> = T; class Node { next: Id<Node> }` -> cycle detected.
+        let id_cycle: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
+            qn("Node"),
+            vec![(
+                Name::new("next"),
+                Ty::GenericTypeAlias(qn("Id"), Box::new([Ty::Class(qn("Node"), Box::new([]))])),
+            )],
+        )]);
+        let cycles =
+            find_invalid_class_cycles_with_generics(&id_cycle, &HashMap::new(), &generic_aliases);
+        assert_eq!(cycles.len(), 1);
+        assert_eq!(cycles[0].members, vec![qn("Node")]);
+
+        // Nested `Id<Id<Node>>` -> cycle still detected.
+        let nested_id_cycle: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
+            qn("Node"),
+            vec![(
+                Name::new("next"),
+                Ty::GenericTypeAlias(
+                    qn("Id"),
+                    Box::new([Ty::GenericTypeAlias(
+                        qn("Id"),
+                        Box::new([Ty::Class(qn("Node"), Box::new([]))]),
+                    )]),
+                ),
+            )],
+        )]);
+        let nested_cycles = find_invalid_class_cycles_with_generics(
+            &nested_id_cycle,
+            &HashMap::new(),
+            &generic_aliases,
+        );
+        assert_eq!(nested_cycles.len(), 1);
+        assert_eq!(nested_cycles[0].members, vec![qn("Node")]);
+
+        // `type Many<T> = T[]; class Node { next: Many<Node> }` -> list breaks cycle.
+        let many_no_cycle: HashMap<DeclName, Vec<(Name, Ty)>> = HashMap::from([(
+            qn("Node"),
+            vec![(
+                Name::new("next"),
+                Ty::GenericTypeAlias(qn("Many"), Box::new([Ty::Class(qn("Node"), Box::new([]))])),
+            )],
+        )]);
+        assert!(
+            find_invalid_class_cycles_with_generics(
+                &many_no_cycle,
+                &HashMap::new(),
+                &generic_aliases,
+            )
+            .is_empty()
+        );
     }
 }

@@ -1005,20 +1005,14 @@ impl<'db> InferenceContext<'db> {
         InferInterface::new(interface.name.clone(), generics, associated_types)
     }
 
-    /// A `requires` head can carry `Self.Item` even when the subject pins it
-    /// to a known tuple. Reduce that projection before structurally unifying
-    /// it with `(A, B)`; otherwise inference rejects a head that the ground
-    /// interface resolver accepts. Open pins retain their inference variables.
+    /// A `requires` head or impl argument can carry closed projections such as
+    /// `Self.Item` or `ConcreteIterator.Item` alongside open inference
+    /// variables (e.g. `(ConcreteIterator.Item, ?U)`). Reduce every closed
+    /// projection subtree node-locally before structural unification while
+    /// leaving open inference variables intact.
     fn normalize_confirmation_pin(&mut self, pin: &Ty) -> Ty {
         let pin = self.table.resolve_completely(pin);
-        if pin.has_projection()
-            && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&pin)
-        {
-            self.reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                .into_ty()
-        } else {
-            pin
-        }
+        crate::impls::reduce_closed_projections(&self.facts, &pin, super::PROJECTION_FINALIZE_FUEL)
     }
 
     /// The impl's declared bounds at `instantiation` become NESTED
@@ -1092,29 +1086,11 @@ impl<'db> InferenceContext<'db> {
                     let implemented = (*facts.interface).substitute_bindings(&instantiation);
                     crate::impls::realized_assoc_default(self.db, &implemented, goal, name)
                 })?;
-            // Normalize-then-unify (the `sub` entry's discipline): a
-            // GROUND requested pin may be a reducible projection -
-            // `chain`'s `Item = (.. as Iterator).Item` IS `int` - and
-            // structural unification would reject the candidate on
-            // spelling. Var-carrying pins skip reduction (the oracle's
-            // plain conversion erases inference vars) and unify as
-            // variables.
-            let requested = if requested.has_projection()
-                && let Ok(closed) = baml_type::interned::ClosedTy::try_from(requested)
-            {
-                self.reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                    .into_ty()
-            } else {
-                requested.clone()
-            };
-            let supplied = if supplied.has_projection()
-                && let Ok(closed) = baml_type::interned::ClosedTy::try_from(&supplied)
-            {
-                self.reduce_projections(&closed, super::PROJECTION_FINALIZE_FUEL)
-                    .into_ty()
-            } else {
-                supplied
-            };
+            // Normalize-then-unify (the `sub` entry's discipline): reduce
+            // every closed projection subtree — even inside partially inferred
+            // pins — before structural unification.
+            let requested = self.normalize_confirmation_pin(requested);
+            let supplied = self.normalize_confirmation_pin(&supplied);
             self.table.unify(&requested, &supplied).ok()?;
         }
         Some(instantiation)
