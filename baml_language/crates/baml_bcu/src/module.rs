@@ -28,8 +28,83 @@ use crate::{
 /// MIR bodies, package-local `implements` rules, global initializer order, and
 /// runtime declaration metadata omitted from `.bmeta` — self-contained for both
 /// static linking and single-unit grafting with zero Salsa dependencies.
+///
+/// # Determinism
+///
+/// A module is always in [deterministic form](crate::deterministic), so everything
+/// about it that depends on order is a function of what it holds, and not of
+/// the order a compiler came to it in: its encoded bytes,
+/// [`Self::payload_digest`], its ids and dependency slots, and `==`. This is
+/// the only form of a `.bcu` to store, hash, sign, or compare across builds.
+///
+/// The form is only that: a deterministic arrangement of the stored bytes.
+/// It is not canonical in the type system's sense and is not its normal
+/// form. The order of a union's members, of the imports and of the
+/// dependencies is arbitrary and means nothing; [`crate::deterministic`]
+/// says what may and may not be read from it.
+///
+/// That holds by construction. The fields are [`BcuModuleTables`]'s, read
+/// through `Deref`, and there is no way to write them. A module comes from
+/// [`BcuModuleTables::finish`], which puts tables in that form, or from
+/// bytes, which are refused if they are not in it. To change one, take
+/// its tables back with [`Self::into_tables`] and finish them again.
+#[derive(Debug, Clone, PartialEq, BorshSerialize)]
+pub struct BcuModule(BcuModuleTables);
+
+impl std::ops::Deref for BcuModule {
+    type Target = BcuModuleTables;
+
+    fn deref(&self) -> &BcuModuleTables {
+        &self.0
+    }
+}
+
+impl BcuModule {
+    /// The module's tables, to change and [`finish`](BcuModuleTables::finish) again.
+    pub fn into_tables(self) -> BcuModuleTables {
+        self.0
+    }
+
+    /// Wraps tables that are known to be in deterministic form.
+    pub(crate) fn from_arranged(tables: BcuModuleTables) -> Self {
+        debug_assert_eq!(tables.arrangement_fault(), None);
+        Self(tables)
+    }
+}
+
+impl BorshDeserialize for BcuModule {
+    fn deserialize_reader<R: std::io::Read>(reader: &mut R) -> std::io::Result<Self> {
+        let draft = BcuModuleTables::deserialize_reader(reader)?;
+        match draft.arrangement_fault() {
+            None => Ok(Self(draft)),
+            Some(fault) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("the module is not in deterministic form: {fault}"),
+            )),
+        }
+    }
+}
+
+/// The tables of a [`BcuModule`], in whatever order they were filled in.
+///
+/// This is what lowering builds and what a reader of a module reads. As a
+/// value of its own it is a module under construction.
+///
+/// # Not deterministic
+///
+/// Nothing about the order of these tables is defined. Lowering numbers
+/// dependencies and imports as it meets them and orders a union's members by
+/// session-local ids, so two builds of the same package can give tables that
+/// differ in their slots, their ids, their bytes and under `==`, and mean the
+/// same thing. Do not store, hash or sign tables, and do not compare the
+/// tables of two builds: [`finish`](Self::finish) them and use the
+/// [`BcuModule`]s. The digests and the artifact encoding are on [`BcuModule`]
+/// alone for that reason.
+///
+/// Reading through a [`BcuModule`]'s `Deref` is the exception: those tables
+/// are in deterministic form, and so is everything read from them.
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
-pub struct BcuModule {
+pub struct BcuModuleTables {
     /// SHA-256 payload digest of this package's `.bmeta` (`BcuMeta::payload_digest`).
     pub meta_digest: Digest,
     /// Compiler version that produced this `.bcu` (`COMPILER_VERSION`).
@@ -349,7 +424,7 @@ pub struct LocalGlobal {
 #[derive(Debug, Clone, PartialEq, BorshSerialize, BorshDeserialize)]
 pub struct LocalFunc {
     pub key: FuncKey,
-    /// Declaring source file in [`BcuModule::files`], when written in a file
+    /// Declaring source file in [`BcuModuleTables::files`], when written in a file
     /// (`None` for synthesized package-wide hooks such as `$init` or builtins
     /// without a source file).
     pub file: Option<BcuFileId>,
@@ -456,7 +531,9 @@ impl BcuModule {
 
         writer.0.finalize().into()
     }
+}
 
+impl BcuModuleTables {
     /// Render a deterministic, sigil-free, human-readable text view of this
     /// `.bcu` artifact using plain BAML syntax and MIR bodies.
     pub fn format_text(&self) -> String {
@@ -464,8 +541,14 @@ impl BcuModule {
     }
 }
 
-impl fmt::Display for BcuModule {
+impl fmt::Display for BcuModuleTables {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         crate::module_text::fmt_bcu_module(self, f)
+    }
+}
+
+impl fmt::Display for BcuModule {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
     }
 }

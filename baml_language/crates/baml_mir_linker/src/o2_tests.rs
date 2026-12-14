@@ -91,7 +91,7 @@ fn is_not(v: &Rvalue) -> bool {
 
 /// Adds each `(name, arity, body)` as a free function of `module`.
 fn push_free_fns<const N: usize>(
-    module: &mut baml_bcu::BcuModule,
+    module: &mut baml_bcu::BcuModuleTables,
     fns: [(&str, usize, MirFunctionBody); N],
 ) {
     for (name, arity, body) in fns {
@@ -198,6 +198,7 @@ fn values_folds_arithmetic_wrapping_concat_and_preserves_div_zero() {
             ("f_diamond", 1, f_diamond),
         ],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // f_wrap folds all the way to single block returning 42!
@@ -289,6 +290,7 @@ fn values_dead_store_elimination_and_operand_prefix_materialization() {
         &mut module,
         [("big", 1, callee_body), ("caller", 1, caller_body)],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = func_body(&program, 1);
@@ -379,6 +381,7 @@ fn redundancy_cse_negated_branch_and_return_threading() {
         &mut module,
         [("f_cse", 2, f_cse), ("f_branch_ret", 1, f_branch_ret)],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // CSE: only ONE `a + b` addition remains (plus the final `t3 + t4`).
@@ -469,6 +472,7 @@ fn loops_hoist_thread_local_refuse_escaping_and_rotate() {
             ("hoist_refused", 1, f_hoist_refused),
         ],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // In `hoist_ok`: `Len` was hoisted to the preheader before rotation, so it appears ONCE,
@@ -636,6 +640,7 @@ fn scalar_replace_nested_generic_escaping_and_cleanup_guards() {
             ("f_finalized", 1, f_finalized),
         ],
     );
+    let module = module.finish();
     let prog1 = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // 1. Nested non-escaping Outer & Inner both eliminated!
@@ -773,6 +778,7 @@ fn loops_refuses_hoist_when_clobbered_or_trapping_after_barrier() {
             ("f_unresolved_generic", 1, f_unresolved_generic),
         ],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // In `f_trap_barrier`, `100 / d` stayed in the header (duplicated by rotation, NOT hoisted).
@@ -845,6 +851,7 @@ fn p0_unnamed_return_and_params_preserved_in_copy_prop_and_branch_fold() {
             ("f_neg_branch_ret", 1, f_neg_branch_ret),
         ],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // f0: `_0 = copy _1` survives.
@@ -948,6 +955,7 @@ fn p0_narrow_move_and_settle_mismatched_constant_stay_narrow() {
     );
 
     push_free_fns(&mut module, [("f_narrow", 1, f_narrow)]);
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let b = func_body(&program, 0);
@@ -1065,6 +1073,7 @@ fn p1_rvalue_can_trap_index_in_len_and_binop_blocks_hoist() {
     );
 
     push_free_fns(&mut module, [("f_index_trap", 1, f_index_trap)]);
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let b = func_body(&program, 0);
@@ -1163,6 +1172,7 @@ fn p2_scalar_replace_self_referential_reconstruct_and_media_refusal() {
         &mut module,
         [("f_swap", 2, f_swap), ("f_media", 1, f_media)],
     );
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // 1. `f_swap`: Point eliminated AND `_0 = _2 - _1` (swapped, NOT `_2 - _2`)!
@@ -1238,6 +1248,7 @@ fn p2_effects_bounds_proof_and_package_init_skipped() {
     });
     module.init_func = Some(init_id);
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // Bounds proof: only ONE `Drop(Place::Index { .. })` survives (the out-of-bounds `xs[5]`).
@@ -1410,6 +1421,8 @@ fn p2_escape_local_equals_equals_finalizable_and_array_push() {
         assert_eq!(pkg_mod.funcs.push_import(FuncKey::Free(import)), expected);
     }
 
+    let baml_mod = baml_mod.finish();
+    let pkg_mod = pkg_mod.finish();
     let inputs = [
         package(
             "baml",

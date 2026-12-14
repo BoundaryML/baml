@@ -8,7 +8,7 @@
 
 use baml_base::{LangPackage, Name};
 use baml_bcu::{
-    BcuFileId, BcuMeta, BcuModule, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
+    BcuFileId, BcuMeta, BcuModuleTables, BcuSpan, FuncId, FuncKey, GlobalRef, LocalClassDecl,
     LocalGlobal, LocalTypeDecl,
     mir::{
         BasicBlock, BinOp, BlockId, BuiltinTraceHook, CallLayout, CellId, Constant, ImplKey,
@@ -244,6 +244,11 @@ fn multi_package_link_with_prelude_cycle_locators_and_init_order() {
         imp_impl_fmt
     );
 
+    let app_mod = app_mod.finish();
+    let baml_mod = baml_mod.finish();
+    let core_mod = core_mod.finish();
+    let lib_mod = lib_mod.finish();
+    let reflect_mod = reflect_mod.finish();
     let inputs = [
         package(
             "baml",
@@ -306,8 +311,8 @@ fn negative_link_errors() {
     type Check = fn(&MirLinkError) -> bool;
 
     let [app, dep, a, m, b, leaf, mid] = ["app", "dep", "a", "m", "b", "leaf", "mid"].map(meta);
-    let empty = |meta: &BcuMeta| module(meta, &[]);
-    let with_deps = |meta: &BcuMeta, dependencies: Vec<Locator>| BcuModule {
+    let empty = |meta: &BcuMeta| module(meta, &[]).finish();
+    let with_deps = |meta: &BcuMeta, dependencies: Vec<Locator>| BcuModuleTables {
         dependencies,
         ..module(meta, &[])
     };
@@ -322,9 +327,9 @@ fn negative_link_errors() {
     };
 
     let dep_mod = empty(&dep);
-    let bad_meta_digest = BcuModule {
+    let bad_meta_digest = BcuModuleTables {
         meta_digest: [0xAA; 32],
-        ..empty(&app)
+        ..module(&app, &[])
     };
     let stale_dep = with_deps(&app, vec![stale("dep", 0xBB)]);
     let unknown_dep = with_deps(&app, vec![stale("missing_dep", 0)]);
@@ -356,6 +361,17 @@ fn negative_link_errors() {
         ],
     );
 
+    let a_mod = a_mod.finish();
+    let app_ambig = app_ambig.finish();
+    let b_mod = b_mod.finish();
+    let bad_meta_digest = bad_meta_digest.finish();
+    let mid2_mod = mid2_mod.finish();
+    let mid_mod = mid_mod.finish();
+    let prelude_dep = prelude_dep.finish();
+    let stale_dep = stale_dep.finish();
+    let stale_transitive = stale_transitive.finish();
+    let unknown_dep = unknown_dep.finish();
+    let unresolved = unresolved.finish();
     let cases: [(&str, Result<LinkedMirProgram, MirLinkError>, Check); 9] = [
         (
             "meta_digest_mismatch",
@@ -504,6 +520,8 @@ fn post_link_o2_cross_package_inlining_preserves_callee_span_and_scope() {
     ));
     a_mod.funcs.push_import(dep_free(1, "add_one"));
 
+    let a_mod = a_mod.finish();
+    let b_mod = b_mod.finish();
     let mut program = link_ordinary(
         &[
             ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
@@ -642,6 +660,8 @@ fn post_link_o2_stdlib_higher_order_and_closure_inlining() {
     app_mod.funcs.push_local(func(free("run"), app_fn));
     app_mod.funcs.push_import(dep_free(1, "apply_map"));
 
+    let app_mod = app_mod.finish();
+    let stdlib_mod = stdlib_mod.finish();
     let inputs = [
         package(
             "baml",
@@ -824,6 +844,9 @@ fn post_link_devirtualization_concrete_vs_open_world_generic() {
             .push_local(func(free(name), bytecode(arity, body)));
     }
 
+    let a_mod = a_mod.finish();
+    let b_mod = b_mod.finish();
+    let c_mod = c_mod.finish();
     let pkgs: [OrdinaryPackage<'_>; 3] = [
         ("iface_pkg", &[], &a_meta, &a_mod),
         ("impl_pkg", &[("iface_pkg", 0)], &b_meta, &b_mod),
@@ -914,6 +937,8 @@ fn parallel_link_and_o2_are_deterministic() {
         app_mod.funcs.push_import(dep_free(1, &format!("h_{i}")));
     }
 
+    let app_mod = app_mod.finish();
+    let lib_mod = lib_mod.finish();
     let pkgs: [OrdinaryPackage<'_>; 2] = [
         ("app", &[("lib", 1)], &app_meta, &app_mod),
         ("lib", &[], &lib_meta, &lib_mod),
@@ -976,6 +1001,8 @@ fn post_link_o2_recursion_guard_and_generic_template_substitution() {
     a_mod.funcs.push_local(func(free("pong"), forward_to(1)));
     a_mod.funcs.push_import(dep_free(1, "type_of"));
 
+    let a_mod = a_mod.finish();
+    let b_mod = b_mod.finish();
     let mut program = link_ordinary(
         &[
             ("pkg_a", &[("pkg_b", 1)], &a_meta, &a_mod),
@@ -1066,6 +1093,7 @@ fn post_link_devirtualization_falls_back_to_interface_default_method() {
     );
     module.funcs.push_local(func(free("run"), caller));
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::One);
     assert!(
         matches!(
@@ -1171,6 +1199,7 @@ fn p0_compacted_effect_param_and_scoped_let_type_substitution() {
     module.funcs.push_local(func(free("scoped"), scoped_fn));
     module.funcs.push_local(func(free("caller"), caller));
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(2)).1.body;
@@ -1263,6 +1292,7 @@ fn p0_devirtualize_does_not_cross_landing_pad_or_unwind_edge() {
     module.funcs.push_local(func(free("case_unwind"), case_a));
     module.funcs.push_local(func(free("case_landing"), case_b));
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for func_idx in [1u32, 2u32] {
         assert!(
@@ -1323,6 +1353,7 @@ fn p0_traced_declaration_hook_is_not_inlined_into() {
             .push_local(func(free(name), traced_caller(hook)));
     }
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
     for id in [1u32, 2, 3] {
         let f = &program.func(FuncId::new(id)).1.body;
@@ -1388,6 +1419,8 @@ fn p1_impl_key_union_and_assoc_order_canonicalization() {
         name: Name::new("run"),
     });
 
+    let a_mod = a_mod.finish();
+    let b_mod = b_mod.finish();
     let program = link_ordinary(
         &[
             ("pkg_a", &[], &a_meta, &a_mod),
@@ -1475,6 +1508,7 @@ fn p1_union_normalization_and_ground_projection_reduction_in_inline() {
         .funcs
         .push_local(func(free("call_empty"), make_caller(class_ty(empty_cls))));
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     // `call_bag` inlined `f`: `u` normalized to `Class(bag)`, `proj` reduced to `String`!
@@ -1540,6 +1574,7 @@ fn p1_optional_arg_inlining_folds_constant_bool_branch_and_eliminates_take() {
         .push_local(func(free("with_default"), callee_fn));
     module.funcs.push_local(func(free("caller"), caller));
 
+    let module = module.finish();
     let program = link_and_optimize(&meta, &module, OptLevel::Two);
 
     let caller = &program.func(FuncId::new(1)).1.body;
@@ -1600,6 +1635,10 @@ fn diamond_dependency_unifies_on_single_package_and_digest() {
     ];
     a_mod.type_defs.push_import(dep_type(1, "Token"));
 
+    let a_mod = a_mod.finish();
+    let b_mod = b_mod.finish();
+    let c_mod = c_mod.finish();
+    let d_mod = d_mod.finish();
     let program = link_ordinary(
         &[
             ("leaf_d", &[], &d_meta, &d_mod),

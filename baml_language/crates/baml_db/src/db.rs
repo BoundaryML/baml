@@ -638,7 +638,7 @@ impl ProjectDatabase {
             .as_deref()
             .map(|bytes| Self::decode_interface(kind, bytes))
             .transpose()?;
-        let dependencies = self.complete_dependencies(kind, dependencies)?;
+        let dependencies = self.in_edge_order(self.complete_dependencies(kind, dependencies)?);
         let claim = wire_interface
             .as_ref()
             .map_or(claim, |wire| wire.claimed.clone());
@@ -744,6 +744,7 @@ impl ProjectDatabase {
         }
         let mut edges = from.dependencies(self).clone();
         edges.push(dependency);
+        let edges = self.in_edge_order(edges);
         from.set_dependencies(self).to(edges);
         Ok(())
     }
@@ -758,8 +759,8 @@ impl ProjectDatabase {
         let changed: Vec<(SourceRoot, Vec<Dependency>)> = declared
             .into_iter()
             .filter(|(root, edges)| {
-                let now = root.dependencies(self);
-                now.len() != prelude.len() + edges.len() || !now.ends_with(edges)
+                let declared = prelude.iter().chain(edges).cloned().collect();
+                self.in_edge_order(declared) != *root.dependencies(self)
             })
             .collect();
         // All of them first lose their old edges, which could close a cycle
@@ -776,6 +777,37 @@ impl ProjectDatabase {
             }
         }
         refused
+    }
+
+    /// `edges` in the one order a root holds its edges in: the language's own
+    /// packages first, as given, then every other edge by name.
+    ///
+    /// A package's artifacts list its edges, so their order must come from the
+    /// package and not from the order a loader declared them in. A root's edge
+    /// names are distinct, so the name alone orders them.
+    fn in_edge_order(&self, mut edges: Vec<Dependency>) -> Vec<Dependency> {
+        use std::cmp::Ordering;
+        let is_language = |edge: &Dependency| edge.root.kind(self) == SourceRootKind::Stdlib;
+        // Stable, and language edges compare equal, so they keep their order.
+        edges.sort_by(|a, b| match (is_language(a), is_language(b)) {
+            (true, true) => Ordering::Equal,
+            (true, false) => Ordering::Less,
+            (false, true) => Ordering::Greater,
+            (false, false) => a.name.as_str().cmp(b.name.as_str()),
+        });
+        edges
+    }
+
+    /// Writes `root`'s file list, in path order.
+    ///
+    /// A package's artifacts number its files and emit its items file by
+    /// file, so the order must come from the package and not from the order a
+    /// loader read a directory in. Every write of the list goes through here.
+    fn set_files_in_path_order(&mut self, root: SourceRoot, mut files: Vec<SourceFile>) {
+        files.sort_by_cached_key(|file| file.path(self));
+        if files != *root.files(self) {
+            root.set_files(self).to(files);
+        }
     }
 
     /// The full edge list of a new root of `kind`: the stdlib prelude (for
@@ -1037,7 +1069,7 @@ impl ProjectDatabase {
         if newly_owned {
             let mut files = root.files(self).clone();
             files.push(file);
-            root.set_files(self).to(files);
+            self.set_files_in_path_order(root, files);
         }
         file
     }
@@ -1062,13 +1094,13 @@ impl ProjectDatabase {
         if !added.is_empty() {
             let mut root_files = root.files(self).clone();
             root_files.extend(added);
-            root.set_files(self).to(root_files);
+            self.set_files_in_path_order(root, root_files);
         }
     }
 
-    /// Replace `root`'s file set: every listed file is added or updated (in
-    /// the given order), and every file currently in the root that is not
-    /// listed is tombstoned. One `files` write on the root.
+    /// Replace `root`'s file set: every listed file is added or updated, and
+    /// every file currently in the root that is not listed is tombstoned. One
+    /// `files` write on the root, which holds them in path order.
     pub fn set_root_files<'a, I>(&mut self, root: SourceRoot, files: I)
     where
         I: IntoIterator<Item = (&'a Path, &'a str)>,
@@ -1087,11 +1119,9 @@ impl ProjectDatabase {
                 self.park_file(*file);
             }
         }
-        // A no-op replacement must not bump the `files` revision: dependents
+        // A no-op replacement does not bump the `files` revision: dependents
         // of the file *set* would re-run for a change that isn't one.
-        if next != previous {
-            root.set_files(self).to(next);
-        }
+        self.set_files_in_path_order(root, next);
     }
 
     /// Remove a file from the database.
@@ -1918,8 +1948,10 @@ mod tests {
             ],
         );
         let files = db.root_files(root);
+        // In path order, whatever order they were listed in.
         assert_eq!(files.len(), 2);
-        assert_eq!(files[1], b);
+        assert_eq!(files[0], b);
+        assert_eq!(files[1].path(&db), Path::new("/ws/c.baml"));
         assert_eq!(b.text(&db), "class B2 {}");
         assert!(db.get_file(Path::new("/ws/a.baml")).is_none());
         assert_eq!(a.text(&db), "");
@@ -1942,5 +1974,32 @@ mod tests {
         assert_eq!(moved.source_root(&db), dep);
         assert!(db.root_files(ws).is_empty());
         assert_eq!(db.root_files(dep), vec![moved]);
+    }
+
+    /// A root holds its edges in one order, so declaring the same ones in
+    /// another is no change, and must not invalidate what was computed.
+    #[test]
+    fn declaring_the_same_dependencies_again_changes_nothing() {
+        let mut db = ProjectDatabase::new();
+        db.ensure_stdlib_sources();
+        let ws = db.add_source_root(workspace_spec("/ws")).unwrap();
+        let edge = |db: &mut ProjectDatabase, name: &str| Dependency {
+            name: Name::new(name),
+            root: db
+                .add_source_root(dependency_spec(&format!("/{name}"), name))
+                .unwrap(),
+        };
+        let (a, z) = (edge(&mut db, "a"), edge(&mut db, "z"));
+
+        let declared = vec![(ws, vec![z.clone(), a.clone()])];
+        assert!(db.replace_dependencies(declared).is_empty());
+        let before = salsa::plumbing::current_revision(&db);
+        for edges in [vec![z.clone(), a.clone()], vec![a, z.clone()]] {
+            assert!(db.replace_dependencies(vec![(ws, edges)]).is_empty());
+        }
+        assert_eq!(salsa::plumbing::current_revision(&db), before);
+
+        assert!(db.replace_dependencies(vec![(ws, vec![z])]).is_empty());
+        assert_ne!(salsa::plumbing::current_revision(&db), before);
     }
 }

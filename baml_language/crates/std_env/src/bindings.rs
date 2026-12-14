@@ -41,18 +41,18 @@ pub mod env {
     pub use ::std_common_bindings::env::Ref;
     #[derive(Debug)]
     pub enum GetError {
-        Io(crate::bindings::errors::Io::Owned),
         ParseError(crate::bindings::errors::ParseError::Owned),
+        Io(crate::bindings::errors::Io::Owned),
         Panic(crate::bindings::OwnedPanic),
-    }
-    impl ::core::convert::From<crate::bindings::errors::Io::Owned> for GetError {
-        fn from(err: crate::bindings::errors::Io::Owned) -> Self {
-            Self::Io(err)
-        }
     }
     impl ::core::convert::From<crate::bindings::errors::ParseError::Owned> for GetError {
         fn from(err: crate::bindings::errors::ParseError::Owned) -> Self {
             Self::ParseError(err)
+        }
+    }
+    impl ::core::convert::From<crate::bindings::errors::Io::Owned> for GetError {
+        fn from(err: crate::bindings::errors::Io::Owned) -> Self {
+            Self::Io(err)
         }
     }
     impl ::core::convert::From<crate::bindings::OwnedPanic> for GetError {
@@ -66,11 +66,11 @@ pub mod env {
             ctx: *mut ::baml_native_rt::BamlCtx,
         ) -> (::baml_native_rt::__glue::RawVal, bool) {
             match self {
-                Self::Io(err) => (
+                Self::ParseError(err) => (
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
                     false,
                 ),
-                Self::ParseError(err) => (
+                Self::Io(err) => (
                     unsafe { ::baml_native_rt::__glue::__ToRawVal::to_raw(err, ctx) },
                     false,
                 ),

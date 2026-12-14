@@ -106,7 +106,8 @@ pub struct SourceRoot {
     #[returns(clone)]
     pub self_name: Option<Name>,
 
-    /// Files in this root, in insertion order.
+    /// Files in this root. A `ProjectDatabase` keeps them in path order, so a
+    /// package's artifacts do not depend on the order its files were loaded in.
     #[returns(ref)]
     pub files: Vec<SourceFile>,
 

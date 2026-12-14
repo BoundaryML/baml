@@ -379,7 +379,7 @@ fn build_package_local_inner(
         Vec::new()
     };
 
-    Ok(BcuModule {
+    Ok(baml_bcu::BcuModuleTables {
         meta_digest,
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies,
@@ -394,7 +394,8 @@ fn build_package_local_inner(
         init_func: interner.init_func,
         test_init: None,
         well_known_types,
-    })
+    }
+    .finish())
 }
 
 /// Whether `count` functions are worked on across rayon workers: as
@@ -946,26 +947,29 @@ fn finalize_inlined_module(
     local_funcs: Vec<LocalFunc>,
 ) -> Arc<BcuModule> {
     let dependencies = interner.deps.locators(db, |r| interface_digest(db, r));
-    Arc::new(BcuModule {
-        meta_digest: local_module.meta_digest,
-        compiler_version: local_module.compiler_version.clone(),
-        dependencies,
-        files: interner.files,
-        file_line_starts: interner.file_line_starts,
-        foreign_file_owners: interner.foreign_file_owners,
-        type_defs: SymbolTable::from_parts(
-            local_module.type_defs.locals().to_vec(),
-            interner.type_imports,
-        ),
-        globals: SymbolTable::from_parts(
-            local_module.globals.locals().to_vec(),
-            interner.global_imports,
-        ),
-        funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
-        impl_rules: local_module.impl_rules.clone(),
-        global_init_order: local_module.global_init_order.clone(),
-        init_func: local_module.init_func,
-        test_init: local_module.test_init,
-        well_known_types: local_module.well_known_types.clone(),
-    })
+    Arc::new(
+        baml_bcu::BcuModuleTables {
+            meta_digest: local_module.meta_digest,
+            compiler_version: local_module.compiler_version.clone(),
+            dependencies,
+            files: interner.files,
+            file_line_starts: interner.file_line_starts,
+            foreign_file_owners: interner.foreign_file_owners,
+            type_defs: SymbolTable::from_parts(
+                local_module.type_defs.locals().to_vec(),
+                interner.type_imports,
+            ),
+            globals: SymbolTable::from_parts(
+                local_module.globals.locals().to_vec(),
+                interner.global_imports,
+            ),
+            funcs: SymbolTable::from_parts(local_funcs, interner.func_imports),
+            impl_rules: local_module.impl_rules.clone(),
+            global_init_order: local_module.global_init_order.clone(),
+            init_func: local_module.init_func,
+            test_init: local_module.test_init,
+            well_known_types: local_module.well_known_types.clone(),
+        }
+        .finish(),
+    )
 }

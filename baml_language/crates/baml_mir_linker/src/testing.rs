@@ -7,10 +7,10 @@
 
 use baml_base::{ClaimedIdentity, Name};
 use baml_bcu::{
-    BcuFileId, BcuMeta, BcuModule, COMPILER_VERSION, FuncId, FuncKey, LocalClassDecl,
-    LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalGlobal, LocalInterfaceDecl,
-    LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef, PackageInterface,
-    SymbolTable, TypeDefId, TypeDefRef,
+    BcuFileId, BcuMeta, BcuModule, BcuModuleTables, COMPILER_VERSION, FuncId, FuncKey,
+    LocalClassDecl, LocalClassField, LocalEnumDecl, LocalEnumVariant, LocalFunc, LocalGlobal,
+    LocalInterfaceDecl, LocalInterfaceField, LocalInterfaceMethod, LocalTypeDecl, LocalTypeDef,
+    PackageInterface, SymbolTable, TypeDefId, TypeDefRef,
     mir::{
         AggregateKind, BasicBlock, BinOp, BlockId, CallLayout, Constant, FunctionOrigin, ImplKey,
         ImplRule, IndexKind, Local, LocalDecl, MirFunction, MirFunctionBody, MirFunctionKind,
@@ -497,8 +497,8 @@ pub fn meta(name: &str) -> BcuMeta {
 }
 
 /// An empty `.bcu` matching `meta`, with one source file per entry of `files`.
-pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModule {
-    BcuModule {
+pub fn module(meta: &BcuMeta, files: &[&str]) -> BcuModuleTables {
+    BcuModuleTables {
         meta_digest: meta.payload_digest(),
         compiler_version: COMPILER_VERSION.to_owned(),
         dependencies: Vec::new(),
