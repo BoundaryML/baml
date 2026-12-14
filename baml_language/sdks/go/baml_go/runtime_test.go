@@ -236,7 +236,7 @@ func TestWaitForCallResultPreservesExactContextErrorWhenResultAndDoneAreReady(t 
 	cancel()
 
 	for range 1000 {
-		payload, err := waitForCallResult(ctx, result)
+		payload, _, err := waitForCallResult(ctx, result)
 		if err != ctx.Err() {
 			t.Fatalf("wait error identity = %v, want exact ctx.Err() %v", err, ctx.Err())
 		}

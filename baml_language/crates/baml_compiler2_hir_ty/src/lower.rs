@@ -2544,12 +2544,22 @@ pub fn signature_lowering_diagnostics<'db>(
             out.push((elaborated_map.type_refs.span(type_ref), error));
         }
     };
-    for param in &data.params {
+    let mut receiver_errors = Vec::new();
+    for (index, param) in data.params.iter().enumerate() {
         // The unannotated-`self` slot lowers as `Missing` by elaboration;
         // it is not a written reference.
         if param.name.as_str() == "self"
             && matches!(data.type_refs[param.type_ref].kind, TypeRefKind::Missing)
         {
+            // Only a method has a receiver type for the slot to take.
+            if baml_compiler2_hir::item_data::method_owner(db, function).is_none() {
+                // Elaboration keeps the written parameters one for one.
+                let written = baml_compiler2_hir::item_data::function_source_map(db, function);
+                receiver_errors.push((
+                    written.param_spans[index],
+                    TirTypeError::SelfParamOutsideMethod,
+                ));
+            }
             continue;
         }
         lower_and_judge(param.type_ref);
@@ -2557,6 +2567,7 @@ pub fn signature_lowering_diagnostics<'db>(
     if let Some(ret) = data.return_type {
         lower_and_judge(ret);
     }
+    out.extend(receiver_errors);
     if let Some(throws) = data.throws {
         let (lowered, diagnostics) = ctx.lower_type_ref_with_diagnostics(&data.type_refs, throws);
         extend_lowering_diagnostics(&mut out, &elaborated_map.type_refs, diagnostics);
