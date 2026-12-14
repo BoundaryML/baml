@@ -105,8 +105,10 @@ const _: () = assert!(MAP_INDEX_SLOTS_OFFSET == 16);
 // ============================================================================
 
 pub const BYTES_LEN_OFFSET: usize = offset_of!(BytesObject, len);
+pub const BYTES_TEXT_OFFSET: usize = BytesObject::TEXT_OFFSET;
 
 const _: () = assert!(BYTES_LEN_OFFSET == 8);
+const _: () = assert!(BYTES_TEXT_OFFSET == 16);
 
 pub const CELL_VALUE_OFFSET: usize = offset_of!(CellObject, value);
 
