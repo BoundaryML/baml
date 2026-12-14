@@ -1771,25 +1771,26 @@ const MAX_ALIAS_EXPAND_DEPTH: usize = 64;
 /// Unfold alias heads at the current structural position, returning `None` on
 /// cycle or step-budget exhaustion.
 ///
-/// Tracks `head_active` for this head chain only (fresh at every structural
-/// descent), catching unguarded cycles (`Bad<T> = Bad<T[]>`) immediately, while
-/// `steps` bounds total expansions across the whole match (stopping guarded
-/// cycles like `Loop<T> = Loop<T>[]`).
+/// Tracks instantiated alias types in `head_active` for this head chain only
+/// (fresh at every structural descent), catching exact cycles immediately while
+/// allowing finite nested applications of the same alias (`Id<Id<T>>`), while
+/// `steps` bounds total expansions across the whole match (stopping growing and
+/// guarded cycles like `Bad<T> = Bad<T[]>` and `Loop<T> = Loop<T>[]`).
 fn expand_alias_head_checked(ty: &Ty, aliases: &impl TypeContext, steps: &mut usize) -> Option<Ty> {
     let mut head = ty.clone();
-    let mut head_active: Vec<DeclName> = Vec::new();
+    let mut head_active: Vec<Ty> = Vec::new();
     loop {
         match head.kind() {
             InferTy::TypeAlias(name) => {
                 let Some(expanded) = aliases.alias_def(name) else {
                     break;
                 };
-                if head_active.contains(name) || *steps == 0 {
+                if head_active.contains(&head) || *steps == 0 {
                     return None;
                 }
                 *steps -= 1;
-                head_active.push(name.clone());
-                head = Ty::from_plain(&expanded);
+                let next = Ty::from_plain(&expanded);
+                head_active.push(std::mem::replace(&mut head, next));
             }
             InferTy::GenericTypeAlias(name, args) => {
                 let Some((params, body)) = aliases.generic_alias_template(name) else {
@@ -1798,14 +1799,14 @@ fn expand_alias_head_checked(ty: &Ty, aliases: &impl TypeContext, steps: &mut us
                 if params.len() != args.len() {
                     break;
                 }
-                if head_active.contains(name) || *steps == 0 {
+                if head_active.contains(&head) || *steps == 0 {
                     return None;
                 }
                 *steps -= 1;
                 let bindings: FxHashMap<ParamTy, Ty> =
                     params.into_iter().zip(args.iter().cloned()).collect();
-                head_active.push(name.clone());
-                head = Ty::from_plain(&body).substitute_bindings(&bindings);
+                let next = Ty::from_plain(&body).substitute_bindings(&bindings);
+                head_active.push(std::mem::replace(&mut head, next));
             }
             _ => break,
         }
@@ -3219,5 +3220,43 @@ interface ConcreteSubWriter requires Writer<int> {}
             Box::new([baml_type::Ty::Int]),
         );
         let _ = crate::facts::expand_generic_aliases(&db, &a24_int);
+    }
+
+    #[test]
+    fn nested_same_alias_head_resolves_impl_and_coherence_without_false_exhaustion() {
+        let (db, root) = crate::test_heads::make_test_db(
+            r#"
+type Id<T> = T
+type ApplyTwice<T> = Id<Id<T>>
+class Foo {}
+interface I {}
+interface Ready {}
+interface Marker {}
+implement I for Id<Id<int>> {}
+implement Ready for ApplyTwice<Foo> {}
+implement<T extends Ready> Marker for T {}
+implement Marker for int {}
+"#,
+        );
+        let qtn = |n: &str| DeclName::in_root(root, Vec::new(), Name::new(n));
+        let iface_i = InferInterface::new(qtn("I"), Box::new([]), Box::new([]));
+        assert!(resolve_impl(&db, &Ty::int(), &iface_i).is_some());
+
+        let aliases = crate::interfaces::normalized_alias_map(&db, root);
+        let plain_i = baml_type::Interface::new(qtn("I"), Box::new([]), Box::new([]));
+        assert!(matches!(
+            crate::interfaces::lookup_implements_block(
+                &db,
+                root,
+                &baml_type::Ty::Int,
+                &plain_i,
+                aliases
+            ),
+            crate::interfaces::ImplLookup::Found(_)
+        ));
+        assert!(
+            crate::coherence::package_coherence_diagnostics(&db, root).is_empty(),
+            "ApplyTwice<Foo> vs int must not produce a false indeterminate coherence overlap"
+        );
     }
 }

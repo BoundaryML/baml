@@ -1016,10 +1016,12 @@ pub(crate) const MAX_ALIAS_STEPS: usize = 512;
 
 /// Unfold alias heads at the current structural position.
 ///
-/// Tracks `head_active` for this head chain only (fresh at every structural
-/// descent), catching unguarded cycles (`Bad<T> = Bad<T[]>`) immediately, while
-/// `steps` bounds total expansions across the whole match (stopping guarded
-/// cycles like `Loop<T> = Loop<T>[]`). Returns `None` on cycle/budget exhaustion.
+/// Tracks instantiated alias types in `head_active` for this head chain only
+/// (fresh at every structural descent), catching exact cycles immediately while
+/// allowing finite nested applications of the same alias (`Id<Id<T>>`), while
+/// `steps` bounds total expansions across the whole match (stopping growing and
+/// guarded cycles like `Bad<T> = Bad<T[]>` and `Loop<T> = Loop<T>[]`). Returns
+/// `None` on cycle/budget exhaustion.
 pub(super) fn expand_alias_head_for_match<'a>(
     ty: &'a Ty,
     aliases: &AliasEquivCtx<'_>,
@@ -1029,19 +1031,19 @@ pub(super) fn expand_alias_head_for_match<'a>(
         return Some(std::borrow::Cow::Borrowed(ty));
     }
     let mut current = ty.clone();
-    let mut head_active: Vec<DeclName> = Vec::new();
+    let mut head_active: Vec<Ty> = Vec::new();
     loop {
         match &current {
             Ty::TypeAlias(qtn) => {
                 let Some(next) = aliases.aliases.get(qtn) else {
                     break;
                 };
-                if head_active.contains(qtn) || *steps == 0 {
+                if head_active.contains(&current) || *steps == 0 {
                     return None;
                 }
                 *steps -= 1;
-                head_active.push(qtn.clone());
-                current = next.clone();
+                let next = next.clone();
+                head_active.push(std::mem::replace(&mut current, next));
             }
             Ty::GenericTypeAlias(qtn, args) => {
                 let Some((params, body)) = aliases.aliases.get_generic(qtn) else {
@@ -1050,7 +1052,7 @@ pub(super) fn expand_alias_head_for_match<'a>(
                 if params.len() != args.len() {
                     break;
                 }
-                if head_active.contains(qtn) || *steps == 0 {
+                if head_active.contains(&current) || *steps == 0 {
                     return None;
                 }
                 let expanded = crate::facts::bounded_substitute_ty(
@@ -1060,8 +1062,7 @@ pub(super) fn expand_alias_head_for_match<'a>(
                     crate::facts::MAX_PLAIN_TY_NODES,
                 )?;
                 *steps -= 1;
-                head_active.push(qtn.clone());
-                current = expanded;
+                head_active.push(std::mem::replace(&mut current, expanded));
             }
             _ => break,
         }
@@ -3050,7 +3051,10 @@ mod tests {
         let pattern = class(
             &[],
             "Box",
-            vec![Ty::GenericTypeAlias(id_qtn, Box::new([type_var("T")]))],
+            vec![Ty::GenericTypeAlias(
+                id_qtn.clone(),
+                Box::new([type_var("T")]),
+            )],
         );
         let actual = class(&[], "Box", vec![int()]);
         let params = vec![param("T")];
@@ -3061,6 +3065,23 @@ mod tests {
         )
         .expect("nested generic alias in pattern should expand and bind T");
         assert_eq!(bindings.get(&param("T")), Some(&int()));
+
+        let double_id_pattern = class(
+            &[],
+            "Box",
+            vec![Ty::GenericTypeAlias(
+                id_qtn.clone(),
+                Box::new([Ty::GenericTypeAlias(id_qtn, Box::new([type_var("T")]))]),
+            )],
+        );
+        let PatternMatchResult::Matched(double_bindings) = match_ty_patterns_checked(
+            &[(&double_id_pattern, &actual)],
+            &params,
+            &crate::test_heads::alias_ctx(&aliases),
+        ) else {
+            panic!("Box<Id<Id<T>>> should match Box<int> without tripping head cycle guard");
+        };
+        assert_eq!(double_bindings.get(&param("T")), Some(&int()));
 
         let wrap_pattern = class(
             &[],

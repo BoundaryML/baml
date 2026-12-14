@@ -1312,34 +1312,57 @@ impl<'db> LowerCtx<'db> {
     ) -> Vec<(Name, LoweringTy)> {
         let mut errors = Vec::new();
         let mut pins = validate_interface_pins(qtn, declared, bindings, &mut errors);
-        if position == InnerPosition::Existential && !declared.is_empty() {
-            let (self_param, generic_params, assocs) = load_existential_meta();
+        if self.diags.is_some() && position != InnerPosition::ConstraintHead && !pins.is_empty() {
             let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
-            complete_existential_pins(
-                qtn,
-                &assocs,
-                &mut pins,
-                LoweringTy::error,
-                |default, so_far| {
-                    let self_ty = baml_type::Ty::Interface(
-                        qtn.clone(),
-                        plain_args.clone().into(),
-                        so_far
-                            .iter()
-                            .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                            .collect(),
-                    );
-                    crate::interfaces::realize_associated_default(
-                        default,
-                        &generic_params,
-                        &plain_args,
-                        &self_param,
-                        &self_ty,
-                    )
-                    .into()
-                },
-                &mut errors,
-            );
+            let plain_pins: Vec<(Name, baml_type::Ty)> = pins
+                .iter()
+                .filter(|(_, ty)| !ty.contains_hole() && !ty.contains_error())
+                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
+                .collect();
+            if !plain_pins.is_empty() {
+                let lowered =
+                    baml_type::Ty::Interface(qtn.clone(), plain_args.into(), plain_pins.into());
+                errors.extend(bound_binding_violations(self.db, &lowered));
+            }
+        }
+        if position == InnerPosition::Existential && !declared.is_empty() {
+            let defer_for_holes = self.preserve_pinned_hole_aliases
+                && (args.iter().any(LoweringTy::contains_hole)
+                    || pins.iter().any(|(_, ty)| ty.contains_hole()))
+                && declared
+                    .iter()
+                    .any(|name| !pins.iter().any(|(n, _)| n == name));
+            if defer_for_holes {
+                pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+            } else {
+                let (self_param, generic_params, assocs) = load_existential_meta();
+                let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
+                complete_existential_pins(
+                    qtn,
+                    &assocs,
+                    &mut pins,
+                    LoweringTy::error,
+                    |default, so_far| {
+                        let self_ty = baml_type::Ty::Interface(
+                            qtn.clone(),
+                            plain_args.clone().into(),
+                            so_far
+                                .iter()
+                                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
+                                .collect(),
+                        );
+                        crate::interfaces::realize_associated_default(
+                            default,
+                            &generic_params,
+                            &plain_args,
+                            &self_param,
+                            &self_ty,
+                        )
+                        .into()
+                    },
+                    &mut errors,
+                );
+            }
         } else {
             pins.sort_by(|(a, _), (b, _)| a.cmp(b));
         }
@@ -1371,21 +1394,21 @@ impl<'db> LowerCtx<'db> {
             };
         }
 
-        // When an existential bounded generic alias carries `_` holes (e.g.
+        // When an existential generic alias carries `_` holes (e.g.
         // `let x: A<_> = v` or `let x: A<_, Item = string> = v` where
-        // `type A<T extends Marker> = I<T>`), keep the alias head intact so
-        // inference can solve the holes and then enforce `A`'s declared generic
-        // bounds rather than losing the alias head at lowering time. When
+        // `type A<T extends Marker> = I<T>` or `type A<T> = I<T>` with
+        // defaulted `type Item = T`), keep the alias head intact in body
+        // annotations (and whenever `A` has generic bounds) so inference mints
+        // one `InferVar` per hole before unfolding, completing defaulted
+        // associated-type pins, and enforcing `A`'s declared bounds. When
         // explicit associated-type bindings are present in a body annotation,
         // carry them on a transient `LoweringTy::Interface(alias_qtn, args,
         // bindings)` node that body-annotation completion unfolds and validates
-        // immediately after hole instantiation. Unbounded aliases (`type A<T> =
-        // I<T>`) can unfold immediately so existential completion (defaulted /
-        // missing associated types) still applies.
+        // immediately after hole instantiation.
         let preserve_hole_alias = position == InnerPosition::Existential
             && !alias_params.is_empty()
             && args.iter().any(LoweringTy::contains_hole)
-            && alias_has_generic_bounds(self.db, &qtn);
+            && (alias_has_generic_bounds(self.db, &qtn) || self.preserve_pinned_hole_aliases);
         let preserve_unpinned_hole_alias = preserve_hole_alias && bindings.is_empty();
         let preserve_pinned_hole_alias =
             preserve_hole_alias && !bindings.is_empty() && self.preserve_pinned_hole_aliases;
@@ -2871,7 +2894,7 @@ fn method_generic_shadowing<'db>(
 /// `ConstraintHead` lowering never fills associated-type defaults, every entry
 /// in `pins` is an explicit pin; a value still carrying a type variable
 /// resolves at instantiation and fails open.
-fn bound_binding_violations(
+pub(crate) fn bound_binding_violations(
     db: &dyn baml_compiler2_hir::Db,
     lowered: &baml_type::Ty,
 ) -> Vec<crate::diagnostics::TirTypeError> {
@@ -2885,13 +2908,21 @@ fn bound_binding_violations(
     let facts = crate::facts::Facts::new(db);
     let mut out = Vec::new();
     for (name, value) in pins {
-        if baml_type_runtime::contains_typevar(value) {
+        if baml_type_runtime::contains_typevar(value) || baml_type::contains_error(value) {
             continue;
         }
         let normalized = baml_type::normalize::normalize(value, &facts);
         for declared in
             baml_type::normalize::TypeContext::associated_type_bound(&facts, &head, name.clone())
         {
+            if declared.generics.iter().any(baml_type::contains_error)
+                || declared
+                    .associated_types
+                    .iter()
+                    .any(|(_, ty)| baml_type::contains_error(ty))
+            {
+                continue;
+            }
             if !crate::interfaces::normalized_arg_implements_bound(&facts, &normalized, &declared) {
                 out.push(
                     crate::diagnostics::TirTypeError::AssociatedTypeBindingViolatesBound {
@@ -3076,12 +3107,66 @@ pub fn package_decl_cycles(
             }
         }
     }
+    // Pull in transitively referenced external/mounted alias definitions so
+    // local aliases and classes cycling through a dependency's alias (e.g.
+    // `type Bad = app.Id<Bad>`, `class Node { next app.Id<Node> }`) unfold
+    // during cycle detection.
+    let mut worklist: Vec<DeclName> = Vec::new();
+    let collect_alias_refs = |ty: &baml_type::Ty, worklist: &mut Vec<DeclName>| {
+        let _ = ty.as_lowering_ty().any_node(&mut |node| {
+            match node {
+                LoweringTy::TypeAlias(qn) | LoweringTy::GenericTypeAlias(qn, _) => {
+                    worklist.push(qn.clone());
+                }
+                _ => {}
+            }
+            false
+        });
+    };
+    for ty in aliases.values().chain(alias_cycle_inputs.values()) {
+        collect_alias_refs(ty, &mut worklist);
+    }
+    for fields in class_fields.values() {
+        for (_, ty) in fields {
+            collect_alias_refs(ty, &mut worklist);
+        }
+    }
+    let mut visited: rustc_hash::FxHashSet<DeclName> = aliases.keys().cloned().collect();
+    while let Some(qn) = worklist.pop() {
+        if !visited.insert(qn.clone()) {
+            continue;
+        }
+        let external =
+            if let Some(Definition::TypeAlias(loc)) = crate::facts::definition_of(db, &qn) {
+                Some((type_alias_generic_frame(db, loc), type_alias_value(db, loc)))
+            } else if let Some(crate::package_interface::ExportedType::TypeAlias {
+                generic_params,
+                resolved,
+                ..
+            }) = crate::package_interface::mounted_type_row(db, &qn)
+            {
+                Some((generic_params.clone(), resolved.clone()))
+            } else {
+                None
+            };
+        let Some((params, resolved)) = external else {
+            continue;
+        };
+        collect_alias_refs(&resolved, &mut worklist);
+        if params.is_empty() {
+            alias_cycle_inputs.insert(qn.clone(), resolved.clone());
+        } else {
+            generic_alias_templates.insert(qn.clone(), (params, resolved.clone()));
+        }
+        aliases.insert(qn, resolved);
+    }
     let mut invalid_aliases: Vec<DeclName> =
         baml_type::decl_cycles::find_invalid_alias_cycles_with_generic_templates(
             &alias_cycle_inputs,
             &generic_alias_templates,
         )
         .into_iter()
+        .filter(|n| n.root() == root)
         .collect();
     invalid_aliases.sort();
     let class_cycles = baml_type::decl_cycles::find_invalid_class_cycles_with_generics(
@@ -4347,6 +4432,172 @@ function f<X extends ApplyTwice<Marker>>(x: X) -> X { x }
                 .iter()
                 .any(|n| n.name().as_str() == "Bad"),
             "expected `Bad = Id<Bad>` to be flagged as cyclic, got {cycles:?}"
+        );
+    }
+
+    #[test]
+    fn signature_associated_type_pins_check_member_bounds() {
+        let source = "\
+interface Marker {}
+interface Iter { type Item extends Marker }
+type P<T> = Iter<Item = T>
+class Good {}
+implement Marker for Good {}
+function direct_bad(x: Iter<Item = int>) -> int { 1 }
+function alias_bad(x: P<int>) -> int { 1 }
+function alias_ok(x: P<Good>) -> int { 1 }
+function generic_ok<T>(x: P<T>) -> int { 1 }
+";
+        let (db, root) = crate::test_heads::make_test_db(source);
+        let has_pin_bound_err = |fn_name: &str| {
+            let func = test_find_function(&db, root, fn_name);
+            let diags = signature_lowering_diagnostics(&db, func);
+            (
+                diags.iter().any(|(_, e)| {
+                    matches!(
+                        e,
+                        crate::diagnostics::TirTypeError::AssociatedTypeBindingViolatesBound { .. }
+                    )
+                }),
+                diags,
+            )
+        };
+
+        let (found, diags) = has_pin_bound_err("direct_bad");
+        assert!(
+            found,
+            "direct_bad: expected AssociatedTypeBindingViolatesBound, got {diags:?}"
+        );
+        let (found, diags) = has_pin_bound_err("alias_bad");
+        assert!(
+            found,
+            "alias_bad: expected AssociatedTypeBindingViolatesBound, got {diags:?}"
+        );
+        let (_, ok_diags) = has_pin_bound_err("alias_ok");
+        assert!(
+            ok_diags.is_empty(),
+            "alias_ok: expected no errors, got {ok_diags:?}"
+        );
+        let (_, gen_diags) = has_pin_bound_err("generic_ok");
+        assert!(
+            gen_diags.is_empty(),
+            "generic_ok: expected no errors, got {gen_diags:?}"
+        );
+    }
+
+    #[test]
+    fn package_decl_cycles_resolves_mounted_alias_templates() {
+        use salsa::Setter as _;
+
+        #[salsa::db]
+        #[derive(Clone)]
+        struct MountedTestDb {
+            storage: salsa::Storage<Self>,
+            roots: Option<baml_base::SourceRootTable>,
+        }
+        #[salsa::db]
+        impl salsa::Database for MountedTestDb {}
+        #[salsa::db]
+        impl baml_compiler2_hir::Db for MountedTestDb {
+            fn source_roots(&self) -> baml_base::SourceRootTable {
+                self.roots.expect("roots set")
+            }
+        }
+
+        // Build and export the `app` package interface.
+        let app_bytes = {
+            let mut export_db = MountedTestDb {
+                storage: salsa::Storage::default(),
+                roots: None,
+            };
+            let app_root = baml_base::SourceRoot::new(
+                &export_db,
+                std::path::PathBuf::from("<test>/app"),
+                baml_base::SourceRootKind::Workspace,
+                Some(Name::new("app")),
+                Vec::new(),
+                None,
+                Vec::new(),
+            );
+            let app_file = baml_base::SourceFile::new(
+                &export_db,
+                "type Id<T> = T\ntype Wrap<T> = T[]\n".to_string(),
+                std::path::PathBuf::from("<test>/app/lib.baml"),
+                baml_base::FileId::new(0),
+                app_root,
+            );
+            app_root.set_files(&mut export_db).to(vec![app_file]);
+            export_db.roots = Some(baml_base::SourceRootTable::new(&export_db, vec![app_root]));
+            crate::package_interface::export_interface(&export_db, app_root)
+                .encode_artifact()
+                .expect("encode app interface")
+        };
+
+        // Mount `app` as a source-less dependency of `user`.
+        let mut db = MountedTestDb {
+            storage: salsa::Storage::default(),
+            roots: None,
+        };
+        let mounted_app = baml_base::SourceRoot::new(
+            &db,
+            std::path::PathBuf::from("<test>/mounted/app"),
+            baml_base::SourceRootKind::Dependency,
+            Some(Name::new("app")),
+            Vec::new(),
+            Some(app_bytes),
+            Vec::new(),
+        );
+        let user_root = baml_base::SourceRoot::new(
+            &db,
+            std::path::PathBuf::from("<test>/user"),
+            baml_base::SourceRootKind::Workspace,
+            None,
+            Vec::new(),
+            None,
+            vec![baml_base::Dependency {
+                name: Name::new("app"),
+                root: mounted_app,
+            }],
+        );
+        let user_file = baml_base::SourceFile::new(
+            &db,
+            "\
+type Bad = app.Id<Bad>
+class Node { next app.Id<Node> }
+type Ok = app.Wrap<Ok>
+"
+            .to_string(),
+            std::path::PathBuf::from("<test>/user/main.baml"),
+            baml_base::FileId::new(1),
+            user_root,
+        );
+        user_root.set_files(&mut db).to(vec![user_file]);
+        db.roots = Some(baml_base::SourceRootTable::new(
+            &db,
+            vec![mounted_app, user_root],
+        ));
+
+        let cycles = package_decl_cycles(&db, user_root);
+        assert!(
+            cycles
+                .invalid_aliases
+                .iter()
+                .any(|n| n.name().as_str() == "Bad"),
+            "expected `Bad = app.Id<Bad>` to be flagged as cyclic, got {cycles:?}"
+        );
+        assert!(
+            !cycles
+                .invalid_aliases
+                .iter()
+                .any(|n| n.name().as_str() == "Ok"),
+            "expected `Ok = app.Wrap<Ok>` to remain valid, got {cycles:?}"
+        );
+        assert!(
+            cycles
+                .class_cycles
+                .iter()
+                .any(|members| members.iter().any(|n| n.name().as_str() == "Node")),
+            "expected `class Node {{ next app.Id<Node> }}` to be flagged as cyclic, got {cycles:?}"
         );
     }
 }
