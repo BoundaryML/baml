@@ -8198,6 +8198,7 @@ name = "std_url"
 version = "0.0.0-beta"
 dependencies = [
  "baml_native_rt",
+ "bex2_runtime",
  "percent-encoding",
  "std_common_bindings",
  "url",

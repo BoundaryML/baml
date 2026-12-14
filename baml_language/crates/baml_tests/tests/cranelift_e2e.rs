@@ -8738,9 +8738,20 @@ fn e2e_baml_url_collections_json_sap_and_http_ws() {
     let addr = listener.local_addr().expect("local_addr");
     let server_thread = std::thread::spawn(move || {
         if let Ok((mut stream, _)) = listener.accept() {
-            let mut buf = [0u8; 1024];
-            let n = stream.read(&mut buf).unwrap_or(0);
-            let req_line = String::from_utf8_lossy(&buf[..n])
+            let mut req_bytes = Vec::with_capacity(1024);
+            let mut chunk = [0u8; 512];
+            while req_bytes.len() < 8192 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        req_bytes.extend_from_slice(&chunk[..n]);
+                        if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let req_line = String::from_utf8_lossy(&req_bytes)
                 .lines()
                 .next()
                 .unwrap_or("")

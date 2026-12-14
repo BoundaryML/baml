@@ -181,6 +181,7 @@ namespace baml.http:
   function _default_connect_timeout
   function _default_timeout
   function _fetch
+  function _render_url_single
   function _send
   function _send_sse
   function _timeout_nanos
@@ -444,6 +445,7 @@ namespace baml.ws:
   class CloseEvent { methods: [] }
   class WebSocket { methods: [send, next, close] }
   function _connect
+  function _render_url_single
   function connect
 namespace baml.yaml:
   class ParseError { methods: [] }

@@ -126,7 +126,16 @@ class Ipv6 {
     /// Returns the unbracketed canonical IPv6 address (for example `"::1"` or
     /// `"2001:db8::1"`).
     function address(self) -> string throws never {
-        let (let s0, let s1, let s2, let s3, let s4, let s5, let s6, let s7) = self.segments;
+        let (
+            let s0,
+            let s1,
+            let s2,
+            let s3,
+            let s4,
+            let s5,
+            let s6,
+            let s7,
+        ) = self.segments;
         _format_ipv6(s0, s1, s2, s3, s4, s5, s6, s7)
     }
 
@@ -142,7 +151,16 @@ class Ipv6 {
         }
 
         function hash(self, state: root.hash.Hasher) -> void throws never {
-            let (let s0, let s1, let s2, let s3, let s4, let s5, let s6, let s7) = self.segments;
+            let (
+                let s0,
+                let s1,
+                let s2,
+                let s3,
+                let s4,
+                let s5,
+                let s6,
+                let s7,
+            ) = self.segments;
             s0.hash(state);
             s1.hash(state);
             s2.hash(state);
@@ -156,8 +174,26 @@ class Ipv6 {
 
     implements root.ops.Compare {
         function cmp(self, other: Self) -> root.ops.Ordering throws never {
-            let (let a0, let a1, let a2, let a3, let a4, let a5, let a6, let a7) = self.segments;
-            let (let b0, let b1, let b2, let b3, let b4, let b5, let b6, let b7) = other.segments;
+            let (
+                let a0,
+                let a1,
+                let a2,
+                let a3,
+                let a4,
+                let a5,
+                let a6,
+                let a7,
+            ) = self.segments;
+            let (
+                let b0,
+                let b1,
+                let b2,
+                let b3,
+                let b4,
+                let b5,
+                let b6,
+                let b7,
+            ) = other.segments;
             if (a0 != b0) {
                 return a0.cmp(b0);
             }

@@ -246,15 +246,33 @@ function _default_connect_timeout() -> root.time.Duration throws never {
     root.time.Duration.from_seconds(10)
 }
 
+/// (internal) Renders a single-element `[url]` array to a string via
+/// `array_join` (which dispatches `baml.ToString`). Annotated
+/// `//baml:dispatches none` because it is only called from `_url_as_str` on
+/// `string | baml.url.Url`, both of whose `ToString` implementations are pure.
+//baml:dispatches none
+//baml:trust_me_bro
+function _render_url_single(items: unknown[], sep: string) -> string throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call array_join(copy _1, copy _2) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
+
 /// (internal) Converts `string | baml.url.Url` to its canonical string without
-/// referencing `baml.url.Url` in MIR instructions, so plain-string HTTP callers
-/// do not pull `std_url` into native builds.
+/// referencing `baml.url.Url` in MIR instructions (so plain-string HTTP callers
+/// do not pull `std_url` into native builds) and without introducing an open
+/// `to_string` effect hole on `baml.http.fetch`.
 function _url_as_str(url: string | root.url.Url) -> string throws never {
     match (url) {
         let s: string => s,
         _ => {
             let erased: unknown = url;
-            string.from<unknown>(erased)
+            _render_url_single([erased], "")
         },
     }
 }

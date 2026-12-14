@@ -206,12 +206,24 @@ fn from_file_path_impl(path: &str) -> Result<::url::Url, UrlErr> {
 /// Returns a diagnostic-safe rendering of `parsed` with userinfo (username /
 /// password), query parameters, and fragment stripped so conversion and setter
 /// errors never leak credentials or tokens to logs/stderr.
+///
+/// For `cannot_be_a_base` (opaque) URLs, recursively redacts nested URLs such
+/// as `blob:https://user:pass@host/id` and replaces arbitrary opaque payloads
+/// with `<scheme>:<redacted>` so embedded secrets never leak into diagnostics.
 fn redacted_url_for_diagnostic(parsed: &::url::Url) -> String {
-    let mut safe = parsed.clone();
-    if !safe.cannot_be_a_base() {
-        let _ = safe.set_username("");
-        let _ = safe.set_password(None);
+    if parsed.cannot_be_a_base() {
+        if let Ok(inner) = ::url::Url::parse(parsed.path()) {
+            return format!(
+                "{}:{}",
+                parsed.scheme(),
+                redacted_url_for_diagnostic(&inner)
+            );
+        }
+        return format!("{}:<redacted>", parsed.scheme());
     }
+    let mut safe = parsed.clone();
+    let _ = safe.set_username("");
+    let _ = safe.set_password(None);
     safe.set_query(None);
     safe.set_fragment(None);
     safe.into()
@@ -220,6 +232,18 @@ fn redacted_url_for_diagnostic(parsed: &::url::Url) -> String {
 fn to_file_path_impl(parsed: &::url::Url) -> Result<String, UrlErr> {
     #[cfg(any(unix, windows))]
     {
+        // Enforce the documented local `file://` contract before delegating:
+        // reject non-`file` schemes and non-local hosts (including Windows UNC
+        // shares like `file://server/share/path`).
+        let is_local_host = matches!(parsed.host_str(), None | Some("" | "localhost"));
+        if parsed.scheme() != "file" || !is_local_host {
+            let safe = redacted_url_for_diagnostic(parsed);
+            return Err(UrlErr::new(
+                ErrorKind::InvalidFilePath,
+                format!("URL cannot be converted to a local file path: {safe}"),
+                safe,
+            ));
+        }
         let path_buf = parsed.to_file_path().map_err(|()| {
             let safe = redacted_url_for_diagnostic(parsed);
             UrlErr::new(
@@ -309,6 +333,16 @@ fn with_host_impl(parsed: &::url::Url, host: Option<&str>) -> Result<::url::Url,
         return Err(UrlErr::new(
             ErrorKind::CannotBeABase,
             "cannot set host on a cannot-be-a-base URL",
+            host.unwrap_or_default(),
+        ));
+    }
+    let is_empty_host = host.is_none_or(str::is_empty);
+    if is_empty_host
+        && (!parsed.username().is_empty() || parsed.password().is_some() || parsed.port().is_some())
+    {
+        return Err(UrlErr::new(
+            ErrorKind::InvalidHost,
+            "cannot clear host while URL has credentials or a port",
             host.unwrap_or_default(),
         ));
     }
@@ -919,6 +953,8 @@ impl crate::bindings::url::Url::Rust for crate::url::Url {
 
 #[cfg(test)]
 mod tests {
+    extern crate bex2_runtime;
+
     use super::*;
 
     #[test]
@@ -1160,5 +1196,56 @@ mod tests {
         assert!(!err.input.contains("supersecret"));
         assert!(!err.input.contains("secret123"));
         assert!(err.message.contains("https://example.com/a"));
+
+        // Opaque blob URL with embedded credentials must also be redacted.
+        let blob_url = parse_url_impl(
+            "blob:https://alice:supersecret@example.com/id?token=secret123#frag",
+            None,
+        )
+        .unwrap();
+        let blob_err = to_file_path_impl(&blob_url).unwrap_err();
+        assert_eq!(blob_err.kind, ErrorKind::InvalidFilePath);
+        assert!(!blob_err.message.contains("alice"));
+        assert!(!blob_err.message.contains("supersecret"));
+        assert!(!blob_err.message.contains("secret123"));
+        assert!(!blob_err.input.contains("supersecret"));
+        assert_eq!(blob_err.input, "blob:https://example.com/id");
+
+        // Arbitrary opaque URLs redact their opaque payload.
+        let mailto_url = parse_url_impl("mailto:alice@example.com?subject=secret", None).unwrap();
+        let mailto_err = to_file_path_impl(&mailto_url).unwrap_err();
+        assert_eq!(mailto_err.kind, ErrorKind::InvalidFilePath);
+        assert!(!mailto_err.message.contains("alice"));
+        assert!(!mailto_err.input.contains("alice"));
+        assert_eq!(mailto_err.input, "mailto:<redacted>");
+
+        // Non-local file URLs (remote host / UNC share) must be rejected.
+        let remote_file = parse_url_impl("file://fileserver/share/doc.txt", None).unwrap();
+        assert_eq!(
+            to_file_path_impl(&remote_file).unwrap_err().kind,
+            ErrorKind::InvalidFilePath
+        );
+
+        // Clearing host on non-special URLs with credentials or a port must fail
+        // rather than producing an unparseable serialization (`foo://user@/`).
+        let with_user = parse_url_impl("foo://user@example.com/a", None).unwrap();
+        assert_eq!(
+            with_host_impl(&with_user, Some("")).unwrap_err().kind,
+            ErrorKind::InvalidHost
+        );
+        assert_eq!(
+            with_host_impl(&with_user, None).unwrap_err().kind,
+            ErrorKind::InvalidHost
+        );
+        let with_port = parse_url_impl("foo://example.com:8080/a", None).unwrap();
+        assert_eq!(
+            with_host_impl(&with_port, Some("")).unwrap_err().kind,
+            ErrorKind::InvalidHost
+        );
+        // Empty host remains valid on non-special URLs without credentials or port.
+        let plain_non_special = parse_url_impl("foo://example.com/a", None).unwrap();
+        let cleared = with_host_impl(&plain_non_special, Some("")).unwrap();
+        assert_eq!(cleared.as_str(), "foo:///a");
+        assert!(parse_url_impl(cleared.as_str(), None).is_ok());
     }
 }
