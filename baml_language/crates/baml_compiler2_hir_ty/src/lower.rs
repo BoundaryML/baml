@@ -3805,7 +3805,7 @@ fn type_alias_value_tracked<'db>(
 
 /// A type alias's right-hand side, lowered in its own generic frame and bounds.
 ///
-/// The top-level head lowers at [`InnerPosition::AliasRhs`] so an interface
+/// The top-level head lowers at `InnerPosition::AliasRhs` so an interface
 /// alias (`type Iter = dep.Iterator`) keeps its written pins without demanding
 /// existential completeness at the declaration and a bare alias chain
 /// (`type A1<T> = A0<T>`) stays nominal in O(1); nested positions still lower
