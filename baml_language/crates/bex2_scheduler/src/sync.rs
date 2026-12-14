@@ -1880,7 +1880,7 @@ struct ChannelWaiterInner {
 /// One parked sender or receiver waiting on a [`ChannelInner`].
 ///
 /// All mutable fields inside `inner` are synchronized strictly by the owning
-/// [`ChannelInner::state`] mutex (and traced in-place during Stop-The-World GC).
+/// `ChannelInner::state` lock (and traced in-place during Stop-The-World GC).
 pub struct ChannelWaiter {
     pub is_send: bool,
     /// Mirrors `status != Waiting` (`SeqCst`) for lock-free Dekker re-checks on park/re-park.
