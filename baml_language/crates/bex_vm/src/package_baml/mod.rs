@@ -407,6 +407,17 @@ const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     ),
 ];
 
+/// Managed error handler for native-only `baml.url.*` functions invoked on the
+/// legacy VM: returns a `VmInternalError` through the normal error boundary
+/// rather than hitting a Rust panic on `NativeUnresolved`.
+fn unsupported_baml_url_in_vm(_vm: &mut BexVm, _args: &[Value]) -> NativeCallResult {
+    NativeCallResult::Error(VmRustFnError::InternalError(
+        VmInternalError::MissingNativeFunction {
+            name: "baml.url (native-only; run with `--native`)".to_string(),
+        },
+    ))
+}
+
 /// Resolves native function pointers for `NativeUnresolved` functions at load.
 ///
 /// Dispatch keys on the function's `native_key` (minted by emit for every
@@ -436,12 +447,16 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                         });
                     };
                     // Native-only stdlib namespaces (implemented exclusively in
-                    // `std_*` crates for the `bex2` / Cranelift runtime) stay
-                    // `NativeUnresolved` on the legacy VM so programs referencing
+                    // `std_*` crates for the `bex2` / Cranelift runtime) bind a
+                    // managed error stub on the legacy VM so programs referencing
                     // their types (e.g. `baml.http.fetch`'s `string | baml.url.Url`)
-                    // still load cleanly and only fail if invoked on the legacy VM.
+                    // still load and run, while invoking a `baml.url.*` native
+                    // returns a clean `VmInternalError` instead of panicking.
                     if key.starts_with("baml.url.") {
-                        bex_vm_types::FunctionKind::NativeUnresolved
+                        bex_vm_types::FunctionKind::Native(
+                            unsupported_baml_url_in_vm as *const (),
+                            None,
+                        )
                     } else {
                         // Only VM-owned packages resolve here; keyed functions
                         // from other stdlib packages (assert, testing, …) stay

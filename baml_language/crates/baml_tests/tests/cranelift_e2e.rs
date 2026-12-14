@@ -8827,11 +8827,19 @@ function main_test() -> string throws never {{
         baml.errors.Timeout => true,
     }};
 
-    `${{map_ok}}|${{sort_ok}}|${{json_ok}}|${{sap_ok}}|${{http_ok}}|${{ws_ok}}`
+    // 6. reflect._render_cause preserves resumable ToString for Url, Origin, and structs holding Url
+    let rendered_url = reflect._render_cause(u_a);
+    let rendered_origin = reflect._render_cause(u_a.origin());
+    let rendered_link = reflect._render_cause(link);
+    let render_cause_ok = rendered_url == "https://a.example.com/"
+        && rendered_origin == "https://a.example.com"
+        && rendered_link.includes("https://a.example.com/");
+
+    `${{map_ok}}|${{sort_ok}}|${{json_ok}}|${{sap_ok}}|${{http_ok}}|${{ws_ok}}|${{render_cause_ok}}`
 }}
 "#
     );
     let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
     server_thread.join().expect("server thread");
-    assert_eq!(out, "true|true|true|true|true|true");
+    assert_eq!(out, "true|true|true|true|true|true|true");
 }

@@ -203,36 +203,47 @@ fn from_file_path_impl(path: &str) -> Result<::url::Url, UrlErr> {
     }
 }
 
+/// Returns a diagnostic-safe rendering of `parsed` with userinfo (username /
+/// password), query parameters, and fragment stripped so conversion and setter
+/// errors never leak credentials or tokens to logs/stderr.
+fn redacted_url_for_diagnostic(parsed: &::url::Url) -> String {
+    let mut safe = parsed.clone();
+    if !safe.cannot_be_a_base() {
+        let _ = safe.set_username("");
+        let _ = safe.set_password(None);
+    }
+    safe.set_query(None);
+    safe.set_fragment(None);
+    safe.into()
+}
+
 fn to_file_path_impl(parsed: &::url::Url) -> Result<String, UrlErr> {
     #[cfg(any(unix, windows))]
     {
         let path_buf = parsed.to_file_path().map_err(|()| {
+            let safe = redacted_url_for_diagnostic(parsed);
             UrlErr::new(
                 ErrorKind::InvalidFilePath,
-                format!(
-                    "URL cannot be converted to a local file path: {}",
-                    parsed.as_str()
-                ),
-                parsed.as_str(),
+                format!("URL cannot be converted to a local file path: {safe}"),
+                safe,
             )
         })?;
         path_buf.into_os_string().into_string().map_err(|_| {
+            let safe = redacted_url_for_diagnostic(parsed);
             UrlErr::new(
                 ErrorKind::InvalidFilePath,
-                format!(
-                    "file path decoded from URL is not valid UTF-8: {}",
-                    parsed.as_str()
-                ),
-                parsed.as_str(),
+                format!("file path decoded from URL is not valid UTF-8: {safe}"),
+                safe,
             )
         })
     }
     #[cfg(not(any(unix, windows)))]
     {
+        let safe = redacted_url_for_diagnostic(parsed);
         Err(UrlErr::new(
             ErrorKind::Unsupported,
             "file-path conversion is not supported on this target",
-            parsed.as_str(),
+            safe,
         ))
     }
 }
@@ -261,7 +272,10 @@ fn with_username_impl(parsed: &::url::Url, username: &str) -> Result<::url::Url,
     cloned.set_username(username).map_err(|()| {
         UrlErr::new(
             ErrorKind::InvalidSyntax,
-            format!("cannot set username on URL {}", parsed.as_str()),
+            format!(
+                "cannot set username on URL {}",
+                redacted_url_for_diagnostic(parsed)
+            ),
             username,
         )
     })?;
@@ -273,15 +287,18 @@ fn with_password_impl(parsed: &::url::Url, password: Option<&str>) -> Result<::u
         return Err(UrlErr::new(
             ErrorKind::CannotBeABase,
             "cannot set password on a cannot-be-a-base URL",
-            password.unwrap_or_default(),
+            "",
         ));
     }
     let mut cloned = parsed.clone();
     cloned.set_password(password).map_err(|()| {
         UrlErr::new(
             ErrorKind::InvalidSyntax,
-            format!("cannot set password on URL {}", parsed.as_str()),
-            password.unwrap_or_default(),
+            format!(
+                "cannot set password on URL {}",
+                redacted_url_for_diagnostic(parsed)
+            ),
+            "",
         )
     })?;
     Ok(cloned)
@@ -328,7 +345,10 @@ fn with_port_impl(parsed: &::url::Url, port: Option<i64>) -> Result<::url::Url, 
     cloned.set_port(port_u16).map_err(|()| {
         UrlErr::new(
             ErrorKind::InvalidPort,
-            format!("cannot set port on URL {}", parsed.as_str()),
+            format!(
+                "cannot set port on URL {}",
+                redacted_url_for_diagnostic(parsed)
+            ),
             input,
         )
     })?;
@@ -1127,10 +1147,18 @@ mod tests {
             from_file_path_impl("relative/path.txt").unwrap_err().kind,
             ErrorKind::InvalidFilePath
         );
-        let http_url = parse_url_impl("https://example.com/a", None).unwrap();
-        assert_eq!(
-            to_file_path_impl(&http_url).unwrap_err().kind,
-            ErrorKind::InvalidFilePath
-        );
+        let http_url = parse_url_impl(
+            "https://alice:supersecret@example.com/a?token=secret123#frag",
+            None,
+        )
+        .unwrap();
+        let err = to_file_path_impl(&http_url).unwrap_err();
+        assert_eq!(err.kind, ErrorKind::InvalidFilePath);
+        assert!(!err.message.contains("alice"));
+        assert!(!err.message.contains("supersecret"));
+        assert!(!err.message.contains("secret123"));
+        assert!(!err.input.contains("supersecret"));
+        assert!(!err.input.contains("secret123"));
+        assert!(err.message.contains("https://example.com/a"));
     }
 }

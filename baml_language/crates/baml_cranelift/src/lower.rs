@@ -5030,6 +5030,16 @@ impl<'a> FuncLowerer<'a, '_> {
             BuiltinCallee::NativeIntrinsic => {
                 self.lower_reflect_call_any(type_arg_vals, eval_args, unwind)
             }
+            BuiltinCallee::ReflectRenderCause => {
+                let val = *eval_args.first().ok_or_else(|| {
+                    self.unsupported("reflect._render_cause", "missing `value` argument")
+                })?;
+                Ok(self.call_rt_checked(
+                    |r| &r.value_to_string,
+                    &[RtArg::Mutator, RtArg::Val(val)],
+                    unwind,
+                ))
+            }
             BuiltinCallee::Rust(spec) => {
                 self.lower_bep092_rust_call(spec, type_arg_vals, eval_args, unwind)
             }
