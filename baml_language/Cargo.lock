@@ -1494,6 +1494,7 @@ dependencies = [
  "std_sys",
  "std_time",
  "std_toml",
+ "std_url",
  "std_ws",
  "std_yaml",
  "tempfile",

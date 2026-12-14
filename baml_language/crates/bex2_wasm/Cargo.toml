@@ -64,6 +64,7 @@ std_sap = { workspace = true }
 std_sys = { workspace = true }
 std_time = { workspace = true }
 std_toml = { workspace = true, optional = true }
+std_url = { workspace = true }
 std_ws = { workspace = true, optional = true }
 std_yaml = { workspace = true, optional = true }
 borsh = { workspace = true }

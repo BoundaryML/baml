@@ -16,6 +16,8 @@
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+// Environment keys keep a leading U+FEFF, which the default decoder strips.
+const keyDecoder = new TextDecoder("utf-8", { ignoreBOM: true });
 
 /** Completion status codes (`baml_wasm_complete`). */
 export const Status = Object.freeze({ Data: 0, End: 1, Error: 2, Timeout: 3 });
@@ -88,7 +90,7 @@ function defaultSink(stream) {
   let pending = "";
   const log = stream === 1 ? console.log : console.error;
   const dec = new TextDecoder();
-  return (bytes) => {
+  const write = (bytes) => {
     pending += dec.decode(bytes, { stream: true });
     let nl;
     while ((nl = pending.indexOf("\n")) >= 0) {
@@ -96,6 +98,13 @@ function defaultSink(stream) {
       pending = pending.slice(nl + 1);
     }
   };
+  // Shows a final line that has no newline; called when the runtime closes.
+  write.flushDefault = () => {
+    pending += dec.decode();
+    if (pending !== "") log(pending);
+    pending = "";
+  };
+  return write;
 }
 
 /** Longest delay `setTimeout` honours; larger delays fire after about 1 ms. */
@@ -288,7 +297,7 @@ export class BamlRuntime {
       },
       env_get(kptr, klen, optr, ocap) {
         self.stats.env_get++;
-        const key = decoder.decode(self.#u8().subarray(kptr, kptr + klen));
+        const key = keyDecoder.decode(self.#u8().subarray(kptr, kptr + klen));
         const value = Object.prototype.hasOwnProperty.call(self.#env, key) ? self.#env[key] : undefined;
         if (value === undefined || value === null) return -1;
         const bytes = typeof value === "string" ? encoder.encode(value) : value;
@@ -305,6 +314,8 @@ export class BamlRuntime {
         const entry = self.#ops.get(op);
         self.#ops.delete(op);
         entry?.abort?.();
+        // The request's timeouts would otherwise keep the event loop alive.
+        for (const cancel of entry?.timers ?? []) cancel();
       },
       timer_start(op, delayMs) {
         self.stats.timer_start++;
@@ -840,6 +851,8 @@ export class BamlRuntime {
       for (const cancel of entry.timers ?? []) cancel();
     }
     this.#ops.clear();
+    this.#stdout.flushDefault?.();
+    this.#stderr.flushDefault?.();
   }
 
   // ── Virtual file system ────────────────────────────────────────────────

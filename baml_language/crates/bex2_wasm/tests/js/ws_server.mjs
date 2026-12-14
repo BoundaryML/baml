@@ -22,6 +22,7 @@
 
 import { createHash } from "node:crypto";
 import { createServer } from "node:net";
+import { pathToFileURL } from "node:url";
 
 const GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 
@@ -158,7 +159,7 @@ export async function startWsServer({ onEnded } = {}) {
   };
 }
 
-if (import.meta.url === `file://${process.argv[1]}`) {
+if (process.argv[1] !== undefined && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const srv = await startWsServer({
     onEnded: (path, how) => process.stdout.write(`ended ${path} ${how}\n`),
   });

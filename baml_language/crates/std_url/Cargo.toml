@@ -25,4 +25,4 @@ url = { workspace = true }
 bex2_runtime = { workspace = true }
 
 [package.metadata.ci]
-wasm_support = false
+wasm_support = true
