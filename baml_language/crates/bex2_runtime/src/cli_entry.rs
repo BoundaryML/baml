@@ -497,6 +497,11 @@ unsafe fn parse_cli_arguments(
     params: &[ExportedParam],
     raw_args: &[String],
 ) -> Result<CliParseOutcome, String> {
+    // Parameterless targets own their argv, including --help and --json-args.
+    if params.is_empty() {
+        return Ok(CliParseOutcome::Args(Vec::new()));
+    }
+
     let mut name_to_idx: HashMap<&str, usize> = HashMap::with_capacity(params.len());
     for (i, p) in params.iter().enumerate() {
         let name = unsafe { raw_str(p.name_ptr, p.name_len) };

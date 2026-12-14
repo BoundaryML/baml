@@ -1,7 +1,4 @@
-use std::{
-    cell::UnsafeCell,
-    ptr::{self, NonNull},
-};
+use std::{cell::UnsafeCell, ptr};
 
 use crate::Value;
 
@@ -56,10 +53,6 @@ impl SharedValue {
         self.0.get_mut()
     }
 
-    pub const fn into_inner(self) -> Value {
-        self.0.into_inner()
-    }
-
     /// A value that nothing else can reach, as a slot.
     #[expect(unsafe_code)]
     pub const fn from_mut(value: &mut Value) -> &mut Self {
@@ -73,19 +66,6 @@ impl SharedValue {
     pub const fn from_mut_slice(values: &mut [Value]) -> &mut [Self] {
         // SAFETY: as in `from_mut`, for each of them.
         unsafe { &mut *(ptr::from_mut(values) as *mut [Self]) }
-    }
-
-    /// The value at `value`, as a slot.
-    ///
-    /// # Safety
-    ///
-    /// For all of `'a`, `value` is a value that is allocated and that is read
-    /// and written only as a slot is.
-    #[expect(unsafe_code)]
-    pub const unsafe fn from_ptr<'a>(value: NonNull<Value>) -> &'a Self {
-        // SAFETY: a slot is a transparent wrapper of a value, and the rest is
-        // the caller's contract.
-        unsafe { value.cast::<Self>().as_ref() }
     }
 
     /// Where the value is, to read or write with no synchronization.
@@ -467,16 +447,19 @@ mod slot {
     unsafe fn cmpxchg16b_raw(slot: *mut [u64; 2], expected: [u64; 2], new: [u64; 2]) -> [u64; 2] {
         let cur_lo: u64;
         let cur_hi: u64;
-        // SAFETY: caller's contract. `rbx` is reserved by LLVM, so we swap
-        // `new[0]` into `rbx` for the instruction and restore `rbx` before
-        // exiting the asm block.
+        // SAFETY: caller's contract. `rbx` cannot be named as an operand, so
+        // `new[0]` comes in through `rsi`, is swapped into `rbx` for the
+        // instruction, and `rbx` is restored before the block ends. Every
+        // operand is a fixed register: LLVM may give a `reg` operand `rbx`,
+        // and a slot pointer in `rbx` would be swapped for `new[0]` before
+        // the instruction reads it.
         unsafe {
             asm!(
-                "xchg {new_lo}, rbx",
-                "lock cmpxchg16b xmmword ptr [{slot}]",
-                "mov rbx, {new_lo}",
-                slot = in(reg) slot,
-                new_lo = inout(reg) new[0] => _,
+                "xchg rsi, rbx",
+                "lock cmpxchg16b xmmword ptr [rdi]",
+                "mov rbx, rsi",
+                in("rdi") slot,
+                inout("rsi") new[0] => _,
                 in("rcx") new[1],
                 inout("rax") expected[0] => cur_lo,
                 inout("rdx") expected[1] => cur_hi,

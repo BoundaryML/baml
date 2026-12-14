@@ -1396,11 +1396,11 @@ function bump(c: Counter) -> int {
 
 #[test]
 fn builtin_effects_match_native_signatures() {
+    use baml_bcu::mir::HeapEscapeReturn;
     use baml_compiler2_hir::{
         package::{lang_roots, package_functions},
         signature::function_signature,
     };
-    use escape::{EFFECTS, Returns};
 
     let db = make_db();
     let baml_root = lang_roots(&db)
@@ -1414,16 +1414,16 @@ fn builtin_effects_match_native_signatures() {
         stdlib_arities.insert(key, sig.params.len());
     }
 
-    for (path, effect) in EFFECTS {
+    for (path, effect) in escape::effects() {
         let arity = stdlib_arities
             .get(*path)
             .copied()
             .unwrap_or_else(|| panic!("missing {path}"));
         assert_eq!(arity, effect.arity, "{path}");
-        for &index in effect.keeps {
+        for &index in effect.effect.keeps {
             assert!(index < effect.arity, "{path}: keeps {index}");
         }
-        if let Returns::Fresh(indices) = effect.returns {
+        if let HeapEscapeReturn::Fresh(indices) = effect.effect.returns {
             for &index in indices {
                 assert!(index < effect.arity, "{path}: Fresh {index}");
             }

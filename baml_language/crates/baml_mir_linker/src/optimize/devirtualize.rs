@@ -39,18 +39,13 @@ const MAX_COPIES: usize = 8;
 /// Recursion depth guard for discharging impl generic parameter bounds.
 const MAX_BOUND_DEPTH: usize = 16;
 
-/// Lightweight per-function call layout metadata extracted before parallel
-/// mutation of `program.funcs`.
-#[derive(Clone, Debug)]
-pub(crate) struct FuncCallMeta {
-    pub(crate) layout: CallLayout,
-}
-
 /// Read-only index of `program.impl_rules` keyed by `interface: TypeDefId`.
 pub(crate) struct ImplIndex<'a> {
     by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>>,
     type_defs: &'a [(PackageIdx, LocalTypeDef)],
-    func_metas: Vec<FuncCallMeta>,
+    /// Each function's call layout, copied before `program.funcs` is
+    /// mutated in parallel.
+    func_layouts: Vec<CallLayout>,
 }
 
 /// Concrete class a receiver is statically known to hold.
@@ -71,7 +66,7 @@ impl<'a> ImplIndex<'a> {
     pub(crate) fn new(
         impl_rules: &'a [(PackageIdx, ImplRule)],
         type_defs: &'a [(PackageIdx, LocalTypeDef)],
-        func_metas: Vec<FuncCallMeta>,
+        func_layouts: Vec<CallLayout>,
     ) -> Self {
         let mut by_interface: FxHashMap<TypeDefId, Vec<&'a ImplRule>> = FxHashMap::default();
         for (_, rule) in impl_rules {
@@ -80,12 +75,12 @@ impl<'a> ImplIndex<'a> {
         Self {
             by_interface,
             type_defs,
-            func_metas,
+            func_layouts,
         }
     }
 
     pub(crate) fn func_layout(&self, id: FuncId) -> Option<&CallLayout> {
-        self.func_metas.get(id.as_usize()).map(|m| &m.layout)
+        self.func_layouts.get(id.as_usize())
     }
 
     /// Match a fully concrete class instantiation against `iface`, discharging
