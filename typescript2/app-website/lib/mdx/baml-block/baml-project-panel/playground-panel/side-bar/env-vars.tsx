@@ -1,5 +1,20 @@
 'use client';
 
+import { motion } from 'framer-motion';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
+import {
+  AlertTriangle,
+  Check,
+  Circle,
+  CircleDot,
+  Edit2,
+  Eye,
+  EyeOff,
+  PlusCircle,
+  Settings2,
+  XCircle,
+} from 'lucide-react';
+import { useState } from 'react';
 import { useToast } from '@/components/hooks/use-toast';
 import { Button } from '@/components/ui/button';
 import {
@@ -16,30 +31,16 @@ import {
   TooltipProvider,
   TooltipTrigger,
 } from '@/components/ui/tooltip';
-import { motion } from 'framer-motion';
-import { atom, useAtomValue, useSetAtom } from 'jotai';
-import {
-  AlertTriangle,
-  Check,
-  Circle,
-  CircleDot,
-  Edit2,
-  Eye,
-  EyeOff,
-  PlusCircle,
-  Settings2,
-  XCircle,
-} from 'lucide-react';
-import { useState } from 'react';
 import { envVarsAtom, requiredEnvVarsAtom } from '../../atoms';
+
 const renderedEnvVarsAtom = atom((get) => {
   const envVars = get(envVarsAtom);
   const requiredEnvVars = get(requiredEnvVarsAtom);
 
   const vars = Object.entries(envVars).map(([key, value]) => ({
     key,
-    value,
     required: requiredEnvVars.includes(key),
+    value,
   }));
 
   const missingVars = requiredEnvVars.filter((envVar) => !(envVar in envVars));
@@ -47,8 +48,8 @@ const renderedEnvVarsAtom = atom((get) => {
   vars.push(
     ...missingVars.map((envVar) => ({
       key: envVar,
-      value: undefined,
       required: true,
+      value: undefined,
     })),
   );
 
@@ -82,13 +83,13 @@ export default function EnvVars() {
       setEnvVars((prev) => ({ ...prev, [key]: editValue }));
       setEditingKey(null);
       toast({
-        title: 'Environment variable updated',
         description: `${key} has been successfully updated.`,
+        title: 'Environment variable updated',
       });
     } catch (error) {
       toast({
-        title: 'Error',
         description: 'Failed to update environment variable.',
+        title: 'Error',
         variant: 'destructive',
       });
     }
@@ -97,16 +98,16 @@ export default function EnvVars() {
   const handleAddNew = () => {
     if (newKey.trim() === '') {
       toast({
-        title: 'Error',
         description: 'Variable name cannot be empty.',
+        title: 'Error',
         variant: 'destructive',
       });
       return;
     }
     if (envVars.some((v) => v.key === newKey)) {
       toast({
-        title: 'Error',
         description: 'Variable already exists.',
+        title: 'Error',
         variant: 'destructive',
       });
       return;
@@ -114,8 +115,8 @@ export default function EnvVars() {
     setEnvVars((prev) => ({ ...prev, [newKey]: '' }));
     setNewKey('');
     toast({
-      title: 'New variable added',
       description: `${newKey} has been added to the environment variables.`,
+      title: 'New variable added',
     });
   };
 
@@ -129,24 +130,24 @@ export default function EnvVars() {
         <div className="text-center text-muted-foreground">
           <p>Set your own API Keys here.</p>
           <a
-            href="https://docs.boundaryml.com/ref/llm-client-providers/openai-generic"
-            target="_blank"
-            rel="noopener noreferrer"
             className="text-blue-500 hover:underline"
+            href="https://github.com/BoundaryML/baml/blob/canary/README.v0.md#switch-from-100s-of-models-in-a-couple-lines"
+            rel="noopener noreferrer"
+            target="_blank"
           >
-            See supported LLMs
+            See BAML v0 providers
           </a>
         </div>
         <div className="space-y-1">
           {envVars.map(({ key, value, required }, index) => (
-            <TooltipProvider key={key} delayDuration={300}>
+            <TooltipProvider delayDuration={300} key={key}>
               <Tooltip>
                 <TooltipTrigger asChild>
                   <motion.div
-                    initial={{ opacity: 0, y: 5 }}
                     animate={{ opacity: 1, y: 0 }}
-                    transition={{ delay: index * 0.1 }}
                     className="group relative flex items-center gap-2 rounded-sm px-1 py-0.5 transition-colors hover:bg-muted/50"
+                    initial={{ opacity: 0, y: 5 }}
+                    transition={{ delay: index * 0.1 }}
                   >
                     <div className="relative flex w-fit items-center gap-2">
                       <div className="flex items-center gap-2 group-hover:invisible">
@@ -164,8 +165,6 @@ export default function EnvVars() {
 
                       <div className="absolute left-0 hidden items-center gap-2 group-hover:flex">
                         <Button
-                          variant="ghost"
-                          size="sm"
                           className="h-4 w-4 p-0"
                           onClick={(e) => {
                             e.preventDefault();
@@ -175,17 +174,19 @@ export default function EnvVars() {
                               return newVars;
                             });
                           }}
+                          size="sm"
+                          variant="ghost"
                         >
                           <XCircle className="h-4 w-4 text-muted-foreground hover:text-destructive" />
                         </Button>
                         <Button
-                          variant="ghost"
-                          size="sm"
                           className="h-4 w-4 p-0"
                           onClick={(e) => {
                             e.preventDefault();
                             handleEdit(key, value);
                           }}
+                          size="sm"
+                          variant="ghost"
                         >
                           <Edit2 className="h-4 w-4 text-muted-foreground hover:text-primary" />
                         </Button>
@@ -197,7 +198,7 @@ export default function EnvVars() {
                     </code>
                   </motion.div>
                 </TooltipTrigger>
-                <TooltipContent side="right" className="text-xs">
+                <TooltipContent className="text-xs" side="right">
                   {value !== undefined && value !== ''
                     ? 'Click to edit'
                     : 'Variable needs to be set'}
@@ -208,12 +209,12 @@ export default function EnvVars() {
         </div>
         <div className="mt-4 flex items-center space-x-2">
           <Input
-            value={newKey}
+            className="h-8 text-xs"
             onChange={(e) => setNewKey(e.target.value)}
             placeholder="Var name"
-            className="h-8 text-xs"
+            value={newKey}
           />
-          <Button size="sm" variant={'outline'} onClick={handleAddNew}>
+          <Button onClick={handleAddNew} size="sm" variant={'outline'}>
             <PlusCircle className="mr-2 h-4 w-4" />
             Add
           </Button>
@@ -221,8 +222,8 @@ export default function EnvVars() {
       </div>
 
       <Dialog
-        open={editingKey !== null}
         onOpenChange={(open) => !open && setEditingKey(null)}
+        open={editingKey !== null}
       >
         <DialogContent className="sm:max-w-[425px]">
           <DialogHeader>
@@ -232,17 +233,17 @@ export default function EnvVars() {
           </DialogHeader>
           <div className="relative">
             <Input
+              className="pr-8"
+              onChange={(e) => setEditValue(e.target.value)}
               type={showPassword ? 'text' : 'password'}
               value={editValue}
-              onChange={(e) => setEditValue(e.target.value)}
-              className="pr-8"
             />
             <Button
-              type="button"
-              variant="ghost"
-              size="sm"
               className="absolute right-0 top-0 h-full px-3"
               onClick={() => setShowPassword(!showPassword)}
+              size="sm"
+              type="button"
+              variant="ghost"
             >
               {showPassword ? (
                 <EyeOff className="h-4 w-4" />
@@ -253,19 +254,19 @@ export default function EnvVars() {
           </div>
           <DialogFooter>
             <Button
+              onClick={() => setEditingKey(null)}
               type="button"
               variant="ghost"
-              onClick={() => setEditingKey(null)}
             >
               Cancel
             </Button>
             <Button
-              type="submit"
               onClick={() => {
                 if (editingKey) {
                   void handleSave(editingKey);
                 }
               }}
+              type="submit"
             >
               Save
             </Button>

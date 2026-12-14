@@ -530,10 +530,6 @@ impl InitArgs {
             client_type_str
         ));
 
-        ui_context.add_completion_message(
-            "📚 Follow instructions at https://docs.boundaryml.com/ref/overview to get started!",
-        );
-
         // Finish UI
         ui_context.finish()?;
 

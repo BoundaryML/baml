@@ -20,6 +20,11 @@ use baml_bcu::{
         MirFunctionKind, Operand, Place, RealizedTy, RuntimeInterface, RuntimeTy, Rvalue,
         Statement, StatementKind, SyntheticKind, Terminator, TyTemplate, TypeTest,
         inline_scope_chain,
+        memory::{
+            for_each_statement_template, for_each_statement_template_mut,
+            for_each_terminator_template, for_each_terminator_template_mut,
+            walk_statement_type_slots, walk_terminator_type_slots,
+        },
     },
 };
 use baml_type::RuntimeFunctionParamTy;
@@ -29,11 +34,8 @@ use rustc_hash::FxHashMap;
 use super::{
     count_local_defs, count_local_uses, defines,
     devirtualize::{self, ImplIndex},
-    for_each_place_in_statement, for_each_place_in_terminator, for_each_statement_template,
-    for_each_statement_template_mut, for_each_terminator_template,
-    for_each_terminator_template_mut, normalize_runtime_union, rewrite_block_ids_in_terminator,
-    rewrite_locals_in_statement, rewrite_locals_in_terminator, walk_statement_type_slots,
-    walk_terminator_type_slots,
+    for_each_place_in_statement, for_each_place_in_terminator, normalize_runtime_union,
+    rewrite_block_ids_in_terminator, rewrite_locals_in_statement, rewrite_locals_in_terminator,
 };
 use crate::types::{LinkedPackage, PackageIdx, PackageKind};
 

@@ -98,6 +98,14 @@ Execution options:
 
           [possible values: tiered, immediate, off]
 
+Build options:
+      --native
+          Compile and run tests natively via Cranelift (AOT) instead of the VM
+
+      --allow-todo
+          Continue building native Rust extensions even when fresh `todo!()` scaffolds were just
+          written (requires `--native`)
+
 Shutdown options:
       --shutdown-timeout <DURATION>
           Wait at most this long at exit for in-flight calls and background futures.
