@@ -20,11 +20,11 @@
 
 mod bind;
 mod hash_hook;
-mod memory;
 mod optimize;
 mod order;
-mod reducible;
 mod relocate;
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod types;
 mod validate;
 
