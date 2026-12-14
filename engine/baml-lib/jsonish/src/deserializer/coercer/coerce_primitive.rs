@@ -261,8 +261,15 @@ fn float_from_maybe_fraction(value: &str) -> Option<f64> {
 }
 
 fn float_from_comma_separated(value: &str) -> Option<f64> {
-    let re = Regex::new(r"([-+]?)\$?(?:\d+(?:,\d+)*(?:\.\d+)?|\d+\.\d+|\d+|\.\d+)(?:e[-+]?\d+)?")
-        .unwrap();
+    // A comma counts as a thousands separator only between well-formed digit
+    // groups: groups of three (`1,234,567`) or the Indian lakh/crore grouping
+    // (`1,23,456`). Anything else (`1,5`, `3,14`, `[1,2]`) is a decimal comma or
+    // a list, so its digits are separate matches and the input is ambiguous
+    // rather than one big number.
+    let re = Regex::new(
+        r"([-+]?)\$?(?:(?:\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d+)?|\d+\.\d+|\d+|\.\d+)(?:e[-+]?\d+)?",
+    )
+    .unwrap();
     let matches: Vec<_> = re.find_iter(value).collect();
 
     if matches.len() != 1 {
@@ -412,7 +419,7 @@ mod tests {
         let test_cases = vec![
             // European Formats
             // Valid German format (comma as decimal separator)
-            ("3,14", Some(314.0)),
+            ("3,14", None),
             ("1.234,56", None),
             ("1.234.567,89", None),
             ("€1.234,56", None),

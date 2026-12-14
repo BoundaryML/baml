@@ -254,6 +254,43 @@ test_deserializer!(
 
 test_deserializer!(test_float_1, "1/5", baml_ty!(float), baml_db! {}, 0.2);
 
+// A comma between digits is a thousands separator only when it starts a group
+// of three digits (`12,111`) or the Indian lakh grouping (`1,23,456`). `1,5` is
+// a decimal comma or two numbers; reading it as `15` is ten times off.
+test_failing_deserializer!(
+    test_float_decimal_comma_is_not_thousands,
+    r#"{"weight": "2,5 kg"}"#,
+    baml_ty!(Item),
+    baml_db! {
+        class Item {
+            weight: float,
+        }
+    }
+);
+
+test_failing_deserializer!(
+    test_int_decimal_comma_is_not_thousands,
+    r#"{"count": "1,5"}"#,
+    baml_ty!(Item),
+    baml_db! {
+        class Item {
+            count: int,
+        }
+    }
+);
+
+test_deserializer!(
+    test_float_comma_indian_grouping,
+    r#"{"price": "Rs. 1,23,456.50"}"#,
+    baml_ty!(Item),
+    baml_db! {
+        class Item {
+            price: float,
+        }
+    },
+    {"price": 123_456.5}
+);
+
 // --- Array tests ---
 
 test_deserializer!(

@@ -122,6 +122,43 @@ test_deserializer!(
 
 test_deserializer!(test_float_1, EMPTY_FILE, "1/5", TypeIR::float(), 0.2);
 
+// A comma between digits is a thousands separator only when it starts a group
+// of three digits (`12,111`) or the Indian lakh grouping (`1,23,456`). `1,5` is
+// a decimal comma or two numbers; reading it as `15` is ten times off.
+test_failing_deserializer!(
+    test_float_decimal_comma_is_not_thousands,
+    r#"
+    class Item {
+        weight float
+    }
+    "#,
+    r#"{"weight": "2,5 kg"}"#,
+    TypeIR::class("Item")
+);
+
+test_failing_deserializer!(
+    test_int_decimal_comma_is_not_thousands,
+    r#"
+    class Item {
+        count int
+    }
+    "#,
+    r#"{"count": "1,5"}"#,
+    TypeIR::class("Item")
+);
+
+test_deserializer!(
+    test_float_comma_indian_grouping,
+    r#"
+    class Item {
+        price float
+    }
+    "#,
+    r#"{"price": "Rs. 1,23,456.50"}"#,
+    TypeIR::class("Item"),
+    {"price": 123_456.5}
+);
+
 test_deserializer!(
     test_array,
     EMPTY_FILE,
