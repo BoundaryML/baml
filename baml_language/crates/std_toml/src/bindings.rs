@@ -183,6 +183,9 @@ pub mod toml {
         }
     }
 }
+pub mod url {
+    pub use ::std_common_bindings::url::{Domain, Error, ErrorKind, Ipv4, Ipv6, Origin, Url};
+}
 pub mod ws {
     pub use ::std_common_bindings::ws::{CloseEvent, WebSocket};
 }

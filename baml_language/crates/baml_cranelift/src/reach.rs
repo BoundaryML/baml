@@ -544,6 +544,8 @@ enum Bep092Dispatch<'a> {
     NotBep092,
     /// Lowered directly by Cranelift as a native intrinsic (`reflect.call_any`).
     NativeIntrinsic,
+    /// `reflect._render_cause`, lowered directly to resumable `baml_rt_value_to_string_start`.
+    ReflectRenderCause,
     /// BEP-092 C-ABI symbol exported directly by `bex2_runtime`.
     RuntimeBuiltin,
     /// BEP-092 C-ABI symbol exported by a separate `lib<crate>.a` archive.
@@ -569,6 +571,9 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
         _ if reflect_free(&["call_any"]) && crate_name.flatten().is_none() => {
             Bep092Dispatch::NativeIntrinsic
         }
+        _ if reflect_free(&["_render_cause"]) && crate_name.flatten().is_none() => {
+            Bep092Dispatch::ReflectRenderCause
+        }
         (_, None) | (PackageKind::Language(_), Some(Some("baml_runtime"))) => {
             Bep092Dispatch::NotBep092
         }
@@ -576,7 +581,7 @@ fn classify_builtin(program: &LinkedMirProgram, fid: FuncId) -> Bep092Dispatch<'
             Bep092Dispatch::ExternalCrate(name.unwrap_or(DEFAULT_CRATE))
         }
         (PackageKind::Language(_), Some(Some(name))) => Bep092Dispatch::ExternalCrate(name),
-        _ if reflect_free(&["signature", "_render_cause"]) => Bep092Dispatch::RuntimeBuiltin,
+        _ if reflect_free(&["signature"]) => Bep092Dispatch::RuntimeBuiltin,
         _ if is_reflect
             && matches!(&lf.key, FuncKey::Method { class, name } if {
                 let td = &program.type_def(*class).1;
@@ -628,6 +633,8 @@ pub(crate) struct Bep092RustFnSpec {
 pub(crate) enum BuiltinCallee {
     /// `reflect.call_any`, lowered natively by `lower_reflect_call_any`.
     NativeIntrinsic,
+    /// `reflect._render_cause`, lowered natively to resumable `baml_rt_value_to_string_start`.
+    ReflectRenderCause,
     /// A BEP-092 `rust function` with a C symbol.
     Rust(Bep092RustFnSpec),
     /// A BEP-092 `rust function` whose key has no C symbol (an impl or
@@ -1236,6 +1243,7 @@ impl<'a> ReachState<'a> {
                 BuiltinCallee::Unimplemented(unimplemented_symbol(lf).to_owned())
             }
             Bep092Dispatch::NativeIntrinsic => BuiltinCallee::NativeIntrinsic,
+            Bep092Dispatch::ReflectRenderCause => BuiltinCallee::ReflectRenderCause,
             Bep092Dispatch::RuntimeBuiltin | Bep092Dispatch::ExternalCrate(_) => {
                 resolve_bep092_rust_fn_spec(program, fid)
                     .map_or(BuiltinCallee::UnmappedRust, BuiltinCallee::Rust)
@@ -1247,7 +1255,7 @@ impl<'a> ReachState<'a> {
                 self.register_raw_bytes(unimplemented_symbol(lf).as_bytes());
                 return;
             }
-            Bep092Dispatch::NativeIntrinsic => {
+            Bep092Dispatch::NativeIntrinsic | Bep092Dispatch::ReflectRenderCause => {
                 // Only a `rust function` declaration's signature is
                 // registered; a `builtin function` one's is not.
                 if rust.is_some() {
@@ -1434,6 +1442,7 @@ impl<'a> ReachState<'a> {
             "std_ws" => |ns, name| ns == ["ws"] || (ns == ["time"] && name == "Duration"),
             "std_fs" => |ns, _| ns == ["fs"],
             "std_sap" => |ns, _| ns == ["sap"],
+            "std_url" => |ns, _| ns == ["url"],
             "std_json" => return self.enqueue_json_errors(),
             _ => return,
         };

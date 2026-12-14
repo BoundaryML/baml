@@ -803,7 +803,9 @@ pub unsafe extern "C" fn reflect_render_cause(
 ) -> *mut c_void {
     let w = unsafe { &mut *worker };
     let val = unsafe { arg_at(argv, 0) };
-    let rendered = unsafe { format_value_to_string(w, val) }.unwrap_or_else(|| "null".to_owned());
+    let rendered = unsafe { format_value_to_string(w, val) }
+        .or_else(|| unsafe { crate::ops::format_value_fast(w, val, true) }.ok())
+        .unwrap_or_else(|| "null".to_owned());
     let s = w.alloc_string_val(&rendered);
     w.ext.async_fast_result = s;
     std::ptr::null_mut()

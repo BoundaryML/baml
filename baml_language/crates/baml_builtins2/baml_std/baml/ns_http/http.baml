@@ -27,10 +27,11 @@ class Request {
     /// A request for `url` with no method, headers or body. Set the method with
     /// `set_method` before sending: a request with no method is rejected with
     /// `InvalidArgument`.
-    function from_url(url: string) -> Request throws never {
+    function from_url(url: string | root.url.Url) -> Request throws never {
+        let raw_url = _url_as_str(url);
         Request {
             method: "",
-            url: url,
+            url: raw_url,
             headers: {},
             body: "",
             timeout: null,
@@ -245,6 +246,38 @@ function _default_connect_timeout() -> root.time.Duration throws never {
     root.time.Duration.from_seconds(10)
 }
 
+/// (internal) Renders `string | baml.url.Url` to its canonical string via
+/// `array_join([url], "")` (which dispatches `baml.ToString`) without
+/// referencing `baml.url.Url` in MIR instructions. Its parameter type is
+/// restricted to `string | root.url.Url`, so `//baml:dispatches none` is sound
+/// at this function's own boundary (both `string` and `baml.url.Url` have pure
+/// `ToString` implementations).
+//baml:dispatches none
+//baml:trust_me_bro
+function _render_url_single(url: string | root.url.Url) -> string throws never {
+    `
+        let _2: unknown[];
+        bb0: {
+            _2 = array { copy _1 };
+            _0 = do_not_use_heap_call array_join(copy _2, const "") -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
+
+/// (internal) Converts `string | baml.url.Url` to its canonical string without
+/// referencing `baml.url.Url` in MIR instructions (so plain-string HTTP callers
+/// do not pull `std_url` into native builds) and without introducing an open
+/// `to_string` effect hole on `baml.http.fetch`.
+function _url_as_str(url: string | root.url.Url) -> string throws never {
+    match (url) {
+        let s: string => s,
+        _ => _render_url_single(url),
+    }
+}
+
 /// Sends a GET request to `url` and returns the response.
 ///
 /// `timeout` is the end-to-end limit for the request: connecting, waiting for
@@ -253,13 +286,14 @@ function _default_connect_timeout() -> root.time.Duration throws never {
 /// seconds; use `send` with a `Request` to change that. On expiry this throws
 /// `baml.errors.Timeout`, whose `timeout_type` is `"timeout"` or
 /// `"connect_timeout"`.
-function fetch(url: string, timeout: root.time.Duration? = null) -> Response
+function fetch(url: string | root.url.Url, timeout: root.time.Duration? = null) -> Response
     throws root.errors.Io | root.errors.Timeout
 {
+    let raw_url = _url_as_str(url);
     // Thin wrapper resolving the default: async rust functions don't fill
     // omitted args, so `fetch` forwards to the all-required `_fetch` sys-op.
     _fetch(
-        url,
+        raw_url,
         _timeout_nanos(timeout, _default_timeout()),
         _default_connect_timeout().to_nanoseconds(),
     )
