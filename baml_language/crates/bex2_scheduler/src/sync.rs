@@ -1877,11 +1877,8 @@ struct ChannelWaiterInner {
     status: ChannelWaitStatus,
     slot: Value,
     task: Option<(*mut BexTask, u32)>,
-    /// Monotonic deadline in ns (`0` or `u64::MAX` = no deadline).
     deadline_ns: u64,
-    /// Whether the parked wait is shielded from cancellation.
     shielded: bool,
-    /// Intrusive FIFO doubly-linked queue pointers (non-null / `in_queue == true` iff queued).
     prev: *const ChannelWaiter,
     next: *const ChannelWaiter,
     in_queue: bool,
@@ -1889,84 +1886,23 @@ struct ChannelWaiterInner {
 
 /// One parked sender or receiver waiting on a [`ChannelInner`].
 ///
-/// All mutable fields inside `inner` are synchronized strictly by the owning
-/// `ChannelInner::state` lock (and traced in-place during Stop-The-World GC).
+/// Mutable fields inside `inner` are synchronized by the owning `ChannelInner::state`
+/// lock (and traced in-place during Stop-The-World GC).
 pub struct ChannelWaiter {
     pub is_send: bool,
-    /// Mirrors `status != Waiting` (`SeqCst`) for lock-free Dekker re-checks on park/re-park.
+    /// Mirrors `status != Waiting` (`SeqCst`) for lock-free Dekker re-checks.
     done: AtomicBool,
     #[cfg(debug_assertions)]
     owner_channel: usize,
     inner: UnsafeCell<ChannelWaiterInner>,
 }
 
-// SAFETY: `inner` is mutated exclusively under the owning `ChannelInner::state` mutex
-// (and traced during Stop-The-World GC); `done` is atomic.
+// SAFETY: `inner` is synchronized by `ChannelInner::state` (and STW GC); `done` is atomic.
 unsafe impl Send for ChannelWaiter {}
-// SAFETY: Concurrent access is synchronized by `ChannelInner::state` and `done`.
 unsafe impl Sync for ChannelWaiter {}
 
 impl ChannelWaiter {
-    fn new(
-        owner_channel: usize,
-        is_send: bool,
-        slot: Value,
-        task: *mut BexTask,
-        task_gen: u32,
-        deadline_ns: u64,
-        shielded: bool,
-    ) -> Self {
-        let _ = owner_channel;
-        Self {
-            is_send,
-            done: AtomicBool::new(false),
-            #[cfg(debug_assertions)]
-            owner_channel,
-            inner: UnsafeCell::new(ChannelWaiterInner {
-                status: ChannelWaitStatus::Waiting,
-                slot,
-                task: Some((task, task_gen)),
-                deadline_ns,
-                shielded,
-                prev: ptr::null(),
-                next: ptr::null(),
-                in_queue: false,
-            }),
-        }
-    }
-
-    /// Resets an exclusively-owned pooled [`ChannelWaiter`] for reuse (zero heap alloc).
-    #[inline]
-    #[allow(clippy::too_many_arguments)]
-    fn reset(
-        &mut self,
-        owner_channel: usize,
-        is_send: bool,
-        slot: Value,
-        task: *mut BexTask,
-        task_gen: u32,
-        deadline_ns: u64,
-        shielded: bool,
-    ) {
-        let _ = owner_channel;
-        self.is_send = is_send;
-        *self.done.get_mut() = false;
-        #[cfg(debug_assertions)]
-        {
-            self.owner_channel = owner_channel;
-        }
-        let d = self.inner.get_mut();
-        debug_assert!(!d.in_queue, "pooled ChannelWaiter must not be queued");
-        d.status = ChannelWaitStatus::Waiting;
-        d.slot = slot;
-        d.task = Some((task, task_gen));
-        d.deadline_ns = deadline_ns;
-        d.shielded = shielded;
-        d.prev = ptr::null();
-        d.next = ptr::null();
-    }
-
-    /// Acquires a [`ChannelWaiter`] from `cached` when exclusively owned (`Arc::get_mut`),
+    /// Acquires a pooled [`ChannelWaiter`] when exclusively owned (`Arc::get_mut`),
     /// falling back to a fresh `Arc::new` allocation otherwise.
     #[inline]
     #[allow(clippy::too_many_arguments)]
@@ -1980,32 +1916,42 @@ impl ChannelWaiter {
         deadline_ns: u64,
         shielded: bool,
     ) -> Arc<Self> {
+        let _ = owner_channel;
+        let fresh = ChannelWaiterInner {
+            status: ChannelWaitStatus::Waiting,
+            slot,
+            task: Some((task, task_gen)),
+            deadline_ns,
+            shielded,
+            prev: ptr::null(),
+            next: ptr::null(),
+            in_queue: false,
+        };
         if let Some(mut w) = cached.take()
             && let Some(w_mut) = Arc::get_mut(&mut w)
         {
-            w_mut.reset(
-                owner_channel,
-                is_send,
-                slot,
-                task,
-                task_gen,
-                deadline_ns,
-                shielded,
+            debug_assert!(
+                !w_mut.inner.get_mut().in_queue,
+                "pooled waiter still queued"
             );
+            w_mut.is_send = is_send;
+            *w_mut.done.get_mut() = false;
+            #[cfg(debug_assertions)]
+            {
+                w_mut.owner_channel = owner_channel;
+            }
+            *w_mut.inner.get_mut() = fresh;
             return w;
         }
-        Arc::new(Self::new(
-            owner_channel,
+        Arc::new(Self {
             is_send,
-            slot,
-            task,
-            task_gen,
-            deadline_ns,
-            shielded,
-        ))
+            done: AtomicBool::new(false),
+            #[cfg(debug_assertions)]
+            owner_channel,
+            inner: UnsafeCell::new(fresh),
+        })
     }
 
-    /// Returns `true` if this waiter has transitioned out of [`ChannelWaitStatus::Waiting`].
     #[inline]
     pub fn is_done(&self) -> bool {
         self.done.load(Ordering::SeqCst)
@@ -2014,8 +1960,7 @@ impl ChannelWaiter {
     #[inline]
     #[allow(clippy::mut_from_ref)]
     unsafe fn data_mut(&self) -> &mut ChannelWaiterInner {
-        // SAFETY: Caller holds the owning `ChannelInner::state` mutex (or STW GC,
-        // or sole consumer after `done` Release/SeqCst).
+        // SAFETY: Caller holds owning `ChannelInner::state` (or STW GC, or sole consumer post-`done`).
         unsafe { &mut *self.inner.get() }
     }
 
@@ -2034,17 +1979,13 @@ impl ChannelWaiter {
     /// Must only be called during STW GC while all mutators are paused.
     #[inline]
     pub unsafe fn visit_gc_slot(&self, visitor: &mut dyn RootVisitor) {
-        // SAFETY: STW GC holds exclusive world ownership; no mutator holds `ChannelInner::state`.
         let d = unsafe { &mut *self.inner.get() };
         unsafe { visitor.visit_value(&raw mut d.slot, false) };
     }
 }
 
 /// Intrusive FIFO doubly-linked waiter queue with $O(1)$ push, pop, and middle unlink.
-///
-/// Every queued node owns one strong `Arc<ChannelWaiter>` reference transferred via
-/// `Arc::into_raw` on push and reclaimed via `Arc::from_raw` on pop/unlink/drop.
-/// Synchronized exclusively by the owning `ChannelInner::state` lock.
+/// Each queued node owns one strong `Arc<ChannelWaiter>` transferred via `Arc::into_raw`.
 struct WaiterQueue {
     head: *const ChannelWaiter,
     tail: *const ChannelWaiter,
@@ -2061,15 +2002,8 @@ impl WaiterQueue {
     }
 
     #[inline]
-    const fn len(&self) -> usize {
-        self.len
-    }
-
-    #[inline]
     fn push_back(&mut self, waiter: Arc<ChannelWaiter>) {
         let raw = Arc::into_raw(waiter);
-        // SAFETY: Owning `ChannelInner::state` lock is held; `raw` is exclusively
-        // being linked into this queue and is not already queued.
         unsafe {
             let d = (*raw).data_mut();
             debug_assert!(!d.in_queue, "ChannelWaiter pushed while already queued");
@@ -2087,43 +2021,13 @@ impl WaiterQueue {
     }
 
     #[inline]
-    fn pop_front(&mut self) -> Option<Arc<ChannelWaiter>> {
-        let raw = self.head;
-        if raw.is_null() {
-            return None;
-        }
-        // SAFETY: `raw` is the live head node owned by this queue under `state` lock.
-        unsafe {
-            let d = (*raw).data_mut();
-            let next = d.next;
-            d.prev = ptr::null();
-            d.next = ptr::null();
-            d.in_queue = false;
-            self.head = next;
-            if next.is_null() {
-                self.tail = ptr::null();
-            } else {
-                (*next).data_mut().prev = ptr::null();
-            }
-            self.len -= 1;
-            Some(Arc::from_raw(raw))
-        }
-    }
-
-    /// Unlinks `waiter` from this queue in $O(1)$ time, dropping the queue's
-    /// `Arc` reference if it was queued.
-    #[inline]
-    fn unlink(&mut self, waiter: &ChannelWaiter) -> bool {
-        let raw = ptr::from_ref(waiter);
-        // SAFETY: Caller holds owning `ChannelInner::state` lock and guarantees
-        // `waiter` belongs to this channel (so `in_queue` implies membership in `self`).
+    fn unlink_raw(&mut self, raw: *const ChannelWaiter) -> Option<Arc<ChannelWaiter>> {
         unsafe {
             let d = (*raw).data_mut();
             if !d.in_queue {
-                return false;
+                return None;
             }
-            let prev = d.prev;
-            let next = d.next;
+            let (prev, next) = (d.prev, d.next);
             d.prev = ptr::null();
             d.next = ptr::null();
             d.in_queue = false;
@@ -2138,20 +2042,26 @@ impl WaiterQueue {
                 (*next).data_mut().prev = prev;
             }
             self.len -= 1;
-            drop(Arc::from_raw(raw));
-            true
+            Some(Arc::from_raw(raw))
         }
     }
 
-    /// Iterates every queued waiter during Stop-The-World GC.
-    ///
-    /// # Safety
-    /// Must only be called during STW GC while all mutators are paused.
+    #[inline]
+    fn pop_front(&mut self) -> Option<Arc<ChannelWaiter>> {
+        (!self.head.is_null())
+            .then(|| self.unlink_raw(self.head))
+            .flatten()
+    }
+
+    #[inline]
+    fn unlink(&mut self, waiter: &ChannelWaiter) {
+        let _ = self.unlink_raw(ptr::from_ref(waiter));
+    }
+
     #[inline]
     unsafe fn for_each_stw(&self, mut f: impl FnMut(&ChannelWaiter)) {
         let mut cur = self.head;
         while !cur.is_null() {
-            // SAFETY: STW GC holds exclusive world ownership and `cur` is a live queued node.
             let w = unsafe { &*cur };
             f(w);
             cur = unsafe { (*w.inner.get()).next };
@@ -2172,100 +2082,65 @@ struct ChannelState {
     recv_waiters: WaiterQueue,
 }
 
-// SAFETY: `ChannelState` is accessed exclusively under `ChannelInner::state` mutex
-// (and traced during STW GC).
 unsafe impl Send for ChannelState {}
 
-/// Outcome of a non-blocking [`ChannelInner::try_send`].
+/// Outcome of a non-blocking [`ChannelInner::try_send`] (or `begin_send_wait` fast path).
+#[derive(Debug)]
 pub enum TrySendOutcome {
-    /// Sent immediately; optionally wake a parked receiver `(task, gen)`.
     Sent {
         wake: Option<(*mut BexTask, u32)>,
         stored_in_channel: bool,
     },
-    /// Channel is closed.
     Closed,
-    /// Channel buffer is full (or rendezvous with no waiting receiver).
     Full,
 }
 
-/// Outcome of a non-blocking [`ChannelInner::try_recv`].
+/// Outcome of a non-blocking [`ChannelInner::try_recv`] (or `begin_recv_wait` fast path).
+#[derive(Debug)]
 pub enum TryRecvOutcome {
-    /// Received `value`; optionally wake a parked sender `(task, gen)` and report
-    /// any `Value` moved from a parked sender into `buf` (for Nursery dirty tracking).
     Received {
         value: Value,
         wake: Option<(*mut BexTask, u32)>,
         refilled_val: Option<Value>,
     },
-    /// Channel is closed and drained empty.
     Closed,
-    /// Channel is open and empty (and no waiting sender).
     Empty,
-}
-
-/// Outcome of [`ChannelInner::begin_send_wait`].
-pub(crate) enum BeginSendResult {
-    Sent {
-        wake: Option<(*mut BexTask, u32)>,
-        stored_in_channel: bool,
-    },
-    Closed,
-    Parked(Arc<ChannelWaiter>),
-}
-
-/// Outcome of [`ChannelInner::begin_recv_wait`].
-pub(crate) enum BeginRecvResult {
-    Received {
-        value: Value,
-        wake: Option<(*mut BexTask, u32)>,
-        refilled_val: Option<Value>,
-    },
-    Closed,
-    Parked(Arc<ChannelWaiter>),
 }
 
 /// Outcome of [`ChannelInner::poll_or_withdraw_waiter`] in `resolve_active_wait`.
 pub(crate) enum WaiterPollResult {
-    /// Operation completed atomically (`value` is `Value::NULL` for senders).
     Completed { value: Value },
-    /// Channel was closed (and drained for receivers).
     Closed,
-    /// Waiter's deadline elapsed before any handoff committed.
     TimedOut,
-    /// Waiter's task was cancelled before any handoff committed.
     Cancelled,
-    /// Still queued and waiting (spurious wakeup — caller must re-park).
     StillWaiting,
 }
 
-/// Shared backing state for `baml.sync.Channel<T>`.
-///
-/// Supports bounded (`Some(n)` with `n >= 1`), rendezvous (`Some(0)`), and
-/// unbounded (`None`) FIFO MPMC channels with cooperative backpressure,
-/// cancellation checkpoints, timeouts, and full generational GC tracing.
+/// Shared backing state for `baml.sync.Channel<T>` (bounded, rendezvous, or unbounded FIFO).
 pub struct ChannelInner {
-    /// `None` = unbounded, `Some(0)` = rendezvous, `Some(n)` = bounded FIFO.
     pub capacity: Option<usize>,
     state: FastMutex<ChannelState>,
-    /// Generational Minor-GC dirty countdown (`0` = clean, `1` = scanned once,
-    /// `2` = freshly pushed Nursery reference).
+    /// Generational Minor-GC dirty countdown (`0` = clean, `1` = scanned once, `2` = fresh Nursery ref).
     pub gc_nursery_dirty: AtomicU8,
 }
 
-// SAFETY: Interior mutable state is guarded by `state` lock and atomic `gc_nursery_dirty`.
 unsafe impl Send for ChannelInner {}
-// SAFETY: Concurrent access is synchronized by `state` lock and atomic `gc_nursery_dirty`.
 unsafe impl Sync for ChannelInner {}
 
+#[inline]
+fn deadline_has_elapsed(deadline_ns: u64, cached_now: &mut Option<u64>) -> bool {
+    deadline_ns != 0
+        && deadline_ns != u64::MAX
+        && *cached_now.get_or_insert_with(monotonic_now_ns) >= deadline_ns
+}
+
 impl ChannelInner {
-    /// Creates a bounded (`capacity >= 1`) or rendezvous (`capacity == 0`) channel.
-    pub fn bounded(capacity: usize) -> Arc<Self> {
+    fn new_inner(capacity: Option<usize>) -> Arc<Self> {
         Arc::new(Self {
-            capacity: Some(capacity),
+            capacity,
             state: FastMutex::new(ChannelState {
                 closed: false,
-                buf: VecDeque::with_capacity(capacity.min(64)),
+                buf: VecDeque::with_capacity(capacity.map_or(0, |c| c.min(64))),
                 send_waiters: WaiterQueue::new(),
                 recv_waiters: WaiterQueue::new(),
             }),
@@ -2273,18 +2148,14 @@ impl ChannelInner {
         })
     }
 
+    /// Creates a bounded (`capacity >= 1`) or rendezvous (`capacity == 0`) channel.
+    pub fn bounded(capacity: usize) -> Arc<Self> {
+        Self::new_inner(Some(capacity))
+    }
+
     /// Creates an unbounded FIFO channel.
     pub fn unbounded() -> Arc<Self> {
-        Arc::new(Self {
-            capacity: None,
-            state: FastMutex::new(ChannelState {
-                closed: false,
-                buf: VecDeque::new(),
-                send_waiters: WaiterQueue::new(),
-                recv_waiters: WaiterQueue::new(),
-            }),
-            gc_nursery_dirty: AtomicU8::new(0),
-        })
+        Self::new_inner(None)
     }
 
     #[inline]
@@ -2307,24 +2178,18 @@ impl ChannelInner {
         self.state.lock().closed
     }
 
-    /// Returns the number of senders currently queued in `send_waiters` (useful for tests/diagnostics).
     #[inline]
     pub fn send_waiter_count(&self) -> usize {
-        self.state.lock().send_waiters.len()
+        self.state.lock().send_waiters.len
     }
 
-    /// Returns the number of receivers currently queued in `recv_waiters` (useful for tests/diagnostics).
     #[inline]
     pub fn recv_waiter_count(&self) -> usize {
-        self.state.lock().recv_waiters.len()
+        self.state.lock().recv_waiters.len
     }
 
-    /// Pops the next live, non-expired, non-cancelled waiter from `queue`.
-    ///
-    /// Any waiter whose deadline has already elapsed or whose task has already
-    /// been cancelled (when unshielded) is transitioned to `TimedOut` / `Cancelled`
-    /// without transferring a value, and its task is appended to `skipped_wakes`
-    /// so it wakes promptly.
+    /// Pops the next live, non-expired, non-cancelled waiter from `queue`,
+    /// transitioning skipped waiters to `Cancelled`/`TimedOut` and appending them to `skipped_wakes`.
     fn pop_live_waiter(
         queue: &mut WaiterQueue,
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
@@ -2335,38 +2200,40 @@ impl ChannelInner {
             if d.status != ChannelWaitStatus::Waiting {
                 continue;
             }
-            // Check cancellation before committing a handoff.
-            if !d.shielded
-                && let Some((task_ptr, expected_gen)) = d.task
-                && !task_ptr.is_null()
-            {
-                // SAFETY: `task_ptr` points to a non-moving slab-allocated `BexTask`.
-                let task_cancelled = unsafe {
-                    (*task_ptr).generation(Ordering::Acquire) == expected_gen
-                        && (*task_ptr).is_cancelled()
-                };
-                if task_cancelled {
-                    d.slot = Value::NULL;
-                    if let Some(t) = unsafe { w.finish_status(ChannelWaitStatus::Cancelled) } {
-                        skipped_wakes.push(t);
-                    }
-                    continue;
+            let skip_status = if !d.shielded
+                && let Some((tp, task_gen)) = d.task
+                && !tp.is_null()
+                && unsafe {
+                    (*tp).generation(Ordering::Acquire) == task_gen && (*tp).is_cancelled()
+                } {
+                Some(ChannelWaitStatus::Cancelled)
+            } else if deadline_has_elapsed(d.deadline_ns, &mut cached_now) {
+                Some(ChannelWaitStatus::TimedOut)
+            } else {
+                None
+            };
+            if let Some(st) = skip_status {
+                d.slot = Value::NULL;
+                if let Some(t) = unsafe { w.finish_status(st) } {
+                    skipped_wakes.push(t);
                 }
-            }
-            // Check deadline at handoff commit time (lazily reading the monotonic clock).
-            if d.deadline_ns != 0 && d.deadline_ns != u64::MAX {
-                let now = *cached_now.get_or_insert_with(monotonic_now_ns);
-                if now >= d.deadline_ns {
-                    d.slot = Value::NULL;
-                    if let Some(t) = unsafe { w.finish_status(ChannelWaitStatus::TimedOut) } {
-                        skipped_wakes.push(t);
-                    }
-                    continue;
-                }
+                continue;
             }
             return Some(w);
         }
         None
+    }
+
+    fn close_queue(queue: &mut WaiterQueue, to_wake: &mut Vec<(*mut BexTask, u32)>) {
+        while let Some(w) = queue.pop_front() {
+            let d = unsafe { w.data_mut() };
+            if d.status == ChannelWaitStatus::Waiting {
+                d.slot = Value::NULL;
+                if let Some(t) = unsafe { w.finish_status(ChannelWaitStatus::Closed) } {
+                    to_wake.push(t);
+                }
+            }
+        }
     }
 
     fn try_send_locked(
@@ -2400,28 +2267,31 @@ impl ChannelInner {
         st: &mut ChannelState,
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
     ) -> TryRecvOutcome {
+        let take_sender = |sw: Arc<ChannelWaiter>| -> (Value, Option<(*mut BexTask, u32)>) {
+            let v = std::mem::replace(&mut unsafe { sw.data_mut() }.slot, Value::NULL);
+            let wake = unsafe { sw.finish_status(ChannelWaitStatus::Completed) };
+            (v, wake)
+        };
         if let Some(val) = st.buf.pop_front() {
-            if let Some(sw) = Self::pop_live_waiter(&mut st.send_waiters, skipped_wakes) {
-                let sent_val = std::mem::replace(&mut unsafe { sw.data_mut() }.slot, Value::NULL);
-                let wake = unsafe { sw.finish_status(ChannelWaitStatus::Completed) };
-                st.buf.push_back(sent_val);
-                return TryRecvOutcome::Received {
-                    value: val,
-                    wake,
-                    refilled_val: Some(sent_val),
+            let (wake, refilled_val) =
+                match Self::pop_live_waiter(&mut st.send_waiters, skipped_wakes) {
+                    Some(sw) => {
+                        let (sent_val, wake) = take_sender(sw);
+                        st.buf.push_back(sent_val);
+                        (wake, Some(sent_val))
+                    }
+                    None => (None, None),
                 };
-            }
             return TryRecvOutcome::Received {
                 value: val,
-                wake: None,
-                refilled_val: None,
+                wake,
+                refilled_val,
             };
         }
         if let Some(sw) = Self::pop_live_waiter(&mut st.send_waiters, skipped_wakes) {
-            let sent_val = std::mem::replace(&mut unsafe { sw.data_mut() }.slot, Value::NULL);
-            let wake = unsafe { sw.finish_status(ChannelWaitStatus::Completed) };
+            let (value, wake) = take_sender(sw);
             return TryRecvOutcome::Received {
-                value: sent_val,
+                value,
                 wake,
                 refilled_val: None,
             };
@@ -2433,10 +2303,7 @@ impl ChannelInner {
         }
     }
 
-    /// Non-blocking send: hands directly to a live waiting receiver, or pushes into `buf`
-    /// if capacity permits, else returns `Closed` or `Full`.
-    ///
-    /// Any expired/cancelled waiters skipped during matching are appended to `skipped_wakes`.
+    /// Non-blocking send; any expired/cancelled waiters skipped are appended to `skipped_wakes`.
     #[inline]
     pub fn try_send(
         &self,
@@ -2447,18 +2314,14 @@ impl ChannelInner {
         self.try_send_locked(&mut st, val, skipped_wakes)
     }
 
-    /// Non-blocking receive: pops from `buf` (and refills from a live waiting sender if any),
-    /// or pairs directly with a live waiting rendezvous sender, else returns `Closed` or `Empty`.
-    ///
-    /// Any expired/cancelled waiters skipped during matching are appended to `skipped_wakes`.
+    /// Non-blocking receive; any expired/cancelled waiters skipped are appended to `skipped_wakes`.
     #[inline]
     pub fn try_recv(&self, skipped_wakes: &mut Vec<(*mut BexTask, u32)>) -> TryRecvOutcome {
         let mut st = self.state.lock();
         Self::try_recv_locked(&mut st, skipped_wakes)
     }
 
-    /// Idempotently closes the channel, waking all parked senders (and rendezvous offers)
-    /// and all parked receivers (if `buf` is empty) with `ChannelClosed`.
+    /// Idempotently closes the channel, waking parked senders and (if drained) parked receivers.
     pub fn close(&self) -> Vec<(*mut BexTask, u32)> {
         let mut to_wake = Vec::new();
         let mut st = self.state.lock();
@@ -2466,30 +2329,15 @@ impl ChannelInner {
             return to_wake;
         }
         st.closed = true;
-        while let Some(sw) = st.send_waiters.pop_front() {
-            let d = unsafe { sw.data_mut() };
-            if d.status == ChannelWaitStatus::Waiting {
-                d.slot = Value::NULL;
-                if let Some(t) = unsafe { sw.finish_status(ChannelWaitStatus::Closed) } {
-                    to_wake.push(t);
-                }
-            }
-        }
+        Self::close_queue(&mut st.send_waiters, &mut to_wake);
         if st.buf.is_empty() {
-            while let Some(rw) = st.recv_waiters.pop_front() {
-                let d = unsafe { rw.data_mut() };
-                if d.status == ChannelWaitStatus::Waiting {
-                    d.slot = Value::NULL;
-                    if let Some(t) = unsafe { rw.finish_status(ChannelWaitStatus::Closed) } {
-                        to_wake.push(t);
-                    }
-                }
-            }
+            Self::close_queue(&mut st.recv_waiters, &mut to_wake);
         }
         to_wake
     }
 
-    /// Attempts immediate send or atomically queues `(task, task_gen)` as a FIFO sender waiter.
+    /// Attempts immediate send, returning `Ok(TrySendOutcome)` (`Full` only if `deadline_ns`
+    /// already elapsed) or `Err(waiter)` when atomically queued in `send_waiters`.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn begin_send_wait(
         &self,
@@ -2500,18 +2348,10 @@ impl ChannelInner {
         shielded: bool,
         cached_waiter: &mut Option<Arc<ChannelWaiter>>,
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
-    ) -> BeginSendResult {
+    ) -> Result<TrySendOutcome, Arc<ChannelWaiter>> {
         let mut st = self.state.lock();
         match self.try_send_locked(&mut st, val, skipped_wakes) {
-            TrySendOutcome::Sent {
-                wake,
-                stored_in_channel,
-            } => BeginSendResult::Sent {
-                wake,
-                stored_in_channel,
-            },
-            TrySendOutcome::Closed => BeginSendResult::Closed,
-            TrySendOutcome::Full => {
+            TrySendOutcome::Full if !deadline_has_elapsed(deadline_ns, &mut None) => {
                 let waiter = ChannelWaiter::acquire_pooled(
                     cached_waiter,
                     ptr::from_ref(self) as usize,
@@ -2523,12 +2363,14 @@ impl ChannelInner {
                     shielded,
                 );
                 st.send_waiters.push_back(Arc::clone(&waiter));
-                BeginSendResult::Parked(waiter)
+                Err(waiter)
             }
+            outcome => Ok(outcome),
         }
     }
 
-    /// Attempts immediate receive or atomically queues `(task, task_gen)` as a FIFO receiver waiter.
+    /// Attempts immediate receive, returning `Ok(TryRecvOutcome)` (`Empty` only if `deadline_ns`
+    /// already elapsed) or `Err(waiter)` when atomically queued in `recv_waiters`.
     pub(crate) fn begin_recv_wait(
         &self,
         task: *mut BexTask,
@@ -2537,20 +2379,10 @@ impl ChannelInner {
         shielded: bool,
         cached_waiter: &mut Option<Arc<ChannelWaiter>>,
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
-    ) -> BeginRecvResult {
+    ) -> Result<TryRecvOutcome, Arc<ChannelWaiter>> {
         let mut st = self.state.lock();
         match Self::try_recv_locked(&mut st, skipped_wakes) {
-            TryRecvOutcome::Received {
-                value,
-                wake,
-                refilled_val,
-            } => BeginRecvResult::Received {
-                value,
-                wake,
-                refilled_val,
-            },
-            TryRecvOutcome::Closed => BeginRecvResult::Closed,
-            TryRecvOutcome::Empty => {
+            TryRecvOutcome::Empty if !deadline_has_elapsed(deadline_ns, &mut None) => {
                 let waiter = ChannelWaiter::acquire_pooled(
                     cached_waiter,
                     ptr::from_ref(self) as usize,
@@ -2562,21 +2394,39 @@ impl ChannelInner {
                     shielded,
                 );
                 st.recv_waiters.push_back(Arc::clone(&waiter));
-                BeginRecvResult::Parked(waiter)
+                Err(waiter)
             }
+            outcome => Ok(outcome),
         }
     }
 
+    #[inline]
+    fn resolve_terminal_status(
+        waiter: &ChannelWaiter,
+        d: &mut ChannelWaiterInner,
+    ) -> Option<WaiterPollResult> {
+        Some(match d.status {
+            ChannelWaitStatus::Completed => WaiterPollResult::Completed {
+                value: if waiter.is_send {
+                    Value::NULL
+                } else {
+                    std::mem::replace(&mut d.slot, Value::NULL)
+                },
+            },
+            ChannelWaitStatus::Closed => WaiterPollResult::Closed,
+            ChannelWaitStatus::TimedOut => WaiterPollResult::TimedOut,
+            ChannelWaitStatus::Cancelled => WaiterPollResult::Cancelled,
+            ChannelWaitStatus::Waiting => return None,
+        })
+    }
+
     /// Resolves a woken waiter in `resolve_active_wait`, committing already-completed
-    /// handoffs atomically (so timeouts/cancellations never lose items, never reverse
-    /// FIFO order, and never resurrect items in a closed drained channel) and unlinking
-    /// still-waiting waiters in $O(1)$ time.
+    /// handoffs atomically and unlinking still-waiting waiters in $O(1)$ time.
     ///
     /// # Safety
     /// - `waiter` must have been created by [`Self::begin_send_wait`] or
     ///   [`Self::begin_recv_wait`] on this exact `ChannelInner` (`self`).
-    /// - Only the single owning task (exclusively holding `ActiveWait::ChannelWait`)
-    ///   may call this method on `waiter`.
+    /// - Only the single owning task may call this method on `waiter`.
     pub(crate) unsafe fn poll_or_withdraw_waiter(
         &self,
         waiter: &Arc<ChannelWaiter>,
@@ -2590,73 +2440,41 @@ impl ChannelInner {
             "ChannelWaiter resolved against wrong ChannelInner"
         );
 
-        // Lock-free fast path: once `waiter.is_done()` (`SeqCst` load) observes `true`,
-        // the channel has already popped `waiter` from its waiter queue, finished writing
-        // `d.status` and `d.slot`, and will never touch `waiter.inner` again.
-        // Because every committed `Completed` handoff resolves atomically (and deadlines
-        // + cancellation are checked at commit time in `pop_live_waiter`), this fast
-        // path is valid even when `cancelled` or `timed_out` is also observed.
+        // Lock-free fast path once `done` (`SeqCst`) is published.
         if waiter.is_done() {
-            // SAFETY: Single owning consumer reads/clears `inner` after `done` SeqCst.
             let d = unsafe { waiter.data_mut() };
-            return match d.status {
-                ChannelWaitStatus::Completed => {
-                    let value = if waiter.is_send {
-                        Value::NULL
-                    } else {
-                        std::mem::replace(&mut d.slot, Value::NULL)
-                    };
-                    WaiterPollResult::Completed { value }
-                }
-                ChannelWaitStatus::Closed => WaiterPollResult::Closed,
-                ChannelWaitStatus::TimedOut => WaiterPollResult::TimedOut,
-                ChannelWaitStatus::Cancelled => WaiterPollResult::Cancelled,
-                ChannelWaitStatus::Waiting => WaiterPollResult::StillWaiting,
-            };
+            return Self::resolve_terminal_status(waiter, d)
+                .unwrap_or(WaiterPollResult::StillWaiting);
         }
 
         let mut st = self.state.lock();
         let d = unsafe { waiter.data_mut() };
-        match d.status {
-            ChannelWaitStatus::Completed => {
-                let value = if waiter.is_send {
-                    Value::NULL
-                } else {
-                    std::mem::replace(&mut d.slot, Value::NULL)
-                };
-                WaiterPollResult::Completed { value }
-            }
-            ChannelWaitStatus::Closed => WaiterPollResult::Closed,
-            ChannelWaitStatus::TimedOut => WaiterPollResult::TimedOut,
-            ChannelWaitStatus::Cancelled => WaiterPollResult::Cancelled,
-            ChannelWaitStatus::Waiting => {
-                if !cancelled && !timed_out {
-                    return WaiterPollResult::StillWaiting;
-                }
-                if waiter.is_send {
-                    st.send_waiters.unlink(waiter);
-                } else {
-                    st.recv_waiters.unlink(waiter);
-                }
-                d.slot = Value::NULL;
-                let next_status = if cancelled {
-                    ChannelWaitStatus::Cancelled
-                } else {
-                    ChannelWaitStatus::TimedOut
-                };
-                let _ = unsafe { waiter.finish_status(next_status) };
-                if cancelled {
-                    WaiterPollResult::Cancelled
-                } else {
-                    WaiterPollResult::TimedOut
-                }
-            }
+        if let Some(res) = Self::resolve_terminal_status(waiter, d) {
+            return res;
+        }
+        if !cancelled && !timed_out {
+            return WaiterPollResult::StillWaiting;
+        }
+        if waiter.is_send {
+            st.send_waiters.unlink(waiter);
+        } else {
+            st.recv_waiters.unlink(waiter);
+        }
+        d.slot = Value::NULL;
+        let next_status = if cancelled {
+            ChannelWaitStatus::Cancelled
+        } else {
+            ChannelWaitStatus::TimedOut
+        };
+        let _ = unsafe { waiter.finish_status(next_status) };
+        if cancelled {
+            WaiterPollResult::Cancelled
+        } else {
+            WaiterPollResult::TimedOut
         }
     }
 
-    /// Traces a single [`ChannelWaiter`]'s `slot` during Stop-The-World GC
-    /// (called from `visit_single_task_roots` so even a popped waiter awaiting
-    /// `resolve_active_wait` has its `Value` forwarded/marked/fixed up).
+    /// Traces a single [`ChannelWaiter`]'s `slot` during Stop-The-World GC.
     ///
     /// # Safety
     /// Must only be called during STW GC while all mutators are paused.
@@ -2711,110 +2529,92 @@ mod channel_unit_tests {
     #[test]
     fn expired_rendezvous_sender_is_not_accepted_by_later_recv() {
         let ch = ChannelInner::bounded(0);
-        let mut cached = None;
-        let mut skipped = Vec::new();
-        // Arm a sender waiter whose deadline is already in the past (`1 ns`).
-        let BeginSendResult::Parked(sw) = ch.begin_send_wait(
-            Value::int(42),
-            ptr::null_mut(),
-            0,
-            1,
-            false,
-            &mut cached,
-            &mut skipped,
-        ) else {
-            panic!("expected rendezvous sender to park");
-        };
-        // A later `try_recv` must see the expired deadline, reject the transfer, and report `Empty`.
+        let (mut cached, mut skipped) = (None, Vec::new());
+        let future_dl = monotonic_now_ns().saturating_add(60_000_000_000);
+        // Enqueue a sender then push its deadline into the past before matching.
+        let sw = ch
+            .begin_send_wait(
+                Value::int(42),
+                ptr::null_mut(),
+                0,
+                future_dl,
+                false,
+                &mut cached,
+                &mut skipped,
+            )
+            .expect_err("expected rendezvous sender to park");
+        unsafe { sw.data_mut() }.deadline_ns = 1;
         assert!(matches!(ch.try_recv(&mut skipped), TryRecvOutcome::Empty));
         assert_eq!(ch.send_waiter_count(), 0);
-        // Resolving the sender waiter reports `TimedOut` (NOT `Completed`).
-        let res = unsafe { ch.poll_or_withdraw_waiter(&sw, false, true) };
-        assert!(matches!(res, WaiterPollResult::TimedOut));
+        assert!(matches!(
+            unsafe { ch.poll_or_withdraw_waiter(&sw, false, true) },
+            WaiterPollResult::TimedOut
+        ));
     }
 
     #[test]
     fn on_time_committed_handoff_survives_late_timeout_resume() {
         let ch = ChannelInner::unbounded();
-        let mut cached = None;
-        let mut skipped = Vec::new();
+        let (mut cached, mut skipped) = (None, Vec::new());
         let future_dl = monotonic_now_ns().saturating_add(60_000_000_000);
-        let BeginRecvResult::Parked(rw) = ch.begin_recv_wait(
-            ptr::null_mut(),
-            0,
-            future_dl,
-            false,
-            &mut cached,
-            &mut skipped,
-        ) else {
-            panic!("expected receiver to park");
-        };
-        // Sender hands off item while deadline is still in the future.
+        let rw = ch
+            .begin_recv_wait(
+                ptr::null_mut(),
+                0,
+                future_dl,
+                false,
+                &mut cached,
+                &mut skipped,
+            )
+            .expect_err("expected receiver to park");
         assert!(matches!(
             ch.try_send(Value::int(77), &mut skipped),
             TrySendOutcome::Sent { .. }
         ));
-        // Even if the receiver wakes and polls after its deadline (`timed_out = true`),
-        // the already-committed handoff must complete with `77` instead of timing out.
-        let res = unsafe { ch.poll_or_withdraw_waiter(&rw, false, true) };
-        match res {
-            WaiterPollResult::Completed { value } => assert_eq!(value.as_int(), Some(77)),
-            _ => panic!("expected committed handoff to return Completed(77)"),
-        }
+        assert!(matches!(
+            unsafe { ch.poll_or_withdraw_waiter(&rw, false, true) },
+            WaiterPollResult::Completed { value } if value.as_int() == Some(77)
+        ));
         assert!(ch.is_empty());
     }
 
     #[test]
     fn closed_and_drained_channel_never_resurrects_items_after_receiver_cancel() {
         let ch = ChannelInner::bounded(1);
-        let mut cached = None;
-        let mut skipped = Vec::new();
-        let BeginRecvResult::Parked(rw) = ch.begin_recv_wait(
-            ptr::null_mut(),
-            0,
-            u64::MAX,
-            false,
-            &mut cached,
-            &mut skipped,
-        ) else {
-            panic!("expected receiver to park");
-        };
-        // Direct handoff to parked receiver (buf remains empty).
+        let (mut cached, mut skipped) = (None, Vec::new());
+        let rw = ch
+            .begin_recv_wait(
+                ptr::null_mut(),
+                0,
+                u64::MAX,
+                false,
+                &mut cached,
+                &mut skipped,
+            )
+            .expect_err("expected receiver to park");
         assert!(matches!(
             ch.try_send(Value::int(99), &mut skipped),
             TrySendOutcome::Sent { .. }
         ));
-        // Close channel; another receiver observes Closed + drained.
         let _ = ch.close();
         assert!(matches!(ch.try_recv(&mut skipped), TryRecvOutcome::Closed));
-        // First receiver resolves with `cancelled = true`: commits atomically rather
-        // than pushing `99` back into the closed drained channel.
-        let res = unsafe { ch.poll_or_withdraw_waiter(&rw, true, false) };
-        match res {
-            WaiterPollResult::Completed { value } => assert_eq!(value.as_int(), Some(99)),
-            _ => panic!("expected committed handoff to stay Completed(99)"),
-        }
+        assert!(matches!(
+            unsafe { ch.poll_or_withdraw_waiter(&rw, true, false) },
+            WaiterPollResult::Completed { value } if value.as_int() == Some(99)
+        ));
         assert!(matches!(ch.try_recv(&mut skipped), TryRecvOutcome::Closed));
     }
 
     #[test]
     fn multiple_committed_handoffs_preserve_fifo_and_o1_middle_unlink_scales() {
-        // 1. Two parked receivers get committed handoffs [1, 2]; resolving in reverse order
-        //    never reverses FIFO or pushes items back out of order.
         let ch = ChannelInner::unbounded();
-        let mut c1 = None;
-        let mut c2 = None;
-        let mut skipped = Vec::new();
-        let BeginRecvResult::Parked(rw1) =
-            ch.begin_recv_wait(ptr::null_mut(), 0, u64::MAX, false, &mut c1, &mut skipped)
-        else {
-            panic!("rw1 should park");
-        };
-        let BeginRecvResult::Parked(rw2) =
-            ch.begin_recv_wait(ptr::null_mut(), 0, u64::MAX, false, &mut c2, &mut skipped)
-        else {
-            panic!("rw2 should park");
-        };
+        let (mut c1, mut c2, mut skipped) = (None, None, Vec::new());
+        let rw1 = ch
+            .begin_recv_wait(ptr::null_mut(), 0, u64::MAX, false, &mut c1, &mut skipped)
+            .expect_err("rw1 should park");
+        let rw2 = ch
+            .begin_recv_wait(ptr::null_mut(), 0, u64::MAX, false, &mut c2, &mut skipped)
+            .expect_err("rw2 should park");
         assert!(matches!(
             ch.try_send(Value::int(1), &mut skipped),
             TrySendOutcome::Sent { .. }
@@ -2823,55 +2623,47 @@ mod channel_unit_tests {
             ch.try_send(Value::int(2), &mut skipped),
             TrySendOutcome::Sent { .. }
         ));
-        // Resolve rw2 first, then rw1, both with cancelled = true.
-        match unsafe { ch.poll_or_withdraw_waiter(&rw2, true, false) } {
-            WaiterPollResult::Completed { value } => assert_eq!(value.as_int(), Some(2)),
-            _ => panic!("expected rw2 Completed(2)"),
-        }
-        match unsafe { ch.poll_or_withdraw_waiter(&rw1, true, false) } {
-            WaiterPollResult::Completed { value } => assert_eq!(value.as_int(), Some(1)),
-            _ => panic!("expected rw1 Completed(1)"),
-        }
+        assert!(matches!(
+            unsafe { ch.poll_or_withdraw_waiter(&rw2, true, false) },
+            WaiterPollResult::Completed { value } if value.as_int() == Some(2)
+        ));
+        assert!(matches!(
+            unsafe { ch.poll_or_withdraw_waiter(&rw1, true, false) },
+            WaiterPollResult::Completed { value } if value.as_int() == Some(1)
+        ));
         assert!(ch.is_empty());
 
-        // 2. O(1) intrusive WaiterQueue unlink of 500 middle/even waiters preserves exact FIFO
-        //    order of the remaining 500 odd waiters and releases every queue Arc reference.
         let rch = ChannelInner::bounded(0);
-        let mut waiters = Vec::with_capacity(1000);
-        for i in 0..1000i64 {
-            let mut c = None;
-            let BeginSendResult::Parked(sw) = rch.begin_send_wait(
-                Value::int(i),
-                ptr::null_mut(),
-                0,
-                u64::MAX,
-                false,
-                &mut c,
-                &mut skipped,
-            ) else {
-                panic!("sender {i} should park");
-            };
-            waiters.push(sw);
-        }
+        let waiters: Vec<_> = (0..1000i64)
+            .map(|i| {
+                rch.begin_send_wait(
+                    Value::int(i),
+                    ptr::null_mut(),
+                    0,
+                    u64::MAX,
+                    false,
+                    &mut None,
+                    &mut skipped,
+                )
+                .expect_err("sender should park")
+            })
+            .collect();
         assert_eq!(rch.send_waiter_count(), 1000);
-        // Unlink all even waiters via timeout withdrawal.
         for (i, sw) in waiters.iter().enumerate() {
             if i % 2 == 0 {
-                let res = unsafe { rch.poll_or_withdraw_waiter(sw, false, true) };
-                assert!(matches!(res, WaiterPollResult::TimedOut));
-                // Queue dropped its Arc ref; only `waiters[i]` holds a strong ref now.
+                assert!(matches!(
+                    unsafe { rch.poll_or_withdraw_waiter(sw, false, true) },
+                    WaiterPollResult::TimedOut
+                ));
                 assert_eq!(Arc::strong_count(sw), 1);
             }
         }
         assert_eq!(rch.send_waiter_count(), 500);
-        // Remaining odd waiters must drain in strict FIFO order: 1, 3, 5, ..., 999.
         for expected in (1..1000i64).step_by(2) {
-            match rch.try_recv(&mut skipped) {
-                TryRecvOutcome::Received { value, .. } => {
-                    assert_eq!(value.as_int(), Some(expected));
-                }
-                _ => panic!("expected odd item {expected}"),
-            }
+            assert!(matches!(
+                rch.try_recv(&mut skipped),
+                TryRecvOutcome::Received { value, .. } if value.as_int() == Some(expected)
+            ));
         }
         assert_eq!(rch.send_waiter_count(), 0);
     }

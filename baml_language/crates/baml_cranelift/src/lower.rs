@@ -5672,6 +5672,61 @@ impl<'a> FuncLowerer<'a, '_> {
         merge_res
     }
 
+    /// Emits `park_bb` for both `channel_send` (`send_val = Some(v)`) and
+    /// `channel_recv*` (`send_val = None`), routing Windows x86-64 cleanly to
+    /// `baml_rt_channel_wait_unsupported` instead of the aborting stub.
+    #[allow(clippy::too_many_arguments)]
+    fn emit_channel_park_block(
+        &mut self,
+        ch: GcVal,
+        send_val: Option<GcVal>,
+        deadline: ir::Value,
+        unwind: Option<ValidUnwindTarget>,
+        park_bb: ir::Block,
+        merge_bb: ir::Block,
+        recv_err_bb: Option<ir::Block>,
+    ) {
+        self.builder.switch_to_block(park_bb);
+        self.builder.seal_block(park_bb);
+        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
+            self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
+            let null_res = self.null_val();
+            self.builder
+                .ins()
+                .jump(merge_bb, &[null_res.as_block_arg()]);
+            return;
+        }
+        let is_send = i64::from(send_val.is_some());
+        let arg_val = send_val.unwrap_or_else(|| self.null_val());
+        let flags_val = is_send | (i64::from(self.current_block_shielded) << 1);
+        let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
+        let slow_res = self.call_rt_checked(
+            |r| &r.channel_wait,
+            &[
+                RtArg::Val(arg_val),
+                RtArg::Payload(ch),
+                RtArg::Raw(flags_imm),
+                RtArg::Raw(deadline),
+            ],
+            unwind,
+        );
+        if let Some(err_bb) = recv_err_bb {
+            let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
+            let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
+            self.builder.ins().brif(
+                wait_ok,
+                merge_bb,
+                &[slow_res.as_block_arg()],
+                err_bb,
+                &[ir::BlockArg::Value(wait_status)],
+            );
+        } else {
+            self.builder
+                .ins()
+                .jump(merge_bb, &[slow_res.as_block_arg()]);
+        }
+    }
+
     /// Lowers suspending `channel_send(ch, val, timeout_ns)` with a zero-switch fast
     /// path and cold `PARK_OP_CHANNEL_WAIT` slow path.
     fn lower_channel_send(
@@ -5714,31 +5769,7 @@ impl<'a> FuncLowerer<'a, '_> {
             &[],
         );
 
-        self.builder.switch_to_block(park_bb);
-        self.builder.seal_block(park_bb);
-        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
-            self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
-            let null_res = self.null_val();
-            self.builder
-                .ins()
-                .jump(merge_bb, &[null_res.as_block_arg()]);
-        } else {
-            let flags_val = 1i64 | (i64::from(self.current_block_shielded) << 1);
-            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-            let slow_res = self.call_rt_checked(
-                |r| &r.channel_wait,
-                &[
-                    RtArg::Val(v),
-                    RtArg::Payload(ch),
-                    RtArg::Raw(flags_imm),
-                    RtArg::Raw(deadline),
-                ],
-                unwind,
-            );
-            self.builder
-                .ins()
-                .jump(merge_bb, &[slow_res.as_block_arg()]);
-        }
+        self.emit_channel_park_block(ch, Some(v), deadline, unwind, park_bb, merge_bb, None);
 
         self.builder.switch_to_block(merge_bb);
         self.builder.seal_block(merge_bb);
@@ -5746,9 +5777,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Lowers suspending `channel_recv(ch)` (`timeout = None`) and
-    /// `channel_recv_timeout(ch, timeout_ns, duration)` (`timeout = Some(...)`),
-    /// returning `T` directly on success or throwing `ChannelClosed` / `Timeout`
-    /// on the cold error path.
+    /// `channel_recv_timeout(ch, timeout_ns, duration)` (`timeout = Some(...)`).
     fn lower_channel_recv(
         &mut self,
         ch: GcVal,
@@ -5810,38 +5839,7 @@ impl<'a> FuncLowerer<'a, '_> {
             inf
         };
 
-        self.builder.switch_to_block(park_bb);
-        self.builder.seal_block(park_bb);
-        if self.symbols.c_conv == cranelift_codegen::isa::CallConv::WindowsFastcall {
-            self.call_rt_checked(|r| &r.channel_wait_unsupported, &[RtArg::Mutator], unwind);
-            let null_res = self.null_val();
-            self.builder
-                .ins()
-                .jump(merge_bb, &[null_res.as_block_arg()]);
-        } else {
-            let null_v = self.null_val();
-            let flags_val = i64::from(self.current_block_shielded) << 1;
-            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-            let slow_recv = self.call_rt_checked(
-                |r| &r.channel_wait,
-                &[
-                    RtArg::Val(null_v),
-                    RtArg::Payload(ch),
-                    RtArg::Raw(flags_imm),
-                    RtArg::Raw(deadline),
-                ],
-                unwind,
-            );
-            let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
-            let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
-            self.builder.ins().brif(
-                wait_ok,
-                merge_bb,
-                &[slow_recv.as_block_arg()],
-                err_bb,
-                &[ir::BlockArg::Value(wait_status)],
-            );
-        }
+        self.emit_channel_park_block(ch, None, deadline, unwind, park_bb, merge_bb, Some(err_bb));
 
         self.builder.switch_to_block(err_bb);
         self.builder.seal_block(err_bb);

@@ -845,8 +845,25 @@ pub unsafe extern "C" fn baml_rt_channel_new(
     }
 }
 
+#[inline]
+fn wake_channel_peers(
+    w: &OSWorker,
+    wake: Option<(*mut BexTask, u32)>,
+    skipped: Vec<(*mut BexTask, u32)>,
+) {
+    if (wake.is_some() || !skipped.is_empty())
+        && let Some(sched) = Scheduler::from_worker(w)
+    {
+        if let Some((wt, wg)) = wake {
+            sched.wake_task(wt, wg);
+        }
+        for (wt, wg) in skipped {
+            sched.wake_task(wt, wg);
+        }
+    }
+}
+
 /// Non-suspending send attempt (`0` = sent, `1` = full/would-block, `2` = closed).
-/// Runs directly on the task stack without switching to `scheduler_sp` or touching `Arc` refcounts.
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
     worker: *mut OSWorker,
@@ -860,8 +877,8 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let val = value_from_parts(val_hdr, val_pay);
-    let mut skipped_wakes = Vec::new();
-    match ch.try_send(val, &mut skipped_wakes) {
+    let mut skipped = Vec::new();
+    match ch.try_send(val, &mut skipped) {
         TrySendOutcome::Sent {
             wake,
             stored_in_channel,
@@ -870,34 +887,18 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
                 // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
                 unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, val) };
             }
-            if wake.is_some() || !skipped_wakes.is_empty() {
-                if let Some(sched) = Scheduler::from_worker(w) {
-                    if let Some((wt, wg)) = wake {
-                        sched.wake_task(wt, wg);
-                    }
-                    for (wt, wg) in skipped_wakes {
-                        sched.wake_task(wt, wg);
-                    }
-                }
-            }
+            wake_channel_peers(w, wake, skipped);
             i64::from(CHANNEL_WAIT_OK)
         }
         TrySendOutcome::Full => {
-            if !skipped_wakes.is_empty()
-                && let Some(sched) = Scheduler::from_worker(w)
-            {
-                for (wt, wg) in skipped_wakes {
-                    sched.wake_task(wt, wg);
-                }
-            }
+            wake_channel_peers(w, None, skipped);
             i64::from(CHANNEL_WAIT_TIMED_OUT)
         }
         TrySendOutcome::Closed => i64::from(CHANNEL_WAIT_CLOSED),
     }
 }
 
-/// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block,
-/// `2` = closed). Runs directly on the task stack without touching `Arc` refcounts.
+/// Non-suspending receive attempt (`0` = received into `*out`, `1` = empty/would-block, `2` = closed).
 #[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
 pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
     worker: *mut OSWorker,
@@ -912,8 +913,8 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
         }
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
-    let mut skipped_wakes = Vec::new();
-    let (status, val) = match ch.try_recv(&mut skipped_wakes) {
+    let mut skipped = Vec::new();
+    let (status, val) = match ch.try_recv(&mut skipped) {
         TryRecvOutcome::Received {
             value,
             wake,
@@ -925,26 +926,11 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
                 // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
                 unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, rv) };
             }
-            if (wake.is_some() || !skipped_wakes.is_empty())
-                && let Some(sched) = Scheduler::from_worker(w)
-            {
-                if let Some((wt, wg)) = wake {
-                    sched.wake_task(wt, wg);
-                }
-                for (wt, wg) in skipped_wakes {
-                    sched.wake_task(wt, wg);
-                }
-            }
+            wake_channel_peers(w, wake, skipped);
             (CHANNEL_WAIT_OK, value)
         }
         TryRecvOutcome::Empty => {
-            if !skipped_wakes.is_empty()
-                && let Some(sched) = Scheduler::from_worker(w)
-            {
-                for (wt, wg) in skipped_wakes {
-                    sched.wake_task(wt, wg);
-                }
-            }
+            wake_channel_peers(w, None, skipped);
             (CHANNEL_WAIT_TIMED_OUT, Value::NULL)
         }
         TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL),
@@ -1047,49 +1033,32 @@ pub unsafe extern "C" fn baml_rt_channel_throw_recv_err(
 ) {
     let w = unsafe { &mut *worker };
     let duration = value_from_parts(duration_hdr, duration_pay);
+    let is_closed = status == i64::from(CHANNEL_WAIT_CLOSED) || err_cls.is_null();
+    let raw_cls = if is_closed { closed_cls } else { err_cls };
+    let Some(cls) = raw_class_ptr(raw_cls) else {
+        w.throw_panic(bex2_abi::RtPanic::Unreachable(
+            "missing channel error class metadata",
+        ));
+        return;
+    };
     let mark = w.root_mark();
-    if status == i64::from(CHANNEL_WAIT_CLOSED) || err_cls.is_null() {
-        let Some(cls) = raw_class_ptr(closed_cls) else {
-            w.pop_roots_to(mark);
-            w.throw_panic(bex2_abi::RtPanic::Unreachable(
-                "missing baml.sync.ChannelClosed class metadata",
-            ));
-            return;
-        };
-        let msg = w.alloc_string_val("channel is closed");
-        let exc = w.alloc_instance_with_fields(cls, &[msg]);
-        w.pop_roots_to(mark);
-        w.raise_exception(exc);
-    } else if duration.is_null() {
-        let Some(cls) = raw_class_ptr(err_cls) else {
-            w.pop_roots_to(mark);
-            w.throw_panic(bex2_abi::RtPanic::Unreachable(
-                "missing baml.sync.ChannelEmpty class metadata",
-            ));
-            return;
-        };
-        let msg = w.alloc_string_val("channel is empty");
-        let exc = w.alloc_instance_with_fields(cls, &[msg]);
-        w.pop_roots_to(mark);
-        w.raise_exception(exc);
+    let exc = if is_closed || duration.is_null() {
+        let msg = w.alloc_string_val(if is_closed {
+            "channel is closed"
+        } else {
+            "channel is empty"
+        });
+        w.alloc_instance_with_fields(cls, &[msg])
     } else {
-        let Some(cls) = raw_class_ptr(err_cls) else {
-            w.pop_roots_to(mark);
-            w.throw_panic(bex2_abi::RtPanic::Unreachable(
-                "missing baml.errors.Timeout class metadata",
-            ));
-            return;
-        };
         let r_dur = w.push_root(duration);
         let msg = w.alloc_string_val("channel recv timed out");
         let r_msg = w.push_root(msg);
         let tt = w.alloc_string_val("channel_recv");
-        let msg_live = w.get_root(r_msg);
-        let dur_live = w.get_root(r_dur);
-        let exc = w.alloc_instance_with_fields(cls, &[msg_live, dur_live, tt]);
-        w.pop_roots_to(mark);
-        w.raise_exception(exc);
-    }
+        let (msg_live, dur_live) = (w.get_root(r_msg), w.get_root(r_dur));
+        w.alloc_instance_with_fields(cls, &[msg_live, dur_live, tt])
+    };
+    w.pop_roots_to(mark);
+    w.raise_exception(exc);
 }
 
 /// Cold helper raised on targets without green-thread stack switching (Windows x86-64)
