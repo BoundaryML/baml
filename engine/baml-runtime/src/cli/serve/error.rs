@@ -8,8 +8,6 @@ use super::json_response::Json;
 use crate::{errors::ExposedError, internal::llm_client::LLMResponse};
 
 /// The concrete HTTP error type that we return to our users if something goes wrong.
-/// See https://docs.boundaryml.com/get-started/debugging/exception-handling for
-/// an explanation of what each error variant is.
 ///
 /// Variant names are deliberately redundant with the name of this enum: the variant
 /// names are what we show to users, so it's important that they're self-evident.
@@ -152,8 +150,7 @@ impl IntoResponse for BamlError {
                 Ok(serde_json::Value::Object(mut v)) => {
                     v.insert(
                         "documentation_url".into(),
-                        "https://docs.boundaryml.com/get-started/debugging/exception-handling"
-                            .into(),
+                        "https://developer.boundaryml.com/baml/book/errors".into(),
                     );
                     serde_json::Value::Object(v)
                 }

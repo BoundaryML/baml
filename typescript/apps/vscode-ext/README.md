@@ -43,6 +43,6 @@ bundle exec baml-cli init
 
 ## Documentation
 
-See our [documentation](https://docs.boundaryml.com)
+See our [documentation](https://developer.boundaryml.com)
 
 For any issues, feature requests, or contributions, please reach out at contact@boundaryml.com

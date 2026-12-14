@@ -153,4 +153,4 @@ To investigate further or work around this issue:
 
 - Issue: https://github.com/BoundaryML/baml/issues/2575
 - Orchestrion docs: https://datadoghq.dev/orchestrion/docs/troubleshooting/
-- BAML docs: https://docs.boundaryml.com/
+- BAML docs: https://developer.boundaryml.com/

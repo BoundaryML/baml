@@ -28,7 +28,7 @@ export default function Home() {
           <div className="flex items-center gap-4">
             <Button asChild variant="outline">
               <a
-                href="https://docs.boundaryml.com"
+                href="https://developer.boundaryml.com"
                 target="_blank"
                 rel="noopener noreferrer"
               >
@@ -37,7 +37,7 @@ export default function Home() {
             </Button>
             <Button asChild>
               <a
-                href="https://docs.boundaryml.com/docs/examples"
+                href="https://developer.boundaryml.com/examples"
                 target="_blank"
                 rel="noopener noreferrer"
               >

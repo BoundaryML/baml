@@ -228,7 +228,7 @@ export const TopNavbar = ({
         </div>
         <div className="flex h-full">
           <Link
-            href="https://docs.boundaryml.com/guide/installation-editors/vs-code-extension"
+            href="https://developer.boundaryml.com/baml/get-started"
             className="pt-0 h-full w-fit text-zinc-400 dark:text-zinc-300 dark:hover:text-zinc-50 hover:text-zinc-600"
           >
             <div className="flex flex-row gap-x-4 items-center text-xs grayscale 2xl:text-sm hover:grayscale-0">

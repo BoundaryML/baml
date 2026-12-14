@@ -376,7 +376,7 @@ Next steps:
 
     3. Call your functions!
 
-Read the docs to learn more: https://docs.boundaryml.com/cloud
+Read the docs to learn more: https://developer.boundaryml.com/bcs
         "#
         );
 

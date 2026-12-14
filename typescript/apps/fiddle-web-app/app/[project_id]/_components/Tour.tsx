@@ -133,7 +133,7 @@ export const PostTestRunTour = () => {
         <div>
           Check out the main.py or main.ts file to see how the LLM function is
           called in Python or TypeScript. For more info, see the{' '}
-          <Link className="text-blue-600" href="https://docs.boundaryml.com">
+          <Link className="text-blue-600" href="https://developer.boundaryml.com">
             docs
           </Link>{' '}
           , or reach out on Discord.

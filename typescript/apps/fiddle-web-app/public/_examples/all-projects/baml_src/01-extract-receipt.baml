@@ -1,7 +1,7 @@
 // This is a BAML file, which extends the Jinja2 templating language to write LLM functions.
 // Run a test to see how it works!
 
-// https://docs.boundaryml.com
+// https://developer.boundaryml.com
 
 // We want the LLM to extract this info from an image receipt
 class Receipt {

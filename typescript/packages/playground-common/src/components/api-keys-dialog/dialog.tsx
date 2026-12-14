@@ -23,12 +23,12 @@ export const ApiKeysDialog: React.FC = () => {
             <p>
               Set your own API Keys here.&nbsp;
               <a
-                href="https://docs.boundaryml.com/ref/llm-client-providers/overview#fields"
+                href="https://developer.boundaryml.com/baml/packages"
                 target="_blank"
                 rel="noopener noreferrer"
                 className="text-blue-500 hover:underline"
               >
-                See supported LLMs
+                Browse BAML packages
               </a>
             </p>
           </DialogDescription>

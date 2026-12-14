@@ -129,12 +129,12 @@ export default function EnvVars() {
         <div className="text-center text-muted-foreground">
           <p>Set your own API Keys here.</p>
           <a
-            href="https://docs.boundaryml.com/ref/llm-client-providers/openai-generic"
+            href="https://developer.boundaryml.com/baml/packages"
             target="_blank"
             rel="noopener noreferrer"
             className="text-blue-500 hover:underline"
           >
-            See supported LLMs
+            Browse BAML packages
           </a>
         </div>
         <div className="space-y-1">

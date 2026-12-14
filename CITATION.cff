@@ -27,7 +27,7 @@ keywords:
 references:
   - type: software
     title: "BAML Documentation"
-    url: "https://docs.boundaryml.com"
+    url: "https://developer.boundaryml.com"
   - type: software
     title: "BAML Prompt Fiddle"
     url: "https://www.promptfiddle.com"

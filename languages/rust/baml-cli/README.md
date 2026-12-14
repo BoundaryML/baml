@@ -35,7 +35,7 @@ The binary will be available at `target/release/baml-cli`.
 baml-cli [args...]
 ```
 
-For more information, see the [BAML documentation](https://docs.boundaryml.com).
+For more information, see the [BAML documentation](https://developer.boundaryml.com).
 
 ## License
 

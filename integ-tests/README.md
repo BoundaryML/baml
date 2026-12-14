@@ -81,7 +81,7 @@ integ-tests/
 ## Prerequisites
 
 ### Required for All Languages
-- VSCode with [BAML Extension](https://docs.boundaryml.com/guide/installation-editors/vs-code-extension)
+- VSCode with [BAML Extension](https://developer.boundaryml.com/baml/get-started)
 - Rust toolchain (for building native clients)
 
 ### Language-Specific Requirements
@@ -92,7 +92,7 @@ integ-tests/
 ## Quick Start
 
 1. Install the BAML VSCode extension and CLI:
-[BAML CLI](https://docs.boundaryml.com/guide/installation-language)
+[BAML CLI](https://developer.boundaryml.com/baml/get-started)
 
 ## Getting Started
 
