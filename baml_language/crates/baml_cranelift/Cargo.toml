@@ -35,5 +35,8 @@ rustc-hash = { workspace = true }
 target-lexicon = { workspace = true }
 thiserror = { workspace = true }
 
+[dev-dependencies]
+baml_mir_linker = { workspace = true, features = [ "testing" ] }
+
 [package.metadata.ci]
 wasm_support = false

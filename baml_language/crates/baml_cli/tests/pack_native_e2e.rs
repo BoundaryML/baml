@@ -325,6 +325,41 @@ function main(name: string, times: int = 2, excited: bool = false) -> string thr
     assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "Linx3!");
 }
 
+#[test]
+fn pack_native_parameterless_main_owns_argv() {
+    let built = ensure_native_built();
+    let project = tempfile::tempdir().unwrap();
+    common::write_project(
+        project.path(),
+        r#"function main() -> string {
+    let args = baml.sys.argv();
+    args.slice(1, args.length()).join("|")
+}"#,
+    );
+    let bin = project.path().join("args");
+    let pack = baml_cli_cmd(&built.baml_cli, &["pack", "main", "--native"])
+        .current_dir(project.path())
+        .arg("-o")
+        .arg(&bin)
+        .output()
+        .unwrap();
+    assert!(pack.status.success(), "{pack:?}");
+
+    for args in [
+        &["--regexp", "two words", "file.txt"][..],
+        &["--help"],
+        &["-h"],
+        &["--json-args", "not JSON"],
+    ] {
+        let out = run_native_binary(&bin, args);
+        assert!(out.status.success(), "{out:?}");
+        assert_eq!(
+            String::from_utf8(out.stdout).unwrap().trim_end(),
+            args.join("|")
+        );
+    }
+}
+
 // ============================================================================
 // 2. Standalone `--file` mode + explicit `--runtime-lib`
 // ============================================================================
@@ -415,6 +450,11 @@ function add(a: int, b: int) -> int throws never {
 function mul(a: int, b: int) -> int throws never {
     a * b
 }
+
+function echo() -> string {
+    let args = baml.sys.argv();
+    args.slice(1, args.length()).join("|")
+}
 "#,
     );
 
@@ -430,6 +470,8 @@ function mul(a: int, b: int) -> int throws never {
             "add",
             "-f",
             "mul",
+            "-f",
+            "echo",
             "-o",
             out_bin.to_str().unwrap(),
         ],
@@ -459,6 +501,10 @@ function mul(a: int, b: int) -> int throws never {
         String::from_utf8_lossy(&mul_out.stderr)
     );
     assert_eq!(String::from_utf8_lossy(&mul_out.stdout).trim(), "42");
+
+    let echo = run_native_binary(&out_bin, &["echo", "--help"]);
+    assert!(echo.status.success(), "{echo:?}");
+    assert_eq!(String::from_utf8_lossy(&echo.stdout).trim(), "echo|--help");
 
     let help_out = run_native_binary(&out_bin, &["--help"]);
     assert!(

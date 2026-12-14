@@ -742,17 +742,15 @@ async fn process_media(
                 ));
             }
 
-            let bytes = BASE64_STANDARD.decode(&media_b64.base64).context(
-                format!(
-                    "Failed to decode '{}...' as base64 ({}); see https://docs.boundaryml.com/docs/snippets/test-cases#images",
-                    media_b64.base64.chars().take(10).collect::<String>(),
-                    if media_b64.base64.starts_with("data:") {
-                        "it looks like a data URL, not a base64 string"
-                    } else {
-                        "is it a valid base64 string?"
-                    }
-                )
-            )?;
+            let bytes = BASE64_STANDARD.decode(&media_b64.base64).context(format!(
+                "Failed to decode '{}...' as base64 ({})",
+                media_b64.base64.chars().take(10).collect::<String>(),
+                if media_b64.base64.starts_with("data:") {
+                    "it looks like a data URL, not a base64 string"
+                } else {
+                    "is it a valid base64 string?"
+                }
+            ))?;
 
             let mut mime_type = part.mime_type.clone();
 

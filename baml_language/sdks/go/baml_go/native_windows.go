@@ -372,6 +372,9 @@ func nativeRuntimeTarget() (string, error) {
 func bamlGoResultCallback(callID C.uint32_t, content *C.int8_t, length C.size_t) {
 	value, ok := pendingCalls.LoadAndDelete(uint32(callID))
 	if !ok {
+		// The caller stopped waiting (see abandonPendingCall). Nobody will
+		// decode this result, so release the handles it holds.
+		releaseAbandonedResult(C.GoBytes(unsafe.Pointer(content), C.int(length)))
 		return
 	}
 	call := value.(*pendingCall)

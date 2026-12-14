@@ -28,16 +28,16 @@ export default function Home() {
           <div className="flex items-center gap-4">
             <Button asChild variant="outline">
               <a
-                href="https://docs.boundaryml.com"
+                href="https://github.com/BoundaryML/baml/blob/canary/README.v0.md"
                 target="_blank"
                 rel="noopener noreferrer"
               >
-                Documentation
+                BAML v0 overview
               </a>
             </Button>
             <Button asChild>
               <a
-                href="https://docs.boundaryml.com/docs/examples"
+                href="https://github.com/BoundaryML/baml-examples/tree/main/nextjs-starter"
                 target="_blank"
                 rel="noopener noreferrer"
               >

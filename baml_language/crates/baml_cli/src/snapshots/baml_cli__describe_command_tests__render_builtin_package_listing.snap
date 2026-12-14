@@ -185,8 +185,8 @@ class            baml.media.Video                 <builtin>/baml/ns_media/media.
 class            baml.media.Image                 <builtin>/baml/ns_media/media.baml:782
 class            baml.net.TcpStream               <builtin>/baml/ns_net/net.baml:5
 class            baml.net.TcpListener             <builtin>/baml/ns_net/net.baml:73
-class            baml.net.UdpSocket               <builtin>/baml/ns_net/net.baml:92
-class            baml.net.Datagram                <builtin>/baml/ns_net/net.baml:143
+class            baml.net.UdpSocket               <builtin>/baml/ns_net/net.baml:98
+class            baml.net.Datagram                <builtin>/baml/ns_net/net.baml:155
 interface        baml.ops.BitAnd                  <builtin>/baml/ns_ops/bitwise.baml:42
 interface        baml.ops.BitOr                   <builtin>/baml/ns_ops/bitwise.baml:59
 interface        baml.ops.BitXor                  <builtin>/baml/ns_ops/bitwise.baml:77

@@ -103,5 +103,6 @@ pub(crate) fn alias_ctx(aliases: &std::collections::HashMap<DeclName, Ty>) -> Al
     AliasEquivCtx {
         aliases,
         lang: lang(),
+        tuple_elements: crate::unify::TupleElements::StopAtDisjoint,
     }
 }
