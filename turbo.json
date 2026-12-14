@@ -84,10 +84,6 @@
       "cache": false,
       "persistent": true
     },
-    "@baml/fern#dev": {
-      "cache": false,
-      "persistent": true
-    },
     "typecheck": {
       "dependsOn": ["^typecheck"],
       "inputs": [
