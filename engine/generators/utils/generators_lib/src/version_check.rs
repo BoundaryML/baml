@@ -58,7 +58,7 @@ pub fn check_version(
 
     if generator_version == "0.0.0" {
         let error_message = format!(
-            "A 'version' is now required in generator config. Please add 'version \"{current_version}\"' inside the generator to continue generating baml_client.\n\nMake sure your installed baml package dependency and VSCode are also version {current_version} \n\nSee https://docs.boundaryml.com/docs/calling-baml/generate-baml-client"
+            "A 'version' is now required in generator config. Please add 'version \"{current_version}\"' inside the generator to continue generating baml_client.\n\nMake sure your installed baml package dependency and VSCode are also version {current_version}."
         );
         return Some(VersionCheckError {
             msg: if !is_diagnostic {
@@ -80,34 +80,28 @@ pub fn check_version(
             runtime_version
         );
 
-        let (update_message, docs_link) = if runtime_version > gen_version {
-            (
-                match generator_type {
-                    GeneratorType::VSCode => format!(
-                        "Update the 'version' in your BAML generator config to '{runtime_version}' to match the VSCode extension version."
-                    ),
-                    GeneratorType::CLI | GeneratorType::VSCodeCLI => format!(
-                        "Update the 'version' in your BAML generator config to '{runtime_version}' to match the installed baml package version."
-                    ),
-                },
-                "https://docs.boundaryml.com/guide/development/upgrade-baml-versions",
-            )
+        let update_message = if runtime_version > gen_version {
+            match generator_type {
+                GeneratorType::VSCode => format!(
+                    "Update the 'version' in your BAML generator config to '{runtime_version}' to match the VSCode extension version."
+                ),
+                GeneratorType::CLI | GeneratorType::VSCodeCLI => format!(
+                    "Update the 'version' in your BAML generator config to '{runtime_version}' to match the installed baml package version."
+                ),
+            }
         } else if matches!(generator_language, GeneratorOutputType::OpenApi) {
-            (
-                match generator_type {
-                    GeneratorType::VSCode => {
-                        format!(
-                            "Update your VSCode extension to version '{gen_version}' to match the version in the BAML generator config, and use 'npx @boundaryml/baml@{gen_version}' to run the CLI."
-                        )
-                    }
-                    GeneratorType::VSCodeCLI | GeneratorType::CLI => {
-                        format!(
-                            "Use BAML v{gen_version} to match the version in the BAML generator config, like so: npx @boundaryml/baml@{gen_version} generate"
-                        )
-                    }
-                },
-                "https://docs.boundaryml.com/guide/development/upgrade-baml-versions",
-            )
+            match generator_type {
+                GeneratorType::VSCode => {
+                    format!(
+                        "Update your VSCode extension to version '{gen_version}' to match the version in the BAML generator config, and use 'npx @boundaryml/baml@{gen_version}' to run the CLI."
+                    )
+                }
+                GeneratorType::VSCodeCLI | GeneratorType::CLI => {
+                    format!(
+                        "Use BAML v{gen_version} to match the version in the BAML generator config, like so: npx @boundaryml/baml@{gen_version} generate"
+                    )
+                }
+            }
         } else {
             let update_instruction = match generator_language {
                 GeneratorOutputType::OpenApi => format!("use 'npx @boundaryml/baml@{gen_version}'"),
@@ -129,26 +123,21 @@ pub fn check_version(
                     format!("cargo add baml@{gen_version}")
                 }
             };
-            (
-                match generator_type {
-                    GeneratorType::VSCode => {
-                        format!(
-                            "Update your VSCode extension to version '{gen_version}' to match the version in the BAML generator config. Also update your {update_instruction}."
-                        )
-                    }
-                    GeneratorType::CLI | GeneratorType::VSCodeCLI => {
-                        format!(
-                            "Update your {update_instruction} to match the version specified in the BAML generator config."
-                        )
-                    }
-                },
-                "https://docs.boundaryml.com/guide/development/upgrade-baml-versions",
-            )
+            match generator_type {
+                GeneratorType::VSCode => {
+                    format!(
+                        "Update your VSCode extension to version '{gen_version}' to match the version in the BAML generator config. Also update your {update_instruction}."
+                    )
+                }
+                GeneratorType::CLI | GeneratorType::VSCodeCLI => {
+                    format!(
+                        "Update your {update_instruction} to match the version specified in the BAML generator config."
+                    )
+                }
+            }
         };
 
-        let mut msg = format!(
-            "{base_message} {update_message} \n\nSee {docs_link} for upgrade instructions."
-        );
+        let mut msg = format!("{base_message}{update_message}");
 
         if !is_diagnostic {
             msg = format!("⚠️⚠️⚠️ BAML GENERATION DISABLED: {msg}");

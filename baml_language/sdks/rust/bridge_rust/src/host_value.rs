@@ -1703,6 +1703,28 @@ function call_back(cb: (value: baml.host.Value) -> int, value: baml.host.Value) 
             .expect("the collection runs");
     }
 
+    /// Collect the engine's garbage until it has given back every reference
+    /// to `key`, for at most five seconds; the references still out then.
+    ///
+    /// One collection does not show it. A collection queues the references
+    /// it drops and hands the queue to the host as it ends, but every thread
+    /// that reaches a safepoint drains that one process-wide queue: the
+    /// bridge's dispatch thread does as a callback's result returns, and so
+    /// does a test running beside this one. Such a drain can take the queue
+    /// first and still be handing it over when this collection finds the
+    /// queue empty and returns.
+    fn references_after_collection(key: u64) -> Option<u64> {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            collect_garbage();
+            let out = references(key);
+            if out.is_none() || std::time::Instant::now() >= deadline {
+                return out;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+    }
+
     fn echo<R: BamlValue>(value: &HostValue) -> R {
         runtime::invoke_sync::<R, Infallible>("user.echo", |args| {
             args.value("value", value, &HostValue::baml_ty())?;
@@ -1732,8 +1754,11 @@ function call_back(cb: (value: baml.host.Value) -> int, value: baml.host.Value) 
         assert!(Arc::ptr_eq(&back.0, &sent.0));
 
         drop(held);
-        collect_garbage();
-        assert_eq!(references(key), None, "the released pin gave the key back");
+        assert_eq!(
+            references_after_collection(key),
+            None,
+            "the released pin gave the key back"
+        );
         // Sent again, the value is registered afresh.
         let again: HostValue = echo(&back);
         assert_eq!(again, sent);
@@ -1749,8 +1774,7 @@ function call_back(cb: (value: baml.host.Value) -> int, value: baml.host.Value) 
         let back: HostValue = echo(&sent);
         let key = key_of(&sent);
         assert!(Arc::ptr_eq(&back.0, &sent.0));
-        collect_garbage();
-        assert_eq!(references(key), None);
+        assert_eq!(references_after_collection(key), None);
         assert_eq!(back.downcast_ref::<u32>(), Some(&7));
     }
 
@@ -1772,8 +1796,7 @@ function call_back(cb: (value: baml.host.Value) -> int, value: baml.host.Value) 
         collect_garbage();
         assert_eq!(thrown.value().decode::<HostValue>().unwrap(), sent);
         drop(thrown);
-        collect_garbage();
-        assert_eq!(references(key), None);
+        assert_eq!(references_after_collection(key), None);
     }
 
     /// A host callback's host value argument decodes as the value sent, and
@@ -1809,7 +1832,6 @@ function call_back(cb: (value: baml.host.Value) -> int, value: baml.host.Value) 
         .expect("the callback runs");
         assert_eq!(result, 6);
         let key = key_of(&sent);
-        collect_garbage();
-        assert_eq!(references(key), None);
+        assert_eq!(references_after_collection(key), None);
     }
 }
