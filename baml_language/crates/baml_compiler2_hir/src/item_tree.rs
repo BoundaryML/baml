@@ -1,7 +1,6 @@
 //! Position-independent item storage for `compiler2_hir`.
 //!
-//! `ItemTree` stores minimal item representations keyed by name-based IDs,
-//! following the same scheme as `baml_compiler_hir::item_tree`.
+//! `ItemTree` stores minimal item representations keyed by name-based IDs.
 //! Items are indexed by name (not source position) for position-independence.
 
 pub mod builder;

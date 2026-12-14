@@ -17,11 +17,22 @@ use ::baml_native_rt::{BamlCtx, __glue};
 use ::baml_native_rt::__glue::RawVal;
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_17_h0000000000000000_0_3_gcd(
+    ctx: *mut BamlCtx,
     arg_0: i64,
     arg_1: i64,
 ) -> i64 {
     __glue::verify_abi_link();
-    <::baml_user_crate::Natives as ::baml_bindings::Rust>::gcd(arg_0, arg_1)
+    unsafe {
+        __glue::catch_bare_scalar(
+            ctx,
+            || {
+                <::baml_user_crate::Functions as ::baml_bindings::Functions>::gcd(
+                    arg_0,
+                    arg_1,
+                )
+            },
+        )
+    }
 }
 #[unsafe(no_mangle)]
 pub extern "C" fn __baml_rust_F_17_h0000000000000000_0_5_parse(
@@ -35,7 +46,7 @@ pub extern "C" fn __baml_rust_F_17_h0000000000000000_0_5_parse(
             ctx,
             out,
             || {
-                let val_0: ::baml_native_rt::SmallStr = __glue::snapshot_small_str(
+                let val_0: ::baml_native_rt::StrLease = __glue::snapshot_str_lease(
                     __glue::arg(argv, 0usize),
                 );
                 let val_1: ::baml_native_rt::BytesLease = __glue::borrow_bytes(
@@ -67,7 +78,7 @@ pub extern "C" fn __baml_rust_F_17_h0000000000000000_0_5_parse(
                 };
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::Natives as ::baml_bindings::Rust>::parse(
+                    <::baml_user_crate::Functions as ::baml_bindings::Functions>::parse(
                         &*val_0,
                         &*val_1,
                         val_2,
@@ -101,7 +112,7 @@ pub extern "C" fn __baml_rust_F_17_h0000000000000000_0_9_call_uany(
                         let val_1 = __glue::root_async(&cx, __glue::arg(argv, 1usize));
                         async move {
                             let mut cx = cx;
-                            <::baml_user_crate::Natives as ::baml_bindings::Rust>::call_any(
+                            <::baml_user_crate::Functions as ::baml_bindings::Functions>::call_any(
                                     &mut cx,
                                     val_0,
                                     val_1,
@@ -140,7 +151,7 @@ pub extern "C" fn __baml_rust_F_17_h0000000000000000_1_4_math_12_checked_uadd(
                 };
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::Natives as ::baml_bindings::math::Rust>::checked_add(
+                    <::baml_user_crate::Functions as ::baml_bindings::math::Functions>::checked_add(
                         val_0,
                         val_1,
                     )
@@ -167,7 +178,7 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_0_5_Boxed_7_replace(
                 let val_0 = __glue::root(&mut gc, __glue::arg(argv, 0usize));
                 let val_1 = __glue::root(&mut gc, __glue::arg(argv, 1usize));
                 let val_2 = __glue::root(&mut gc, __glue::arg(argv, 2usize));
-                let res = <::baml_user_crate::Natives as ::baml_bindings::Boxed::Rust>::replace(
+                let res = <::baml_user_crate::Functions as ::baml_bindings::Boxed::Methods>::replace(
                     &mut gc,
                     ty_val_0,
                     val_0,
@@ -194,7 +205,7 @@ pub extern "C" fn __baml_rust_M_17_h0000000000000000_0_5_Point_6_origin(
             || {
                 let res = {
                     let _native = __glue::NativeGuard::enter(ctx);
-                    <::baml_user_crate::Natives as ::baml_bindings::Point::Rust>::origin()
+                    <::baml_user_crate::Functions as ::baml_bindings::Point::Methods>::origin()
                 };
                 __glue::write_owned(ctx, out, res);
             },

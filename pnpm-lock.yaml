@@ -187,12 +187,6 @@ importers:
 
   engine/language_server: {}
 
-  fern:
-    devDependencies:
-      fern-api:
-        specifier: ^0.31.24
-        version: 0.31.24
-
   integ-tests/go:
     dependencies:
       '@boundaryml/baml':
@@ -9134,10 +9128,6 @@ packages:
     peerDependenciesMeta:
       picomatch:
         optional: true
-
-  fern-api@0.31.24:
-    resolution: {integrity: sha512-hO0BY0q3+//OVLALI6875Sh6OlMPRJG4HeIRjIaX4ZmMtPbsZKMoowPSKWyewwnw2uYotklIgIsZWLKoAo7C3A==}
-    hasBin: true
 
   fetch-blob@3.2.0:
     resolution: {integrity: sha512-7yAQpD2UMJzLi1Dqv7qFYnPbaPx7ZfFK6PiIxQ4PfkGPyNyl2Ugx+a/umUonmKqjhM4DnfbMvdX6otXq83soQQ==}
@@ -23548,8 +23538,6 @@ snapshots:
   fdir@6.5.0(picomatch@4.0.3):
     optionalDependencies:
       picomatch: 4.0.3
-
-  fern-api@0.31.24: {}
 
   fetch-blob@3.2.0:
     dependencies:

@@ -1,5 +1,4 @@
 client<llm> Llama3 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -12,7 +11,6 @@ client<llm> Llama3 {
 }
 
 client<llm> Mistral {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -25,7 +23,6 @@ client<llm> Mistral {
 }
 
 client<llm> Gemma2 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
@@ -38,7 +35,6 @@ client<llm> Gemma2 {
 }
 
 client<llm> Phi3 {
-  // See https://docs.boundaryml.com/docs/snippets/clients/providers/ollama
   // to learn more about how to configure this client
   //
   // Note that you should run ollama using `OLLAMA_ORIGINS='*' ollama serve`
