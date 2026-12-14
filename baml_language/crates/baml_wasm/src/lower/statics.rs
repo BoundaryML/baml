@@ -142,9 +142,10 @@ mod abi_layout {
         offset_of!(StaticRuntimeTables, variant_count);
 }
 
-use crate::{ir::FuncId, module::FinishValue};
 #[allow(clippy::wildcard_imports)]
 use abi_layout::*;
+
+use crate::{ir::FuncId, module::FinishValue};
 
 /// Addresses of the static data the lowering refers to. A table address of 0
 /// means the table is empty and absent.
