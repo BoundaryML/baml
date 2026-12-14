@@ -15,7 +15,7 @@
 //!   visible; they never make a thread a root or a path a top-level path.
 
 /// Physical layout of these tables. Change on any DDL change.
-pub const SCHEMA_VERSION: i64 = 22;
+pub const SCHEMA_VERSION: i64 = 23;
 /// Interpretation of evidence into rows. Change when reconciliation changes
 /// meaning without a DDL change; either mismatch rebuilds the index.
 pub const NORMALIZATION_VERSION: i64 = 1;
@@ -140,13 +140,13 @@ CREATE TABLE function_def (
   owner_type_key TEXT,
   parent_function_key TEXT,
   lambda_path TEXT,
-  -- btel_reader::evidence::ArgumentNames encoding; NULL = names unknown.
+  -- btel_core::reader::evidence::ArgumentNames encoding; NULL = names unknown.
   argument_names BLOB,
   -- Slot count of a recorded layout; NULL = layout unknown.
   parameter_count INTEGER,
   -- Encoded wire metadata, compared to detect conflicting definitions.
   metadata BLOB,
-  -- btel_reader::source_map::SourceMap encoding of the recorded line table.
+  -- btel_core::reader::source_map::SourceMap encoding of the recorded line table.
   -- source_map_state: NULL none recorded, 1 valid, 2 rejected as invalid.
   source_map BLOB,
   source_map_state INTEGER,
@@ -217,6 +217,9 @@ CREATE TABLE thread (
   -- as on `call`.
   usage TEXT,
   total_usage TEXT,
+  -- The baml.errors.Context of the error it ended with, from its first
+  -- completion (format minor 15); NULL when none was recorded.
+  error_cas BLOB,
   PRIMARY KEY (rec, thread_id)
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX thread_by_parent ON thread (rec, parent_id);

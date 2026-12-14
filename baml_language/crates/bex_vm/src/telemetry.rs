@@ -11,7 +11,6 @@
 )]
 
 use std::{
-    collections::HashMap,
     mem::size_of,
     sync::{
         Arc,
@@ -55,8 +54,8 @@ impl PartialEq for ThreadSpawnContext {
 use btel_settings::policy::{
     AI_DEFAULT_MODE, BYTECODE_DEFAULT_MODE, CALL_PATH_CACHE_SLOTS, NATIVE_DEFAULT_MODE,
 };
-// The resolver below uses the measured single-entry fast path.
-const _: () = assert!(CALL_PATH_CACHE_SLOTS == 1);
+// `CallPathCache` indexes its entries with the top bits of a hash.
+const _: () = assert!(CALL_PATH_CACHE_SLOTS.is_power_of_two());
 // Native instrumentation is unsupported; changing this requires a producer implementation.
 const _: () = assert!(matches!(NATIVE_DEFAULT_MODE, InvocationMode::Hidden));
 
@@ -65,8 +64,20 @@ const POLICY_CAPTURE_OUTPUT: u8 = 1 << 1;
 const POLICY_CAPTURE_ERROR: u8 = 1 << 2;
 const REENTRY: u8 = 1 << 3;
 const REQUIRES_ANNOUNCEMENT: u8 = 1 << 4;
+/// The span does not record the error it ends with by default: the call
+/// asked for no error capture (`error = false`, as `trace.empty_span` does).
+const ERROR_DECLINED: u8 = 1 << 5;
+/// The frame's function object is its own call-path identity: a plain
+/// function entered by an exact call. Its outgoing calls name it as their
+/// caller without reading the object. See `FrameTelemetry::own_identity`.
+const OWN_IDENTITY: u8 = 1 << 6;
 
 static LAST_CALL_PATH_ID: AtomicU32 = AtomicU32::new(0);
+
+/// How many invocation timings a thread buffers before it hands them to the
+/// runtime in one batch (`TelemetryState::buffer_timing`).
+#[cfg(all(not(test), not(target_arch = "wasm32")))]
+const PENDING_TIMING_RECORDS: usize = 64;
 
 fn allocate_call_path_id(last: &AtomicU32) -> CallPathId {
     // Exhaustion stays terminal even if a caller catches the panic. A wrapping
@@ -88,6 +99,82 @@ struct CallPathKey {
     edge: CallPathEdge,
 }
 
+/// Entries in `CallPathCache::callees`: a power of two, since a path's
+/// slot is the low bits of its id. A thread's recursion only ever asks for
+/// the paths on its stack, so this needs fewer entries than the key table.
+const CALL_PATH_CALLEE_SLOTS: usize = 32;
+const _: () = assert!(CALL_PATH_CALLEE_SLOTS.is_power_of_two());
+
+/// A direct-mapped cache in front of `call_paths` and `call_path_keys`. A
+/// call resolves its key with one probe, however many call sites are hot;
+/// two keys that share a slot evict each other and fall back to the map.
+/// Every entry repeats a map entry, so dropping any of them changes no
+/// call-path id, only how fast it is found. The entries hold heap pointers
+/// that a collection may move or free, so `visit_roots` clears them.
+struct CallPathCache {
+    by_key: [Option<(CallPathKey, CallPathId)>; CALL_PATH_CACHE_SLOTS],
+    /// Each path's callee, by path id, for the recursion check.
+    callees: [Option<(CallPathId, HeapPtr)>; CALL_PATH_CALLEE_SLOTS],
+}
+
+impl CallPathCache {
+    const EMPTY: Self = Self {
+        by_key: [None; CALL_PATH_CACHE_SLOTS],
+        callees: [None; CALL_PATH_CALLEE_SLOTS],
+    };
+
+    /// The `by_key` slot of `key`: a multiplicative (Fibonacci) hash of the
+    /// sum of the callee, the call site and the parent path, whose top bits
+    /// pick the slot. A sum keeps evenly spaced keys (consecutive path ids,
+    /// functions allocated one after another) evenly spaced, which this hash
+    /// spreads over distinct slots. The other two fields rarely tell hot keys
+    /// apart; the full key is compared.
+    #[inline(always)]
+    fn key_slot(key: &CallPathKey) -> usize {
+        const BITS: u32 = CALL_PATH_CACHE_SLOTS.trailing_zeros();
+        let callee = key.callee.as_ptr().addr() as u64 >> 3;
+        let hash = callee
+            .wrapping_add(u64::from(key.parent.get()).wrapping_mul(0x2545_F491))
+            .wrapping_add(u64::from(key.caller_pc) << 20)
+            .wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        // The shift leaves `BITS` bits, so the cast loses nothing, and the
+        // slot is in bounds.
+        #[allow(clippy::cast_possible_truncation, reason = "keeps the top BITS bits")]
+        let slot = hash.checked_shr(64 - BITS).unwrap_or(0) as usize;
+        slot
+    }
+
+    #[inline(always)]
+    fn callee_slot(id: CallPathId) -> usize {
+        id.get() as usize & (CALL_PATH_CALLEE_SLOTS - 1)
+    }
+
+    #[inline(always)]
+    fn get(&self, key: &CallPathKey) -> Option<CallPathId> {
+        match self.by_key[Self::key_slot(key)] {
+            Some((cached, id)) if cached == *key => Some(id),
+            _ => None,
+        }
+    }
+
+    #[inline(always)]
+    fn callee(&self, id: CallPathId) -> Option<HeapPtr> {
+        match self.callees[Self::callee_slot(id)] {
+            Some((cached, callee)) if cached == id => Some(callee),
+            _ => None,
+        }
+    }
+
+    fn insert(&mut self, key: CallPathKey, id: CallPathId) {
+        self.by_key[Self::key_slot(&key)] = Some((key, id));
+        self.insert_callee(id, key.callee);
+    }
+
+    fn insert_callee(&mut self, id: CallPathId, callee: HeapPtr) {
+        self.callees[Self::callee_slot(id)] = Some((id, callee));
+    }
+}
+
 #[repr(C)]
 #[derive(Clone, Copy, Debug)]
 pub struct FrameTelemetry {
@@ -99,6 +186,8 @@ pub struct FrameTelemetry {
     flags: u8,
     // Requests are local to this invocation. False adds no request; policy
     // requests latched at entry (and later updates) cannot be vetoed here.
+    // A false error request also declines a span's default error capture
+    // (`ERROR_DECLINED`).
     output_request: bool,
     error_request: bool,
 }
@@ -152,6 +241,30 @@ impl FrameTelemetry {
         self.flags & REENTRY != 0
     }
 
+    /// A span records the error it ends with by default
+    /// (`btel_settings::policy::SPAN_CAPTURE_ERROR`), unless its call declined
+    /// error capture. A timing invocation has no such default.
+    #[inline(always)]
+    const fn records_error_by_default(self) -> bool {
+        btel_settings::policy::SPAN_CAPTURE_ERROR && self.flags & (SPAN | ERROR_DECLINED) == SPAN
+    }
+
+    /// Whether the frame's function pointer is its call-path identity, as
+    /// `BexVm::callable_function_identity` would resolve it. Set only where
+    /// the frame was entered with a function object that carries a telemetry
+    /// id; frames never change their function object.
+    #[inline(always)]
+    pub(crate) const fn own_identity(self) -> bool {
+        self.flags & OWN_IDENTITY != 0
+    }
+
+    /// Mark the frame as running a function object that is its own
+    /// identity (see [`Self::own_identity`]).
+    #[inline(always)]
+    pub(crate) const fn set_own_identity(&mut self) {
+        self.flags |= OWN_IDENTITY;
+    }
+
     #[inline(always)]
     pub fn add_await(&mut self, elapsed: ClockDuration) {
         self.await_duration = self.await_duration.saturating_add(elapsed);
@@ -160,6 +273,7 @@ impl FrameTelemetry {
 
 pub use btel_records::{LogLevel, SpanRecord, TimingRecord};
 
+mod definitions;
 mod host;
 pub(crate) mod manual;
 mod snapshot;
@@ -182,6 +296,41 @@ pub struct ThreadTelemetry {
     running: bool,
     completed: bool,
     name: Option<btel_records::ThreadName>,
+    /// The error that escaped the thread's outermost frame, until the thread's
+    /// completion, which is written with it.
+    error: Option<btel_snapshot::Snapshot>,
+}
+
+/// The functions a thread has defined in its recording itself: those the
+/// table given at recording startup does not hold, which are the functions
+/// of packages compiled at run time. A thread defines each before its first
+/// reference to it, since another thread's definition may reach the recorder
+/// after this thread's reference. Function IDs are never reused, so the set
+/// needs no repair at collection.
+#[derive(Default)]
+pub struct LateDefinitions {
+    defined: rustc_hash::FxHashSet<FunctionId>,
+    pending: Vec<btel_types::FunctionMetadata>,
+}
+
+impl LateDefinitions {
+    /// Queue `function`'s definition unless this thread already wrote it.
+    /// `metadata` runs only for a function not yet defined.
+    pub fn define(
+        &mut self,
+        function: FunctionId,
+        metadata: impl FnOnce() -> Option<btel_types::FunctionMetadata>,
+    ) {
+        if self.defined.insert(function)
+            && let Some(metadata) = metadata()
+        {
+            self.pending.push(metadata);
+        }
+    }
+
+    fn take_pending(&mut self) -> Vec<btel_types::FunctionMetadata> {
+        std::mem::take(&mut self.pending)
+    }
 }
 
 pub struct TelemetryState {
@@ -191,13 +340,23 @@ pub struct TelemetryState {
     #[cfg(all(not(test), not(target_arch = "wasm32")))]
     pending_context_snapshot: Option<btel_snapshot::Snapshot>,
     capture_scratch: snapshot::Scratch,
+    /// While the VM unwinds an error: whether a span has recorded it yet.
+    /// Only the innermost span the error escapes records it by default; the
+    /// spans it unwinds through after that record only that they failed.
+    /// One error's context holds the whole stack trace, so recording it at
+    /// every frame of a deep unwind would cost the square of its depth.
+    unwind_recorded: Option<bool>,
     #[cfg(target_arch = "wasm32")]
     snapshots: btel_snapshot::SnapshotPool,
     auto_level: AutoTelemetryLevel,
     thread: ThreadTelemetry,
     call_paths: FxHashMap<CallPathKey, CallPathId>,
     call_path_keys: FxHashMap<CallPathId, CallPathKey>,
-    last_call_path: [Option<(CallPathKey, CallPathId)>; CALL_PATH_CACHE_SLOTS],
+    late_definitions: LateDefinitions,
+    /// Allocated by the first lookup of a path the thread already resolved,
+    /// so a thread that resolves each of its paths once (a spawned body that
+    /// makes no call) allocates nothing.
+    call_path_cache: Option<Box<CallPathCache>>,
     policies: Arc<TelemetryPolicies>,
     clock: Arc<ClockEpoch>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -207,10 +366,17 @@ pub struct TelemetryState {
     /// Model usage charged to open spans (or the thread), one entry per model,
     /// written just before the node completes. Empty without model calls.
     usage: Vec<(TelemetryId, Vec<btel_records::ModelUsage>)>,
+    /// Invocation timings not yet handed to the runtime: they go over in
+    /// batches, so a call does not look up this thread's producer for each
+    /// one. Empty outside an execution scope; see [`Self::flush_timing`].
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    pending_timing: Vec<TimingRecord>,
     #[cfg(test)]
     timing_records: Vec<TimingRecord>,
     #[cfg(test)]
     span_records: Vec<VmSpanRecord>,
+    #[cfg(test)]
+    pub(crate) span_contexts: Vec<btel_types::context::Context>,
 }
 
 impl TelemetryState {
@@ -236,6 +402,13 @@ impl TelemetryState {
         }
         options
     }
+    /// Whether `context` is the version already selected: a frame that
+    /// inherits its caller's context unchanged need not reselect it.
+    #[inline(always)]
+    pub(crate) fn has_context(&self, context: &btel_types::context::Context) -> bool {
+        context.same_version(&self.context)
+    }
+
     pub(crate) fn operation_options(
         &self,
         function: &Function,
@@ -260,11 +433,23 @@ impl TelemetryState {
             error: config.error == Some(true)
                 || policy.capture_error
                 || (is_ai && btel_settings::policy::AI_CAPTURE_ERROR),
+            error_declined: config.error == Some(false),
+            errors_withheld: !self.records_errors(),
             policy,
             live_policy: function.telemetry_function_id.map(|function_id| {
                 self.policies
                     .watch_owned(function_id, &function.telemetry_policy_id)
             }),
+        }
+    }
+
+    /// [`Self::set_context`] to `context`, cloning it only when it is not
+    /// the version already selected: calls and returns reselect the
+    /// context their frame inherited, which is almost always unchanged.
+    #[inline]
+    pub fn select_context(&mut self, context: &btel_types::context::Context) {
+        if !self.has_context(context) {
+            self.set_context(context.clone());
         }
     }
 
@@ -340,11 +525,12 @@ impl TelemetryState {
             #[cfg(all(not(test), not(target_arch = "wasm32")))]
             pending_context_snapshot: None,
             capture_scratch: snapshot::Scratch::default(),
+            unwind_recorded: None,
+            // Every capture is consumed as it is written, so at most two are
+            // alive at once: the pool needs no budget, and `capture` can
+            // rely on admission never being refused.
             #[cfg(target_arch = "wasm32")]
-            snapshots: btel_snapshot::SnapshotPool::new(
-                btel_settings::snapshot::MIN_SNAPSHOT_SLOTS,
-                btel_snapshot::Limits::default(),
-            ),
+            snapshots: btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default()),
             auto_level: policies.auto_level(),
             thread: ThreadTelemetry {
                 active_id: id,
@@ -357,20 +543,26 @@ impl TelemetryState {
                 running: false,
                 completed: false,
                 name: None,
+                error: None,
             },
             call_paths: FxHashMap::default(),
             call_path_keys: FxHashMap::default(),
-            last_call_path: [None; CALL_PATH_CACHE_SLOTS],
+            late_definitions: LateDefinitions::default(),
+            call_path_cache: None,
             policies,
             clock,
             #[cfg(not(target_arch = "wasm32"))]
             runtime,
             errors: None,
             usage: Vec::new(),
+            #[cfg(all(not(test), not(target_arch = "wasm32")))]
+            pending_timing: Vec::new(),
             #[cfg(test)]
             timing_records: Vec::new(),
             #[cfg(test)]
             span_records: Vec::new(),
+            #[cfg(test)]
+            span_contexts: Vec::new(),
         }
     }
 
@@ -384,8 +576,8 @@ impl TelemetryState {
         function: &Function,
         type_args: CallTypeArgs<'_>,
     ) -> Option<btel_snapshot::Snapshot> {
-        let mut named: Vec<(&str, &bex_vm_types::RealizedTy)> =
-            Vec::with_capacity(function.type_param_names.len());
+        let mut named: smallvec::SmallVec<[(&str, &bex_vm_types::RealizedTy); 4]> =
+            smallvec::SmallVec::with_capacity(function.type_param_names.len());
         for (name, ty) in function.type_param_names.iter().zip(type_args.iter()) {
             // A frame can bind a name twice (a lambda inside a block that
             // rebinds it); the later slot is the one its body sees.
@@ -490,6 +682,17 @@ impl TelemetryState {
         if call_path != CallPathId::ROOT {
             self.write_timing(TimingRecord::SysOpTime { call_path, elapsed });
         }
+    }
+
+    /// Run `define` against the functions this thread has defined itself,
+    /// then write the definitions it queued, so each precedes the first
+    /// record that names its function.
+    pub fn define_late<R>(&mut self, define: impl FnOnce(&mut LateDefinitions) -> R) -> R {
+        let result = define(&mut self.late_definitions);
+        for metadata in self.late_definitions.take_pending() {
+            self.write_span(SpanRecord::FunctionDefined(Box::new(metadata)));
+        }
+        result
     }
 
     /// Capture a point event without promoting its invocation to a span.
@@ -605,7 +808,9 @@ impl TelemetryState {
 
     /// End an open request's span. An errored one captures its error; where
     /// the error's text quotes one of `raw_urls` (the URLs the request went
-    /// to, as sent), the capture has the sanitized URL instead.
+    /// to, as sent), the capture has the sanitized URL instead. Without
+    /// bodies it captures only the outcome: an error can quote the response
+    /// body, as a failed `send_sse`'s does.
     ///
     /// # Safety
     /// `error` and its reachable objects must remain live under the heap permit.
@@ -618,6 +823,7 @@ impl TelemetryState {
         raw_urls: &[&str],
     ) {
         self.start_thread();
+        let error = error.filter(|_| self.policies.http_bodies());
         let error = error.and_then(|error| {
             let mut rewrites: Vec<_> = raw_urls
                 .iter()
@@ -639,6 +845,36 @@ impl TelemetryState {
         )));
     }
 
+    /// Record a native reader's terminal outcome using only owned metadata.
+    pub fn complete_network_io(
+        &mut self,
+        span: TelemetryId,
+        at: ClockInstant,
+        error: Option<&sys_types::network::NetworkError>,
+    ) {
+        self.start_thread();
+        let captured = error
+            .filter(|_| self.policies.http_bodies())
+            .and_then(|error| {
+                self.capture(snapshot::Input::Network(&network::NetworkPayload::Error {
+                    message: &error.message,
+                    timeout: error.timeout,
+                }))
+            });
+        self.write_span(SpanRecord::NetworkSpanCompletion(Box::new(
+            btel_records::NetworkCompletion {
+                span,
+                completed_at: at,
+                outcome: if error.is_some() {
+                    InvocationOutcome::Errored
+                } else {
+                    InvocationOutcome::Ok
+                },
+                error: captured,
+            },
+        )));
+    }
+
     #[inline(always)]
     pub fn active_id(&self) -> TelemetryId {
         self.thread.active_id
@@ -654,7 +890,11 @@ impl TelemetryState {
         visible_caller: Option<HeapPtr>,
         caller_pc: u32,
         callee: HeapPtr,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> ThreadSpawnContext {
         let spawn_call_path = self.resolve_call_path(
             CallPathKey {
@@ -689,7 +929,11 @@ impl TelemetryState {
         caller_pc: u32,
         caller_is_observed: bool,
         args: &[Value],
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> Option<FrameTelemetry> {
         // SAFETY: forwarded unchanged to the trace-aware entry point.
         unsafe {
@@ -725,7 +969,11 @@ impl TelemetryState {
         args: &[Value],
         trace: Option<TraceConfig>,
         type_args: CallTypeArgs<'_>,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> Option<FrameTelemetry> {
         if function.telemetry_function_id.is_none()
             || !matches!(function.kind, FunctionKind::Bytecode)
@@ -776,10 +1024,7 @@ impl TelemetryState {
         let saved_call_path = self.thread.active_call_path;
         let reentry = caller_is_observed
             && visible_caller == Some(callee)
-            && self
-                .call_path_keys
-                .get(&saved_call_path)
-                .is_some_and(|key| key.callee == callee);
+            && self.call_path_callee(saved_call_path) == Some(callee);
         let call_path = if reentry {
             saved_call_path
         } else {
@@ -799,6 +1044,9 @@ impl TelemetryState {
         let mut flags = if reentry { REENTRY } else { 0 };
         if mode == InvocationMode::Span {
             flags |= SPAN;
+            if trace.and_then(|config| config.error) == Some(false) {
+                flags |= ERROR_DECLINED;
+            }
         }
         let capture_inputs = trace.and_then(|config| config.inputs) == Some(true)
             || policy.capture_inputs
@@ -866,15 +1114,16 @@ impl TelemetryState {
         caller_pc: u32,
         caller_is_observed: bool,
         trace: Option<TraceConfig>,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> FrameTelemetry {
         let saved_call_path = self.thread.active_call_path;
         let reentry = caller_is_observed
             && visible_caller == Some(callee)
-            && self
-                .call_path_keys
-                .get(&saved_call_path)
-                .is_some_and(|key| key.callee == callee);
+            && self.call_path_callee(saved_call_path) == Some(callee);
         let call_path = if reentry {
             saved_call_path
         } else {
@@ -904,16 +1153,60 @@ impl TelemetryState {
         }
     }
 
+    /// Whether any span may record the error it ends with. An engine that keeps
+    /// HTTP bodies out of its recordings (`http_bodies = false` in
+    /// `baml.toml`) records no error value, requested or not, since an error
+    /// can quote a response body: the setting overrides the program's trace
+    /// options and function policies.
+    pub(crate) fn records_errors(&self) -> bool {
+        self.policies.http_bodies()
+    }
+
+    /// Mark the start of an unwind: until [`Self::end_unwind`], only the
+    /// first span that records the error records it by default. Returns the
+    /// enclosing unwind's state, which `end_unwind` restores.
+    pub fn begin_unwind(&mut self) -> Option<bool> {
+        self.unwind_recorded.replace(false)
+    }
+
+    pub fn end_unwind(&mut self, enclosing: Option<bool>) {
+        self.unwind_recorded = enclosing;
+    }
+
+    /// Whether this frame records the error it ends with by default: it is a
+    /// span that did not decline it, and no span closer to the throw has
+    /// recorded it during this unwind.
+    fn records_error_by_default(&self, telemetry: &FrameTelemetry) -> bool {
+        telemetry.records_error_by_default() && self.unwind_recorded != Some(true)
+    }
+
+    /// Note that a span recorded the error being unwound.
+    fn recorded_unwound_error(&mut self, outcome: InvocationOutcome, captured: bool) {
+        if captured
+            && matches!(
+                outcome,
+                InvocationOutcome::Errored | InvocationOutcome::Panicked
+            )
+            && let Some(recorded) = &mut self.unwind_recorded
+        {
+            *recorded = true;
+        }
+    }
+
     /// Whether an errored completion of this frame may capture its error:
     /// the frame is a span or has a policy (it may be promoted) and error
     /// capture is on. Lets the unwinder build the error's context only when
     /// some frame can record it.
     pub fn wants_error_capture(&self, telemetry: &FrameTelemetry, function: &Function) -> bool {
+        if !self.records_errors() {
+            return false;
+        }
         let policy_id = function.telemetry_policy_id.load();
         if !telemetry.is_span() && policy_id == btel_types::TelemetryPolicyId::NONE {
             return false;
         }
-        telemetry.error_request
+        self.records_error_by_default(telemetry)
+            || telemetry.error_request
             || telemetry.flags & POLICY_CAPTURE_ERROR != 0
             || self.policy_by_id(policy_id).capture_error
     }
@@ -951,7 +1244,7 @@ impl TelemetryState {
         let call_path = self.thread.active_call_path;
         let policy_id = function.telemetry_policy_id.load();
         if !telemetry.is_span() && policy_id == btel_types::TelemetryPolicyId::NONE {
-            self.write_timing(TimingRecord::FunctionTimingCompletion {
+            self.buffer_timing(TimingRecord::FunctionTimingCompletion {
                 call_path,
                 entered_at: telemetry.entered_at,
                 exited_at,
@@ -973,12 +1266,15 @@ impl TelemetryState {
             {
                 value
             }
-            InvocationOutcome::Errored
-            | InvocationOutcome::Cancelled
-            | InvocationOutcome::Panicked
-                if telemetry.error_request
-                    || telemetry.flags & POLICY_CAPTURE_ERROR != 0
-                    || policy.capture_error =>
+            // A cancellation is not a failure of the span's own code, and an
+            // exit or a cancel unwinds every frame with the same value: a
+            // cancelled span records only its outcome.
+            InvocationOutcome::Errored | InvocationOutcome::Panicked
+                if self.records_errors()
+                    && (telemetry.error_request
+                        || telemetry.flags & POLICY_CAPTURE_ERROR != 0
+                        || policy.capture_error
+                        || self.records_error_by_default(&telemetry)) =>
             {
                 value
             }
@@ -988,6 +1284,7 @@ impl TelemetryState {
         if telemetry.is_span() {
             let captured_value =
                 capture_value.and_then(|value| self.capture(snapshot::Input::Value(value)));
+            self.recorded_unwound_error(outcome, captured_value.is_some());
             let id = telemetry.span_id().expect("span frame owns its identity");
             self.flush_model_usage(id);
             match (
@@ -1176,6 +1473,7 @@ impl TelemetryState {
         } else if policy::promotes(policy, elapsed, outcome, self.clock.domain()) {
             let captured_value =
                 capture_value.and_then(|value| self.capture(snapshot::Input::Value(value)));
+            self.recorded_unwound_error(outcome, captured_value.is_some());
             match (outcome, telemetry.is_reentry()) {
                 (InvocationOutcome::Ok, false) => {
                     self.write_span(SpanRecord::LateFunctionSpanCompletionOk {
@@ -1267,7 +1565,7 @@ impl TelemetryState {
                 }
             }
         } else {
-            self.write_timing(TimingRecord::FunctionTimingCompletion {
+            self.buffer_timing(TimingRecord::FunctionTimingCompletion {
                 call_path,
                 entered_at: telemetry.entered_at,
                 exited_at,
@@ -1318,6 +1616,22 @@ impl TelemetryState {
         }
     }
 
+    /// Capture `error`, the value that escaped the thread's outermost frame,
+    /// for the thread's completion. The last one wins: a host can resume a
+    /// thread after an unhandled throw, and only the throw that ends it counts.
+    ///
+    /// # Safety
+    /// `error` and its reachable objects must remain live under the heap permit.
+    pub unsafe fn record_thread_error(&mut self, error: Value) {
+        // Without HTTP bodies no error is recorded: it can quote a response
+        // body, as a failed `send_sse`'s does.
+        self.thread.error = if self.records_errors() {
+            self.capture(snapshot::Input::Value(error))
+        } else {
+            None
+        };
+    }
+
     pub fn complete_thread(&mut self, outcome: InvocationOutcome) {
         if self.thread.completed {
             return;
@@ -1338,6 +1652,18 @@ impl TelemetryState {
             self.write_span(SpanRecord::ThreadSpanRunning { at: completed_at });
         }
         self.flush_model_usage(self.thread.id);
+        // A thread that ended otherwise than with the error captured for it,
+        // returning after a host resumed it or cancelled, says nothing of it.
+        let error = self.thread.error.take();
+        if matches!(
+            outcome,
+            InvocationOutcome::Errored | InvocationOutcome::Panicked
+        ) && error.is_some()
+        {
+            self.write_span(SpanRecord::ThreadSpanError {
+                captured_error: error,
+            });
+        }
         self.write_span(SpanRecord::ThreadSpanCompletion {
             id: self.thread.id,
             parent_id: self.thread.parent_id,
@@ -1389,15 +1715,55 @@ impl TelemetryState {
         )
     }
 
+    /// The callee of the call path `id`, as `call_path_keys` records it.
+    /// A recursive call asks this of the path it is already on, which the
+    /// cache usually holds: the map is read only after an eviction or a
+    /// collection.
+    #[inline(always)]
+    fn call_path_callee(&mut self, id: CallPathId) -> Option<HeapPtr> {
+        if let Some(callee) = self
+            .call_path_cache
+            .as_deref()
+            .and_then(|cache| cache.callee(id))
+        {
+            debug_assert_eq!(
+                self.call_path_keys.get(&id).map(|key| key.callee),
+                Some(callee)
+            );
+            return Some(callee);
+        }
+        self.call_path_callee_slow(id)
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn call_path_callee_slow(&mut self, id: CallPathId) -> Option<HeapPtr> {
+        let callee = self.call_path_keys.get(&id)?.callee;
+        self.call_path_cache_mut().insert_callee(id, callee);
+        Some(callee)
+    }
+
+    fn call_path_cache_mut(&mut self) -> &mut CallPathCache {
+        self.call_path_cache
+            .get_or_insert_with(|| Box::new(CallPathCache::EMPTY))
+    }
+
     #[inline(always)]
     fn resolve_call_path(
         &mut self,
         key: CallPathKey,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> CallPathId {
-        if let Some((cached_key, id)) = self.last_call_path[0]
-            && cached_key == key
+        if let Some(id) = self
+            .call_path_cache
+            .as_deref()
+            .and_then(|cache| cache.get(&key))
         {
+            debug_assert_eq!(self.call_paths.get(&key), Some(&id));
             return id;
         }
         self.resolve_call_path_slow(key, register)
@@ -1408,20 +1774,29 @@ impl TelemetryState {
     fn resolve_call_path_slow(
         &mut self,
         key: CallPathKey,
-        register: impl FnOnce(Option<HeapPtr>, HeapPtr) -> (Option<FunctionId>, FunctionId),
+        register: impl FnOnce(
+            Option<HeapPtr>,
+            HeapPtr,
+            &mut LateDefinitions,
+        ) -> (Option<FunctionId>, FunctionId),
     ) -> CallPathId {
         if let Some(id) = self.call_paths.get(&key) {
             let id = *id;
-            self.last_call_path[0] = Some((key, id));
+            self.call_path_cache_mut().insert(key, id);
             return id;
         }
         // Registration precedes publishing any definition that references it.
         // Existing paths return above without even loading a registration flag.
-        let (visible_caller, callee) = register(key.visible_caller, key.callee);
+        let (visible_caller, callee) =
+            self.define_late(|late| register(key.visible_caller, key.callee, late));
         let id = allocate_call_path_id(&LAST_CALL_PATH_ID);
         self.call_paths.insert(key, id);
         self.call_path_keys.insert(id, key);
-        self.last_call_path[0] = Some((key, id));
+        // A new path allocates no cache: a spawned body that makes no call
+        // resolves only its own path, once. The first repeat lookup does.
+        if let Some(cache) = &mut self.call_path_cache {
+            cache.insert(key, id);
+        }
         self.write_span(SpanRecord::CallPathDefined {
             call_path: id,
             parent_call_path: key.parent,
@@ -1532,10 +1907,56 @@ impl TelemetryState {
         let _ = (self, record);
     }
 
+    /// [`Self::write_timing`] for an invocation's completion, which the VM
+    /// writes on every observed return. The record waits in this state until
+    /// a batch fills or [`Self::flush_timing`] runs, so it must be written
+    /// inside an execution scope that flushes before it ends. Out of line:
+    /// completions are inlined into the dispatch loop, and code added there
+    /// shifts its register allocation.
+    #[inline(never)]
+    fn buffer_timing(&mut self, record: TimingRecord) {
+        #[cfg(all(not(test), not(target_arch = "wasm32")))]
+        {
+            if self.pending_timing.len() >= PENDING_TIMING_RECORDS {
+                self.flush_full_timing_batch();
+            }
+            self.pending_timing.push(record);
+        }
+        #[cfg(any(test, target_arch = "wasm32"))]
+        self.write_timing(record);
+    }
+
+    /// Hand the buffered invocation timings to the runtime. Call inside the
+    /// execution scope they were written in, before it ends: records still
+    /// buffered when the scope releases its producer are delivered only by
+    /// the next scope's flush.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg_attr(test, expect(clippy::unused_self, reason = "tests record unbuffered"))]
+    #[inline]
+    pub(crate) fn flush_timing(&mut self) {
+        #[cfg(not(test))]
+        if !self.pending_timing.is_empty() {
+            self.flush_full_timing_batch();
+        }
+    }
+
+    #[cfg(all(not(test), not(target_arch = "wasm32")))]
+    #[cold]
+    #[inline(never)]
+    fn flush_full_timing_batch(&mut self) {
+        self.runtime
+            .write_timing_batch(self.thread.id, &mut self.pending_timing);
+    }
+
     #[inline(always)]
     fn write_span(&mut self, record: VmSpanRecord) {
         #[cfg(test)]
-        self.span_records.push(record);
+        {
+            if record.is_context_observation() {
+                self.span_contexts.push(self.context.clone());
+            }
+            self.span_records.push(record);
+        }
         #[cfg(all(not(test), not(target_arch = "wasm32")))]
         {
             use btel_records::ContextReference;
@@ -1569,39 +1990,103 @@ impl TelemetryState {
     pub(crate) fn span_records(&self) -> &[VmSpanRecord] {
         &self.span_records
     }
+}
 
-    pub(crate) fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        for key in self.call_paths.keys() {
-            roots.extend(key.visible_caller);
-            roots.push(key.callee);
+impl ::bex_vm_types::RootHaver for TelemetryState {
+    fn visit_roots(&mut self, visitor: &mut dyn ::bex_vm_types::RootVisitor) {
+        let Self {
+            context: _,
+            #[cfg(all(not(test), not(target_arch = "wasm32")))]
+                context_snapshot: _,
+            #[cfg(all(not(test), not(target_arch = "wasm32")))]
+                pending_context_snapshot: _,
+            // Holds heap addresses only during a capture, which never spans a
+            // collection.
+            capture_scratch: _,
+            unwind_recorded: _,
+            #[cfg(target_arch = "wasm32")]
+                snapshots: _,
+            auto_level: _,
+            thread: _,
+            call_paths,
+            call_path_keys,
+            call_path_cache,
+            // Function IDs and owned metadata: no heap addresses.
+            late_definitions: _,
+            policies: _,
+            clock: _,
+            #[cfg(not(target_arch = "wasm32"))]
+                runtime: _,
+            errors: _,
+            usage: _,
+            #[cfg(all(not(test), not(target_arch = "wasm32")))]
+                pending_timing: _,
+            #[cfg(test)]
+                timing_records: _,
+            #[cfg(test)]
+                span_records: _,
+            #[cfg(test)]
+                span_contexts: _,
+        } = self;
+        // The cache is keyed by pointers the collection may move or free, and
+        // repeats the map, so it is emptied rather than forwarded.
+        if let Some(cache) = call_path_cache {
+            **cache = CallPathCache::EMPTY;
+        }
+        // The pointers are part of the map's keys, so it is rebuilt through
+        // the visitor.
+        let old_paths = std::mem::take(call_paths);
+        call_path_keys.clear();
+        if crate::hotswap::any_queued() {
+            // A call path only needs its functions to tell paths apart, so once
+            // a swap exists it must not keep them alive: every replaced swap
+            // would stay in memory for the life of the VM.
+            for (mut key, id) in old_paths {
+                if key.visit_weak(visitor) {
+                    call_paths.insert(key, id);
+                    call_path_keys.insert(id, key);
+                }
+            }
+            return;
+        }
+        for (mut key, id) in old_paths {
+            key.visit_roots(visitor);
+            call_paths.insert(key, id);
+            call_path_keys.insert(id, key);
         }
     }
+}
 
-    pub(crate) fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
-        let old_paths = std::mem::take(&mut self.call_paths);
-        self.call_path_keys.clear();
-        for (mut key, id) in old_paths {
-            if let Some(caller) = key.visible_caller {
-                key.visible_caller = Some(roots.get(&caller).copied().unwrap_or(caller));
-            }
-            key.callee = roots.get(&key.callee).copied().unwrap_or(key.callee);
-            self.call_paths.insert(key, id);
-            self.call_path_keys.insert(id, key);
-        }
-        self.last_call_path[0] = self.last_call_path[0].map(|(mut key, id)| {
-            if let Some(caller) = key.visible_caller {
-                key.visible_caller = Some(roots.get(&caller).copied().unwrap_or(caller));
-            }
-            key.callee = roots.get(&key.callee).copied().unwrap_or(key.callee);
-            (key, id)
-        });
+impl CallPathKey {
+    /// Repoint both functions without keeping them alive. `false` once either
+    /// is gone, and the key must then be dropped.
+    fn visit_weak(&mut self, visitor: &mut dyn ::bex_vm_types::RootVisitor) -> bool {
+        let caller_live = self
+            .visible_caller
+            .as_mut()
+            .is_none_or(|caller| visitor.visit_weak(caller));
+        visitor.visit_weak(&mut self.callee) && caller_live
+    }
+}
+
+impl ::bex_vm_types::RootHaver for CallPathKey {
+    fn visit_roots(&mut self, visitor: &mut dyn ::bex_vm_types::RootVisitor) {
+        let Self {
+            parent: _,
+            visible_caller,
+            caller_pc: _,
+            callee,
+            edge: _,
+        } = self;
+        visible_caller.visit_roots(visitor);
+        callee.visit_roots(visitor);
     }
 }
 
 #[inline(always)]
 fn default_mode(function: &Function, policy: TelemetryPolicy) -> InvocationMode {
     match function.kind {
-        FunctionKind::Native(_) | FunctionKind::SysOp(_) | FunctionKind::NativeUnresolved => {
+        FunctionKind::Native(..) | FunctionKind::SysOp(_) | FunctionKind::NativeUnresolved => {
             NATIVE_DEFAULT_MODE
         }
         FunctionKind::Bytecode if policy.span_from_entry => InvocationMode::Span,
@@ -1696,6 +2181,7 @@ fn add_usage(into: &mut btel_records::ModelUsage, added: &btel_records::ModelUsa
 
 #[cfg(test)]
 mod tests {
+    use bex_vm_types::RootHaverExt;
     fn test_clock() -> std::sync::Arc<btel_clock::ClockEpoch> {
         btel_clock::ClockRuntime::new(btel_clock::ClockMode::Monotonic).start_run()
     }
@@ -1727,8 +2213,69 @@ mod tests {
                 &[Value::int(7)],
                 trace,
                 CallTypeArgs::default(),
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
+        }
+    }
+
+    #[test]
+    fn only_the_innermost_span_records_an_unwound_error_by_default() {
+        // (inner's error option, outer's): what each records.
+        for (inner, outer, expected) in [
+            (None, None, (true, false)),
+            // A request still records at every span.
+            (None, Some(true), (true, true)),
+            // A span that declines leaves the default to the next one out.
+            (Some(false), None, (false, true)),
+        ] {
+            let function = function(FunctionKind::Bytecode, None);
+            let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
+            state.start_thread();
+            let span = |error| {
+                Some(TraceConfig {
+                    mode: Some(InvocationMode::Span),
+                    error,
+                    ..TraceConfig::default()
+                })
+            };
+            let outer_frame = trace_entry(&mut state, &function, span(outer)).unwrap();
+            let inner_frame = trace_entry(&mut state, &function, span(inner)).unwrap();
+            let enclosing = state.begin_unwind();
+            for frame in [inner_frame, outer_frame] {
+                unsafe {
+                    state.complete_invocation(
+                        frame,
+                        &function,
+                        InvocationOutcome::Errored,
+                        Some(Value::int(9)),
+                    );
+                }
+            }
+            state.end_unwind(enclosing);
+            let recorded: Vec<bool> = state
+                .span_records()
+                .iter()
+                .filter_map(SpanRecord::completion)
+                .map(|done| done.captured_value.is_some())
+                .collect();
+            assert_eq!(recorded, [expected.0, expected.1], "{inner:?}/{outer:?}");
+            // Outside an unwind, every failed span records its error.
+            let frame = trace_entry(&mut state, &function, span(None)).unwrap();
+            unsafe {
+                state.complete_invocation(
+                    frame,
+                    &function,
+                    InvocationOutcome::Errored,
+                    Some(Value::int(9)),
+                );
+            }
+            let last = state
+                .span_records()
+                .iter()
+                .rev()
+                .find_map(SpanRecord::completion)
+                .unwrap();
+            assert!(last.captured_value.is_some());
         }
     }
 
@@ -1876,6 +2423,7 @@ mod tests {
                 for outcome in [
                     InvocationOutcome::Ok,
                     InvocationOutcome::Errored,
+                    InvocationOutcome::Panicked,
                     InvocationOutcome::Cancelled,
                 ] {
                     let function = function(FunctionKind::Bytecode, None);
@@ -1904,10 +2452,13 @@ mod tests {
                     )
                     .unwrap();
                     let id = frame.span_id().unwrap();
+                    // A span records the error it ends with unless the call
+                    // declined it; a policy request still captures.
+                    let records_failure = error != Some(false) || capture_error;
                     assert_eq!(
                         state.wants_error_capture(&frame, &function),
-                        error == Some(true) || capture_error,
-                        "error context construction follows additive capture requests",
+                        records_failure,
+                        "the unwinder builds an error context only for a frame that records it",
                     );
                     unsafe {
                         state.complete_invocation(frame, &function, outcome, Some(Value::int(9)));
@@ -1915,9 +2466,9 @@ mod tests {
                     let expected_inputs = inputs == Some(true) || capture_inputs;
                     let expected_value = match outcome {
                         InvocationOutcome::Ok => output == Some(true) || capture_output,
-                        InvocationOutcome::Errored
-                        | InvocationOutcome::Cancelled
-                        | InvocationOutcome::Panicked => error == Some(true) || capture_error,
+                        InvocationOutcome::Errored | InvocationOutcome::Panicked => records_failure,
+                        // A cancelled span records only its outcome.
+                        InvocationOutcome::Cancelled => false,
                     };
                     let inputs = state
                         .span_records()
@@ -1941,44 +2492,10 @@ mod tests {
                     let output = state
                         .span_records()
                         .iter()
-                        .find_map(|record| match record {
-                            SpanRecord::FunctionSpanCompletionOk {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            }
-                            | SpanRecord::FunctionSpanCompletionOkNeedsAnnouncement {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            } if *record_id == id && outcome == InvocationOutcome::Ok => {
-                                Some(captured_value)
-                            }
-                            SpanRecord::FunctionSpanCompletionErrored {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            }
-                            | SpanRecord::FunctionSpanCompletionErroredNeedsAnnouncement {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            } if *record_id == id && outcome == InvocationOutcome::Errored => {
-                                Some(captured_value)
-                            }
-                            SpanRecord::FunctionSpanCompletionCancelled {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            }
-                            | SpanRecord::FunctionSpanCompletionCancelledNeedsAnnouncement {
-                                id: record_id,
-                                captured_value,
-                                ..
-                            } if *record_id == id && outcome == InvocationOutcome::Cancelled => {
-                                Some(captured_value)
-                            }
-                            _ => None,
+                        .find_map(|record| {
+                            let done = record.completion()?;
+                            (done.id == id && done.outcome == outcome)
+                                .then_some(done.captured_value)
                         })
                         .unwrap();
                     assert_eq!(output.is_some(), expected_value);
@@ -2008,6 +2525,134 @@ mod tests {
     }
 
     #[test]
+    fn a_span_records_the_error_it_ends_with_and_a_timing_invocation_records_none() {
+        // No capture is requested by the call or by a policy. A call that
+        // passes `error = false`, as `trace.empty_span` does, declines the
+        // default.
+        for error in [None, Some(false)] {
+            let declined = error == Some(false);
+            for (outcome, captured) in [
+                (InvocationOutcome::Ok, false),
+                (InvocationOutcome::Errored, !declined),
+                (InvocationOutcome::Panicked, !declined),
+                (InvocationOutcome::Cancelled, false),
+            ] {
+                let function = function(FunctionKind::Bytecode, None);
+                let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
+                let frame = trace_entry(
+                    &mut state,
+                    &function,
+                    Some(TraceConfig {
+                        mode: Some(InvocationMode::Span),
+                        error,
+                        ..TraceConfig::default()
+                    }),
+                )
+                .unwrap();
+                assert!(frame.is_span());
+                assert_eq!(state.wants_error_capture(&frame, &function), !declined);
+                unsafe {
+                    state.complete_invocation(frame, &function, outcome, Some(Value::int(9)));
+                }
+                let done = state
+                    .span_records()
+                    .iter()
+                    .find_map(SpanRecord::completion)
+                    .unwrap();
+                assert_eq!(done.outcome, outcome);
+                assert_eq!(
+                    done.captured_value.is_some(),
+                    captured,
+                    "{error:?}/{outcome:?}"
+                );
+                if let Some(value) = done.captured_value {
+                    assert!(matches!(
+                        value.roots()[0],
+                        btel_snapshot::SnapshotValue::Int(9)
+                    ));
+                }
+            }
+        }
+        // An engine that keeps HTTP bodies out of its recordings records no
+        // error, since an error can quote a response body: neither a requested
+        // capture nor a function policy brings it back.
+        for (error, capture_error) in [(None, false), (Some(true), false), (Some(true), true)] {
+            let function = function(FunctionKind::Bytecode, None);
+            let mut state = test_state(
+                Arc::new(TelemetryPolicies::new().with_http_bodies(false)),
+                test_clock(),
+            );
+            state
+                .set_policy(
+                    &function,
+                    TelemetryPolicy {
+                        capture_error,
+                        ..TelemetryPolicy::NONE
+                    },
+                )
+                .unwrap();
+            let captured = false;
+            let frame = trace_entry(
+                &mut state,
+                &function,
+                Some(TraceConfig {
+                    mode: Some(InvocationMode::Span),
+                    error,
+                    ..TraceConfig::default()
+                }),
+            )
+            .unwrap();
+            assert_eq!(state.wants_error_capture(&frame, &function), captured);
+            unsafe {
+                state.complete_invocation(
+                    frame,
+                    &function,
+                    InvocationOutcome::Errored,
+                    Some(Value::int(9)),
+                );
+            }
+            let done = state
+                .span_records()
+                .iter()
+                .find_map(SpanRecord::completion)
+                .unwrap();
+            assert_eq!(
+                done.captured_value.is_some(),
+                captured,
+                "{error:?}/{capture_error}"
+            );
+        }
+        // A timing-only invocation has no span to carry a value, so the
+        // unwinder builds no error context for it.
+        for outcome in [InvocationOutcome::Errored, InvocationOutcome::Panicked] {
+            let function = function(FunctionKind::Bytecode, None);
+            let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
+            let frame = trace_entry(
+                &mut state,
+                &function,
+                Some(TraceConfig {
+                    mode: Some(InvocationMode::Timing),
+                    ..TraceConfig::default()
+                }),
+            )
+            .unwrap();
+            assert!(!frame.is_span());
+            assert!(!state.wants_error_capture(&frame, &function));
+            unsafe {
+                state.complete_invocation(frame, &function, outcome, Some(Value::int(9)));
+            }
+            assert!(state.span_records().iter().all(|record| {
+                record.completion().is_none() && record.captures().next().is_none()
+            }));
+            assert!(state.timing_records().iter().any(|record| matches!(
+                record,
+                TimingRecord::FunctionTimingCompletion { outcome: recorded, .. }
+                    if *recorded == outcome
+            )));
+        }
+    }
+
+    #[test]
     fn call_path_exhaustion_cannot_resume_with_reused_ids() {
         assert_eq!(allocate_call_path_id(&AtomicU32::new(0)).get(), 1);
         let last = AtomicU32::new(u32::MAX - 1);
@@ -2030,7 +2675,7 @@ mod tests {
             .alloc_function(Box::new(function(FunctionKind::Bytecode, None)))
             .unwrap();
         let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
-        let register = |caller: Option<HeapPtr>, callee| unsafe {
+        let register = |caller: Option<HeapPtr>, callee, _: &mut LateDefinitions| unsafe {
             // SAFETY: this single-threaded test owns the live functions and
             // never collects while resolving a call path.
             (
@@ -2047,13 +2692,13 @@ mod tests {
         };
         let path = state.resolve_call_path(key, register);
         assert_eq!(
-            state.resolve_call_path(key, |_, _| panic!("last-path hit registered")),
+            state.resolve_call_path(key, |_, _, _| panic!("last-path hit registered")),
             path
         );
         let spawn = state.spawn_context(Some(caller), 11, callee, register);
         assert_ne!(spawn.spawn_call_path, path);
         assert_eq!(
-            state.resolve_call_path(key, |_, _| panic!("cached path registered")),
+            state.resolve_call_path(key, |_, _, _| panic!("cached path registered")),
             path
         );
 
@@ -2094,21 +2739,22 @@ mod tests {
 
         let mut roots = Vec::new();
         state.collect_roots(&mut roots);
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
         // SAFETY: the test has exclusive heap access and supplies every live
         // cache pointer. No bytecode is running and no frames/captures exist.
-        let (_, _, forwarding) = unsafe {
-            vm.heap
-                .collect_garbage_generational(&roots, bex_heap::CollectionLevel::Major)
-        };
-        state.forward_roots(&forwarding);
+        let (_, _, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
+        state.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(
+            &forwarding,
+            &*vm.heap,
+        ));
         assert_eq!(definitions(&state), before);
         let moved = CallPathKey {
-            visible_caller: Some(forwarding[&caller]),
-            callee: forwarding[&callee],
+            visible_caller: Some(forwarding.get(caller).unwrap()),
+            callee: forwarding.get(callee).unwrap(),
             ..key
         };
         assert_eq!(
-            state.resolve_call_path(moved, |_, _| panic!("moved cache registered")),
+            state.resolve_call_path(moved, |_, _, _| panic!("moved cache registered")),
             path
         );
         assert!(vm.heap.function_metadata(vm.proof(), callee_id).is_some());
@@ -2117,20 +2763,121 @@ mod tests {
         // Definitions must not keep executable objects alive or need forwarding.
         state.call_paths.clear();
         state.call_path_keys.clear();
-        state.last_call_path[0] = None;
+        state.call_path_cache = None;
         roots.clear();
         state.collect_roots(&mut roots);
         assert!(roots.is_empty());
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
         // SAFETY: as above; the test has discarded all live heap references.
-        let (stats, _, forwarding) = unsafe {
-            vm.heap
-                .collect_garbage_generational(&roots, bex_heap::CollectionLevel::Major)
-        };
-        state.forward_roots(&forwarding);
+        let (stats, _, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
+        state.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(
+            &forwarding,
+            &*vm.heap,
+        ));
         assert_eq!(stats.live_count, 0);
         assert!(vm.heap.function_metadata(vm.proof(), caller_id).is_none());
         assert!(vm.heap.function_metadata(vm.proof(), callee_id).is_none());
         assert_eq!(definitions(&state), before);
+    }
+
+    #[test]
+    fn call_path_cache_keeps_several_hot_keys_and_empties_at_collection() {
+        let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
+        let callee_id = function(FunctionKind::Bytecode, None)
+            .telemetry_function_id
+            .unwrap();
+        let key = |caller_pc| CallPathKey {
+            parent: CallPathId::ROOT,
+            visible_caller: None,
+            caller_pc,
+            callee: HeapPtr::null(),
+            edge: CallPathEdge::Synchronous,
+        };
+        // Up to eight call sites with slots of their own, and two others that
+        // share a slot. One slot stays free for that pair, so the search ends
+        // whatever the cache's size.
+        let hot_count = 8.min(CALL_PATH_CACHE_SLOTS - 1);
+        let mut slots = std::collections::HashMap::new();
+        let mut hot = Vec::new();
+        let mut shared = None;
+        for caller_pc in 0.. {
+            let key = key(caller_pc);
+            let slot = CallPathCache::key_slot(&key);
+            if hot.len() < hot_count {
+                if slots.insert(slot, None).is_none() {
+                    hot.push(key);
+                }
+            } else if let Some(entry) = slots.get_mut(&slot) {
+                if let Some(other) = *entry {
+                    shared = Some([other, key]);
+                    break;
+                }
+            } else {
+                slots.insert(slot, Some(key));
+            }
+        }
+        let [first, second] = shared.unwrap();
+        let ids = hot
+            .iter()
+            .map(|key| state.resolve_call_path(*key, |_, _, _| (None, callee_id)))
+            .collect::<Vec<_>>();
+        let first_id = state.resolve_call_path(first, |_, _, _| (None, callee_id));
+        let second_id = state.resolve_call_path(second, |_, _, _| (None, callee_id));
+        let defined = |state: &TelemetryState| {
+            state
+                .span_records()
+                .iter()
+                .filter(|record| matches!(record, SpanRecord::CallPathDefined { .. }))
+                .count()
+        };
+        assert_eq!(defined(&state), hot_count + 2);
+        // Paths resolved once allocate no cache; the first repeat does.
+        assert!(state.call_path_cache.is_none());
+        for (key, id) in hot.iter().zip(&ids) {
+            assert_eq!(
+                state.resolve_call_path(*key, |_, _, _| panic!("known key registered")),
+                *id
+            );
+        }
+
+        let cached = |state: &TelemetryState, key: &CallPathKey| {
+            state
+                .call_path_cache
+                .as_deref()
+                .and_then(|cache| cache.get(key))
+        };
+        for _ in 0..3 {
+            for (key, id) in hot.iter().zip(&ids) {
+                assert_eq!(cached(&state, key), Some(*id));
+                assert_eq!(
+                    state.resolve_call_path(*key, |_, _, _| panic!("hot key registered")),
+                    *id
+                );
+                assert_eq!(state.call_path_callee(*id), Some(HeapPtr::null()));
+            }
+            // Keys that share a slot evict each other, and keep their ids.
+            for (key, id) in [(first, first_id), (second, second_id)] {
+                assert_eq!(
+                    state.resolve_call_path(key, |_, _, _| panic!("evicted key registered")),
+                    id
+                );
+            }
+            assert_eq!(cached(&state, &first), None);
+            assert_eq!(cached(&state, &second), Some(second_id));
+        }
+
+        // A collection empties the cache; the map still has every path.
+        let mut roots = Vec::new();
+        state.collect_roots(&mut roots);
+        assert!(hot.iter().all(|key| cached(&state, key).is_none()));
+        for (key, id) in hot.iter().zip(&ids) {
+            assert_eq!(
+                state.resolve_call_path(*key, |_, _, _| panic!("collected key registered")),
+                *id
+            );
+            assert_eq!(cached(&state, key), Some(*id));
+        }
+        assert_eq!(defined(&state), hot_count + 2);
     }
 
     #[test]
@@ -2148,7 +2895,7 @@ mod tests {
                 0,
                 false,
                 &[Value::object(input)],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -2163,17 +2910,18 @@ mod tests {
         // Isolate capture roots from the separate executable call-path cache.
         state.call_paths.clear();
         state.call_path_keys.clear();
-        state.last_call_path[0] = None;
+        state.call_path_cache = None;
         let mut roots = Vec::new();
         state.collect_roots(&mut roots);
         assert!(roots.is_empty());
+        let gc_heap = std::sync::Arc::clone(&vm.heap);
         // SAFETY: exclusive test heap, and the retained captures are its only
         // live objects. No bytecode or other VM/heap mutation runs concurrently.
-        let (_, _, forwarding) = unsafe {
-            vm.heap
-                .collect_garbage_generational(&roots, bex_heap::CollectionLevel::Major)
-        };
-        state.forward_roots(&forwarding);
+        let (_, _, forwarding) = unsafe { gc_heap.collect_garbage(&roots) };
+        state.forward_roots(&mut ::bex_vm_types::ForwardRoots::new(
+            &forwarding,
+            &*vm.heap,
+        ));
         roots.clear();
         state.collect_roots(&mut roots);
         assert!(roots.is_empty());
@@ -2375,14 +3123,9 @@ mod tests {
         assert!(captured["request"].get("body").is_none());
         assert_eq!(captured["request"]["method"], "POST");
         assert_eq!((data.name.as_str(), data.payload.is_none()), ("data", true));
+        // The error is not captured: it could quote the body.
         assert_eq!(completion.outcome, InvocationOutcome::Errored);
-        assert!(matches!(
-            completion
-                .error
-                .as_ref()
-                .and_then(btel_snapshot::Snapshot::value),
-            Some(btel_snapshot::SnapshotValue::Int(3))
-        ));
+        assert!(completion.error.is_none());
 
         let mut low = test_state(
             Arc::new(TelemetryPolicies::with_auto_level(AutoTelemetryLevel::Low)),
@@ -2413,6 +3156,7 @@ mod tests {
             ),
             telemetry_registration: bex_vm_types::FunctionRegistration::default(),
             telemetry_policy_id: btel_types::TelemetryPolicyId::none(),
+            hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_type::Span::fake(),
@@ -2470,7 +3214,7 @@ mod tests {
                 &[],
                 Some(trace),
                 type_args,
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -2596,9 +3340,15 @@ mod tests {
             .unwrap();
         assert!(
             unsafe {
-                state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                    panic!("unsupported function tried to register")
-                })
+                state.enter_bytecode(
+                    &function,
+                    HeapPtr::null(),
+                    None,
+                    0,
+                    false,
+                    &[],
+                    |_, _, _| panic!("unsupported function tried to register"),
+                )
             }
             .is_none()
         );
@@ -2613,9 +3363,9 @@ mod tests {
         // Heap-debug adds an epoch to HeapPtr; the rest of each frame stays fixed.
         let pointer_bytes = size_of::<HeapPtr>();
         assert!(matches!(pointer_bytes, 8 | 16));
-        assert_eq!(size_of::<crate::vm::BytecodeFrame>(), 104 + pointer_bytes);
+        assert_eq!(size_of::<crate::vm::BytecodeFrame>(), 96 + pointer_bytes);
         assert_eq!(size_of::<crate::vm::NativeFrame>(), 24 + pointer_bytes);
-        assert_eq!(size_of::<crate::vm::Frame>(), 104 + pointer_bytes);
+        assert_eq!(size_of::<crate::vm::Frame>(), 96 + pointer_bytes);
     }
 
     #[test]
@@ -2625,9 +3375,15 @@ mod tests {
         state.start_thread();
         let thread_id = state.active_id();
         let frame = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 7, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                7,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
 
@@ -2668,14 +3424,22 @@ mod tests {
                 );
                 let parent = state.active_id();
                 let frame = unsafe {
-                    state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                        assert_ne!(
-                            mode,
-                            AutoTelemetryLevel::Low,
-                            "hidden entry must not register"
-                        );
-                        (None, function.telemetry_function_id.unwrap())
-                    })
+                    state.enter_bytecode(
+                        &function,
+                        HeapPtr::null(),
+                        None,
+                        0,
+                        false,
+                        &[],
+                        |_, _, _| {
+                            assert_ne!(
+                                mode,
+                                AutoTelemetryLevel::Low,
+                                "hidden entry must not register"
+                            );
+                            (None, function.telemetry_function_id.unwrap())
+                        },
+                    )
                 };
                 if mode == AutoTelemetryLevel::Low {
                     assert!(frame.is_none());
@@ -2700,7 +3464,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -2759,7 +3523,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| panic!("hidden function registered"),
+                            |_, _, _| panic!("hidden function registered"),
                         )
                     }
                     .is_none()
@@ -2802,7 +3566,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -2831,7 +3595,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     };
                     if auto_level == AutoTelemetryLevel::Low {
@@ -2870,7 +3634,7 @@ mod tests {
                 0,
                 false,
                 &[Value::int(3)],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -2963,7 +3727,7 @@ mod tests {
             let span = unsafe {
                 manual::ManualSpan::start_with_options(
                     Some(&mut creator),
-                    btel_types::RecordingId::generate(),
+                    btel_types::new_recording_id(),
                     btel_types::context::Context::default(),
                     &metadata,
                     Some(Value::int(7)),
@@ -2998,7 +3762,9 @@ mod tests {
             let observed = observed.lock().unwrap();
             match outcome {
                 Some(outcome) => {
-                    assert_eq!(observed.completions, vec![(true, false, outcome, Some(42))]);
+                    // A cancelled span records only its outcome.
+                    let value = (outcome != InvocationOutcome::Cancelled).then_some(42);
+                    assert_eq!(observed.completions, vec![(true, false, outcome, value)]);
                     assert_eq!(observed.population, 1);
                 }
                 None => {
@@ -3012,6 +3778,116 @@ mod tests {
         }
     }
 
+    /// An owned operation that is a span records the error it ends with unless
+    /// its configuration declined it; one that is timing has no such default,
+    /// even when its completion is promoted to a span.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn owned_operation_records_its_error_by_default_only_as_a_span() {
+        /// Each completion's outcome and the integer it captured, if any.
+        type Completions = Vec<(InvocationOutcome, Option<i64>)>;
+        struct Sink(Arc<std::sync::Mutex<Completions>>);
+        impl btel_processor::Publisher<btel_snapshot::Snapshot, btel_snapshot::Snapshot> for Sink {
+            fn aggregate(&mut self, _: btel_processor::AggregateDelta) {}
+            fn span(&mut self, _: TelemetryId, record: &mut VmSpanRecord) {
+                let done = match record {
+                    SpanRecord::ManualSpanCompletion(done) => done
+                        .outcome
+                        .map(|outcome| (outcome, done.captured_value.as_ref())),
+                    record => record
+                        .completion()
+                        .map(|done| (done.outcome, done.captured_value)),
+                };
+                if let Some((outcome, value)) = done {
+                    let value = value.and_then(|snapshot| match snapshot.roots()[0] {
+                        btel_snapshot::SnapshotValue::Int(n) => Some(n),
+                        _ => None,
+                    });
+                    self.0.lock().unwrap().push((outcome, value));
+                }
+            }
+            fn flush(&mut self) {}
+        }
+
+        for (mode, error, by_default) in [
+            (InvocationMode::Span, None, true),
+            (InvocationMode::Span, Some(false), false),
+            (InvocationMode::Timing, None, false),
+        ] {
+            for outcome in [
+                InvocationOutcome::Ok,
+                InvocationOutcome::Errored,
+                InvocationOutcome::Panicked,
+                InvocationOutcome::Cancelled,
+            ] {
+                let observed = Arc::new(std::sync::Mutex::new(Completions::new()));
+                let runtime =
+                    btel_processor::TelemetryRuntime::with_publisher(Sink(observed.clone()))
+                        .unwrap();
+                let policies = Arc::new(TelemetryPolicies::new());
+                let clock = test_clock();
+                let function = function(FunctionKind::Bytecode, None);
+                let mut creator =
+                    TelemetryState::new_root(policies.clone(), clock.clone(), runtime.clone());
+                // A timing operation is promoted at completion, by a policy
+                // that asks for no capture.
+                if mode == InvocationMode::Timing {
+                    creator
+                        .set_policy(
+                            &function,
+                            TelemetryPolicy {
+                                promotion_duration_threshold: Some(
+                                    clock.threshold(std::time::Duration::ZERO),
+                                ),
+                                ..TelemetryPolicy::NONE
+                            },
+                        )
+                        .unwrap();
+                }
+                let options = creator.operation_options(
+                    &function,
+                    TraceConfig {
+                        mode: Some(mode),
+                        error,
+                        ..TraceConfig::default()
+                    },
+                );
+                assert!(!options.output && !options.error);
+                let metadata = function.runtime_metadata().unwrap();
+                // SAFETY: no value is supplied at creation.
+                let span = unsafe {
+                    manual::ManualSpan::start_with_options(
+                        Some(&mut creator),
+                        btel_types::new_recording_id(),
+                        btel_types::context::Context::default(),
+                        &metadata,
+                        None,
+                        None,
+                        options,
+                        None,
+                    )
+                };
+                // SAFETY: the output/error is immediate and needs no heap traversal.
+                unsafe {
+                    span.finish(Some(outcome), Some(Value::int(42)));
+                }
+                drop(creator);
+                drop(span);
+                runtime.finish().unwrap();
+                let captured = by_default
+                    && matches!(
+                        outcome,
+                        InvocationOutcome::Errored | InvocationOutcome::Panicked
+                    );
+                assert_eq!(
+                    *observed.lock().unwrap(),
+                    vec![(outcome, captured.then_some(42))],
+                    "{mode:?}/{error:?}"
+                );
+            }
+        }
+    }
+
     #[test]
     fn completion_reads_current_policy_for_late_promotion() {
         let function = function(FunctionKind::Bytecode, None);
@@ -3019,9 +3895,15 @@ mod tests {
         state.start_thread();
         let parent_id = state.active_id();
         let frame = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                0,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
         let updater = test_state(Arc::clone(&state.policies), Arc::clone(&state.clock));
@@ -3074,9 +3956,15 @@ mod tests {
         let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
         state.start_thread();
         let mut outer = unsafe {
-            state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                (None, function.telemetry_function_id.unwrap())
-            })
+            state.enter_bytecode(
+                &function,
+                HeapPtr::null(),
+                None,
+                0,
+                false,
+                &[],
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
+            )
         }
         .unwrap();
         let mut inner = unsafe {
@@ -3087,7 +3975,7 @@ mod tests {
                 1,
                 true,
                 &[],
-                |_, _| (None, function.telemetry_function_id.unwrap()),
+                |_, _, _| (None, function.telemetry_function_id.unwrap()),
             )
         }
         .unwrap();
@@ -3148,7 +4036,7 @@ mod tests {
                             0,
                             false,
                             &[Value::int(3)],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -3161,7 +4049,7 @@ mod tests {
                                 1,
                                 true,
                                 &[Value::int(4)],
-                                |_, _| {
+                                |_, _, _| {
                                     (
                                         Some(function.telemetry_function_id.unwrap()),
                                         function.telemetry_function_id.unwrap(),
@@ -3223,9 +4111,15 @@ mod tests {
                 let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
                 state.start_thread();
                 let outer = unsafe {
-                    state.enter_bytecode(&function, HeapPtr::null(), None, 0, false, &[], |_, _| {
-                        (None, function.telemetry_function_id.unwrap())
-                    })
+                    state.enter_bytecode(
+                        &function,
+                        HeapPtr::null(),
+                        None,
+                        0,
+                        false,
+                        &[],
+                        |_, _, _| (None, function.telemetry_function_id.unwrap()),
+                    )
                 }
                 .unwrap();
                 let inner = reentry.then(|| {
@@ -3237,7 +4131,7 @@ mod tests {
                             1,
                             true,
                             &[],
-                            |_, _| {
+                            |_, _, _| {
                                 (
                                     Some(function.telemetry_function_id.unwrap()),
                                     function.telemetry_function_id.unwrap(),
@@ -3365,12 +4259,23 @@ mod tests {
                                 state.span_records().last().unwrap().completion().unwrap();
                             assert_eq!(recorded.outcome, outcome);
                             assert_eq!(recorded.late, !initially_span);
+                            // A span from entry records the error it ends
+                            // with unless the call declined it. A frame
+                            // promoted at completion has no such default.
+                            let by_default = initially_span
+                                && outcome == InvocationOutcome::Errored
+                                && override_ != Some(false);
                             assert_eq!(
                                 recorded.captured_value.map(|snapshot| matches!(
                                     snapshot.roots()[0],
                                     btel_snapshot::SnapshotValue::Int(7)
                                 )),
-                                (override_ == Some(true) || initial || current).then_some(true),
+                                (outcome != InvocationOutcome::Cancelled
+                                    && (override_ == Some(true)
+                                        || initial
+                                        || current
+                                        || by_default))
+                                    .then_some(true),
                                 "{mode:?}/{initial}/{current}/{override_:?}/{outcome:?}",
                             );
                         }
@@ -3403,7 +4308,7 @@ mod tests {
                             0,
                             false,
                             &[],
-                            |_, _| (None, function.telemetry_function_id.unwrap()),
+                            |_, _, _| (None, function.telemetry_function_id.unwrap()),
                         )
                     }
                     .unwrap();
@@ -3424,11 +4329,14 @@ mod tests {
                     let recorded = state.span_records().last().unwrap().completion().unwrap();
                     assert!(!recorded.late, "an entry-selected span must remain a span");
                     assert_eq!(recorded.outcome, outcome);
+                    // The output follows the policy at entry or at completion;
+                    // a span records the error it ends with under either.
                     assert_eq!(
                         recorded
                             .captured_value
                             .map(|s| matches!(s.roots()[0], btel_snapshot::SnapshotValue::Int(7))),
-                        (initial || current).then_some(true)
+                        (initial || current || outcome == InvocationOutcome::Errored)
+                            .then_some(true)
                     );
                 }
             }
@@ -3436,11 +4344,81 @@ mod tests {
     }
 
     #[test]
+    fn thread_completion_follows_the_error_the_thread_ended_with() {
+        for (outcome, recorded, carried) in [
+            (InvocationOutcome::Errored, true, true),
+            (InvocationOutcome::Panicked, true, true),
+            // No error was captured for the thread: nothing precedes its completion.
+            (InvocationOutcome::Errored, false, false),
+            // A host resumed the thread after the throw, or cancelled it: it
+            // did not end with the error.
+            (InvocationOutcome::Ok, true, false),
+            (InvocationOutcome::Cancelled, true, false),
+        ] {
+            let mut state = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
+            state.start_thread();
+            if recorded {
+                // An earlier unhandled throw is superseded by the one that ends the thread.
+                unsafe {
+                    state.record_thread_error(Value::int(1));
+                    state.record_thread_error(Value::int(9));
+                }
+            }
+            state.complete_thread(outcome);
+            let records = state.span_records();
+            let completion = records
+                .iter()
+                .position(|record| matches!(record, SpanRecord::ThreadSpanCompletion { .. }))
+                .unwrap();
+            let errors: Vec<usize> = records
+                .iter()
+                .enumerate()
+                .filter(|(_, record)| matches!(record, SpanRecord::ThreadSpanError { .. }))
+                .map(|(index, _)| index)
+                .collect();
+            if carried {
+                assert_eq!(errors, vec![completion - 1], "{outcome:?}");
+                let SpanRecord::ThreadSpanError {
+                    captured_error: Some(error),
+                } = &records[completion - 1]
+                else {
+                    panic!("the thread error record owns its capture");
+                };
+                assert!(matches!(
+                    error.roots()[0],
+                    btel_snapshot::SnapshotValue::Int(9)
+                ));
+            } else {
+                assert!(errors.is_empty(), "{outcome:?}/{recorded}");
+            }
+            // A completed thread writes nothing more.
+            let written = state.span_records().len();
+            state.complete_thread(InvocationOutcome::Errored);
+            assert_eq!(state.span_records().len(), written);
+        }
+        // An engine that keeps HTTP bodies out of its recordings carries no
+        // thread error: it can quote a response body.
+        let mut state = test_state(
+            Arc::new(TelemetryPolicies::new().with_http_bodies(false)),
+            test_clock(),
+        );
+        state.start_thread();
+        unsafe { state.record_thread_error(Value::int(9)) };
+        state.complete_thread(InvocationOutcome::Errored);
+        assert!(
+            !state
+                .span_records()
+                .iter()
+                .any(|record| matches!(record, SpanRecord::ThreadSpanError { .. }))
+        );
+    }
+
+    #[test]
     fn spawned_thread_has_explicit_parent_and_structural_call_path() {
         let mut parent = test_state(Arc::new(TelemetryPolicies::new()), test_clock());
         parent.start_thread();
         let function = function(FunctionKind::Bytecode, None);
-        let context = parent.spawn_context(None, 11, HeapPtr::null(), |_, _| {
+        let context = parent.spawn_context(None, 11, HeapPtr::null(), |_, _, _| {
             (None, function.telemetry_function_id.unwrap())
         });
 

@@ -11,7 +11,7 @@
 1. [Pipeline Overview](#pipeline-overview)
 2. [The Cardinal Rule: Upstream Over Downstream](#the-cardinal-rule-upstream-over-downstream)
 3. [Layer-by-Layer Reference](#layer-by-layer-reference)
-   - [Parser (Lexer + CST)](#parser-lexer--cst)
+   - [Parser (Lexer + Syntax Tree)](#parser-lexer--syntax-tree)
 not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
    - [HIR (High-level Intermediate Representation)](#hir-high-level-intermediate-representation)
    - [TIR (Typed Intermediate Representation)](#tir-typed-intermediate-representation)
@@ -20,9 +20,8 @@ not   - [AST (Abstract Syntax Tree)](#ast-abstract-syntax-tree)
 4. [Query-Based Architecture (Salsa)](#query-based-architecture-salsa)
 5. [Packages and Name Resolution](#packages-and-name-resolution)
 6. [Scopes](#scopes)
-7. [CST-to-AST Desugaring: Detailed Examples](#cst-to-ast-desugaring-detailed-examples)
+7. [Syntax-to-AST Desugaring: Detailed Examples](#syntax-to-ast-desugaring-detailed-examples)
    - [Companion Functions](#companion-functions)
-   - [Client Desugaring](#client-desugaring)
    - [Lambda Expression Bodies](#lambda-expression-bodies)
 8. [Global Let Bindings and Initialization Order](#global-let-bindings-and-initialization-order)
 9. [The Type System: Key Concepts](#the-type-system-key-concepts)
@@ -55,9 +54,9 @@ Source Text
  [Lexer] ──> Tokens
     |
     v
- [Parser] ──> CST (Concrete Syntax Tree)
+ [Parser] ──> Syntax tree (typed, lossless)
     |
-    |  ← transformation: CST → AST
+    |  ← transformation: syntax tree → AST
     v
   AST (Abstract Syntax Tree)
     |
@@ -78,7 +77,7 @@ Source Text
   Emit (bytecode for BexVM)
 ```
 
-**Critical distinction:** The stages above the AST (Parser, CST→AST lowering) are about *producing* the AST. The stages below it (HIR, TIR) are about *answering questions* about the AST. They do not produce new syntax trees. The MIR is the second transformation — it converts human-friendly BAML into a machine-friendly control flow graph. The Emit stage is the third transformation — it compiles MIR to bytecode.
+**Critical distinction:** The stages above the AST (Parser, syntax-tree→AST lowering) are about *producing* the AST. The stages below it (HIR, TIR) are about *answering questions* about the AST. They do not produce new syntax trees. The MIR is the second transformation — it converts human-friendly BAML into a machine-friendly control flow graph. The Emit stage is the third transformation — it compiles MIR to bytecode.
 
 This is fundamentally different from the compiler1 architecture, which was a strict linear pipeline where each layer copied and enriched the previous layer's data. In compiler2, each layer is a **query on top of the AST** (at least until MIR), which gives us Salsa-powered incremental compilation for free.
 
@@ -103,26 +102,27 @@ When deciding where to implement a feature, always ask: **what is the earliest l
 
 ## Layer-by-Layer Reference
 
-### Parser (Lexer + CST)
+### Parser (Lexer + Syntax Tree)
 
-**Crate:** `baml_compiler_lexer`, `baml_compiler_parser`, `baml_compiler_syntax`
+**Crate:** `baml_syntax` (token table, lexer, node definitions, tree storage), `baml_syntax_macros` (the derives behind them), `baml_parser` (the hand-written parser and its Salsa queries)
 
 **Responsibility:** Grammar only. The parser answers the question *"is this syntactically valid BAML?"* It knows about keywords, punctuation, delimiters, and the structural grammar of the language. It makes no semantic decisions.
 
 **What lives here:**
-- Token definitions (keywords, operators, punctuation)
-- Grammar rules for all syntactic constructs
-- Error-tolerant parsing (the parser produces a tree even for malformed input)
-- The distinction between LLM function bodies, regular function bodies, and config blocks
+- The token table: one `TokenKind` enum that is both the Logos lexer and the vocabulary every other layer names tokens by
+- Node definitions: one Rust struct per construct (`FunctionDef`, `BinaryExpr`, …) and one `Any*` enum per choice point (`AnyExpr`, `AnyItem`, …); a node's fields are its children, in source order
+- Grammar rules for all syntactic constructs, including the structure of backtick templates and the distinction between LLM function bodies and expression bodies
+- Error-tolerant parsing: a required child that is absent is `Err(Missing)`, text the grammar cannot place is a `Bogus` variant of the enclosing `Any*` union, and both always come with a diagnostic
+- Late syntax checks that need no names or types (string escapes, directive placement, `test` outside a `testset`)
 
 **What does NOT live here:**
 - Any understanding of what names mean
 - Any understanding of types
 - Any semantic validation
 
-The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error-tolerant representation of the source text. It uses a green/red tree architecture (similar to rust-analyzer's `rowan`).
+The parser produces a **typed syntax tree** (`baml_syntax::FileTree`): the canonical token array (trivia included, so the text is recoverable byte for byte) plus one arena per node type, indexed by `Id<T>`. Nodes hold token indices and child ids, never text; comments and whitespace are never node fields. `///` doc lines and `//baml:` directives *are* syntax, owned by the declaration they precede. In an error-free parse every token is owned by exactly one node and no `Missing`/`Bogus` exists. The formatter prints this tree directly.
 
-**Key Salsa query:** `syntax_tree(db, file) -> CST`
+**Key Salsa queries:** `typed_tree(db, file) -> Arc<FileTree>`, `typed_parse_errors(db, file) -> Arc<[ParseError]>`; `tree_index(db, file)` adds parent and token-owner links for IDE navigation.
 
 ---
 
@@ -130,24 +130,23 @@ The parser produces a **CST** (Concrete Syntax Tree), which is a lossless, error
 
 **Crate:** `baml_compiler2_ast`
 
-**Responsibility:** Desugaring. The AST takes the CST and produces a well-formed, semantically-oriented syntax tree. This is where most features live.
+**Responsibility:** Desugaring. The AST takes the syntax tree and produces a well-formed, semantically-oriented tree. This is where most features live.
 
 **What lives here:**
 - **Companion function expansion** — LLM functions are expanded into the base function plus generated companions (`@spec`, `@render_prompt`, `@build_request`, `@parse`, `@stream`).
-- **Client desugaring** — `client<llm>` blocks are desugared into a top-level `Let` binding (the `Client` object) plus an optional `$new` companion function (the `PrimitiveClient` constructor).
 - **Lambda expression bodies** — A lambda's body is lowered into the enclosing function's arena and referenced by `ExprId`; the lambda gets its own scope, not its own arena.
 - **LLM function normalization** — There is no concept of "LLM function" downstream. LLM functions become regular functions with declarative metadata attached.
 - **Type expression lowering** — Source-level type syntax is converted to `TypeExpr` nodes.
-- **Config item lowering** — Config block syntax (used in clients, generators, etc.) is lowered to AST expressions.
+- **Config item lowering** — The parser preserves removed configuration items so lowering can report migration diagnostics.
 
 **What does NOT live here:**
 - Anything that requires knowing the *name* of something (that's HIR).
 - Anything that requires knowing the *type* of something (that's TIR).
 - Anything that requires knowing whether something is a class, enum, or alias (that's TIR).
 
-**Key design principle:** One CST node can produce *multiple* AST nodes. For example, a single `client<llm> MyClient { ... }` definition produces two AST items: a `Let` and a `Function`. Conversely, some CST constructs collapse or transform substantially. The AST is the **final syntactic form** of the program.
+A single LLM function can lower to the function and its generated companions. The AST is the final syntactic form of the program.
 
-**The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts CST shapes into AST shapes.
+**The AST is a pure structural lowering.** It uses no Salsa queries. It does not validate names or detect duplicates. It simply converts syntax-tree shapes into AST shapes, matching exhaustively over the `Any*` unions so a new node kind is a compile error until it is lowered.
 
 ---
 
@@ -268,7 +267,7 @@ The compiler2 uses the [Salsa](https://salsa-rs.github.io/salsa/) incremental co
 ```
 salsa::Database
   └─ baml_base                 (source roots: path, package, kind, files)
-      └─ baml_compiler_parser::Db  (syntax_tree query)
+      └─ baml_parser::Db            (typed_tree, typed_parse_errors)
           └─ baml_compiler2_hir::Db  (file_semantic_index, namespace_items, package_items, item_data)
               └─ baml_compiler2_tir::Db  (infer_scope_types, resolve_name_at)
                   └─ baml_compiler2_mir::Db
@@ -276,8 +275,8 @@ salsa::Database
 ```
 
 The design goal: **before the AST, produce the AST. After the AST, answer questions about the AST.** The only layers that do production (create new data structures) are:
-1. Parser → CST
-2. CST → AST (including companion synthesis)
+1. Parser → syntax tree
+2. Syntax tree → AST (including companion synthesis)
 3. AST → MIR
 4. MIR → bytecode
 
@@ -334,7 +333,7 @@ Project (root)
   └─ Package
       └─ Namespace (can be nested, can span multiple files)
           └─ File
-              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (client/test/etc.), Let
+              └─ Top-level items: Function, Class, Enum, TypeAlias, Item (test/etc.), Let
                   └─ Block (curly-brace blocks with let bindings)
                       └─ Lambda
                       └─ MatchArm (pattern bindings visible to arm body and guard)
@@ -358,7 +357,7 @@ Shadowing rules are scope-kind-dependent. For example, a match arm can shadow a 
 
 ---
 
-## CST-to-AST Desugaring: Detailed Examples
+## Syntax-to-AST Desugaring: Detailed Examples
 
 ### Companion Functions
 
@@ -379,29 +378,6 @@ Companion expanders are pure functions that return `Option<FunctionDef>`, run by
 Companion functions are **complete, self-contained AST items**. They flow through HIR → TIR → MIR → emit with zero special-casing. Downstream layers have no idea they were generated.
 
 **Implication for duplicate name detection:** If you have two LLM functions `Foo` and `Foo` (a duplicate), each produces six AST items (itself + five companions). All twelve items will trigger duplicate-name errors in the HIR. To prevent cascading duplicate errors, the HIR must be aware that companion-derived errors should not produce additional diagnostics beyond the root duplicate.
-
-### Client Desugaring
-
-A `client<llm>` block desugars into **two AST items**:
-
-1. **A top-level `Let` binding** — Creates a `Client` object (defined in `baml_std`) with:
-   - `name: string` — the client's name
-   - `client_type: ClientType` — `Primitive`, `Fallback`, or `RoundRobin`
-   - `sub_clients: Client[]` — for composite clients, references to sub-clients (as `Expr::Path` references enabling TIR name validation and topological dependency ordering)
-   - `retry: RetryPolicy?` — optional retry policy (also an `Expr::Path` reference)
-   - `counter: int` — for round-robin clients, the starting index
-
-2. **An optional `$new` companion function** (primitive clients only) — A function `ClientName$new` that constructs a `PrimitiveClient` from the provider and options. This function is called at runtime to create the actual LLM-capable client.
-
-**There is no `Client` type in the AST or compiler type system.** The `Client` and `PrimitiveClient` types are regular structs defined in the BAML standard library (`baml_std/baml/ns_llm/llm_types.baml`). The compiler synthesizes constructor expressions that instantiate these standard library types. This means client type-checking happens for free through the normal TIR — no special type-checking code is needed for clients.
-
-**How `Client` resolves to `PrimitiveClient` at runtime:**
-1. The `Client` object has a `get_constructor()` method that returns a Rust function pointer.
-2. This function pointer is looked up by the client's name at runtime and returns a closure that constructs a `PrimitiveClient`.
-3. The `PrimitiveClient` is the actual object that can render prompts, build requests, and parse responses.
-4. The `PrimitiveClient` is constructed every time an LLM function is called (no caching currently — this is a known optimization opportunity).
-
-**What about expressions in client definitions?** Because clients desugar to regular AST expressions, users can use arbitrary expressions in client option values. For example, a variable reference as the model name works automatically. The config block syntax uses colon-delimited key-value pairs which are parsed as a special form in the CST and lowered to expressions in the AST.
 
 ### Lambda Expression Bodies
 
@@ -426,21 +402,82 @@ Scopes and arenas are therefore orthogonal. Two consequences worth knowing:
 
 ---
 
-## Global Let Bindings and Initialization Order
+## Global Variables and Initialization Order
 
-BAML has a special challenge: names can be referenced across files. This means global variables (like clients) have cross-file dependencies that must be resolved in a specific order.
+A top-level `const` is a **global variable**: `const NAME = value;` or
+`const NAME: Type = value;` at file scope. A top-level `let` is an error
+(`TopLevelLetIntroducer`): `let` declares a reassignable binding, which only a
+body has. It still lowers as the global it names, so its readers resolve
+instead of cascading errors. A client value can be initialized in a `const` and
+used by an LLM function’s `client:` field.
 
-### How it works
+### Semantics
 
-1. **Collection:** Every package's top-level `Let` bindings are collected.
-2. **Topological sort of packages:** Packages are sorted by their dependency graph (e.g., `baml` before `user`).
-3. **Topological sort of lets within each package:** Within each package, `Let` bindings are topologically sorted by their dependency edges (derived from `Expr::Path` references in their initializers). If a cyclic dependency is detected, the compiler emits an error.
-4. **Init function compilation:** For each package, a `$init` function is compiled that evaluates the `Let` bindings in topological order, storing each result in a global slot.
-5. **Package init order:** The engine reads `Program::init_order` (package ordinals in dependency order) and runs each listed package's `$init` during startup.
+- **One name, optionally annotated.** Destructuring, `_`, alias chains, and
+  `const … else` are refused at file scope (`InvalidTopLevelLet`). The
+  binding's type is its annotation, which the initializer is checked against;
+  without one it is the initializer's type, widened like any binding site
+  (`baml_compiler2_hir_ty::globals::global_value_type`).
+- **Scoping.** Globals live in the value namespace of their file's namespace,
+  alongside functions (E0011 on a duplicate). A bare name reaches
+  the file's own namespace; elsewhere it is written in full, like any item:
+  `root.ns.NAME`, or `dep.ns.NAME` from another package. Locals, parameters,
+  and lambda parameters shadow globals. A type's statics and enum variants win
+  over a global root (`float.nan` stays the static even beside a global named
+  `float`). A global named like a package is an item of its namespace, so it
+  shadows that package there, as any item does (#4543). `root` cannot name a
+  global (E0176).
+- **Immutable binding, shared contents.** `$init` writes each global once; the
+  binding cannot be reassigned (E0179), but what it holds is an ordinary heap
+  value shared by every call in the engine — `G.field = v` and `G.push(x)`
+  are visible to every later reader.
+- **Evaluated once, at startup.** Initializers run in the package's `$init`,
+  on a path that cannot suspend. io (E0163), `spawn`/`await` (E0182), and
+  `return` (E0180) are refused where the initializer is written; a throw
+  nothing catches is a warning (E0183), since it stops the program from
+  starting.
 
-This is exactly how Go handles global variable initialization: topological sort across the dependency graph, then evaluate in order.
+### Initialization order
 
-**Important:** Top-level `let` is **not** available in user-facing syntax (the lexer disallows it). It exists only in the AST layer for compiler-generated constructs like client desugaring.
+1. **Packages:** the linker orders packages by their dependency graph (`baml`
+   before `user`); `Program::init_order` lists the packages with an `$init`,
+   and the engine runs them in that order at startup.
+2. **Globals within a package:** Go's rule. A global depends on another of the
+   same package when its initializer refers to it — lexically, lambda bodies
+   included — or refers to a function (or method, or parameter default) whose
+   body does, transitively. References come from inference's resolution
+   tables (`InferenceResult::global_roots`, member resolutions), never from
+   spellings, so a shadowing local is not an edge and a qualified `root.ns.x`
+   is.
+   Independent globals run in source order (file path, then position). A
+   cycle is E0181, reported once at its first global. See
+   `baml_compiler2_hir_ty::globals`.
+3. **`$init`:** one helper per global, named
+   `$init_let.<package>.<namespace…>.<name>`, then
+   a `StoreGlobal` into its slot; after every package's `$init` the engine
+   freezes the slots into `SharedGlobals`.
+
+What the static analysis cannot see — a global read through a virtual call or
+a function value — is caught at runtime: during `$init` the VM tracks the
+global slots still pending (`BexVm::pending_globals`) and reports a read of
+one by name instead of reading the placeholder.
+
+### Across packages
+
+A package's interface exports its globals with their types
+(`PackageInterface::values`), so a consumer of a package served from its
+interface — a mounted package — reads
+`dep.NAME` as an import of the slot the defining package's `$init` filled.
+
+### Reflection
+
+`reflect.Package.globals()` lists a package's global variables by package-local name with their
+current values, read from the package's own slot table (`Package::globals`'
+`DeclPath::Let` entries). `get_global<T>` / `find_global<T>` look one up by
+name and check the value against `T` as `reflect.Class.get<T>` checks a field.
+A lookup reads a global as `LoadGlobal` does: during `$init`, one whose
+initializer has not run is `GlobalReadBeforeInit` (`BexVm::global_is_pending`),
+and `globals()` leaves it out.
 
 ---
 
@@ -465,7 +502,7 @@ Three `Ty` variants are easy to confuse. Only two of them are failure states:
 | `Error` | The error-recovery sentinel: a hard type error was already reported here, so downstream checks suppress rather than cascade. Compiler-only — it has no `RuntimeTy`, and reaching runtime lowering with one is a compiler bug. |
 | `Infer` | An inference hole (written `_`) or an inference variable. Compiler-only; every one must be filled or reported before finalize. |
 
-**Debugging heuristic:** in snapshot output, `Unknown` renders as `unknown` and so does a genuine user-written `unknown`, so the two are indistinguishable on sight. If the source has no compile errors, every `unknown` should be a real top type. An unexpected one is worth tracing — `Error` is laundered to the top type at the MIR boundary today (see the `// BUG:` on `erase_compiler_only_ty`), so an `unknown` that should have been a diagnostic can appear here.
+**Debugging heuristic:** a program with no compile errors carries no `Error`: the checked world is the only road to emit, code generation probes what it lowers in debug builds, and the runtime conversion refuses the sentinel, so an `Error` past the checker is a checker bug surfacing loudly, never a silent `unknown`. Every `unknown` in a clean program's MIR is a real top type, or a callback's implicit effect parameter, which MIR still erases to `unknown` (`runtime_ready_ty`).
 
 ---
 
@@ -483,7 +520,7 @@ By keeping three distinct AST forms, each loop variant can produce type errors t
 
 ## Span Preservation
 
-When performing CST→AST desugaring, **you must preserve span information** on every generated node. Every synthesized AST node must carry the source span of the CST construct it was derived from.
+When performing syntax-to-AST desugaring, **you must preserve span information** on every generated node. Every synthesized AST node must carry the source span of the syntax construct it was derived from. Node spans in the syntax tree cover significant tokens only, so they are already trimmed of surrounding comments and whitespace.
 
 If you fail to do this:
 - Error messages will point to the wrong location (or no location).
@@ -499,7 +536,7 @@ If you fail to do this:
 **Crate:** `baml_builtins2`
 **Source:** `baml_builtins2/baml_std/baml/`
 
-The BAML standard library is written in BAML itself (with some Rust-backed builtins marked with `$rust_type` and `$rust_io_function`). It defines core types, container types, LLM infrastructure, HTTP types, error types, math/string/net utilities, and more.
+The BAML standard library is written in BAML itself (with Rust-backed classes tagged `@@rust_type` and Rust-backed functions marked `$rust_function` or `$rust_io_function`). It defines core types, container types, LLM infrastructure, HTTP types, error types, math/string/net utilities, and more.
 
 **Key files:**
 - `core.baml` — Core types
@@ -767,7 +804,7 @@ The test infrastructure generates one snapshot per pipeline phase per test proje
 | Phase | Name | What it snapshots |
 |---|---|---|
 | `01` | lexer | Token stream |
-| `02` | parser | CST + parse errors |
+| `02` | parser | Syntax tree dump + parse errors |
 | `03` | hir | Scope tree, item tree, symbol contributions |
 | `04` | tir | Typed expressions, resolved names |
 | `04_5` | mir | Control flow graphs |
@@ -799,7 +836,7 @@ Separate from snapshot tests, there are targeted incremental tests that verify S
 
 When implementing a new feature, walk through these questions in order:
 
-1. **Does it change the grammar?** → Parser (lexer/CST).
+1. **Does it change the grammar?** → Parser (token table, node definitions, grammar).
 2. **Does it introduce a new syntactic form that desugars to existing constructs?** → AST layer.
 3. **Does it need to know the name of something?** → It needs HIR, but the *implementation* might still live in the AST with the HIR providing the answer via queries.
 4. **Does it need to know the type of something?** → TIR.
@@ -816,8 +853,8 @@ When implementing a new feature, walk through these questions in order:
 
 | Layer | Crate | Transforms? | Salsa Queries? | Can construct new nodes? |
 |---|---|---|---|---|
-| Parser/CST | `baml_compiler_parser` | Yes (text → CST) | `syntax_tree` | Yes |
-| AST | `baml_compiler2_ast` | Yes (CST → AST) | No (pure function) | Yes |
+| Parser | `baml_syntax`, `baml_parser` | Yes (text → syntax tree) | `typed_tree`, `typed_parse_errors` | Yes |
+| AST | `baml_compiler2_ast` | Yes (syntax tree → AST) | No (pure function) | Yes |
 | HIR | `baml_compiler2_hir` | No | `file_semantic_index`, `namespace_items`, `package_items` | No |
 | TIR | `baml_compiler2_tir` | No | `infer_scope_types`, `resolve_name_at` | No |
 | MIR | `baml_compiler2_mir` | Yes (AST → CFG) | `lower_function`, `lower_let_body` | Yes |

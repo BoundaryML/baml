@@ -5,7 +5,7 @@
 use std::sync::Arc;
 
 use baml_base::{Dependency, LangPackage, Name};
-use baml_db::{OptLevel, ProjectDatabase, SourceRootKind, SourceRootSpec, compile_program};
+use baml_db::{CheckedWorld, OptLevel, ProjectDatabase, SourceRootKind, SourceRootSpec};
 use baml_tests::engine::TestDbExt;
 use bex_engine::{BexEngine, BexExternalValue, EngineError, FunctionCallContextBuilder};
 use bex_vm_types::{
@@ -43,7 +43,10 @@ async fn call(engine: &Arc<BexEngine>, name: &str) -> Result<BexExternalValue, E
 async fn a_root_without_files_is_still_the_program_root() {
     let mut db = ProjectDatabase::new();
     let root = db.workspace(std::path::Path::new("/viewpoint/empty"));
-    let program = compile_program(&db, root, OptLevel::Two).expect("an empty root compiles");
+    let program = CheckedWorld::collect(&db, root)
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("an empty root compiles");
     let root_package = &program.packages[program.root as usize];
     assert!(root_package.globals.is_empty() && root_package.classes.is_empty());
     assert!(
@@ -56,16 +59,19 @@ async fn a_root_without_files_is_still_the_program_root() {
         root_package.edges
     );
     // Booting resolves the builtin error classes through the root's prelude
-    // edges; a root with no test blocks collects nothing.
+    // edges, and the testing package's registry is callable from a root that
+    // declares nothing.
     let engine = engine(program);
     let registry = engine
-        .collect_tests(
-            sys_types::CallId::next(),
-            sys_types::CancellationToken::default(),
+        .call_function_bound_args(
+            "testing.registry",
+            vec![bex_engine::BexCallArg::OmittedDefault],
+            bex_engine::FunctionCallContextBuilder::new(sys_types::CallId::next()).build(),
+            false,
         )
         .await
         .expect("collection runs");
-    assert_eq!(registry, BexExternalValue::Null);
+    assert!(matches!(registry, BexExternalValue::Handle(_)));
 }
 
 /// A function's display signature — what `baml run --list` and a host's
@@ -82,7 +88,10 @@ fn function_metadata_is_spelled_from_the_package_root() {
         "/viewpoint/metadata/ns_util/main.baml",
         "class Bar { y int }\nfunction make(f: root.Foo) -> Bar { Bar { y: f.x } }\n",
     );
-    let program = compile_program(&db, workspace, OptLevel::Two).expect("compiles");
+    let program = CheckedWorld::collect(&db, workspace)
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("compiles");
     let make = program
         .objects
         .iter()
@@ -147,7 +156,10 @@ async fn a_host_names_a_dependency_as_the_root_reaches_it() {
         "function main() -> int { gadgets.f() }\n",
     );
 
-    let program = compile_program(&db, workspace, OptLevel::Two).expect("the world compiles");
+    let program = CheckedWorld::collect(&db, workspace)
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("the world compiles");
     let root = &program.packages[program.root as usize];
     let edge_to = |name: &str| {
         root.edges
@@ -235,8 +247,10 @@ async fn a_finalizer_runs_for_a_class_no_host_name_reaches() {
         r#"
 class Deep {
   log string[]
-  function cleanup(self) -> void {
-    self.log.push("core")
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("core");
+    }
   }
 }
 function make(log: string[]) -> Deep { Deep { log: log } }
@@ -247,8 +261,10 @@ function make(log: string[]) -> Deep { Deep { log: log } }
         r#"
 class Near {
   log string[]
-  function cleanup(self) -> void {
-    self.log.push("lib")
+  implements baml.Cleanup {
+    function cleanup(self) -> void throws never {
+      self.log.push("lib");
+    }
   }
 }
 function make(log: string[]) -> Near { Near { log: log } }
@@ -266,7 +282,10 @@ function touch(log: string[]) -> void { gadgets.touch(log) }
 function read_log(log: string[]) -> string[] { log }
 "#,
     );
-    let program = compile_program(&db, workspace, OptLevel::Two).expect("the world compiles");
+    let program = CheckedWorld::collect(&db, workspace)
+        .expect("the world checks")
+        .compile(OptLevel::Two)
+        .expect("the world compiles");
     let engine = engine(program);
     let call = |name: &'static str, args: Vec<BexExternalValue>, copy_objects: bool| {
         let engine = Arc::clone(&engine);
@@ -287,9 +306,7 @@ function read_log(log: string[]) -> string[] { log }
     // allocates alias it and are garbage once the call returns.
     let log = call("make_log", Vec::new(), false).await;
     call("touch", vec![log.clone()], false).await;
-    engine
-        .collect_garbage(bex_heap::CollectionLevel::Major)
-        .await;
+    engine.collect_garbage().await;
 
     let BexExternalValue::Array { items, .. } = call("read_log", vec![log], true).await else {
         panic!("the log is an array");

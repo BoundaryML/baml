@@ -12,7 +12,7 @@ function base_package() -> reflect.Package throws unknown {
                 function make(value: int) -> Item { Item { value: value } }
 
                 function home() -> string {
-                    reflect.Package.current().classes().keys().join("|")
+                    reflect.Package.current().classes().keys().collect().join("|")
                 }
             `,
         },

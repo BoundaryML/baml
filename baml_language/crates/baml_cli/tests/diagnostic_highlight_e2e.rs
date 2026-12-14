@@ -13,7 +13,7 @@ fn create_project(root: &Path) {
     std::fs::write(
         source_dir.join("main.baml"),
         r#"
-client TestClient = openai.ResponsesClient.new(
+const TestClient = openai.ResponsesClient.new(
     model = "gpt-4.1",
     api_key = "test-key",
 );
@@ -38,11 +38,10 @@ fn forced_color_malformed_diagnostic_fragment_falls_back_and_reports() {
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
 
     let output = Command::new(cli)
-        .args(["--color", "always", "check", "--from", "."])
+        .args(["--color", "always", "check", "--project-dir", "."])
         .current_dir(tmp.path())
         .env("BAML_CLI_ALLOW_DIRECT", "1")
         .env("BAML_HOME", home)
-        .env("BAML_BUILD_CACHE", "false")
         .env("DEV_BAML_CLI_DISABLE_AGENT_DETECTION", "1")
         .output()
         .expect("run baml check");

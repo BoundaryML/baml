@@ -151,7 +151,9 @@ fn writes_local(code: &bex_vm_types::bytecode::CompactCode, local: usize) -> boo
             return true;
         };
         let stored = match op {
-            OpCode::StoreVar | OpCode::StoreVarLoadVar => vec![operand(pc + 1)],
+            OpCode::StoreVar | OpCode::StoreVarLoadVar | OpCode::AddLocalSmall => {
+                vec![operand(pc + 1)]
+            }
             OpCode::StoreVar2 => vec![operand(pc + 1), operand(pc + 5)],
             OpCode::NarrowBind => vec![operand(pc + 5)],
             _ => Vec::new(),
@@ -169,8 +171,8 @@ fn writes_local(code: &bex_vm_types::bytecode::CompactCode, local: usize) -> boo
 
 impl BexVm {
     /// The underlying function's telemetry ID, without registering it.
-    fn frame_telemetry_function(&self, frame_idx: usize) -> Option<FunctionId> {
-        let ptr = self.frame_function_identity(frame_idx)?;
+    fn frame_telemetry_function(&self, frame: usize) -> Option<FunctionId> {
+        let ptr = self.frame_identity(frame)?;
         match self.get_object(ptr) {
             Object::Function(function) => function.telemetry_function_id,
             _ => None,
@@ -178,23 +180,23 @@ impl BexVm {
     }
 
     /// Register and return the frame's function ID before a record names it.
-    fn frame_registered_function(&self, frame_idx: usize) -> Option<FunctionId> {
-        let ptr = self.frame_function_identity(frame_idx)?;
+    fn frame_registered_function(&mut self, frame: usize) -> Option<FunctionId> {
+        let ptr = self.frame_identity(frame)?;
         // SAFETY: unwinding holds the heap permit and the frame roots `ptr`.
-        unsafe { self.heap.register_telemetry_function(ptr) }
+        unsafe { self.define_telemetry_function(ptr) }
     }
 
     fn raise_kind(
-        &self,
         entry: RaiseEntry,
         function: Option<&Function>,
+        pc: Option<usize>,
         thrown: &VmThrown,
     ) -> RaiseKind {
         if entry == RaiseEntry::Host {
             return RaiseKind::HostBoundary;
         }
         let opcode = function
-            .and_then(|function| function.bytecode.compact.as_ref()?.code.get(self.cur_pc))
+            .and_then(|function| function.bytecode.compact.as_ref()?.code.get(pc?))
             .and_then(|byte| OpCode::try_from(*byte).ok());
         match opcode {
             Some(OpCode::Throw) => RaiseKind::Throw,
@@ -204,6 +206,7 @@ impl BexVm {
             Some(
                 OpCode::Call
                 | OpCode::CallHooked
+                | OpCode::CallLocal
                 | OpCode::CallExactArgs
                 | OpCode::CallIndirect
                 | OpCode::VirtualCall
@@ -232,14 +235,11 @@ impl BexVm {
         else {
             return unresolved;
         };
-        let live: Vec<(usize, Option<FunctionId>)> = self
-            .frames
-            .iter()
-            .enumerate()
-            .filter(|(_, frame)| matches!(frame, Frame::Bytecode(_)))
-            .map(|(depth, _)| (depth, self.frame_telemetry_function(depth)))
+        let live: Vec<(usize, Option<FunctionId>)> = (0..self.frames.len())
+            .filter(|&frame| self.frame_is_bytecode(frame))
+            .map(|frame| (frame, self.frame_telemetry_function(frame)))
             .collect();
-        let stack = &self.stack.0;
+        let stack = &*self.stack;
         from_match(
             book.lookup(&live, |slot| slot < stack.len() && stack[slot] == context),
             OriginVia::Rethrow,
@@ -255,7 +255,6 @@ impl BexVm {
         };
         let future = self
             .stack
-            .0
             .last()
             .and_then(bex_vm_types::Value::as_object_ptr)
             .and_then(|ptr| match self.get_object(ptr) {
@@ -279,37 +278,39 @@ impl BexVm {
 
     /// Live stack, innermost first: the same frames and PCs the unwinder and
     /// diagnostic traces use. Only for raises without a call path.
-    fn error_frames(&self, raise_frame: Option<usize>) -> Vec<ErrorFrame> {
+    fn error_frames(&mut self, raise_frame: Option<usize>) -> Vec<ErrorFrame> {
         (0..self.frames.len())
             .rev()
-            .filter(|idx| {
+            .filter(|&frame| {
                 !self
                     .pending_trace_hooks
                     .iter()
-                    .any(|hook| hook.frame == *idx && hook.evaluating)
+                    .any(|hook| hook.frame == frame && hook.evaluating)
             })
             .take(MAX_ERROR_FRAMES)
-            .map(|idx| match &self.frames[idx] {
-                Frame::Bytecode(frame) => ErrorFrame {
-                    function: self.frame_registered_function(idx),
-                    pc: Some(if Some(idx) == raise_frame {
-                        self.cur_pc
-                    } else {
-                        frame.faulting_pc
-                    })
-                    .map(|pc| u32::try_from(pc).unwrap_or(u32::MAX)),
-                    native: false,
-                },
-                Frame::Native(native) => ErrorFrame {
-                    function: match self.get_object(native.function) {
-                        // SAFETY: as above; native frames root their function.
-                        Object::Function(_) => unsafe {
-                            self.heap.register_telemetry_function(native.function)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|frame| match self.frames[frame] {
+                Frame::Native(ref native) => {
+                    let function = native.function;
+                    ErrorFrame {
+                        function: match self.get_object(function) {
+                            // SAFETY: as above; native frames root their function.
+                            Object::Function(_) => unsafe {
+                                self.define_telemetry_function(function)
+                            },
+                            _ => None,
                         },
-                        _ => None,
-                    },
-                    pc: None,
-                    native: true,
+                        pc: None,
+                        native: true,
+                    }
+                }
+                Frame::Bytecode(_) => ErrorFrame {
+                    function: self.frame_registered_function(frame),
+                    pc: self
+                        .frame_pc(frame, raise_frame)
+                        .map(|pc| u32::try_from(pc).unwrap_or(u32::MAX)),
+                    native: false,
                 },
             })
             .collect()
@@ -320,10 +321,8 @@ impl BexVm {
     /// frames and direct recursion aside. Reads only the frames the unwinder
     /// just walked; never a function object.
     fn stack_is_observed(&self) -> bool {
-        self.frames.iter().all(|frame| match frame {
-            Frame::Bytecode(frame) => frame.telemetry.is_some(),
-            Frame::Native(_) => true,
-        })
+        (0..self.frames.len())
+            .all(|frame| !self.frame_is_bytecode(frame) || self.frame_receipt(frame).is_some())
     }
 
     /// Record the start of an unwind. `carried_context` is the
@@ -357,17 +356,17 @@ impl BexVm {
             telemetry.error_book().begin_raise(live);
         }
         let raise_id = allocate_telemetry_id();
-        let raise_frame = self
-            .frames
-            .iter()
-            .rposition(|frame| matches!(frame, Frame::Bytecode(_)));
+        let raise_frame = self.live_bytecode_frame();
         let raise_function = match (raise_frame, current) {
             (Some(frame), Some((idx, function))) if frame == idx => Some(function),
             // SAFETY: the bytecode frame roots its function under the permit.
             (Some(frame), _) => unsafe { self.load_function(frame) }.ok(),
             (None, _) => None,
         };
-        let kind = self.raise_kind(entry, raise_function, thrown);
+        // Values and ThrowKind do not distinguish a source throw from a
+        // failing native call, or an await from a rethrow.
+        let pc = raise_frame.and_then(|frame| self.frame_pc(frame, raise_frame));
+        let kind = Self::raise_kind(entry, raise_function, pc, thrown);
         let origin = match kind {
             RaiseKind::Rethrow | RaiseKind::PanicRethrow => self.rethrow_origin(carried_context),
             RaiseKind::Await => self.await_origin(),
@@ -386,10 +385,7 @@ impl BexVm {
             },
             _ => RaiseOrigin::Fresh,
         };
-        let raise_telemetry = raise_frame.and_then(|idx| match &self.frames[idx] {
-            Frame::Bytecode(frame) => frame.telemetry,
-            Frame::Native(_) => None,
-        });
+        let raise_telemetry = raise_frame.and_then(|frame| self.frame_receipt(frame));
         // An observed raise frame owns the active call path, and defining
         // that path registered its function.
         let on_path = raise_telemetry.is_some() && self.stack_is_observed();
@@ -400,7 +396,7 @@ impl BexVm {
             )
         } else {
             (
-                raise_frame.and_then(|idx| self.frame_registered_function(idx)),
+                raise_frame.and_then(|frame| self.frame_registered_function(frame)),
                 self.error_frames(raise_frame),
             )
         };
@@ -432,7 +428,7 @@ impl BexVm {
             && raise_function.is_some_and(|function| {
                 function.telemetry_policy_id.load() != TelemetryPolicyId::NONE
             });
-        let pc = raise_frame.map(|_| u32::try_from(self.cur_pc).unwrap_or(u32::MAX));
+        let pc = pc.map(|pc| u32::try_from(pc).unwrap_or(u32::MAX));
         let frame_count = u32::try_from(self.frames.len()).unwrap_or(u32::MAX);
         let telemetry = self.telemetry.as_mut().expect("checked above");
         if origin != RaiseOrigin::Fresh {
@@ -488,6 +484,22 @@ impl BexVm {
             unwound: 0,
             held,
         })
+    }
+
+    /// Start an unwind.
+    pub(super) fn exception_evidence(
+        &mut self,
+        thrown: &VmThrown,
+        entry: RaiseEntry,
+        current: Option<(usize, &'static Function)>,
+    ) -> Result<(super::InFlightContext, Option<UnwindEvidence>), super::VmError> {
+        let (context, converted) = self.in_flight_context(thrown.context, thrown.value)?;
+        let carried = match &context {
+            super::InFlightContext::Carried(context) => Some(*context),
+            super::InFlightContext::Fresh { .. } => None,
+        };
+        let evidence = self.begin_error_evidence(thrown, entry, current, carried, converted);
+        Ok((context, evidence))
     }
 
     /// Write a held raise before a record that must follow it: a retained
@@ -579,9 +591,8 @@ impl BexVm {
             .compact
             .as_ref()
             .is_some_and(|code| !writes_local(code, context_local));
-        // The same ID a note lookup reads back with `frame_telemetry_function`.
         let handler_function = if evidence.on_path {
-            function.telemetry_function_id
+            self.frame_telemetry_function(depth)
         } else {
             self.frame_registered_function(depth)
         };

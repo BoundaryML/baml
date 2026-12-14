@@ -3,11 +3,12 @@
 //! come from shaping this.
 use std::{marker::PhantomData, sync::Arc};
 
-use baml_type::{DeclarationName, MediaKind, typetag::TypeTag};
+use baml_type::{ConcreteMediaKind, DeclarationName, typetag::TypeTag};
 use bex_str::BexStr;
+use btel_types::DefinitionBlob;
 use num_bigint::BigInt;
 
-use crate::{arena::Arena, hash};
+use crate::{arena::Arena, definition::DefinitionRef, hash};
 
 macro_rules! index {
     ($name:ident) => {
@@ -83,13 +84,31 @@ impl Uint8ArrayData {
         self.range.is_empty()
     }
 }
-/// Owned nominal identity, including its tag; names alone are not identity.
+/// Owned nominal identity: a tag, or a recorded definition; names alone are
+/// not identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum TypeIdentity {
     Resolved(baml_type::TaggedTypeName),
     Unresolved(TypeTag),
+    /// A class or enum named by its recorded definition, whose group is a
+    /// child of every blob that holds this head (format 5). Its name is the
+    /// definition's.
+    Defined(DefinitionRef),
 }
-pub type OwnedType = baml_type::RealizedTy<TypeIdentity>;
+/// How a captured type renders a head: its name, or what identifies it when
+/// it has none to show.
+impl baml_type::HeadDisplay for TypeIdentity {
+    fn head_display_name(&self) -> String {
+        match self {
+            Self::Resolved(head) => head.head_display_name(),
+            Self::Unresolved(tag) => format!("<unresolved {tag:?}>"),
+            Self::Defined(definition) => {
+                format!("<definition {}.{}>", definition.group, definition.member)
+            }
+        }
+    }
+}
+pub type OwnedType = baml_type::RecordedTy<TypeIdentity>;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Limit {
     Values,
@@ -122,6 +141,15 @@ pub enum SnapshotValue {
         name: LabelId,
     },
     Truncated(Limit),
+    /// A value the producer withheld, and why (format 6).
+    Redacted(RedactionReason),
+}
+
+/// Why a producer withheld a value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RedactionReason {
+    /// Its field or class is declared redacted.
+    Declared,
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Description {
@@ -163,6 +191,11 @@ pub enum SnapshotObject {
         items: Range<SnapshotValue>,
         original_len: usize,
     },
+    Tuple {
+        element_types: Range<OwnedType>,
+        items: Range<SnapshotValue>,
+        original_len: usize,
+    },
     Map {
         key_type: TypeId,
         value_type: TypeId,
@@ -190,7 +223,7 @@ pub enum SnapshotObject {
     /// A media value: its kind and where its content comes from. Its bytes
     /// are captured, as base64 text, only when the value holds them.
     Media {
-        kind: MediaKind,
+        kind: ConcreteMediaKind,
         mime_type: Option<LabelId>,
         source: MediaSource,
     },
@@ -203,6 +236,11 @@ impl SnapshotObject {
         match self {
             Self::Uint8ArrayTruncated { .. } | Self::Truncated(_) => true,
             Self::List {
+                items,
+                original_len,
+                ..
+            }
+            | Self::Tuple {
                 items,
                 original_len,
                 ..
@@ -279,6 +317,15 @@ pub(crate) struct Bigint {
 pub(crate) struct Type {
     pub(crate) ty: OwnedType,
     pub(crate) leaf: hash::TypeLeaf,
+    /// Whether a head names a recorded definition.
+    pub(crate) defined: bool,
+}
+
+/// A declaration's name, and the definition it is recorded by, if any.
+#[derive(Debug)]
+pub(crate) struct Declared {
+    pub(crate) name: DeclarationName,
+    pub(crate) definition: Option<DefinitionRef>,
 }
 
 /// Everything a capture holds. A string's digest is not kept beside it: the
@@ -301,7 +348,10 @@ pub(crate) struct Graph {
     pub(crate) bigints: Arena<Bigint>,
     pub(crate) types: Arena<Type>,
     /// The names of the declarations among the objects.
-    pub(crate) names: Arena<DeclarationName>,
+    pub(crate) names: Arena<Declared>,
+    /// The definition groups the capture carries to its writers, each after
+    /// the groups it names: those its stream had not carried yet.
+    pub(crate) definitions: Arena<Arc<DefinitionBlob>>,
 }
 impl Graph {
     /// Drop the capture and keep the capacity. Every arena is named, so none
@@ -318,6 +368,7 @@ impl Graph {
             bigints,
             types,
             names,
+            definitions,
         } = self;
         objects.clear();
         values.clear();
@@ -329,6 +380,7 @@ impl Graph {
         bigints.clear();
         types.clear();
         names.clear();
+        definitions.clear();
     }
     pub(crate) fn capacity_bytes(&self) -> usize {
         let Self {
@@ -342,6 +394,7 @@ impl Graph {
             bigints,
             types,
             names,
+            definitions,
         } = self;
         [
             objects.capacity_bytes(),
@@ -354,6 +407,7 @@ impl Graph {
             bigints.capacity_bytes(),
             types.capacity_bytes(),
             names.capacity_bytes(),
+            definitions.capacity_bytes(),
         ]
         .into_iter()
         .fold(0, usize::saturating_add)

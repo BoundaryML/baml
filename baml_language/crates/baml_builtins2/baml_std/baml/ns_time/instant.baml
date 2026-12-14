@@ -38,9 +38,9 @@ class Instant {
     /// - `baml.panics.HostUnavailable` if the host provides no clock. A missing
     ///   clock is a property of the platform, not of the call, so there is
     ///   nothing for a caller to handle — hence a panic rather than an error.
-    function now() -> Instant throws never {
-        $rust_io_function
-    }
+    //baml:effects Clock
+    //rust:async
+    rust "std_time" function now() -> Instant throws never
 
     /// The time elapsed since `self`, i.e. `Instant.now() - self`. Negative if
     /// `self` is in the future.
@@ -57,12 +57,14 @@ class Instant {
     /// # Examples
     ///
     /// ```baml
-    /// let start = Instant.now();
+    /// let start = baml.time.Instant.now();
     /// let response = baml.http.fetch("https://example.com");
     /// let duration = start.elapsed();
     /// ```
     function elapsed(self) -> Duration throws never {
-        Duration { _nanoseconds: Instant.now()._nanoseconds - self._nanoseconds }
+        Duration {
+            _nanoseconds: Instant.now()._nanoseconds - self._nanoseconds,
+        }
     }
 
     /// Parses a timestamp string into an `Instant`.
@@ -87,10 +89,8 @@ class Instant {
     /// ```baml
     /// let t = baml.time.Instant.parse("2026-05-27T12:00:00Z");
     /// ```
-    //baml:mut_vm
-    function parse(s: string) -> Instant throws root.errors.ParseError {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_time" function parse(s: string) -> Instant throws root.errors.ParseError
 
     implements root.ToString {
         /// Serializes `self` to a [RFC 3339](https://datatracker.ietf.org/doc/html/rfc3339)
@@ -135,7 +135,22 @@ class Instant {
     ///   `baml.ToString.to_string` turns that into a panic, while `to_json`
     ///   surfaces it as a `baml.json.SerializationError`.
     function _to_string_impl(self) -> string throws root.errors.InvalidArgument {
-        $rust_function
+        let (let days, let time_ns) = _split_civil_nanos(
+            self._nanoseconds,
+            "Instant.to_string",
+        ) catch (_) {
+            root.errors.InvalidArgument => {
+                throw root.errors.InvalidArgument {
+                    message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",
+                };
+            },
+        };
+        if (days < -719528) {
+            throw root.errors.InvalidArgument {
+                message: "Could not serialize Instant with year out of Rfc3339 timestamp range.",
+            };
+        }
+        _format_date(days, "Instant.to_string") + "T" + _format_clock(time_ns) + "Z"
     }
     implements root.FromJson {
         /// Decodes an `Instant` from a JSON string, accepting exactly what
@@ -150,12 +165,38 @@ class Instant {
                 string => {
                     Instant.parse(j) catch (_) {
                         root.errors.ParseError { message } => {
-                            throw root.json.DecodeError { message: message, path: "" }
+                            throw root.json.DecodeError {
+                                message: message,
+                                path: "",
+                            };
                         },
                     }
                 },
                 _ => {
-                    throw root.json.DecodeError { message: "Expected timestamp string", path: "" }
+                    throw root.json.DecodeError {
+                        message: "Expected timestamp string",
+                        path: "",
+                    };
+                },
+            }
+        }
+    }
+    implements root.FromLlmOutput {
+        type Shape = string;
+
+        /// Builds an `Instant` from a timestamp a model wrote, accepting exactly what
+        /// `Instant.parse` accepts.
+        ///
+        /// # Throws
+        ///
+        /// - `baml.json.DecodeError` if `Instant.parse` rejects the string.
+        function from_llm_output(shape: string) -> Self throws root.json.DecodeError {
+            Instant.parse(shape) catch (_) {
+                root.errors.ParseError { message } => {
+                    throw root.json.DecodeError {
+                        message: message,
+                        path: "",
+                    };
                 },
             }
         }
@@ -176,7 +217,7 @@ class Instant {
                         message: message,
                         path: "",
                         reason: "unserializable",
-                    }
+                    };
                 },
             }
         }
@@ -204,7 +245,9 @@ class Instant {
     /// change the result. Use `self - other` instead when the sign — i.e. the
     /// direction — matters.
     function abs_diff(self, other: Instant) -> Duration throws never {
-        Duration { _nanoseconds: (self._nanoseconds - other._nanoseconds).abs() }
+        Duration {
+            _nanoseconds: (self._nanoseconds - other._nanoseconds).abs(),
+        }
     }
 
     /// The `Instant` `ns` nanoseconds after the UNIX epoch.
@@ -213,17 +256,23 @@ class Instant {
     }
     /// The `Instant` `us` microseconds after the UNIX epoch.
     function from_timestamp_microseconds(us: bigint) -> Instant throws never {
-        Instant { _nanoseconds: us * 1000 }
+        Instant {
+            _nanoseconds: us * 1000,
+        }
     }
     /// The `Instant` `ms` milliseconds after the UNIX epoch. This is the unit
     /// most JSON and JavaScript timestamps arrive in.
     function from_timestamp_milliseconds(ms: bigint) -> Instant throws never {
-        Instant { _nanoseconds: ms * 1000000 }
+        Instant {
+            _nanoseconds: ms * 1000000,
+        }
     }
     /// The `Instant` `s` seconds after the UNIX epoch. This is the unit a POSIX
     /// `time_t` arrives in.
     function from_timestamp_seconds(s: bigint) -> Instant throws never {
-        Instant { _nanoseconds: s * 1000000000 }
+        Instant {
+            _nanoseconds: s * 1000000000,
+        }
     }
 
     /// The number of nanoseconds since the UNIX epoch. Exact: this is the
@@ -249,10 +298,12 @@ class Instant {
     function epoch() -> Instant throws never {
         Instant { _nanoseconds: 0n }
     }
+
+    @@description("An RFC 3339 timestamp, for example 2026-01-01T00:00:00Z")
 }
 
 implement root.ops.Add<Duration> for Instant {
-    type Output = Instant
+    type Output = Instant;
     /// The point in time `other` after `self`.
     ///
     /// Pure absolute-time arithmetic: no timezone or calendar is consulted, so
@@ -260,30 +311,30 @@ implement root.ops.Add<Duration> for Instant {
     /// exact.
     function add(self, other: Duration) -> Instant {
         Instant {
-            _nanoseconds: self._nanoseconds + other._nanoseconds
+            _nanoseconds: self._nanoseconds + other._nanoseconds,
         }
     }
 }
 
 implement root.ops.Subtract<Duration> for Instant {
-    type Output = Instant
+    type Output = Instant;
     /// The point in time `other` before `self`. The inverse of
     /// `Instant + Duration`.
     function sub(self, other: Duration) -> Instant {
         Instant {
-            _nanoseconds: self._nanoseconds - other._nanoseconds
+            _nanoseconds: self._nanoseconds - other._nanoseconds,
         }
     }
 }
 
 implement root.ops.Subtract<Instant> for Instant {
-    type Output = Duration
+    type Output = Duration;
     /// The signed gap from `other` to `self`: positive when `self` is the later
     /// of the two, negative when it is the earlier. Use `abs_diff` when only
     /// the magnitude matters.
     function sub(self, other: Instant) -> Duration {
         Duration {
-            _nanoseconds: self._nanoseconds - other._nanoseconds
+            _nanoseconds: self._nanoseconds - other._nanoseconds,
         }
     }
 }

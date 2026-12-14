@@ -1,10 +1,10 @@
-//! Host-value dispatch infrastructure for the `call_host_value` sysop.
+//! Host-value dispatch infrastructure for the `_call_host_value` sysop.
 //!
 //! This module provides two shared services:
 //!
 //! 1. **Dispatch function pointer** (`HostDispatchFn`) — a process-global
 //!    callback installed by the bridge (via `bridge_cffi`) when the host
-//!    language registers its dispatch function. The `call_host_value` sysop
+//!    language registers its dispatch function. The `_call_host_value` sysop
 //!    reads it to invoke the host callable.
 //!
 //! 2. **Call table** — a process-global map from `call_id: u32` to
@@ -37,7 +37,7 @@ use sys_types::{BexExternalValue, CallId, CompletionHandle, OpError, SysOp, VmIn
 
 /// C-compatible dispatch callback installed by the host bridge.
 ///
-/// Called by `call_host_value` when BAML code invokes a `HostValue`. The
+/// Called by `_call_host_value` when BAML code invokes a `HostValue`. The
 /// bridge decodes `args`, invokes the host callable, and resolves the
 /// in-flight call via `complete_host_call`.
 ///
@@ -81,35 +81,6 @@ pub fn fire_dispatch_v2(request: &[u8]) -> bool {
 /// silently ignored (consistent with `register_callback` semantics).
 pub fn set_dispatch_fn(f: HostDispatchFn) {
     let _ = HOST_DISPATCH_FN.set(f);
-}
-
-/// Invoke the registered dispatch callback.
-///
-/// Returns `true` if the callback was installed and fired, `false` if
-/// no bridge has registered a dispatcher yet. The caller is responsible
-/// for resolving the in-flight `CompletionHandle` on `false`.
-pub fn fire_dispatch(host_value_key: u64, call_id: u32, args: &[u8]) -> bool {
-    match HOST_DISPATCH_FN.get() {
-        Some(f) => {
-            // The dispatch fn is fire-and-return: every bridge hands the call
-            // off to the host (spawning a task / goroutine / threadsafe-fn
-            // callback) and returns promptly, then later resolves the in-flight
-            // `CompletionHandle` via `complete_host_call`. It never blocks on
-            // the host's response, so we call it directly. A
-            // `tokio::task::block_in_place` wrapper would only be needed for a
-            // blocking callee, and it would panic on a current-thread runtime —
-            // neither applies here.
-            f(host_value_key, call_id, args.as_ptr(), args.len());
-            true
-        }
-        None => {
-            tracing::warn!(
-                "call_host_value invoked before register_host_dispatch_callback: \
-                 no host dispatch fn registered"
-            );
-            false
-        }
-    }
 }
 
 // ============================================================================
@@ -475,26 +446,31 @@ pub fn complete_with_error(call_id: u32, err: OpError) {
     finish_abi_execution(call_id);
 }
 
-/// Complete an in-flight host-callable call with a *thrown value* — the
-/// host language invoked the callable and the callable raised the
-/// decoded `BexExternalValue`. The engine will run the declared-throws
-/// contract check against `value` and either inject it as a catchable
-/// throw or as a `baml.panics.HostContractViolation` panic; see
-/// `bex_engine`'s host-throw delivery path.
-///
-/// Unlike [`complete_with_error`] (which delivers an inherent error from
-/// the bridge / infrastructure layer), this carries a host *throw* that
-/// must be checked against `E` before it can become an unwind value.
-pub fn complete_with_throw(call_id: u32, value: BexExternalValue) {
+/// Complete an in-flight host-callable call with what the host's callable
+/// did: a thrown BAML value or an exception of the host's own, for the engine
+/// to hold to the callable's declared throws type (a miss is a
+/// `baml.panics.HostContractViolation`). Unlike [`complete_with_error`], which
+/// delivers an error of the bridge's or the runtime's own, this is the host's.
+pub fn complete_with_outcome(call_id: u32, outcome: sys_types::HostOutcome) {
     if let Some(c) = take(call_id) {
-        c.complete(Err(OpError::host_thrown_value(
+        c.complete(Err(OpError::host_outcome(
             sys_types::SysOp::BamlHostCallHostValue,
-            value,
+            outcome,
         )));
     } else {
-        tracing::debug!("complete_host_call(throw) for unknown call id {call_id}");
+        tracing::debug!("complete_host_call(outcome) for unknown call id {call_id}");
     }
     finish_abi_execution(call_id);
+}
+
+/// Complete an in-flight host-callable call with a decoded completion, as the
+/// C ABI's `complete_host_call` delivers it: the returned value, the host's
+/// outcome, or the error the op fails with.
+pub fn complete_host_call_completion(call_id: u32, completion: sys_types::HostCallCompletion) {
+    match OpError::from_completion(sys_types::SysOp::BamlHostCallHostValue, completion) {
+        Ok(value) => complete_with_value(call_id, value),
+        Err(error) => complete_with_error(call_id, error),
+    }
 }
 
 #[cfg(test)]
@@ -815,7 +791,10 @@ mod tests {
             SysOpResult::Ready(Ok(v)) => v,
             SysOpResult::Ready(Err(e)) => panic!("unexpected error: {e}"),
         };
-        assert!(matches!(value, BexExternalValue::Int(7)));
+        assert!(matches!(
+            value,
+            sys_types::OpValue::External(BexExternalValue::Int(7))
+        ));
 
         // Guard drop now is a no-op: the entry is already gone.
         drop(guard);

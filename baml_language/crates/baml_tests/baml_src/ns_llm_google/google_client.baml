@@ -1101,9 +1101,9 @@ test "vertex_stream_first_token_timeout" {
 
 // ─── error taxonomy ──────────────────────────────────────────────────────────
 
-// A 400 must classify as InvalidRequest, NOT as a retry-safe NetworkFailure:
-// the Retry policy would otherwise replay an invalid request forever. 429 is
-// RateLimited and 503 is a genuine NetworkFailure.
+// A 400 must classify as InvalidRequest, NOT as a NetworkFailure: a retry
+// judgment tells a provider rejection from a transport failure by its class
+// and status. 429 is RateLimited and 503 is a genuine NetworkFailure.
 function google_error_taxonomy() -> string {
     let outcomes: string[] = [];
     let statuses = [400, 429, 503];
@@ -1245,7 +1245,7 @@ function live_gemini_answers() -> bool {
 function live_vertex_answers() -> bool {
     let cl = google.VertexClient.new(
         model = "gemini-2.5-flash",
-        credentials_json = baml.env.get("INTEG_TESTS_GOOGLE_APPLICATION_CREDENTIALS_CONTENT"),
+        credentials_json = env.INTEG_TESTS_GOOGLE_APPLICATION_CREDENTIALS_CONTENT,
         location = baml.env.get("GOOGLE_CLOUD_LOCATION") ?? "us-central1",
     );
     let result = ai.Agent.new(client = cl).run(LiveGeminiEcho@spec("Say pong."));

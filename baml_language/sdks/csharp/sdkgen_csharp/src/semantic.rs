@@ -17,8 +17,8 @@ use baml_base::{
 #[cfg(test)]
 use baml_sdkgen_types::FunctionArgument;
 use baml_sdkgen_types::{
-    CallableParam, Class, ClassProperty, CodegenFunctionParamMode, EnumVariant, Function, Name,
-    ParamTy, Symbol, Ty,
+    CallableParam, Class, ClassCrossing, ClassProperty, CodegenFunctionParamMode, EnumVariant,
+    Function, Name, ParamTy, Symbol, Ty, is_synthetic_effect_param,
 };
 use sha2::{Digest, Sha256};
 
@@ -128,7 +128,26 @@ struct ClassSpec<'a> {
     generic_codec_request: CSharpNameRequest,
     generic_factory_request: CSharpNameRequest,
     properties: Vec<PropertySpec<'a>>,
+    /// The members `render_class` gives a reference wrapper, which keep their
+    /// spelling: a BAML member that projects onto one is renamed.
+    wrapper_members: Vec<CSharpNameRequest>,
     methods: Vec<MethodSpec<'a>>,
+    /// The methods of an opaque standard-library class a host cannot call,
+    /// each with why: the class's C# documentation lists them.
+    unavailable_methods: Vec<UnavailableMethod>,
+}
+
+/// A method of an opaque standard-library class with no C# projection.
+struct UnavailableMethod {
+    name: String,
+    reason: String,
+}
+
+/// The methods collected for a class: those it projects, and those of an
+/// opaque owner it cannot.
+struct CollectedMethods<'a> {
+    methods: Vec<MethodSpec<'a>>,
+    unavailable: Vec<UnavailableMethod>,
 }
 
 struct MethodSpec<'a> {
@@ -216,13 +235,43 @@ enum BuiltinProjection {
     UnsupportedInternal,
 }
 
-fn builtin_projection(name: &Name) -> Option<BuiltinProjection> {
+/// How a standard-library class or enum projects into C#. How an instance
+/// crosses is the compiler's decision, read from the class's
+/// [`ClassCrossing`]: a `FunctionSpec` or `Prompt` capability has its runtime
+/// wrapper, a stream has no type of its own here (its companions return the
+/// stream's item type), and an opaque class is an engine reference (see
+/// [`crosses_opaque`]). Only a class that crosses by its fields consults the
+/// curated table of which standard-library shapes the C# surface exposes.
+fn builtin_projection(model: &CodegenModel, name: &Name) -> Option<BuiltinProjection> {
+    if let Some(Symbol::Class(class)) = model.symbols.get(name) {
+        match class.crossing {
+            ClassCrossing::FunctionSpec => return Some(BuiltinProjection::FunctionSpec),
+            ClassCrossing::Prompt => return Some(BuiltinProjection::Prompt),
+            ClassCrossing::Stream => return Some(BuiltinProjection::UnsupportedInternal),
+            // C# has no handle type yet: a host's own value has no C# shape,
+            // and the class no definition.
+            ClassCrossing::HostValue => return Some(BuiltinProjection::UnsupportedInternal),
+            // A media value is `Ty::Media`, and an opaque class is its own
+            // projection: neither is a builtin nominal.
+            ClassCrossing::Media(_) | ClassCrossing::Opaque => return None,
+            ClassCrossing::Fields => {}
+        }
+    }
+    fields_projection(name)
+}
+
+/// The C# projection of a standard-library declaration that crosses by its
+/// fields: a structural shape a host reads and builds, a resource whose
+/// runtime payload a host holds, or an internal shape no host signature may
+/// name.
+fn fields_projection(name: &Name) -> Option<BuiltinProjection> {
     match name.to_string().as_str() {
         "trace.Capture" | "trace.Settings" | "trace.ContextOptions" | "trace.Context"
         | "baml.http.Request"
         | "baml.http.ServerRequest"
         | "baml.glob.ScanOptions"
         | "baml.fs.DirEntry"
+        | "baml.fs.Metadata"
         | "baml.fs.MkdirOptions"
         | "baml.net.Datagram"
         | "baml.time.Duration"
@@ -236,36 +285,21 @@ fn builtin_projection(name: &Name) -> Option<BuiltinProjection> {
         | "baml.spawn.Root"
         | "baml.ws.CloseEvent" => Some(BuiltinProjection::StructuralClass),
         "trace.Mode" | "baml.csv.ErrorKind" => Some(BuiltinProjection::StructuralEnum),
-        "trace.SpanId" | "trace.Options" | "trace.ReservedSpan"
-        | "baml.spawn.Limit"
-        | "baml.spawn.CancelToken"
-        | "baml.http.Response"
+        "baml.http.Response"
         | "baml.http.SseStream"
         | "baml.http.Server"
         | "baml.http.TlsConfig"
-        | "baml.glob.Glob"
-        | "baml.fs.File"
-        | "baml.csv.Record"
         | "baml.csv.Reader"
         | "baml.csv.Rows"
-        | "baml.csv.Writer"
-        | "baml.net.TcpStream"
-        | "baml.net.TcpListener"
-        | "baml.net.UdpSocket"
-        | "baml.ws.WebSocket" => Some(BuiltinProjection::Resource),
-        "ai.FunctionSpec" => Some(BuiltinProjection::FunctionSpec),
-        "ai.Prompt" => Some(BuiltinProjection::Prompt),
+        | "baml.csv.Writer" => Some(BuiltinProjection::Resource),
         // A plan holds a BAML closure: no host can build or run one, so a
         // signature that mentions it has no host shape.
         "baml.spawn.Plan"
         | "baml.csv._NeedData"
         | "baml.csv._Skip"
         | "baml.csv._Headers"
-        | "ai.OutputFormat"
-        | "baml.sap._ParseCache"
         | "baml.errors.HostCallable"
         | "ai.PromptMessage"
-        | AI_STREAM_STREAM
         | AI_STREAM_DONE
         | "ai.Role"
         | "ai.ContextClient"
@@ -274,8 +308,8 @@ fn builtin_projection(name: &Name) -> Option<BuiltinProjection> {
     }
 }
 
-fn builtin_type_source(name: &Name) -> Option<&'static str> {
-    match builtin_projection(name)? {
+fn builtin_type_source(model: &CodegenModel, name: &Name) -> Option<&'static str> {
+    match builtin_projection(model, name)? {
         BuiltinProjection::FunctionSpec => Some("global::Baml.BamlFunctionSpec"),
         BuiltinProjection::Prompt => Some("global::Baml.BamlPrompt"),
         BuiltinProjection::Resource => None,
@@ -286,15 +320,70 @@ fn builtin_type_source(name: &Name) -> Option<&'static str> {
 }
 
 fn is_structural_class_projection(name: &Name) -> bool {
-    builtin_projection(name) == Some(BuiltinProjection::StructuralClass)
+    fields_projection(name) == Some(BuiltinProjection::StructuralClass)
 }
 
 fn is_structural_enum_projection(name: &Name) -> bool {
-    builtin_projection(name) == Some(BuiltinProjection::StructuralEnum)
+    fields_projection(name) == Some(BuiltinProjection::StructuralEnum)
 }
 
 fn is_resource_projection(name: &Name) -> bool {
-    builtin_projection(name) == Some(BuiltinProjection::Resource)
+    fields_projection(name) == Some(BuiltinProjection::Resource)
+}
+
+/// Whether `class` is a standard-library handle a host holds — a resource or
+/// a reference to the engine's instance — whose methods take a string choice
+/// as a `string`, checked against its choices.
+fn is_stdlib_handle_class(class: &ClassSpec<'_>) -> bool {
+    is_resource_projection(class.name) || crosses_opaque(class.class)
+}
+
+/// Whether `name` is a trace selection: the options or reservation a call is
+/// traced with.
+fn is_trace_selection(name: &Name) -> bool {
+    matches!(
+        name.to_string().as_str(),
+        "trace.Options" | "trace.ReservedSpan"
+    )
+}
+
+/// The members `render_class` writes into the wrapper for `name`, besides its
+/// methods and properties.
+fn wrapper_members(
+    name: &Name,
+    opaque: bool,
+) -> &'static [(&'static str, CSharpNameKind, CSharpVisibility)] {
+    use CSharpNameKind::{Function, Property};
+    use CSharpVisibility::{Internal, Public};
+    if is_resource_projection(name) {
+        &[
+            ("Resource", Property, Internal),
+            ("IsClosed", Property, Public),
+            ("Clone", Function, Public),
+            ("Dispose", Function, Public),
+        ]
+    } else if opaque && is_trace_selection(name) {
+        &[
+            ("Handle", Property, Internal),
+            ("Opaque", Property, Internal),
+            ("IsClosed", Property, Public),
+            ("Clone", Function, Public),
+            ("Dispose", Function, Public),
+            ("Equals", Function, Public),
+            ("GetHashCode", Function, Public),
+        ]
+    } else if opaque {
+        &[
+            ("Opaque", Property, Internal),
+            ("IsClosed", Property, Public),
+            ("Clone", Function, Public),
+            ("Dispose", Function, Public),
+            ("Equals", Function, Public),
+            ("GetHashCode", Function, Public),
+        ]
+    } else {
+        &[]
+    }
 }
 
 fn is_public_resource_stdlib_function(name: &Name) -> bool {
@@ -315,15 +404,30 @@ fn is_public_resource_stdlib_function(name: &Name) -> bool {
         })
 }
 
-fn is_runtime_class_projection(name: &Name) -> bool {
+fn is_runtime_class_projection(model: &CodegenModel, name: &Name) -> bool {
     matches!(
-        builtin_projection(name),
+        builtin_projection(model, name),
         Some(
             BuiltinProjection::Resource
                 | BuiltinProjection::FunctionSpec
                 | BuiltinProjection::Prompt
         )
     )
+}
+
+/// Whether an instance of `class` crosses as a reference to the engine's own
+/// instance: a host holds it and passes it back, and never reads or builds its
+/// fields (they are the runtime's internals).
+fn crosses_opaque(class: &Class) -> bool {
+    match class.crossing {
+        ClassCrossing::Opaque => true,
+        ClassCrossing::Fields
+        | ClassCrossing::Stream
+        | ClassCrossing::FunctionSpec
+        | ClassCrossing::Media(_)
+        | ClassCrossing::Prompt
+        | ClassCrossing::HostValue => false,
+    }
 }
 
 fn is_host_callable_error(ty: &Ty) -> bool {
@@ -459,7 +563,7 @@ fn generate_program_inner(
     }
     for class in &classes {
         if !is_resource_projection(class.name) {
-            for property in &class.class.properties {
+            for property in class.properties.iter().map(|property| property.property) {
                 collect_type_closure(&codec_type(&property.ty), model, &mut all_types)?;
             }
         }
@@ -575,6 +679,7 @@ fn generate_program_inner(
                 .iter()
                 .map(|property| property.request.clone()),
         );
+        requests.extend(class.wrapper_members.iter().cloned());
         for method in &class.methods {
             requests.extend([
                 method.method_request.clone(),
@@ -832,11 +937,11 @@ impl RenderContext<'_> {
             Ty::Literal(literal, ..) => literal_source(literal).to_string(),
             Ty::TypeAlias(name) => self.type_source(self.alias_target(name)),
             Ty::Class(name, arguments) => {
-                let nominal = builtin_type_source(name)
+                let nominal = builtin_type_source(self.model, name)
                     .map(str::to_string)
                     .unwrap_or_else(|| self.nominal_source(name, true));
                 if arguments.is_empty()
-                    || builtin_projection(name) == Some(BuiltinProjection::Prompt)
+                    || builtin_projection(self.model, name) == Some(BuiltinProjection::Prompt)
                 {
                     nominal
                 } else {
@@ -850,7 +955,7 @@ impl RenderContext<'_> {
                     )
                 }
             }
-            Ty::Enum(name) | Ty::EnumVariant(name, ..) => builtin_type_source(name)
+            Ty::Enum(name) | Ty::EnumVariant(name, ..) => builtin_type_source(self.model, name)
                 .map(str::to_string)
                 .unwrap_or_else(|| self.nominal_source(name, false)),
             Ty::List(item) => format!(
@@ -888,6 +993,7 @@ impl RenderContext<'_> {
             Ty::Function { params, ret, .. } => {
                 function_type_source(params, ret, |item| self.type_source(item))
             }
+            Ty::Tuple(items) => tuple_source(items, |item| self.type_source(item)),
             _ => unreachable!("unsupported types are rejected before rendering"),
         }
     }
@@ -906,8 +1012,8 @@ impl RenderContext<'_> {
                 .unwrap_or_else(|| panic!("unbound generated type variable {name}")),
             Ty::TypeAlias(name) => self.type_source_for(self.alias_target(name), parameters),
             Ty::Class(name, arguments) if !arguments.is_empty() => {
-                if let Some(source) = builtin_type_source(name) {
-                    if builtin_projection(name) == Some(BuiltinProjection::Prompt) {
+                if let Some(source) = builtin_type_source(self.model, name) {
+                    if builtin_projection(self.model, name) == Some(BuiltinProjection::Prompt) {
                         source.to_string()
                     } else {
                         format!(
@@ -971,6 +1077,7 @@ impl RenderContext<'_> {
             Ty::Function { params, ret, .. } => {
                 function_type_source(params, ret, |item| self.type_source_for(item, parameters))
             }
+            Ty::Tuple(items) => tuple_source(items, |item| self.type_source_for(item, parameters)),
             _ => self.type_source(ty),
         }
     }
@@ -1025,44 +1132,7 @@ impl RenderContext<'_> {
     }
 
     fn wire_type(&self, ty: &Ty) -> Ty {
-        match ty {
-            Ty::TypeAlias(name) => self.wire_type(self.alias_target(name)),
-            Ty::Class(name, arguments) => Ty::Class(
-                name.clone(),
-                arguments
-                    .iter()
-                    .map(|argument| self.wire_type(argument))
-                    .collect(),
-            ),
-            Ty::List(item) => Ty::List(Box::new(self.wire_type(item))),
-            Ty::Map { key, value } => Ty::Map {
-                key: Box::new(self.wire_type(key)),
-                value: Box::new(self.wire_type(value)),
-            },
-            Ty::Union(members) => normalize_ty(&Ty::Union(
-                members
-                    .iter()
-                    .map(|member| self.wire_type(member))
-                    .collect(),
-            )),
-            Ty::Function {
-                params,
-                ret,
-                throws,
-            } => Ty::Function {
-                params: params
-                    .iter()
-                    .map(|parameter| CallableParam {
-                        name: parameter.name.clone(),
-                        ty: self.wire_type(&parameter.ty),
-                        mode: parameter.mode,
-                    })
-                    .collect(),
-                ret: Box::new(self.wire_type(ret)),
-                throws: Box::new(self.wire_type(throws)),
-            },
-            _ => normalize_ty(ty),
-        }
+        wire_type_in(self.model, ty)
     }
 
     fn wire_metadata(&self, ty: &Ty) -> Vec<u8> {
@@ -1074,29 +1144,94 @@ impl RenderContext<'_> {
     }
 
     fn is_value_projection(&self, ty: &Ty) -> bool {
-        match ty {
-            Ty::TypeAlias(name) => self.is_value_projection(self.alias_target(name)),
-            Ty::Bool
-            | Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::Uint8Array
-            | Ty::Enum(..)
-            | Ty::EnumVariant(..) => true,
-            Ty::Literal(Literal::String(_), ..) => false,
-            Ty::Literal(..) => true,
-            Ty::Union(members) => !members.iter().any(|member| matches!(member, Ty::Null)),
-            Ty::String
-            | Ty::Null
-            | Ty::Media(..)
-            | Ty::Class(..)
-            | Ty::List(..)
-            | Ty::Map { .. }
-            | Ty::Function { .. }
-            | Ty::Unknown
-            | Ty::Never => false,
-            _ => unreachable!("unsupported type reached projection classification"),
-        }
+        is_value_projection_in(self.model, ty)
+    }
+}
+
+fn wire_type_in(model: &CodegenModel, ty: &Ty) -> Ty {
+    match ty {
+        Ty::TypeAlias(name) => wire_type_in(model, model_alias_target(model, name)),
+        Ty::Class(name, arguments) => Ty::Class(
+            name.clone(),
+            arguments
+                .iter()
+                .map(|argument| wire_type_in(model, argument))
+                .collect(),
+        ),
+        Ty::List(item) => Ty::List(Box::new(wire_type_in(model, item))),
+        Ty::Map { key, value } => Ty::Map {
+            key: Box::new(wire_type_in(model, key)),
+            value: Box::new(wire_type_in(model, value)),
+        },
+        Ty::Union(members) => normalize_ty(&Ty::Union(
+            members
+                .iter()
+                .map(|member| wire_type_in(model, member))
+                .collect(),
+        )),
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(|item| wire_type_in(model, item)).collect()),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => Ty::Function {
+            params: params
+                .iter()
+                .map(|parameter| CallableParam {
+                    name: parameter.name.clone(),
+                    ty: wire_type_in(model, &parameter.ty),
+                    mode: parameter.mode,
+                })
+                .collect(),
+            ret: Box::new(wire_type_in(model, ret)),
+            throws: Box::new(wire_type_in(model, throws)),
+        },
+        _ => normalize_ty(ty),
+    }
+}
+
+fn model_alias_target<'a>(model: &'a CodegenModel, name: &Name) -> &'a Ty {
+    let Some(Symbol::TypeAlias(alias)) = model.symbols.get(name) else {
+        panic!("every alias type has a declaration");
+    };
+    &alias.resolves_to
+}
+
+fn is_value_projection_in(model: &CodegenModel, ty: &Ty) -> bool {
+    match ty {
+        Ty::TypeAlias(name) => is_value_projection_in(model, model_alias_target(model, name)),
+        Ty::Bool
+        | Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::Uint8Array
+        | Ty::Enum(..)
+        | Ty::EnumVariant(..) => true,
+        Ty::Literal(Literal::String(_), ..) => false,
+        Ty::Literal(..) => true,
+        Ty::Union(members) => !members.iter().any(|member| matches!(member, Ty::Null)),
+        Ty::Tuple(..) => true,
+        Ty::String
+        | Ty::Null
+        | Ty::Media(..)
+        | Ty::Class(..)
+        | Ty::List(..)
+        | Ty::Map { .. }
+        | Ty::Function { .. }
+        | Ty::Unknown
+        | Ty::Never => false,
+        _ => unreachable!("unsupported type reached projection classification"),
+    }
+}
+
+const NATIVE_TUPLE_MAX_ARITY: usize = 7;
+
+fn tuple_source(items: &[Ty], project: impl FnMut(&Ty) -> String) -> String {
+    let slots = items.iter().map(project).collect::<Vec<_>>();
+    if let [single] = slots.as_slice() {
+        format!("global::System.ValueTuple<{single}>")
+    } else {
+        format!("({})", slots.join(", "))
     }
 }
 
@@ -1137,9 +1272,11 @@ fn collect_classes<'a>(
         let Symbol::Class(class) = symbol else {
             continue;
         };
+        let opaque = crosses_opaque(class);
         if name.package().as_str() != "user"
             && !is_structural_class_projection(name)
             && !is_resource_projection(name)
+            && !opaque
         {
             continue;
         }
@@ -1196,9 +1333,14 @@ fn collect_classes<'a>(
                 ),
             })
             .collect::<Vec<_>>();
+        // An opaque class's declared fields are the runtime's internals: its
+        // C# type has none. A resource's `_` fields are its runtime state and
+        // have no C# surface either, so they take no names from its members.
+        let resource = is_resource_projection(name);
         let properties = class
             .properties
             .iter()
+            .filter(|property| !opaque && (!resource || !property.name.as_str().starts_with('_')))
             .map(|property| PropertySpec {
                 property,
                 request: source_request(
@@ -1210,7 +1352,24 @@ fn collect_classes<'a>(
                 ),
             })
             .collect();
-        let methods = collect_methods(model, runtime_identities, name, class, &generic_params)?;
+        let wrapper_members = wrapper_members(name, opaque)
+            .iter()
+            .map(|&(member, kind, visibility)| {
+                CSharpNameRequest::new(
+                    fqn.member(&BaseName::new(format!("${member}"))),
+                    BamlWireName::Generated,
+                    member,
+                    kind,
+                    visibility,
+                    CSharpNameOrigin::Fixed,
+                    CSharpScope::Type(fqn.clone()),
+                )
+            })
+            .collect();
+        let CollectedMethods {
+            methods,
+            unavailable: unavailable_methods,
+        } = collect_methods(model, runtime_identities, name, class, &generic_params)?;
         classes.push(ClassSpec {
             name,
             class,
@@ -1221,7 +1380,9 @@ fn collect_classes<'a>(
             generic_codec_request,
             generic_factory_request,
             properties,
+            wrapper_members,
             methods,
+            unavailable_methods,
         });
     }
     Ok(classes)
@@ -1233,7 +1394,24 @@ fn collect_methods<'a>(
     owner: &'a Name,
     class: &'a Class,
     class_params: &[GenericParamSpec<'a>],
-) -> Result<Vec<MethodSpec<'a>>, CSharpGenerationError> {
+) -> Result<CollectedMethods<'a>, CSharpGenerationError> {
+    let resource_owner = is_resource_projection(owner);
+    // An opaque standard-library class's C# surface is the methods a host can
+    // express and call. The rest (a `reflect.Class` result, a compiler
+    // intrinsic with no runtime callable) stay BAML-side, each listed with
+    // why in the class's documentation, instead of failing the whole
+    // generation; every other owner's unsupported method is an error.
+    // BUG: `reflect.Package.get_function<F>` / `find_function<F>` are emitted,
+    // but a C# generic binding cannot name a function type: binding `F` to a
+    // `Func<..>` delegate throws "not a registered canonical BAML type" at
+    // call time, so neither is callable from C#.
+    let opaque_owner = crosses_opaque(class);
+    let mut unavailable = Vec::new();
+    let helper_owner = if resource_owner || opaque_owner {
+        helper_identity(owner)
+    } else {
+        owner.name().as_str().to_string()
+    };
     let mut methods = Vec::new();
     for (is_static, method) in class
         .static_methods
@@ -1241,8 +1419,11 @@ fn collect_methods<'a>(
         .map(|method| (true, method))
         .chain(class.instance_methods.iter().map(|method| (false, method)))
     {
-        let resource_owner = is_resource_projection(owner);
-        if resource_owner && method.name.as_str().starts_with('_') {
+        // BUG: a `_` prefix is a convention, not a visibility, yet a
+        // standard-library handle's (a resource's or an opaque class's) `_`
+        // methods are left off its C# surface. C# drops the underscore when it
+        // spells a name, so `_connect` would otherwise collide with `connect`.
+        if (resource_owner || opaque_owner) && method.name.as_str().starts_with('_') {
             continue;
         }
         let key = if is_static {
@@ -1289,6 +1470,16 @@ fn collect_methods<'a>(
             model,
             &format!("result of method `{owner}.{}`", method.name),
         );
+        let result_support = match result_support {
+            Err(CSharpGenerationError::Unsupported(reason)) if opaque_owner => {
+                unavailable.push(UnavailableMethod {
+                    name: method.name.to_string(),
+                    reason,
+                });
+                continue;
+            }
+            other => other,
+        };
         result_support?;
         if owner.package().as_str() == "user" {
             require_unambiguous_csharp_unions(
@@ -1309,6 +1500,16 @@ fn collect_methods<'a>(
                 }
                 Ok(())
             });
+        let argument_support = match argument_support {
+            Err(CSharpGenerationError::Unsupported(reason)) if opaque_owner => {
+                unavailable.push(UnavailableMethod {
+                    name: method.name.to_string(),
+                    reason,
+                });
+                continue;
+            }
+            other => other,
+        };
         argument_support?;
         let owner_fqn = BamlFqn::symbol(owner);
         let callable_fqn = owner_fqn.member(&method.name);
@@ -1339,7 +1540,7 @@ fn collect_methods<'a>(
                     &generated_program_fqn(),
                     &format!(
                         "{}_{}_{}_type_parameter",
-                        method_helper_owner(owner),
+                        helper_owner,
                         callable_source_identity(identity),
                         parameter
                     ),
@@ -1354,7 +1555,7 @@ fn collect_methods<'a>(
                 &generated_program_fqn(),
                 &format!(
                     "{}_{}_{}_class_type_parameter",
-                    method_helper_owner(owner),
+                    helper_owner,
                     callable_source_identity(identity),
                     parameter.name
                 ),
@@ -1396,7 +1597,7 @@ fn collect_methods<'a>(
             &generated_program_fqn(),
             &format!(
                 "{}_{}_function",
-                method_helper_owner(owner),
+                helper_owner,
                 callable_source_identity(identity)
             ),
         );
@@ -1405,7 +1606,7 @@ fn collect_methods<'a>(
                 &generated_program_fqn(),
                 &format!(
                     "{}_{}_self_argument",
-                    method_helper_owner(owner),
+                    helper_owner,
                     callable_source_identity(identity)
                 ),
             )
@@ -1427,7 +1628,7 @@ fn collect_methods<'a>(
                     &generated_program_fqn(),
                     &format!(
                         "{}_{}_{}_argument",
-                        method_helper_owner(owner),
+                        helper_owner,
                         callable_source_identity(identity),
                         argument.name
                     ),
@@ -1441,7 +1642,7 @@ fn collect_methods<'a>(
                     &generated_program_fqn(),
                     &format!(
                         "{}_{}_client_argument",
-                        method_helper_owner(owner),
+                        helper_owner,
                         callable_source_identity(identity)
                     ),
                 ),
@@ -1449,9 +1650,17 @@ fn collect_methods<'a>(
         }
         let type_param_count = type_params.len();
         let wire_identity = match runtime_identities {
-            Some(runtime) => runtime
-                .method_identity(owner, &identity.wire_name)
-                .map_err(CSharpGenerationError::MissingCallable)?,
+            Some(runtime) => match runtime.method_identity(owner, &identity.wire_name) {
+                Ok(wire_identity) => wire_identity,
+                Err(reason) if opaque_owner => {
+                    unavailable.push(UnavailableMethod {
+                        name: method.name.to_string(),
+                        reason,
+                    });
+                    continue;
+                }
+                Err(error) => return Err(CSharpGenerationError::MissingCallable(error)),
+            },
             None => format!("{owner}.{}", identity.wire_name),
         };
         methods.push(MethodSpec {
@@ -1484,7 +1693,11 @@ fn collect_methods<'a>(
             )
             .then(left.method.name.cmp(&right.method.name))
     });
-    Ok(methods)
+    unavailable.sort_by(|left, right| left.name.cmp(&right.name));
+    Ok(CollectedMethods {
+        methods,
+        unavailable,
+    })
 }
 
 fn collect_enums(model: &CodegenModel) -> Result<Vec<EnumSpec<'_>>, CSharpGenerationError> {
@@ -1786,7 +1999,7 @@ fn require_supported_type_inner(
         }
         Ty::Media(MediaKind::Generic) => Err(unsupported(path, &format!("type `{ty}`"))),
         Ty::Class(name, arguments) => {
-            if builtin_projection(name) == Some(BuiltinProjection::UnsupportedInternal) {
+            if builtin_projection(model, name) == Some(BuiltinProjection::UnsupportedInternal) {
                 return Err(unsupported(
                     path,
                     &format!("internal standard-library class `{name}`"),
@@ -1794,7 +2007,10 @@ fn require_supported_type_inner(
             }
             match model.symbols.get(name) {
                 Some(Symbol::Class(class)) if class.generic_params.len() == arguments.len() => {
-                    if name.package().as_str() != "user" && builtin_projection(name).is_none() {
+                    if name.package().as_str() != "user"
+                        && builtin_projection(model, name).is_none()
+                        && !crosses_opaque(class)
+                    {
                         return Err(unsupported(
                             path,
                             &format!("unclassified standard-library class `{name}`"),
@@ -1905,6 +2121,23 @@ fn require_supported_type_inner(
             }
             _ => Err(unsupported(path, &format!("recursive type alias `{name}`"))),
         },
+        Ty::Tuple(items) => {
+            if items.is_empty() {
+                return Err(unsupported(path, "empty tuple type"));
+            }
+            if items.len() > NATIVE_TUPLE_MAX_ARITY {
+                return Err(unsupported(
+                    path,
+                    &format!(
+                        "tuple type `{ty}` with {} slots; a C# tuple holds at most {NATIVE_TUPLE_MAX_ARITY}",
+                        items.len()
+                    ),
+                ));
+            }
+            items
+                .iter()
+                .try_for_each(|item| require_supported_type(item, model, path))
+        }
         _ => Err(unsupported(path, &format!("type `{ty}`"))),
     }
 }
@@ -1929,10 +2162,7 @@ fn contains_type_var(ty: &Ty) -> bool {
 }
 
 fn is_synthetic_effect_type(ty: &Ty) -> bool {
-    matches!(
-        ty,
-        Ty::TypeVar(name) if name.as_str().starts_with("__effect_param_")
-    )
+    matches!(ty, Ty::TypeVar(param) if is_synthetic_effect_param(param.name()))
 }
 
 fn require_supported_map_key(
@@ -1980,7 +2210,7 @@ fn require_unambiguous_csharp_unions(
             require_unambiguous_csharp_unions(key, model, path)?;
             require_unambiguous_csharp_unions(value, model, path)
         }
-        Ty::Class(_, arguments) => arguments
+        Ty::Class(_, arguments) | Ty::Tuple(arguments) => arguments
             .iter()
             .try_for_each(|argument| require_unambiguous_csharp_unions(argument, model, path)),
         Ty::Function {
@@ -2044,6 +2274,14 @@ fn csharp_projection_key(ty: &Ty, model: &CodegenModel) -> String {
             members
                 .iter()
                 .map(|member| csharp_projection_key(member, model))
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+        Ty::Tuple(items) => format!(
+            "tuple<{}>",
+            items
+                .iter()
+                .map(|item| csharp_projection_key(item, model))
                 .collect::<Vec<_>>()
                 .join(",")
         ),
@@ -2141,7 +2379,7 @@ fn project_resource_method_result(owner: &Name, class: &Class, method: &Function
     }
 }
 
-fn is_canonical_generic_binding(ty: &Ty) -> bool {
+fn is_canonical_generic_binding(model: &CodegenModel, ty: &Ty) -> bool {
     match ty {
         Ty::Bool
         | Ty::Int
@@ -2154,7 +2392,7 @@ fn is_canonical_generic_binding(ty: &Ty) -> bool {
         | Ty::Enum(..) => true,
         Ty::Class(name, arguments) => {
             (is_resource_projection(name) && !arguments.iter().any(contains_type_var))
-                || (builtin_projection(name) != Some(BuiltinProjection::Prompt)
+                || (builtin_projection(model, name) != Some(BuiltinProjection::Prompt)
                     && arguments.is_empty())
         }
         _ => false,
@@ -2184,6 +2422,7 @@ fn codec_type(ty: &Ty) -> Ty {
             value: Box::new(codec_type(value)),
         },
         Ty::Union(members) => normalize_ty(&Ty::Union(members.iter().map(codec_type).collect())),
+        Ty::Tuple(items) => Ty::Tuple(items.iter().map(codec_type).collect()),
         Ty::Function {
             params,
             ret,
@@ -2244,6 +2483,11 @@ fn collect_type_closure(
 ) -> Result<(), CSharpGenerationError> {
     require_supported_type(ty, model, "reachable type graph")?;
     if contains_type_var(ty) {
+        if let Ty::Tuple(items) = ty {
+            for item in items {
+                collect_type_closure(item, model, types)?;
+            }
+        }
         return Ok(());
     }
     if !types.insert(codec_type(ty)) {
@@ -2273,7 +2517,7 @@ fn collect_type_closure(
                 )?;
             }
         }
-        Ty::Class(name, arguments) if is_runtime_class_projection(name) => {
+        Ty::Class(name, arguments) if is_runtime_class_projection(model, name) => {
             for argument in arguments {
                 collect_type_closure(argument, model, types)?;
             }
@@ -2285,6 +2529,9 @@ fn collect_type_closure(
                     &format!("class `{name}`"),
                 ));
             };
+            if crosses_opaque(class) {
+                return Ok(());
+            }
             for property in &class.properties {
                 collect_type_closure(
                     &instantiated_class_property_codec_type(
@@ -2301,6 +2548,11 @@ fn collect_type_closure(
         Ty::Map { key, value, .. } => {
             collect_type_closure(key, model, types)?;
             collect_type_closure(value, model, types)?;
+        }
+        Ty::Tuple(items) => {
+            for item in items {
+                collect_type_closure(item, model, types)?;
+            }
         }
         Ty::Union(members) => {
             for member in members {
@@ -2599,28 +2851,153 @@ fn render_generic_type_token(
     ty: &Ty,
     program: &str,
 ) -> String {
+    let type_var = |ty: &Ty| {
+        let Ty::TypeVar(name) = ty else {
+            unreachable!("only type variables are bound to locals")
+        };
+        let index = function
+            .generic_params
+            .iter()
+            .position(|candidate| candidate.name == name.name())
+            .unwrap_or_else(|| panic!("unbound generated type variable {name}"));
+        allocated(render.names, &function.locals.type_requests[index])
+            .source()
+            .to_string()
+    };
+    let position = |ty: &Ty| ty.to_string();
+    let registered = |ty: &Ty| format!("{program}.{}", render.type_field(ty));
+    render_type_token(
+        &TokenScope {
+            render,
+            parameters: &function.generic_params,
+            registry: format!("{program}.Registry"),
+            type_var: &type_var,
+            position: &position,
+            registered: &registered,
+        },
+        ty,
+        0,
+    )
+}
+
+struct TokenScope<'s, 'a> {
+    render: &'s RenderContext<'a>,
+    parameters: &'s [GenericParamSpec<'a>],
+    registry: String,
+    type_var: &'s dyn Fn(&Ty) -> String,
+    position: &'s dyn Fn(&Ty) -> String,
+    registered: &'s dyn Fn(&Ty) -> String,
+}
+
+fn render_type_token(scope: &TokenScope<'_, '_>, ty: &Ty, depth: usize) -> String {
     match ty {
-        Ty::TypeVar(name) => {
-            let parameter = function
-                .generic_params
-                .iter()
-                .find(|parameter| parameter.name == name.name())
-                .unwrap_or_else(|| panic!("unbound generated type variable {name}"));
-            let index = function
-                .generic_params
-                .iter()
-                .position(|candidate| candidate.name == parameter.name)
-                .expect("bound generic function parameter has a local");
-            allocated(render.names, &function.locals.type_requests[index])
-                .source()
-                .to_string()
+        Ty::TypeVar(..) => (scope.type_var)(ty),
+        Ty::Tuple(items) if contains_type_var(ty) => {
+            render_slot_tuple_token(scope, ty, items, depth)
         }
         _ if contains_type_var(ty) => format!(
-            "{program}.Registry.ResolveType<{}>({})",
-            render.type_source_for(ty, &function.generic_params),
-            csharp_string(&ty.to_string()),
+            "{}.ResolveType<{}>({})",
+            scope.registry,
+            scope.render.type_source_for(ty, scope.parameters),
+            csharp_string(&(scope.position)(ty)),
         ),
-        _ => format!("{program}.{}", render.type_field(ty)),
+        _ => (scope.registered)(ty),
+    }
+}
+
+fn render_slot_tuple_token(
+    scope: &TokenScope<'_, '_>,
+    ty: &Ty,
+    items: &[Ty],
+    depth: usize,
+) -> String {
+    let render = scope.render;
+    let registry = &scope.registry;
+    let value_type = "global::Baml.Generated.V1.BamlGeneratedValue";
+    let tuple_source = render.type_source_for(ty, scope.parameters);
+    let slot_sources = items
+        .iter()
+        .map(|item| render.type_source_for(item, scope.parameters))
+        .collect::<Vec<_>>();
+    let slot_tokens = items
+        .iter()
+        .map(|item| render_type_token(scope, item, depth + 1))
+        .collect::<Vec<_>>();
+    let slot = |index: usize| format!("bamlTupleSlot{depth}_{index}");
+    let context = format!("bamlTupleContext{depth}");
+    let value = format!("bamlTupleValue{depth}");
+    let carriers = format!("bamlTupleItems{depth}");
+    let mut slot_encodes = String::new();
+    for (index, source) in slot_sources.iter().enumerate() {
+        slot_encodes.push_str(&format!(
+            "                    {context}.Encode<{source}>({}, {value}.Item{}),\n",
+            slot(index),
+            index + 1
+        ));
+    }
+    let encode =
+        format!("new {value_type}[]\n                {{\n{slot_encodes}                }}");
+    let slots = slot_sources
+        .iter()
+        .enumerate()
+        .map(|(index, source)| {
+            format!(
+                "{context}.Decode<{source}>({}, {carriers}[{index}])",
+                slot(index)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n                ");
+    let decode = if items.len() == 1 {
+        format!("new {tuple_source}(\n                {slots})")
+    } else {
+        format!("(\n                {slots})")
+    };
+
+    let func_types = slot_sources
+        .iter()
+        .map(|source| format!("global::Baml.Generated.V1.BamlGeneratedType<{source}>"))
+        .chain(std::iter::once(format!(
+            "global::Baml.Generated.V1.BamlGeneratedType<{tuple_source}>"
+        )))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let slot_parameters = (0..items.len()).map(slot).collect::<Vec<_>>().join(", ");
+    let slot_arguments = (0..items.len())
+        .map(|index| format!("{registry}.TypeArgument({})", slot(index)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "new global::System.Func<{func_types}>(\n            ({slot_parameters}) => {registry}.ResolveTupleType<{tuple_source}>(\n                {position},\n                new global::Baml.Generated.V1.BamlGeneratedTypeArgument[] {{ {slot_arguments} }},\n                ({context}, {value}) => {encode},\n                ({context}, {carriers}) => {decode}))(\n            {})",
+        slot_tokens.join(",\n            "),
+        position = csharp_string(&(scope.position)(ty)),
+    )
+}
+
+/// The throws-type argument of a generated `HostCallable(...)` call. A throws
+/// clause the declaration left open is an implicit effect parameter the caller
+/// never binds; a host callable may throw anything, so it is stated as
+/// `unknown`. A throws type no BAML error a host builds inhabits (`never`;
+/// `baml.errors.HostCallable`, which only the engine builds) is stated as its
+/// wire metadata alone. Any other throws type is stated through the same
+/// `type_token` the parameters and result use (the type the call binds a
+/// callee's type parameters to), so a BAML error the callback throws is
+/// restated under it by its codec.
+fn host_callable_throws(
+    render: &RenderContext<'_>,
+    throws: &Ty,
+    context: &str,
+    type_token: impl FnOnce(&Ty) -> String,
+) -> String {
+    if is_synthetic_effect_type(throws) {
+        format!("{context}.UnknownThrows()")
+    } else if matches!(throws, Ty::Never) || is_host_callable_error(throws) {
+        format!(
+            "{context}.Throws({})",
+            byte_array_source(&render.wire_metadata(throws))
+        )
+    } else {
+        format!("{context}.Throws({})", type_token(throws))
     }
 }
 
@@ -2636,7 +3013,12 @@ fn render_generic_host_callable_add(
     indent: &str,
     mut type_token: impl FnMut(&Ty) -> String,
 ) -> String {
-    let Ty::Function { params, ret, .. } = ty else {
+    let Ty::Function {
+        params,
+        ret,
+        throws,
+    } = ty
+    else {
         panic!("generic host-callable rendering requires a function type")
     };
     let context = allocated(render.names, &locals.host_context_request).source();
@@ -2674,6 +3056,7 @@ fn render_generic_host_callable_add(
     } else {
         format!("{context}.Result({})", type_token(ret))
     };
+    let throws = host_callable_throws(render, throws, context, &mut type_token);
     let invocation = params
         .iter()
         .enumerate()
@@ -2689,7 +3072,7 @@ fn render_generic_host_callable_add(
         .collect::<Vec<_>>();
 
     format!(
-        "{indent}{arguments}.AddHostCallable(\n{indent}    {argument},\n{indent}    {callback_value},\n{indent}    ({context}, {encoded_delegate}) =>\n{indent}        {context}.HostCallable(\n{indent}            {encoded_delegate},\n{indent}            new global::Baml.Generated.V1.BamlGeneratedHostParameter[] {{ {descriptors} }},\n{indent}            {result},\n{indent}            static ({invoked_delegate}, {invocation_arguments}, {invocation_cancellation}) =>\n{indent}                global::Baml.Generated.V1.BamlGeneratedHostCallableRuntime.Await(\n{indent}                    (({delegate_type}){invoked_delegate})({invocation}))));\n",
+        "{indent}{arguments}.AddHostCallable(\n{indent}    {argument},\n{indent}    {callback_value},\n{indent}    ({context}, {encoded_delegate}) =>\n{indent}        {context}.HostCallable(\n{indent}            {encoded_delegate},\n{indent}            new global::Baml.Generated.V1.BamlGeneratedHostParameter[] {{ {descriptors} }},\n{indent}            {result},\n{indent}            {throws},\n{indent}            static ({invoked_delegate}, {invocation_arguments}, {invocation_cancellation}) =>\n{indent}                global::Baml.Generated.V1.BamlGeneratedHostCallableRuntime.Await(\n{indent}                    (({delegate_type}){invoked_delegate})({invocation}))));\n",
         invocation = invocation.join(", "),
     )
 }
@@ -2734,6 +3117,35 @@ fn render_argument_builder(
     body
 }
 
+/// The documentation that opens a class: a blank line, then, for an opaque
+/// standard-library class some of whose methods have no C# projection, the
+/// list of those methods and why, so the gap is stated where a host looks.
+fn unavailable_methods_doc(unavailable: &[UnavailableMethod]) -> String {
+    if unavailable.is_empty() {
+        return "\n".to_string();
+    }
+    let mut doc = String::from(
+        "\n/// <remarks>\n/// These methods are not callable from C#:\n/// <list type=\"bullet\">\n",
+    );
+    for method in unavailable {
+        doc.push_str(&format!(
+            "/// <item><c>{}</c>: {}</item>\n",
+            xml_text(&method.name),
+            xml_text(&method.reason),
+        ));
+    }
+    doc.push_str("/// </list>\n/// </remarks>\n");
+    doc
+}
+
+/// `text` as XML documentation character data.
+fn xml_text(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('\n', " ")
+}
+
 fn render_class(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
     let mut source = String::from(GENERATED_HEADER);
     let namespace = rendered_namespace(render.names, &class.namespace_requests);
@@ -2755,27 +3167,33 @@ fn render_class(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
         )
     };
     let resource = is_resource_projection(class.name);
-    let implements_disposable = if resource {
-        if matches!(
-            class.name.to_string().as_str(),
-            "trace.Options" | "trace.ReservedSpan"
-        ) {
-            " : TRACE_SELECTION_PLACEHOLDER, global::System.IDisposable"
+    let opaque = crosses_opaque(class.class);
+    // A trace selection is the options or reservation a call is traced with:
+    // the reference the runtime reads them through.
+    let trace_selection = is_trace_selection(class.name);
+    let implements = if resource {
+        " : global::System.IDisposable".to_string()
+    } else if opaque {
+        let selection = if trace_selection {
+            format!("{}, ", render.selection_source())
         } else {
-            " : global::System.IDisposable"
-        }
+            String::new()
+        };
+        format!(
+            " : {selection}global::System.IDisposable, global::System.IEquatable<{name}{generic_params}>"
+        )
     } else {
-        ""
+        String::new()
     };
+    source.push_str(&unavailable_methods_doc(&class.unavailable_methods));
     source.push_str(&format!(
-        "\npublic sealed partial class {name}{generic_params}{implements_disposable}\n{{\n"
+        "public sealed partial class {name}{generic_params}{implements}\n{{\n"
     ));
-    if matches!(
-        class.name.to_string().as_str(),
-        "trace.Options" | "trace.ReservedSpan"
-    ) {
-        source = source.replace("TRACE_SELECTION_PLACEHOLDER", &render.selection_source());
-        source.push_str("    internal override global::Baml.BamlHandle Handle => resource.InvocationHandle;\n\n");
+    if trace_selection {
+        debug_assert!(opaque, "`{}` crosses by reference", class.name);
+        source.push_str(
+            "    internal override global::Baml.BamlHandle Handle => opaque.InvocationHandle;\n\n",
+        );
     }
     if resource {
         let resource_source = format!("{name}{generic_params}");
@@ -2825,6 +3243,12 @@ fn render_class(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
             "    public bool IsClosed => resource.IsClosed;\n\n    public {resource_source} Clone() => new(\n        resource.Clone(){comma}{properties});\n\n    public void Dispose() => resource.Dispose();\n\n",
             comma = if clone_properties.is_empty() { "" } else { ",\n        " },
             properties = clone_properties.join(",\n        "),
+        ));
+    } else if opaque {
+        // A reference to the engine's own instance: no public constructor and
+        // no fields; equal when it is the same engine reference.
+        source.push_str(&format!(
+            "    private readonly global::Baml.Generated.V1.BamlGeneratedOpaque opaque;\n\n    internal {name}(global::Baml.Generated.V1.BamlGeneratedOpaque opaque)\n    {{\n        this.opaque = opaque ?? throw new global::System.ArgumentNullException(nameof(opaque));\n    }}\n\n    internal global::Baml.Generated.V1.BamlGeneratedOpaque Opaque => opaque;\n\n    public bool IsClosed => opaque.IsClosed;\n\n    public {name}{generic_params} Clone() => new(opaque.Clone());\n\n    public void Dispose() => opaque.Dispose();\n\n    public bool Equals({name}{generic_params}? other) => other is not null && opaque.Equals(other.opaque);\n\n    public override bool Equals(object? obj) => Equals(obj as {name}{generic_params});\n\n    public override int GetHashCode() => opaque.GetHashCode();\n\n"
         ));
     } else {
         for property in &class.properties {
@@ -2903,6 +3327,12 @@ fn substitute_type_variables(ty: &Ty, parameters: &[BaseName], arguments: &[Ty])
                 .map(|member| substitute_type_variables(member, parameters, arguments))
                 .collect(),
         )),
+        Ty::Tuple(items) => Ty::Tuple(
+            items
+                .iter()
+                .map(|item| substitute_type_variables(item, parameters, arguments))
+                .collect(),
+        ),
         Ty::Function {
             params,
             ret,
@@ -2959,7 +3389,7 @@ fn render_method(
     let mut parameters = ordered_arguments
         .iter()
         .map(|argument| {
-            let ty = if is_resource_projection(class.name)
+            let ty = if is_stdlib_handle_class(class)
                 && string_literal_union_members(&argument.ty).is_some()
             {
                 "string".to_string()
@@ -3077,7 +3507,7 @@ fn render_method_argument_builder(
             &method.type_params,
             &input_value,
             parameter,
-            is_resource_projection(class.name),
+            is_stdlib_handle_class(class),
         );
         if matches!(&argument.ty, Ty::Function { .. }) && contains_type_var(&argument.ty) {
             let argument_token = format!("{program}.{field}");
@@ -3175,24 +3605,33 @@ fn render_method_type_token(
     ty: &Ty,
     program: &str,
 ) -> String {
-    match ty {
-        Ty::TypeVar(name) => {
-            let index = method
-                .type_params
-                .iter()
-                .rposition(|parameter| parameter.name == name.name())
-                .unwrap_or_else(|| panic!("unbound generated method type variable {name}"));
-            allocated(render.names, &method.locals.type_requests[index])
-                .source()
-                .to_string()
-        }
-        _ if contains_type_var(ty) => format!(
-            "{program}.Registry.ResolveType<{}>({})",
-            render.type_source_for(ty, &method.type_params),
-            csharp_string(&format!("{}.{}", method.method.name, ty)),
-        ),
-        _ => format!("{program}.{}", render.type_field(ty)),
-    }
+    let type_var = |ty: &Ty| {
+        let Ty::TypeVar(name) = ty else {
+            unreachable!("only type variables are bound to locals")
+        };
+        let index = method
+            .type_params
+            .iter()
+            .rposition(|parameter| parameter.name == name.name())
+            .unwrap_or_else(|| panic!("unbound generated method type variable {name}"));
+        allocated(render.names, &method.locals.type_requests[index])
+            .source()
+            .to_string()
+    };
+    let position = |ty: &Ty| format!("{}.{}", method.method.name, ty);
+    let registered = |ty: &Ty| format!("{program}.{}", render.type_field(ty));
+    render_type_token(
+        &TokenScope {
+            render,
+            parameters: &method.type_params,
+            registry: format!("{program}.Registry"),
+            type_var: &type_var,
+            position: &position,
+            registered: &registered,
+        },
+        ty,
+        0,
+    )
 }
 
 fn render_enum(render: &RenderContext<'_>, enumeration: &EnumSpec<'_>) -> String {
@@ -3313,7 +3752,7 @@ fn render_program(
             metadata = byte_array_source(&render.wire_metadata(&ty.ty)),
             codec = allocated(render.names, &ty.codec_request).source(),
         ));
-        if is_canonical_generic_binding(&ty.ty) {
+        if is_canonical_generic_binding(render.model, &ty.ty) {
             source.push_str(&format!(
                 "        builder.RegisterGenericBinding({});\n",
                 allocated(render.names, &ty.field_request).source(),
@@ -3443,6 +3882,8 @@ fn render_program(
     {
         if is_resource_projection(class.name) {
             source.push_str(&render_generic_resource_support(render, class));
+        } else if crosses_opaque(class.class) {
+            source.push_str(&render_generic_opaque_support(render, class));
         } else {
             source.push_str(&render_generic_class_support(render, class));
         }
@@ -3522,8 +3963,11 @@ fn render_codec(render: &RenderContext<'_>, ty: &Ty, codec_name: &str) -> String
                 format!("            return context.Decode({field}, value);\n"),
             )
         }
-        Ty::Class(name, _) if is_runtime_class_projection(name) => {
+        Ty::Class(name, _) if is_runtime_class_projection(render.model, name) => {
             render_builtin_codec(render, ty, name)
+        }
+        Ty::Class(name, _) if crosses_opaque(render.class(name).class) => {
+            render_opaque_codec(render, ty, name)
         }
         Ty::Class(name, arguments) => render_class_codec(render, name, arguments),
         Ty::Enum(name) => render_enum_codec(render, name, None),
@@ -3531,7 +3975,12 @@ fn render_codec(render: &RenderContext<'_>, ty: &Ty, codec_name: &str) -> String
         Ty::List(item) => render_list_codec(render, item),
         Ty::Map { key, value, .. } => render_map_codec(render, key, value),
         Ty::Union(members) => render_union_codec(render, ty, members),
-        Ty::Function { params, ret, .. } => render_function_codec(render, params, ret),
+        Ty::Tuple(items) => render_tuple_codec(render, ty, items),
+        Ty::Function {
+            params,
+            ret,
+            throws,
+        } => render_function_codec(render, params, ret, throws),
         _ => unreachable!("unsupported types are rejected before codec rendering"),
     };
     format!(
@@ -3543,6 +3992,7 @@ fn render_function_codec(
     render: &RenderContext<'_>,
     params: &[CallableParam],
     ret: &Ty,
+    throws: &Ty,
 ) -> (String, String) {
     let delegate_type = function_type_source(params, ret, |item| render.type_source(item));
     let descriptors = params
@@ -3570,6 +4020,9 @@ fn render_function_codec(
     } else {
         format!("context.Result({})", render.type_field(ret))
     };
+    let throws = host_callable_throws(render, throws, "context", |ty| {
+        render.type_field(ty).to_string()
+    });
     let invocation_arguments = params
         .iter()
         .enumerate()
@@ -3585,7 +4038,7 @@ fn render_function_codec(
         .collect::<Vec<_>>();
 
     let encode = format!(
-        "            return context.HostCallable(\n                value,\n                new global::Baml.Generated.V1.BamlGeneratedHostParameter[] {{ {descriptors} }},\n                {result},\n                static (callback, arguments, cancellationToken) =>\n                    global::Baml.Generated.V1.BamlGeneratedHostCallableRuntime.Await(\n                        (({delegate_type})callback)({invocation})));\n",
+        "            return context.HostCallable(\n                value,\n                new global::Baml.Generated.V1.BamlGeneratedHostParameter[] {{ {descriptors} }},\n                {result},\n                {throws},\n                static (callback, arguments, cancellationToken) =>\n                    global::Baml.Generated.V1.BamlGeneratedHostCallableRuntime.Await(\n                        (({delegate_type})callback)({invocation})));\n",
         invocation = invocation_arguments.join(", "),
     );
     let parameter_declarations = params
@@ -3643,8 +4096,23 @@ fn render_function_codec(
     (encode, decode)
 }
 
+/// An opaque class's instance crosses as the engine reference it holds, in
+/// both directions.
+fn render_opaque_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (String, String) {
+    let identity = csharp_string(&name.to_string());
+    let source = render.type_source(ty);
+    (
+        format!(
+            "            if (value is null)\n            {{\n                return context.Fail<global::Baml.Generated.V1.BamlGeneratedValue>(\n                    \"A generated opaque codec received null.\",\n                    \"{name} is non-nullable.\");\n            }}\n            return context.Opaque(value.Opaque, {identity});\n"
+        ),
+        format!("            return new {source}(context.ReadOpaque(value, {identity}));\n"),
+    )
+}
+
 fn render_builtin_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (String, String) {
-    match builtin_projection(name).expect("builtin codec requires a classified projection") {
+    match builtin_projection(render.model, name)
+        .expect("builtin codec requires a classified projection")
+    {
         BuiltinProjection::StructuralClass | BuiltinProjection::StructuralEnum => {
             unreachable!("structural builtins use generated nominal codecs")
         }
@@ -3713,13 +4181,10 @@ fn render_builtin_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (St
                 unreachable!("FunctionSpec projection has one final type argument")
             };
             let identity = csharp_string(&name.to_string());
-            let metadata = byte_array_source(&render.wire_metadata(ty));
             (
+                format!("            return context.FunctionSpec(value, {identity});\n"),
                 format!(
-                    "            return context.FunctionSpec(value, {identity}, {metadata});\n"
-                ),
-                format!(
-                    "            return context.ReadFunctionSpec(value, {identity}, {metadata}, {});\n",
+                    "            return context.ReadFunctionSpec(value, {identity}, {});\n",
                     render.type_field(final_type),
                 ),
             )
@@ -3732,6 +4197,55 @@ fn render_builtin_codec(render: &RenderContext<'_>, ty: &Ty, name: &Name) -> (St
             unreachable!("unsupported builtins are rejected before rendering")
         }
     }
+}
+
+/// The type factory and codec of a generic class that crosses by reference:
+/// its instance at given type arguments is the engine reference it holds.
+fn render_generic_opaque_support(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
+    let codec = allocated(render.names, &class.generic_codec_request).source();
+    let factory = allocated(render.names, &class.generic_factory_request).source();
+    let generic_parameters = class
+        .generic_params
+        .iter()
+        .map(|parameter| allocated(render.names, &parameter.request).source())
+        .collect::<Vec<_>>();
+    let generic_suffix = format!("<{}>", generic_parameters.join(", "));
+    let class_source = format!(
+        "{}{}",
+        render.nominal_source(class.name, true),
+        generic_suffix,
+    );
+    let identity = csharp_string(&class.name.to_string());
+
+    let mut source = format!(
+        "    private static global::Baml.Generated.V1.BamlGeneratedTypeFactoryResult {factory}{generic_suffix}(\n        global::Baml.Generated.V1.BamlGeneratedRegistry registry)\n    {{\n"
+    );
+    for parameter in &class.generic_params {
+        let parameter_source = allocated(render.names, &parameter.request).source();
+        source.push_str(&format!(
+            "        global::Baml.Generated.V1.BamlGeneratedType<{parameter_source}> type_{parameter_source} =\n            registry.ResolveType<{parameter_source}>({position});\n        global::Baml.Generated.V1.BamlGeneratedTypeArgument argument_{parameter_source} =\n            registry.TypeArgument(type_{parameter_source});\n",
+            position = csharp_string(&format!("{}.{}", class.name, parameter.name)),
+        ));
+    }
+    let type_arguments = generic_parameters
+        .iter()
+        .map(|parameter| format!("argument_{parameter}"))
+        .collect::<Vec<_>>();
+    source.push_str(&format!(
+        "        global::Baml.Generated.V1.BamlGeneratedTypeArgument[] type_arguments =\n        [\n            {}\n        ];\n        return registry.CreateClassTypeFactoryResult<{class_source}>(\n            {identity},\n            new {codec}{generic_suffix}(),\n            type_arguments);\n    }}\n\n",
+        type_arguments.join(", "),
+    ));
+    source.push_str(&format!(
+        "    private sealed class {codec}{generic_suffix} :\n        global::Baml.Generated.V1.IBamlGeneratedCodec<{class_source}>\n    {{\n"
+    ));
+    source.push_str(&format!(
+        "        public global::Baml.Generated.V1.BamlGeneratedValue Encode(\n            global::Baml.Generated.V1.BamlGeneratedCodecContext context,\n            {class_source} value)\n        {{\n            if (value is null)\n            {{\n                return context.Fail<global::Baml.Generated.V1.BamlGeneratedValue>(\n                    \"A generated opaque codec received null.\",\n                    \"{} is non-nullable.\");\n            }}\n            return context.Opaque(value.Opaque, {identity});\n        }}\n\n",
+        class.name,
+    ));
+    source.push_str(&format!(
+        "        public {class_source} Decode(\n            global::Baml.Generated.V1.BamlGeneratedCodecContext context,\n            global::Baml.Generated.V1.BamlGeneratedValue value)\n        {{\n            return new {class_source}(context.ReadOpaque(value, {identity}));\n        }}\n    }}\n"
+    ));
+    source
 }
 
 fn render_generic_resource_support(render: &RenderContext<'_>, class: &ClassSpec<'_>) -> String {
@@ -3995,25 +4509,34 @@ fn render_generic_class_type_token(
     class: &ClassSpec<'_>,
     ty: &Ty,
 ) -> String {
-    match ty {
-        Ty::TypeVar(name) => {
-            let parameter = class
-                .generic_params
-                .iter()
-                .find(|parameter| parameter.name == name.name())
-                .unwrap_or_else(|| panic!("unbound generated class type variable {name}"));
-            format!(
-                "type_{}",
-                allocated(render.names, &parameter.request).source()
-            )
-        }
-        _ if contains_type_var(ty) => format!(
-            "registry.ResolveType<{}>({})",
-            render.type_source_for(ty, &class.generic_params),
-            csharp_string(&format!("{}.{}", class.name, ty)),
-        ),
-        _ => render.type_field(ty).to_string(),
-    }
+    let type_var = |ty: &Ty| {
+        let Ty::TypeVar(name) = ty else {
+            unreachable!("only type variables are bound to locals")
+        };
+        let parameter = class
+            .generic_params
+            .iter()
+            .find(|parameter| parameter.name == name.name())
+            .unwrap_or_else(|| panic!("unbound generated class type variable {name}"));
+        format!(
+            "type_{}",
+            allocated(render.names, &parameter.request).source()
+        )
+    };
+    let position = |ty: &Ty| format!("{}.{}", class.name, ty);
+    let registered = |ty: &Ty| render.type_field(ty).to_string();
+    render_type_token(
+        &TokenScope {
+            render,
+            parameters: &class.generic_params,
+            registry: "registry".to_string(),
+            type_var: &type_var,
+            position: &position,
+            registered: &registered,
+        },
+        ty,
+        0,
+    )
 }
 
 fn render_literal_codec(literal: &Literal) -> (String, String) {
@@ -4301,6 +4824,46 @@ fn render_union_codec(render: &RenderContext<'_>, ty: &Ty, members: &[Ty]) -> (S
     (encode, decode)
 }
 
+fn render_tuple_codec(render: &RenderContext<'_>, ty: &Ty, items: &[Ty]) -> (String, String) {
+    let source = render.type_source(ty);
+    let metadata = byte_array_source(&render.wire_metadata(ty));
+    let mut encode = String::from(
+        "            return context.Tuple(\n                new global::Baml.Generated.V1.BamlGeneratedValue[]\n                {\n",
+    );
+    for (index, item) in items.iter().enumerate() {
+        encode.push_str(&format!(
+            "                    context.Encode({}, value.Item{}),\n",
+            render.type_field(item),
+            index + 1,
+        ));
+    }
+    encode.push_str(&format!(
+        "                }},\n                {metadata});\n"
+    ));
+
+    let slots = items
+        .iter()
+        .enumerate()
+        .map(|(index, item)| {
+            format!(
+                "context.Decode({}, items[{index}])",
+                render.type_field(item)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(",\n                ");
+    let construct = if items.len() == 1 {
+        format!("new {source}(\n                {slots})")
+    } else {
+        format!("(\n                {slots})")
+    };
+    let decode = format!(
+        "            global::System.Collections.Generic.IReadOnlyList<global::Baml.Generated.V1.BamlGeneratedValue> items =\n                context.ReadTuple(value, {metadata}, {});\n            return {construct};\n",
+        items.len(),
+    );
+    (encode, decode)
+}
+
 fn render_map_key_encode(render: &RenderContext<'_>, ty: &Ty, expression: &str) -> String {
     match ty {
         Ty::String => expression.to_string(),
@@ -4514,6 +5077,13 @@ fn encode_type_metadata(ty: &Ty) -> Vec<u8> {
             push_message(&mut message, 22, &encoded);
         }
         Ty::Never => push_message(&mut message, 24, &[]),
+        Ty::Tuple(items) => {
+            let mut tuple = Vec::new();
+            for item in items {
+                push_message(&mut tuple, 1, &encode_type_metadata(item));
+            }
+            push_message(&mut message, 25, &tuple);
+        }
         Ty::TypeAlias(name) => {
             let mut encoded = Vec::new();
             push_string(&mut encoded, 1, &name.to_string());
@@ -4605,8 +5175,15 @@ fn generated_program_fqn() -> BamlFqn {
 }
 
 fn namespace_requests(name: &Name, origin: CSharpNameOrigin) -> Vec<CSharpNameRequest> {
-    let namespace = if name.package().as_str() == "trace" {
-        std::iter::once(BaseName::new("Trace"))
+    // A root standard-library package's declarations live under its own
+    // namespace, never beside the user's.
+    let package_root = match name.package().as_str() {
+        "trace" => Some("Trace"),
+        "reflect" => Some("Reflect"),
+        _ => None,
+    };
+    let namespace = if let Some(root) = package_root {
+        std::iter::once(BaseName::new(root))
             .chain(name.namespace().iter().cloned())
             .collect::<Vec<_>>()
     } else if name.package().as_str() == "baml"
@@ -4665,14 +5242,6 @@ fn helper_request(owner: &BamlFqn, source: &str) -> CSharpNameRequest {
 
 fn helper_identity(name: &Name) -> String {
     name.to_string().replace(['.', '$'], "_")
-}
-
-fn method_helper_owner(name: &Name) -> String {
-    if is_resource_projection(name) {
-        helper_identity(name)
-    } else {
-        name.name().as_str().to_string()
-    }
 }
 
 fn callable_local_requests(
@@ -4837,6 +5406,7 @@ mod tests {
         );
         let payload_ty = Ty::Class(payload_name.clone(), Box::new([]));
         let payload = Class {
+            crossing: baml_sdkgen_types::ClassCrossing::Fields,
             name: payload_name.clone(),
             generic_params: vec![],
             docstring: None,
@@ -4844,6 +5414,9 @@ mod tests {
                 name: BaseName::new("value"),
                 docstring: None,
                 ty: primitive_string(),
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
             }],
             static_methods: vec![],
             instance_methods: vec![],
@@ -4851,6 +5424,7 @@ mod tests {
                 source_file_path: "review.baml".to_string(),
                 span_start: 0,
             },
+            json_omit_nulls: false,
         };
         let function_spec_name =
             Name::new(BaseName::new("ai"), vec![], BaseName::new("FunctionSpec"));
@@ -4859,7 +5433,11 @@ mod tests {
                 (payload_name, Symbol::Class(payload)),
                 (
                     function_spec_name.clone(),
-                    builtin_class(function_spec_name.clone(), vec![BaseName::new("Out")]),
+                    crossing_class(
+                        function_spec_name.clone(),
+                        vec![BaseName::new("Out")],
+                        ClassCrossing::FunctionSpec,
+                    ),
                 ),
             ]),
             callables: HashMap::new(),
@@ -5052,9 +5630,13 @@ mod tests {
             name: BaseName::new(name),
             docstring: None,
             ty,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
         };
         let class = |name: Name, generic_params: Vec<BaseName>, properties: Vec<ClassProperty>| {
             Symbol::Class(Class {
+                crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name,
                 generic_params,
                 docstring: None,
@@ -5062,6 +5644,7 @@ mod tests {
                 static_methods: vec![],
                 instance_methods: vec![],
                 origin: origin(),
+                json_omit_nulls: false,
             })
         };
         let type_parameter = BaseName::new("T");
@@ -5096,6 +5679,7 @@ mod tests {
                         name: BaseName::new(name),
                         docstring: None,
                         value: name.to_string(),
+                        json_rename: None,
                     })
                     .collect(),
                 origin: origin(),
@@ -5264,7 +5848,17 @@ mod tests {
     }
 
     fn builtin_class(name: Name, generic_params: Vec<BaseName>) -> Symbol {
+        crossing_class(name, generic_params, ClassCrossing::Fields)
+    }
+
+    /// A standard-library class the compiler decided crosses as `crossing`.
+    fn crossing_class(
+        name: Name,
+        generic_params: Vec<BaseName>,
+        crossing: ClassCrossing,
+    ) -> Symbol {
         Symbol::Class(Class {
+            crossing,
             name,
             generic_params,
             docstring: None,
@@ -5275,6 +5869,7 @@ mod tests {
                 source_file_path: "builtin.baml".to_string(),
                 span_start: 0,
             },
+            json_omit_nulls: false,
         })
     }
 
@@ -5300,9 +5895,13 @@ mod tests {
             name: BaseName::new(name),
             docstring: None,
             ty,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
         };
         let class = |name: Name, properties: Vec<ClassProperty>| {
             Symbol::Class(Class {
+                crossing: baml_sdkgen_types::ClassCrossing::Fields,
                 name,
                 generic_params: vec![],
                 docstring: None,
@@ -5313,6 +5912,7 @@ mod tests {
                     source_file_path: "builtin.baml".to_string(),
                     span_start: 0,
                 },
+                json_omit_nulls: false,
             })
         };
 
@@ -5415,6 +6015,7 @@ mod tests {
                         name: BaseName::new(name),
                         docstring: None,
                         value: name.to_string(),
+                        json_rename: None,
                     })
                     .collect(),
                 origin: baml_sdkgen_types::Origin {
@@ -5515,7 +6116,11 @@ mod tests {
         }
         symbols.insert(
             function_spec_name.clone(),
-            builtin_class(function_spec_name, vec![BaseName::new("Out")]),
+            crossing_class(
+                function_spec_name,
+                vec![BaseName::new("Out")],
+                ClassCrossing::FunctionSpec,
+            ),
         );
         let tree = generate_program(
             &CodegenModel { symbols, callables },
@@ -5674,6 +6279,126 @@ mod tests {
             "generic-callback-contract",
         )
         .expect("a directly supplied generic host callable should generate");
+        tree.files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.contents))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `function CallThrowing<E>(f: () -> int throws E) -> int throws E`: the
+    /// callback's throws type is the callee's own type parameter, bound by the
+    /// call.
+    fn explicit_throws_host_callable_source() -> String {
+        let function_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("explicit_throws_contract")],
+            BaseName::new("CallThrowing"),
+        );
+        let parameter_e = BaseName::new("E");
+        let type_e = Ty::TypeVar(ParamTy::new(0, parameter_e.clone()));
+        let callback = Ty::Function {
+            params: Box::new([]),
+            ret: Box::new(Ty::Int),
+            throws: Box::new(type_e.clone()),
+        };
+        let function = baml_sdkgen_types::Function {
+            name: BaseName::new("CallThrowing"),
+            generic_params: vec![parameter_e],
+            docstring: None,
+            arguments: vec![FunctionArgument {
+                injected: false,
+                name: BaseName::new("f"),
+                docstring: None,
+                ty: callback,
+                default: None,
+            }],
+            return_type: Ty::Int,
+            throws: Some(type_e),
+            watchers: vec![],
+            origin: baml_sdkgen_types::Origin {
+                source_file_path: "explicit_throws_contract.baml".to_string(),
+                span_start: 0,
+            },
+        };
+        let mut symbols = HashMap::new();
+        symbols.insert(function_name.clone(), Symbol::Function(function));
+        let mut callables = HashMap::new();
+        callables.insert(
+            CallableKey::Free(function_name),
+            CallableIdentity {
+                family_name: BaseName::new("CallThrowing"),
+                wire_name: BaseName::new("CallThrowing"),
+                variant: CallableVariant::Execute,
+                receiver: None,
+            },
+        );
+        let tree = generate_program(
+            &CodegenModel { symbols, callables },
+            &[1, 2, 3],
+            "0.0.0-test",
+            "0.0.0-test",
+            "explicit-throws-contract",
+        )
+        .expect("a generic callback with an explicit throws type should generate");
+        tree.files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.contents))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    /// `function CallThrowing(f: () -> int throws <throws>) -> int`.
+    fn concrete_throws_host_callable_source(throws: Ty) -> String {
+        let function_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("concrete_throws_contract")],
+            BaseName::new("CallThrowing"),
+        );
+        let function = baml_sdkgen_types::Function {
+            name: BaseName::new("CallThrowing"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![FunctionArgument {
+                injected: false,
+                name: BaseName::new("f"),
+                docstring: None,
+                ty: Ty::Function {
+                    params: Box::new([]),
+                    ret: Box::new(Ty::Int),
+                    throws: Box::new(throws),
+                },
+                default: None,
+            }],
+            return_type: Ty::Int,
+            throws: None,
+            watchers: vec![],
+            origin: baml_sdkgen_types::Origin {
+                source_file_path: "concrete_throws_contract.baml".to_string(),
+                span_start: 0,
+            },
+        };
+        let mut callables = HashMap::new();
+        callables.insert(
+            CallableKey::Free(function_name.clone()),
+            CallableIdentity {
+                family_name: BaseName::new("CallThrowing"),
+                wire_name: BaseName::new("CallThrowing"),
+                variant: CallableVariant::Execute,
+                receiver: None,
+            },
+        );
+        let tree = generate_program(
+            &CodegenModel {
+                symbols: HashMap::from([(function_name, Symbol::Function(function))]),
+                callables,
+            },
+            &[1, 2, 3],
+            "0.0.0-test",
+            "0.0.0-test",
+            "concrete-throws-contract",
+        )
+        .expect("a callback with a concrete throws type should generate");
         tree.files
             .iter()
             .map(|file| String::from_utf8_lossy(&file.contents))
@@ -5964,6 +6689,43 @@ mod tests {
         assert!(!source.contains("ResolveType<global::System.Func<"));
     }
 
+    /// A callback's declared `throws E` is the type the call binds `E` to,
+    /// stated through `E`'s type token like the parameters and result; the
+    /// static metadata would spell the unbound variable, which the decoder
+    /// refuses.
+    #[test]
+    fn generic_host_callable_states_its_bound_throws_type() {
+        let source = explicit_throws_host_callable_source();
+        assert!(source.contains(".AddHostCallable("), "{source}");
+        assert!(source.contains(".Throws(bamlType0)"), "{source}");
+        assert!(!source.contains(".UnknownThrows()"), "{source}");
+    }
+
+    /// A callback's concrete throws type is stated through its registered
+    /// type, whose codec restates a BAML error the callback throws; a throws
+    /// type no host-built error inhabits is stated by its metadata alone.
+    #[test]
+    fn concrete_host_callable_throws_type_is_stated_through_its_codec() {
+        let typed = concrete_throws_host_callable_source(primitive_string());
+        assert!(typed.contains("context.Throws(Type"), "{typed}");
+        assert!(!typed.contains(".Throws(new byte[]"), "{typed}");
+        let never = concrete_throws_host_callable_source(Ty::Never);
+        assert!(never.contains(".Throws(new byte[]"), "{never}");
+    }
+
+    /// The implicit effect parameter of an open throws clause is recognized by
+    /// its exact spelling, the same test `host_callable_throws` routes by.
+    #[test]
+    fn synthetic_effect_params_are_recognized_by_their_exact_spelling() {
+        let effect = Ty::TypeVar(ParamTy::new(1, BaseName::new("__effect_param_0")));
+        let named = Ty::TypeVar(ParamTy::new(0, BaseName::new("E")));
+        assert!(is_synthetic_effect_type(&effect));
+        assert!(!is_synthetic_effect_type(&named));
+        // A name that merely starts like an effect parameter is a user's own.
+        let lookalike = Ty::TypeVar(ParamTy::new(0, BaseName::new("__effect_param_x")));
+        assert!(!is_synthetic_effect_type(&lookalike));
+    }
+
     #[test]
     fn nullable_bytes_decode_uses_an_explicit_nullable_value_default() {
         let source = nullable_bytes_source();
@@ -5978,6 +6740,7 @@ mod tests {
         for (namespace, name) in [
             ("glob", "ScanOptions"),
             ("fs", "DirEntry"),
+            ("fs", "Metadata"),
             ("fs", "MkdirOptions"),
             ("net", "Datagram"),
             ("csv", "Error"),
@@ -5986,14 +6749,18 @@ mod tests {
             ("csv", "WriterOptions"),
         ] {
             assert_eq!(
-                builtin_projection(&stdlib_name(namespace, name)),
+                fields_projection(&stdlib_name(namespace, name)),
                 Some(BuiltinProjection::StructuralClass),
                 "{namespace}.{name} must remain an explicit structural class projection"
             );
         }
         assert_eq!(
-            builtin_projection(&stdlib_name("csv", "ErrorKind")),
+            fields_projection(&stdlib_name("csv", "ErrorKind")),
             Some(BuiltinProjection::StructuralEnum),
+        );
+        assert_eq!(
+            fields_projection(&stdlib_name("csv", "Reader")),
+            Some(BuiltinProjection::Resource),
         );
 
         let mut symbols = HashMap::new();
@@ -6147,6 +6914,10 @@ mod tests {
     #[test]
     fn dynamic_and_media_generic_bindings_match_the_frozen_projection_set() {
         let canonical = canonical_generic_primitive_types();
+        let model = CodegenModel {
+            symbols: HashMap::new(),
+            callables: HashMap::new(),
+        };
         for kind in [
             MediaKind::Image,
             MediaKind::Audio,
@@ -6155,17 +6926,20 @@ mod tests {
         ] {
             let ty = media(kind);
             assert!(canonical.contains(&ty));
-            assert!(is_canonical_generic_binding(&ty));
+            assert!(is_canonical_generic_binding(&model, &ty));
         }
         let dynamic = Ty::Unknown;
         assert!(canonical.contains(&dynamic));
-        assert!(is_canonical_generic_binding(&dynamic));
-        assert!(!is_canonical_generic_binding(&Ty::Null));
-        assert!(!is_canonical_generic_binding(&media(MediaKind::Generic)));
+        assert!(is_canonical_generic_binding(&model, &dynamic));
+        assert!(!is_canonical_generic_binding(&model, &Ty::Null));
+        assert!(!is_canonical_generic_binding(
+            &model,
+            &media(MediaKind::Generic)
+        ));
     }
 
     #[test]
-    fn generic_media_and_rust_type_keep_fail_closed_diagnostics() {
+    fn generic_media_keeps_a_fail_closed_diagnostic() {
         let model = CodegenModel {
             symbols: HashMap::new(),
             callables: HashMap::new(),
@@ -6175,13 +6949,366 @@ mod tests {
                 .unwrap_err();
         assert_eq!(
             generic_media.to_string(),
-            "C# generation does not yet support type `image | audio | video | pdf` at test.location",
+            "C# generation does not yet support type `baml.media.Media` at test.location",
         );
-        let rust_type = require_supported_type(&Ty::RustType, &model, "test.location").unwrap_err();
+    }
+
+    /// C# has no handle type yet: a host's own value has no C# shape, and its
+    /// class no definition.
+    #[test]
+    fn host_value_class_is_unsupported() {
+        let host_value = stdlib_name("host", "Value");
+        let model = CodegenModel {
+            symbols: HashMap::from([(
+                host_value.clone(),
+                crossing_class(host_value.clone(), vec![], ClassCrossing::HostValue),
+            )]),
+            callables: HashMap::new(),
+        };
+        let error = require_supported_type(
+            &Ty::Class(host_value, Box::new([])),
+            &model,
+            "test.location",
+        )
+        .unwrap_err();
         assert_eq!(
-            rust_type.to_string(),
-            "C# generation does not yet support type `$rust_type` at test.location",
+            error.to_string(),
+            "C# generation does not yet support internal standard-library class \
+             `baml.host.Value` at test.location",
         );
+        assert!(collect_classes(&model, None).unwrap().is_empty());
+    }
+
+    fn echo_function_source(ty: Ty) -> String {
+        echo_function_generation(vec![], ty.clone(), ty).expect("tuples should generate")
+    }
+
+    fn echo_function_generation(
+        generic_params: Vec<BaseName>,
+        argument: Ty,
+        return_type: Ty,
+    ) -> Result<String, CSharpGenerationError> {
+        let function_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("tuple_contract")],
+            BaseName::new("Echo"),
+        );
+        let function = baml_sdkgen_types::Function {
+            name: BaseName::new("Echo"),
+            generic_params,
+            docstring: None,
+            arguments: vec![FunctionArgument {
+                injected: false,
+                name: BaseName::new("value"),
+                docstring: None,
+                ty: argument.canonicalize(),
+                default: None,
+            }],
+            return_type: return_type.canonicalize(),
+            throws: None,
+            watchers: vec![],
+            origin: baml_sdkgen_types::Origin {
+                source_file_path: "tuple_contract.baml".to_string(),
+                span_start: 0,
+            },
+        };
+        let mut symbols = HashMap::new();
+        symbols.insert(function_name.clone(), Symbol::Function(function));
+        let mut callables = HashMap::new();
+        callables.insert(
+            CallableKey::Free(function_name),
+            CallableIdentity {
+                family_name: BaseName::new("Echo"),
+                wire_name: BaseName::new("Echo"),
+                variant: CallableVariant::Execute,
+                receiver: None,
+            },
+        );
+        let tree = generate_program(
+            &CodegenModel { symbols, callables },
+            &[1, 2, 3],
+            "0.0.0-test",
+            "0.0.0-test",
+            "tuple-contract",
+        )?;
+        Ok(tree
+            .files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.contents))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    }
+
+    fn string_literal(value: &str) -> Ty {
+        Ty::Literal(
+            Literal::String(value.to_string()),
+            baml_sdkgen_types::Freshness::Regular,
+        )
+    }
+
+    #[test]
+    fn faithful_tuples_project_to_native_value_tuples() {
+        let source = echo_function_source(Ty::Tuple(Box::new([Ty::Int, Ty::String])));
+        assert!(
+            source.contains("public static (long, string) Echo(\n        (long, string) @value,"),
+            "{source}"
+        );
+        assert!(source.contains("context.Encode(") && source.contains("value.Item2)"));
+        assert!(source.contains("context.Tuple("), "{source}");
+        assert!(
+            source.contains("context.ReadTuple(value, new byte[] { 0xca, 0x01,"),
+            "tuple metadata is BamlTy.tuple (field 25): {source}"
+        );
+        assert!(!source.contains("public sealed record Tuple"), "{source}");
+    }
+
+    #[test]
+    fn singleton_tuples_keep_their_wrapper() {
+        let source = echo_function_source(Ty::Tuple(Box::new([Ty::Int])));
+        assert!(
+            source.contains("global::System.ValueTuple<long> Echo("),
+            "{source}"
+        );
+        assert!(source.contains("new global::System.ValueTuple<long>("));
+    }
+
+    #[test]
+    fn tuples_wider_than_a_native_tuple_are_unsupported() {
+        let seven = Ty::Tuple(vec![Ty::Int; 7].into());
+        let source = echo_function_source(seven);
+        assert!(
+            source.contains("(long, long, long, long, long, long, long) Echo("),
+            "{source}"
+        );
+        let wide = Ty::Tuple(vec![Ty::Int; 8].into());
+        for ty in [wide.clone(), Ty::List(Box::new(wide))] {
+            let error = echo_function_generation(vec![], ty.clone(), ty).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("with 8 slots; a C# tuple holds at most 7"),
+                "{error}"
+            );
+        }
+        let parameter_t = BaseName::new("T");
+        let wide = Ty::Tuple(
+            std::iter::once(Ty::TypeVar(ParamTy::new(0, parameter_t.clone())))
+                .chain(std::iter::repeat_n(Ty::Int, 7))
+                .collect(),
+        );
+        let error = echo_function_generation(vec![parameter_t], wide.clone(), wide).unwrap_err();
+        assert!(
+            error.to_string().contains("a C# tuple holds at most 7"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn erasing_slots_project_as_they_do_anywhere_else() {
+        let literal = Ty::Tuple(Box::new([string_literal("draft"), Ty::Int]));
+        let source = echo_function_source(literal);
+        assert!(source.contains("(string, long) Echo("), "{source}");
+        assert!(!source.contains("record Tuple"), "{source}");
+        assert!(source.contains(r#"\"draft\""#), "{source}");
+        let nullable = Ty::Tuple(Box::new([
+            Ty::Union(Box::new([Ty::String, Ty::Null])),
+            Ty::Int,
+        ]));
+        let source = echo_function_source(nullable);
+        assert!(source.contains("(string?, long) Echo("), "{source}");
+        let source = echo_function_source(Ty::Tuple(Box::new([
+            Ty::Union(Box::new([Ty::Int, Ty::Null])),
+            Ty::String,
+        ])));
+        assert!(source.contains("(long?, string) Echo("), "{source}");
+        let source = echo_function_generation(
+            vec![],
+            Ty::Tuple(Box::new([string_literal("a"), Ty::Int])),
+            Ty::Tuple(Box::new([Ty::String, Ty::Int])),
+        )
+        .expect("erasing tuples generate");
+        assert!(
+            source.contains("public static (string, long) Echo(\n        (string, long) @value,"),
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn product_of_unions_and_union_of_products_stay_distinct() {
+        let product = Ty::Tuple(Box::new([
+            Ty::Union(Box::new([Ty::Int, Ty::String])),
+            Ty::Bool,
+        ]));
+        let source = echo_function_source(product);
+        assert!(
+            source.contains("(global::Baml.BamlUnion<long, string>, bool) Echo("),
+            "{source}"
+        );
+        let sum = Ty::Union(Box::new([
+            Ty::Tuple(Box::new([Ty::Int, Ty::Bool])),
+            Ty::Tuple(Box::new([Ty::String, Ty::Bool])),
+        ]));
+        let source = echo_function_source(sum);
+        assert!(
+            source.contains("global::Baml.BamlUnion<(long, bool), (string, bool)> Echo("),
+            "{source}"
+        );
+    }
+
+    #[test]
+    fn nested_tuples_keep_slot_order_and_wrappers() {
+        let inner = Ty::Tuple(Box::new([Ty::Int]));
+        let nested = Ty::Tuple(Box::new([inner, Ty::String, Ty::String]));
+        let source = echo_function_source(nested);
+        assert!(
+            source.contains("(global::System.ValueTuple<long>, string, string) Echo("),
+            "{source}"
+        );
+        let erasing_inner = Ty::Tuple(Box::new([string_literal("a"), Ty::Int]));
+        let nested = Ty::Tuple(Box::new([erasing_inner, Ty::Bool]));
+        let source = echo_function_source(nested);
+        assert!(source.contains("((string, long), bool) Echo("), "{source}");
+    }
+
+    #[test]
+    fn generic_tuples_with_erasing_slots_stay_native() {
+        let parameter_t = BaseName::new("T");
+        let type_t = Ty::TypeVar(ParamTy::new(0, parameter_t.clone()));
+        let tuple = Ty::Tuple(Box::new([type_t.clone(), string_literal("a")]));
+        let source = echo_function_generation(vec![parameter_t.clone()], tuple.clone(), tuple)
+            .expect("a generic tuple with an erasing slot is native");
+        assert!(
+            source.contains("public static (T, string) Echo<T>("),
+            "{source}"
+        );
+        assert!(
+            source.contains(".ResolveTupleType<(T, string)>("),
+            "{source}"
+        );
+        assert!(source.contains(r#""(T, \"a\")""#), "{source}");
+        assert!(
+            source.contains(".Encode<string>(bamlTupleSlot0_1, bamlTupleValue0.Item2)"),
+            "{source}"
+        );
+        let tuple = Ty::Tuple(Box::new([
+            type_t.clone(),
+            Ty::Union(Box::new([Ty::String, Ty::Null])),
+            Ty::Union(Box::new([Ty::Int, Ty::String])),
+        ]));
+        let source = echo_function_generation(vec![parameter_t.clone()], tuple, type_t.clone())
+            .expect("a generic tuple with nullable and union slots is native");
+        assert!(
+            source.contains("(T, string?, global::Baml.BamlUnion<long, string>) @value"),
+            "{source}"
+        );
+        let inner = Ty::Tuple(Box::new([type_t.clone(), string_literal("a")]));
+        let outer = Ty::Tuple(Box::new([inner, Ty::Int]));
+        let source = echo_function_generation(vec![parameter_t], outer, type_t)
+            .expect("generic tuples nest");
+        assert!(source.contains("((T, string), long) @value"), "{source}");
+        assert!(source.contains("bamlTupleSlot1_0"), "{source}");
+    }
+
+    #[test]
+    fn generic_containers_of_erasing_tuples_follow_the_container_rules() {
+        let model = CodegenModel {
+            symbols: HashMap::new(),
+            callables: HashMap::new(),
+        };
+        let tuple = Ty::Tuple(Box::new([
+            Ty::TypeVar(ParamTy::new(0, BaseName::new("T"))),
+            string_literal("a"),
+        ]));
+        require_supported_type(&Ty::List(Box::new(tuple)), &model, "test.location")
+            .expect("a list of a generic tuple is supported");
+    }
+
+    #[test]
+    fn generic_class_properties_hold_native_tuples_with_erasing_slots() {
+        let parameter_t = BaseName::new("T");
+        let class_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("tuple_contract")],
+            BaseName::new("Holder"),
+        );
+        let class = Symbol::Class(Class {
+            crossing: baml_sdkgen_types::ClassCrossing::Fields,
+            name: class_name.clone(),
+            generic_params: vec![parameter_t.clone()],
+            docstring: None,
+            json_omit_nulls: false,
+            properties: vec![ClassProperty {
+                name: BaseName::new("t"),
+                docstring: None,
+                ty: Ty::Tuple(Box::new([
+                    Ty::TypeVar(ParamTy::new(0, parameter_t)),
+                    string_literal("a"),
+                ])),
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
+            }],
+            static_methods: vec![],
+            instance_methods: vec![],
+            origin: baml_sdkgen_types::Origin {
+                source_file_path: "tuple_contract.baml".to_string(),
+                span_start: 0,
+            },
+        });
+        let holder = Ty::Class(class_name.clone(), Box::new([Ty::Int]));
+        let function_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("tuple_contract")],
+            BaseName::new("Echo"),
+        );
+        let function = baml_sdkgen_types::Function {
+            name: BaseName::new("Echo"),
+            generic_params: vec![],
+            docstring: None,
+            arguments: vec![FunctionArgument {
+                injected: false,
+                name: BaseName::new("value"),
+                docstring: None,
+                ty: holder.clone(),
+                default: None,
+            }],
+            return_type: holder,
+            throws: None,
+            watchers: vec![],
+            origin: baml_sdkgen_types::Origin {
+                source_file_path: "tuple_contract.baml".to_string(),
+                span_start: 0,
+            },
+        };
+        let mut symbols = HashMap::new();
+        symbols.insert(class_name, class);
+        symbols.insert(function_name.clone(), Symbol::Function(function));
+        let mut callables = HashMap::new();
+        callables.insert(
+            CallableKey::Free(function_name),
+            CallableIdentity {
+                family_name: BaseName::new("Echo"),
+                wire_name: BaseName::new("Echo"),
+                variant: CallableVariant::Execute,
+                receiver: None,
+            },
+        );
+        let tree = generate_program(
+            &CodegenModel { symbols, callables },
+            &[1, 2, 3],
+            "0.0.0-test",
+            "0.0.0-test",
+            "tuple-contract",
+        )
+        .expect("a generic class property holds a native tuple");
+        let source = tree
+            .files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.contents))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(source.contains("(T, string) T"), "{source}");
+        assert!(source.contains("(long, string)"), "{source}");
     }
 
     #[test]
@@ -6294,6 +7421,7 @@ mod tests {
             },
         };
         let class = Class {
+            crossing: baml_sdkgen_types::ClassCrossing::Fields,
             name: owner.clone(),
             generic_params: vec![],
             docstring: None,
@@ -6301,6 +7429,9 @@ mod tests {
                 name: BaseName::new("value"),
                 docstring: None,
                 ty: primitive_int(),
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
             }],
             static_methods: vec![method, stream_method],
             instance_methods: vec![],
@@ -6308,6 +7439,7 @@ mod tests {
                 source_file_path: "only_methods.baml".to_string(),
                 span_start: 0,
             },
+            json_omit_nulls: false,
         };
         let mut symbols = HashMap::new();
         symbols.insert(owner.clone(), Symbol::Class(class));
@@ -6360,6 +7492,153 @@ mod tests {
         assert!(!source.contains("NewStreamAsync"));
         assert!(source.contains("\"user.only_methods.Counter.new@stream\""));
     }
+
+    #[test]
+    fn opaque_class_is_an_engine_reference_with_no_fields_or_constructor() {
+        let origin = |span_start| baml_sdkgen_types::Origin {
+            source_file_path: "reflect.baml".to_string(),
+            span_start,
+        };
+        let method = |name: &str, arguments: Vec<FunctionArgument>, return_type: Ty| {
+            baml_sdkgen_types::Function {
+                name: BaseName::new(name),
+                generic_params: vec![],
+                docstring: None,
+                arguments,
+                return_type,
+                throws: None,
+                watchers: vec![],
+                origin: origin(1),
+            }
+        };
+        let argument = |name: &str, ty: Ty| FunctionArgument {
+            injected: false,
+            name: BaseName::new(name),
+            docstring: None,
+            ty,
+            default: None,
+        };
+        let reflect = |name: &str| Name::new(BaseName::new("reflect"), vec![], BaseName::new(name));
+        let package_name = reflect("Package");
+        let package = Ty::Class(package_name.clone(), Box::new([]));
+        let reflected_class = reflect("Class");
+        let files = Ty::Map {
+            key: Box::new(primitive_string()),
+            value: Box::new(primitive_string()),
+        };
+        let package_class = Class {
+            crossing: ClassCrossing::Opaque,
+            name: package_name.clone(),
+            generic_params: vec![],
+            docstring: None,
+            properties: vec![ClassProperty {
+                name: BaseName::new("_inner"),
+                docstring: None,
+                ty: Ty::Unknown,
+                json_fallback: false,
+                json_flatten: false,
+                json_rename: None,
+            }],
+            static_methods: vec![
+                method(
+                    "compile",
+                    vec![argument("files", files.clone())],
+                    package.clone(),
+                ),
+                method("_compile", vec![argument("files", files)], package.clone()),
+            ],
+            instance_methods: vec![
+                method("describe", vec![], primitive_string()),
+                // No C# shape for a reflected class: listed as unavailable.
+                method(
+                    "get_class",
+                    vec![argument("name", primitive_string())],
+                    Ty::Class(reflected_class.clone(), Box::new([])),
+                ),
+            ],
+            origin: origin(0),
+            json_omit_nulls: false,
+        };
+        let echo_name = Name::new(
+            BaseName::new("user"),
+            vec![BaseName::new("opaque_contract")],
+            BaseName::new("Echo"),
+        );
+        let echo = method("Echo", vec![argument("package", package.clone())], package);
+        let symbols = HashMap::from([
+            (package_name, Symbol::Class(package_class)),
+            (
+                reflected_class.clone(),
+                builtin_class(reflected_class, vec![]),
+            ),
+            (echo_name, Symbol::Function(echo)),
+        ]);
+        let tree = generate_program(
+            &CodegenModel::from_symbol_pool(&symbols),
+            &[1, 2, 3],
+            "0.0.0-test",
+            "0.0.0-test",
+            "opaque-contract",
+        )
+        .expect("a program passing an opaque class should generate");
+        let file = |path: &str| {
+            tree.files
+                .iter()
+                .find(|file| file.relative_path == std::path::Path::new(path))
+                .map(|file| String::from_utf8_lossy(&file.contents).into_owned())
+                .unwrap_or_else(|| panic!("`{path}` was not generated"))
+        };
+        let package_source = file("Reflect/Package.g.cs");
+        for expected in [
+            "namespace Reflect;",
+            "public sealed partial class Package : global::System.IDisposable, global::System.IEquatable<Package>",
+            "private readonly global::Baml.Generated.V1.BamlGeneratedOpaque opaque;",
+            "internal Package(global::Baml.Generated.V1.BamlGeneratedOpaque opaque)",
+            "public bool Equals(Package? other) => other is not null && opaque.Equals(other.opaque);",
+            "public override int GetHashCode() => opaque.GetHashCode();",
+            "public static global::Reflect.Package Compile(",
+            "public string Describe(",
+            "ReflectPackageDescribeSelfArgument, ",
+            "Type, this);",
+        ] {
+            assert!(
+                package_source.contains(expected),
+                "generated Package omitted `{expected}`:\n{package_source}"
+            );
+        }
+        // A standard-library handle's `_` methods are left off its surface
+        // (see the `// BUG:` in `collect_methods`): `compile` alone is there.
+        assert_eq!(
+            package_source
+                .matches("public static global::Reflect.Package Compile")
+                .count(),
+            1,
+            "`_compile` is off the surface beside `compile`:\n{package_source}"
+        );
+        assert!(
+            package_source.contains(
+                "/// <item><c>get_class</c>: C# generation does not yet support unclassified standard-library class `reflect.Class` at result of method `reflect.Package.get_class`</item>"
+            ),
+            "a method with no C# projection is not listed with why:\n{package_source}"
+        );
+        for absent in ["public Package(", "required", "Inner", "_inner", "GetClass"] {
+            assert!(
+                !package_source.contains(absent),
+                "generated Package exposed `{absent}`:\n{package_source}"
+            );
+        }
+        let source = tree
+            .files
+            .iter()
+            .map(|file| String::from_utf8_lossy(&file.contents))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(source.contains("return context.Opaque(value.Opaque, \"reflect.Package\");"));
+        assert!(source.contains(
+            "return new global::Reflect.Package(context.ReadOpaque(value, \"reflect.Package\"));"
+        ));
+        assert!(!source.contains("\"_inner\""));
+    }
 }
 
 #[cfg(test)]
@@ -6409,7 +7688,7 @@ fn render_invocation_facade(
         (
             src,
             format!("{program}.Registry.Decode({program}.{field}, captured.CancelValue)"),
-            "Cancel?.Resource.InvocationValue".to_string(),
+            format!("Cancel is null ? null : {program}.Registry.Encode({program}.{field}, Cancel)"),
         )
     } else {
         (

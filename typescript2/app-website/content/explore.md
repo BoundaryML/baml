@@ -373,7 +373,7 @@ Design proposal: [BEP-030](https://beps.boundaryml.com/beps/30).
 
 ### Recursive self-improvement
 
-Boundary runs thousands of simulated agents against BAML to find places where the language, errors, CLI, and skill are difficult to use. [Agent Tries BAML](https://boundaryml.com/atb) measures these attempts, and the [arena](https://boundaryml.com/atb/arena) compares which version of the BAML skill helps agents succeed faster.
+Boundary runs thousands of simulated agents against BAML to find places where the language, errors, CLI, and skill are difficult to use. Agent Tries BAML measures these attempts, and its arena compares which version of the BAML skill helps agents succeed faster.
 
 ### Supply-chain tradeoff
 
@@ -490,8 +490,8 @@ brew install baml
 # Install script on macOS or Linux
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 
-# Arch Linux
-yay -S baml-bin
+# Arch Linux (AUR)
+paru -S baml-bin  # or: yay -S baml-bin
 ```
 
 ```powershell

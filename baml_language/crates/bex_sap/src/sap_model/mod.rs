@@ -21,7 +21,7 @@ pub use type_name::TypeName;
 
 use crate::baml_value::{
     BamlArray, BamlBigint, BamlBool, BamlClass, BamlEnum, BamlFloat, BamlInt, BamlMap, BamlMedia,
-    BamlNull, BamlPrimitive, BamlStreamState, BamlString, BamlValue,
+    BamlNull, BamlPrimitive, BamlShaped, BamlStreamState, BamlString, BamlTuple, BamlValue,
 };
 
 /// An identifier for a type. Used to look up a type in a [`TypeRefDb`].
@@ -97,7 +97,6 @@ impl<'t, N: TypeIdent> TypeRefDb<'t, N> {
 
     /// BEP-075's field-default table over `ty`: nullable types → `null`, literals → the
     /// literal, `string` → `""`, arrays and maps → empty, a one-variant enum → its variant, a
-    /// class → all of its fields' defaults, and everything else (numbers, `bool`, media, other
     /// enums, non-nullable unions, a class with a `never` field or containing itself) →
     /// [`DefaultValue::Never`].
     ///
@@ -112,7 +111,6 @@ impl<'t, N: TypeIdent> TypeRefDb<'t, N> {
     }
 
     /// What a complete object may omit: `null` for nullable types and an empty container for
-    /// arrays and maps. Anything else is required ([`DefaultValue::Never`]).
     ///
     /// # Errors
     /// `ty` names something the database does not contain.
@@ -170,11 +168,14 @@ impl<'t, N: TypeIdent> DefaultDeriver<'t, N> {
     fn partial_resolved(&mut self, ty: TyResolvedRef<'t, N>) -> Result<DefaultValue<N>, &'t N> {
         Ok(match ty {
             TyResolvedRef::Null(_) => DefaultValue::Null,
+            // A shaped type is built from its whole shape value, never from a
+            // part of one, so it has nothing to stand in while it streams.
             TyResolvedRef::Int(_)
             | TyResolvedRef::Bigint(_)
             | TyResolvedRef::Float(_)
             | TyResolvedRef::Bool(_)
-            | TyResolvedRef::Media(_) => DefaultValue::Never,
+            | TyResolvedRef::Media(_)
+            | TyResolvedRef::Shaped(_) => DefaultValue::Never,
             TyResolvedRef::String(_) => DefaultValue::String(String::new()),
             TyResolvedRef::LiteralString(lit) => DefaultValue::String(lit.0.to_string()),
             TyResolvedRef::LiteralInt(lit) => DefaultValue::Int(lit.0),
@@ -197,6 +198,7 @@ impl<'t, N: TypeIdent> DefaultDeriver<'t, N> {
             },
             TyResolvedRef::Union(u) => self.union_default(u)?,
             TyResolvedRef::Class(c) => self.class_default(c)?,
+            TyResolvedRef::Tuple(t) => self.tuple_default(t)?,
             TyResolvedRef::StreamState(s) => match self.partial(&s.value)? {
                 DefaultValue::Never => DefaultValue::Never,
                 inner => DefaultValue::StreamStatePending(Box::new(inner)),
@@ -243,6 +245,17 @@ impl<'t, N: TypeIdent> DefaultDeriver<'t, N> {
         Ok(default)
     }
 
+    fn tuple_default(&mut self, tuple: &'t TupleTy<'t, N>) -> Result<DefaultValue<N>, &'t N> {
+        let mut items = Vec::with_capacity(tuple.items.len());
+        for item in &tuple.items {
+            match self.partial(item)? {
+                DefaultValue::Never => return Ok(DefaultValue::Never),
+                default => items.push(default),
+            }
+        }
+        Ok(DefaultValue::Tuple(items))
+    }
+
     fn missing(&mut self, ty: &'t Ty<'t, N>) -> Result<DefaultValue<N>, &'t N> {
         self.resolved(ty, Self::missing_resolved)
     }
@@ -268,8 +281,10 @@ impl<'t, N: TypeIdent> DefaultDeriver<'t, N> {
             | TyResolvedRef::LiteralBigint(_)
             | TyResolvedRef::LiteralBool(_)
             | TyResolvedRef::Class(_)
+            | TyResolvedRef::Tuple(_)
             | TyResolvedRef::Enum(_)
-            | TyResolvedRef::EnumVariant(_) => DefaultValue::Never,
+            | TyResolvedRef::EnumVariant(_)
+            | TyResolvedRef::Shaped(_) => DefaultValue::Never,
         })
     }
 }
@@ -301,6 +316,7 @@ pub enum TyResolved<'t, N: TypeIdent> {
     LiteralBigint(BigintLiteralTy),
     LiteralBool(BoolLiteralTy),
     Array(ArrayTy<'t, N>),
+    Tuple(TupleTy<'t, N>),
     Map(MapTy<'t, N>),
     Class(ClassTy<'t, N>),
     Enum(EnumTy<'t, N>),
@@ -308,6 +324,8 @@ pub enum TyResolved<'t, N: TypeIdent> {
     Union(UnionTy<'t, N>),
     /// A type that tells you if it is completed or not.
     StreamState(StreamStateTy<'t, N>),
+    /// A type a model writes as another type, its shape.
+    Shaped(ShapedTy<'t, N>),
 }
 impl<N: TypeIdent> From<PrimitiveTy> for TyResolved<'_, N> {
     fn from(p: PrimitiveTy) -> Self {
@@ -353,12 +371,14 @@ impl<'t, N: TypeIdent> TyResolved<'t, N> {
             TyResolved::LiteralBigint(v) => TyResolvedRef::LiteralBigint(v),
             TyResolved::LiteralBool(v) => TyResolvedRef::LiteralBool(v),
             TyResolved::Array(a) => TyResolvedRef::Array(a),
+            TyResolved::Tuple(t) => TyResolvedRef::Tuple(t),
             TyResolved::Map(m) => TyResolvedRef::Map(m),
             TyResolved::Class(c) => TyResolvedRef::Class(c),
             TyResolved::Enum(e) => TyResolvedRef::Enum(e),
             TyResolved::EnumVariant(e) => TyResolvedRef::EnumVariant(e),
             TyResolved::Union(u) => TyResolvedRef::Union(u),
             TyResolved::StreamState(s) => TyResolvedRef::StreamState(s),
+            TyResolved::Shaped(s) => TyResolvedRef::Shaped(s),
         }
     }
 }
@@ -381,6 +401,7 @@ pub enum TyResolvedRef<'t, N: TypeIdent> {
     LiteralBigint(&'t BigintLiteralTy),
     LiteralBool(&'t BoolLiteralTy),
     Array(&'t ArrayTy<'t, N>),
+    Tuple(&'t TupleTy<'t, N>),
     Map(&'t MapTy<'t, N>),
     Class(&'t ClassTy<'t, N>),
     Enum(&'t EnumTy<'t, N>),
@@ -388,6 +409,8 @@ pub enum TyResolvedRef<'t, N: TypeIdent> {
     Union(&'t UnionTy<'t, N>),
     /// A type that tells you if it is completed or not.
     StreamState(&'t StreamStateTy<'t, N>),
+    /// A type a model writes as another type, its shape.
+    Shaped(&'t ShapedTy<'t, N>),
 }
 impl<N: TypeIdent> From<PrimitiveTy> for TyResolvedRef<'_, N> {
     fn from(p: PrimitiveTy) -> Self {
@@ -438,9 +461,9 @@ where
 
 #[derive(Clone, From)]
 pub enum Ty<'t, N: TypeIdent> {
-    #[from(TyResolved<'t, N>, LiteralTy<'t>, StringLiteralTy<'t>, IntLiteralTy, BoolLiteralTy, ArrayTy<'t, N>, MapTy<'t, N>, ClassTy<'t, N>, EnumTy<'t, N>, UnionTy<'t, N>, StreamStateTy<'t, N>)]
+    #[from(TyResolved<'t, N>, LiteralTy<'t>, StringLiteralTy<'t>, IntLiteralTy, BoolLiteralTy, ArrayTy<'t, N>, TupleTy<'t, N>, MapTy<'t, N>, ClassTy<'t, N>, EnumTy<'t, N>, UnionTy<'t, N>, StreamStateTy<'t, N>, ShapedTy<'t, N>)]
     Resolved(TyResolved<'t, N>),
-    #[from(TyResolvedRef<'t, N>, PrimitiveTy, IntTy, FloatTy, StringTy, BoolTy, NullTy, MediaTy, &'t LiteralTy<'t>, &'t StringLiteralTy<'t>, &'t IntLiteralTy, &'t BoolLiteralTy, &'t ArrayTy<'t, N>, &'t MapTy<'t, N>, &'t ClassTy<'t, N>, &'t EnumTy<'t, N>, &'t UnionTy<'t, N>, &'t StreamStateTy<'t, N>)]
+    #[from(TyResolvedRef<'t, N>, PrimitiveTy, IntTy, FloatTy, StringTy, BoolTy, NullTy, MediaTy, &'t LiteralTy<'t>, &'t StringLiteralTy<'t>, &'t IntLiteralTy, &'t BoolLiteralTy, &'t ArrayTy<'t, N>, &'t MapTy<'t, N>, &'t ClassTy<'t, N>, &'t EnumTy<'t, N>, &'t UnionTy<'t, N>, &'t StreamStateTy<'t, N>, &'t TupleTy<'t, N>, &'t ShapedTy<'t, N>)]
     ResolvedRef(TyResolvedRef<'t, N>),
     /// Type needs to be looked up in the [`TypeRefDb`].
     /// This is since types may be recursive so we need some indirection.
@@ -682,6 +705,17 @@ where
     type Value = BamlArray<'s, 'v, 't, N>;
 }
 
+#[derive(Clone, PartialEq)]
+pub struct TupleTy<'t, N: TypeIdent> {
+    pub items: Vec<Ty<'t, N>>,
+}
+impl<'s, 'v, 't, N: TypeIdent> TypeValue<'s, 'v, 't> for TupleTy<'t, N>
+where
+    's: 'v,
+{
+    type Value = BamlTuple<'s, 'v, 't, N>;
+}
+
 /// Where `N` is the type used by the host to identify named types (e.g. class/enum names).
 #[derive(Clone, PartialEq)]
 pub struct MapTy<'t, N: TypeIdent> {
@@ -793,6 +827,33 @@ where
     type Value = BamlStreamState<'s, 'v, 't, N>;
 }
 
+/// A class or enum that implements `baml.FromLlmOutput`: a model writes its
+/// `Shape` in its place.
+///
+/// The parser reads the input as `shape`, with its usual leniency, and keeps
+/// the value it reads. The host builds the value of `name` from it (with
+/// `from_llm_output`), so the parser never looks at the fields or variants of
+/// `name`. A shape value the host refused ([`crate::deserializer::coercer::Rejections`])
+/// does not parse as this type, so a union moves on to its next member.
+///
+/// Where `N` is the type used by the host to identify named types (e.g. class/enum names).
+#[derive(Clone)]
+pub struct ShapedTy<'t, N: TypeIdent> {
+    pub name: N,
+    pub shape: Box<Ty<'t, N>>,
+}
+impl<'s, 'v, 't, N: TypeIdent> TypeValue<'s, 'v, 't> for ShapedTy<'t, N>
+where
+    's: 'v,
+{
+    type Value = BamlShaped<'s, 'v, 't, N>;
+}
+impl<N: TypeIdent> PartialEq for ShapedTy<'_, N> {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
 /// A class field as declared: its type plus the declaration attributes that shape parsing.
 ///
 /// Where `N` is the type used by the host to identify named types (e.g. class/enum names).
@@ -864,6 +925,7 @@ pub enum DefaultValue<N: TypeIdent> {
     },
     /// A `StreamState` field that has not started, around the inner type's default.
     StreamStatePending(Box<DefaultValue<N>>),
+    Tuple(Vec<DefaultValue<N>>),
 }
 
 impl<N: TypeIdent> fmt::Debug for DefaultValue<N> {
@@ -886,6 +948,13 @@ impl<N: TypeIdent> fmt::Debug for DefaultValue<N> {
                 variant_name,
             } => write!(f, "{enum_name}.{variant_name}"),
             DefaultValue::StreamStatePending(inner) => write!(f, "Pending({inner:?})"),
+            DefaultValue::Tuple(items) => {
+                let mut t = f.debug_tuple("");
+                for item in items {
+                    t.field(item);
+                }
+                t.finish()
+            }
         }
     }
 }

@@ -14,11 +14,14 @@ use crate::{BexEngine, EngineError, RuntimeCompiler};
 
 const BOUNDARY_API_KEY: &str = "BOUNDARY_API_KEY";
 
+pub(crate) mod environment;
+
 /// One recording per engine, delivered to local files or BCS. Cloud payload
 /// failures discard that payload and allow later delivery. Initial cloud authorization
-/// failure warns and disables recording by default; artifacts can explicitly opt into
-/// aborting execution. Later revocation only disables recording. Local storage
-/// and fatal worker failures disable recording. Delivery errors remain available through
+/// failure warns and stops the export by default; artifacts can explicitly opt into
+/// aborting execution. Later revocation only stops the export. A stopped export
+/// never disables recording, so span ids and `$trace` hooks keep working. Local
+/// storage and fatal worker failures disable recording. Delivery errors remain available through
 /// `BexEngine::telemetry_result` and initial refusal through
 /// `BexEngine::initial_cloud_authorization_error`.
 pub struct TelemetryRecording {
@@ -27,17 +30,25 @@ pub struct TelemetryRecording {
     destination: Destination,
     host: String,
     sources: Vec<(String, String)>,
+    build: Option<BuildProvider>,
+    upload_source: bool,
     exit: Arc<btel_types::ProcessExitSlot>,
     initial_failure: Option<InitialFailurePolicy>,
     recording_override: RecordingOverride,
 }
+
+/// Describes the build of a program's package; see
+/// [`TelemetryRecording::with_build`].
+pub type BuildProvider = Box<dyn FnOnce() -> Option<btel_types::BuildRegistration> + Send>;
 enum Destination {
     InvalidConfiguration(Box<bcs_api::diagnostics::Diagnostic>),
     LocalFiles {
         recordings: PathBuf,
         cas: PathBuf,
     },
-    UserFiles,
+    UserFiles {
+        project_from_cwd: bool,
+    },
     Cloud {
         publisher: btel_bcs::CloudPublisherConfig,
         delivery: Box<btel_bcs::delivery::DeliveryConfig>,
@@ -55,10 +66,39 @@ pub(crate) enum RecordingDelivery {
         initial_auth_error: Arc<OnceLock<EngineError>>,
         initial_failure: InitialFailurePolicy,
         recording_override: RecordingOverride,
+        /// Builds registered with BCS carry their source text.
+        upload_source: bool,
+        #[cfg(feature = "telemetry_diagnostics")]
+        gauges: Arc<btel_bcs::PublisherGauges>,
     },
 }
 
 impl RecordingDelivery {
+    /// How a package compiled at run time describes itself as a build, when
+    /// this delivery registers builds: only BCS takes them.
+    pub(crate) fn record_build(&self) -> Option<bex_vm_types::RecordBuild> {
+        match self {
+            Self::Cloud { upload_source, .. } => Some(bex_vm_types::RecordBuild {
+                upload_source: *upload_source,
+            }),
+            Self::Local(_) => None,
+        }
+    }
+
+    /// Register a build with BCS in the background.
+    pub(crate) fn register_build(&self, build: &btel_types::BuildRegistration) {
+        if let Self::Cloud { delivery, .. } = self {
+            delivery.handle().register_build(build);
+        }
+    }
+
+    /// Start cloud delivery's shutdown timeout. Local files have none.
+    pub(crate) fn start_draining(&self) {
+        if let Self::Cloud { delivery, .. } = self {
+            delivery.start_draining();
+        }
+    }
+
     pub(crate) fn finish(&self) -> Result<(), btel_processor::RuntimeError> {
         match self {
             Self::Local(delivery) => delivery
@@ -159,58 +199,53 @@ impl TelemetryRecording {
     /// Resolve an artifact's explicitly permitted bindings without changing process
     /// environment. Embedded credentials never fall back to an ambient login or key.
     pub fn from_artifact(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
+        Self::destination_of(policy)
+            .map(|recording| recording.with_source_upload(!policy.omit_source))
+    }
+
+    fn destination_of(policy: &ArtifactTelemetry) -> Result<Self, EngineError> {
         use btel_settings::artifact::IngestionSelection;
-        if policy
-            .resolve_level()
-            .map_err(|error| EngineError::Other(error.to_string()))?
-            .is_none()
-        {
+        if policy.resolve_level().is_none() {
             return Ok(Self::user_files(RecordingConfig::default()));
         }
         let selection = policy
             .select_ingestion_with(baml_env::os_var)
             .map_err(|error| EngineError::Other(error.to_string()))?;
         if matches!(&selection, IngestionSelection::Caller { api_key: Some(key), .. } if key == bcs_api::credentials::LOCAL_API_KEY)
+            || matches!(&selection, IngestionSelection::Embedded(embedded) if embedded.api_key.expose() == bcs_api::credentials::LOCAL_API_KEY)
         {
             return Ok(Self::user_files(RecordingConfig::default()));
         }
-        let endpoint =
-            bcs_api::Endpoint::with_default(policy.api_url.as_deref()).map_err(|error| {
-                artifact_configuration_error(policy, None, CredentialSource::Configured, error)
-            })?;
-        let (credential, target, source, build_id) = match selection {
+        // An unusable endpoint must not stop the program. Record locally, as
+        // without cloud credentials.
+        let endpoint = match bcs_api::endpoint(policy.api_url.as_deref()) {
+            Ok(endpoint) => endpoint,
+            Err(error) => {
+                tracing::debug!(%error, "cloud telemetry disabled; recording locally");
+                return Ok(Self::user_files(RecordingConfig::default()));
+            }
+        };
+        let (credential, target, source) = match selection {
             IngestionSelection::Embedded(embedded) => (
-                embedded.token.expose().to_owned(),
-                bcs_api::credentials::Target {
-                    org_id: Some(embedded.destination.org_id.clone()),
-                    project_id: Some(embedded.destination.project_id.clone()),
-                    environment_id: Some(embedded.destination.environment_id.clone()),
-                    ..Default::default()
-                },
+                embedded.api_key.expose().to_owned(),
+                bcs_api::credentials::Target::default(),
                 CredentialSource::Embedded,
-                Some(embedded.build_id.clone()),
             ),
             IngestionSelection::Caller { project, api_key } => {
                 let (credential, source) = match api_key {
-                    Some(key) => {
-                        if key.starts_with(bcs_api::credentials::PUBLIC_PREFIX) {
-                            return Err(EngineError::Other("A public telemetry credential must be embedded with its build registration. Supply a Boundary API key or use `baml auth login`.".into()));
-                        }
-                        (key, CredentialSource::ApiKey)
-                    }
+                    Some(key) => (key, CredentialSource::ApiKey),
                     None => {
-                        let saved =
-                            match bcs_api::Store::new(&endpoint).and_then(|store| store.read()) {
-                                Ok(saved) => saved,
-                                Err(error) => {
-                                    return Err(artifact_configuration_error(
-                                        policy,
-                                        Some(endpoint),
-                                        CredentialSource::SavedLogin,
-                                        error,
-                                    ));
-                                }
-                            };
+                        let saved = match bcs_api::store(&endpoint).read() {
+                            Ok(saved) => saved,
+                            Err(error) => {
+                                return Err(artifact_configuration_error(
+                                    policy,
+                                    Some(endpoint),
+                                    CredentialSource::SavedLogin,
+                                    error,
+                                ));
+                            }
+                        };
                         match saved {
                             Some(saved) => (
                                 saved.refresh_token.expose().to_owned(),
@@ -237,21 +272,13 @@ impl TelemetryRecording {
                         ..Default::default()
                     },
                     source,
-                    None,
                 )
             }
         };
-        let authentication = match build_id {
-            Some(build) => bcs_api::credentials::Authentication::for_build(
-                endpoint.as_str(),
-                bcs_api::Secret::new(credential),
-                build,
-            ),
-            None => bcs_api::credentials::Authentication::shared(
-                endpoint.as_str(),
-                bcs_api::Secret::new(credential),
-            ),
-        };
+        let authentication = bcs_api::credentials::Authentication::shared(
+            endpoint.as_str(),
+            bcs_api::Secret::new(credential),
+        );
         let mut delivery = btel_bcs::delivery::DeliveryConfig::new(
             endpoint
                 .as_str()
@@ -279,6 +306,7 @@ impl TelemetryRecording {
 
     /// Resolve the selected endpoint and credential without making a network request.
     pub fn from_boundary_env() -> Option<Self> {
+        btel_settings::mode::from_env().ok().flatten()?;
         if baml_env::string_var(BOUNDARY_API_KEY).ok()?.as_deref()
             == Some(bcs_api::credentials::LOCAL_API_KEY)
         {
@@ -292,11 +320,12 @@ impl TelemetryRecording {
     /// `None` selects the host's local
     /// default, either because there is no cloud credential or the key is `local`.
     pub fn from_boundary_defaults(project: Option<&str>, api_url: Option<&str>) -> Option<Self> {
+        btel_settings::mode::from_env().ok().flatten()?;
         let api_key = baml_env::string_var(BOUNDARY_API_KEY).ok()?;
         if api_key.as_deref() == Some(bcs_api::credentials::LOCAL_API_KEY) {
             return None;
         }
-        let endpoint = match bcs_api::Endpoint::with_default(api_url) {
+        let endpoint = match bcs_api::endpoint(api_url) {
             Ok(endpoint) => endpoint,
             Err(error) => {
                 let mut recording = Self::user_files(RecordingConfig::default());
@@ -319,7 +348,7 @@ impl TelemetryRecording {
         };
         let key = match api_key {
             Some(key) => key,
-            None => match bcs_api::Store::new(&endpoint).and_then(|store| store.read()) {
+            None => match bcs_api::store(&endpoint).read() {
                 Ok(Some(saved)) => saved.refresh_token.expose().to_owned(),
                 Ok(None) => return None,
                 Err(error) => {
@@ -379,10 +408,12 @@ impl TelemetryRecording {
             operation: Operation::Ingest,
         };
         Self {
-            id: RecordingId::generate(),
+            id: btel_types::new_recording_id(),
             config,
             host: "unknown".to_owned(),
             sources: Vec::new(),
+            build: None,
+            upload_source: true,
             exit: Arc::default(),
             destination: Destination::Cloud {
                 publisher,
@@ -402,10 +433,12 @@ impl TelemetryRecording {
     /// File output remains explicitly enabled.
     pub fn local_files(project_root: impl AsRef<Path>, config: RecordingConfig) -> Self {
         Self {
-            id: RecordingId::generate(),
+            id: btel_types::new_recording_id(),
             config,
             host: "unknown".to_owned(),
             sources: Vec::new(),
+            build: None,
+            upload_source: true,
             exit: Arc::default(),
             destination: Destination::LocalFiles {
                 recordings: project_root
@@ -428,10 +461,12 @@ impl TelemetryRecording {
         let recordings = directory.into();
         let cas = recordings.join("cas");
         Self {
-            id: RecordingId::generate(),
+            id: btel_types::new_recording_id(),
             config,
             host: "unknown".to_owned(),
             sources: Vec::new(),
+            build: None,
+            upload_source: true,
             exit: Arc::default(),
             destination: Destination::LocalFiles { recordings, cas },
             initial_failure: None,
@@ -446,15 +481,33 @@ impl TelemetryRecording {
     /// Intended for packed programs and SDK hosts without a project.
     pub fn user_files(config: RecordingConfig) -> Self {
         Self {
-            id: RecordingId::generate(),
+            id: btel_types::new_recording_id(),
             config,
             host: "unknown".to_owned(),
             sources: Vec::new(),
+            build: None,
+            upload_source: true,
             exit: Arc::default(),
-            destination: Destination::UserFiles,
+            destination: Destination::UserFiles {
+                project_from_cwd: false,
+            },
             initial_failure: None,
             recording_override: RecordingOverride::default(),
         }
+    }
+
+    /// When recording to the BAML home without an explicit `BAML_HOME`, prefer
+    /// the BAML project enclosing the working directory, where
+    /// `baml query --local` reads. Falls back to the BAML home when there is no
+    /// project or its directory cannot be created. For SDK hosts, which run
+    /// from their project; a packed program launched elsewhere must not write
+    /// into an unrelated project.
+    #[must_use]
+    pub fn preferring_cwd_project(mut self) -> Self {
+        if let Destination::UserFiles { project_from_cwd } = &mut self.destination {
+            *project_from_cwd = true;
+        }
+        self
     }
 
     pub fn id(&self) -> RecordingId {
@@ -483,53 +536,122 @@ impl TelemetryRecording {
         self
     }
 
+    /// How to describe the build of the program's package (its git commit,
+    /// source hash and unit hash). Called at most once, and only when the
+    /// recording starts, so a host pays for reading git and formatting
+    /// sources only then. Every recording writes the build in its header;
+    /// a cloud recording also registers it with BCS (BEP-088).
+    #[must_use]
+    pub fn with_build(mut self, build: BuildProvider) -> Self {
+        self.build = Some(build);
+        self
+    }
+
+    /// Whether builds registered with BCS carry their source text: the
+    /// program's own, and those of packages it compiles at run time.
+    /// On unless the project opts out (`upload_source = false`).
+    #[must_use]
+    pub fn with_source_upload(mut self, upload_source: bool) -> Self {
+        self.upload_source = upload_source;
+        self
+    }
+
+    /// Whether this recording's destination takes builds: only BCS does.
+    #[must_use]
+    pub fn registers_builds(&self) -> bool {
+        matches!(self.destination, Destination::Cloud { .. })
+    }
+
+    /// Register `build` with this recording's BCS destination on the
+    /// calling thread, for a build that runs no program (`baml pack`,
+    /// `baml generate`). Nothing is sent to any other destination.
+    ///
+    /// # Errors
+    ///
+    /// The Boundary configuration is invalid, or BCS did not take the build.
+    pub fn register_build(
+        &self,
+        mut build: btel_types::BuildRegistration,
+    ) -> Result<(), EngineError> {
+        if !self.upload_source {
+            build.source = None;
+        }
+        match &self.destination {
+            Destination::Cloud { delivery, .. } => {
+                btel_bcs::build::register_blocking(delivery, &build)
+                    .map_err(|error| EngineError::Other(error.to_string()))
+            }
+            Destination::InvalidConfiguration(diagnostic) => {
+                Err(EngineError::CloudAuthorization(diagnostic.clone()))
+            }
+            Destination::LocalFiles { .. } | Destination::UserFiles { .. } => Ok(()),
+        }
+    }
+
+    /// The build of the program's package, without its source text when the
+    /// project keeps it from BCS.
+    fn build(&mut self) -> Option<btel_types::BuildRegistration> {
+        let mut build = self.build.take()?()?;
+        if !self.upload_source {
+            build.source = None;
+        }
+        Some(build)
+    }
+
     /// Where the host records how the process ended.
     pub(crate) fn process_exit(&self) -> Arc<btel_types::ProcessExitSlot> {
         Arc::clone(&self.exit)
     }
 
+    /// Assemble process identity and its captured context. Process arguments are
+    /// always omitted so secrets passed on the command line are never recorded;
+    /// local recordings retain inline source snapshots while cloud uploads use
+    /// build registration.
     fn process(
         &self,
         launch_context: &btel_types::context::Context,
+        program_id: Option<[u8; 16]>,
+        build: Option<btel_types::BuildRecord>,
     ) -> btel_recorder::ProcessRecording {
         btel_recorder::ProcessRecording {
             info: btel_types::ProcessInfo {
                 process_id: bex_events::ids::ProcessEuid::current().0,
                 baml_version: baml_version::CANONICAL_VERSION.to_owned(),
                 host: self.host.clone(),
-                // Arguments can hold secrets (`--api-key ...`), so a cloud
-                // recording does not upload them; local recordings keep them.
-                // `args_os`: `args` panics on an argument that is not UTF-8.
-                command: if matches!(self.destination, Destination::Cloud { .. }) {
-                    Vec::new()
-                } else {
-                    std::env::args_os()
-                        .map(|arg| arg.to_string_lossy().into_owned())
-                        .collect()
-                },
+                // Arguments can hold secrets (`--api-key ...`), so recordings
+                // omit them regardless of destination.
+                command: Vec::new(),
                 started_at_unix_ns: process_started_at_unix_ns(),
+                os: std::env::consts::OS.to_owned(),
+                arch: std::env::consts::ARCH.to_owned(),
             },
             // Cloud source uploads are a separate feature; local recordings retain their code.
             sources: (matches!(
                 self.destination,
-                Destination::LocalFiles { .. } | Destination::UserFiles
+                Destination::LocalFiles { .. } | Destination::UserFiles { .. }
             ) && !self.sources.is_empty())
             .then(|| {
-                let pool = btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default());
+                let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
                 btel_snapshot::string_map(&pool, &self.sources, SOURCES_MAX_BYTES)
             })
             .flatten(),
             context: btel_snapshot::context::capture(
                 launch_context,
-                &btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default()),
+                &btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default()),
             ),
             exit: Arc::clone(&self.exit),
+            program_id,
+            // BCS names the build of a span from the header: it links the
+            // functions of the package the build produced to it.
+            build,
         }
     }
 
     pub(crate) fn start(
-        self,
+        mut self,
         source_snapshot: Option<[u8; 32]>,
+        program_id: Option<[u8; 16]>,
+        program_build: Option<btel_types::BuildRecord>,
         functions: Arc<btel_types::FunctionMetadataTable>,
         launch_context: &btel_types::context::Context,
     ) -> Result<
@@ -540,11 +662,18 @@ impl TelemetryRecording {
         EngineError,
     > {
         let transport = btel_settings::transport::ChunkConfig::default();
-        let process = self.process(launch_context);
+        let build = self.build();
+        // A host that compiled the program describes the build; a program
+        // read from an artifact carries the build that wrote the artifact.
+        let named = build
+            .as_ref()
+            .map(|registration| registration.build.clone())
+            .or(program_build);
+        let process = self.process(launch_context, program_id, named);
         self.config
             .validate_transport(&transport)
             .map_err(|error| EngineError::Other(error.to_owned()))?;
-        let root = match self.destination {
+        let roots = match self.destination {
             Destination::InvalidConfiguration(diagnostic) => {
                 return Err(EngineError::CloudAuthorization(diagnostic));
             }
@@ -565,32 +694,53 @@ impl TelemetryRecording {
                     functions,
                     transport,
                     process,
+                    build.as_ref(),
+                    self.upload_source,
                 );
             }
-            Destination::UserFiles => {
-                let home =
-                    baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), std::env::home_dir());
-                let btel = home.join("btel");
-                Ok((btel.join("recordings"), btel.join("cas")))
-            }
-            Destination::LocalFiles { recordings, cas } => Ok((recordings, cas)),
+            Destination::UserFiles { project_from_cwd } => user_file_roots(
+                baml_env::os_var("BAML_HOME"),
+                project_from_cwd
+                    .then(std::env::current_dir)
+                    .and_then(Result::ok)
+                    .as_deref(),
+                std::env::home_dir(),
+            ),
+            Destination::LocalFiles { recordings, cas } => vec![(recordings, cas)],
         };
         let mut delivery = None;
         let runtime =
             btel_processor::TelemetryRuntime::with_publisher_factory(transport, |control| {
-                let failure = control.clone();
-                let writer = root.and_then(|(root, cas)| {
-                    btel_file::LocalDelivery::create_with_cas(
-                        &root,
-                        &cas,
-                        self.id,
-                        btel_file::LocalDeliveryConfig::default(),
-                        move |error| {
-                            failure.disable(btel_processor::RuntimeError(error.to_string()));
-                            tracing::warn!(%error, "telemetry recording disabled");
-                        },
-                    )
-                });
+                let mut writer = Err(std::io::Error::other("no telemetry directory"));
+                let last = roots.len().saturating_sub(1);
+                for (index, (root, cas)) in roots.into_iter().enumerate() {
+                    let failure = control.clone();
+                    // The CAS is first written with the first snapshot, after a
+                    // fallback is no longer possible.
+                    let cas_ready = if index < last {
+                        cas_accepts_writes(&cas, self.id)
+                    } else {
+                        Ok(())
+                    };
+                    writer = cas_ready.and_then(|()| {
+                        btel_file::LocalDelivery::create_with_cas(
+                            &root,
+                            &cas,
+                            self.id,
+                            btel_file::LocalDeliveryConfig::default(),
+                            move |error| {
+                                failure.disable(btel_processor::RuntimeError(error.to_string()));
+                                tracing::warn!(%error, "telemetry recording disabled");
+                            },
+                        )
+                    });
+                    match &writer {
+                        Ok(_) => break,
+                        Err(error) => {
+                            tracing::debug!(%error, root = %root.display(), "telemetry directory unavailable");
+                        }
+                    }
+                }
                 let builder = RecordingBuilder::new(self.id, self.config)
                     .map_err(std::io::Error::other)?
                     .with_source_snapshot(source_snapshot)
@@ -615,6 +765,8 @@ impl TelemetryRecording {
                 Ok(publisher)
             })
             .map_err(|error| EngineError::Other(format!("telemetry processor startup: {error}")))?;
+        #[cfg(feature = "telemetry_diagnostics")]
+        runtime.on_overage(warn_host);
         Ok((runtime, delivery.map(RecordingDelivery::Local)))
     }
 
@@ -632,6 +784,8 @@ impl TelemetryRecording {
         functions: Arc<btel_types::FunctionMetadataTable>,
         transport: btel_settings::transport::ChunkConfig,
         process: btel_recorder::ProcessRecording,
+        build: Option<&btel_types::BuildRegistration>,
+        upload_source: bool,
     ) -> Result<
         (
             Arc<btel_processor::TelemetryRuntime>,
@@ -647,6 +801,8 @@ impl TelemetryRecording {
         let initial_failure = initial_failure.cloned().unwrap_or_default();
         let initial_auth_cancel = crate::CancellationToken::new();
         let mut delivery = None;
+        #[cfg(feature = "telemetry_diagnostics")]
+        let gauges = Arc::new(btel_bcs::PublisherGauges::default());
         let runtime =
             btel_processor::TelemetryRuntime::with_publisher_factory(transport, |control| {
                 let failure = control.clone();
@@ -675,7 +831,8 @@ impl TelemetryRecording {
                                 InitialFailureAction::Ignore => {}
                             }
                         }
-                        failure.disable(btel_processor::RuntimeError(error.to_string()));
+                        // Only the export stops: execution keeps its spans and hooks.
+                        failure.fail_export(btel_processor::RuntimeError(error.to_string()));
                         if !matches!(
                             error,
                             btel_bcs::delivery::DeliveryError::InitialAuthorization(_)
@@ -687,33 +844,72 @@ impl TelemetryRecording {
                 ) {
                     Ok(worker) => {
                         let handle = worker.handle();
+                        if let Some(build) = build {
+                            handle.register_build(build);
+                        }
                         delivery = Some(RecordingDelivery::Cloud {
                             delivery: Arc::new(worker),
+                            upload_source,
                             initial_auth_cancel: initial_auth_cancel.clone(),
                             authorization_context: authorization_context.clone(),
                             initial_auth_error: Arc::new(OnceLock::new()),
                             initial_failure: initial_failure.clone(),
                             recording_override: recording_override.clone(),
+                            #[cfg(feature = "telemetry_diagnostics")]
+                            gauges: Arc::clone(&gauges),
                         });
                         handle
                     }
                     Err(error) => {
-                        control.disable(btel_processor::RuntimeError(error.to_string()));
+                        control.fail_export(btel_processor::RuntimeError(error.to_string()));
                         btel_bcs::delivery::BcsDeliveryHandle::disabled(error, delivery_config)
                     }
                 };
-                btel_bcs::CloudPublisher::new(id, config, publisher_config, handle)
+                let publisher = btel_bcs::CloudPublisher::new(id, config, publisher_config, handle)
                     .map(|publisher| {
                         publisher
                             .with_source_snapshot(source_snapshot)
                             .with_function_metadata(functions)
                             .with_process(process)
                     })
-                    .map_err(std::io::Error::other)
+                    .map_err(std::io::Error::other)?;
+                #[cfg(feature = "telemetry_diagnostics")]
+                let publisher = publisher.with_gauges(Arc::clone(&gauges));
+                Ok(publisher)
             })
             .map_err(|error| EngineError::Other(format!("telemetry processor startup: {error}")))?;
+        #[cfg(feature = "telemetry_diagnostics")]
+        runtime.on_overage(warn_host);
         Ok((runtime, delivery))
     }
+}
+
+/// Recording and CAS directories for [`TelemetryRecording::user_files`], most
+/// preferred first. `cwd` is set only when the recording prefers the project
+/// enclosing it.
+fn user_file_roots(
+    baml_home: Option<std::ffi::OsString>,
+    cwd: Option<&Path>,
+    home_dir: Option<PathBuf>,
+) -> Vec<(PathBuf, PathBuf)> {
+    use btel_settings::local_files::{CAS_DIRECTORY, RECORDINGS_DIRECTORY};
+    let baml_home = baml_home.filter(|value| !value.is_empty());
+    let project = cwd
+        .filter(|_| baml_home.is_none())
+        .and_then(baml_project_root::find_baml_project_root);
+    let btel = baml_env::baml_home_from(baml_home, home_dir).join("btel");
+    project
+        .map(|root| (root.join(RECORDINGS_DIRECTORY), root.join(CAS_DIRECTORY)))
+        .into_iter()
+        .chain([(btel.join("recordings"), btel.join("cas"))])
+        .collect()
+}
+
+fn cas_accepts_writes(cas: &Path, id: RecordingId) -> std::io::Result<()> {
+    std::fs::create_dir_all(cas)?;
+    let probe = btel_file::recording_directory(cas, id);
+    std::fs::create_dir(&probe)?;
+    std::fs::remove_dir(&probe)
 }
 
 fn artifact_recovery(policy: &ArtifactTelemetry) -> RecordingOverride {
@@ -727,7 +923,7 @@ fn artifact_recovery(policy: &ArtifactTelemetry) -> RecordingOverride {
         _ => None,
     };
     RecordingOverride::Artifact {
-        level: policy.recording_level_envvar.clone(),
+        level: policy.recording_control_envvar().map(str::to_owned),
         project: names.as_ref().map(|names| names.0.clone()),
         api_key: names.map(|names| names.1),
     }
@@ -750,7 +946,13 @@ fn artifact_configuration_error(
     EngineError::CloudAuthorization(Box::new(diagnostic))
 }
 
-#[allow(clippy::print_stderr)]
+/// A warning the host must see, on stderr: SDK hosts install no `tracing`
+/// subscriber. A closed or broken stderr is not worth a panic.
+fn warn_host(message: &str) {
+    use std::io::Write as _;
+    let _ = writeln!(std::io::stderr().lock(), "warning: {message}");
+}
+
 fn emit_initial_warning(
     policy: &InitialFailurePolicy,
     context: &AuthorizationContext,
@@ -762,7 +964,33 @@ fn emit_initial_warning(
             .with_recording_override(recording_override.clone())
             .to_string()
     });
-    eprintln!("warning: {message}");
+    warn_host(&message);
+}
+
+/// Append `diagnostics` to `path` as one JSON line, in one write: processes
+/// sharing the file append concurrently, and a line written in pieces would
+/// interleave with theirs.
+#[cfg(feature = "telemetry_diagnostics")]
+pub fn append_diagnostics_line(
+    path: &std::path::Path,
+    diagnostics: &serde_json::Value,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let line = format!("{diagnostics}\n");
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(line.as_bytes()))
+}
+
+/// The file `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` names, read once at engine
+/// construction. A dev-only, feature-gated knob: an invalid value (a relative
+/// path, or not unicode) panics with a clear message instead of being ignored.
+#[cfg(feature = "telemetry_diagnostics")]
+pub(crate) fn diagnostics_file() -> Option<std::path::PathBuf> {
+    baml_env::path_var("DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE")
+        .unwrap_or_else(|error| panic!("{error}"))
 }
 
 fn initial_diagnostic(
@@ -905,7 +1133,9 @@ impl BexEngine {
     }
 
     /// Number of discarded cloud prepare groups or upload targets, not events or
-    /// retry attempts. Zero for local recording or when telemetry is off.
+    /// retry attempts. Zero for local recording or when telemetry is off. Work
+    /// dropped once delivery is disabled, including by the shutdown timeout, is
+    /// not counted: `telemetry_result` reports the disabling error.
     pub fn telemetry_delivery_loss_count(&self) -> u64 {
         match self
             .telemetry
@@ -932,6 +1162,194 @@ impl BexEngine {
         }
     }
 
+    /// Everything the `telemetry_diagnostics` feature counts, as JSON: the
+    /// producers' pools and cold paths, and cloud delivery's progress and
+    /// losses. `None` when telemetry is off. Readable at any time; shutdown
+    /// logs it and appends it to `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` when set.
+    #[cfg(feature = "telemetry_diagnostics")]
+    pub fn telemetry_diagnostics(&self) -> Option<serde_json::Value> {
+        // Every field of every reading is named here, so a field added to
+        // one of them is a compile error until it is reported or dismissed.
+        let telemetry = self.telemetry.as_ref()?;
+        let btel_processor::Diagnostics {
+            captures:
+                btel_snapshot::PoolStats {
+                    allocated,
+                    in_use,
+                    allocation_misses,
+                    idle_bytes,
+                    held_bytes,
+                    budget_bytes,
+                    peak_held_bytes,
+                    overage_acquisitions,
+                    allocated_bytes,
+                    peak_accounted_bytes,
+                    growths,
+                },
+            transport:
+                btel_processor::TransportStats {
+                    allocated_timing_chunks,
+                    allocated_span_chunks,
+                    free_chunks,
+                    ready_chunks,
+                    active_producers,
+                    sealed_chunks,
+                    sealed_records,
+                    wakeups,
+                },
+            lanes:
+                btel_processor::LaneDiagnostics {
+                    exhausted_waits,
+                    overage_allocations,
+                    peak_overage_chunks,
+                },
+            snapshot_wait_nanos,
+            overage_warned,
+        } = telemetry.runtime.diagnostics();
+        let delivery = match telemetry.delivery.as_ref() {
+            Some(RecordingDelivery::Cloud {
+                delivery, gauges, ..
+            }) => {
+                let handle = delivery.handle();
+                let btel_bcs::delivery::DeliveryDiagnostics {
+                    pending_plans,
+                    pending_captures,
+                    recording_reserved_used,
+                    cas_reserved_used,
+                    peaks:
+                        btel_bcs::delivery::HeldPeaks {
+                            pending_plans: peak_pending_plans,
+                            pending_captures: peak_pending_captures,
+                            recording_reserved_used: peak_recording_reserved_used,
+                        },
+                    prepares,
+                    puts,
+                } = handle.diagnostics();
+                let btel_bcs::PublisherDiagnostics {
+                    retained_captures,
+                    retained_bytes,
+                    queued_blobs,
+                    queued_bytes,
+                    staged_files,
+                    staged_bytes,
+                    open_file_bytes,
+                    offered_ids,
+                    peak_retained_bytes,
+                    peak_queued_bytes,
+                    peak_staged_bytes,
+                } = gauges.read();
+                let request = |btel_bcs::delivery::RequestDiagnostics {
+                                   count,
+                                   total_nanos,
+                                   max_nanos,
+                                   bytes,
+                               }| {
+                    serde_json::json!({
+                        "count": count,
+                        "total_nanos": total_nanos,
+                        "mean_nanos": total_nanos.checked_div(count).unwrap_or(0),
+                        "max_nanos": max_nanos,
+                        "bytes": bytes,
+                    })
+                };
+                serde_json::json!({
+                    "kind": "cloud",
+                    "loss_count": handle.loss_count(),
+                    "recording_acked_through": handle.recording_acked_through(),
+                    "metadata_replay_evictions": handle.metadata_replay_evictions(),
+                    "disabled": handle.is_disabled(),
+                    "pending_plans": pending_plans,
+                    "pending_captures": pending_captures,
+                    "recording_reserved_used": recording_reserved_used,
+                    "cas_reserved_used": cas_reserved_used,
+                    "peak_pending_plans": peak_pending_plans,
+                    "peak_pending_captures": peak_pending_captures,
+                    "peak_recording_reserved_used": peak_recording_reserved_used,
+                    "prepare": request(prepares),
+                    "put": request(puts),
+                    "publisher": {
+                        "retained_captures": retained_captures,
+                        "retained_bytes": retained_bytes,
+                        "queued_blobs": queued_blobs,
+                        "queued_bytes": queued_bytes,
+                        "staged_files": staged_files,
+                        "staged_bytes": staged_bytes,
+                        "open_file_bytes": open_file_bytes,
+                        "offered_ids": offered_ids,
+                        "peak_retained_bytes": peak_retained_bytes,
+                        "peak_queued_bytes": peak_queued_bytes,
+                        "peak_staged_bytes": peak_staged_bytes,
+                    },
+                })
+            }
+            Some(RecordingDelivery::Local(_)) => serde_json::json!({ "kind": "local" }),
+            None => serde_json::Value::Null,
+        };
+        Some(serde_json::json!({
+            "pid": std::process::id(),
+            "recording_id": telemetry.recording_id.map(|id| {
+                use std::fmt::Write as _;
+                id.as_bytes().iter().fold(String::with_capacity(32), |mut hex, byte| {
+                    write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+                    hex
+                })
+            }),
+            "captures": {
+                "budget_bytes": budget_bytes,
+                "held_bytes": held_bytes,
+                "peak_held_bytes": peak_held_bytes,
+                "overage_acquisitions": overage_acquisitions,
+                "allocated": allocated,
+                "in_use": in_use,
+                "allocation_misses": allocation_misses,
+                "growths": growths,
+                "idle_bytes": idle_bytes,
+                "allocated_bytes": allocated_bytes,
+                "peak_accounted_bytes": peak_accounted_bytes,
+                "wait_nanos": snapshot_wait_nanos,
+            },
+            "chunks": {
+                "allocated_timing": allocated_timing_chunks,
+                "allocated_span": allocated_span_chunks,
+                "free": free_chunks,
+                "ready": ready_chunks,
+                "active_producers": active_producers,
+                "sealed_chunks": sealed_chunks,
+                "sealed_records": sealed_records,
+                "wakeups": wakeups,
+                "exhausted_waits": exhausted_waits,
+                "overage_allocations": overage_allocations,
+                "peak_overage_chunks": peak_overage_chunks,
+            },
+            "overage_warned": overage_warned,
+            "delivery": delivery,
+        }))
+    }
+
+    /// At shutdown: log the diagnostics, and append them as one JSON line to
+    /// the file `DEV_BAML_TELEMETRY_DIAGNOSTICS_FILE` named at construction,
+    /// so every engine of a load test leaves its row.
+    #[cfg(feature = "telemetry_diagnostics")]
+    pub(crate) fn report_telemetry_diagnostics(&self) {
+        let Some(diagnostics) = self.telemetry_diagnostics() else {
+            return;
+        };
+        tracing::info!(target: "baml.telemetry.diagnostics", diagnostics = %diagnostics);
+        let Some(path) = self
+            .telemetry
+            .as_ref()
+            .and_then(|telemetry| telemetry.diagnostics_file.as_deref())
+        else {
+            return;
+        };
+        if let Err(error) = append_diagnostics_line(path, &diagnostics) {
+            warn_host(&format!(
+                "telemetry diagnostics were not written to {}: {error}",
+                path.display()
+            ));
+        }
+    }
+
     /// Last advisory heartbeat error, independent of recording delivery success.
     pub fn telemetry_heartbeat_error(&self) -> Option<btel_bcs::liveness::HeartbeatError> {
         self.telemetry
@@ -949,37 +1367,115 @@ mod failure_tests;
 mod boundary_env_tests;
 
 #[cfg(test)]
+mod user_files_tests;
+
+#[cfg(test)]
 mod source_privacy_tests {
     use super::*;
 
     #[test]
+    /// Cloud process snapshots gain environment metadata without source text,
+    /// which reaches BCS by the build's registration; local snapshots retain
+    /// their sources and unmodified launch context. Both name the build.
     fn cloud_recordings_exclude_sources_while_local_recordings_remain_readable() {
         let sources = vec![(
             "main.baml".to_owned(),
             "function Secret() -> int { 42 }".to_owned(),
         )];
-        let local =
+        let build = || btel_types::BuildRegistration {
+            build: btel_types::BuildRecord {
+                build_id: [1; 16],
+                timestamp_unix_ns: 7,
+                origin: btel_types::BuildOrigin::Run,
+                git: None,
+                source_hash: [2; 32],
+                compilation_unit_hash: [3; 32],
+            },
+            package: btel_types::PackageRecord {
+                compilation_unit_hash: [3; 32],
+                package_interface: [5; 32],
+                dependencies: Vec::new(),
+                name: "app".into(),
+                version: None,
+                compiler_version: "test".into(),
+            },
+            program: None,
+            source: Some(
+                [(
+                    "main.baml".to_owned(),
+                    "function Secret() -> int { 42 }".to_owned(),
+                )]
+                .into(),
+            ),
+        };
+        let mut local =
             TelemetryRecording::local_files("/tmp/baml-source-privacy", RecordingConfig::default())
-                .with_sources(sources.clone());
-        let cloud = TelemetryRecording::cloud(
+                .with_sources(sources.clone())
+                .with_build(Box::new(move || Some(build())));
+        let mut cloud = TelemetryRecording::cloud(
             RecordingConfig::default(),
             btel_bcs::CloudPublisherConfig::default(),
             btel_bcs::delivery::DeliveryConfig::new(
                 "https://boundary.example.test".parse().unwrap(),
             ),
         )
-        .with_sources(sources);
-        assert!(
-            local
-                .process(&btel_types::context::Context::default())
-                .sources
-                .is_some()
+        .with_sources(sources)
+        .with_build(Box::new(move || Some(build())))
+        .with_source_upload(false);
+        let program_id = Some([4; 16]);
+        let described = local.build();
+        assert_eq!(described, Some(build()));
+        let local_process = local.process(
+            &btel_types::context::Context::default(),
+            program_id,
+            described.map(|registration| registration.build),
         );
-        assert!(
+        assert!(local_process.sources.is_some());
+        assert!(local_process.info.command.is_empty());
+        assert_eq!(local_process.build, Some(build().build));
+        assert_eq!(local_process.program_id, program_id);
+        // A project that opts out registers its builds without their text.
+        let registered = cloud.build();
+        assert_eq!(
+            registered,
+            Some(btel_types::BuildRegistration {
+                source: None,
+                ..build()
+            })
+        );
+        let cloud_process = cloud.process(
+            &btel_types::context::Context::default(),
+            program_id,
+            registered.map(|registration| registration.build),
+        );
+        assert!(cloud_process.sources.is_none());
+        assert!(cloud_process.info.command.is_empty());
+        assert_eq!(cloud_process.build, Some(build().build));
+        assert_eq!(cloud_process.program_id, program_id);
+        let context = environment::context(&btel_types::context::Context::default());
+        let snapshot = |context: &btel_types::context::Context| {
+            btel_snapshot::context::capture(
+                context,
+                &btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default()),
+            )
+            .unwrap()
+            .root_id()
+        };
+        assert_eq!(
+            local
+                .process(&context, None, None)
+                .context
+                .unwrap()
+                .root_id(),
+            snapshot(&context)
+        );
+        assert_eq!(
             cloud
-                .process(&btel_types::context::Context::default())
-                .sources
-                .is_none()
+                .process(&context, None, None)
+                .context
+                .unwrap()
+                .root_id(),
+            snapshot(&context)
         );
     }
 }

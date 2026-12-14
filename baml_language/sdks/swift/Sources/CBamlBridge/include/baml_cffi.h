@@ -48,13 +48,25 @@
  * Revision 4: a media value holds content, never a file path.
  * `media_from_file` always fails and `media_file` is always absent;
  * `media_name` and `media_from_file_content` are required.
+ *
+ * Revision 5: `complete_host_call` takes `(call_id, content, length)`, the
+ * payload a `HostCallCompletion` with one of five outcomes; the `is_error`
+ * flag is gone. The slot changed in place, which is why the revision is
+ * required exactly rather than as a minimum.
+ *
+ * Revision 6: host-value keys are counted. The release callback takes
+ * `(host_value_key, count)` and gives back that many references; an
+ * outbound host value carries a `HOST_VALUE_PIN` row the host releases.
+ *
+ * Revision 6 also reserves media kind 5 and handle type 10: a media value
+ * always has a concrete kind.
  */
-#define BAML_API_V1_ABI_VERSION 4
+#define BAML_API_V1_ABI_VERSION 6
 
 /**
  * Handle-type values returned by media constructors and carried on the wire.
  *
- * Values 3 and 4 are permanently reserved. Host-value handle keys use their
+ * Values 1, 3, 4, 10 and 13 are permanently reserved. Host-value handle keys use their
  * own registry and release callback rather than `handle_release`.
  */
 enum BamlCffiHandleType
@@ -63,16 +75,13 @@ enum BamlCffiHandleType
 #endif // __cplusplus
  {
   BAML_CFFI_HANDLE_TYPE_UNSPECIFIED = 0,
-  BAML_CFFI_HANDLE_TYPE_UNTAGGED_RUST_DATA = 1,
   BAML_CFFI_HANDLE_TYPE_UNTAGGED_BEX_HEAP = 2,
   BAML_CFFI_HANDLE_TYPE_FUNCTION_REF = 5,
   BAML_CFFI_HANDLE_TYPE_MEDIA_IMAGE = 6,
   BAML_CFFI_HANDLE_TYPE_MEDIA_AUDIO = 7,
   BAML_CFFI_HANDLE_TYPE_MEDIA_VIDEO = 8,
   BAML_CFFI_HANDLE_TYPE_MEDIA_PDF = 9,
-  BAML_CFFI_HANDLE_TYPE_MEDIA_GENERIC = 10,
   BAML_CFFI_HANDLE_TYPE_PROMPT_AST = 11,
-  BAML_CFFI_HANDLE_TYPE_TYPE = 13,
   BAML_CFFI_HANDLE_TYPE_TAGGED_HEAP_HANDLE = 14,
   BAML_CFFI_HANDLE_TYPE_HOST_VALUE_CALLABLE = 15,
   BAML_CFFI_HANDLE_TYPE_HOST_VALUE_OPAQUE = 16,
@@ -80,6 +89,7 @@ enum BamlCffiHandleType
   BAML_CFFI_HANDLE_TYPE_RUNTIME_VALUE = 18,
   BAML_CFFI_HANDLE_TYPE_INVOCATION_STATE = 19,
   BAML_CFFI_HANDLE_TYPE_TRACE_RESERVATION = 20,
+  BAML_CFFI_HANDLE_TYPE_HOST_VALUE_PIN = 21,
 };
 #ifndef __cplusplus
 typedef int32_t BamlCffiHandleType;
@@ -89,7 +99,8 @@ typedef int32_t BamlCffiHandleType;
  * Valid `media_kind` values for media constructors.
  *
  * These values are shared with the V1 protobuf `MediaTypeEnum` wire contract.
- * Zero is not a constructible media kind.
+ * Zero is not a constructible media kind, and 5 is permanently reserved: a
+ * media value always has one of the kinds below.
  */
 enum BamlCffiMediaKind
 #ifdef __cplusplus
@@ -101,7 +112,6 @@ enum BamlCffiMediaKind
   BAML_CFFI_MEDIA_KIND_AUDIO = 2,
   BAML_CFFI_MEDIA_KIND_PDF = 3,
   BAML_CFFI_MEDIA_KIND_VIDEO = 4,
-  BAML_CFFI_MEDIA_KIND_GENERIC = 5,
 };
 #ifndef __cplusplus
 typedef int32_t BamlCffiMediaKind;
@@ -227,20 +237,28 @@ typedef void (*BamlHostDispatchCallback)(uint64_t host_value_key,
 typedef void (*BamlRegisterHostDispatchCallbackFn)(BamlHostDispatchCallback callback);
 
 /**
- * Notifies the host that a host-owned value key can be released.
+ * Gives a host back `count` references to the host value `host_value_key`.
+ *
+ * A host counts references per key: it takes one each time it sends the key
+ * to the engine (a fresh registration or a key it sends again), and drops its
+ * object when the engine has given them all back. A notification may batch
+ * several references to one key.
  *
  * Notifications are deferred until an engine safepoint, may occur on any
  * runtime thread, and may be concurrent. The callback must not unwind or
  * throw across the C boundary.
  */
-typedef void (*BamlHostReleaseCallback)(uint64_t host_value_key);
+typedef void (*BamlHostReleaseCallback)(uint64_t host_value_key, uint64_t count);
 
 typedef void (*BamlRegisterHostReleaseCallbackFn)(BamlHostReleaseCallback callback);
 
-typedef void (*BamlCompleteHostCallFn)(uint32_t call_id,
-                                       int32_t is_error,
-                                       const int8_t *content,
-                                       size_t length);
+/**
+ * Completes a BAML→host callback with a protobuf-encoded `HostCallCompletion`:
+ * the callable's result or thrown value encoded against its declared types,
+ * an exception of the host's own, a broken contract, or a bridge failure.
+ * `content` is borrowed only for the call.
+ */
+typedef void (*BamlCompleteHostCallFn)(uint32_t call_id, const int8_t *content, size_t length);
 
 typedef BamlCffiStatus (*BamlHandleCloneFn)(uint64_t key, uint64_t *out_key);
 
@@ -359,12 +377,13 @@ typedef BamlCffiStatus (*BamlMediaFromFileContentFn)(int32_t media_kind,
  * An otherwise unexpected panic aborts the process rather than crossing into
  * foreign frames. Likewise, host callbacks must not unwind or throw into Rust.
  *
- * V1 is append-only: existing fields may never be reordered or removed, and
- * a field changes type or semantics only with a new ABI revision. New fields
- * may only be appended. Before reading a field, consumers must verify that
- * `struct_size` reaches the end of that field. `baml_api_v1_is_compatible`
- * performs the check for the fields this revision requires. A larger unknown
- * size is compatible; a truncated prefix is not.
+ * Fields are never reordered or removed, and a field changes type or
+ * semantics only with a new ABI revision, which every SDK in this repository
+ * requires exactly (`BAML_API_V1_ABI_VERSION`) and ships lockstep with. Within
+ * a revision new fields may only be appended. Before reading a field,
+ * consumers must verify that `struct_size` reaches the end of that field.
+ * `baml_api_v1_is_compatible` performs the check for the fields this revision
+ * requires. A larger unknown size is compatible; a truncated prefix is not.
  */
 typedef struct BamlApiV1 {
   /**
@@ -441,11 +460,13 @@ typedef struct BamlApiV1 {
   /**
    * Complete one outstanding host-value call synchronously.
    *
-   * `is_error` must be exactly 0 or 1. `content` is borrowed only for this
-   * call and may be null only when `length` is zero. The payload is a
-   * protobuf-encoded `InboundValue`; an empty success means BAML null, while
-   * an empty error is rejected as a bridge failure. Unknown or cancelled
-   * call IDs are ignored after a diagnostic.
+   * `content` is borrowed only for this call and may be null only when
+   * `length` is zero. The payload is a protobuf-encoded
+   * `HostCallCompletion` with one of `returned`, `thrown`, `raised`,
+   * `contract_violation` or `bridge_failure`; a payload with no outcome,
+   * an empty one included, is a bridge failure (`baml.panics.SdkPanic`).
+   * A `returned` null is an `InboundValue` with no arm. Unknown or
+   * cancelled call IDs are ignored after a diagnostic.
    */
   BamlCompleteHostCallFn complete_host_call;
   /**
@@ -475,8 +496,8 @@ typedef struct BamlApiV1 {
    * Always `UnsupportedHandleType`: a media value is built from content,
    * never from a file path, and this library reads no file. A host reads
    * the file itself and calls `media_from_file_content`, or calls
-   * `baml.media.<Kind>.from_file`. The slot stays because this table is
-   * append-only.
+   * `baml.media.<Kind>.from_file`. The slot stays so the table's offsets
+   * are stable within a revision.
    */
   BamlMediaConstructorFn media_from_file;
   /**
@@ -494,8 +515,8 @@ typedef struct BamlApiV1 {
   BamlMediaAccessorFn media_url;
   /**
    * Always absent: a media value holds content, never a file path. The
-   * slot stays because this table is append-only. Ownership rules match
-   * `media_url`.
+   * slot stays so the table's offsets are stable within a revision.
+   * Ownership rules match `media_url`.
    */
   BamlMediaAccessorFn media_file;
   /**

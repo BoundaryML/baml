@@ -3,6 +3,14 @@
 //! This crate provides the same API surface as `bridge_python`
 //! but powered by napi-rs instead of PyO3.
 
+#[cfg_attr(
+    test,
+    expect(
+        dead_code,
+        reason = "napi-rs registration wrappers are disabled in Rust unit-test builds"
+    )
+)]
+mod encode;
 mod errors;
 pub mod handle;
 #[cfg_attr(
@@ -66,6 +74,8 @@ pub fn get_bridge_runtime_version() -> &'static str {
 #[napi(js_name = "shutdownRuntime")]
 /// Finalize the SDK lifetime, drain work and finish telemetry delivery.
 /// Repeated calls are harmless; the OS process's exit outcome remains unknown.
+/// BAML calls made afterwards fail. Runs automatically on `beforeExit`; await
+/// it yourself before `process.exit()` or other early exits.
 pub async fn shutdown_runtime() -> napi::Result<()> {
     bridge_cffi::shutdown_runtime(None)
         .await

@@ -9,6 +9,7 @@
 
 (identifier) @variable
 (property_identifier) @property
+(tuple_index) @property
 
 ; ---------------------------------------------------------------------------
 ; Comments
@@ -70,6 +71,7 @@
   "const"
   "watch"
   "as"
+  "upcast"
   "with"
   "dynamic"
 ] @keyword
@@ -300,3 +302,6 @@
 (template_for_open "for" @keyword.control)
 (template_if_open "if" @keyword.control)
 (template_else_if "else" @keyword.control "if" @keyword.control)
+
+; `Extract@spec(...)`: a function's companion.
+(companion_expression companion: (property_identifier) @function.method)

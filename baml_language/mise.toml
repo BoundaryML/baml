@@ -91,7 +91,7 @@ description = "Run the type-quiz conformance suite (offline profile)"
 # skip exactly the run that matters.
 run = '''
 set -euo pipefail
-# Keep the CLI's home (and the build cache under it) under target/, as
+# Keep the CLI's home under target/, as
 # crates/baml_cli/tests/type_quiz.rs does, so a run leaves nothing in the
 # source tree or in the user's own home.
 # The per-test cap is raised for the same reason it is there: the suite
@@ -110,11 +110,11 @@ BAML_CLI_ALLOW_DIRECT=1 \
 DEV_BAML_CLI_DISABLE_AGENT_DETECTION=1 \
 BAML_TELEMETRY=off \
 BAML_HOME="$home" \
-    cargo run -p baml_cli -- test --test-timeout 15m --from tools/type_quiz
+    cargo run -p baml_cli -- test --test-timeout 15m --project-dir tools/type_quiz
 '''
 
 [tasks.fmt-type-quiz]
 description = "Run the BAML formatter on tools/type_quiz"
 env = { DEV_BAML_CLI_DISABLE_AGENT_DETECTION = "1" }
-run = "cargo run -p baml_cli -- fmt --project tools/type_quiz"
+run = "cargo run -p baml_cli -- fmt --project-dir tools/type_quiz"
 sources = ["tools/type_quiz/**/*.baml"]

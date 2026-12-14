@@ -2,9 +2,9 @@
  * Tree-sitter grammar for BAML (Boundary Markup Language).
  *
  * Source of truth for the language shape:
- *   - baml_language/crates/baml_compiler_lexer/src/tokens.rs   (token forms)
- *   - baml_language/crates/baml_compiler_syntax/src/syntax_kind.rs (node taxonomy)
- *   - baml_language/crates/baml_compiler_parser/src/parser.rs  (precedence table)
+ *   - baml_language/crates/baml_syntax/src/token.rs   (token forms)
+ *   - baml_language/crates/baml_syntax/src/nodes/     (node taxonomy)
+ *   - baml_language/crates/baml_syntax/src/ops.rs     (precedence table)
  *   - typescript2/pkg-grammar/tests/fixtures/*.baml            (the quality bar)
  *
  * Design notes:
@@ -38,7 +38,7 @@ const PREC = {
   MUL: 12, //      * / %
   UNARY: 13, //    ! - ~ await
   CALL: 14, //     f(x)  x[i]
-  MEMBER: 15, //   a.b  a?.b  a.as<T>
+  MEMBER: 15, //   a.b  a?.b  a.upcast<T>()
 };
 
 // Matches the lexer's Word token: hyphens allowed inside, `$`-joined segments,
@@ -48,6 +48,11 @@ const IDENT_REGEX =
 
 function commaSep1(rule) {
   return seq(rule, repeat(seq(',', rule)), optional(','));
+}
+
+// `(a,)` `(a, b)` `(a, b,)`: a group with at least one comma.
+function tuple($, rule) {
+  return seq('(', rule, ',', optional(commaSep1(rule)), ')');
 }
 
 function commaSep(rule) {
@@ -110,6 +115,10 @@ module.exports = grammar({
     // of `if`, match block, test body, ...). GLR forks; the constructor wins
     // via dynamic precedence only when both parses complete.
     [$.constructor_expression, $._expression],
+    // `x.upcast <` — the type arguments of an upcast vs. a comparison of a
+    // member named `upcast`. GLR forks; the member reading has the lower
+    // dynamic precedence, so it wins only when the upcast does not complete.
+    [$.upcast_expression, $.upcast_identifier],
     // `(x` — lambda parameter list vs. parenthesized expression.
     [$.parameter, $._expression],
     [$.function_type_parameters, $.lambda_parameters],
@@ -119,6 +128,11 @@ module.exports = grammar({
     // `(int` in type position — function-type params vs parenthesized type.
     [$.function_type_parameter, $.parenthesized_type],
     [$.function_type_parameter, $.parenthesized_type, $.type_pattern],
+    // `(int,` — function-type params vs tuple type; `->` decides.
+    [$.function_type_parameter, $.tuple_type],
+    [$.const_identifier, $.binding_pattern, $.destructure_pattern],
+    [$.const_identifier, $.array_pattern],
+    [$.function_type_parameter, $.tuple_type, $.type_pattern],
     // `f <` — explicit type arguments (a call, or a specialized function
     // value) vs. less-than comparison.
     [
@@ -395,12 +409,12 @@ module.exports = grammar({
         optional(','),
       ),
 
-    // `prompt #"..."#` | `prompt: #"..."#,`
+    // `prompt: \`...\`` | legacy `prompt #"..."#` / `prompt: #"..."#,`
     prompt_field: ($) =>
       seq(
         alias('prompt', $.property_identifier),
         optional(':'),
-        field('value', $.raw_string),
+        field('value', choice($.backtick_string, $.raw_string)),
         optional(','),
       ),
 
@@ -635,6 +649,7 @@ module.exports = grammar({
         $.type_path,
         $.function_type,
         $.parenthesized_type,
+        $.tuple_type,
         $.literal_type,
       ),
 
@@ -688,8 +703,11 @@ module.exports = grammar({
 
     parenthesized_type: ($) => seq('(', $._type, ')'),
 
+    // `(int,)` `(int, string)`; the comma is what makes it a tuple.
+    tuple_type: ($) => tuple($, $._type),
+
     // Literal types: `"user" | "assistant"`, `2 | 3`, `true | false`
-    literal_type: ($) => choice($.string, $.number, $.boolean),
+    literal_type: ($) => choice($.string, $.number, $.boolean, $.null),
 
     // ==========================================================================
     // Statements
@@ -819,13 +837,16 @@ module.exports = grammar({
         $.raw_string,
         $.backtick_string,
         $.member_expression,
+        $.tuple_field_expression,
         $.upcast_expression,
         $.index_expression,
         $.call_expression,
         $.optional_call_expression,
         $.specialized_expression,
+        $.companion_expression,
         $.constructor_expression,
         $.parenthesized_expression,
+        $.tuple_expression,
         $.array_expression,
         $.map_expression,
         $.lambda_expression,
@@ -856,21 +877,70 @@ module.exports = grammar({
         seq(
           field('object', $._expression),
           field('operator', choice('.', '?.')),
-          field('property', alias($.identifier, $.property_identifier)),
+          field(
+            'property',
+            alias(
+              choice($.identifier, $.upcast_identifier),
+              $.property_identifier,
+            ),
+          ),
         ),
       ),
 
-    // `expr.as<Iface>` — explicit interface upcast (BEP-044).
+    // `upcast` is contextual: `x.upcast` and `x.upcast()` name a member, and
+    // only `.upcast<T>()` is an upcast.
+    upcast_identifier: (_) => prec.dynamic(-1, prec(PREC.MEMBER, 'upcast')),
+
+    // `t.0`, `t?.1`; `t.0.1` nests, with each slot its own index token.
+    tuple_field_expression: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(
+          field('object', $._expression),
+          field('operator', choice('.', '?.')),
+          field('field', $.tuple_index),
+        ),
+      ),
+
+    // `expr.upcast<Iface>()` — explicit interface upcast (BEP-044). Written
+    // like a call; the parentheses are part of the expression and hold nothing.
     upcast_expression: ($) =>
       prec(
         PREC.MEMBER,
         seq(
           field('object', $._expression),
           '.',
-          'as',
+          'upcast',
           '<',
           field('type', $._type),
           '>',
+          '(',
+          ')',
+        ),
+      ),
+
+    // `Extract@spec(raw)`, `Extract @parse(reply)`: a function's companion.
+    // The real parser accepts exactly these names, with spaces but no newline
+    // before `@`; the immediate token skips no extras, so it can't cross one.
+    companion_expression: ($) =>
+      prec(
+        PREC.MEMBER,
+        seq(
+          field('function', $._expression),
+          token.immediate(/[ \t]*@/),
+          field(
+            'companion',
+            alias(
+              choice(
+                'spec',
+                'stream',
+                'render_prompt',
+                'build_request',
+                'parse',
+              ),
+              $.property_identifier,
+            ),
+          ),
         ),
       ),
 
@@ -956,11 +1026,15 @@ module.exports = grammar({
 
     parenthesized_expression: ($) => seq('(', $._expression, ')'),
 
+    tuple_expression: ($) => tuple($, $._expression),
+
     array_expression: ($) =>
       seq('[', commaSep(choice($._expression, $.spread_element)), ']'),
 
-    // `{ "a": 1, "b": [2] }` — JSON-ish map literal (keys are strings).
-    map_expression: ($) => seq('{', commaSep1($.map_entry), '}'),
+    // `{ "a": 1, "b": [2] }` — JSON-ish map literal (keys are strings). A
+    // `...m` member copies another map's entries in: `{ ...m, "a": 1 }`.
+    map_expression: ($) =>
+      seq('{', commaSep1(choice($.map_entry, $.spread_element)), '}'),
 
     map_entry: ($) =>
       seq(field('key', $.string), ':', field('value', $._expression)),
@@ -1002,7 +1076,15 @@ module.exports = grammar({
       ),
 
     match_expression: ($) =>
-      seq('match', field('value', $._expression), field('body', $.match_body)),
+      seq(
+        'match',
+        field('value', choice($._expression, $.match_ascription)),
+        field('body', $.match_body),
+      ),
+
+    // `match ((a, b): (int, string?)) { .. }` types the scrutinee.
+    match_ascription: ($) =>
+      seq('(', $._expression, ':', field('type', $._type), ')'),
 
     match_body: ($) => seq('{', repeat($.match_arm), '}'),
 
@@ -1070,6 +1152,7 @@ module.exports = grammar({
         $.wildcard_pattern,
         $.array_pattern,
         $.paren_pattern,
+        $.tuple_pattern,
         $.type_pattern,
       ),
 
@@ -1183,7 +1266,7 @@ module.exports = grammar({
     // Patterns (let / match arms / catch arms / is)
     //   PATTERN := UNION (':' UNION)*     (chain narrows)
     //   UNION   := ATOM ('|' ATOM)*
-    //   ATOM    := 'let' name | '_' | destructure | array | '(' PATTERN ')' | type
+    //   ATOM    := ('let'|'const') name | '_' | destructure | array | '(' PATTERN ')' | type
     // ==========================================================================
 
     _pattern: ($) => choice($.chain_pattern, $._pattern_union),
@@ -1203,12 +1286,19 @@ module.exports = grammar({
         $.destructure_pattern,
         $.array_pattern,
         $.paren_pattern,
+        $.tuple_pattern,
         $.type_pattern,
+        alias($.const_type_pattern, $.type_pattern),
       ),
+
+    // `const` is contextual: `let const = x` binds a pattern named `const`.
+    const_type_pattern: ($) => alias($.const_type_path, $.type_path),
+
+    const_type_path: ($) => alias($.const_identifier, $.identifier),
 
     // `let x` (also the leading name of `let x: int = ...` via chain).
     binding_pattern: ($) =>
-      seq('let', field('name', choice($.identifier, '_'))),
+      seq(choice('let', 'const'), field('name', choice($.identifier, '_'))),
 
     wildcard_pattern: (_) => '_',
 
@@ -1216,7 +1306,7 @@ module.exports = grammar({
     // `name.space.Type { field }`
     destructure_pattern: ($) =>
       seq(
-        optional('let'),
+        optional(choice('let', 'const')),
         field('type', seq($.identifier, repeat(seq('.', $.identifier)))),
         '{',
         commaSep($.field_pattern),
@@ -1232,7 +1322,7 @@ module.exports = grammar({
     // `[let first, string, ..let rest]` | `[..]` | `let [let head, ..let tail]`
     array_pattern: ($) =>
       seq(
-        optional('let'),
+        optional(choice('let', 'const')),
         '[',
         commaSep(choice($._pattern, $.rest_pattern)),
         ']',
@@ -1242,9 +1332,12 @@ module.exports = grammar({
 
     paren_pattern: ($) => prec.dynamic(-1, seq('(', $._pattern, ')')),
 
+    // `(let a, let b)` `(0, _)` `(let only,)`
+    tuple_pattern: ($) => tuple($, $._pattern),
+
     // Bare type as a pattern: `int`, `Status.Active`, `map<string, T[]>`,
     // `(int) -> int`, `"accept"`, `0`, `null`, `PatternRecord?`
-    type_pattern: ($) => choice($._type, $.null),
+    type_pattern: ($) => $._type,
 
     // ==========================================================================
     // Terminals
@@ -1261,6 +1354,9 @@ module.exports = grammar({
           /[0-9]+/, //                         integer
         ),
       ),
+
+    // Digits only, so `t.0.1` lexes as two slots rather than the float `0.1`.
+    tuple_index: (_) => /[0-9]+/,
 
     boolean: (_) => choice('true', 'false'),
 

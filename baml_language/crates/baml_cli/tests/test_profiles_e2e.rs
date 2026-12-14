@@ -46,31 +46,8 @@ fn run(dir: &Path, args: &[&str]) -> std::process::Output {
 }
 
 fn run_with_env(dir: &Path, args: &[&str], env: Option<(&str, &str)>) -> std::process::Output {
-    run_impl(dir, args, env, true)
-}
-
-fn run_cache_sensitive(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-) -> std::process::Output {
-    run_impl(dir, args, env, false)
-}
-
-fn run_impl(
-    dir: &Path,
-    args: &[&str],
-    env: Option<(&str, &str)>,
-    share_build_cache: bool,
-) -> std::process::Output {
     let home = dir.join(".baml-home");
     std::fs::create_dir_all(&home).unwrap();
-    if share_build_cache {
-        // These tests exercise profile selection and lazy expansion, not cold
-        // cache behavior: share content-addressed bytecode/stdlib entries
-        // across their otherwise-isolated projects.
-        common::share_build_cache(&home);
-    }
     std::fs::write(home.join("config.toml"), "[update]\nauto_check = false\n").unwrap();
     let mut command = Command::new(common::baml_cli());
     command
@@ -267,7 +244,8 @@ testset "integration" {
             "root.orders::unit::*",
         ],
     );
-    assert!(!contradictory.status.success());
+    assert!(contradictory.status.success());
+    assert!(!stdout(&contradictory).contains("root.orders"));
     assert!(!stdout(&contradictory).contains("failed to expand"));
 
     for exclude in ["*", "root", "root*"] {
@@ -275,7 +253,8 @@ testset "integration" {
             tmp.path(),
             &["test", "--list", "--no-profile", "-x", exclude],
         );
-        assert!(!excluded.status.success());
+        assert!(excluded.status.success());
+        assert!(!stdout(&excluded).contains("root.orders"));
         assert!(!stdout(&excluded).contains("failed to expand"));
     }
 }
@@ -390,11 +369,11 @@ testset "transient" {
     )
     .unwrap();
 
-    let cold_failure = run_cache_sensitive(tmp.path(), &["test", "--list", "--no-profile"], None);
+    let cold_failure = run_with_env(tmp.path(), &["test", "--list", "--no-profile"], None);
     assert!(cold_failure.status.success());
     assert!(stdout(&cold_failure).contains("(failed to expand)"));
 
-    let retry = run_cache_sensitive(
+    let retry = run_with_env(
         tmp.path(),
         &["test", "--list", "--no-profile", "-i", "*::path/to/case"],
         Some(("PROFILE_EXPAND_OK", "1")),
@@ -408,10 +387,11 @@ testset "transient" {
     assert!(!stdout(&retry).contains("(failed to expand)"));
 }
 
-/// Registration must observe mutable records, including edits that keep array
-/// lengths unchanged. Counting a cached name set would silently miss these.
+/// Duplicate suffixes count the names a collector registered: an explicit
+/// `name#x` counts toward `name`, tests and testsets count apart, and editing
+/// an already-registered record does not change what later names get.
 #[test]
-fn registration_suffixes_follow_current_mutable_names() {
+fn registration_suffixes_count_registered_names() {
     let tmp = tempfile::tempdir().unwrap();
     create_project(tmp.path());
     std::fs::write(
@@ -428,31 +408,13 @@ test "registration" {
 
   c.tests[0].name = "unrelated";
   c.register_test("item", body, null);
-  assert.equal(c.tests[3].name, "item#3");
-  c.tests[0] = testing.TestRegistration { name: "item#replacement", body: body, runner: null };
-  c.register_test("item", body, null);
-  assert.equal(c.tests[4].name, "item#5");
-  c.tests = [
-    testing.TestRegistration { name: "item_extra", body: body, runner: null },
-    testing.TestRegistration { name: "other", body: body, runner: null },
-    testing.TestRegistration { name: "third", body: body, runner: null },
-    testing.TestRegistration { name: "fourth", body: body, runner: null },
-    testing.TestRegistration { name: "fifth", body: body, runner: null },
-  ];
-  c.register_test("item", body, null);
-  assert.equal(c.tests[5].name, "item");
+  assert.equal(c.tests[3].name, "item#4");
 
   let collect: testing.TestSetBody = (child: testing.TestCollector) -> void {};
   c.register_test_set("item", collect, null);
   c.register_test_set("item", collect, null);
   assert.equal(c.testsets[0].name, "item");
   assert.equal(c.testsets[1].name, "item#2");
-  c.testsets[0].name = "other";
-  c.register_test_set("item", collect, null);
-  assert.equal(c.testsets[2].name, "item#2");
-  c.testsets[1] = testing.TestSetRegistration { name: "other", collector: collect, runner: null };
-  c.register_test_set("item", collect, null);
-  assert.equal(c.testsets[3].name, "item#2");
 }
 "#,
     )

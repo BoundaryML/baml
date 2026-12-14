@@ -28,7 +28,7 @@
 use std::fmt::Write;
 
 use bex_vm_types::{
-    ConstValue, HeapPtr,
+    ConstValue, HeapPtr, InstanceRef,
     bytecode::{CompactCode, Instruction, OpCode, read_i8, read_i32, read_u16, read_u32},
     indexable::{GlobalIndex, ObjectPool},
     types::{Function, Object, Value},
@@ -143,11 +143,14 @@ pub(crate) fn display_instruction(
             display_global_ref(*index, globals, objects, compile_time_globals)
         }
         Instruction::Call { callee, .. }
+        | Instruction::CallLocal { callee, .. }
         | Instruction::CallHooked { callee, .. }
+        | Instruction::CallEquals(callee)
         | Instruction::SysOp(callee) => {
             display_global_ref(*callee, globals, objects, compile_time_globals)
         }
-        Instruction::MakeGenericFunction { function, .. } => {
+        Instruction::MakeGenericFunction { function, .. }
+        | Instruction::MakeGenericBoundMethod { function, .. } => {
             display_global_ref(*function, globals, objects, compile_time_globals)
         }
         Instruction::MakeGenericFunctionFromValue { .. } => String::new(),
@@ -160,14 +163,27 @@ pub(crate) fn display_instruction(
         }
         Instruction::LoadVar(index)
         | Instruction::StoreVar(index)
-        | Instruction::StoreVarLoadVar(index) => match function.local_names.get(*index) {
+        | Instruction::StoreVarLoadVar(index)
+        | Instruction::LoadVarField(index, _)
+        | Instruction::LoadVarFieldLocal(index, _) => match function.local_names.get(*index) {
             Some(name) => format!("({name})"),
             None => "(?)".to_string(),
         },
+        Instruction::AddLocalSmall(dst, src, value) => {
+            let name = |index: &usize| {
+                function
+                    .local_names
+                    .get(*index)
+                    .map_or_else(|| "?".to_string(), ToString::to_string)
+            };
+            format!("({} = {} + {value})", name(dst), name(src))
+        }
         Instruction::LoadField(_)
+        | Instruction::LoadFieldLocal(_)
         | Instruction::VirtualLoadField(_)
         | Instruction::VirtualStoreField(_)
         | Instruction::StoreField(_)
+        | Instruction::StoreFieldLocal(_)
         | Instruction::InitField(_)
         | Instruction::InitSpread(_)
         | Instruction::InitInstance(_) => operand_meta
@@ -185,12 +201,56 @@ pub(crate) fn display_instruction(
         Instruction::Jump(offset)
         | Instruction::PopJumpIfFalse(offset)
         | Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset)
         | Instruction::JumpIfFalse(offset) => {
             format!("(to {})", instruction_ptr.wrapping_add_signed(*offset))
         }
+        Instruction::JumpIfLocalsCmp { cmp, a, b, offset } => {
+            let name = |index: &usize| {
+                function
+                    .local_names
+                    .get(*index)
+                    .map_or_else(|| "?".to_string(), ToString::to_string)
+            };
+            format!(
+                "(if {} {cmp} {}, to {})",
+                name(a),
+                name(b),
+                instruction_ptr.wrapping_add_signed(*offset)
+            )
+        }
+        Instruction::JumpIfLocalConstCmp {
+            cmp,
+            a,
+            constant,
+            offset,
+        } => {
+            let name = function
+                .local_names
+                .get(*a)
+                .map_or_else(|| "?".to_string(), ToString::to_string);
+            let constant = function
+                .bytecode
+                .resolved_constants
+                .get(*constant)
+                .map_or_else(
+                    || format!("const {constant}"),
+                    |value| display_value(*value),
+                );
+            format!(
+                "(if {name} {cmp} {constant}, to {})",
+                instruction_ptr.wrapping_add_signed(*offset)
+            )
+        }
+        Instruction::LoadVariant { enum_obj, variant } => operand_meta.map_or_else(
+            || match objects {
+                Some(objs) => format!(
+                    "({}.{variant})",
+                    display_object_from_pool(enum_obj.raw(), objs)
+                ),
+                None => format!("(variant {variant})"),
+            },
+            |meta| format!("({})", meta.as_str()),
+        ),
         Instruction::AllocInstance {
             class_obj: index, ..
         }
@@ -250,13 +310,17 @@ pub(crate) fn display_instruction(
         | Instruction::StoreVar2(..)
         | Instruction::UnaryOp(_)
         | Instruction::AllocArray(_)
+        | Instruction::ConcatStrings(_)
+        | Instruction::AllocTuple(_)
+        | Instruction::LoadTupleField(_)
         | Instruction::AllocMap(_)
         | Instruction::LoadArrayElement
+        | Instruction::LoadArrayElementLocal
         | Instruction::LoadMapElement
         | Instruction::StoreArrayElement
+        | Instruction::StoreArrayElementLocal
         | Instruction::StoreMapElement
         | Instruction::Await
-        | Instruction::AwaitAny
         | Instruction::CallIndirect
         | Instruction::SetCallTrace
         | Instruction::Throw
@@ -278,6 +342,9 @@ pub(crate) fn display_instruction(
         | Instruction::Return
         | Instruction::SendEvent
         | Instruction::ContainerLen
+        | Instruction::ContainerLenLocal
+        | Instruction::IsNull
+        | Instruction::IntToFloat
         | Instruction::Spawn
         | Instruction::LoadType(_)
         | Instruction::BindType(_)
@@ -308,7 +375,7 @@ fn display_const_value(value: &bex_vm_types::ConstValue, objects: Option<&Object
         bex_vm_types::ConstValue::OmittedArg => "<omitted>".to_string(),
         bex_vm_types::ConstValue::Null => "null".to_string(),
         bex_vm_types::ConstValue::Int(i) => i.to_string(),
-        bex_vm_types::ConstValue::Float(f) => bex_vm_types::format_float(*f),
+        bex_vm_types::ConstValue::Float(f) => bex_vm_types::format_float(f.get()),
         bex_vm_types::ConstValue::Bool(b) => b.to_string(),
         bex_vm_types::ConstValue::Object(idx) => {
             if let Some(objs) = objects {
@@ -352,14 +419,18 @@ fn display_object_ptr(ptr: HeapPtr) -> String {
     match object {
         Object::String(string) => format!("{string:?}"),
         // This one's a bit tricky to print.
-        Object::Instance(instance) => {
+        // SAFETY: During debug display, we assume the pointer is valid
+        Object::Instance => match unsafe { InstanceRef::of(ptr) } {
+            Some(instance) => format!("<{} instance>", instance.class_object().name()),
+            None => "<instance>".to_string(),
+        },
+
+        Object::RustInstance(instance) => {
             // SAFETY: During debug display, we assume the pointer is valid
             let class = unsafe { instance.class.get() };
             match class {
-                Object::Class(class) => format!("<{} instance>", class.name()),
-                // This will most likely never happen, but we're trying not
-                // to panic.
-                other => format!("<{other} instance>"),
+                Object::Class(class) => format!("<{} rust instance>", class.name()),
+                other => format!("<{other} rust instance>"),
             }
         }
 
@@ -388,20 +459,28 @@ fn instruction_style(instruction: &Instruction) -> Style {
         | Instruction::LoadCurrentPackage(_)
         | Instruction::LoadVar(_)
         | Instruction::LoadVar2(..)
+        | Instruction::LoadVarField(..)
+        | Instruction::LoadVarFieldLocal(..)
         | Instruction::LoadGlobal(_)
         | Instruction::LoadField(_)
+        | Instruction::LoadFieldLocal(_)
         | Instruction::VirtualLoadField(_)
+        | Instruction::LoadTupleField(_)
         | Instruction::LoadArrayElement
+        | Instruction::LoadArrayElementLocal
         | Instruction::LoadMapElement => Style::new().blue(),
         Instruction::StoreVar(_)
         | Instruction::StoreVarLoadVar(_)
         | Instruction::StoreVar2(..)
+        | Instruction::AddLocalSmall(..)
         | Instruction::StoreGlobal(_)
         | Instruction::StoreField(_)
+        | Instruction::StoreFieldLocal(_)
         | Instruction::VirtualStoreField(_)
         | Instruction::InitField(_)
         | Instruction::InitSpread(_)
         | Instruction::StoreArrayElement
+        | Instruction::StoreArrayElementLocal
         | Instruction::StoreMapElement => Style::new().green(),
         Instruction::BinOp(_)
         | Instruction::CmpOp(_)
@@ -431,14 +510,15 @@ fn instruction_style(instruction: &Instruction) -> Style {
         Instruction::Jump(_)
         | Instruction::PopJumpIfFalse(_)
         | Instruction::PopJumpIfTrue(_)
-        | Instruction::JumpIfFalseOrPop(_)
-        | Instruction::JumpIfTrueOrPop(_)
-        | Instruction::JumpIfNotNullOrPop(_)
         | Instruction::JumpIfFalse(_)
+        | Instruction::JumpIfLocalsCmp { .. }
+        | Instruction::JumpIfLocalConstCmp { .. }
         | Instruction::JumpTable { .. }
         | Instruction::DenseTag(_) => Style::new().yellow(),
         Instruction::Call { .. }
+        | Instruction::CallLocal { .. }
         | Instruction::CallHooked { .. }
+        | Instruction::CallEquals(_)
         | Instruction::BeginTraceHook(_)
         | Instruction::EndTraceHook
         | Instruction::TraceHookHidden
@@ -458,8 +538,11 @@ fn instruction_style(instruction: &Instruction) -> Style {
         | Instruction::AllocInstance { .. }
         | Instruction::InitInstance(_)
         | Instruction::AllocVariant(_)
-        | Instruction::AllocArray(_) => Style::new().cyan(),
-        Instruction::SysOp(_) | Instruction::Spawn | Instruction::Await | Instruction::AwaitAny => {
+        | Instruction::LoadVariant { .. }
+        | Instruction::AllocArray(_)
+        | Instruction::ConcatStrings(_)
+        | Instruction::AllocTuple(_) => Style::new().cyan(),
+        Instruction::SysOp(_) | Instruction::Spawn | Instruction::Await => {
             Style::new().green().bright()
         }
         Instruction::Discriminant
@@ -472,6 +555,7 @@ fn instruction_style(instruction: &Instruction) -> Style {
         Instruction::Unreachable => Style::new().red().bright(),
         Instruction::MakeClosure { .. }
         | Instruction::MakeBoundMethod(_)
+        | Instruction::MakeGenericBoundMethod { .. }
         | Instruction::MakeVirtualBoundMethod { .. }
         | Instruction::MakeVirtualFunction { .. }
         | Instruction::MakeGenericFunction { .. }
@@ -482,7 +566,8 @@ fn instruction_style(instruction: &Instruction) -> Style {
         }
         Instruction::StoreDeref(_) | Instruction::StoreCapture(_) => Style::new().green(),
         Instruction::SendEvent => Style::new().green().bright(),
-        Instruction::ContainerLen => Style::new().cyan(),
+        Instruction::ContainerLen | Instruction::ContainerLenLocal => Style::new().cyan(),
+        Instruction::IsNull | Instruction::IntToFloat => Style::new().yellow(),
     }
 }
 
@@ -684,10 +769,9 @@ fn display_bytecode_textual(function: &Function) -> String {
             Instruction::Jump(offset)
             | Instruction::PopJumpIfFalse(offset)
             | Instruction::PopJumpIfTrue(offset)
-            | Instruction::JumpIfFalseOrPop(offset)
-            | Instruction::JumpIfTrueOrPop(offset)
-            | Instruction::JumpIfNotNullOrPop(offset)
-            | Instruction::JumpIfFalse(offset) => {
+            | Instruction::JumpIfFalse(offset)
+            | Instruction::JumpIfLocalsCmp { offset, .. }
+            | Instruction::JumpIfLocalConstCmp { offset, .. } => {
                 let target = ip.wrapping_add_signed(*offset);
                 jump_targets.insert(target);
             }
@@ -779,6 +863,15 @@ fn display_instruction_textual(
         Instruction::StoreVarLoadVar(idx) => format!("store_var_load_var {}", meta_str(idx)),
         Instruction::LoadVar2(a, b) => format!("load_var2 {a} {b}"),
         Instruction::StoreVar2(a, b) => format!("store_var2 {a} {b}"),
+        Instruction::AddLocalSmall(dst, src, value) => {
+            format!("add_local_small {dst} {src} {value}")
+        }
+        Instruction::LoadVarField(slot, field) => {
+            format!("load_var_field {slot} .{}", meta_str(field))
+        }
+        Instruction::LoadVarFieldLocal(slot, field) => {
+            format!("load_var_field_local {slot} .{}", meta_str(field))
+        }
 
         // --- Globals ---
         Instruction::LoadGlobal(idx) => format!("load_global {}", meta_str(&idx.raw())),
@@ -793,6 +886,15 @@ fn display_instruction_textual(
             let name = meta_str(idx);
             format!("store_field .{name}")
         }
+        Instruction::LoadFieldLocal(idx) => {
+            let name = meta_str(idx);
+            format!("load_field_local .{name}")
+        }
+        Instruction::StoreFieldLocal(idx) => {
+            let name = meta_str(idx);
+            format!("store_field_local .{name}")
+        }
+        Instruction::LoadTupleField(slot) => format!("load_tuple_field .{slot}"),
         // The operand indexes the *interface's* field list, not the receiver's
         // layout, so show the name and mark it virtual.
         Instruction::VirtualLoadField(idx) => {
@@ -838,22 +940,38 @@ fn display_instruction_textual(
                 .unwrap_or_else(|| format!("?{target}"));
             format!("jump_if_false {label}")
         }
-        Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset) => {
-            let name = match instruction {
-                Instruction::PopJumpIfTrue(_) => "pop_jump_if_true",
-                Instruction::JumpIfFalseOrPop(_) => "jump_if_false_or_pop",
-                Instruction::JumpIfTrueOrPop(_) => "jump_if_true_or_pop",
-                _ => "jump_if_not_null_or_pop",
-            };
+        Instruction::PopJumpIfTrue(offset) => {
             let target = ip.wrapping_add_signed(*offset);
             let label = label_map
                 .get(&target)
                 .cloned()
                 .unwrap_or_else(|| format!("?{target}"));
-            format!("{name} {label}")
+            format!("pop_jump_if_true {label}")
+        }
+        Instruction::JumpIfLocalsCmp { cmp, a, b, offset } => {
+            let target = ip.wrapping_add_signed(*offset);
+            let label = label_map
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| format!("?{target}"));
+            format!("jump_if_locals_cmp {a} {cmp} {b} {label}")
+        }
+        Instruction::JumpIfLocalConstCmp {
+            cmp,
+            a,
+            constant,
+            offset,
+        } => {
+            let target = ip.wrapping_add_signed(*offset);
+            let label = label_map
+                .get(&target)
+                .cloned()
+                .unwrap_or_else(|| format!("?{target}"));
+            let constant = match function.bytecode.constants.get(*constant) {
+                Some(ConstValue::Int(value)) => value.to_string(),
+                _ => format!("const {constant}"),
+            };
+            format!("jump_if_local_const_cmp {a} {cmp} {constant} {label}")
         }
         Instruction::JumpTable(table_idx) => {
             let default_target =
@@ -922,6 +1040,8 @@ fn display_instruction_textual(
 
         // --- Allocation ---
         Instruction::AllocArray(n) => format!("alloc_array {n}"),
+        Instruction::ConcatStrings(n) => format!("concat_strings {n}"),
+        Instruction::AllocTuple(n) => format!("alloc_tuple {n}"),
         Instruction::AllocMap(n) => format!("alloc_map {n}"),
         Instruction::AllocInstance {
             class_obj: _,
@@ -948,16 +1068,21 @@ fn display_instruction_textual(
             }
         }
         Instruction::AllocVariant(_) => format!("alloc_variant {}", meta_str(&"")),
+        Instruction::LoadVariant { .. } => format!("load_variant {}", meta_str(&"")),
 
         // --- Array/Map element access ---
         Instruction::LoadArrayElement => "load_array_element".to_string(),
         Instruction::LoadMapElement => "load_map_element".to_string(),
         Instruction::StoreArrayElement => "store_array_element".to_string(),
         Instruction::StoreMapElement => "store_map_element".to_string(),
+        Instruction::LoadArrayElementLocal => "load_array_element_local".to_string(),
+        Instruction::StoreArrayElementLocal => "store_array_element_local".to_string(),
 
         // --- Calls ---
         Instruction::Call { .. } => format!("call {}", meta_str(&"")),
         Instruction::CallHooked { .. } => format!("call_hooked {}", meta_str(&"")),
+        Instruction::CallLocal { .. } => format!("call_local {}", meta_str(&"")),
+        Instruction::CallEquals(_) => format!("call_equals {}", meta_str(&"")),
         Instruction::BeginTraceHook(value) => format!("begin_trace_hook {value}"),
         Instruction::EndTraceHook => "end_trace_hook".into(),
         Instruction::TraceHookHidden => "trace_hook_hidden".into(),
@@ -982,7 +1107,6 @@ fn display_instruction_textual(
 
         Instruction::Spawn => "spawn".to_string(),
         Instruction::Await => "await".to_string(),
-        Instruction::AwaitAny => "await_any".to_string(),
 
         // --- Control ---
         Instruction::Return => "return".to_string(),
@@ -1045,6 +1169,10 @@ fn display_instruction_textual(
             let name = meta_str(&"");
             format!("make_generic_function {name} ntypeargs={ntypeargs}")
         }
+        Instruction::MakeGenericBoundMethod { ntypeargs, .. } => {
+            let name = meta_str(&"");
+            format!("make_generic_bound_method {name} ntypeargs={ntypeargs}")
+        }
         Instruction::MakeGenericFunctionFromValue { ntypeargs } => {
             format!("make_generic_function_from_value ntypeargs={ntypeargs}")
         }
@@ -1062,6 +1190,9 @@ fn display_instruction_textual(
         Instruction::CaptureRef(idx) => format!("capture_ref {idx}"),
         Instruction::SendEvent => "send_event".to_string(),
         Instruction::ContainerLen => "container_len".to_string(),
+        Instruction::ContainerLenLocal => "container_len_local".to_string(),
+        Instruction::IsNull => "is_null".to_string(),
+        Instruction::IntToFloat => "int_to_float".to_string(),
     }
 }
 
@@ -1218,13 +1349,17 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         | Instruction::LoadGlobal(_)
         | Instruction::StoreGlobal(_)
         | Instruction::LoadField(_)
+        | Instruction::LoadFieldLocal(_)
         | Instruction::VirtualLoadField(_)
         | Instruction::VirtualStoreField(_)
         | Instruction::StoreField(_)
+        | Instruction::StoreFieldLocal(_)
         | Instruction::InitField(_)
         | Instruction::InitSpread(_)
         | Instruction::Call { .. }
+        | Instruction::CallLocal { .. }
         | Instruction::CallHooked { .. }
+        | Instruction::CallEquals(_)
         | Instruction::BeginTraceHook(_)
         | Instruction::EndTraceHook
         | Instruction::TraceHookHidden
@@ -1235,7 +1370,8 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         | Instruction::SysOp(_)
         | Instruction::AllocInstance { .. }
         | Instruction::InitInstance(_)
-        | Instruction::AllocVariant(_) => meta
+        | Instruction::AllocVariant(_)
+        | Instruction::LoadVariant { .. } => meta
             .map(|m| format!("({})", sanitize_operand_text(m.as_str())))
             .unwrap_or_default(),
 
@@ -1243,9 +1379,6 @@ fn display_expanded_metadata(ip: usize, instruction: &Instruction, function: &Fu
         Instruction::Jump(offset)
         | Instruction::PopJumpIfFalse(offset)
         | Instruction::PopJumpIfTrue(offset)
-        | Instruction::JumpIfFalseOrPop(offset)
-        | Instruction::JumpIfTrueOrPop(offset)
-        | Instruction::JumpIfNotNullOrPop(offset)
         | Instruction::JumpIfFalse(offset) => {
             let target = ip.wrapping_add_signed(*offset);
             format!("(to {target})")
@@ -1322,12 +1455,13 @@ pub fn display_compact_bytecode(
             OpCode::Return
             | OpCode::SatisfiesBound
             | OpCode::Await
-            | OpCode::AwaitAny
             | OpCode::Throw
             | OpCode::Rethrow
             | OpCode::LoadArrayElement
+            | OpCode::LoadArrayElementLocal
             | OpCode::LoadMapElement
             | OpCode::StoreArrayElement
+            | OpCode::StoreArrayElementLocal
             | OpCode::StoreMapElement
             | OpCode::CallIndirect
             | OpCode::EndTraceHook
@@ -1344,6 +1478,18 @@ pub fn display_compact_bytecode(
             | OpCode::MakeCell
             | OpCode::SendEvent
             | OpCode::ContainerLen
+            | OpCode::ContainerLenLocal
+            | OpCode::IsNull
+            | OpCode::IntToFloat
+            | OpCode::FloatAbs
+            | OpCode::FloatSqrt
+            | OpCode::FloatFloor
+            | OpCode::FloatCeil
+            | OpCode::FloatTrunc
+            | OpCode::FloatTruncToInt
+            | OpCode::IntClz
+            | OpCode::IntCtz
+            | OpCode::IntPopcnt
             | OpCode::Spawn
             | OpCode::Add
             | OpCode::Sub
@@ -1428,18 +1574,24 @@ pub fn display_compact_bytecode(
             | OpCode::LoadGlobal
             | OpCode::StoreGlobal
             | OpCode::LoadField
+            | OpCode::LoadFieldLocal
             | OpCode::VirtualLoadField
             | OpCode::VirtualStoreField
             | OpCode::StoreField
+            | OpCode::StoreFieldLocal
             | OpCode::InitField
             | OpCode::InitSpread
             | OpCode::Pop
             | OpCode::Copy
             | OpCode::AllocArray
+            | OpCode::ConcatStrings
+            | OpCode::AllocTuple
+            | OpCode::LoadTupleField
             | OpCode::AllocMap
             | OpCode::InitInstance
             | OpCode::AllocVariant
             | OpCode::SysOp
+            | OpCode::CallEquals
             | OpCode::IsType
             | OpCode::DenseTag
             | OpCode::LoadType
@@ -1456,13 +1608,7 @@ pub fn display_compact_bytecode(
             }
 
             // Jump i32 operand: show relative offset and resolved absolute target
-            OpCode::Jump
-            | OpCode::PopJumpIfFalse
-            | OpCode::JumpIfFalse
-            | OpCode::PopJumpIfTrue
-            | OpCode::JumpIfFalseOrPop
-            | OpCode::JumpIfTrueOrPop
-            | OpCode::JumpIfNotNullOrPop => {
+            OpCode::Jump | OpCode::PopJumpIfFalse | OpCode::JumpIfFalse | OpCode::PopJumpIfTrue => {
                 let offset_val = read_i32(code, &mut pc);
                 let target = (pc as i64 + offset_val as i64) as usize;
                 writeln!(f, "{offset_val:+}  (-> {target:04})")?;
@@ -1478,7 +1624,7 @@ pub fn display_compact_bytecode(
                 )?;
             }
 
-            OpCode::Call | OpCode::CallExactArgs | OpCode::CallHooked => {
+            OpCode::Call | OpCode::CallExactArgs | OpCode::CallHooked | OpCode::CallLocal => {
                 let callee = read_u32(code, &mut pc);
                 let ntypeargs = read_u16(code, &mut pc);
                 writeln!(f, "callee={callee}  ntypeargs={ntypeargs}")?;
@@ -1490,7 +1636,7 @@ pub fn display_compact_bytecode(
                 writeln!(f, "class={class_obj}  ntypeargs={ntypeargs}")?;
             }
 
-            OpCode::MakeGenericFunction => {
+            OpCode::MakeGenericFunction | OpCode::MakeGenericBoundMethod => {
                 let function = read_u32(code, &mut pc);
                 let ntypeargs = read_u16(code, &mut pc);
                 writeln!(f, "function={function}  ntypeargs={ntypeargs}")?;
@@ -1521,11 +1667,39 @@ pub fn display_compact_bytecode(
             }
 
             // Two u32 operands (operand-movement superinstructions)
-            OpCode::LoadVar2 | OpCode::StoreVar2 | OpCode::NarrowBind => {
+            OpCode::LoadVar2
+            | OpCode::StoreVar2
+            | OpCode::NarrowBind
+            | OpCode::LoadVarField
+            | OpCode::LoadVarFieldLocal
+            | OpCode::LoadVariant => {
                 let a = read_u32(code, &mut pc);
                 let b = read_u32(code, &mut pc);
                 writeln!(f, "{a} {b}")?;
             }
+
+            // u8 comparison + u32 local + u32 local/constant + i32 offset
+            OpCode::JumpIfLocalsCmp | OpCode::JumpIfLocalConstCmp => {
+                let cmp = OpCode::try_from(code[pc]).map_err(|_| std::fmt::Error)?;
+                pc += 1;
+                let a = read_u32(code, &mut pc);
+                let b = read_u32(code, &mut pc);
+                let offset_val = read_i32(code, &mut pc);
+                let target = (pc as i64 + offset_val as i64) as usize;
+                writeln!(f, "{cmp:?} {a} {b} {offset_val:+}  (-> {target:04})")?;
+            }
+
+            // u32 destination + u32 source + i8 addend
+            OpCode::AddLocalSmall => {
+                let dst = read_u32(code, &mut pc);
+                let src = read_u32(code, &mut pc);
+                let value = code[pc] as i8;
+                pc += 1;
+                writeln!(f, "{dst} {src} {value}")?;
+            }
+        }
+        if op.has_field_site() {
+            read_u16(code, &mut pc);
         }
     }
     Ok(())

@@ -1,7 +1,4 @@
-use std::{
-    hash::{Hash, Hasher},
-    sync::{Arc, atomic::AtomicBool},
-};
+use std::hash::{Hash, Hasher};
 
 use baml_base::{LangPackage, Name};
 use borsh::{BorshDeserialize, BorshSerialize};
@@ -30,6 +27,16 @@ impl LocalName {
     #[must_use]
     pub fn under(&self, package: &Name) -> baml_type::TypeName {
         baml_type::TypeName::new(package.clone(), self.namespace.clone(), self.name.clone())
+    }
+
+    /// This path rendered under a package labelled `label`: `label.ns.Item`,
+    /// or `ns.Item` with no label. Display only, as the label is.
+    #[must_use]
+    pub fn render_under(&self, label: Option<&Name>) -> String {
+        match label {
+            Some(label) => format!("{label}.{self}"),
+            None => self.to_string(),
+        }
     }
 }
 
@@ -121,6 +128,18 @@ pub struct Package {
     /// read off the target; the edge itself records only how the target's
     /// exports relate to this package ([`EdgeKind`]).
     pub edges: IndexMap<Name, Edge>,
+    /// What the compile that produced the package recorded about it: its
+    /// content hashes and the identity its manifest claims (BEP-085).
+    /// Carried for telemetry and tooling to correlate builds by. The
+    /// runtime never keys or compares packages by it; `None` for a package
+    /// no compile produced.
+    pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package, when it was compiled at run
+    /// time and described as a build (BEP-088). Its functions name it in
+    /// their telemetry definitions, since a recording's header names only
+    /// the build of the program's own package. `None` for every package of
+    /// the program, which the header speaks for.
+    pub build_id: Option<[u8; 16]>,
     /// Classes defined in the package.
     pub classes: IndexMap<LocalName, HeapPtr>,
     /// Enums defined in the package.
@@ -139,11 +158,10 @@ pub struct Package {
     /// [`Self::slots`]: every named function (free or method), every `let`,
     /// and every interface body under its structural key. A function's or
     /// body's cell holds its object, so this is also how a consumer reaches
-    /// one without a rendered spelling; an intrinsic owns no cell. A body's
-    /// entry is package-private: the package's tail and a later session
-    /// submission reach a body through it, while across packages a default
-    /// body is reached through its interface's bound default, and a provided
-    /// body is dispatched through its rule, never addressed.
+    /// one without a rendered spelling; an intrinsic owns no cell. The
+    /// package's tail reaches a body through its entry, and so does another
+    /// package that imports a provided body; across packages a default body
+    /// is reached through its interface's bound default.
     pub globals: IndexMap<DeclPath, u32>,
     /// Where the package's cells live.
     pub slots: Slots,
@@ -153,13 +171,9 @@ pub struct Package {
     pub surface: ExportSurface,
     /// The package's `$init`, when it has `let`s to run.
     pub init: Option<HeapPtr>,
-    /// Compiler-synthesized test registrar for this package, when it has tests.
-    pub test_init: Option<HeapPtr>,
     /// Compiler warnings retained on the package. A static package's were
     /// reported at compile time; it retains none.
     pub diagnostics: Vec<RuntimeCompileDiagnostic>,
-    /// The persistent state of a Session, for the package a Session owns.
-    pub session: Option<Box<SessionState>>,
 }
 
 /// What a package is, as opposed to how another package reaches it
@@ -175,7 +189,7 @@ pub enum PackageKind {
     /// an executable holds at most one package per language package.
     Language(LangPackage),
     /// Any other package: the program's root or one of its dependencies, a
-    /// `Package.compile` result, a session, a `with_types` view.
+    /// `Package.compile` result, a `with_types` view.
     #[default]
     Ordinary,
 }
@@ -208,7 +222,23 @@ pub enum ExportSurface {
     /// its tables when a dependent compiles against it: its own classes,
     /// enums and aliases, the declarations it re-exports, its impl rules, and
     /// every export of a [`EdgeKind::ReExported`] edge's target.
-    Projected,
+    ///
+    /// `identity` is a fresh tag no other package or declaration has. Two
+    /// views may export the same names and types and still be two packages, so
+    /// the projection carries it and their interface digests differ.
+    Projected {
+        identity: baml_type::typetag::TypeTag,
+    },
+}
+
+impl ExportSurface {
+    /// A projected surface with an identity of its own.
+    #[must_use]
+    pub fn projected() -> Self {
+        Self::Projected {
+            identity: baml_type::typetag::TypeTag::fresh_dynamic(),
+        }
+    }
 }
 
 /// An entry of a package's edge table on the heap: a package, or a class or
@@ -263,8 +293,7 @@ pub enum Slots {
     Own {
         cells: Box<[AtomicValueSlot]>,
         /// False while the package's `$init` may write the cells; true after
-        /// it commits. A Session keeps this false because its cells stay
-        /// mutable across evals.
+        /// it commits.
         initialized: bool,
     },
 }
@@ -288,6 +317,8 @@ impl Package {
             name,
             kind: PackageKind::Ordinary,
             edges: IndexMap::new(),
+            metadata: None,
+            build_id: None,
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -299,11 +330,9 @@ impl Package {
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
-            session: None,
         }
     }
 
@@ -352,26 +381,6 @@ impl Package {
             .filter(|edge| edge.kind == EdgeKind::ReExported)
             .map(|edge| edge.target)
     }
-
-    pub fn session(&self) -> Option<&SessionState> {
-        self.session.as_deref()
-    }
-
-    pub fn session_mut(&mut self) -> Option<&mut SessionState> {
-        self.session.as_deref_mut()
-    }
-}
-
-/// Compiler-free persistent state of one `reflect.Session`.
-#[derive(Clone, Debug)]
-pub struct SessionState {
-    /// Committed, hygienically lowered source, replayed into every fresh DB.
-    pub history: IndexMap<String, String>,
-    /// Newest source-visible name to its persistent generated symbol.
-    pub visible: IndexMap<String, crate::SessionVisibleSymbol>,
-    /// Atomic single-eval admission bit shared with RAII compile artifacts.
-    pub busy: Arc<AtomicBool>,
-    pub submission_counter: u64,
 }
 
 /// The serialized, global-index-keyed twin of [`Package`]. The `Program` must be
@@ -410,8 +419,14 @@ pub struct ProgramPackage {
     /// Versioned `PackageInterface` artifact captured at build time and
     /// embedded in generated programs.
     pub interface_blob: Vec<u8>,
-    /// The package's synthesized `$init_test`, if present.
-    pub test_init: Option<ObjectIndex>,
+    /// What the compile recorded about the package ([`Package::metadata`]).
+    pub metadata: Option<crate::identity::PackageMetadata>,
+    /// The build that produced the package (BEP-088). Unlike the metadata
+    /// it is not a function of the package: whoever ran the compiler stamps
+    /// it ([`Program::set_build`](crate::Program::set_build)), and an
+    /// artifact written from the program carries it to its runtime, whose
+    /// recordings name it.
+    pub build: Option<btel_types::BuildRecord>,
     /// The package's synthesized `$init`, if it has `let`s.
     pub init: Option<ObjectIndex>,
     /// The package's own cells by declaration — every named function (free
@@ -523,20 +538,6 @@ pub struct ImplCoherenceKey {
     /// that param's bounds canonically sorted (a written reorder of
     /// `A + B` cannot fork the key).
     pub generic_param_bounds: Vec<Vec<InterfaceBound>>,
-}
-
-impl ProgramImplRule {
-    /// This rule's identity key. The bake stores the same canonicalized
-    /// bounds the key carries, so a rule and its declaring block compare
-    /// equal by construction.
-    #[must_use]
-    pub fn coherence_key(&self) -> ImplCoherenceKey {
-        ImplCoherenceKey {
-            for_ty_pattern: self.for_ty_pattern.clone(),
-            interface_args: self.interface_args.clone(),
-            generic_param_bounds: self.generic_param_bounds.clone(),
-        }
-    }
 }
 
 /// The global-index-keyed twin of [`MethodImpl`](super::MethodImpl); `fqn` is the

@@ -21,24 +21,37 @@
 /// ```
 ///
 /// The nonce is not part of the ciphertext. Store or transmit it alongside.
-class Aes256GcmSiv {
-    /// Opaque, runtime-owned cipher state: the expanded AES key schedule.
-    ///
-    /// The key lives here rather than in a `uint8array` field so that a cipher
-    /// carrying a wrong-length key cannot be constructed, and so key material
-    /// stays unreachable from BAML. It cannot be read back, rendered by
-    /// `string.from`, or serialized by `baml.json.from`.
-    _cipher: $rust_type,
-
+///
+/// The expanded key schedule is runtime-owned: a cipher carrying a wrong-length
+/// key cannot be constructed, and key material stays unreachable from BAML. It
+/// cannot be read back, rendered by `string.from`, or serialized by
+/// `baml.json.from`.
+rust "std_crypto" class Aes256GcmSiv {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> Aes256GcmSiv throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -49,14 +62,13 @@ class Aes256GcmSiv {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -67,14 +79,13 @@ class Aes256GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 
@@ -97,25 +108,34 @@ class Aes256GcmSiv {
 ///
 /// Identical in construction and guarantees to [`Aes256GcmSiv`], with a shorter
 /// key. Prefer `Aes256GcmSiv` unless a 128-bit key is dictated by an existing
-/// format or peer.
-class Aes128GcmSiv {
-    /// Opaque, runtime-owned cipher state: the expanded AES key schedule.
-    ///
-    /// The key lives here rather than in a `uint8array` field so that a cipher
-    /// carrying a wrong-length key cannot be constructed, and so key material
-    /// stays unreachable from BAML. It cannot be read back, rendered by
-    /// `string.from`, or serialized by `baml.json.from`.
-    _cipher: $rust_type,
-
+/// format or peer. The key is runtime-owned and unreachable from BAML, as for
+/// `Aes256GcmSiv`.
+rust "std_crypto" class Aes128GcmSiv {
     /// Creates a cipher from a 16-byte (128-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 16 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> Aes128GcmSiv throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -126,14 +146,13 @@ class Aes128GcmSiv {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` / `aad` exceed the RFC 8452 limit of 2^36 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -144,14 +163,13 @@ class Aes128GcmSiv {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `ciphertext` / `aad` exceed the RFC 8452 limits.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 

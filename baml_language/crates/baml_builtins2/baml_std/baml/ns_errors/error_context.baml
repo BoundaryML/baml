@@ -26,8 +26,15 @@ class Context {
         }
     }
 
-    //baml:vm
+    //baml:trust_me_bro
     function _to_string_impl(self) -> string throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call error_context_to_string(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 }

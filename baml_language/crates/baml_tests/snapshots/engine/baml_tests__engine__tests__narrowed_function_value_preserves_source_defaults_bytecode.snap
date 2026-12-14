@@ -2,23 +2,33 @@
 source: crates/baml_tests/src/engine.rs
 ---
 function combine(x: int, a: int, b: int) -> int {
-    load_var a
+    load_var _2
     load_const <omitted>
     cmp_op ==
-    pop_jump_if_false L0
+    pop_jump_if_true L0
+    load_var _2
+    store_var a
+    jump L1
+
+  L0:
     load_const 10
     store_var a
 
-  L0:
-    load_var b
+  L1:
+    load_var _3
     load_const <omitted>
     cmp_op ==
-    pop_jump_if_false L1
+    pop_jump_if_true L2
+    load_var _3
+    store_var b
+    jump L3
+
+  L2:
     load_const 100
     store_var b
 
-  L1:
-    load_var2 1 2
+  L3:
+    load_var2 1 4
     add_int
     load_var b
     add_int
@@ -27,6 +37,7 @@ function combine(x: int, a: int, b: int) -> int {
 
 function main() -> int {
     load_const 1
+    load_const <omitted>
     load_const 5
     call user.combine
     return

@@ -2,56 +2,14 @@ use bex_vm_types::Value;
 
 use super::{BamlClassUint8Array, PackageBamlImpl};
 use crate::{
-    VmPanic,
-    array_index::{resolve_index, resolve_slice_bound},
+    BexVm, VmPanic,
+    array_index::resolve_slice_bound,
     errors::{VmBamlError, VmRustFnError},
 };
 
 impl BamlClassUint8Array for PackageBamlImpl {
-    #[allow(clippy::cast_possible_wrap)]
-    fn length(uint8array: &[u8]) -> i64 {
-        uint8array.len() as i64
-    }
-
-    fn at(uint8array: &[u8], index: i64) -> Option<i64> {
-        resolve_index(index, uint8array.len()).map(|i| i64::from(uint8array[i]))
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
-    fn push(uint8array: &mut Vec<u8>, item: i64) -> i64 {
-        // Clamp to u8 range per JS TypedArray behavior.
-        #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-        let byte = (item & 0xFF) as u8;
-        uint8array.push(byte);
-        uint8array.len() as i64
-    }
-
-    fn pop(uint8array: &mut Vec<u8>) -> Option<i64> {
-        uint8array.pop().map(i64::from)
-    }
-
     fn concat(uint8array: &[u8], other: &[u8]) -> Vec<u8> {
         uint8array.iter().chain(other).copied().collect()
-    }
-
-    fn includes(uint8array: &[u8], item: i64) -> bool {
-        let Ok(item) = u8::try_from(item) else {
-            return false;
-        };
-        uint8array.contains(&item)
-    }
-
-    #[allow(clippy::cast_possible_wrap)]
-    fn index_of(uint8array: &[u8], item: i64) -> Option<i64> {
-        let item = u8::try_from(item).ok()?;
-        uint8array
-            .iter()
-            .position(|byte| *byte == item)
-            .map(|index| index as i64)
-    }
-
-    fn reverse(uint8array: &[u8]) -> Vec<u8> {
-        uint8array.iter().copied().rev().collect()
     }
 
     fn slice(uint8array: &[u8], start: i64, end: i64) -> Vec<u8> {
@@ -71,31 +29,6 @@ impl BamlClassUint8Array for PackageBamlImpl {
         })?;
         v.resize(size, 0u8);
         Ok(v)
-    }
-
-    #[allow(clippy::cast_sign_loss, clippy::cast_possible_truncation)]
-    fn from_array(array: &[Value]) -> Result<Vec<u8>, VmRustFnError> {
-        let mut result = Vec::with_capacity(array.len());
-        for (i, val) in array.iter().enumerate() {
-            let Some(n) = val.as_int() else {
-                return Err(VmBamlError::InvalidArgument {
-                    message: format!("Element at index {i} is not an `int`"),
-                }
-                .into());
-            };
-            let byte = u8::try_from(n).map_err(|_| VmBamlError::InvalidArgument {
-                message: format!("Value {n} at index {i} is out of range 0..=255"),
-            })?;
-            result.push(byte);
-        }
-        Ok(result)
-    }
-
-    fn to_array(uint8array: &[u8]) -> Vec<Value> {
-        uint8array
-            .iter()
-            .map(|&b| Value::int(i64::from(b)))
-            .collect()
     }
 
     fn from_hex(hex: &bex_str::BexStr) -> Result<Vec<u8>, VmRustFnError> {
@@ -164,8 +97,8 @@ impl BamlClassUint8Array for PackageBamlImpl {
         bex_str::BexStr::from(String::from_utf8_lossy(uint8array).into_owned())
     }
 
-    #[allow(clippy::unused_unit)]
-    fn sort(uint8array: &mut Vec<u8>) -> () {
-        uint8array.sort_unstable();
+    fn sort(vm: &mut BexVm, uint8array: &Value) -> Result<(), VmRustFnError> {
+        vm.as_uint8array_mut(uint8array)?.sort_unstable();
+        Ok(())
     }
 }

@@ -8,7 +8,6 @@
 //! block, and interface `A <: B` iff `B` is in `A`'s `requires` closure — there is no
 //! shape-matching escape hatch.
 
-mod coherence;
 mod impl_rules;
 
 use baml_base::{Literal, Name};
@@ -19,10 +18,10 @@ use baml_type::{
     pattern_overlap::TypeVarBoundsMap,
     unify::{AliasEquivCtx, TypeBindings, contains_bound_typevar},
 };
-pub use coherence::*;
 pub use impl_rules::*;
 use rustc_hash::FxHashSet;
 
+pub use crate::coherence::{CoherenceViolation, package_coherence_diagnostics};
 use crate::{diagnostics::TirTypeError, lower::qualify_def};
 
 pub type AssociatedBindings = Vec<(Name, Ty)>;
@@ -812,34 +811,6 @@ pub fn realize_associated_default(
     baml_type::unify::substitute_ty(default, &bindings)
 }
 
-/// The realized type of a *defaulted* associated `member` for an interface existential
-/// `Ty::Interface(qtn, args, …)`, or `None` when `member` is not a defaulted associated
-/// type of that interface. A *bound* never fills a default this way — its implementor may
-/// override it — which is why this is keyed on the interface-existential base.
-pub fn existential_associated_default(
-    db: &dyn baml_compiler2_hir::Db,
-    res_ctx: &crate::package_interface::PackageResolutionContext<'_>,
-    qtn: &DeclName,
-    args: &[Ty],
-    self_ty: &Ty,
-    member: &Name,
-) -> Option<Ty> {
-    let items = res_ctx.items_for_root(db, qtn.root())?;
-    let Definition::Interface(iface_loc) = items.lookup_type(qtn.namespace(), qtn.name())? else {
-        return None;
-    };
-    let (default, _diagnostics) = interface_associated_type_default(db, iface_loc, member.clone())?;
-    let self_param = interface_self_param(db, iface_loc);
-    let iface_params = crate::lower::interface_declared_params(db, iface_loc);
-    Some(realize_associated_default(
-        &default,
-        &iface_params,
-        args,
-        &self_param,
-        self_ty,
-    ))
-}
-
 fn lower_interface_type_associated_bindings(
     ctx: &InterfaceTypeAssocLowering<'_, '_>,
     diagnostics: &mut Vec<TirTypeError>,
@@ -1024,6 +995,12 @@ pub fn match_ty_pattern_into(
         }
         (Ty::List(p), Ty::List(c)) => {
             match_ty_pattern_into(p, c, generic_params, aliases, bindings)
+        }
+        (Ty::Tuple(p), Ty::Tuple(c)) if p.len() == c.len() => {
+            for (p, c) in p.iter().zip(c.iter()) {
+                match_ty_pattern_into(p, c, generic_params, aliases, bindings)?;
+            }
+            Some(())
         }
         (
             Ty::Map {
@@ -1504,57 +1481,6 @@ pub fn interface_closure_locs_with_args_and_assoc<'db>(
     out
 }
 
-/// Does interface constraint `sub` transitively (and *properly*) require `sup`?
-///
-/// Walks `sub`'s `requires` closure instantiated at `sub`'s generic arguments and
-/// associated-type pins, and looks for an entry matching `sup` by qualified name,
-/// argument list, and every associated-type pin `sup` specifies.
-pub fn interface_requires<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    res_ctx: &'db crate::package_interface::PackageResolutionContext<'db>,
-    sub: &baml_type::Interface,
-    sup: &baml_type::Interface,
-    mut equivalent: impl FnMut(&Ty, &Ty) -> bool,
-) -> bool {
-    if sub.name == sup.name {
-        return false;
-    }
-    let Some(pkg_items) = res_ctx.items_for_root(db, sub.name.root()) else {
-        return false;
-    };
-    let Some(Definition::Interface(sub_loc)) =
-        pkg_items.lookup_type(sub.name.namespace(), sub.name.name())
-    else {
-        return false;
-    };
-    for (iface_loc, iface_args, iface_assoc) in interface_closure_locs_with_args_and_assoc(
-        db,
-        sub_loc,
-        &sub.generics,
-        &sub.associated_types,
-        true,
-    ) {
-        let iface_data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
-        let iface_qtn = qualify_def(db, Definition::Interface(iface_loc), &iface_data.name);
-        if iface_qtn == sup.name
-            && iface_args.len() == sup.generics.len()
-            && iface_args
-                .iter()
-                .zip(sup.generics.iter())
-                .all(|(a, b)| equivalent(a, b))
-            && sup.associated_types.iter().all(|(sup_name, sup_ty)| {
-                iface_assoc
-                    .iter()
-                    .find(|(iface_name, _)| iface_name == sup_name)
-                    .is_some_and(|(_, iface_ty)| equivalent(iface_ty, sup_ty))
-            })
-        {
-            return true;
-        }
-    }
-    false
-}
-
 // ── Written-type well-formedness: generic-argument bounds ──────────────────
 //
 // rustc's wfcheck for ADT instantiations in signatures, adapted to the
@@ -1578,27 +1504,6 @@ pub fn type_generic_bound_errors(
     let mut seen_aliases = FxHashSet::default();
     collect_type_generic_bound_errors(db, &facts, ty, &mut seen_aliases, &mut errors);
     errors
-}
-
-pub(crate) fn map_key_is_hashable(
-    db: &dyn baml_compiler2_hir::Db,
-    facts: &crate::facts::Facts<'_>,
-    key: &Ty,
-) -> bool {
-    use baml_type::normalize::TypeContext as _;
-    if key.as_lowering_ty().contains_error() {
-        return true;
-    }
-    let Some(root) = baml_compiler2_hir::package::lang_roots(db).get(baml_base::LangPackage::Baml)
-    else {
-        return false;
-    };
-    let bound = baml_type::Interface::new(
-        DeclName::in_root(root, Vec::new(), Name::new("Hash")),
-        Box::new([]),
-        Box::new([]),
-    );
-    normalized_arg_implements_bound(facts, &facts.normalize(key), &bound)
 }
 
 fn collect_type_generic_bound_errors<'db>(
@@ -1650,7 +1555,7 @@ fn collect_type_generic_bound_errors<'db>(
             collect_type_generic_bound_errors(db, facts, key, seen_aliases, errors);
             collect_type_generic_bound_errors(db, facts, value, seen_aliases, errors);
         }
-        baml_type::LoweringTy::Union(members) => {
+        baml_type::LoweringTy::Union(members) | baml_type::LoweringTy::Tuple(members) => {
             for member in members {
                 collect_type_generic_bound_errors(db, facts, member, seen_aliases, errors);
             }
@@ -1745,7 +1650,7 @@ fn check_head_args(
                 db,
                 &baml_type::interned::InferInterface::from_constraint(&bound),
             ) || (crate::impls::structural_interface(db, &bound.name)
-                == Some(baml_type::StructuralInterface::Hash)
+                .is_some_and(baml_type::StructuralInterface::is_conditional)
                 && normalized_arg_implements_bound(facts, &arg, &bound))
                 || arg.is_concrete()
                 || matches!(
@@ -1844,9 +1749,10 @@ pub enum Determination {
 }
 
 /// Whether `ty` already carries an upstream error, so a projection over it
-/// must not emit a fresh diagnostic.
+/// must not emit a fresh diagnostic. `unknown` is a real type and no
+/// interface: a qualifier spelling it is reported like any other.
 fn projection_poisoned(ty: &Ty) -> bool {
-    matches!(ty, Ty::Error | Ty::Unknown)
+    matches!(ty, Ty::Error)
 }
 
 /// Determine which interface declares `member` for `base`, in `ns` - the
@@ -1887,7 +1793,7 @@ pub fn determine_member_interface_with_facts(
     let explicit = match explicit_interface {
         None => None,
         Some(iface_ty) => {
-            let iface_ty = projection_expand_aliases(facts, iface_ty);
+            let iface_ty = facts.unfold_alias(iface_ty, 64);
             match iface_ty.as_interface() {
                 Some(interface) => Some(interface),
                 None if projection_poisoned(&iface_ty) => {
@@ -1967,7 +1873,17 @@ pub fn lower_projection(
             });
             Ty::Error
         }
-        Determination::InvalidBase | Determination::Poisoned => Ty::Error,
+        // A subject that can declare no associated type at all (a primitive,
+        // a container, a function type): the member is unknown for it.
+        Determination::InvalidBase => {
+            diagnostics.push(TirTypeError::UnknownAssociatedType {
+                member,
+                container: crate::diagnostics::AssocContainer::Ty(base),
+            });
+            Ty::Error
+        }
+        // An already-poisoned subject was reported where it was lowered.
+        Determination::Poisoned => Ty::Error,
     };
     ProjectionLowering { ty, diagnostics }
 }
@@ -1991,7 +1907,7 @@ fn determine_interface<'db>(
             container: AssocContainer::Interface(qualifier.name.clone()),
         };
     }
-    let base = projection_expand_aliases(facts, base.clone());
+    let base = facts.unfold_alias(base.clone(), 64);
     match &base {
         Ty::Interface(qtn, args, assoc) => {
             let root = baml_type::Interface::new(qtn.clone(), args.clone(), assoc.clone());
@@ -2031,6 +1947,7 @@ fn determine_interface<'db>(
         | Ty::TypeAlias(..)
         | Ty::List(..)
         | Ty::Map { .. }
+        | Ty::Tuple(..)
         | Ty::Int
         | Ty::Bigint
         | Ty::Float
@@ -2038,7 +1955,6 @@ fn determine_interface<'db>(
         | Ty::Bool
         | Ty::Null
         | Ty::Uint8Array
-        | Ty::Media(..)
         | Ty::Literal(..)
         | Ty::Unknown
         | Ty::Union(..)
@@ -2081,7 +1997,7 @@ fn determine_interface<'db>(
             )
         }
         Ty::Error => Determination::Poisoned,
-        _ => match explicit {
+        Ty::Never => match explicit {
             Some(qualifier) => Determination::SubjectDoesNotImplementQualifier {
                 subject: base.clone(),
                 qualifier,
@@ -2435,7 +2351,9 @@ fn determine_concrete<'db>(
         return Determination::Poisoned;
     };
     let mut declarers: Vec<baml_type::Interface> = Vec::new();
-    for interface in crate::impls::impl_views_for_type(db, viewer, base) {
+    for interface in crate::impls::impl_views_for_type(db, viewer, base, |name| {
+        interface_declares_member(db, name, member, ns)
+    }) {
         if interface_declares_member(db, &interface.name, member, ns)
             && !declarers.contains(&interface)
         {
@@ -2535,21 +2453,6 @@ fn concrete_realized_interface(
         generics: qualifier.generics.clone(),
         associated_types: view.associated_types,
     })
-}
-
-/// Expand a top-level alias chain, bounded against cycles.
-fn projection_expand_aliases(facts: &crate::facts::Facts<'_>, mut ty: Ty) -> Ty {
-    use baml_type::normalize::TypeContext as _;
-    for _ in 0..64 {
-        let Ty::TypeAlias(qtn) = &ty else {
-            return ty;
-        };
-        match facts.alias_def(qtn) {
-            Some(expanded) => ty = expanded,
-            None => return ty,
-        }
-    }
-    ty
 }
 
 /// Whether `qtn` declares `member` in `ns` — [`interface_declared_kind`]

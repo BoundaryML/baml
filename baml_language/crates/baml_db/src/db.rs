@@ -17,7 +17,8 @@ use std::{
 };
 
 use baml_base::{
-    Dependency, FileId, Name, SourceFile, SourceRoot, SourceRootKind, SourceRootTable,
+    ClaimedIdentity, Dependency, FileId, Name, SourceFile, SourceRoot, SourceRootKind,
+    SourceRootTable,
 };
 use baml_compiler2_hir::{
     inputs::{LangRootsInput, SeededCallableThrows, SeededStdlibInterface, SeededThrowFacts},
@@ -45,6 +46,9 @@ pub struct SourceRootSpec {
     /// by the database to every non-`Stdlib` root; only explicit edges go
     /// here, and every root they name must already be live.
     pub dependencies: Vec<Dependency>,
+    /// What the package's manifest claims it is. Ignored for a root served
+    /// from an interface, whose blob states the claim it was compiled under.
+    pub claim: ClaimedIdentity,
 }
 
 impl SourceRootSpec {
@@ -56,6 +60,7 @@ impl SourceRootSpec {
             self_name: None,
             interface: None,
             dependencies: Vec::new(),
+            claim: ClaimedIdentity::default(),
         }
     }
 
@@ -74,6 +79,12 @@ impl SourceRootSpec {
     #[must_use]
     pub fn depending_on(mut self, dependencies: Vec<Dependency>) -> Self {
         self.dependencies = dependencies;
+        self
+    }
+
+    #[must_use]
+    pub fn claiming(mut self, claim: ClaimedIdentity) -> Self {
+        self.claim = claim;
         self
     }
 }
@@ -142,7 +153,7 @@ pub struct ProjectDatabase {
     /// a query memoized while it was `None` would record no dependency and a
     /// later root on a reused database would be invisible to the memo.
     source_roots: Option<SourceRootTable>,
-    /// Per-file throw facts seeded from a previous compile (bytecode cache).
+    /// Per-file throw facts seeded from a previous compile.
     ///
     /// Same present-from-construction discipline as `source_roots`: a real
     /// `#[salsa::input]` handle created **once** (empty) in
@@ -158,15 +169,15 @@ pub struct ProjectDatabase {
     /// stdlib is installed; created once by [`Self::install_stdlib`] and
     /// re-pointed through its Salsa setter on every later install.
     lang_roots: Option<LangRootsInput>,
-    /// Stdlib packages' typed interfaces seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as
+    /// Stdlib packages' typed interfaces seeded from a precomputed prefix.
+    /// Same present-from-construction discipline as
     /// `seeded_throw_facts`, so `package_interface::package_interface` reads
     /// the seed through a **tracked** dependency (an absent-then-added handle
     /// would leave a stale memo on a reused database, e.g. the LSP's
     /// long-lived `ProjectDatabase`).
     seeded_stdlib_interface: Option<SeededStdlibInterface>,
-    /// Per-function `callable_throws` values seeded from a previous compile
-    /// (bytecode cache). Same present-from-construction discipline as the
+    /// Per-function `callable_throws` values seeded from a previous compile.
+    /// Same present-from-construction discipline as the
     /// other seeds, so `callable::callable_throws` reads the seed through a
     /// **tracked** dependency.
     seeded_callable_throws: Option<SeededCallableThrows>,
@@ -234,7 +245,15 @@ impl baml_compiler2_hir::Db for ProjectDatabase {
 }
 
 #[salsa::db]
-impl baml_compiler2_mir::Db for ProjectDatabase {}
+impl baml_compiler2_mir::Db for ProjectDatabase {
+    fn parallel_mir_db_handle(&self) -> Option<Box<dyn baml_compiler2_mir::Db + Send>> {
+        // A shared-storage salsa handle (an `Arc` bump — the same handle
+        // cloning `baml_compiler2_emit::Db::parallel_db_handle` relies on):
+        // the clone is MOVED into a MIR worker thread, and all clones share one
+        // memo table.
+        Some(Box::new(self.clone()))
+    }
+}
 
 #[salsa::db]
 impl baml_compiler2_emit::Db for ProjectDatabase {
@@ -245,6 +264,24 @@ impl baml_compiler2_emit::Db for ProjectDatabase {
         // table. `ProjectDatabase` is `Send` but deliberately not `Sync`, so
         // handing out owned handles is the only way workers can read salsa.
         Some(Box::new(self.clone()))
+    }
+}
+
+/// Replaces every line break, `\r\n` or a lone `\r`, with `\n`, so file text
+/// in the database never contains `\r`.
+///
+/// Normalizing once where source enters the compiler is what rustc's
+/// `normalize_src` does. Rust only folds `\r\n` and rejects a bare `\r`;
+/// BAML instead counts a lone `\r` as a line break, as backtick strings
+/// already did (BEP-049 §AA, TypeScript parity) and as the LSP's position
+/// codec does. Line numbers therefore match what an editor shows, and a
+/// string literal spanning lines has the same value however the file was
+/// checked out. A real carriage return is written `\r`.
+fn normalize_newlines(text: &str) -> std::borrow::Cow<'_, str> {
+    if text.contains('\r') {
+        std::borrow::Cow::Owned(text.replace("\r\n", "\n").replace('\r', "\n"))
+    } else {
+        std::borrow::Cow::Borrowed(text)
     }
 }
 
@@ -589,6 +626,7 @@ impl ProjectDatabase {
             self_name,
             interface,
             dependencies,
+            claim,
         } = spec;
         let path = canonicalize_lossy(&path);
 
@@ -600,6 +638,9 @@ impl ProjectDatabase {
             .map(|bytes| Self::decode_interface(kind, bytes))
             .transpose()?;
         let dependencies = self.complete_dependencies(kind, dependencies)?;
+        let claim = wire_interface
+            .as_ref()
+            .map_or(claim, |wire| wire.claimed.clone());
 
         // Revive the tombstoned input if a root lived at this path before —
         // creating a fresh input would leak the old one forever.
@@ -613,6 +654,7 @@ impl ProjectDatabase {
                 root.set_kind(self).to(kind);
                 root.set_self_name(self).to(self_name);
                 root.set_exclude_tests(self).to(false);
+                root.set_claim(self).to(ClaimedIdentity::default());
                 root.set_interface(self).to(interface);
                 root.set_dependencies(self).to(dependencies);
                 root
@@ -636,6 +678,9 @@ impl ProjectDatabase {
         roots.insert(at, root);
         table.set_roots(self).to(roots);
         Arc::make_mut(&mut self.roots_by_path).insert(path, root);
+        if claim != root.claim(self) {
+            root.set_claim(self).to(claim);
+        }
 
         // A served-from-interface root's blob must be a faithful export of
         // the root it now is: every slot of its dependency table binds
@@ -657,6 +702,19 @@ impl ProjectDatabase {
             });
         }
         Ok(root)
+    }
+
+    /// State what `root`'s manifest claims the package is. A tracked input
+    /// change: the claim is part of the package's interface, so the root's
+    /// interface digest and everything compiled against it follow.
+    pub fn set_claimed_identity(&mut self, root: SourceRoot, claim: ClaimedIdentity) {
+        debug_assert!(
+            root.interface(self).is_none(),
+            "a root served from an interface takes its claim from the blob"
+        );
+        if claim != root.claim(self) {
+            root.set_claim(self).to(claim);
+        }
     }
 
     /// Add one dependency edge to a live root.
@@ -716,7 +774,7 @@ impl ProjectDatabase {
         let reserved = if kind == SourceRootKind::Stdlib {
             matches!(name, "root" | "env")
         } else {
-            baml_builtins2::reserved_edge_names().contains(&name)
+            baml_builtins2::RESERVED_EDGE_NAMES.contains(&name)
         };
         if reserved {
             return Err(SourceRootError::ReservedDependencyName {
@@ -741,21 +799,17 @@ impl ProjectDatabase {
     }
 
     /// A served-from-interface root's bytes must decode: a precompiled stdlib
-    /// package is raw `borsh(WireInterface)`, anything else a versioned
+    /// package is raw `borsh(BcuMeta)`, anything else a versioned
     /// `baml_artifact` — the same distinction `interface_digest` hashes by.
     fn decode_interface(
         kind: SourceRootKind,
         bytes: &[u8],
-    ) -> Result<baml_compiler2_hir_ty::package_interface::WireInterface, SourceRootError> {
-        use baml_compiler2_hir_ty::package_interface::WireInterface;
+    ) -> Result<baml_compiler2_hir_ty::package_interface::BcuMeta, SourceRootError> {
+        use baml_compiler2_hir_ty::package_interface::BcuMeta;
         let decoded = if kind == SourceRootKind::Stdlib {
-            borsh::from_slice::<WireInterface>(bytes).map_err(|error| error.to_string())
+            borsh::from_slice::<BcuMeta>(bytes).map_err(|error| error.to_string())
         } else {
-            baml_artifact::decode::<WireInterface>(
-                baml_artifact::ArtifactKind::PackageInterface,
-                bytes,
-            )
-            .map_err(|error| error.to_string())
+            BcuMeta::decode_artifact(bytes).map_err(|error| error.to_string())
         };
         decoded.map_err(|message| SourceRootError::InvalidInterface { message })
     }
@@ -853,7 +907,7 @@ impl ProjectDatabase {
     /// Mint a fresh `SourceFile` input owned by `root`.
     fn new_file(&mut self, root: SourceRoot, path: PathBuf, text: &str) -> SourceFile {
         let file_id = FileId::new(self.next_file_id.fetch_add(1, Ordering::SeqCst));
-        SourceFile::new(self, text.to_owned(), path, file_id, false, root)
+        SourceFile::new(self, text.to_owned(), path, file_id, root)
     }
 
     /// Create, revive, or update the file at `path` so that it is owned by
@@ -867,6 +921,7 @@ impl ProjectDatabase {
     /// leaves the file attributed to the wrong package.
     fn upsert_file(&mut self, root: SourceRoot, path: &Path, text: &str) -> (SourceFile, bool) {
         let path = canonicalize_lossy(path);
+        let text = &*normalize_newlines(text);
         // A served root is its interface alone: consumers read its items from
         // the interface, so a file under it would be read by nothing.
         debug_assert!(
@@ -881,12 +936,6 @@ impl ProjectDatabase {
             // early cutoff is wasted work.
             if existing.text(self) != text {
                 existing.set_text(self).to(text.to_owned());
-            }
-            // This is the ordinary-file path: a file that was previously a
-            // session submission (the flag is set AFTER upsert by
-            // `add_session_file`) must not keep the stale flag.
-            if existing.is_session_submission(self) {
-                existing.set_is_session_submission(self).to(false);
             }
             let current_root = existing.source_root(self);
             if current_root == root {
@@ -911,11 +960,6 @@ impl ProjectDatabase {
                 Arc::make_mut(&mut self.removed_file_tombstones).remove(&path);
                 file.set_text(self).to(text.to_owned());
                 file.set_source_root(self).to(root);
-                // A revived tombstone may have been a session submission in
-                // its previous life; this path creates ordinary files.
-                if file.is_session_submission(self) {
-                    file.set_is_session_submission(self).to(false);
-                }
                 file
             }
             None => self.new_file(root, path.clone(), text),
@@ -1054,53 +1098,16 @@ impl ProjectDatabase {
         self.file_map.get(&canonicalize_lossy(path)).copied()
     }
 
-    /// Get a `FileId` by its path.
-    pub fn path_to_file_id(&self, path: &Path) -> Option<FileId> {
-        self.get_file(path).map(|file| file.file_id(self))
-    }
-
     /// Get the file path for a `FileId`.
     pub fn file_id_to_path(&self, file_id: FileId) -> Option<&PathBuf> {
         self.file_id_to_path.get(&file_id)
     }
 
-    /// Find a [`SourceFile`] by file path (matches by suffix to handle
-    /// different path formats).
-    pub fn find_source_file(&self, file_path: &str) -> Option<SourceFile> {
-        // Try exact match first
-        if let Some(&file) = self.file_map.get(Path::new(file_path)) {
-            return Some(file);
-        }
-        // Fallback: match by file name suffix (handles editors' relative paths)
-        self.file_map
-            .iter()
-            .find(|(stored_path, _)| {
-                stored_path.ends_with(file_path)
-                    || file_path.ends_with(stored_path.to_string_lossy().as_ref())
-            })
-            .map(|(_, file)| *file)
-    }
-
-    /// Add compiler-generated source for a `Session.eval` submission to
-    /// `root`, the session's workspace. Session files use the dedicated
-    /// CST→AST lowering mode that admits persistent root bindings; ordinary
-    /// source files remain unchanged.
-    pub fn add_session_file_in(
-        &mut self,
-        root: SourceRoot,
-        path: impl AsRef<Path>,
-        content: &str,
-    ) -> SourceFile {
-        let file = self.add_or_update_file_in(root, path.as_ref(), content);
-        file.set_is_session_submission(self).to(true);
-        file
-    }
-
     // ── Seeds and mounts ─────────────────────────────────────────────────────
 
     /// Seed per-file throw facts from a previous compile of identical file
-    /// content (bytecode-cache per-file reuse); keys are full source-file path
-    /// strings, heads are located by edge path from the file's own package.
+    /// content; keys are full source-file path strings, heads are located by
+    /// edge path from the file's own package.
     ///
     /// This mutates the always-present `SeededThrowFacts` input (created in
     /// `new`) through its Salsa setter, so it bumps the revision and correctly
@@ -1173,58 +1180,17 @@ impl ProjectDatabase {
 
     /// The compiled bytecode of `root`'s program — the root and its
     /// dependency closure, never another workspace root that shares this
-    /// database.
+    /// database — after the world's check ([`crate::CheckedWorld`]): an
+    /// error-bearing world is a recoverable
+    /// [`crate::CompileProgramError::WorldHasErrors`], never an attempt at
+    /// codegen, whose runtime-conversion boundary refuses an error-recovery
+    /// type loudly.
     pub fn get_bytecode(
         &self,
         root: SourceRoot,
     ) -> Result<bex_vm_types::Program, crate::program::CompileProgramError> {
-        // Bytecode generation lowers types through the runtime-conversion
-        // boundary (`ResolvedAliases::convert`), which deliberately panics on
-        // inference-only `Unknown`/`Error` types. Those are legitimate
-        // error-recovery types in a program that does not type-check, so do not
-        // attempt codegen on an error-bearing project: surface the failure as a
-        // recoverable `LoweringError`. The diagnostics themselves are reported
-        // through the normal check path. (CLI commands gate before calling
-        // `compile_program` directly; this protects the in-process /
-        // runtime-eval callers that go through `get_bytecode`.) The filter is
-        // the emitted WORLD's files, not the root's own: emit lowers the root
-        // plus its dependency closure, and an error left in a dependency
-        // reaches the runtime conversion, which has no error case and panics.
-        // Gating on the root alone would let exactly that through.
-        let user_file_ids: std::collections::HashSet<FileId> =
-            baml_compiler2_hir::package::world_files(self, root)
-                .iter()
-                .map(|f| f.file_id(self))
-                .collect();
-        let error_count = crate::check::collect_compiler2_diagnostics(self)
-            .iter()
-            .filter(|d| matches!(d.severity, baml_compiler_diagnostics::Severity::Error))
-            .filter(|d| {
-                d.primary_span()
-                    .is_some_and(|span| user_file_ids.contains(&span.file_id))
-            })
-            .count();
-        if error_count > 0 {
-            return Err(crate::program::CompileProgramError::Emit(
-                baml_compiler2_emit::LoweringError::ProjectHasErrors { error_count },
-            ));
-        }
-        self.get_bytecode_unchecked(root)
-    }
-
-    /// [`Self::get_bytecode`] without the error gate: goes straight to codegen.
-    ///
-    /// Only for callers that have already run a full-project check (per-file
-    /// `check_file` sweep **plus** package-level diagnostics) at the current
-    /// revision and found no workspace-file errors — the gate in
-    /// `get_bytecode` would re-derive exactly that result. Calling this on an
-    /// error-bearing project can panic in the runtime-conversion boundary (see
-    /// the gate comment above).
-    pub fn get_bytecode_unchecked(
-        &self,
-        root: SourceRoot,
-    ) -> Result<bex_vm_types::Program, crate::program::CompileProgramError> {
-        crate::program::compile_program(self, root, baml_compiler2_emit::OptLevel::Two)
+        crate::program::CheckedWorld::collect(self, root)?
+            .compile(baml_compiler2_emit::OptLevel::Two)
     }
 }
 
@@ -1450,7 +1416,7 @@ mod tests {
                 .all(|root| root.kind(&db) == SourceRootKind::Stdlib && *root < workspace)
         );
         // One stdlib root per builtin package, holding all of its files.
-        for name in baml_builtins2::stdlib_package_names() {
+        for name in baml_builtins2::STDLIB_PACKAGE_NAMES {
             let root = db
                 .source_root_for_path(Path::new(&format!("<builtin>/{name}")))
                 .expect("stdlib root");
@@ -1506,7 +1472,10 @@ mod tests {
         );
         assert_eq!(
             edges("testing"),
-            vec![("baml".to_string(), root_of("baml"))]
+            vec![
+                ("baml".to_string(), root_of("baml")),
+                ("reflect".to_string(), root_of("reflect")),
+            ]
         );
         assert!(edges("openai").iter().any(|(name, _)| name == "ai"));
         // Stdlib roots carry no prelude edges of their own.
@@ -1525,16 +1494,19 @@ mod tests {
     /// own manifests declare: a stdlib package that reaches a sibling it does
     /// not list, or lists a sibling that does not exist, fails here with the
     /// offending file and message rather than deep inside runtime lowering.
+    /// Warnings count too: stdlib diagnostics surface in every user's
+    /// `baml check`, so one stray warning here is noise for everyone (#5075).
     #[test]
     fn stdlib_compiles_cleanly_under_its_declared_graph() {
         let mut db = ProjectDatabase::new();
         db.ensure_stdlib_sources();
-        let errors: Vec<String> = crate::check::collect_diagnostics(&db)
+        let problems: Vec<String> = crate::check::collect_diagnostics(&db)
             .into_iter()
             .filter(|diagnostic| {
                 matches!(
                     diagnostic.severity,
                     baml_compiler_diagnostics::Severity::Error
+                        | baml_compiler_diagnostics::Severity::Warning
                 )
             })
             .map(|diagnostic| {
@@ -1547,9 +1519,9 @@ mod tests {
             })
             .collect();
         assert!(
-            errors.is_empty(),
-            "the embedded stdlib has errors under its declared graph:\n{}",
-            errors.join("\n")
+            problems.is_empty(),
+            "the embedded stdlib has errors or warnings under its declared graph:\n{}",
+            problems.join("\n")
         );
     }
 
@@ -1585,7 +1557,7 @@ mod tests {
             .into_iter()
             .map(baml_base::LangPackage::manifest_name)
             .collect();
-        let mut shipped = baml_builtins2::stdlib_package_names().to_vec();
+        let mut shipped = baml_builtins2::STDLIB_PACKAGE_NAMES.to_vec();
         known.sort_unstable();
         shipped.sort_unstable();
         assert_eq!(known, shipped);
@@ -1724,13 +1696,17 @@ mod tests {
         ));
         let blob = baml_artifact::encode(
             baml_artifact::ArtifactKind::PackageInterface,
-            &baml_compiler2_hir_ty::package_interface::WireInterface {
+            &baml_compiler2_hir_ty::package_interface::BcuMeta {
+                claimed: baml_base::ClaimedIdentity::default(),
+                compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION
+                    .to_owned(),
                 dependencies: Vec::new(),
                 rows: baml_compiler2_hir_ty::package_interface::PackageInterface::<
                     baml_type::WireName,
                 > {
                     types: std::iter::empty().collect(),
                     functions: std::iter::empty().collect(),
+                    values: indexmap::IndexMap::default(),
                     throw_sets:
                         baml_compiler2_hir_ty::package_interface::FunctionThrowSets::default(),
                     namespaces: std::collections::BTreeSet::default(),
@@ -1789,30 +1765,6 @@ mod tests {
                 .map(|edge| edge.name.as_str())
                 .collect::<Vec<_>>()
         );
-    }
-
-    #[test]
-    fn upserts_clear_stale_session_submission_flags() {
-        let mut db = ProjectDatabase::new();
-        let workspace = db.add_source_root(workspace_spec("/ws")).unwrap();
-
-        // A live session file re-upserted as an ordinary file loses the flag
-        // (the flag is set AFTER upsert by `add_session_file`, so an
-        // ordinary upsert is the only way the file re-enters the maps).
-        let session = db.add_session_file_in(workspace, "/ws/s.baml", "let a = 1;");
-        assert!(session.is_session_submission(&db));
-        let plain = db.add_or_update_file_in(workspace, Path::new("/ws/s.baml"), "class A {}");
-        assert_eq!(plain, session, "same input, updated in place");
-        assert!(!plain.is_session_submission(&db));
-
-        // A tombstoned session file revived as an ordinary file loses the
-        // flag too.
-        let session = db.add_session_file_in(workspace, "/ws/t.baml", "let b = 2;");
-        assert!(session.is_session_submission(&db));
-        db.remove_file(Path::new("/ws/t.baml"));
-        let revived = db.add_or_update_file_in(workspace, Path::new("/ws/t.baml"), "enum E { X }");
-        assert_eq!(revived, session, "tombstone revived, not recreated");
-        assert!(!revived.is_session_submission(&db));
     }
 
     /// Revived inputs retain their identities and restore fresh-root compilation defaults.

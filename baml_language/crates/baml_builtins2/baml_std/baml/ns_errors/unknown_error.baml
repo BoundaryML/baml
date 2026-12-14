@@ -20,7 +20,10 @@ class UnknownError {
                 error
             },
             _ => {
-                let error = UnknownError { data: data, message: [] };
+                let error = UnknownError {
+                    data: data,
+                    message: [],
+                };
                 UnknownError._preserve_context(data, error);
                 error
             },
@@ -45,16 +48,24 @@ class UnknownError {
                 error
             },
             _ => {
-                let error = UnknownError { data: data, message: [message] };
+                let error = UnknownError {
+                    data: data,
+                    message: [message],
+                };
                 UnknownError._preserve_context(data, error);
                 error
             },
         }
     }
 
-    //baml:mut_vm
+    //baml:trust_me_bro
     function _preserve_context(source: unknown, target: unknown) -> null throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.preserve_error_context(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     implements root.ToString {

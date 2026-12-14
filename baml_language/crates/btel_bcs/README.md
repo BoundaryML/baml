@@ -13,8 +13,23 @@ A function requesting auto (`null` / no explicit policy) inherits
 - `low`: auto functions are unobserved.
 - `medium` (default): ordinary auto functions produce timing aggregates; auto LLM
   functions produce spans with their default input/output/error captures.
-- `high`: supported auto functions produce spans, without extra value capture.
+- `high`: supported auto functions produce spans, without extra input or output
+  capture.
 - `off`: global kill switch; no telemetry resources are created.
+
+At every level, the innermost span a thrown error or a panic escapes records
+that error, whether or not its function captures anything else, unless the
+call declined it with `error = false` (as `trace.empty_span` does); then the
+next span out records it. The spans the error unwinds through after that
+record only that they failed, unless they request error capture: the error's
+context holds the whole stack trace, so recording it at every frame of a deep
+unwind would cost the square of its depth. An LLM function's default policy
+requests its error, which `error = false` does not decline. A cancelled span
+records only that it was cancelled. An artifact that sets `http_bodies = false`
+records no error value on any span, requested or not, since an error can quote
+a response body; the setting overrides the program's trace options and
+function policies.
+Timing-only and unobserved functions record no values.
 
 Explicit function policies take precedence over every automatic level. In
 particular, `high` does not promote an explicitly configured timing-only function.
@@ -25,7 +40,7 @@ from the engine level: the former engine-level spelling `auto` is replaced by
 ## Transport
 
 `baml run`, `baml test`, and native SDK runtimes select cloud recording from
-`BOUNDARY_API_KEY` or a saved `baml auth login` session. `BOUNDARY_API_URL`
+`BOUNDARY_API_KEY` or a saved `baml cloud auth login` session. `BOUNDARY_API_URL`
 overrides `[boundary].api_url` and defaults to `https://api.prod.bcs.boundaryml.com`.
 User sessions write to the user's personal environment; API keys enforce their
 provisioned ingestion scope. `BOUNDARY_PROJECT` overrides `[boundary].project`.
@@ -53,13 +68,15 @@ lowercase hexadecimal. Snapshot IDs are the existing 16-byte XXH3-128 identities
 not the SHA-256 of their encoded blobs. `recording.sha256` covers the exact sealed
 recording bytes.
 
-The `Idempotency-Key` is `{recording_id}:{recording_file_sequence}`. The server
+The `Idempotency-Key` is `{recording_id}:{recording_file_sequence}`
+(`btel_core::upload::idempotency_key`). The server
 must bind it to the original request contents and return the same immutable plan
 on retry; conflicting immutable contents must fail. Process liveness fields are
 fresh on each attempt and excluded from that idempotency comparison. There is
 no URL-renewal operation.
 
-`bcs_api::wire` is the JSON schema's source of truth. Proposed and returned targets use
+`btel_core::upload`, in the `btel-core` crate BCS publishes, is the JSON schema's source of
+truth, with the contract's limits (`btel_core::upload::limits`). Proposed and returned targets use
 `kind`: `recording`, `cas_batch`, or `cas_object`, with ordered
 `candidate_indices`. Each response disposition uses a nested `disposition` with
 `kind`: `inline_with_recording`, `member_of_batch`, `separate_object`, or
@@ -72,7 +89,8 @@ target even if every snapshot is already available. Availability means validated
 content within the authorized organization, not merely an existing S3 object.
 
 Each surviving target is an ordinary HTTP PUT containing a
-`btel.cloud.v1.CloudUploadEnvelope` from `bcs_api/proto/cloud.proto`, format version 1.
+`btel.upload.v1.UploadEnvelope` (`btel_core::upload::envelope`, the schema
+`proto/upload/v1.proto` of `btel-core`), format version 1, whose framing `btel-core` writes.
 It embeds the exact recording bytes and the canonical CAS v3 blobs. The blob
 SHA-256 is an integrity check separate from the snapshot identity. The body is
 sent with a fixed `Content-Length`, never chunk-encoded.
@@ -90,6 +108,11 @@ Only prepare and heartbeat requests receive the BCS bearer credential. Upload
 requests use the returned URL and required headers; redirects are not followed.
 URLs and headers are capabilities and must not be logged.
 
+Every request goes through the proxy that `HTTPS_PROXY`, `HTTP_PROXY` or
+`ALL_PROXY` names, unless `NO_PROXY` lists its host, like BAML's other HTTP
+clients. HTTPS requests tunnel through the proxy with `CONNECT`, so a proxy
+that does not intercept TLS sees only the host.
+
 The supported S3 signing policy uses an unsigned payload, optionally with the
 constant required header `x-amz-content-sha256: UNSIGNED-PAYLOAD`. Exact payload
 checksums cannot be presigned before snapshot serialization. Other S3 checksum
@@ -104,18 +127,29 @@ A PUT is given `request_timeout` (10 s) plus its body's length at
 `min_upload_bytes_per_second` (1 MiB/s): a large body is not lost for taking
 long, only for uploading slower than that. A body's retry window is every
 attempt at that timeout and the delays between them: 40.6 s for a small body,
-about 73 s for 8 MiB, about 69 minutes for 1 GiB. Recordings upload one at a
-time and CAS bodies `max_cas_uploads` (2) at a time, each when its turn comes,
-so BCS must issue each URL a lifetime that covers the windows of every body of
-its kind admitted before it, counted as if they went one by one. A URL that
-does not is refused before anything is sent to it. The prepare request does
+about 73 s for 8 MiB, about 69 minutes for 1 GiB. Recordings upload
+`max_recording_uploads` (8) at a time and CAS bodies `max_cas_uploads` (2) at
+a time, each when a slot is free, so BCS must issue each URL a lifetime that
+covers the windows of every body of its kind admitted before it, counted as if
+they went one by one, which refuses a URL sooner than the lanes strictly
+require. A URL that does not is refused before anything is sent to it.
+Prepares run together, as many as `max_pending_plans` (16) admits. Every
+staged file carries the metadata retained when it was sealed, so a stored file
+acknowledges every segment through its sequence, whatever order the uploads
+end in and whatever becomes of the files before it. The prepare request does
 not carry blob lengths, only `size_class: LARGE` for a blob uploaded on its
 own.
 
 ## Scope
 
 There is no durable spool, recovery after process exit, or URL renewal.
-Orderly shutdown drains admitted delivery work.
+Orderly shutdown drains admitted delivery work for at most `shutdown_timeout`
+(5 s), retries included, counted from when the engine starts closing telemetry
+after its last call. What is left then is dropped: an endpoint that never
+answers, or a network that drops packets, costs a process at most that much at
+exit instead of the retry windows above. A recording whose first connection
+has not succeeded by then gets the initial-failure policy (by default, the
+one-time warning).
 Cloud contract tests use local HTTP servers and require neither BCS nor AWS;
 they do not establish interoperability with a deployed server.
 
@@ -128,7 +162,9 @@ discards only that physical target. Other targets and later windows continue.
 Temporary admission saturation still applies bounded backpressure.
 
 There is no circuit breaker, cooldown, probe loop, or durable retry spool.
-Only fatal worker failures or explicit cancellation disable cloud recording.
+Only fatal worker failures, explicit cancellation, or the shutdown timeout
+disable cloud recording. What is dropped then is reported by that error, not
+counted as a loss.
 `BexEngine::telemetry_delivery_loss_count` counts discarded groups/targets, not
 events or retry attempts. `telemetry_result` retains an error after loss even
 when later uploads succeed. Delivered recording sequences may have gaps.
@@ -155,11 +191,11 @@ with local recording, and `DeliveryConfig` controls cloud transport.
 The publisher accumulates recording events and queues the blobs of captured
 values across processor batches; a blob offered recently is not queued again,
 and a capture with nothing new to offer is released at once. A window seals at
-a record boundary when it reaches the recording-byte target, 16 queued blobs,
+a record boundary when it reaches the recording-byte target, a plan's worth of queued blobs (32),
 or 4 MiB of retained capture storage. A single capture may exceed a soft
 target. Each sealed file takes the head of the queue: at most one plan's worth
 of blobs, cut short where the bytes their upload bodies buffer pass a quarter
-of delivery's CAS reservation, and always at least one blob. While 16 or more blobs still wait,
+of delivery's CAS reservation, and always at least one blob. While a plan's worth or more still waits,
 or more than one file takes, further files are sealed to carry them, and at
 the end the last file takes what remains. The non-sliding timer starts at the
 first event, using `RecordingConfig::flush_interval_duration`, and starts
@@ -178,8 +214,8 @@ it, and that string is let go when its upload ends. The window cut and the
 CAS reservation count only what is buffered.
 
 Sealed windows are staged until processor input chunks have been recycled.
-The queue and staged windows together retain at most 32 captures and 8 MiB of
-capture storage by default. A blob that is one string holds its own content:
+The queue and staged windows together retain at most 128 captures and 8 MiB
+of capture storage by default. A blob that is one string holds its own content:
 it is let go as soon as the server reports it stored, or else when its upload
 ends (a short one, once it has been copied into its body), whatever becomes of
 the rest of its capture. The rest of a capture is
@@ -189,14 +225,15 @@ Before a capture that does not fit, the publisher sends what it holds,
 waiting on delivery's admission, and a capture larger than the whole byte
 budget is then held alone.
 Staged recording files are separately bounded by delivery's plan/recording-byte
-limits. Construction validates that publisher and delivery capture limits leave
-headroom in the minimum VM pool. No network I/O runs on the processor.
-Admission waits occur only after recycling.
+limits. A capture stops counting against the VM's capture budget when the
+processor takes its chunk, so what the publisher and delivery hold is bounded
+only by their own limits and never keeps the VM from capturing. No network I/O
+runs on the processor. Admission waits occur only after recycling.
 
 Delivery separately limits pending captures, plans, recording bytes, and CAS
 bytes; a capture spanning plans counts once per plan. A plan is pending until
-its recording is uploaded. Its captures, and the storage slots they hold, are
-given back sooner, once its upload bodies are built. Each CAS body is uploaded
+its recording is uploaded. Its captures, and the storage they hold, are given
+back sooner, once its upload bodies are built. Each CAS body is uploaded
 on its own, whatever becomes of the plan it came with, and holds its part of
 the CAS reservation (what it buffers, and the strings it sends from where they
 are held) until its upload ends. So one long upload keeps neither later plans
@@ -214,9 +251,10 @@ Callers must recycle input chunks before entering admission.
 Cloud processing moves one chunk into reusable owned storage and recycles its
 source allocation before incremental processing and handoff. Span and timing
 storage each reserve the transport's chunk capacity; only one contains live
-records at a time. Captures are moved, not cloned, and retain their existing
-VM snapshot-pool owners until processed or dropped. Local/no-sink processing
-keeps its original borrowed path without these allocations.
+records at a time. Captures are moved, not cloned, and keep their pooled
+storage until processed or dropped, uncharged from the VM's capture budget.
+Local/no-sink processing keeps its original borrowed path without these
+allocations.
 
 This permits large chunks to make progress through bounded publisher windows
 and delivery backpressure. Snapshot accounting is cached between preflight and

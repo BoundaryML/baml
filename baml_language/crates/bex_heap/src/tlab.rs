@@ -1,37 +1,58 @@
 //! Thread-Local Allocation Buffer (TLAB) for per-VM allocation.
 //!
-//! Each VM owns a bump-allocated region. Reservations begin at 32 slots and grow
-//! to 1024 as the VM allocates. Reserved slots spend the GC budget when they are
-//! reserved; what each object keeps alive outside its slot is measured as it is
-//! allocated and kept in a local balance, which is settled with the budget in
-//! quanta, at every refill, when the owner asks, and when the TLAB is dropped.
-//! Ordinary yields preserve unused capacity.
+//! Each VM owns a block of Gen0 cells and bump-allocates every object from it.
+//! A block's words spend the GC budget when the block is taken; what each
+//! object keeps alive outside its cell is measured as it is allocated and kept
+//! in a local balance, which is settled with the budget in quanta, at every
+//! refill, when the owner asks, and when the TLAB is dropped. Ordinary yields
+//! preserve unused capacity.
 
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 
 use bex_vm_types::{
-    AllocDebt, HeapPtr, Meter, Object, Value,
-    types::{Array, Instance, Map, Variant},
+    AllocDebt, ClassLayout, HeapPtr, InstanceRef, Meter, OBJECT_CELL_WORDS, Object, RealizedTy,
+    TypeHead, Value,
+    types::{Array, Map, TypeValue, Variant},
 };
 use indexmap::IndexMap;
 
 use crate::BexHeap;
 
-/// A reserved chunk of heap space for TLAB allocation.
-#[derive(Clone, Copy, Debug)]
-pub struct TlabChunk {
-    /// Start index (inclusive).
-    pub start: usize,
-    /// End index (exclusive).
-    pub end: usize,
+/// Words in a TLAB's first block of Gen0 cells: room for 32 object cells,
+/// so a VM that barely allocates holds little. Each later block doubles, up
+/// to [`MAX_BLOCK_WORDS`]; a cell larger than the next block gets a block of
+/// its own size.
+pub(crate) const FIRST_BLOCK_WORDS: usize = 32 * OBJECT_CELL_WORDS;
+
+/// Words in a TLAB's largest block of Gen0 cells: room for 1024 object
+/// cells. The first block size divides it, so blocks tile a chunk.
+pub(crate) const MAX_BLOCK_WORDS: usize = 1024 * OBJECT_CELL_WORDS;
+
+/// The unallocated rest of a TLAB's block of cells.
+#[derive(Clone, Copy)]
+struct CellBlock {
+    next: *mut AtomicU64,
+    end: *mut AtomicU64,
 }
 
-impl TlabChunk {
-    /// Get the size of this chunk.
-    pub fn size(&self) -> usize {
-        self.end - self.start
+impl CellBlock {
+    const EMPTY: Self = Self {
+        next: std::ptr::null_mut(),
+        end: std::ptr::null_mut(),
+    };
+
+    fn words_left(self) -> usize {
+        (self.end.addr() - self.next.addr()) / size_of::<u64>()
     }
 }
+
+// SAFETY: a block is reserved for one TLAB alone, which carries it along
+// when it moves to another thread.
+#[allow(unsafe_code)]
+unsafe impl Send for CellBlock {}
 
 /// Payload bytes an allocator may hold unsettled before it settles with the
 /// shared budget. Settling is one shared atomic update, so this bounds both
@@ -46,13 +67,11 @@ pub const SETTLE_QUANTUM: isize = 64 * 1024;
 /// # Allocation Strategy
 ///
 /// ```text
-/// TLAB Memory Layout:
-///
 /// ┌────────────────────────────────────────────────────────────┐
-/// │ [used] [used] [used] [free] [free] [free] ... [free]      │
-/// │ ◄─── allocated ────► ◄────── available ─────────────►     │
-/// │                      ▲                               ▲     │
-/// │                 alloc_ptr                      alloc_limit │
+/// │ [cell] [cell ] [cell] [free words] ...          [free]     │
+/// │ ◄──── allocated ────► ◄────── available ─────────────►     │
+/// │                       ▲                              ▲     │
+/// │                   cells.next                    cells.end  │
 /// └────────────────────────────────────────────────────────────┘
 /// ```
 ///
@@ -78,16 +97,13 @@ pub const SETTLE_QUANTUM: isize = 64 * 1024;
 /// }
 /// ```
 pub struct Tlab {
-    /// Next allocation index within current chunk.
-    alloc_ptr: usize,
-
-    /// End of current chunk (exclusive).
-    alloc_limit: usize,
+    cells: CellBlock,
+    /// Words in the next block, or zero before the first: the first size
+    /// is taken twice, so cumulative blocks stay powers of two.
+    next_block_words: usize,
 
     /// Reference to the shared heap.
     heap: Arc<BexHeap>,
-
-    next_chunk_size: usize,
 
     /// Payload bytes allocated (less released) since the last settlement.
     debt: AllocDebt,
@@ -110,8 +126,8 @@ impl Tlab {
     /// outside any [`HeapPermitManager`](crate::HeapPermitManager) permit;
     /// if a concurrent GC clears Gen0 before the caller registers as a
     /// holder and acquires its permit, this TLAB's cursor is left pointing
-    /// into a freed/cleared region. Subsequent allocations panic with
-    /// `index N out of bounds (len=0)` (debug) or segfault (release).
+    /// into a freed/cleared region, and subsequent allocations write through
+    /// it: undefined behaviour.
     ///
     /// Permit-managed holders (`BexVm`, `FutureManagerInner`, …) must use
     /// [`Tlab::new_empty`] so the first refill happens under a held permit.
@@ -120,7 +136,7 @@ impl Tlab {
     /// guarantee single-threaded access).
     pub fn new(heap: Arc<BexHeap>) -> Self {
         let mut tlab = Self::new_empty(heap);
-        tlab.refill();
+        tlab.refill_cells(0);
         tlab
     }
 
@@ -128,18 +144,13 @@ impl Tlab {
     ///
     /// The first allocation will trigger a refill. This is the right
     /// constructor for permit-managed holders: it defers the
-    /// `alloc_tlab_chunk` call until the holder has been registered with
+    /// first block reservation until the holder has been registered with
     /// [`HeapPermitManager`](crate::HeapPermitManager) and acquired its
     /// permit, so a concurrent GC cannot strand the TLAB cursor.
     pub fn new_empty(heap: Arc<BexHeap>) -> Self {
         Self {
-            alloc_ptr: 0,
-            alloc_limit: 0,
-
-            // Zero marks the first reservation, so the first size is repeated:
-            // 32, 32, 64, ... gives aligned cumulative reservations of
-            // 32, 64, 128, ... rather than 32, 96, 224, ... .
-            next_chunk_size: 0,
+            cells: CellBlock::EMPTY,
+            next_block_words: 0,
             debt: AllocDebt::new(),
             debt_epoch: heap.gc_budget().full_collections,
             budget_crossed: false,
@@ -147,46 +158,55 @@ impl Tlab {
         }
     }
 
-    /// Allocate an object, returning a HeapPtr to it.
-    ///
-    /// This is the fast path - just bump the pointer and write.
-    /// If the current chunk is exhausted, refill from the heap.
-    #[inline]
-    pub fn alloc(&mut self, mut obj: Object) -> HeapPtr {
+    /// Charge `obj`'s footprint to this allocator's account.
+    fn charge(&mut self, obj: &mut Object) {
         let mut charge = Meter::charge();
         obj.measure(&mut charge);
         self.debt.grow(charge.total());
         if self.debt.balance().unsigned_abs() >= SETTLE_QUANTUM.unsigned_abs() {
             self.flush_alloc_debt();
         }
+    }
 
-        if self.alloc_ptr >= self.alloc_limit {
-            self.refill();
+    /// Allocate an object in a cell of its own, returning a HeapPtr to it.
+    ///
+    /// This is the fast path - just bump the pointer and write.
+    /// If the current block is exhausted, refill from the heap.
+    #[inline]
+    pub fn alloc(&mut self, mut obj: Object) -> HeapPtr {
+        assert!(
+            !matches!(obj, Object::Instance),
+            "an instance is allocated as a cell"
+        );
+        debug_assert!(
+            !matches!(obj, Object::Float(f) if Value::try_inline_float(f).is_some()),
+            "a float with an inline encoding must not be boxed; use float_value"
+        );
+        debug_assert!(
+            !matches!(obj, Object::Int(i) if Value::fits_inline(i)),
+            "an int with an inline encoding must not be boxed; use int_value"
+        );
+        // SAFETY: the allocating VM holds a heap permit, so an instance's
+        // class object is live.
+        unsafe { debug_assert_rust_instance_fits(&obj) };
+        // BEP-042: a `rust class` instance of a class with a finalizer joins
+        // the collector's finalizable list, as `alloc_instance` registers a
+        // field-backed one. Checked before the write moves `obj`.
+        // SAFETY: as above.
+        let finalizable = unsafe { BexHeap::needs_finalizer_registration(&obj) };
+        self.charge(&mut obj);
+        let cell = self.alloc_cell(OBJECT_CELL_WORDS);
+
+        // SAFETY: the cell was just carved for this object alone; the pointer
+        // names the object written into it.
+        let ptr = unsafe {
+            self.heap
+                .make_heap_ptr(crate::cell_space::write_object_cell(cell, obj))
+        };
+        if finalizable {
+            self.heap.register_finalizable(ptr);
         }
-
-        let global_idx = self.alloc_ptr;
-        self.alloc_ptr += 1;
-
-        // Convert global index to runtime-relative index for writing to active space
-        let runtime_idx = global_idx - self.heap.compile_time_len();
-
-        // SAFETY: This TLAB has exclusive access to indices in [chunk.start, chunk.end)
-        // and we've ensured alloc_ptr < alloc_limit after potential refill.
-        // ChunkedVec guarantees stable pointers during concurrent growth.
-        unsafe {
-            self.heap.write_runtime_object(runtime_idx, obj);
-        }
-
-        // Track allocation for GC profiling
-        #[cfg(feature = "gc_profiling")]
-        self.heap.record_alloc();
-
-        // Get the pointer to the newly written object in Gen0.
-        // SAFETY: We just wrote to runtime_idx in Gen0, so it's valid.
-        let ptr = unsafe { (*self.heap.gen0.get()).get_ptr(runtime_idx) };
-
-        // SAFETY: The pointer is valid and points to a valid object we just wrote
-        unsafe { self.heap.make_heap_ptr(ptr) }
+        ptr
     }
 
     /// Assign a fresh telemetry identity without registering a weak reference.
@@ -201,10 +221,98 @@ impl Tlab {
         Ok(self.alloc(Object::Function(function)))
     }
 
-    /// Allocate a float object.
-    #[inline]
-    pub fn alloc_float(&mut self, f: f64) -> HeapPtr {
-        self.alloc(Object::Float(f))
+    /// Reserve a slot: an address with no object behind it yet. See
+    /// [`Reservation`].
+    pub fn reserve(&mut self) -> Reservation {
+        Reservation {
+            ptr: self.alloc(Object::Tombstone),
+        }
+    }
+
+    /// Fill a reserved slot with `obj`, charged like an allocation. Returns
+    /// the address the reservation promised.
+    ///
+    /// # Safety
+    ///
+    /// No collection may have run since `reservation` was made: a collection
+    /// frees or reuses the nursery slot it names. Holding the heap permit from
+    /// `reserve` to `publish`, with no safepoint in between, guarantees that.
+    /// `reservation` must come from a TLAB of this heap.
+    pub unsafe fn publish(&mut self, reservation: Reservation, mut obj: Object) -> HeapPtr {
+        self.charge(&mut obj);
+        // SAFETY: the publishing VM holds a heap permit, so an instance's
+        // class object is live.
+        unsafe { debug_assert_rust_instance_fits(&obj) };
+        let finalizable = crate::Finalizable::of(&obj);
+        let ptr = reservation.ptr;
+        // SAFETY: the caller guarantees the slot is still the one reserved. It
+        // holds a tombstone, which nothing reads: the only references to it are
+        // addresses, so no borrow of its contents exists while it is replaced.
+        let slot = unsafe { ptr.get_mut() };
+        debug_assert!(
+            matches!(slot, Object::Tombstone),
+            "a reserved slot is published once"
+        );
+        *slot = obj;
+        // Publishing rewrites the tombstone in place, so the finalizable list
+        // hears of it as of any other rewrite.
+        self.heap
+            .note_rewrite(crate::Finalizable::Neither, finalizable);
+        ptr
+    }
+
+    /// [`Self::publish`] for a function, which takes its telemetry identity
+    /// here just as [`Self::alloc_function`] gives it at allocation.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::publish`].
+    pub unsafe fn publish_function(
+        &mut self,
+        reservation: Reservation,
+        mut function: Box<bex_vm_types::Function>,
+    ) -> Result<HeapPtr, btel_types::FunctionIdExhausted> {
+        function.telemetry_function_id = Some(self.heap.functions.allocate_id()?);
+        function.telemetry_registration = btel_types::FunctionRegistration::default();
+        // SAFETY: the caller upholds `publish`'s contract.
+        Ok(unsafe { self.publish(reservation, Object::Function(function)) })
+    }
+
+    /// The `Value` of a float: inline when it has an inline encoding,
+    /// otherwise a fresh `Object::Float` box (NaN, `±inf`, extreme
+    /// magnitudes). The one way to build a float value, which keeps the
+    /// representation canonical — see [`Value`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn float_value(&mut self, f: f64) -> Value {
+        match Value::try_inline_float(f) {
+            Some(v) => v,
+            None => self.box_float(f),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn box_float(&mut self, f: f64) -> Value {
+        Value::object(self.alloc(Object::Float(f)))
+    }
+
+    /// The `Value` of an int: inline when it fits the inline range, otherwise
+    /// a fresh `Object::Int` box. The one way to build an int of arbitrary
+    /// magnitude, which keeps the representation canonical — see [`Value`].
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub fn int_value(&mut self, i: i64) -> Value {
+        match Value::try_inline_int(i) {
+            Some(v) => v,
+            None => self.box_int(i),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn box_int(&mut self, i: i64) -> Value {
+        Value::object(self.alloc(Object::Int(i)))
     }
 
     /// Allocate a string object.
@@ -223,6 +331,11 @@ impl Tlab {
         self.alloc(Object::Array(Array::new(element_ty, values)))
     }
 
+    #[inline]
+    pub fn alloc_tuple(&mut self, tuple: bex_vm_types::Tuple) -> HeapPtr {
+        self.alloc(Object::Tuple(tuple))
+    }
+
     /// Allocate a map object whose keys/values have static types `key_ty`/`value_ty`.
     #[inline]
     pub fn alloc_map(
@@ -239,23 +352,140 @@ impl Tlab {
         self.alloc(Object::Map(Map::new(key_ty, value_ty, values)))
     }
 
-    /// Allocate a non-generic instance object (empty class type args).
+    /// Allocate an instance with no class type args.
     #[inline]
     pub fn alloc_instance(&mut self, class: HeapPtr, fields: Vec<Value>) -> HeapPtr {
         self.alloc_instance_with_type_args(class, Box::new([]), fields)
     }
 
-    /// Allocate an instance object carrying its concrete class type args (De
-    /// Bruijn order). Used by the inbound FFI path to land a generic instance's
-    /// wire-supplied `type_args` into `Object::Instance::class_type_args`.
-    #[inline]
+    /// Allocate an instance carrying its concrete class type args (De Bruijn
+    /// order), with `fields` in declaration order.
+    ///
+    /// # Panics
+    ///
+    /// When `fields` does not match the class: a constructor that builds an
+    /// instance from values of the wrong kind is a bug, never stored.
     pub fn alloc_instance_with_type_args(
         &mut self,
         class: HeapPtr,
-        type_args: Box<[bex_vm_types::RealizedTy]>,
+        type_args: Box<[RealizedTy]>,
         fields: Vec<Value>,
     ) -> HeapPtr {
-        self.alloc(Object::Instance(Instance::new(class, type_args, fields)))
+        let instance = self.alloc_instance_zeroed(class, type_args);
+        assert_eq!(fields.len(), instance.field_len(), "fields for {class:?}");
+        for (field, value) in fields.into_iter().enumerate() {
+            if let Err(mismatch) = instance.store_relaxed(field, value) {
+                panic!("building an instance of {class:?}: {mismatch:?}");
+            }
+        }
+        self.instance_ptr(instance)
+    }
+
+    /// Allocate an instance of `class` whose fields are all zero: null in a
+    /// value slot, 0, 0.0 or false in a raw one. The caller stores them.
+    pub fn alloc_instance_zeroed(
+        &mut self,
+        class: HeapPtr,
+        type_args: Box<[RealizedTy]>,
+    ) -> InstanceRef {
+        // SAFETY: the allocating VM holds a heap permit, so the class is live.
+        let Object::Class(declaration) = (unsafe { class.get() }) else {
+            panic!("instantiating {class:?}, which is not a class");
+        };
+        let layout = ClassLayout::of(declaration);
+        let type_args = match layout.type_args_slot() {
+            Some(slot) if !type_args.is_empty() => {
+                let head = TypeHead::new(class, declaration.type_tag);
+                let ty = TypeValue::new(RealizedTy::Class(head, type_args));
+                Some((slot, Value::object(self.alloc_type(ty))))
+            }
+            _ => None,
+        };
+        // SAFETY: the cell was just carved for this instance alone.
+        let instance = unsafe { InstanceRef::from_cell(self.alloc_cell(layout.words())) };
+        unsafe { instance.set_class(class) };
+        if let Some((slot, value)) = type_args {
+            // SAFETY: the layout gives a generic class this type-args slot.
+            unsafe { instance.set_slot_value(slot, value) };
+        }
+        if declaration.cleanup.is_some() {
+            self.heap.register_finalizable(self.instance_ptr(instance));
+        }
+        instance
+    }
+
+    /// Allocate an instance of `class` holding `words`, each already in its
+    /// slot's encoding: compiled code's allocation, with nothing to decide at
+    /// run time.
+    ///
+    /// # Safety
+    ///
+    /// `class` is a live class with no class type arguments and no finalizer,
+    /// whose layout is a header and exactly `N` field words.
+    #[inline(always)]
+    pub unsafe fn alloc_plain_instance<const N: usize>(
+        &mut self,
+        class: HeapPtr,
+        words: [u64; N],
+    ) -> HeapPtr {
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: the caller keeps `class` live.
+            let Object::Class(declaration) = (unsafe { class.get() }) else {
+                panic!("instantiating {class:?}, which is not a class");
+            };
+            let layout = ClassLayout::of(declaration);
+            debug_assert_eq!(layout.words(), N + 1, "fields for {class:?}");
+            debug_assert!(layout.type_args_slot().is_none() && declaration.cleanup.is_none());
+        }
+        // SAFETY: the cell was just carved for this instance alone.
+        let instance = unsafe { InstanceRef::from_cell(self.alloc_cell(N + 1)) };
+        unsafe { instance.set_class(class) };
+        for (slot, word) in (1..).zip(words) {
+            // SAFETY: the layout has `N` field words after the header.
+            unsafe { instance.word(slot) }.store(word, Ordering::Relaxed);
+        }
+        self.instance_ptr(instance)
+    }
+
+    /// The pointer naming `instance`, stamped with the heap's epoch like
+    /// any other pointer the allocator hands out.
+    pub fn instance_ptr(&self, instance: InstanceRef) -> HeapPtr {
+        unsafe { self.heap.make_heap_ptr(instance.ptr().as_ptr()) }
+    }
+
+    /// Carve `words` zeroed words from this TLAB's block of cells.
+    #[inline]
+    fn alloc_cell(&mut self, words: usize) -> *mut AtomicU64 {
+        #[cfg(feature = "gc_profiling")]
+        self.heap.record_alloc();
+        if self.cells.words_left() < words {
+            self.refill_cells(words);
+        }
+        let cell = self.cells.next;
+        self.cells.next = self.cells.next.wrapping_add(words);
+        cell
+    }
+
+    #[cold]
+    fn refill_cells(&mut self, words: usize) {
+        let block = if self.next_block_words == 0 {
+            FIRST_BLOCK_WORDS
+        } else {
+            self.next_block_words
+        };
+        self.next_block_words = if self.next_block_words == 0 {
+            block
+        } else {
+            (block * 2).min(MAX_BLOCK_WORDS)
+        };
+        let words = words.max(block);
+        let (next, crossed) = self.heap.alloc_cell_block(words, self.debt.take());
+        self.budget_crossed |= crossed;
+        self.cells = CellBlock {
+            next,
+            end: next.wrapping_add(words),
+        };
     }
 
     /// Allocate a variant object.
@@ -275,12 +505,6 @@ impl Tlab {
     #[inline]
     pub fn alloc_bigint(&mut self, value: num_bigint::BigInt) -> HeapPtr {
         self.alloc(Object::Bigint(Arc::new(value)))
-    }
-
-    /// Allocate opaque Rust data on the heap.
-    #[inline]
-    pub fn alloc_rust_data(&mut self, data: Arc<dyn bex_vm_types::BexRustData>) -> HeapPtr {
-        self.alloc(Object::RustData(data))
     }
 
     /// Allocate a type descriptor object on the heap.
@@ -303,31 +527,12 @@ impl Tlab {
     pub fn alloc_bound_method(&mut self, method: bex_vm_types::BoundMethod) -> HeapPtr {
         self.alloc(Object::BoundMethod(method))
     }
-
-    /// Get a new chunk from the heap (cold path).
-    #[cold]
-    fn refill(&mut self) {
-        let size = if self.next_chunk_size == 0 {
-            self.heap.tlab_size()
-        } else {
-            self.next_chunk_size
-        };
-        let (chunk, crossed) = self.heap.alloc_tlab_chunk_sized(size, self.debt.take());
-        self.budget_crossed |= crossed;
-        self.next_chunk_size = if self.next_chunk_size == 0 {
-            size
-        } else {
-            size.saturating_mul(2).min(self.heap.max_tlab_size)
-        };
-        self.alloc_ptr = chunk.start;
-        self.alloc_limit = chunk.end;
-    }
 }
 
 impl Tlab {
-    /// Get the remaining capacity in the current chunk.
+    /// Words left in the current block of cells.
     pub fn remaining(&self) -> usize {
-        self.alloc_limit.saturating_sub(self.alloc_ptr)
+        self.cells.words_left()
     }
 
     /// Get a reference to the heap.
@@ -338,8 +543,7 @@ impl Tlab {
     /// Invalidate this TLAB, forcing a refill on next allocation.
     /// Called by GC after swapping spaces.
     pub fn invalidate(&mut self) {
-        self.alloc_limit = 0;
-        self.alloc_ptr = 0;
+        self.cells = CellBlock::EMPTY;
         // A full collection counted everything this balance covers.
         let full_collections = self.heap.gc_budget().full_collections;
         if full_collections != self.debt_epoch {
@@ -367,9 +571,9 @@ impl Tlab {
         std::mem::take(&mut self.budget_crossed)
     }
 
-    /// Check if this TLAB is valid (has an allocated chunk).
+    /// Check if this TLAB is valid (has words left in a block).
     pub fn is_valid(&self) -> bool {
-        self.alloc_limit > self.alloc_ptr
+        self.cells.words_left() > 0
     }
 
     /// Read an object by HeapPtr.
@@ -383,23 +587,6 @@ impl Tlab {
         // Delegate to heap's get_object
         unsafe { self.heap.get_object(idx) }
     }
-
-    /// Write an object by HeapPtr. Test-only: it replaces an object without
-    /// measuring what either one keeps alive, so the budget does not see it.
-    ///
-    /// # Safety
-    ///
-    /// - The pointer must be valid (not collected by GC)
-    /// - Caller must ensure exclusive access to this object
-    /// - Only runtime objects can be written (compile-time objects are immutable)
-    #[cfg(test)]
-    pub(crate) unsafe fn set_object(&mut self, ptr: HeapPtr, obj: Object) {
-        // SAFETY: Caller ensures exclusive access
-        // Direct write to the object through the pointer
-        unsafe {
-            *ptr.get_mut() = obj;
-        }
-    }
 }
 
 impl Drop for Tlab {
@@ -412,10 +599,31 @@ impl Drop for Tlab {
 impl std::fmt::Debug for Tlab {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Tlab")
-            .field("alloc_ptr", &self.alloc_ptr)
-            .field("alloc_limit", &self.alloc_limit)
             .field("remaining", &self.remaining())
-            .finish()
+            .finish_non_exhaustive()
+    }
+}
+
+/// A heap slot with an address but no object yet.
+///
+/// For a group of objects that name each other: reserve a slot per object so
+/// every address is known, build each object complete, then
+/// [publish](Tlab::publish) it, with no safepoint in between (which is why
+/// publishing is `unsafe`). Until then the slot holds an
+/// [`Object::Tombstone`], which nothing may read — the address is for storing,
+/// not following. A reservation dropped unpublished leaves its tombstone
+/// behind. That is harmless while nothing reachable stores its address, and a
+/// use-after-free otherwise, which the collector `debug_assert!`s against.
+#[must_use = "a reserved slot holds a tombstone until it is published"]
+pub struct Reservation {
+    ptr: HeapPtr,
+}
+
+impl Reservation {
+    /// The address the published object will have.
+    #[inline]
+    pub fn ptr(&self) -> HeapPtr {
+        self.ptr
     }
 }
 
@@ -427,8 +635,14 @@ pub trait TlabHolder {
         self.tlab_mut().alloc(obj)
     }
 
-    fn alloc_float(&mut self, f: f64) -> HeapPtr {
-        self.tlab_mut().alloc_float(f)
+    /// See [`Tlab::float_value`].
+    fn float_value(&mut self, f: f64) -> Value {
+        self.tlab_mut().float_value(f)
+    }
+
+    /// See [`Tlab::int_value`].
+    fn int_value(&mut self, i: i64) -> Value {
+        self.tlab_mut().int_value(i)
     }
 
     fn alloc_string(&mut self, s: impl Into<bex_str::BexStr>) -> HeapPtr {
@@ -448,6 +662,10 @@ pub trait TlabHolder {
         self.tlab_mut().alloc_map(key_ty, value_ty, values)
     }
 
+    fn alloc_tuple(&mut self, tuple: bex_vm_types::Tuple) -> HeapPtr {
+        self.tlab_mut().alloc_tuple(tuple)
+    }
+
     fn alloc_instance(&mut self, class: HeapPtr, fields: Vec<Value>) -> HeapPtr {
         self.tlab_mut().alloc_instance(class, fields)
     }
@@ -464,10 +682,6 @@ pub trait TlabHolder {
         self.tlab_mut().alloc_bigint(value)
     }
 
-    fn alloc_rust_data(&mut self, data: Arc<dyn bex_vm_types::BexRustData>) -> HeapPtr {
-        self.tlab_mut().alloc_rust_data(data)
-    }
-
     fn alloc_type(&mut self, tv: bex_vm_types::types::TypeValue) -> HeapPtr {
         self.tlab_mut().alloc_type(tv)
     }
@@ -481,76 +695,70 @@ pub trait TlabHolder {
     }
 }
 
+/// Asserts that a `rust class` instance entering the heap fits its class
+/// ([`RustInstance::fits`](bex_vm_types::RustInstance::fits)).
+///
+/// # Safety
+///
+/// If `object` is a `RustInstance`, its class pointer names a live object.
+#[inline]
+unsafe fn debug_assert_rust_instance_fits(object: &Object) {
+    if cfg!(debug_assertions)
+        && let Object::RustInstance(instance) = object
+    {
+        // SAFETY: the caller guarantees the class object is live.
+        let Object::Class(class) = (unsafe { instance.class.get() }) else {
+            panic!("a `rust class` instance's class pointer names no class")
+        };
+        assert!(
+            instance.fits(class),
+            "a `{}` instance holds a {:?} payload at {} type argument(s), which its class \
+             does not declare",
+            class.path,
+            instance.payload.kind(),
+            instance.class_type_args.len(),
+        );
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[cfg(feature = "heap_debug")]
-    #[test]
-    fn test_tlab_canary_panics_on_clobber() {
-        use std::panic::{AssertUnwindSafe, catch_unwind};
-
-        use crate::{HeapDebuggerConfig, heap_debugger::HeapVerifyMode};
-
-        let debug = HeapDebuggerConfig {
-            enabled: true,
-            verify: HeapVerifyMode::Off,
-        };
-        let heap = BexHeap::with_tlab_size_and_debug(vec![], 4, debug);
-
-        let _chunk = heap.alloc_tlab_chunk();
-
-        let ct_len = heap.compile_time_len();
-        let canary_idx = ct_len + heap.tlab_size();
-        let runtime_idx = canary_idx - ct_len;
-        unsafe {
-            let gen0 = &*heap.gen0.get();
-            gen0.set(
-                runtime_idx,
-                Object::String(bex_str::BexStr::from("clobbered")),
-            );
-        }
-
-        let result = catch_unwind(AssertUnwindSafe(|| {
-            let _ = heap.alloc_tlab_chunk();
-        }));
-        assert!(result.is_err());
-    }
-
     #[test]
     fn test_tlab_alloc_single() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         let _ptr = tlab.alloc(Object::String(bex_str::BexStr::from("hello")));
-        assert_eq!(tlab.remaining(), 99);
+        assert_eq!(tlab.remaining(), FIRST_BLOCK_WORDS - OBJECT_CELL_WORDS);
     }
 
     #[test]
     fn test_tlab_alloc_multiple() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         for i in 0..10 {
             let _ptr = tlab.alloc(Object::String(bex_str::BexStr::from(format!("obj{i}"))));
         }
-        assert_eq!(tlab.remaining(), 90);
+        assert_eq!(tlab.remaining(), FIRST_BLOCK_WORDS - 10 * OBJECT_CELL_WORDS);
     }
 
     #[test]
     fn test_tlab_refill() {
-        let heap = BexHeap::with_tlab_size(vec![], 5);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
-        // Allocate 5 objects (fills first chunk)
-        for i in 0..5 {
+        let per_block = FIRST_BLOCK_WORDS / OBJECT_CELL_WORDS;
+        for i in 0..per_block {
             let _ptr = tlab.alloc(Object::String(bex_str::BexStr::from(format!("obj{i}"))));
         }
-        assert_eq!(tlab.remaining(), 0);
+        assert_eq!(tlab.remaining(), FIRST_BLOCK_WORDS % OBJECT_CELL_WORDS);
 
         // Next allocation triggers refill
-        let _ptr = tlab.alloc(Object::String(bex_str::BexStr::from("obj5")));
-        assert_eq!(tlab.remaining(), 4);
+        let _ptr = tlab.alloc(Object::String(bex_str::BexStr::from("next")));
+        assert_eq!(tlab.remaining(), FIRST_BLOCK_WORDS - OBJECT_CELL_WORDS);
     }
 
     #[test]
@@ -559,7 +767,7 @@ mod tests {
             Object::String(bex_str::BexStr::from("builtin1")),
             Object::String(bex_str::BexStr::from("builtin2")),
         ];
-        let heap = BexHeap::with_tlab_size(compile_time, 100);
+        let heap = BexHeap::new(compile_time);
         let mut tlab = Tlab::new(Arc::clone(&heap));
 
         // First runtime allocation must land outside the compile-time region.
@@ -572,7 +780,7 @@ mod tests {
 
     #[test]
     fn test_multiple_tlabs_no_overlap() {
-        let heap = BexHeap::with_tlab_size(vec![], 10);
+        let heap = BexHeap::new(vec![]);
         let heap2 = Arc::clone(&heap);
 
         let mut tlab1 = Tlab::new(Arc::clone(&heap));
@@ -588,7 +796,7 @@ mod tests {
 
     #[test]
     fn test_tlab_read_object() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         let ptr = tlab.alloc(Object::String(bex_str::BexStr::from("test_value")));
@@ -605,7 +813,7 @@ mod tests {
 
     #[test]
     fn test_alloc_string() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         let ptr = tlab.alloc_string("hello world");
@@ -620,7 +828,7 @@ mod tests {
 
     #[test]
     fn test_alloc_array() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         let values = vec![Value::int(1), Value::int(2), Value::int(3)];
@@ -639,7 +847,7 @@ mod tests {
 
     #[test]
     fn test_alloc_map() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         let mut map = IndexMap::new();
@@ -670,7 +878,7 @@ mod tests {
         use bex_vm_types::types::Class;
 
         // First allocate a class object
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         // Simulate a class at index 0
@@ -679,7 +887,7 @@ mod tests {
                 Vec::new(),
                 baml_type::Name::new("TestClass"),
             ),
-            fields: vec![
+            body: bex_vm_types::ClassBody::Fields(vec![
                 bex_vm_types::ClassField {
                     name: "x".to_string(),
                     field_type: baml_type::RuntimeTy::Int,
@@ -692,6 +900,11 @@ mod tests {
                     stream_done: false,
                     must_exist: false,
                     runtime_type: None,
+                    json_fallback: false,
+                    json_flatten: false,
+                    json_rename: None,
+                    json_omit_null: false,
+                    redact: false,
                 },
                 bex_vm_types::ClassField {
                     name: "y".to_string(),
@@ -705,41 +918,45 @@ mod tests {
                     stream_done: false,
                     must_exist: false,
                     runtime_type: None,
+                    json_fallback: false,
+                    json_flatten: false,
+                    json_rename: None,
+                    json_omit_null: false,
+                    redact: false,
                 },
-            ],
+            ]),
             description: None,
             alias: None,
             docstring: None,
             other: Default::default(),
             stream_done: false,
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             type_tag: baml_type::typetag::TypeTag::from_i64(100),
             cleanup: None,
             methods: IndexMap::new(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
         })));
 
         // Allocate an instance of that class
         let fields = vec![Value::int(10), Value::int(20)];
         let instance_ptr = tlab.alloc_instance(class_ptr, fields);
 
-        unsafe {
-            match instance_ptr.get() {
-                Object::Instance(inst) => {
-                    assert_eq!(inst.class, class_ptr);
-                    assert_eq!(inst.fields.len(), 2);
-                    assert_eq!(inst.load_field(0), Value::int(10));
-                }
-                _ => panic!("Expected Instance"),
-            }
-        }
+        let inst = unsafe { InstanceRef::of(instance_ptr) }.expect("an instance");
+        assert_eq!(inst.class(), class_ptr);
+        assert_eq!(inst.field_len(), 2);
+        assert_eq!(inst.load_value(0), Value::int(10));
     }
 
     #[test]
     fn test_alloc_variant() {
         use bex_vm_types::types::Enum;
 
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
 
         // Simulate an enum at index 0
@@ -754,6 +971,7 @@ mod tests {
                     docstring: None,
                     other: Default::default(),
                     skip: false,
+                    json_rename: None,
                 },
                 bex_vm_types::EnumVariant {
                     name: "Green".to_string(),
@@ -762,6 +980,7 @@ mod tests {
                     docstring: None,
                     other: Default::default(),
                     skip: false,
+                    json_rename: None,
                 },
                 bex_vm_types::EnumVariant {
                     name: "Blue".to_string(),
@@ -770,6 +989,7 @@ mod tests {
                     docstring: None,
                     other: Default::default(),
                     skip: false,
+                    json_rename: None,
                 },
             ],
             description: None,
@@ -777,6 +997,8 @@ mod tests {
             docstring: None,
             other: Default::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            shared_variants: Box::default(),
         })));
 
         // Allocate a variant (Color::Green = index 1)
@@ -800,7 +1022,6 @@ mod tests {
     // that Miri can verify for memory safety. They focus on:
     // - TLAB invalidation and refill after GC
     // - Concurrent TLAB allocation patterns
-    // - Object mutation through set_object
     // ========================================================================
 
     /// Tests TLAB invalidation and refill after GC.
@@ -812,7 +1033,7 @@ mod tests {
     ///
     #[test]
     fn test_miri_tlab_invalidation_and_refill() {
-        let heap = BexHeap::with_tlab_size(vec![], 10);
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(Arc::clone(&heap));
 
         // Allocate some objects before GC
@@ -849,52 +1070,66 @@ mod tests {
         }
     }
 
-    /// Tests set_object for field mutation patterns.
-    ///
-    /// This exercises the unsafe write path used when VMs update object fields.
+    /// A reservation's address is where its object is published, and the
+    /// object is charged when it is published, not when the slot is reserved.
     #[test]
-    fn test_miri_set_object_mutation() {
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+    fn publish_lands_at_the_reserved_address() {
+        let heap = BexHeap::new(vec![]);
         let mut tlab = Tlab::new(heap);
+        let reservation = tlab.reserve();
+        let ptr = reservation.ptr();
+        let reserved = tlab.alloc_debt().balance();
+        // SAFETY: no collection runs between `reserve` and `publish`.
+        let published = unsafe {
+            tlab.publish(
+                reservation,
+                Object::String(bex_str::BexStr::from("x".repeat(100))),
+            )
+        };
+        assert_eq!(published, ptr);
+        assert!(tlab.alloc_debt().balance() > reserved);
+        // SAFETY: just published; no collection has run.
+        let Object::String(text) = (unsafe { ptr.get() }) else {
+            panic!("expected the published string")
+        };
+        assert_eq!(text.len(), 100);
+    }
 
-        // Allocate an object
-        let ptr = tlab.alloc(Object::String(bex_str::BexStr::from("original")));
+    /// A reservation dropped unpublished is garbage like any other slot.
+    #[test]
+    fn an_unpublished_reservation_is_reclaimed() {
+        let heap = BexHeap::new(vec![]);
+        let mut tlab = Tlab::new(Arc::clone(&heap));
+        let live = tlab.alloc_string("live".to_string());
+        drop(tlab.reserve());
+        // SAFETY: single-threaded heap; `live` is the only root.
+        let (stats, _, _) = unsafe { heap.collect_garbage(&[live]) };
+        assert_eq!(stats.live_count, 1);
+    }
 
-        // Verify original value
-        unsafe {
-            match tlab.get_object(ptr) {
-                Object::String(s) => assert_eq!(s, "original"),
-                _ => panic!("Expected String"),
-            }
-        }
-
-        // Mutate the object using set_object
-        unsafe {
-            tlab.set_object(ptr, Object::String(bex_str::BexStr::from("mutated")));
-        }
-
-        // Verify mutation
-        unsafe {
-            match tlab.get_object(ptr) {
-                Object::String(s) => assert_eq!(s, "mutated"),
-                _ => panic!("Expected String"),
-            }
-        }
+    /// Reaching a tombstone is a use-after-free: the collector refuses to
+    /// carry an unpublished reservation's slot across a collection.
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "the collector reached a tombstone")]
+    fn collecting_a_reachable_reservation_panics() {
+        let heap = BexHeap::new(vec![]);
+        let mut tlab = Tlab::new(Arc::clone(&heap));
+        let reservation = tlab.reserve();
+        // SAFETY: deliberately breaks `publish`'s protocol by rooting the
+        // reserved address across a collection.
+        let _ = unsafe { heap.collect_garbage(&[reservation.ptr()]) };
     }
 
     /// Tests concurrent TLAB allocation from multiple threads.
     ///
     /// This verifies that TLABs correctly provide non-overlapping regions
     /// when used from multiple threads simultaneously.
-    ///
-    /// This test previously failed under Miri due to a data race between
-    /// TLAB writes and Vec resizing. The fix: replace Vec with ChunkedVec,
-    /// which never moves existing data when growing.
     #[test]
     fn test_miri_concurrent_tlab_allocation() {
         use std::thread;
 
-        let heap = BexHeap::with_tlab_size(vec![], 100);
+        let heap = BexHeap::new(vec![]);
 
         // Spawn threads that each get their own TLAB and allocate
         let handles: Vec<_> = (0..4)
@@ -960,20 +1195,13 @@ mod tests {
         }
     }
 
-    /// Tests TLAB chunk exhaustion and refill under concurrent allocation.
-    ///
-    /// Multiple threads exhaust their TLAB chunks and refill, verifying
-    /// the atomic chunk allocation doesn't cause races.
-    ///
-    /// This test previously failed under Miri due to a data race between
-    /// TLAB writes and Vec resizing. The fix: replace Vec with ChunkedVec,
-    /// which never moves existing data when growing.
+    /// Threads that each outgrow their first TLAB block refill concurrently
+    /// without handing out the same cell twice.
     #[test]
     fn test_miri_concurrent_tlab_refill() {
         use std::thread;
 
-        // Small TLAB size to force frequent refills
-        let heap = BexHeap::with_tlab_size(vec![], 5);
+        let heap = BexHeap::new(vec![]);
 
         let handles: Vec<_> = (0..3)
             .map(|thread_id| {
@@ -981,10 +1209,8 @@ mod tests {
                 thread::spawn(move || {
                     let mut tlab = Tlab::new(heap);
 
-                    // Allocate more objects than fit in one TLAB chunk
-                    // to force multiple refills
                     let mut pointers = Vec::new();
-                    for i in 0..20 {
+                    for i in 0..100 {
                         let ptr = tlab.alloc(Object::String(bex_str::BexStr::from(format!(
                             "t{thread_id}_o{i}"
                         ))));
@@ -1010,7 +1236,50 @@ mod tests {
             }
         }
 
-        // Verify all 60 objects (3 threads × 20 objects) are accessible
-        assert_eq!(seen.len(), 60);
+        assert_eq!(seen.len(), 300);
+    }
+    /// Several threads allocate through their own TLABs while gen0 grows:
+    /// one thread's refill publishes a new block while the others write into
+    /// theirs. Every object must read back intact afterwards.
+    #[test]
+    fn concurrent_allocation_while_gen0_grows_across_directory_slots() {
+        const THREADS: usize = 4;
+        const PER_THREAD: usize = if cfg!(miri) { 3_100 } else { 6_000 };
+        // Small TLABs make every thread refill, and so grow gen0, often.
+        let heap = BexHeap::new(vec![]);
+        let threads: Vec<_> = (0..THREADS)
+            .map(|thread| {
+                let heap = Arc::clone(&heap);
+                std::thread::spawn(move || {
+                    let mut tlab = Tlab::new(heap);
+                    (0..PER_THREAD)
+                        .map(|i| {
+                            let key = u32::try_from(thread * PER_THREAD + i).unwrap();
+                            (key, tlab.alloc_string(key.to_string()))
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+            .collect();
+        let allocated: Vec<(u32, HeapPtr)> = threads
+            .into_iter()
+            .flat_map(|thread| thread.join().expect("an allocating thread panicked"))
+            .collect();
+
+        // SAFETY: every allocating thread has joined and no collection ran.
+        let gen0 = unsafe { &*heap.gen0.get() };
+        assert!(
+            gen0.chunk_count() >= 2,
+            "gen0 should span several chunks, has {}",
+            gen0.chunk_count()
+        );
+        for (key, ptr) in allocated {
+            assert!(gen0.contains(ptr.cell_start()));
+            // SAFETY: the allocating thread wrote this slot and has joined.
+            match unsafe { ptr.get() } {
+                Object::String(value) => assert_eq!(value.as_str(), key.to_string()),
+                other => panic!("slot for {key} holds {other:?}"),
+            }
+        }
     }
 }

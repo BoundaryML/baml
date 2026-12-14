@@ -17,7 +17,7 @@ class DifficultyEstimate {
 
 // Difficulty is a judgment call the rest of the pipeline is not; it runs
 // on Opus, the other stages on Triage (Sonnet).
-client Gauge = claude_code.ClaudeCodeClient.new(model = "opus", timeout_ms = 900000);
+const Gauge = claude_code.ClaudeCodeClient.new(model = "opus", timeout_ms = 900000);
 
 function estimate_difficulty(issue: Issue) -> DifficultyEstimate {
     client: Gauge
@@ -59,7 +59,7 @@ function estimate_difficulty(issue: Issue) -> DifficultyEstimate {
 function format_repros(repros: Repro[]) -> string {
     repros
         .map((r: Repro) -> string {
-            "$ " + r.command + " — files: " + r.files.keys().join(", ")
+            "$ " + r.command + " — files: " + r.files.keys().collect().join(", ")
         })
         .join("\n")
 }

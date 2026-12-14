@@ -6,14 +6,24 @@
 //! dependencies, and reference sites.
 //!
 //! This is a regular function (not a Salsa query). Internally it calls
-//! Salsa-cached queries (`file_outline`, the `item_data` firewall, `syntax_tree`,
+//! Salsa-cached queries (`file_outline`, the `item_data` firewall, `typed_tree`,
 //! etc.).
 
+use std::sync::Arc;
+
 use baml_base::SourceFile;
-use baml_compiler_syntax::SyntaxKind;
 use baml_compiler2_hir::{
     contributions::{Definition, DefinitionKind},
     scope::{FileScopeId, ScopeKind},
+};
+use baml_syntax::{
+    index::TreeIndex,
+    nodes::{
+        ClassDef, EnumDef, EnumVariant, Field, FileTree, FunctionDef, InterfaceDef, LetItem,
+        RemovedItem, TestDef, TypeAliasDef,
+    },
+    token::{TokenAtOffset, TokenKind},
+    tree::AnyNodeId,
 };
 use serde::Serialize;
 use text_size::TextRange;
@@ -60,6 +70,9 @@ pub struct SymbolDescription {
     pub dependencies: Vec<DepRef>,
     /// Sites where this symbol is used.
     pub references: Vec<RefSite>,
+    /// What calling it can do outside the engine (`FsRead`, `whatever `cb`
+    /// does`, `none`, ...), for a function or a concrete type's method.
+    pub effects: Option<String>,
 }
 
 /// A described symbol's kind, carrying exactly the payload that kind of
@@ -98,7 +111,7 @@ pub enum SymbolKind {
         /// Impl blocks whose head names this interface.
         implementations: Vec<ImplRow>,
     },
-    /// Any other top-level item (function, enum, type alias, client, …).
+    /// Any other top-level item (function, enum, type alias, global, …).
     Item {
         kind: ItemKind,
         /// See [`SymbolKind::canonical_fqn`].
@@ -130,7 +143,6 @@ pub enum ConcreteTypeKind {
 pub enum ItemKind {
     TypeAlias,
     Function,
-    Client,
     Let,
 }
 
@@ -162,7 +174,6 @@ impl SymbolKind {
             SymbolKind::Item { kind, .. } => match kind {
                 ItemKind::TypeAlias => DefinitionKind::TypeAlias,
                 ItemKind::Function => DefinitionKind::Function,
-                ItemKind::Client => DefinitionKind::Client,
                 ItemKind::Let => DefinitionKind::Let,
             },
             SymbolKind::Member { kind, .. } => match kind {
@@ -235,7 +246,6 @@ fn classify_definition_kind(kind: DefinitionKind) -> KindClass {
         DefinitionKind::Interface => KindClass::Interface,
         DefinitionKind::TypeAlias => KindClass::Item(ItemKind::TypeAlias),
         DefinitionKind::Function => KindClass::Item(ItemKind::Function),
-        DefinitionKind::Client => KindClass::Item(ItemKind::Client),
         DefinitionKind::Let => KindClass::Item(ItemKind::Let),
         DefinitionKind::Field => KindClass::Member(MemberKind::Field),
         DefinitionKind::AssociatedType => KindClass::Member(MemberKind::AssociatedType),
@@ -580,8 +590,8 @@ fn describe_top_level(
     // ── Shape generation ─────────────────────────────────────────────────────
     let shape = build_shape(db, viewer, sym, definition);
 
-    // ── Docstring extraction ─────────────────────────────────────────────────
-    let docstring = extract_docstring(db, file, item_range);
+    // ── Docstring ────────────────────────────────────────────────────────────
+    let docstring = item_docstring(db, definition);
 
     // ── Dependency discovery ─────────────────────────────────────────────────
     let dependencies = find_dependencies(db, viewer, files, file, sym, definition);
@@ -702,9 +712,7 @@ fn describe_top_level(
             );
             body
         } else {
-            let body_range = builtin_signature_range(db, file, sym, item_range, definition)
-                .unwrap_or(item_range);
-            clean_body_source(db, file, body_range)
+            clean_body_source(db, file, item_range)
         };
 
     Some(SymbolDescription {
@@ -720,6 +728,10 @@ fn describe_top_level(
         resolved_type,
         dependencies,
         references,
+        effects: match definition {
+            Some(Definition::Function(func_loc)) => Some(crate::info::effects_text(db, func_loc)),
+            _ => None,
+        },
     })
 }
 
@@ -749,8 +761,7 @@ fn describe_member(
         full_body.trim().to_string()
     };
 
-    // Docstring from the member's CST node.
-    let docstring = extract_docstring(db, file, member_range);
+    let docstring = member_docstring(db, file, sym);
 
     // The containing class/enum is a dependency.
     let mut dependencies = Vec::new();
@@ -802,6 +813,7 @@ fn describe_member(
         resolved_type,
         dependencies: Vec::new(),
         references,
+        effects: None,
     })
 }
 
@@ -883,6 +895,7 @@ fn describe_locals(
                     resolved_type: Some(type_str),
                     dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                     references: param_refs,
+                    effects: None,
                 });
             }
 
@@ -993,6 +1006,7 @@ fn describe_locals(
                         resolved_type: Some(type_str),
                         dependencies: vec![make_function_dep(db, func_loc, &func_name)],
                         references: binding_refs,
+                        effects: None,
                     });
                 }
             }
@@ -1068,71 +1082,73 @@ fn make_function_dep(
 
 // ── CST body extraction ──────────────────────────────────────────────────────
 
-/// Map from `DefinitionKind` to the set of `SyntaxKinds` that represent item-level
-/// CST nodes for that kind.
-fn is_item_node(kind: SyntaxKind) -> bool {
-    matches!(
-        kind,
-        SyntaxKind::CLASS_DEF
-            | SyntaxKind::INTERFACE_DEF
-            | SyntaxKind::FUNCTION_DEF
-            | SyntaxKind::ENUM_DEF
-            | SyntaxKind::CLIENT_DEF
-            | SyntaxKind::TEST_EXPR_DEF
-            | SyntaxKind::TESTSET_DEF
-            | SyntaxKind::RETRY_POLICY_DEF
-            | SyntaxKind::TEMPLATE_STRING_DEF
-            | SyntaxKind::TYPE_ALIAS_DEF
-    )
+/// Whether `id` is an item: a declaration the description shows whole. A
+/// method is a function definition like any other.
+fn is_item_node(id: AnyNodeId) -> bool {
+    id.cast::<ClassDef>().is_some()
+        || id.cast::<InterfaceDef>().is_some()
+        || id.cast::<FunctionDef>().is_some()
+        || id.cast::<EnumDef>().is_some()
+        || id.cast::<TestDef>().is_some()
+        || id.cast::<TypeAliasDef>().is_some()
+        || id.cast::<LetItem>().is_some()
+        || id.cast::<RemovedItem>().is_some()
 }
 
-/// Find the text range of a member CST node (FIELD, `ENUM_VARIANT`) for a name span.
+/// The node owning the token at the start of `name_span`, with the file's
+/// tree and index.
+fn node_at_name(
+    db: &dyn baml_compiler2_hir::Db,
+    file: SourceFile,
+    name_span: TextRange,
+) -> Option<(Arc<FileTree>, Arc<TreeIndex>, AnyNodeId)> {
+    let tree = baml_parser::typed_tree(db, file);
+    let index = baml_parser::tree_index(db, file);
+    let token = match tree.tokens().token_at_offset(name_span.start()) {
+        TokenAtOffset::Single(token) => token,
+        TokenAtOffset::Between { right, .. } => right,
+        TokenAtOffset::None => return None,
+    };
+    let owner = index.token_owner(token)?;
+    Some((tree, index, owner))
+}
+
+/// The text range of a node.
+fn node_range(tree: &FileTree, id: AnyNodeId) -> TextRange {
+    tree.tokens().text_range(tree.arenas().span(id))
+}
+
+/// Find the text range of a member node (a field or an enum variant) for a
+/// name span.
 fn find_member_range(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
     name_span: TextRange,
     kind: DefinitionKind,
 ) -> Option<TextRange> {
-    let target_syntax_kind = match kind {
-        DefinitionKind::Field => SyntaxKind::FIELD,
-        DefinitionKind::Variant => SyntaxKind::ENUM_VARIANT,
+    let (tree, index, owner) = node_at_name(db, file, name_span)?;
+    let member = match kind {
+        DefinitionKind::Field => index
+            .ancestors(owner)
+            .find(|id| id.cast::<Field>().is_some())?,
+        DefinitionKind::Variant => index
+            .ancestors(owner)
+            .find(|id| id.cast::<EnumVariant>().is_some())?,
         _ => return None,
     };
-
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-
-    let token = match tree.token_at_offset(name_span.start()) {
-        rowan::TokenAtOffset::Single(t) => t,
-        rowan::TokenAtOffset::Between(_, right) => right,
-        rowan::TokenAtOffset::None => return None,
-    };
-
-    token
-        .parent_ancestors()
-        .find(|n| n.kind() == target_syntax_kind)
-        .map(|n| n.text_range())
+    Some(node_range(&tree, member))
 }
 
-/// Find the text range of the enclosing item CST node for a name span.
+/// Find the text range of the enclosing item node for a name span.
 fn find_item_range(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
     name_span: TextRange,
     _kind: DefinitionKind,
 ) -> Option<TextRange> {
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-
-    let token = match tree.token_at_offset(name_span.start()) {
-        rowan::TokenAtOffset::Single(t) => t,
-        rowan::TokenAtOffset::Between(_, right) => right,
-        rowan::TokenAtOffset::None => return None,
-    };
-
-    // Walk up to the enclosing item-level node.
-    token
-        .parent_ancestors()
-        .find(|n| is_item_node(n.kind()))
-        .map(|n| n.text_range())
+    let (tree, index, owner) = node_at_name(db, file, name_span)?;
+    let item = index.ancestors(owner).find(|&id| is_item_node(id))?;
+    Some(node_range(&tree, item))
 }
 
 // ── Shape generation ─────────────────────────────────────────────────────────
@@ -1398,18 +1414,17 @@ fn impl_block_location(
     block: baml_compiler2_hir::loc::ImplLoc<'_>,
     claimed: ClaimedMention,
 ) -> ImplLocation {
-    use baml_compiler2_hir::item_data::ImplSubjectData;
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
     let file = block.file(db);
     let source_map = baml_compiler2_hir::item_data::impl_block_source_map(db, block);
     let claimed_mention = match claimed {
         ClaimedMention::InterfaceHead => Some(source_map.type_refs.span(data.interface_target)),
-        ClaimedMention::ForTarget => match &data.subject {
-            ImplSubjectData::Free { for_target, .. } => {
-                Some(source_map.type_refs.span(*for_target))
+        ClaimedMention::ForTarget => match data.origin {
+            baml_compiler2_ast::ImplOrigin::OutOfBody => {
+                Some(source_map.type_refs.span(data.for_target))
             }
             // An in-body block names its class implicitly: no mention to claim.
-            ImplSubjectData::InClass { .. } => None,
+            baml_compiler2_ast::ImplOrigin::InBody => None,
         },
     };
     ImplLocation {
@@ -1492,6 +1507,7 @@ fn describe_interface_member(
             resolved_type: Some(signature),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1541,6 +1557,7 @@ fn describe_interface_member(
             resolved_type: Some(declaration),
             dependencies: Vec::new(),
             references,
+            effects: None,
         });
     }
 
@@ -1553,7 +1570,7 @@ fn describe_interface_member(
 /// one per impl providing it (`Duration` provides `mul` for both
 /// `Multiply<int>` and `Multiply<bigint>`) — and every match is returned,
 /// each labeled with its impl's head so the reader can tell them apart. The
-/// body is shown for user methods; a builtin/native body (`$rust_function`,
+/// body is shown for user methods; a builtin/native body (`rust function`,
 /// …) is elided to just the signature. Empty if the type has no such
 /// (non-auto-derived) method.
 fn describe_type_method(
@@ -1682,11 +1699,13 @@ fn describe_type_method_at(
         crate::info::method_sig_style(),
     );
 
-    // Drill-in shows the body; a builtin native body is elided to the signature.
-    let full_body = if matches!(
-        baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
-        baml_compiler2_hir::body::FunctionBody::Builtin(_)
-    ) {
+    // Drill-in shows the body; a builtin native body (or `//baml:trust_me_bro`
+    // inline-MIR body) is elided to the resolved signature.
+    let full_body = if m.trust_me_bro.is_some()
+        || matches!(
+            baml_compiler2_hir::body::function_body(db, method_loc).as_ref(),
+            baml_compiler2_hir::body::FunctionBody::Builtin(_)
+        ) {
         let mut body = docstring_lines(m.docstring.as_deref());
         body.push_str(&signature);
         body
@@ -1719,6 +1738,7 @@ fn describe_type_method_at(
         resolved_type: Some(signature),
         dependencies: Vec::new(),
         references,
+        effects: Some(crate::info::effects_text(db, method_loc)),
     }
 }
 
@@ -1731,21 +1751,14 @@ fn function_def_name_span(
     span: TextRange,
     name: &str,
 ) -> Option<TextRange> {
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-    let node = match tree.covering_element(span) {
-        rowan::NodeOrToken::Node(n) => n,
-        rowan::NodeOrToken::Token(t) => t.parent()?,
-    };
-    let func = if node.kind() == SyntaxKind::FUNCTION_DEF {
-        node
-    } else {
-        node.ancestors()
-            .find(|n| n.kind() == SyntaxKind::FUNCTION_DEF)?
-    };
-    func.children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .find(|t| t.kind() == SyntaxKind::WORD && t.text() == name)
-        .map(|t| t.text_range())
+    let tree = baml_parser::typed_tree(db, file);
+    let index = baml_parser::tree_index(db, file);
+    let covering = index.covering_node(&tree, span);
+    let func = index
+        .ancestors(covering)
+        .find_map(AnyNodeId::cast::<FunctionDef>)?;
+    let name_token = tree.get(tree.get(func).name.ok()?).token.idx;
+    (tree.token_text(name_token) == name).then(|| tree.tokens().range(name_token))
 }
 
 /// Collect dependency types referenced in a class's method signatures
@@ -1926,21 +1939,82 @@ fn resolve_type_for_item(
 // ── Docstring extraction ─────────────────────────────────────────────────────
 
 /// Extract leading `///` doc comments from the CST node preceding the item.
-fn extract_docstring(
+/// The `///` docstring of a top-level definition, as HIR lowered it.
+fn item_docstring(
+    db: &dyn baml_compiler2_hir::Db,
+    definition: Option<Definition<'_>>,
+) -> Option<String> {
+    use baml_compiler2_hir::item_data;
+    match definition? {
+        Definition::Class(loc) => item_data::class_data(db, loc).docstring.clone(),
+        Definition::Enum(loc) => item_data::enum_data(db, loc).docstring.clone(),
+        Definition::Interface(loc) => item_data::interface_data(db, loc).docstring.clone(),
+        Definition::TypeAlias(loc) => item_data::type_alias_data(db, loc).docstring.clone(),
+        Definition::Function(loc) => item_data::function_data(db, loc).docstring.clone(),
+        Definition::Let(loc) => item_data::let_data(db, loc).docstring.clone(),
+    }
+}
+
+/// The `///` docstring of a member, found through its container's HIR data:
+/// a field or method of a class or interface, or a variant of an enum.
+fn member_docstring(
     db: &dyn baml_compiler2_hir::Db,
     file: SourceFile,
-    item_range: TextRange,
+    sym: &SymbolInfo,
 ) -> Option<String> {
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-
-    let token = match tree.token_at_offset(item_range.start()) {
-        rowan::TokenAtOffset::Single(t) => t,
-        rowan::TokenAtOffset::Between(_, right) => right,
-        rowan::TokenAtOffset::None => return None,
+    use baml_compiler2_hir::{item_data, resolve::ResolvedName};
+    let container_name = baml_base::Name::new(sym.container_name.as_ref()?);
+    let (ResolvedName::Item(container) | ResolvedName::Builtin(container)) =
+        baml_compiler2_hir::resolve::resolve_name_at(
+            db,
+            file,
+            sym.name_span.start(),
+            &container_name,
+        )
+    else {
+        return None;
     };
-
-    let item_node = token.parent_ancestors().find(|n| is_item_node(n.kind()))?;
-    baml_compiler2_ast::extract_docstring(&item_node)
+    let name = sym.name.as_str();
+    let method_docstring = |methods: &[baml_compiler2_hir::loc::FunctionLoc<'_>]| {
+        methods
+            .iter()
+            .map(|method| item_data::function_data(db, *method))
+            .find(|method| method.name.as_str() == name)
+            .and_then(|method| method.docstring.clone())
+    };
+    match (sym.kind, container) {
+        (DefinitionKind::Field, Definition::Class(loc)) => item_data::class_data(db, loc)
+            .fields
+            .iter()
+            .find(|field| field.name.as_str() == name)
+            .and_then(|field| field.docstring.clone()),
+        (DefinitionKind::Field, Definition::Interface(loc)) => item_data::interface_data(db, loc)
+            .fields
+            .iter()
+            .find(|field| field.name.as_str() == name)
+            .and_then(|field| field.docstring.clone()),
+        (DefinitionKind::Variant, Definition::Enum(loc)) => item_data::enum_data(db, loc)
+            .variants
+            .iter()
+            .find(|variant| variant.name.as_str() == name)
+            .and_then(|variant| variant.docstring.clone()),
+        (DefinitionKind::Method, Definition::Class(loc)) => {
+            method_docstring(&item_data::class_data(db, loc).methods)
+        }
+        (DefinitionKind::Method, Definition::Interface(loc)) => {
+            let interface = item_data::interface_data(db, loc);
+            method_docstring(&interface.methods)
+                .or_else(|| method_docstring(&interface.default_methods))
+                .or_else(|| {
+                    interface
+                        .required_methods
+                        .iter()
+                        .find(|method| method.name.as_str() == name)
+                        .and_then(|method| method.docstring.clone())
+                })
+        }
+        _ => None,
+    }
 }
 
 // ── Dependency discovery ─────────────────────────────────────────────────────
@@ -2013,8 +2087,12 @@ fn find_dependencies(
                 collect_type_ref_deps(db, file, &alias.type_refs, id, &mut deps, &mut seen);
             }
         }
-        baml_compiler2_hir::contributions::Definition::Let(_) => {
-            // Lets don't have meaningful type dependencies for display.
+        baml_compiler2_hir::contributions::Definition::Let(let_loc) => {
+            // A global's written annotation names the types its value has.
+            let binding = baml_compiler2_hir::item_data::let_data(db, let_loc);
+            if let Some(id) = binding.annotation {
+                collect_type_ref_deps(db, file, &binding.type_refs, id, &mut deps, &mut seen);
+            }
         }
     }
 
@@ -2396,19 +2474,22 @@ fn clean_body_source(
     };
 
     // Deletion intervals, relative to `src`, for every non-doc comment token.
-    let tree = baml_compiler_parser::syntax_tree(db, file);
+    let tree = baml_parser::typed_tree(db, file);
+    let tokens = tree.tokens();
     let mut deletions: Vec<(usize, usize)> = Vec::new();
-    for token in tree
-        .descendants_with_tokens()
-        .filter_map(baml_compiler_syntax::NodeOrToken::into_token)
-    {
-        if !token.kind().is_comment() {
+    for idx in tokens.iter() {
+        // Every comment but a `///` doc line.
+        if !matches!(
+            tokens.kind(idx),
+            TokenKind::LineComment
+                | TokenKind::BlockComment
+                | TokenKind::UnclosedBlockComment
+                | TokenKind::HeaderComment
+                | TokenKind::DirectiveComment
+        ) {
             continue;
         }
-        if token.kind() == SyntaxKind::LINE_COMMENT && token.text().starts_with("///") {
-            continue; // keep doc comments
-        }
-        let tr = token.text_range();
+        let tr = tokens.range(idx);
         let (ts, te): (usize, usize) = (tr.start().into(), tr.end().into());
         if ts < start || te > end {
             continue;
@@ -2443,61 +2524,6 @@ fn clean_body_source(
     out.push_str(&src[cursor..]);
 
     out.trim_start_matches('\n').trim_end().to_string()
-}
-
-/// If `sym` is a function with a builtin (native) body — `$rust_function`,
-/// `$rust_io_function`, `$compiler_intrinsic` — return the range of its
-/// signature (everything before the body block), so the body and its
-/// implementation marker are never shown. The body block start comes from the
-/// CST node boundary, so this is robust to any body formatting.
-///
-/// Returns `None` for user functions (whose body is meaningful and shown) and
-/// non-function symbols.
-fn builtin_signature_range(
-    db: &dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    sym: &SymbolInfo,
-    item_range: TextRange,
-    def: Option<Definition<'_>>,
-) -> Option<TextRange> {
-    if sym.kind != DefinitionKind::Function {
-        return None;
-    }
-
-    // Confirm the body is builtin (not a user expression) via the HIR.
-    let Definition::Function(func_loc) = def? else {
-        return None;
-    };
-    if !matches!(
-        baml_compiler2_hir::body::function_body(db, func_loc).as_ref(),
-        baml_compiler2_hir::body::FunctionBody::Builtin(_)
-    ) {
-        return None;
-    }
-
-    // Find the body block node and cut the range just before it.
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-    let token = match tree.token_at_offset(sym.name_span.start()) {
-        rowan::TokenAtOffset::Single(t) => t,
-        rowan::TokenAtOffset::Between(_, right) => right,
-        rowan::TokenAtOffset::None => return None,
-    };
-    let func_node = token
-        .parent_ancestors()
-        .find(|n| n.kind() == SyntaxKind::FUNCTION_DEF)?;
-    let body_node = func_node.descendants().find(|n| {
-        matches!(
-            n.kind(),
-            SyntaxKind::EXPR_FUNCTION_BODY
-                | SyntaxKind::LLM_FUNCTION_BODY
-                | SyntaxKind::FUNCTION_BODY
-        )
-    })?;
-
-    Some(TextRange::new(
-        item_range.start(),
-        body_node.text_range().start(),
-    ))
 }
 
 /// Find the 1-based line number and full line text at a byte offset.

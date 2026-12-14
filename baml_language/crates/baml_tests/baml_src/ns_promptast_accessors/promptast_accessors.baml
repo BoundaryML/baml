@@ -1,7 +1,7 @@
 // B-627 — `ai.Prompt` readable accessors.
 //
 // `ai.Prompt` (returned by `<Fn>@render_prompt` and the `prompt` tag) is a
-// `$rust_type`-backed handle. Before B-627 it had no way to read the rendered
+// `rust class`. Before B-627 it had no way to read the rendered
 // prompt from BAML — `.text()`/`.messages()` didn't exist and `to_string`
 // leaked the Rust `Debug` of the opaque handle. These tests pin the new
 // accessors and the readable `to_string`.
@@ -91,7 +91,7 @@ function pa_message_metadata_survives_assembly() -> json {
     let render = prompt`${cached}Long shared preamble.${role("user")}Hi World!`;
     let out: json[] = [];
     for (let m in render(ctx).messages()) {
-        out.push({ "role": m.role, "metadata": baml.json.to_json(m.metadata) })
+        out.push({ "role": m.role, "metadata": baml.json.from(m.metadata) })
     }
     out
 }

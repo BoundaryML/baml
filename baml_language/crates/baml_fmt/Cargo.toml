@@ -17,8 +17,20 @@ doctest = false
 workspace = true
 
 [dependencies]
+baml_base = { workspace = true, features = [ "salsa" ] }
 baml_db = { workspace = true }
-ouroboros = { workspace = true }
-rowan = { workspace = true }
+baml_parser = { workspace = true }
+baml_syntax = { workspace = true }
+bumpalo = { workspace = true }
+caseless = { workspace = true }
+nunny = { workspace = true }
+rustc-hash = { workspace = true }
 salsa = { workspace = true }
+text-size = { workspace = true }
 thiserror = { workspace = true }
+unicode-normalization = { workspace = true }
+unicode-width = { workspace = true }
+
+[dev-dependencies]
+insta = { workspace = true }
+walkdir = { workspace = true }

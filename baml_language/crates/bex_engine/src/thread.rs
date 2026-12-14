@@ -6,10 +6,10 @@
 //! B adds child threads and routes child completions through
 //! `settles_future`.
 
-use std::{collections::HashMap, sync::Arc};
+use std::sync::Arc;
 
 use ::bex_heap::{Tlab, TlabHolder};
-use ::bex_vm_types::{HeapPtr, RootHaver, types::FutureId};
+use ::bex_vm_types::{HeapPtr, RootHaver, RootVisitor, types::FutureId};
 use bex_vm::BexVm;
 use bex_vm_types::cancellation::{CancellationObserver, CancellationSource};
 use tokio_util::sync::CancellationToken;
@@ -132,6 +132,9 @@ pub struct BexThread {
     pub name: Option<String>,
     pub cancel: TaskCancel,
     pub(crate) host_environment: u64,
+    /// Active BEP-042 finalizer sequence ID owning this thread (or its spawn
+    /// ancestor); `0` outside finalizer execution.
+    pub(crate) finalizer_id: u64,
     pub(crate) entry_reservation: Option<Arc<bex_vm_types::trace::ReservedSpanData>>,
     /// The token the thread's in-flight sys-op observes — never `cancel`
     /// itself: whether the thread is shielded is read only once `cancel`
@@ -145,6 +148,9 @@ pub struct BexThread {
     /// The network span the failing sys-op ends: closed with the thrown
     /// value once the engine has built it.
     pub(crate) network_close: Option<crate::telemetry_network::NetworkClose>,
+    /// Why the thread is parked, for the stuck-task report; `None` while it
+    /// runs.
+    pub(crate) parked: Option<crate::task_report::Parked>,
 }
 
 impl BexThread {
@@ -155,11 +161,13 @@ impl BexThread {
             name: None,
             cancel,
             host_environment: 0,
+            finalizer_id: 0,
             entry_reservation: None,
             sysop_cancel: CancellationToken::new(),
             settles_future: None,
             escaped_outcome: None,
             network_close: None,
+            parked: None,
         }
     }
 
@@ -175,11 +183,14 @@ impl BexThread {
             name,
             cancel,
             host_environment: 0,
+            finalizer_id: 0,
             entry_reservation: None,
             sysop_cancel: CancellationToken::new(),
             settles_future: Some(settles_future),
             escaped_outcome: None,
             network_close: None,
+            // Until it is admitted and starts running.
+            parked: Some(crate::task_report::Parked::Starting),
         }
     }
 
@@ -202,42 +213,22 @@ impl BexThread {
     }
 
     /// Whether the VM is inside a `defer` body, at any depth of the call
-    /// stack. Each bytecode frame's function carries the PC ranges of its
+    /// stack. Each frame's function carries the PC ranges of its
     /// `defer` bodies (`Bytecode::shield_table`); the innermost frame is
-    /// at `cur_pc`, and an outer frame is at its call instruction: the
-    /// saved instruction pointer is the end of that instruction, and the
-    /// block the call continues to may already lie outside the body
-    /// (`defer { f() }` continues after it), so the call itself decides.
+    /// at `cur_pc`, and an outer frame is at its call instruction (see
+    /// `BexVm::frame_pc`): the block the call continues to may already lie
+    /// outside the body (`defer { f() }` continues after it), so the call
+    /// itself decides.
     /// A callee is shielded through its caller, so unwinding needs no
     /// bookkeeping.
     pub fn vm_thread_is_shielded(&self) -> bool {
-        let innermost = self
-            .vm
-            .frames
-            .iter()
-            .rposition(|frame| matches!(frame, bex_vm::Frame::Bytecode(_)));
-        self.vm
-            .frames
-            .iter()
-            .enumerate()
-            .rev()
-            .any(|(index, frame)| {
-                let bex_vm::Frame::Bytecode(frame) = frame else {
-                    return false;
-                };
-                let pc = if Some(index) == innermost {
-                    self.vm.cur_pc
-                } else {
-                    frame.instruction_ptr.checked_sub(1).unwrap_or_else(|| {
-                        unreachable!("an outer bytecode frame has executed its call instruction")
-                    })
-                };
-                let function = self.frame_function(frame.function);
-                match &function.bytecode.compact {
-                    Some(compact) => compact.pc_is_shielded(pc),
-                    None => function.bytecode.pc_is_shielded(pc),
-                }
-            })
+        self.vm.any_frame_position(|function, pc| {
+            let function = self.frame_function(function);
+            match &function.bytecode.compact {
+                Some(compact) => compact.pc_is_shielded(pc),
+                None => function.bytecode.pc_is_shielded(pc),
+            }
+        })
     }
 
     /// The function a bytecode frame runs, resolved as the VM resolves it: a
@@ -258,12 +249,29 @@ impl BexThread {
 }
 
 impl RootHaver for BexThread {
-    fn collect_roots(&self, roots: &mut Vec<HeapPtr>) {
-        self.vm.collect_roots(roots);
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self {
+            vm,
+            name: _,
+            cancel: _,
+            host_environment: _,
+            finalizer_id: _,
+            entry_reservation: _,
+            sysop_cancel: _,
+            settles_future: _,
+            escaped_outcome: _,
+            network_close: _,
+            parked: _,
+        } = self;
+        vm.visit_roots(visitor);
     }
 
-    fn forward_roots(&mut self, roots: &HashMap<HeapPtr, HeapPtr>) {
-        self.vm.forward_roots(roots);
+    fn relocated(&mut self) {
+        self.vm.relocated();
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 }
 

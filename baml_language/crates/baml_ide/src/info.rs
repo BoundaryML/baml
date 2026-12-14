@@ -34,7 +34,6 @@
 //! - `ResolvedName::Unknown` or cursor not on a WORD token — returns `None`.
 
 use baml_base::{Name, SourceFile, SourceRoot};
-use baml_compiler_syntax::{SyntaxKind, SyntaxToken};
 use baml_compiler2_hir::{
     contributions::Definition,
     item_data,
@@ -42,11 +41,20 @@ use baml_compiler2_hir::{
     package::ROOT_SEGMENT,
 };
 use baml_compiler2_hir_ty::package_interface::ExportedFunction;
+use baml_syntax::{
+    index::TreeIndex,
+    nodes::{Attribute, BlockAttr, DottedName, Name as NameNode, TemplateInterp},
+    token::{TokenKind, TokenSet as _, sets::StringToken},
+    tree::AnyNodeIdOf,
+};
 use baml_type::BuiltinTypeName;
 use serde::Serialize;
 use text_size::{TextRange, TextSize};
 
-use crate::render::{self, FnSigParts, SigSlot, SigStyle, TypeForm};
+use crate::{
+    render::{self, FnSigParts, SigSlot, SigStyle, TypeForm},
+    syntax::TokenRef,
+};
 
 // ── TypeInfo ──────────────────────────────────────────────────────────────────
 
@@ -175,6 +183,9 @@ pub enum TypeInfo {
         /// For members: the owning item's path (`baml.errors.Io`); `None`
         /// for locals and parameters.
         owner: Option<String>,
+        /// For a local or parameter that can hold a function: what calling
+        /// what it holds can do (BEP-91).
+        note: Option<String>,
     },
     /// A declaration or resolved expression already rendered as canonical BAML.
     Symbol {
@@ -189,7 +200,7 @@ pub enum TypeInfo {
     },
     /// Concise language documentation for a primitive, literal, or keyword.
     Documentation { label: String, detail: String },
-    /// A non-structural top-level item (a `client` or `let` binding).
+    /// A global variable.
     OtherItem { name: String, kind: &'static str },
 }
 
@@ -401,8 +412,21 @@ pub fn type_at(
 ) -> Option<TypeInfo> {
     // ── Step 1: find the token at the cursor ─────────────────────────────────
     let token = crate::syntax::find_token_at_offset(db, file, offset)?;
+    let index = baml_parser::tree_index(db, file);
 
-    if let Some(info) = literal_type_info(&token) {
+    if let Some(access) = crate::resolve::tuple_access_at(db, file, offset) {
+        return Some(TypeInfo::Symbol {
+            declaration: format!(
+                "{}: {}",
+                access.access,
+                render::display_ty_for_file(db, file, &access.ty)
+            ),
+            owner: None,
+            docstring: None,
+        });
+    }
+
+    if let Some(info) = literal_type_info(&token, &index) {
         return Some(info);
     }
 
@@ -410,11 +434,7 @@ pub fn type_at(
         return Some(info);
     }
 
-    if let Some(info) = client_config_key_type_info(&token) {
-        return Some(info);
-    }
-
-    if let Some(info) = attribute_type_info(&token) {
+    if let Some(info) = attribute_type_info(&token, &index) {
         return Some(info);
     }
 
@@ -438,14 +458,21 @@ form stringifies each value and produces a `string`."
         };
     }
 
-    if token.kind().is_keyword() {
+    // A contextual keyword (`type` in `let type`) is a keyword where it is
+    // not a name: its token then belongs to the statement, not a `Name`.
+    let as_keyword = token.kind().is_keyword()
+        || (token.kind().is_contextual_keyword()
+            && token
+                .owner(&index)
+                .is_none_or(|owner| owner.cast::<NameNode>().is_none()));
+    if as_keyword {
         return keyword_type_info(token.text());
     }
 
     // Only WORD tokens can be names — but an operator token addresses its
     // dispatch method through the same layer as go-to-definition, so hover
     // and navigation provably agree on `+`/`<`/`[` too.
-    if token.kind() != SyntaxKind::WORD {
+    if !token.is_ident() {
         let target = crate::resolve::symbol_at(db, file, offset)?;
         return target_type_info(db, file, target);
     }
@@ -492,10 +519,10 @@ fn target_type_info(
     match target {
         SymbolTarget::Item(def) => Some(type_info_for_definition(db, &reader, def)),
         SymbolTarget::Local {
-            func,
-            func_scope,
+            owner,
+            owner_scope,
             binding,
-        } => local_target_type_info(db, func, func_scope, binding),
+        } => local_target_type_info(db, owner, owner_scope, binding),
         SymbolTarget::Field {
             class: DeclRef::Source(class),
             field_index,
@@ -519,6 +546,7 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty,
                 is_let: false,
+                note: None,
                 owner: Some(render::display_ty_canonical_for_file(
                     db,
                     cursor_file,
@@ -583,6 +611,7 @@ fn target_type_info(
                 name: field.name.as_str().to_string(),
                 ty: render::display_type_ref(&iface_data.type_refs, field.type_ref),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(db, cursor_file, &qtn)),
             })
         }
@@ -595,11 +624,12 @@ fn target_type_info(
             field_index,
         } => {
             let row = extern_class_row(db, class);
-            let (name, ty, _) = row.fields.get(field_index)?;
+            let (name, ty, _) = row.body.fields().get(field_index)?;
             Some(TypeInfo::LocalVar {
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -641,6 +671,7 @@ fn target_type_info(
                 name: name.as_str().to_string(),
                 ty: render::display_ty_canonical_for_file(db, cursor_file, ty),
                 is_let: false,
+                note: None,
                 owner: Some(render::addressable_path_for_file(
                     db,
                     cursor_file,
@@ -654,13 +685,13 @@ fn target_type_info(
 /// `TypeInfo::LocalVar` for a local binding, from inference records.
 fn local_target_type_info(
     db: &dyn baml_compiler2_hir::Db,
-    func: baml_compiler2_hir::loc::FunctionLoc<'_>,
-    func_scope: baml_compiler2_hir::scope::FileScopeId,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    owner_scope: baml_compiler2_hir::scope::FileScopeId,
     binding: baml_compiler2_hir::semantic_index::BindingId,
 ) -> Option<TypeInfo> {
-    use baml_compiler2_hir::semantic_index::BindingKind;
+    use baml_compiler2_hir::{body::BodyOwnerId, semantic_index::BindingKind};
 
-    let file = func.file(db);
+    let file = owner.file(db);
     let index = baml_compiler2_hir::file_semantic_index(db, file);
     match binding.kind {
         BindingKind::Parameter(idx) => {
@@ -668,22 +699,32 @@ fn local_target_type_info(
             // generic arguments are preserved (`Lorem<int>`). A *lambda*
             // parameter's scope is not the function's own scope and its type
             // is not declared anywhere the firewall records — pending
-            // inference support, it renders as the inference hole.
-            if binding.scope != func_scope {
-                let bindings = &index.scope_bindings[binding.scope.index() as usize];
-                let (name, _) = bindings
-                    .params
-                    .iter()
-                    .find(|(_, param_idx)| *param_idx == idx)?;
-                return Some(TypeInfo::LocalVar {
-                    name: name.as_str().to_string(),
-                    ty: render::PENDING_INFERENCE.to_string(),
-                    is_let: false,
-                    owner: None,
-                });
-            }
+            // inference support, it renders as the inference hole. A global
+            // initializer declares no parameters, so every parameter in one
+            // is a lambda's.
+            let func = match owner {
+                BodyOwnerId::Function(func) if binding.scope == owner_scope => func,
+                _ => {
+                    let bindings = &index.scope_bindings[binding.scope.index() as usize];
+                    let (name, _) = bindings
+                        .params
+                        .iter()
+                        .find(|(_, param_idx)| *param_idx == idx)?;
+                    return Some(TypeInfo::LocalVar {
+                        name: name.as_str().to_string(),
+                        ty: render::PENDING_INFERENCE.to_string(),
+                        is_let: false,
+                        note: binding_effects_note(db, owner, binding, None),
+                        owner: None,
+                    });
+                }
+            };
             let data = item_data::function_data(db, func);
             let param = data.params.get(idx)?;
+            let sig_ty = baml_compiler2_hir_ty::lower::function_signature(db, func)
+                .params
+                .get(idx)
+                .map(|p| p.ty.clone());
             let ty = param
                 .type_ref
                 .map(|id| data.type_refs.display(id).to_string())
@@ -698,6 +739,7 @@ fn local_target_type_info(
                 name: param.name.as_str().to_string(),
                 ty,
                 is_let: false,
+                note: binding_effects_note(db, owner, binding, sig_ty.as_ref()),
                 owner: None,
             })
         }
@@ -708,138 +750,107 @@ fn local_target_type_info(
             // `bind_pattern` is the per-name identity inference keys binding
             // types on; the ancestor-scope walk keeps `PatId` lookups inside
             // the use-site's own arena.
-            let ty = find_binding_ty_in_scopes(db, index, binding.scope, local.bind_pattern)
-                .map(|ty| render::display_ty_for_file(db, file, &ty))
+            let binding_ty =
+                find_binding_ty_in_scopes(db, index, binding.scope, local.bind_pattern);
+            let ty = binding_ty
+                .as_ref()
+                .map(|ty| render::display_ty_for_file(db, file, ty))
                 .unwrap_or_else(|| render::PENDING_INFERENCE.to_string());
             Some(TypeInfo::LocalVar {
                 name: local.name.as_str().to_string(),
                 ty,
                 is_let: true,
+                note: binding_effects_note(db, owner, binding, binding_ty.as_ref()),
                 owner: None,
             })
         }
     }
 }
 
-fn client_config_key_type_info(token: &SyntaxToken) -> Option<TypeInfo> {
-    let config_item = token.parent()?;
-    if config_item.kind() != SyntaxKind::CONFIG_ITEM
-        || !config_item
-            .ancestors()
-            .any(|ancestor| ancestor.kind() == SyntaxKind::CLIENT_DEF)
-    {
-        return None;
-    }
-
-    let key = config_item
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .find(|candidate| {
-            matches!(
-                candidate.kind(),
-                SyntaxKind::WORD | SyntaxKind::KW_RETRY_POLICY
-            )
-        })?;
-    if key.text_range() != token.text_range() {
-        return None;
-    }
-
-    let spec = baml_base::client_config_key_spec(token.text());
-    let label = spec.map_or(token.text(), |spec| spec.signature);
-    let detail = spec
-        .and_then(|spec| baml_builtins2::language_topic(spec.name))
-        .or_else(|| baml_builtins2::language_topic("client_option"))
-        .map(|topic| topic.summary.as_str())?;
-
-    Some(TypeInfo::Documentation {
-        label: label.to_string(),
-        detail: detail.to_string(),
-    })
-}
-
-fn attribute_type_info(token: &SyntaxToken) -> Option<TypeInfo> {
-    let attribute = token.parent()?;
-    let prefix = match attribute.kind() {
-        SyntaxKind::ATTRIBUTE => "@",
-        SyntaxKind::BLOCK_ATTRIBUTE => "@@",
-        _ => return None,
+/// Hover on the head of a `@attr`/`@@attr`: the attribute's signature and
+/// its language topic.
+fn attribute_type_info(token: &TokenRef, index: &TreeIndex) -> Option<TypeInfo> {
+    let tree = token.tree();
+    let name = token.owner(index)?.cast::<NameNode>()?;
+    let any = |id: &dyn AnyNodeIdOf| {
+        id.any_node_id()
+            .unwrap_or_else(|| unreachable!("a typed id is a node"))
     };
-
-    let name = attribute
-        .children_with_tokens()
-        .filter_map(rowan::NodeOrToken::into_token)
-        .find(|candidate| candidate.kind() == SyntaxKind::WORD)?;
-    if name.text_range() != token.text_range() {
+    let dotted = index.parent(any(&name))?.cast::<DottedName>()?;
+    if tree.get(dotted).head != name {
         return None;
     }
-
+    let attribute = index.parent(any(&dotted))?;
+    let prefix = if attribute.cast::<Attribute>().is_some() {
+        "@"
+    } else if attribute.cast::<BlockAttr>().is_some() {
+        "@@"
+    } else {
+        return None;
+    };
     let spec = baml_base::schema_attribute_spec(token.text())?;
     let detail = baml_builtins2::language_topic(spec.name)?.summary.clone();
-
     Some(TypeInfo::Documentation {
         label: format!("{prefix}{}", spec.signature()),
         detail,
     })
 }
 
-fn literal_type_info(token: &SyntaxToken) -> Option<TypeInfo> {
-    let (label, ty, detail) = match (token.kind(), token.text()) {
-        (_, "true" | "false") => (token.text().to_string(), "bool", "A boolean literal type."),
-        (_, "null") => (token.text().to_string(), "null", "The `null` literal type."),
-        (SyntaxKind::INTEGER_LITERAL, _) => (
+/// Hover on a literal: its exact literal type and base type. Code inside a
+/// `${…}` interpolation of a template is not a literal of the template.
+fn literal_type_info(token: &TokenRef, index: &TreeIndex) -> Option<TypeInfo> {
+    let (label, ty, detail) = match token.kind() {
+        TokenKind::True | TokenKind::False => {
+            (token.text().to_string(), "bool", "A boolean literal type.")
+        }
+        TokenKind::Null => (token.text().to_string(), "null", "The `null` literal type."),
+        TokenKind::Integer => (
             token.text().to_string(),
             "int",
             "An exact `int` literal type.",
         ),
-        (SyntaxKind::BIGINT_LITERAL, _) => (
+        TokenKind::Bigint => (
             token.text().to_string(),
             "bigint",
             "An exact arbitrary-precision `bigint` literal type.",
         ),
-        (SyntaxKind::FLOAT_LITERAL, _) => (
+        TokenKind::Float => (
             token.text().to_string(),
             "float",
             "An exact `float` literal type.",
         ),
-        _ => {
-            if token
-                .parent_ancestors()
-                .any(|node| matches!(node.kind(), SyntaxKind::BACKTICK_INTERPOLATION))
+        kind if StringToken::KINDS.contains(kind) => {
+            let owner = token.owner(index)?;
+            if index
+                .ancestors(owner)
+                .any(|ancestor| ancestor.cast::<TemplateInterp>().is_some())
             {
                 return None;
             }
-            let string = token.parent_ancestors().find(|node| {
-                matches!(
-                    node.kind(),
-                    SyntaxKind::STRING_LITERAL
-                        | SyntaxKind::DEPRECATED_HASH_STRING_LITERAL
-                        | SyntaxKind::RAW_STRING_LITERAL
-                        | SyntaxKind::BYTE_STRING_LITERAL
-                )
-            })?;
-            let label = string.text().to_string();
-            let (ty, detail) = if string.kind() == SyntaxKind::BYTE_STRING_LITERAL {
-                ("uint8array", "A byte-string literal type.")
-            } else {
-                ("string", "An exact `string` literal type.")
-            };
+            let label = token.text().to_string();
+            let (ty, detail) =
+                if matches!(kind, TokenKind::ByteString | TokenKind::UnclosedByteString) {
+                    ("uint8array", "A byte-string literal type.")
+                } else {
+                    ("string", "An exact `string` literal type.")
+                };
             return Some(TypeInfo::Documentation {
                 label,
                 detail: format!("{detail} Its base type is `{ty}`."),
             });
         }
+        _ => return None,
     };
-
     Some(TypeInfo::Documentation {
         label,
         detail: format!("{detail} Its base type is `{ty}`."),
     })
 }
 
-fn builtin_type_info(db: &dyn baml_compiler2_hir::Db, token: &SyntaxToken) -> Option<TypeInfo> {
+fn builtin_type_info(db: &dyn baml_compiler2_hir::Db, token: &TokenRef) -> Option<TypeInfo> {
     let builtin = BuiltinTypeName::from_alias(token.text())?;
     let detail = match builtin {
-        BuiltinTypeName::Primitive(_) => {
+        BuiltinTypeName::Primitive(_) | BuiltinTypeName::Media(_) => {
             let crate::listing::ResolvedTarget::Item(Definition::Class(class_loc)) =
                 crate::listing::resolve_builtin_type_target(db, builtin.alias())?
             else {
@@ -1010,6 +1021,7 @@ fn template_frame_param_info(
         name: name.as_str().to_string(),
         ty: render::display_ty_canonical_for_file(db, file, &param.ty),
         is_let: false,
+        note: None,
         owner: None,
     })
 }
@@ -1090,10 +1102,7 @@ fn generic_type_parameter_info_at(
             continue;
         }
         let data = item_data::impl_block_data(db, *impl_loc);
-        let item_data::ImplSubjectData::Free { generics, .. } = &data.subject else {
-            continue;
-        };
-        if let Some(declared) = generics.iter().find(|param| &param.name == name) {
+        if let Some(declared) = data.generics.iter().find(|param| &param.name == name) {
             let subject = baml_compiler2_hir_ty::impls::impl_facts(db, *impl_loc)
                 .resolved()
                 .map_or_else(
@@ -1259,7 +1268,10 @@ fn type_info_for_source_definition(
                 params,
                 return_type,
                 throws,
-                note: callback_forwarding_note(exported),
+                note: join_notes(
+                    callback_forwarding_note(exported),
+                    Some(effects_note(db, func_loc)),
+                ),
                 owner: Some(owning_path(db, reader.viewer(), file)),
                 docstring: data.docstring.clone(),
             }
@@ -1375,13 +1387,17 @@ fn type_info_for_source_definition(
 
         Definition::Let(loc) => {
             let data = baml_compiler2_hir::item_data::let_data(db, loc);
-            let kind = match data.origin {
-                baml_compiler2_ast::ast::LetOrigin::Client => "client",
-                baml_compiler2_ast::ast::LetOrigin::Source => "let",
+            // A global reads as the binding it is: its keyword, name, and the
+            // one type every reader sees (the annotation, or the widened
+            // initializer type).
+            let declaration = match baml_compiler2_hir_ty::globals::global_value_type(db, loc) {
+                Some(ty) => format!("const {}: {}", data.name, reader.display_ty(&ty)),
+                None => format!("const {}", data.name),
             };
-            TypeInfo::OtherItem {
-                name: data.name.as_str().to_string(),
-                kind,
+            TypeInfo::Symbol {
+                declaration,
+                owner: Some(owning_path(db, reader.viewer(), loc.file(db))),
+                docstring: data.docstring.clone(),
             }
         }
     }
@@ -1447,7 +1463,8 @@ fn type_info_for_served_definition(
                     .map(|param| param.name().to_string())
                     .collect(),
                 fields: row
-                    .fields
+                    .body
+                    .fields()
                     .iter()
                     .map(|(name, ty, _attrs)| (name.as_str().to_string(), display(ty)))
                     .collect(),
@@ -1580,6 +1597,146 @@ fn function_param_matches_effect_slot(
     }
 }
 
+fn join_notes(a: Option<String>, b: Option<String>) -> Option<String> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(format!("{a}\n\n{b}")),
+        (a, b) => a.or(b),
+    }
+}
+
+/// BEP-91: what calling the function can do outside the engine.
+fn effects_note(
+    db: &dyn baml_compiler2_hir::Db,
+    func: baml_compiler2_hir::loc::FunctionLoc<'_>,
+) -> String {
+    format!("effects: {}", effects_text(db, func))
+}
+
+/// What calling the function can do outside the engine: `FsRead`,
+/// `whatever `cb` does`, `unknown`, `none`, ...
+pub(crate) fn effects_text(
+    db: &dyn baml_compiler2_hir::Db,
+    func: baml_compiler2_hir::loc::FunctionLoc<'_>,
+) -> String {
+    let effects = baml_compiler2_hir_ty::effects::function_effects(db, func);
+    render_effects(effects, None).unwrap_or_else(|| "none".to_string())
+}
+
+/// BEP-91: what calling whatever a local or parameter holds can do, when it
+/// can hold a function and that says more than "whatever it holds".
+fn binding_effects_note(
+    db: &dyn baml_compiler2_hir::Db,
+    owner: baml_compiler2_hir::body::BodyOwnerId<'_>,
+    binding: baml_compiler2_hir::semantic_index::BindingId,
+    ty: Option<&baml_type::Ty>,
+) -> Option<String> {
+    let analysis = baml_compiler2_hir_ty::effects::body_analysis(db, owner)?;
+    let effects = analysis.bindings.get(&binding)?;
+    let index = baml_compiler2_hir::file_semantic_index(db, owner.file(db));
+    let own_name = match binding.kind {
+        baml_compiler2_hir::semantic_index::BindingKind::Parameter(idx) => index
+            .scope_bindings
+            .get(binding.scope.index() as usize)?
+            .params
+            .iter()
+            .find(|(_, i)| *i == idx)
+            .map(|(name, _)| name.clone()),
+        baml_compiler2_hir::semantic_index::BindingKind::Local(_) => None,
+    };
+    // A list, map or class can't be called; its value effect is what the
+    // functions it holds do. An unknown type (a lambda parameter) reads as
+    // callable.
+    let label = if ty.is_none_or(|ty| is_callable(db, ty)) {
+        "effects when called"
+    } else {
+        "effects of functions it holds"
+    };
+    Some(format!(
+        "{label}: {}",
+        render_effects(effects, own_name.as_ref())?
+    ))
+}
+
+/// Whether a value of type `ty` is itself a function (optionally null), as
+/// opposed to a container holding some.
+fn is_callable(db: &dyn baml_compiler2_hir::Db, ty: &baml_type::Ty) -> bool {
+    use baml_type::Ty;
+    match ty {
+        Ty::Function { .. } => true,
+        Ty::Interface(name, ..) => name.is_lang_root_type(
+            baml_compiler2_hir::package::lang_roots(db),
+            baml_base::LangPackage::Reflect,
+            "AnyFunction",
+        ),
+        Ty::Union(members) => members
+            .iter()
+            .all(|m| matches!(m, Ty::Null) || is_callable(db, m)),
+        _ => false,
+    }
+}
+
+/// The known tags, then each hole that names where the rest is decided (a
+/// parameter, an interface method); if a hole says only that
+/// the analysis cannot tell (an untraced function value, unseen code), all of
+/// that is wrapped as `unknown (including …)`.
+/// `None` when nothing is left (`skip_param`, a parameter's own variable,
+/// says nothing about itself).
+fn render_effects(
+    effects: &baml_compiler2_hir_ty::effects::Effects<'_>,
+    skip_param: Option<&baml_base::Name>,
+) -> Option<String> {
+    use baml_compiler2_ast::EffectTag;
+    use baml_compiler2_hir_ty::effects::Hole;
+
+    // `RustIo` says how a builtin runs, not what it touches.
+    let mut parts: Vec<String> = effects
+        .tags
+        .iter()
+        .filter(|tag| *tag != EffectTag::RustIo)
+        .map(|tag| tag.name().to_string())
+        .collect();
+    let mut params = Vec::new();
+    let mut methods = Vec::new();
+    let mut unknown = false;
+    for hole in &effects.holes {
+        match hole {
+            Hole::Param(name) if Some(name) == skip_param => {}
+            Hole::Param(name) => params.push(format!("whatever `{name}` does")),
+            Hole::InterfaceMethod { method, .. } | Hole::Dispatch(method) => {
+                methods.push(format!("`{method}`"));
+            }
+            Hole::Indirect | Hole::Top => unknown = true,
+        }
+    }
+    params.sort();
+    if !methods.is_empty() {
+        methods.sort();
+        methods.dedup();
+        params.push(format!(
+            "whatever {} implementations do",
+            methods.join(", ")
+        ));
+    }
+    // After anything else, a hole adds to it: `FsRead, plus whatever …`.
+    for phrase in params {
+        if parts.is_empty() {
+            parts.push(phrase);
+        } else {
+            parts.push(format!("plus {phrase}"));
+        }
+    }
+    // `unknown` absorbs everything else, so what is known is only a floor:
+    // `unknown (including FsRead, plus whatever `f` does)`.
+    if unknown {
+        return Some(if parts.is_empty() {
+            "unknown".to_string()
+        } else {
+            format!("unknown (including {})", parts.join(", "))
+        });
+    }
+    (!parts.is_empty()).then(|| parts.join(", "))
+}
+
 fn callback_forwarding_note(
     exported: &baml_compiler2_hir_ty::package_interface::ExportedFunction,
 ) -> Option<String> {
@@ -1629,7 +1786,7 @@ fn callback_forwarding_note(
 /// inferences whose binding maps were populated from the use-site's own
 /// arena. Mirrors the structure already used by
 /// `completions.rs::find_binding_ty_for_local`.
-fn find_binding_ty_in_scopes(
+pub(crate) fn find_binding_ty_in_scopes(
     db: &dyn baml_compiler2_hir::Db,
     index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
     from_scope: baml_compiler2_hir::scope::FileScopeId,
@@ -2009,13 +2166,13 @@ pub(crate) fn type_impl_label(
     self_ty: &baml_type::Ty,
     resolved: &baml_compiler2_hir_ty::impls::ResolvedImpl<'_>,
 ) -> String {
-    let head = render_impl_head(reader, resolved.facts.interface());
+    let head = render_impl_head(reader, &resolved.facts.interface);
     if impl_is_for_type(self_ty, resolved) {
         head
     } else {
         format!(
             "{head} for {}",
-            render_impl_target(reader, resolved.facts.for_ty_pattern())
+            render_impl_target(reader, &resolved.facts.for_ty_pattern)
         )
     }
 }
@@ -2076,7 +2233,7 @@ pub(crate) fn impl_is_for_type(
     resolved: &baml_compiler2_hir_ty::impls::ResolvedImpl<'_>,
 ) -> bool {
     use baml_type::Ty;
-    match (&resolved.facts.for_ty_pattern().to_plain(), self_ty) {
+    match (&resolved.facts.for_ty_pattern.to_plain(), self_ty) {
         (Ty::Class(pattern, ..), Ty::Class(own, ..)) | (Ty::Enum(pattern), Ty::Enum(own)) => {
             pattern == own
         }
@@ -2101,7 +2258,7 @@ pub(crate) fn impl_method_row<'db>(
     use baml_compiler2_hir::{item_data::MethodOwner, loc::DeclRef};
     use baml_compiler2_hir_ty::{
         extern_loc::{exported_impl_identity, extern_function_row, impl_identity},
-        impls::{ResolvedImplFacts, impl_facts},
+        impls::impl_facts,
     };
 
     match func {
@@ -2111,7 +2268,7 @@ pub(crate) fn impl_method_row<'db>(
                 return None;
             };
             let facts = impl_facts(db, block).resolved()?;
-            let identity = impl_identity(&ResolvedImplFacts::Source { block, facts });
+            let identity = impl_identity(facts);
             let root = baml_compiler2_hir::file_package::file_package(db, block.file(db)).root;
             let name = &item_data::function_data(db, method).name;
             baml_compiler2_hir_ty::package_interface::package_interface(db, root)
@@ -2176,14 +2333,14 @@ pub(crate) fn type_impls<'db>(
         .map(|resolved| {
             let display = render_impl_row(
                 reader,
-                resolved.facts.generic_params(),
-                resolved.facts.interface(),
-                resolved.facts.for_ty_pattern(),
+                &resolved.facts.generic_params,
+                &resolved.facts.interface,
+                &resolved.facts.for_ty_pattern,
             );
             let label = type_impl_label(reader, &self_ty, &resolved);
             let associated_types = resolved
                 .facts
-                .associated_types()
+                .associated_types
                 .iter()
                 .map(|(name, ty)| {
                     (
@@ -2311,33 +2468,6 @@ mod tests {
     }
 
     #[test]
-    fn client_config_hover_only_documents_the_key_token() {
-        let key = CursorTest::new(
-            r#"client<llm> Example {
-  prov<[CURSOR]ider openai
-}"#,
-        );
-        let TypeInfo::Documentation { label, .. } = info_at(&key) else {
-            panic!("config key hovers as documentation");
-        };
-        assert!(label.contains("provider <name>"));
-
-        let value = CursorTest::new(
-            r#"client<llm> Example {
-  provider open<[CURSOR]ai
-}"#,
-        );
-        let value_info = type_at(&value.db, value.cursor.file, value.cursor.offset);
-        assert!(
-            !matches!(
-                &value_info,
-                Some(TypeInfo::Documentation { label, .. }) if label.contains("provider <name>")
-            ),
-            "the value token must not document the key, got: {value_info:?}"
-        );
-    }
-
-    #[test]
     fn schema_attribute_hover_only_documents_the_attribute_name() {
         let name = CursorTest::new(
             r#"class Example {
@@ -2368,7 +2498,7 @@ mod tests {
         let TypeInfo::Documentation { detail, .. } = info_at(&test) else {
             panic!("builtin type hovers as documentation");
         };
-        assert!(detail.contains("A 63-bit signed integer"));
+        assert!(detail.contains("A 64-bit signed integer"));
         assert!(!detail.contains("with checked arithmetic"));
     }
 
@@ -2406,7 +2536,93 @@ mod tests {
         };
         assert_eq!(
             note.as_deref(),
-            Some("Forwards whatever callback `cb` throws.")
+            Some("Forwards whatever callback `cb` throws.\n\neffects: whatever `cb` does")
+        );
+    }
+
+    #[test]
+    fn function_info_shows_inferred_effects() {
+        let test = CursorTest::new(
+            r#"function <[CURSOR]load(path: string) -> string {
+  baml.io.println(path);
+  baml.fs.read(path)
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects: FsRead, Console"));
+    }
+
+    #[test]
+    fn function_info_reads_a_call_through_call_any_as_the_function_called() {
+        let test = CursorTest::new(
+            r#"function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function <[CURSOR]xxx() -> int {
+    let tools = [read_something];
+    tools.push(() -> { baml.http.fetch("http://x") catch (e) { _ => null }; "" });
+    reflect.call_any(tools[0], {}) catch (e) { _ => null };
+    0
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects: FsRead, Net"));
+    }
+
+    #[test]
+    fn function_info_adds_holes_to_known_effects_with_plus() {
+        let test = CursorTest::new(
+            r#"function <[CURSOR]run(f: () -> int) -> int {
+  baml.io.println("x");
+  f()
+}"#,
+        );
+        let TypeInfo::Function { note, .. } = info_at(&test) else {
+            panic!("function info expected");
+        };
+        assert_eq!(
+            note.as_deref(),
+            Some(
+                "Forwards whatever callback `f` throws.\n\neffects: Console, plus whatever `f` does"
+            )
+        );
+    }
+
+    #[test]
+    fn local_info_shows_what_calling_its_value_does() {
+        let test = CursorTest::new(
+            r#"function fa() -> string { "a" }
+function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function main() -> string {
+    let fs = [fa, read_something];
+    let <[CURSOR]x = fs[0];
+    x()
+}"#,
+        );
+        let TypeInfo::LocalVar { note, .. } = info_at(&test) else {
+            panic!("local info expected");
+        };
+        assert_eq!(note.as_deref(), Some("effects when called: FsRead"));
+    }
+
+    #[test]
+    fn local_info_wraps_known_effects_in_unknown() {
+        let test = CursorTest::new(
+            r#"function read_something() -> string { baml.fs.read("x") catch (e) { _ => "" } }
+function main(tools: reflect.AnyFunction[]) -> int {
+    let <[CURSOR]my_tools: reflect.AnyFunction[] = [read_something];
+    tools.for_each((x) -> { my_tools.push(x); });
+    0
+}"#,
+        );
+        let TypeInfo::LocalVar { note, .. } = info_at(&test) else {
+            panic!("local info expected");
+        };
+        assert_eq!(
+            note.as_deref(),
+            Some("effects of functions it holds: unknown (including FsRead)")
         );
     }
 
@@ -2654,7 +2870,10 @@ class Foo<[CURSOR] {
 }"#,
         );
         let (declaration, owner, _) = symbol_parts(info_at(&test));
-        assert_eq!(declaration, "function keys(self) -> K[] throws never");
+        assert_eq!(
+            declaration,
+            "function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never"
+        );
         assert_eq!(owner.as_deref(), Some("map<K, V>"));
     }
 
@@ -2851,6 +3070,42 @@ implements Yielding for Widget {
         assert_eq!(owner.as_deref(), Some("baml.ops.Compare"));
     }
 
+    /// `>=` is a `>` token and an `=` token joined by adjacency: a cursor on
+    /// the `=` is on the operator.
+    #[test]
+    fn cursor_on_the_tail_of_a_joined_operator_hovers_the_operator() {
+        let test = CursorTest::new(
+            r#"function example(a: int, b: int) -> bool {
+    a ><[CURSOR]= b
+}"#,
+        );
+        let (declaration, owner, _) = symbol_parts(info_at(&test));
+        assert!(
+            declaration.starts_with("function ge(self"),
+            "`>=` names `Compare.ge`, got: {declaration}"
+        );
+        assert_eq!(owner.as_deref(), Some("baml.ops.Compare"));
+    }
+
+    /// The end of a file without a trailing newline belongs to its last
+    /// token: a cursor there hovers that token.
+    #[test]
+    fn cursor_at_the_end_of_the_file_hovers_the_last_token() {
+        let test = CursorTest::new(
+            r#"enum Status {
+    Active
+}
+
+let current = Status.Active<[CURSOR]"#,
+        );
+        let (declaration, owner, _) = symbol_parts(info_at(&test));
+        assert!(
+            declaration.starts_with("Active"),
+            "the variant under the cursor, got: {declaration}"
+        );
+        assert_eq!(owner.as_deref(), Some("Status"));
+    }
+
     #[test]
     fn index_operator_hovers_the_container_impl() {
         let test = CursorTest::new(
@@ -2864,6 +3119,89 @@ implements Yielding for Widget {
             "indexing dispatches Index.index, got: {declaration}"
         );
         assert_eq!(owner.as_deref(), Some("T[]"));
+    }
+
+    #[test]
+    fn tuple_slot_hovers_its_type() {
+        let test = CursorTest::new("function example(t: (int, string)) -> string { t.<[CURSOR]1 }");
+        let (declaration, owner, docstring) = symbol_parts(info_at(&test));
+        assert_eq!(declaration, "t.1: string");
+        assert_eq!(owner, None);
+        assert_eq!(docstring, None);
+    }
+
+    #[test]
+    fn tuple_slot_dot_hovers_its_type() {
+        for (source, expected) in [
+            (
+                "function f(t: (int, string)) -> string { t<[CURSOR].1 }",
+                "t.1: string",
+            ),
+            (
+                "function f(t: (int, string)?) -> string? { t<[CURSOR]?.1 }",
+                "t?.1: string | null",
+            ),
+            (
+                "function f(t: ((int, string), bool)) -> string { t.0<[CURSOR].1 }",
+                "t.0.1: string",
+            ),
+            (
+                "function f(t: ((int, string), bool)) -> string { t<[CURSOR].0.1 }",
+                "t.0: (int, string)",
+            ),
+        ] {
+            let test = CursorTest::new(source);
+            let (declaration, ..) = symbol_parts(info_at(&test));
+            assert_eq!(declaration, expected);
+        }
+    }
+
+    #[test]
+    fn chained_tuple_slots_have_independent_hover_types() {
+        let test = CursorTest::new(
+            "function example(t: ((int, string), bool)) -> string { t.0.<[CURSOR]1 }",
+        );
+        let (declaration, ..) = symbol_parts(info_at(&test));
+        assert_eq!(declaration, "t.0.1: string");
+        let test = CursorTest::new(
+            "function example(t: ((int, string), bool)) -> string { t.<[CURSOR]0.1 }",
+        );
+        let (declaration, ..) = symbol_parts(info_at(&test));
+        assert_eq!(declaration, "t.0: (int, string)");
+    }
+
+    #[test]
+    fn optional_tuple_slot_hovers_include_null() {
+        for (source, expected) in [
+            (
+                "function f(t: (int, string)) -> string { t?.<[CURSOR]1 }",
+                "t?.1: string",
+            ),
+            (
+                "function f(t: (int, string)?) -> string? { t?.<[CURSOR]1 }",
+                "t?.1: string | null",
+            ),
+            (
+                "function f(t: ((int, string), bool)?) -> string? { t?.0.<[CURSOR]1 }",
+                "t?.0.1: string | null",
+            ),
+            (
+                "function f(t: ((int, string), bool)?) -> string? { t?.<[CURSOR]0.1 }",
+                "t?.0: (int, string) | null",
+            ),
+        ] {
+            let test = CursorTest::new(source);
+            let (declaration, ..) = symbol_parts(info_at(&test));
+            assert_eq!(declaration, expected);
+        }
+    }
+
+    #[test]
+    fn tuple_slot_has_no_declaration_target() {
+        let test = CursorTest::new("function example(t: (int, string)) -> string { t.<[CURSOR]1 }");
+        assert!(
+            crate::resolve::symbol_at(&test.db, test.cursor.file, test.cursor.offset).is_none()
+        );
     }
 
     #[test]
@@ -3083,7 +3421,7 @@ function example(name: string) -> string {
         // query panicked "no entry found for key". All body reads go through
         // HIR's canonical accessors now.
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string, history: string[]) -> string {
     client: Terra
@@ -3109,7 +3447,7 @@ function helpful_turn(username: string, history: string[]) -> string {
     #[test]
     fn llm_prompt_interpolation_resolves_the_parameter() {
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string, history: string[]) -> string {
     client: Terra
@@ -3133,7 +3471,7 @@ function helpful_turn(username: string, history: string[]) -> string {
         // `ai.prompt`'s `body` callback signature, and hover reads the same
         // slot.
         let test = CursorTest::new(
-            r#"client Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
+            r#"const Terra = openai.ResponsesClient.new(model = "gpt-5.6-terra");
 
 function helpful_turn(username: string) -> string {
     client: Terra

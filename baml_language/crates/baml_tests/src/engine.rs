@@ -139,35 +139,13 @@ pub fn display_user_functions_with_options(program: &Program, show_auto_derive: 
 /// anything can display a type, and an unbound head renders as its tag
 /// (`<unresolved type #…>`).
 ///
-/// Float constants are boxed into the pool first, exactly as the engine's
-/// load path does — `resolve_function_constants` (inside the heap build)
-/// refuses a raw `ConstValue::Float`.
+/// Numeric constants with no inline `Value` encoding are boxed into the pool
+/// first, exactly as the engine's load path does — `resolve_function_constants`
+/// (inside the heap build) refuses such a raw `ConstValue::Float` or
+/// `ConstValue::Int`.
 pub fn bound_pool(program: &Program) -> bex_heap::BexHeap {
     let mut objects = program.objects.0.clone();
-    for index in 0..objects.len() {
-        let Object::Function(function) = &objects[index] else {
-            continue;
-        };
-        let floats: Vec<(usize, f64)> = function
-            .bytecode
-            .constants
-            .iter()
-            .enumerate()
-            .filter_map(|(slot, constant)| match constant {
-                bex_vm_types::ConstValue::Float(value) => Some((slot, *value)),
-                _ => None,
-            })
-            .collect();
-        for (slot, value) in floats {
-            let boxed = objects.len();
-            objects.push(Object::Float(value));
-            let Object::Function(function) = &mut objects[index] else {
-                unreachable!("the object at `index` was a function above");
-            };
-            function.bytecode.constants[slot] =
-                bex_vm_types::ConstValue::Object(bex_vm_types::ObjectIndex::from_raw(boxed));
-        }
-    }
+    bex_vm_types::types::box_compile_time_constants(&mut objects, &[]);
     let mut heap = bex_heap::BexHeap::build_unsealed_default(objects);
     heap.bind_type_heads();
     heap.assert_switch_tables_dispatch();
@@ -440,18 +418,56 @@ pub fn db_with_root(root: &Path) -> ProjectDatabase {
     db
 }
 
-/// Like `run_test` but at `OptLevel::Two` (includes MIR constant folding).
-pub async fn run_test_mir_optimized(
-    source: &str,
-    entry: &str,
-    args: IndexMap<&str, BexExternalValue>,
-) -> TestOutput {
-    run_test(source, entry, args, OptLevel::Two).await
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn newline_rules_preserve_runtime_values_after_formatting() {
+        let source = concat!(
+            include_str!("../baml_src/ns_newline_parsing/newline_parsing.baml"),
+            "\nfunction main() -> bool { verify(true) && verify(false) }\n",
+        );
+        let mut versions = vec![source.to_owned()];
+        for line_width in [40, 100] {
+            let options = baml_fmt::FormatOptions {
+                line_width,
+                ..Default::default()
+            };
+            let formatted = baml_fmt::format(source, &options).expect("format newline fixture");
+            assert_eq!(baml_fmt::format(&formatted, &options).unwrap(), formatted);
+            versions.push(formatted);
+        }
+        for source in versions {
+            let output = run_test(&source, "main", IndexMap::new(), OptLevel::One).await;
+            assert_eq!(output.result, Ok(BexExternalValue::Bool(true)), "{source}");
+        }
+    }
+
+    /// A CRLF checkout must not change string values: every line break in
+    /// source, `\r\n` or a lone `\r`, is read as `\n`; only an escaped `\r` is
+    /// a carriage return.
+    #[tokio::test]
+    async fn crlf_source_has_the_same_string_values_as_lf() {
+        let lf = concat!(
+            "function main() -> string {\n",
+            "    let quoted = \"a\nb\";\n",
+            "    let backtick = `\n",
+            "        c\n",
+            "        d\n",
+            "        `;\n",
+            "    let lone = \"lone\rcr\";\n",
+            "    `${quoted}|${backtick}|\\r|${lone}`\n",
+            "}\n",
+        );
+        let crlf = lf.replace('\n', "\r\n");
+        // A lone `\r` is a line break, like `\n`; a carriage return is `\r`.
+        let expected = Ok(BexExternalValue::String("a\nb|c\nd|\r|lone\ncr".into()));
+        for source in [lf, crlf.as_str()] {
+            let output = run_test(source, "main", IndexMap::new(), OptLevel::One).await;
+            assert_eq!(output.result, expected, "{source:?}");
+        }
+    }
 
     #[tokio::test]
     async fn source_call_omitted_default_executes_in_callee_scope() {

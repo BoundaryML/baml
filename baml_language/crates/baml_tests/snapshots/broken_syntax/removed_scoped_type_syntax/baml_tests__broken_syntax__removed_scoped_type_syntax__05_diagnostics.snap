@@ -11,6 +11,14 @@ source: crates/baml_tests/src/generated_tests.rs
     ·               ╰── body-level `type T = …` bindings were removed; write `let type T = t;` instead
     ╰────
 
+  [type] E0002
+
+  × unresolved type: T
+    ╭─[removed_scoped_type_syntax.baml:22:21]
+ 22 │     reflect.Type.of<T>()
+    ·                     ─
+    ╰────
+
   [parse] E0098
 
   × removed language feature
@@ -166,7 +174,7 @@ source: crates/baml_tests/src/generated_tests.rs
 
   [hir] E0010
 
-  × top-level `let` bindings are not supported
+  × `let type` binds a type for the rest of a block, so it is only allowed inside a body
     ╭─[removed_scoped_type_syntax.baml:75:1]
  75 │ let type TopLevel = reflect.Type.of<string>();
     · ───────────────────────┬──────────────────────

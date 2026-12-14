@@ -147,14 +147,21 @@ type inputEncoder struct {
 	encode func(*inputTransaction) (*cffi.InboundValue, error)
 }
 
-// inputTransaction owns native handles cloned while one call is encoded.
-// cleanup always attempts to release every key. The native call entry point
-// synchronously decodes arguments before returning: successfully decoded
-// handles have already been drained (so release harmlessly reports invalid),
-// while any handle after a decode failure remains in the table and is freed.
+// inputTransaction owns what one request transfers to the engine while it is
+// encoded: native handle clones (one per occurrence, including each live head
+// of a stated type) and host-key references (one per occurrence: a fresh
+// registration or a key sent again). A request that never
+// reaches the engine rolls them back. Once it does, the engine consumes every
+// transfer it carries, on success and on every failure, so the transaction is
+// committed: releasing a clone then would release the reference Go kept,
+// since an identity-bearing row clones to its own key.
 type inputTransaction struct {
-	keys          []uint64
+	keys []uint64
+	// hostValueKeys holds one entry per host-key reference the request took.
 	hostValueKeys []uint64
+	// classDepth is how many generated classes enclose the value being
+	// encoded; GeneratedClass bounds it so a cyclic Go value is refused.
+	classDepth int
 }
 
 func (transaction *inputTransaction) own(key uint64) {
@@ -165,12 +172,12 @@ func (transaction *inputTransaction) ownHostValue(key uint64) {
 	transaction.hostValueKeys = append(transaction.hostValueKeys, key)
 }
 
-// commitHostValues transfers host-value lifetime to the native runtime after
-// it has synchronously decoded an inbound payload. Native handle clones remain
-// transaction-owned and are released by rollback as before; host values are
-// instead released exactly once by the registered host-release callback.
-func (transaction *inputTransaction) commitHostValues() {
+// commit hands every transfer to the engine once it has the request. The
+// engine gives the host-key references back through the host-release
+// callback.
+func (transaction *inputTransaction) commit() {
 	if transaction != nil {
+		transaction.keys = nil
 		transaction.hostValueKeys = nil
 	}
 }
@@ -186,7 +193,7 @@ func (transaction *inputTransaction) rollback() {
 	}
 	transaction.keys = nil
 	for _, key := range transaction.hostValueKeys {
-		unregisterHostValue(key)
+		releaseHostValue(key, 1)
 	}
 	transaction.hostValueKeys = nil
 }
@@ -271,17 +278,25 @@ func Bool(value bool) Input {
 }
 
 // Type encodes a reflected BAML type value. The descriptor remains opaque to
-// callers and is validated before it crosses the ABI.
+// callers and is validated before it crosses the ABI. A type naming a runtime
+// declaration is encoded with the call, which sends a fresh reference per
+// occurrence and keeps the caller's.
 func Type(value BAMLType) Input {
-	if err := validateBAMLTypeValue(value); err != nil {
+	if err := validateBAMLTypeValue(value, typeStated); err != nil {
 		return InvalidInput("invalid BAML type value: " + err.Error())
 	}
-	if value.definition != nil {
-		return Input{value: &cffi.InboundValue{Value: &cffi.InboundValue_TyDefValue{
-			TyDefValue: proto.Clone(value.definition).(*cffi.BamlTyDef),
-		}}}
+	encode := func(transaction *inputTransaction) (*cffi.InboundValue, error) {
+		stated, err := value.stated(transaction)
+		if err != nil {
+			return nil, fmt.Errorf("invalid BAML type value: %w", err)
+		}
+		return &cffi.InboundValue{Value: &cffi.InboundValue_TyValue{TyValue: stated}}, nil
 	}
-	return Input{value: &cffi.InboundValue{Value: &cffi.InboundValue_TyValue{TyValue: value.value}}}
+	if value.transfers() {
+		return Input{deferred: &inputEncoder{encode: encode}}
+	}
+	encoded, err := encode(nil)
+	return Input{value: encoded, err: err}
 }
 
 func NullInput(_ Null) Input {
@@ -396,8 +411,9 @@ func callWithTypeArgs(ctx context.Context, function string, args map[string]Inpu
 	}
 	defer nativeReleaseFunctionCall(engineCallID)
 	defer runtime.KeepAlive(ctx)
-	options, controlTransaction, err := prepareInvocation(waitContext, engineCallID, controls)
+	options, controlTransaction, cancelTransaction, err := prepareInvocation(waitContext, engineCallID, controls)
 	defer controlTransaction.rollback()
+	defer cancelTransaction.rollback()
 	if err != nil {
 		return Value{}, err
 	}
@@ -417,11 +433,14 @@ func callWithTypeArgs(ctx context.Context, function string, args map[string]Inpu
 	}
 	defer transaction.rollback()
 	nativeCall(encoded, callbackID)
-	transaction.commitHostValues()
+	transaction.commit()
+	cancelTransaction.commit()
 
-	payload, err := waitForCallResult(waitContext, call.result)
+	payload, received, err := waitForCallResult(waitContext, call.result)
 	if err != nil {
-		pendingCalls.Delete(callbackID)
+		if !received {
+			abandonPendingCall(callbackID, call)
+		}
 		nativeCancel(engineCallID)
 		return Value{}, err
 	}
@@ -449,8 +468,9 @@ func callHandle(ctx context.Context, handleKey uint64, args map[string]Input, co
 	}
 	defer nativeReleaseFunctionCall(engineCallID)
 	defer runtime.KeepAlive(ctx)
-	options, controlTransaction, err := prepareInvocation(ctx, engineCallID, controls)
+	options, controlTransaction, cancelTransaction, err := prepareInvocation(ctx, engineCallID, controls)
 	defer controlTransaction.rollback()
+	defer cancelTransaction.rollback()
 	if err != nil {
 		return Value{}, err
 	}
@@ -469,18 +489,25 @@ func callHandle(ctx context.Context, handleKey uint64, args map[string]Input, co
 	}
 	defer transaction.rollback()
 	nativeCall(encoded, callbackID)
-	transaction.commitHostValues()
+	transaction.commit()
+	cancelTransaction.commit()
 
-	payload, err := waitForCallResult(ctx, call.result)
+	payload, received, err := waitForCallResult(ctx, call.result)
 	if err != nil {
-		pendingCalls.Delete(callbackID)
+		if !received {
+			abandonPendingCall(callbackID, call)
+		}
 		nativeCancel(engineCallID)
 		return Value{}, err
 	}
 	return decodeResult(payload)
 }
 
-func waitForCallResult(ctx context.Context, result <-chan []byte) ([]byte, error) {
+// waitForCallResult waits for a call's result or for ctx to end. received
+// reports whether the result was taken from the channel. A result taken
+// alongside a context error is released here, since the caller never decodes
+// it.
+func waitForCallResult(ctx context.Context, result <-chan []byte) (payload []byte, received bool, err error) {
 	select {
 	case payload := <-result:
 		// Cancellation is part of the public Go API contract. If the native
@@ -488,18 +515,52 @@ func waitForCallResult(ctx context.Context, result <-chan []byte) ([]byte, error
 		// error instead of nondeterministically exposing the runtime's
 		// cancellation panic envelope.
 		if err := ctx.Err(); err != nil {
-			return nil, err
+			releaseAbandonedResult(payload)
+			return nil, true, err
 		}
 		// The runtime and Go timer can observe the same deadline in different
 		// orders. Once the caller deadline has elapsed, wait for its timer to
 		// publish the exact context error instead of exposing a native panic.
 		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) && ctx.Done() != nil {
 			<-ctx.Done()
-			return nil, ctx.Err()
+			releaseAbandonedResult(payload)
+			return nil, true, ctx.Err()
 		}
-		return payload, nil
+		return payload, true, nil
 	case <-ctx.Done():
-		return nil, ctx.Err()
+		return nil, false, ctx.Err()
+	}
+}
+
+// abandonPendingCall withdraws a call whose caller stopped waiting before
+// its result arrived. If the result callback has already claimed the call,
+// it sends exactly one result, which is released here. Otherwise the callback
+// finds no pending call and releases the result itself.
+//
+// A result can hold handles to engine values and to Go host values, such as
+// a HostCallable's late error. Dropping it without releasing them pins those
+// values for the life of the process.
+func abandonPendingCall(callbackID uint32, call *pendingCall) {
+	if _, pending := pendingCalls.LoadAndDelete(callbackID); pending {
+		return
+	}
+	releaseAbandonedResult(<-call.result)
+}
+
+// releaseAbandonedResult gives back the engine references held by a result
+// that nobody will decode.
+func releaseAbandonedResult(payload []byte) {
+	result := &cffi.BamlOutboundResult{}
+	if proto.Unmarshal(payload, result) != nil {
+		return
+	}
+	switch item := result.Result.(type) {
+	case *cffi.BamlOutboundResult_Ok:
+		releaseOutboundHandles(item.Ok)
+	case *cffi.BamlOutboundResult_Error:
+		releaseOutboundHandles(item.Error.GetValue())
+	case *cffi.BamlOutboundResult_Panic:
+		releaseOutboundHandles(item.Panic.GetValue())
 	}
 }
 
@@ -575,6 +636,9 @@ func encodeCallForDispatchWithTargetAndTypeArgs(
 	for _, key := range keys {
 		input := args[key]
 		value, err := input.encodeValue(transaction)
+		if err == nil {
+			err = checkInboundDepth(value, argumentDepth)
+		}
 		if err != nil {
 			return nil, nil, fmt.Errorf("argument %q: %w", key, err)
 		}
@@ -593,17 +657,15 @@ func encodeCallForDispatchWithTargetAndTypeArgs(
 		if _, duplicate := seenTypeArgs[binding.Name]; duplicate {
 			return nil, nil, fmt.Errorf("duplicate type argument %q", binding.Name)
 		}
-		if err := validateBAMLTypeValue(binding.Type); err != nil {
+		stated, err := binding.Type.stated(transaction)
+		if err == nil {
+			err = checkTypeDepth(stated, argumentDepth)
+		}
+		if err != nil {
 			return nil, nil, fmt.Errorf("type argument %q: %w", binding.Name, err)
 		}
 		seenTypeArgs[binding.Name] = struct{}{}
-		encoded := &cffi.BamlTyArg{TypeVar: binding.Name}
-		if binding.Type.definition != nil {
-			encoded.TypeDefinition = proto.Clone(binding.Type.definition).(*cffi.BamlTyDef)
-		} else {
-			encoded.TypeValue = proto.Clone(binding.Type.value).(*cffi.BamlTy)
-		}
-		encodedTypeArgs = append(encodedTypeArgs, encoded)
+		encodedTypeArgs = append(encodedTypeArgs, &cffi.BamlTyArg{TypeVar: binding.Name, TypeValue: stated})
 	}
 
 	callArgs := &cffi.CallFunctionArgs{
@@ -652,8 +714,6 @@ func decodeResultEnvelope(result *cffi.BamlOutboundResult) (Value, error) {
 			return Value{}, errors.New("BAML returned an empty error payload")
 		}
 		failure := outboundFailure("error", item.Error.GetValue(), item.Error.GetTrace())
-		releaseOutboundHandles(item.Error.GetValue())
-		releaseOutboundOpaqueHostValues(item.Error.GetValue())
 		return Value{}, failure
 	case *cffi.BamlOutboundResult_Panic:
 		if item.Panic == nil {
@@ -661,13 +721,10 @@ func decodeResultEnvelope(result *cffi.BamlOutboundResult) (Value, error) {
 		}
 		if item.Panic.GetIsExitPanic() {
 			releaseOutboundHandles(item.Panic.GetValue())
-			releaseOutboundOpaqueHostValues(item.Panic.GetValue())
 			processExit(processExitCode(item.Panic.GetExitCode()))
 			return Value{}, errors.New("BAML process-exit handler returned unexpectedly")
 		}
 		failure := outboundFailure("panic", item.Panic.GetValue(), item.Panic.GetTrace())
-		releaseOutboundHandles(item.Panic.GetValue())
-		releaseOutboundOpaqueHostValues(item.Panic.GetValue())
 		return Value{}, failure
 	default:
 		return Value{}, errors.New("BAML returned an empty result envelope")
@@ -686,12 +743,18 @@ func processExitCode(code int64) int {
 // BamlError is the structured base payload for an ordinary BAML throw. The
 // three BEP-066 reflection channels below are distinct concrete Go errors;
 // other BAML classes remain BamlError values with their exact class identity.
+//
+// A BamlError the runtime returned owns the value the throw carried, with the
+// engine references it transferred, until the error is collected: a callback
+// that returns the error (or, when its Go surface returns no error, panics
+// with it) throws that same value on.
 type BamlError struct {
 	Kind      string
 	ClassName string
 	Message   string
 	Trace     []string
 	Value     any
+	payload   *errorPayload
 }
 
 func (failure *BamlError) Error() string { return renderBamlError(failure) }
@@ -709,14 +772,6 @@ type CompilationError struct {
 
 func (failure *CompilationError) Error() string { return renderBamlError(&failure.BamlError) }
 
-type EvaluationError struct{ BamlError }
-
-func (failure *EvaluationError) Error() string { return renderBamlError(&failure.BamlError) }
-
-type SessionBusy struct{ BamlError }
-
-func (failure *SessionBusy) Error() string { return renderBamlError(&failure.BamlError) }
-
 // NotFound is a reflection lookup by name that found nothing.
 type NotFound struct{ BamlError }
 
@@ -727,18 +782,16 @@ func outboundFailure(kind string, value *cffi.BamlOutboundValue, trace []string)
 	if className == "" {
 		className = "baml." + kind
 	}
-	decoded, _ := decodeDynamicValue(Value{value: value}, "error", 0)
+	owner := ownOutboundHandles(value)
+	decoded, _ := decodeDynamicValue(Value{value: value, owner: owner}, "error", 0)
 	base := BamlError{
 		Kind: kind, ClassName: className, Message: message,
 		Trace: append([]string(nil), trace...), Value: decoded,
+		payload: &errorPayload{value: value, owner: owner},
 	}
 	switch className {
 	case "reflect.errors.CompilationError":
 		return &CompilationError{BamlError: base, Diagnostics: decodeDiagnostics(decoded)}
-	case "reflect.errors.EvaluationError":
-		return &EvaluationError{BamlError: base}
-	case "reflect.errors.SessionBusy":
-		return &SessionBusy{BamlError: base}
 	case "reflect.errors.NotFound":
 		return &NotFound{BamlError: base}
 	default:

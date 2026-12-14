@@ -80,20 +80,13 @@ class PromptMessage {
 /// The rendered, provider-neutral prompt passed to clients. Roles split the
 /// prompt into messages and media remains structural until a provider lowers
 /// it to its wire format.
-class Prompt {
-    _data: $rust_type,
-
+rust class Prompt {
     /// Render the prompt as readable text. Message roles are emitted as headers.
-    //baml:vm
-    function text(self) -> string throws never {
-        $rust_function
-    }
+    rust function text(self) -> string throws never
 
     /// Return the ordered chat messages used by provider request builders.
-    //baml:mut_vm
-    function messages(self) -> PromptMessage[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function messages(self) -> PromptMessage[] throws never
 
     implements baml.ToString {
         function to_string(self) -> string throws never {
@@ -117,10 +110,10 @@ function prompt(
         let tagged = body(root.internal.make_role, ctx) catch_all (e) {
             _ => {
                 throw root.errors.PromptRenderError {
-                message: "prompt template rendering threw",
-                cause: e,
-            }
-            }
+                    message: "prompt template rendering threw",
+                    cause: e,
+                };
+            },
         };
         root.internal.assemble_prompt(tagged.parts, tagged.values)
     };
@@ -164,14 +157,12 @@ class FunctionSpec<Out> {
     /// the model. `client` overrides the spec's default; null uses the default.
     function build_request(self, client: Client? = null) -> baml.http.Request {
         let selected = client ?? self.default_client;
-        selected.render(
-            ModelTurnInput {
-                prompt: self.prompt_template,
-                journal: Journal.new(self),
-                toolbox: self.tools(),
-                output_type: self.output_type(),
-            },
-        )
+        selected.render(ModelTurnInput {
+            prompt: self.prompt_template,
+            journal: Journal.new(self),
+            toolbox: self.tools(),
+            output_type: self.output_type(),
+        })
     }
 
     function target(self) -> reflect.AnyFunction {
@@ -193,7 +184,7 @@ class FunctionSpec<Out> {
     }
 
     function prompt(self) -> Prompt {
-        self.prompt_template(root.internal.build_output_format(self.output_type()))
+        (self.prompt_template)(root.internal.build_output_format(self.output_type()))
     }
 
     function tools(self) -> root.tools.Toolbox {
@@ -203,9 +194,4 @@ class FunctionSpec<Out> {
     function requested_model(self) -> string {
         self.default_client.requested_model()
     }
-
-    // NOTE: `client` is a keyword, so the default client is read as the
-    // `default_client` field rather than a `client()` getter. Holding an
-    // eager value is safe because client construction is pure — credentials
-    // resolve from the environment at request time, never in `new()`.
 }

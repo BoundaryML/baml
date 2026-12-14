@@ -1,0 +1,11 @@
+---
+source: crates/baml_tests/src/generated_tests.rs
+---
+=== COMPILER2 DIAGNOSTICS ===
+  [type] E0002
+
+  × unresolved type: baml.Hash
+    ╭─[map_keys.baml:17:28]
+ 17 │ function hash_of<T extends baml.Hash>(x: T) -> int {
+    ·                            ─────────
+    ╰────

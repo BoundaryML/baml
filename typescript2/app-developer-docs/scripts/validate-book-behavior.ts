@@ -11,6 +11,10 @@ import { parseOperatorArguments } from './operator-arguments';
 
 const args = parseOperatorArguments(process.argv.slice(2), ['baml-bin'], []);
 const binary = args.values.get('baml-bin') ?? process.env.BAML_BINARY ?? 'baml';
+const testHelp = await runBamlProcess(binary, ['test', '--help']);
+assert.equal(testHelp.exitCode, 0, testHelp.output);
+// Every example must run even when the checkout has no source changes.
+const fullSuiteArgs = /^\s+--all\b/m.test(testHelp.output) ? ['--all'] : [];
 const projects = await discoverProjectSnippets();
 let tests = 0;
 for (const project of projects) {
@@ -20,10 +24,10 @@ for (const project of projects) {
   const result = await runBamlProcess(binary, [
     '--color',
     'never',
-    '--no-progress',
-    '--project',
+    '--project-dir',
     project.absolutePath,
     'test',
+    ...fullSuiteArgs,
   ]);
   assert.equal(result.exitCode, 0, `${project.id}\n${result.output}`);
   const summary = /Finished (\d+) passed, 0 failed, (\d+) total/.exec(
@@ -70,11 +74,12 @@ for (const [name, expected] of signatures) {
     `Displayed signature for ${name} differs from the checked contract`,
   );
   const result = await runBamlProcess(binary, [
-    '--project',
+    '--project-dir',
     resolve(errors.absolutePath),
     'describe',
     name,
-    '--json',
+    '--output-format',
+    'json',
   ]);
   assert.equal(result.exitCode, 0, result.output);
   assert.equal(

@@ -32,7 +32,7 @@ function consumer_of(view: reflect.Package) -> reflect.Package {
 test "a key may name a declaration an earlier key reached" {
     let types = person_and_address();
     let view = empty_base().with_types({ "Person": types[0], "Address": types[1] });
-    assert.equal(view.classes().keys().join("|"), "root.Person|root.Address");
+    assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address");
     let same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
@@ -40,7 +40,7 @@ test "a key may name a declaration an earlier key reached" {
 test "a key may name a declaration a later key reaches" {
     let types = person_and_address();
     let view = empty_base().with_types({ "Address": types[1], "Person": types[0] });
-    assert.equal(view.classes().keys().join("|"), "root.Address|root.Person");
+    assert.equal(view.classes().keys().collect().join("|"), "root.Address|root.Person");
     let same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
@@ -48,7 +48,7 @@ test "a key may name a declaration a later key reaches" {
 test "the reaching key alone exports both" {
     let types = person_and_address();
     let view = empty_base().with_types({ "Person": types[0] });
-    assert.equal(view.classes().keys().join("|"), "root.Person|root.Address");
+    assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address");
     let same = consumer_of(view).get_function<() -> bool>("root.same");
     assert.is_true(same())
 }
@@ -100,5 +100,5 @@ test "a key is refused for a name the base exports in either order" {
     // Reaching it is no restatement: `Person` alone mounts over the base,
     // and adds only itself.
     let view = base.with_types({ "Person": types[0] });
-    assert.equal(view.classes().keys().join("|"), "root.Person|root.Address")
+    assert.equal(view.classes().keys().collect().join("|"), "root.Person|root.Address")
 }

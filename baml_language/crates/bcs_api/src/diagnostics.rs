@@ -16,7 +16,8 @@ pub enum Operation {
     Ingest,
     Query,
     Authentication,
-    MintBuildToken,
+    /// Managing cloud resources through the control plane.
+    Management,
 }
 impl Operation {
     fn description(self) -> &'static str {
@@ -24,7 +25,7 @@ impl Operation {
             Self::Ingest => "cloud telemetry ingestion",
             Self::Query => "the cloud query",
             Self::Authentication => "the authentication request",
-            Self::MintBuildToken => "telemetry credential minting",
+            Self::Management => "the cloud request",
         }
     }
 }
@@ -34,7 +35,7 @@ pub enum Outcome {
     ExecutionCancelled,
     QueryFailed,
     AuthenticationFailed,
-    ArtifactBuildFailed,
+    CloudCommandFailed,
     TelemetryDisabled,
 }
 impl fmt::Display for Outcome {
@@ -43,7 +44,7 @@ impl fmt::Display for Outcome {
             Self::ExecutionCancelled => "Execution cancelled.",
             Self::QueryFailed => "Query failed.",
             Self::AuthenticationFailed => "Authentication command failed.",
-            Self::ArtifactBuildFailed => "Artifact build failed.",
+            Self::CloudCommandFailed => "Cloud command failed.",
             Self::TelemetryDisabled => "Cloud telemetry disabled. Program execution continues.",
         })
     }
@@ -122,9 +123,6 @@ impl FailureKind {
             Error::Url(_) => {
                 Self::InvalidConfiguration("Boundary API URL must be a valid absolute URL")
             }
-            Error::Environment(_) => {
-                Self::InvalidConfiguration("Boundary environment variables could not be read")
-            }
             Error::EndpointMismatch => Self::InvalidConfiguration(
                 "The credential belongs to a different Boundary endpoint",
             ),
@@ -201,7 +199,7 @@ impl Context {
             let session = self
                 .endpoint
                 .as_ref()
-                .map(|endpoint| crate::Store::new(endpoint).and_then(|store| store.read()));
+                .map(|endpoint| crate::store(endpoint).read());
             match session {
                 Some(Ok(Some(_))) => SavedLogin::Exists,
                 Some(Ok(None)) => SavedLogin::Missing,
@@ -238,7 +236,11 @@ impl Diagnostic {
         self
     }
 
+    /// The API key variable to suggest, if this operation accepts an API key at all.
     fn api_key_name(&self) -> Option<&str> {
+        if self.context.operation == Operation::Management {
+            return None;
+        }
         match &self.recording_override {
             RecordingOverride::Artifact { api_key, .. } => api_key.as_deref(),
             _ => Some("BOUNDARY_API_KEY"),
@@ -248,7 +250,7 @@ impl Diagnostic {
         if self.context.source == CredentialSource::Embedded {
             writeln!(
                 f,
-                "    • Ask the publisher to rebuild with `--embed-telemetry` and an active ingestion credential."
+                "    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`."
             )?;
             if let RecordingOverride::Artifact {
                 project: Some(project),
@@ -258,7 +260,7 @@ impl Diagnostic {
             {
                 writeln!(
                     f,
-                    "    • Set {key} to your own Boundary API key, or run `baml auth login` and set {project}=org_handle/project_name."
+                    "    • Set {key} to your own Boundary API key, or run `baml cloud auth login` and set {project}=org_handle/project_name."
                 )?;
             }
             return Ok(());
@@ -273,16 +275,16 @@ impl Diagnostic {
                         writeln!(f, "    • Unset {key} to use your saved Boundary login.")
                     }
                     SavedLogin::Missing => {
-                        writeln!(f, "    • Unset {key}, then run `baml auth login`.")
+                        writeln!(f, "    • Unset {key}, then run `baml cloud auth login`.")
                     }
                     SavedLogin::Unreadable => writeln!(
                         f,
-                        "    • Your saved login could not be read. Unset {key}, then run `baml auth login` to restore user authentication."
+                        "    • Your saved login could not be read. Unset {key}, then run `baml cloud auth login` to restore user authentication."
                     ),
                 }
             }
             CredentialSource::SavedLogin => {
-                writeln!(f, "    • Run `baml auth login` again.")?;
+                writeln!(f, "    • Run `baml cloud auth login` again.")?;
                 if let Some(key) = key {
                     writeln!(f, "    • Set {key} to a valid API key.")?;
                 }
@@ -398,7 +400,7 @@ impl fmt::Display for Diagnostic {
                 match operation {
                     Operation::Query => writeln!(
                         f,
-                        "    • Select an environment with --environment <name> and, when needed, --project <org/project>."
+                        "    • Select an environment with --env <name> and, when needed, --project <org/project>."
                     ),
                     Operation::Ingest => {
                         if let RecordingOverride::Artifact {
@@ -422,7 +424,7 @@ impl fmt::Display for Diagnostic {
                             )
                         }
                     }
-                    Operation::Authentication | Operation::MintBuildToken => {
+                    Operation::Authentication | Operation::Management => {
                         writeln!(f, "    • Check the requested project and environment.")
                     }
                 }?;
@@ -437,7 +439,7 @@ impl fmt::Display for Diagnostic {
             | FailureKind::LoginExpired
             | FailureKind::LoginDenied => writeln!(
                 f,
-                "    • Run `baml auth login` again and approve the new code in your browser."
+                "    • Run `baml cloud auth login` again and approve the new code in your browser."
             )?,
             FailureKind::PermissionDenied => {
                 if self.context.source == CredentialSource::Embedded {
@@ -447,10 +449,14 @@ impl fmt::Display for Diagnostic {
                         f,
                         "    • Ask your Boundary administrator to check authentication access for this deployment."
                     )?;
+                } else if operation == Operation::Management {
+                    writeln!(
+                        f,
+                        "    • Ask an administrator of the organization for access, or select another organization with --org."
+                    )?;
                 } else {
                     let permission = match operation {
                         Operation::Ingest => "ingestion",
-                        Operation::MintBuildToken => "minting (or project administrator access)",
                         _ => "query",
                     };
                     writeln!(
@@ -460,7 +466,7 @@ impl fmt::Display for Diagnostic {
                 }
             }
             FailureKind::MissingCredentials => {
-                writeln!(f, "    • Run `baml auth login`.")?;
+                writeln!(f, "    • Run `baml cloud auth login`.")?;
                 if let Some(key) = self.api_key_name() {
                     writeln!(f, "    • Set {key} to a valid API key.")?;
                 }
@@ -470,6 +476,11 @@ impl fmt::Display for Diagnostic {
                     f,
                     "    • Fix BOUNDARY_API_URL or boundary.api_url in baml.toml."
                 )?;
+            }
+            FailureKind::InvalidConfiguration(reason)
+                if reason.starts_with("Boundary services URL") =>
+            {
+                writeln!(f, "    • Set BOUNDARY_CLOUD_SERVICES_URL.")?;
             }
             FailureKind::InvalidConfiguration(_) => writeln!(
                 f,
@@ -493,7 +504,7 @@ impl fmt::Display for Diagnostic {
             FailureKind::InvalidStoredLogin => {
                 writeln!(
                     f,
-                    "    • Remove the invalid saved login: run `baml auth logout`, then `baml auth login`."
+                    "    • Remove the invalid saved login: run `baml cloud auth logout`, then `baml cloud auth login`."
                 )?;
                 if let Some(key) = self.api_key_name() {
                     writeln!(f, "    • Set {key} to a valid API key.")?;
@@ -537,9 +548,9 @@ impl fmt::Display for Diagnostic {
             }
             Operation::Query => writeln!(
                 f,
-                "    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local."
+                "    • Query local recordings: run `baml local recordings query`."
             )?,
-            Operation::Authentication | Operation::MintBuildToken => {}
+            Operation::Authentication | Operation::Management => {}
         }
         write!(f, "\n  {}", self.outcome)
     }
@@ -572,9 +583,9 @@ mod tests {
                 r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
             );
@@ -592,9 +603,9 @@ mod tests {
   Endpoint: https://proxy.example.test/boundary
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
         );
@@ -608,7 +619,7 @@ mod tests {
                 r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
 
@@ -619,7 +630,7 @@ mod tests {
                 r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
     • Disable recording: rerun with ACME_TELEMETRY=off.
@@ -658,7 +669,7 @@ mod tests {
 
   To continue, choose one:
     • Replace BOUNDARY_API_KEY with a valid API key.
-    • Unset BOUNDARY_API_KEY, then run `baml auth login`.
+    • Unset BOUNDARY_API_KEY, then run `baml cloud auth login`.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
     • Disable recording: rerun with BAML_TELEMETRY=off.
 
@@ -670,7 +681,7 @@ mod tests {
 
   To continue, choose one:
     • Replace BOUNDARY_API_KEY with a valid API key.
-    • Your saved login could not be read. Unset BOUNDARY_API_KEY, then run `baml auth login` to restore user authentication.
+    • Your saved login could not be read. Unset BOUNDARY_API_KEY, then run `baml cloud auth login` to restore user authentication.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
     • Disable recording: rerun with BAML_TELEMETRY=off.
 
@@ -701,7 +712,7 @@ mod tests {
             r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
     • Record locally: rerun with BOUNDARY_API_KEY=local.
     • Disable recording: rerun with BAML_TELEMETRY=off.
@@ -720,8 +731,8 @@ mod tests {
   Select an environment: this credential can query multiple environments.
 
   To continue, choose one:
-    • Select an environment with --environment <name> and, when needed, --project <org/project>.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Select an environment with --env <name> and, when needed, --project <org/project>.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -731,8 +742,8 @@ mod tests {
   Code: ENVIRONMENT_REQUIRED
 
   To continue, choose one:
-    • Select an environment with --environment <name> and, when needed, --project <org/project>.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Select an environment with --env <name> and, when needed, --project <org/project>.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -803,9 +814,9 @@ mod tests {
             r#"Boundary rejected your saved login (401).
 
   To continue, choose one:
-    • Run `baml auth login` again.
+    • Run `baml cloud auth login` again.
     • Set BOUNDARY_API_KEY to a valid API key.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
         );
@@ -818,7 +829,7 @@ mod tests {
 
   To continue, choose one:
     • Use a credential with query permission for the selected project and environment.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
         );
@@ -834,7 +845,7 @@ mod tests {
 
   To continue, choose one:
     • Check the command inputs and requested project/environment.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -844,7 +855,7 @@ mod tests {
 
   To continue, choose one:
     • Use a credential with query permission for the selected project and environment.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -854,7 +865,7 @@ mod tests {
 
   To continue, choose one:
     • Check the endpoint and requested project/environment, then retry.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -864,7 +875,7 @@ mod tests {
 
   To continue, choose one:
     • Retry the command after Boundary becomes available.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -874,7 +885,7 @@ mod tests {
 
   To continue, choose one:
     • Retry the command after Boundary becomes available.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#,
             ),
@@ -905,7 +916,7 @@ mod tests {
 
   To continue, choose one:
     • Check the endpoint and network connection, then retry the command.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
         );
@@ -920,62 +931,104 @@ mod tests {
 
   To continue, choose one:
     • Check that the endpoint is a Boundary API compatible with this BAML client.
-    • Query local recordings: rerun with BOUNDARY_API_KEY=local or --local.
+    • Query local recordings: run `baml local recordings query`.
 
   Query failed."#
         );
     }
 
+    /// What reading the saved login fails with in a home of its own that `arrange` prepares,
+    /// and the credential file the failure names.
+    fn failed_read(arrange: impl FnOnce(&std::path::Path, &crate::Store)) -> (Error, String) {
+        let home = tempfile::tempdir().unwrap();
+        let endpoint = crate::Endpoint::parse("https://api.prod.bcs.boundaryml.com").unwrap();
+        let store = crate::Store::in_home(&endpoint, home.path());
+        arrange(home.path(), &store);
+        let error = store.read().unwrap_err();
+        let location = match &error {
+            Error::Storage { location, .. } | Error::InvalidStoredLogin { location } => {
+                location.to_string()
+            }
+            other => panic!("reading the saved login failed with {other:?}"),
+        };
+        (error, location)
+    }
+
     #[test]
     fn auth_storage_and_login_failures_get_auth_specific_recovery() {
         let context = context(Operation::Authentication, CredentialSource::Configured);
+        // A file where the cache directory should be.
+        let (blocked, blocked_at) = failed_read(|home, _| {
+            std::fs::create_dir(home.join("login")).unwrap();
+            std::fs::write(home.join("login/cache"), b"").unwrap();
+        });
+        // A saved login, then whatever is not one in its place. Its lock file may sit beside it,
+        // as on Windows.
+        let (invalid, invalid_at) = failed_read(|home, store| {
+            store
+                .write(&crate::StoredSession {
+                    refresh_token: crate::Secret::new("bdry_session_test".into()),
+                    caller: crate::Caller {
+                        user_id: "test-user".into(),
+                        email: "test@example.invalid".into(),
+                    },
+                })
+                .unwrap();
+            let [saved] = std::fs::read_dir(home.join("login/cache"))
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|path| {
+                    path.extension()
+                        .is_some_and(|extension| extension == "json")
+                })
+                .collect::<Vec<_>>()
+                .try_into()
+                .unwrap();
+            std::fs::write(saved, b"not a login").unwrap();
+        });
         for (error, expected) in [
             (
                 Error::LoginDenied,
                 r#"Login was denied in the browser.
 
   To continue, choose one:
-    • Run `baml auth login` again and approve the new code in your browser.
+    • Run `baml cloud auth login` again and approve the new code in your browser.
 
-  Authentication command failed."#,
+  Authentication command failed."#
+                    .to_owned(),
             ),
             (
                 Error::LoginExpired,
                 r#"Login code expired.
 
   To continue, choose one:
-    • Run `baml auth login` again and approve the new code in your browser.
+    • Run `baml cloud auth login` again and approve the new code in your browser.
 
-  Authentication command failed."#,
+  Authentication command failed."#
+                    .to_owned(),
             ),
             (
-                Error::Storage {
-                    operation: "read",
-                    location: crate::auth::CredentialStoreLocation {
-                        path: "test-home/login/cache/endpoint.json".into(),
-                    },
-                    source: std::io::Error::from(std::io::ErrorKind::PermissionDenied),
-                },
-                r#"Boundary could not access the local credential file at test-home/login/cache/endpoint.json.
+                blocked,
+                format!(
+                    r#"Boundary could not access the local credential file at {blocked_at}.
 
   To continue, choose one:
     • Check permissions for this file and its parent directory.
 
-  Authentication command failed."#,
+  Authentication command failed."#
+                ),
             ),
             (
-                Error::InvalidStoredLogin {
-                    location: crate::auth::CredentialStoreLocation {
-                        path: "test-home/login/cache/endpoint.json".into(),
-                    },
-                },
-                r#"The saved Boundary login in the local credential file at test-home/login/cache/endpoint.json is invalid.
+                invalid,
+                format!(
+                    r#"The saved Boundary login in the local credential file at {invalid_at} is invalid.
 
   To continue, choose one:
-    • Remove the invalid saved login: run `baml auth logout`, then `baml auth login`.
+    • Remove the invalid saved login: run `baml cloud auth logout`, then `baml cloud auth login`.
     • Set BOUNDARY_API_KEY to a valid API key.
 
-  Authentication command failed."#,
+  Authentication command failed."#
+                ),
             ),
         ] {
             let report = context.report(error, Outcome::AuthenticationFailed);
@@ -1007,7 +1060,7 @@ mod artifact_diagnostics_tests {
             r#"Boundary rejected the embedded telemetry credential (401).
 
   To continue, choose one:
-    • Ask the publisher to rebuild with `--embed-telemetry` and an active ingestion credential.
+    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`.
 
   Execution cancelled."#
         );
@@ -1031,8 +1084,8 @@ mod artifact_diagnostics_tests {
             r#"Boundary denied cloud telemetry ingestion (HTTP 403).
 
   To continue, choose one:
-    • Ask the publisher to rebuild with `--embed-telemetry` and an active ingestion credential.
-    • Set ACME_KEY to your own Boundary API key, or run `baml auth login` and set ACME_PROJECT=org_handle/project_name.
+    • Ask the publisher to set an active key in the environment variable named in baml.toml and rebuild with `--embed-telemetry`.
+    • Set ACME_KEY to your own Boundary API key, or run `baml cloud auth login` and set ACME_PROJECT=org_handle/project_name.
     • Record locally: rerun with ACME_KEY=local.
     • Disable recording: rerun with ACME_TELEMETRY=off.
 

@@ -153,7 +153,7 @@ struct InstalledRegistry {
     generation: u64,
     collection_epoch: u64,
     /// `Some` when the project has tests; `None` when collection completed
-    /// and found none (`$init_test` absent). Distinguished from "not yet
+    /// and produced no registry. Distinguished from "not yet
     /// collected", which is `RuntimeState::registry == None`.
     handle: Option<Handle>,
     /// Serializes expansion mutations: the registry heap object has exactly
@@ -611,7 +611,7 @@ mod tests {
             ))
             .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
         let program = db
-            .get_bytecode_unchecked(package)
+            .get_bytecode(package)
             .unwrap_or_else(|e| unreachable!("empty workspace emits: {e}"));
         construct_engine_candidate(
             program,

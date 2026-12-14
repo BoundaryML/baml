@@ -2,16 +2,14 @@
 //!
 //! Each sub-module implements one or more generated traits:
 //!
-//! - `array` — `BamlClassArray` (length, push, at, concat, ...)
+//! - `array` — `BamlClassArray` (push, concat, slice, ...)
 //! - `crypto` — `BamlClassCrypto{Aes128,Aes256}GcmSiv` (AEAD seal/open)
 //! - `float` — `BamlClassFloat` (predicates, rounding, math, trig, ...)
 //! - `int` — `BamlClassInt` (abs, min, max, clamp, bit ops, ...)
 //! - `string` — `BamlClassString` (length, trim, split, ...)
-//! - `map` — `BamlClassMap` (length, has, keys, values, ...)
+//! - `map` — `BamlClassMap` (has, get, set, delete, ...)
 //! - `media` — `BamlClassMedia{Pdf,Audio,Video,Image}` + `BamlNamespaceMedia`
-//! - `ops` — `BamlClassOps*` (`Equals`/`Compare` for primitives + containers)
-//! - `ops_math` — `BamlClassOps*` (`Add`/`Subtract`/`Multiply`/`Divide`/
-//!   `Remainder`/`Negate` for the numeric primitives)
+//! - `ops` — `BamlClassOps*` (`Equals` for `uint8array` + operator dispatch drivers)
 //! - `regex` — `BamlClassRegexRegex` + `BamlNamespaceRegex` (pattern
 //!   compilation, matching, splitting, template replacement)
 //! - `root` — `BamlPackageBaml` (`deep_copy`, the numeric-array
@@ -36,24 +34,25 @@ mod hashing;
 mod int;
 pub mod json;
 mod map;
-mod media;
+pub mod media;
 mod ops;
-mod ops_bitwise;
-mod ops_math;
+pub(crate) use ops::{EnumEqualsMemo, equals_without_driver};
 mod prompt;
 mod random;
 mod regex;
 pub(crate) mod resolve;
 pub(crate) use resolve::ImplResolver;
 pub(crate) mod root;
-mod sap;
+pub(crate) mod sap;
 mod spawn;
 pub use spawn::{
-    SpawnLaunch, alloc_projected_cancel_token, cancel_token_members, plan_body,
-    projected_cancel_token_data, spawn_launch,
+    SpawnLaunch, alloc_projected_cancel_token, cancel_token_members, plan_body, spawn_launch,
 };
 mod stack_trace;
 mod string;
+mod sync;
+pub use sync::MonitorRoot;
+pub(crate) use sync::TaskMonitors;
 mod sys;
 mod time;
 mod toml;
@@ -61,18 +60,16 @@ mod uint8array;
 mod unknown_error;
 mod yaml;
 
-use std::collections::HashMap;
-
 use bex_heap::TlabHolder;
 use bex_vm_types::{
-    ArrayReadGuard, HeapPtr, MapReadGuard,
-    types::{Instance, Object, Type, Value},
+    ArrayReadGuard, HeapPtr, MapReadGuard, RootHaver, RootVisitor,
+    types::{InstanceRef, Object, Type, Value},
 };
 use indexmap::IndexMap;
 
 use crate::{
     BexVm,
-    errors::{VmBamlError, VmInternalError, VmRustFnError},
+    errors::{VmInternalError, VmRustFnError},
 };
 
 /// Result type for native functions.
@@ -94,13 +91,20 @@ pub enum NativeCallResult {
     ///
     /// `type_args` carries explicit BEP-039 type arguments to seed the callee's
     /// frame.  This is the native counterpart of the `Call` instruction's
-    /// type-arg channel — required so native helpers like `baml.json.from_json`
+    /// type-arg channel — required so native helpers like `baml.json.to`
     /// can dispatch a generic class' `from_json` (e.g. `Box<Secret>.from_json`)
     /// with the right `T` substitution.  Pass `vec![]` for non-generic callees.
     YieldToCall {
         callee: HeapPtr,
         args: Vec<Value>,
         type_args: Vec<bex_vm_types::RealizedTy>,
+        continuation: Box<dyn Continuation>,
+    },
+    /// Park the VM in `state` (e.g. `VmExecState::AwaitAny` or
+    /// `VmExecState::Checkpoint`), resuming by calling `continuation` with
+    /// `Value::NULL` once the engine resumes the VM.
+    Park {
+        state: crate::VmExecState,
         continuation: Box<dyn Continuation>,
     },
 }
@@ -118,17 +122,11 @@ impl From<VmInternalError> for NativeCallResult {
 }
 
 /// A continuation that resumes a native function after a bytecode callback returns.
-/// Must expose GC roots so the compacting collector can find and forward `HeapPtr`
-/// values captured by the continuation.
-pub trait Continuation: Send {
+/// It holds heap pointers across that yield, so it is a [`RootHaver`]: the
+/// compacting collector scans and repoints them like any other root.
+pub trait Continuation: RootHaver {
     /// Invoke the continuation with the callback's return value.
     fn call(self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult;
-
-    /// Return all `HeapPtr` values held by this continuation (for GC root scanning).
-    fn gc_roots(&self) -> Vec<HeapPtr>;
-
-    /// Update all `HeapPtr` values after GC moves objects (forwarding).
-    fn apply_forwarding(&mut self, forwarding: &HashMap<HeapPtr, HeapPtr>);
 }
 
 pub(super) fn chain(
@@ -153,6 +151,16 @@ pub(super) fn chain(
                 next,
             }),
         },
+        NativeCallResult::Park {
+            state,
+            continuation,
+        } => NativeCallResult::Park {
+            state,
+            continuation: Box::new(ChainedContinuation {
+                inner: continuation,
+                next,
+            }),
+        },
     }
 }
 
@@ -161,21 +169,18 @@ struct ChainedContinuation {
     next: Box<dyn Continuation>,
 }
 
+impl RootHaver for ChainedContinuation {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self { inner, next } = self;
+        inner.visit_roots(visitor);
+        next.visit_roots(visitor);
+    }
+}
+
 impl Continuation for ChainedContinuation {
     fn call(self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
         let result = self.inner.call(vm, value);
         chain(vm, result, self.next)
-    }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        let mut roots = self.inner.gc_roots();
-        roots.extend(self.next.gc_roots());
-        roots
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &HashMap<HeapPtr, HeapPtr>) {
-        self.inner.apply_forwarding(forwarding);
-        self.next.apply_forwarding(forwarding);
     }
 }
 
@@ -184,14 +189,14 @@ impl Continuation for ChainedContinuation {
 /// only job is to dispatch one call and surface its value.
 pub(crate) struct PassThroughContinuation;
 
+impl RootHaver for PassThroughContinuation {
+    fn visit_roots(&mut self, _visitor: &mut dyn RootVisitor) {}
+}
+
 impl Continuation for PassThroughContinuation {
     fn call(self: Box<Self>, _vm: &mut BexVm, value: Value) -> NativeCallResult {
         NativeCallResult::Done(value)
     }
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        Vec::new()
-    }
-    fn apply_forwarding(&mut self, _forwarding: &HashMap<HeapPtr, HeapPtr>) {}
 }
 
 /// A typed view of an array receiver: its declared element type alongside the
@@ -327,8 +332,9 @@ pub(super) fn shim_rule_method(
 }
 
 /// Bind a [`shim_rule_method`] resolution to its receiver: the curried frame
-/// is the rule's realized method frame — exact, not the receiver-derived
-/// approximation `bound_method_curried_type_args` gives a `MakeBoundMethod`.
+/// is the rule's realized method frame, which a blanket impl or an adopted
+/// default can make different from the receiver's own type arguments that
+/// `receiver_type_args` gives a `MakeBoundMethod`.
 fn rule_bound_method(vm: &mut BexVm, v: Value, resolved: ShimRuleMethod) -> HeapPtr {
     vm.alloc_bound_method(bex_vm_types::BoundMethod {
         function: resolved.callee,
@@ -388,10 +394,6 @@ type NativeResolver = fn(&str) -> Option<NativeFunction>;
 const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
     ("baml.", PackageBamlImpl::get_native_fn),
     (
-        "testing.",
-        <crate::package_testing::PackageTestingImpl as crate::package_testing::BamlPackageTesting>::get_native_fn,
-    ),
-    (
         "ai.",
         <crate::package_ai::PackageAiImpl as crate::package_ai::BamlPackageAi>::get_native_fn,
     ),
@@ -408,10 +410,10 @@ const VM_NATIVE_PACKAGES: &[(&str, NativeResolver)] = &[
 /// Resolves native function pointers for `NativeUnresolved` functions at load.
 ///
 /// Dispatch keys on the function's `native_key` (minted by emit for every
-/// `$rust_function` body), never its display name. Two shapes fail HERE, at
+/// `rust function` body), never its display name. Two shapes fail HERE, at
 /// load, rather than at first call: an unkeyed native body (no key can ever
 /// resolve it) and a VM-owned key with no native behind it (the package's
-/// generated trait requires an implementation for every `$rust_function` it
+/// generated trait requires an implementation for every `rust function` it
 /// declares). Keyed functions from other stdlib packages (`assert.*`, …)
 /// stay `NativeUnresolved` for a future implementation to
 /// wire up, and fail only if actually called.
@@ -423,7 +425,7 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 bex_vm_types::FunctionKind::SysOp(op) => bex_vm_types::FunctionKind::SysOp(op),
                 bex_vm_types::FunctionKind::NativeUnresolved => {
                     // Dispatch through the dedicated `native_key` (minted by
-                    // emit for `$rust_function` bodies), never the display
+                    // emit for `rust function` bodies), never the display
                     // name. Every `NativeUnresolved` function IS such a body,
                     // and emit keys every one — an UNKEYED body can never
                     // resolve, so it fails here at load instead of crashing
@@ -442,13 +444,14 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                         .map(|(_, resolve)| resolve);
                     match owner {
                         Some(resolve) => match resolve(key) {
-                            Some(native_function) => {
-                                bex_vm_types::FunctionKind::Native(native_function as *const ())
-                            }
+                            Some(native_function) => bex_vm_types::FunctionKind::Native(
+                                native_function as *const (),
+                                resolve(&format!("{key}$local")).map(|local| local as *const ()),
+                            ),
                             // A VM-owned key with no native is a build error,
                             // not a deferral: the package's generated trait
                             // requires an implementation for every
-                            // `$rust_function` it declares. Report the KEY —
+                            // `rust function` it declares. Report the KEY —
                             // it is what the generated dispatch matched on.
                             None => {
                                 return Err(VmInternalError::MissingNativeFunction {
@@ -459,7 +462,9 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                         None => bex_vm_types::FunctionKind::NativeUnresolved,
                     }
                 }
-                bex_vm_types::FunctionKind::Native(ptr) => bex_vm_types::FunctionKind::Native(ptr),
+                bex_vm_types::FunctionKind::Native(ptr, local) => {
+                    bex_vm_types::FunctionKind::Native(ptr, local)
+                }
             };
             Object::Function(Box::new(bex_vm_types::Function {
                 identity: function.identity,
@@ -472,6 +477,7 @@ pub fn attach_builtins(object: Object) -> Result<Object, VmInternalError> {
                 telemetry_function_id: None,
                 telemetry_registration: bex_vm_types::FunctionRegistration::default(),
                 telemetry_policy_id: function.telemetry_policy_id,
+                hotswap_redirect: bex_vm_types::types::HotswapRedirect::default(),
                 local_names: function.local_names,
                 debug_locals: function.debug_locals,
                 span: function.span,

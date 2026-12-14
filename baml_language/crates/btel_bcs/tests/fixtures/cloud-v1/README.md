@@ -1,7 +1,7 @@
 # Cloud v1 contract fixtures
 
 The cloud envelope, protobuf package, and JSON protocol remain v1. Embedded
-snapshots use CAS blob format v4 and snapshot hash format v4; `cloud-v1` names
+snapshots use CAS blob format v6 and snapshot hash format v6; `cloud-v1` names
 the outer protocol, not the embedded CAS version.
 
 Proposed client contract examples for sharing with BCS. **Not yet approved by
@@ -103,7 +103,9 @@ separately as fixed tables. Expected envelope bytes were generated using vendore
 `protoc --encode=btel.cloud.v1.CloudUploadEnvelope`)
 against `../bcs_api/proto/cloud.proto`, supplying the frozen recording/CAS bytes and authored
 plan/upload IDs. They were also decoded using that schema. No production cloud
-envelope encoder or incoming HTTP request produced the expected envelopes.
+envelope encoder or incoming HTTP request produced the expected envelopes. That schema is now
+`btel-core`'s `proto/upload/v1.proto` (`btel.upload.v1.UploadEnvelope`), with the same field
+numbers, so the bytes are unchanged.
 
 The CAS v2 refresh used the manual source-inspection command below to reseal the
 same recording identities and scalar values with v2 snapshot IDs. Prepare
@@ -150,6 +152,23 @@ The logical-size refresh adds `CasObject.logical_bytes_approx_v1` (field 5) with
 Upload envelopes grow by two bytes per CAS object; their lengths and SHA-256s follow those bodies. Recording bytes, CAS
 blob bytes, IDs, blob digests, prepare requests, and server plans are unchanged.
 
+The CAS v5 refresh (recorded class and enum definitions) regenerated the sources
+from what the client sends. Only blob IDs, the version, blob bytes and the
+values derived from them changed; server plans and dispositions are unchanged.
+Merging it with the logical-size refresh re-encoded each v5 envelope with the
+vendored `protoc`, adding `logical_bytes_approx_v1: 16` to every CAS object. The
+same edit applied to the v4 envelopes reproduces the logical-size refresh byte
+for byte. Put lengths and SHA-256s follow the new bodies.
+
+The CAS v6 refresh (redacted values) changed no length. Each scalar blob differs
+from its v5 blob only in its header version and its ID, and each recording only
+in the snapshot IDs it names, so every envelope keeps its structure: the sources
+were regenerated with the source-inspection command, and in every envelope,
+prepare body and put manifest each v5 recording, blob, blob SHA-256 and snapshot
+ID was replaced by its v6 counterpart, and each CAS object's
+`snapshot_format_version` 5 by 6. Put SHA-256s follow the new bodies. The
+zero-candidate recording, server plans and dispositions are unchanged.
+
 Tests independently check envelope version, IDs, ordered membership, recording
 presence and exact source bytes, CAS format version and exact blob bytes, each
 blob SHA-256, and whole-envelope length/SHA-256. Corruption sensitivity tests
@@ -193,11 +212,13 @@ cargo +1.98.0 test --locked -p btel_bcs --test golden_uploads \
 ```
 
 For independent protobuf inspection, from `crates/btel_bcs`, set `PROTOC` to the
-vendored binary for your platform:
+vendored binary for your platform. The schema ships in the `btel-core` crate:
 
 ```sh
+schema="$(dirname "$(cargo metadata --format-version 1 |
+  jq -r '.packages[] | select(.name == "btel-core") | .manifest_path')")/proto"
 xxd -r -p tests/fixtures/cloud-v1/mixed/recording.hex |
-  "$PROTOC" --decode=btel.cloud.v1.CloudUploadEnvelope ../bcs_api/proto/cloud.proto
+  "$PROTOC" --decode=btel.upload.v1.UploadEnvelope -I "$schema" upload/v1.proto
 ```
 
 Decode then re-encode an envelope with the same schema to check its outer wire

@@ -384,7 +384,7 @@ test "array_map_callback_in_catch_base_keeps_parameter_scope" {
 }
 
 // array.map over string[] — exercises heap-object paths in MapContinuation
-// (gc_roots, apply_forwarding) that int[] tests don't cover.
+// (its root walk) that int[] tests don't cover.
 test "array_map_string_elements" {
     let items: string[] = ["a", "b", "c"];
     assert.equal(items.map((s: string) -> string { s + "!" }), ["a!", "b!", "c!"])
@@ -1161,4 +1161,20 @@ test "array_generate_propagates_error" {
         baml.Array.generate(3, (i: int) -> int throws string { if (i == 1) { throw "boom" } i }) catch (e) { string => "caught" },
         "caught",
     )
+}
+
+test "array_sort_by_key_preserves_nullable_elements" {
+    let values: int?[] = [3, null, 1, null, 2];
+    values.sort_by_key((value: int?) -> int { value ?? 0 });
+    assert.equal(values, [null, null, 1, 2, 3])
+}
+
+test "array_sort_by_key_discards_callback_mutations_after_success" {
+    let values = [3, 1, 2];
+    values.sort_by_key((value: int) -> int {
+        values.clear();
+        values.push(99);
+        value
+    });
+    assert.equal(values, [1, 2, 3])
 }

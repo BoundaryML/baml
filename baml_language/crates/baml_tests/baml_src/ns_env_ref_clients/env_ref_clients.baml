@@ -1,7 +1,7 @@
 // `env.NAME` as a LATE-BOUND reference, in the two positions that used to
 // force an eager read: a client's credential options, and a `client:` selector.
 //
-// The motivation, in one sentence: `client Foo = ...` is evaluated during
+// The motivation, in one sentence: `const Foo = ...` is evaluated during
 // `$init`, which cannot run io sysops, so an eager env read there died with an
 // opaque `InitFailed` — and hosts routinely load their secrets AFTER the
 // runtime initializes, which makes an eager snapshot wrong even when it works.
@@ -277,7 +277,7 @@ test "credential_sources_names_every_variable" {
 // express mode signs with `?key=…` — and the native HTTP layer renders
 // `reqwest::Error`, whose text can embed the request URL. So the transport
 // failure a caller sees must not carry the key. `ai.wire.redact_url_secrets` is
-// what every such message goes through (`ai.wire.send_as`, `_gm_sse_failure`).
+// what every such message goes through (`ai.wire.transport_failure`).
 function redact_url_secrets_scrubs_credentials() -> string {
     [
         ai.wire.redact_url_secrets(
@@ -415,7 +415,7 @@ test "resolve_unknown_prefix_is_typed" {
     );
     assert.contains(
         resolve_unknown_prefix_is_typed(),
-        "anthropic, typesafeai, google, vertex, bedrock, ai-gateway-images, claude-code",
+        "anthropic, typesafeai, google, vertex, bedrock, ai-gateway-images, claude-code, codex",
     );
     assert.contains(resolve_unknown_prefix_is_typed(), "openai.GenericClient")
 }
@@ -505,13 +505,13 @@ test "explicit_resolve_selector_runs_against_the_mock" {
 //
 //      cd /Users/aaron/projects/baml
 //      infisical run -- baml_language/target/debug/baml-cli test \
-//          --from baml_language/crates/baml_tests/baml_src --profile live \
+//          --project-dir baml_language/crates/baml_tests/baml_src --profile live \
 //          -i "::live::env_ref"
 
 // A client whose credential is a late-bound `env.OPENAI_API_KEY` ref — the
 // declaration shape that used to be impossible, since reading env during
 // `$init` is not allowed.
-client LiveEnvRefOpenAi = openai.ResponsesClient.new(
+const LiveEnvRefOpenAi = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -545,8 +545,7 @@ function live_env_ref_fallback_selection_answers() -> bool {
 }
 
 testset "live" with testing.Sequential() {
-    // Always registered: keeps `--profile live` from selecting nothing here,
-    // which exits 5 (crates/baml_cli/src/lib.rs:93-94).
+    // Always registered: keeps `--profile live` from selecting nothing here.
     test "env_ref_preconditions" {
         assert.is_true(true)
     }

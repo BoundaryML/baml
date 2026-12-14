@@ -8,8 +8,13 @@ import {
     cancelFunctionCall as nativeCancelFunctionCall,
     newFunctionCall as nativeNewFunctionCall,
 } from './native.js';
-import { encodeCallArgs, decodeCallResult } from './proto.js';
+import { encodeCallArgs, decodeCallResult, hostAdapter } from './proto.js';
+import { registerHostAdapter } from './native.js';
 import { installShutdownOnExit } from './exit_hook.js';
+
+// The bridge encodes arguments against the program's declared types and
+// reaches back into the runtime for what only it knows (see `hostAdapter`).
+registerHostAdapter(hostAdapter);
 import { wrapNativeError } from './errors.js';
 import { attachInvocation } from './call_context.js';
 // Adds `fromFile` to the native media classes.
@@ -23,7 +28,11 @@ export {
     getToolchainVersion,
     getVersion,
 } from './native.js';
-export { _seedFunctionRefHandle, _seedGenericMediaHandle } from './native.js';
+// Explicit end of the BAML lifetime: drains work and seals telemetry. The
+// automatic call (exit_hook.ts) runs on Node's `beforeExit`, which does not
+// fire on `process.exit()`, on signals, or when a test runner ends workers.
+export { shutdownRuntime } from './native.js';
+export { _seedMediaHandle } from './native.js';
 // Runtime-owned stdlib value classes. Exported under their `Baml*` names only;
 // codegen aliases them as Image/Audio/Video/Pdf on re-export.
 export { BamlImage, BamlAudio, BamlVideo, BamlPdf } from './native.js';
@@ -31,7 +40,7 @@ export { BamlImage, BamlAudio, BamlVideo, BamlPdf } from './native.js';
 export { BamlStream } from './stream.js';
 export { BamlFunctionSpec } from './function_spec.js';
 export type { BamlFunctionSpecBuildRequestOptions, BamlFunctionSpecCallOptions } from './function_spec.js';
-export { BamlPrompt, encodeCallArgs, decodeCallResult } from './proto.js';
+export { BamlPrompt, BamlReference, encodeCallArgs, decodeCallResult } from './proto.js';
 export type { BamlPromptCallOptions, BamlPromptMessage } from './proto.js';
 // Codegen support: typemap + placeholder sentinel + free runtime initializer.
 export { BamlTypeMap, setTypeMap, getTypeMap } from './typemap.js';
@@ -111,8 +120,8 @@ export function callFunctionSync(
     // the sync path blocks the Node main thread on a tokio `block_on`,
     // starving libuv so the dispatch could never run.
     const callId = newFunctionCall();
-    const argsProto = encodeCallArgs(kwargs, { syncMode: true, callId, functionName, baml });
-    const callCtxBinding = attachInvocation(argsProto, callId);
+    const encoded = encodeCallArgs(kwargs, { syncMode: true, callId, functionName, baml });
+    const callCtxBinding = attachInvocation(encoded.bytes, callId);
     // Only the napi call gets `wrapNativeError`'d — its `napi::Error`
     // messages need parsing into typed `Baml*Error` subclasses. The
     // decoder's throws (`BamlError`/`BamlPanic`, *or* a re-raised
@@ -121,7 +130,7 @@ export function callFunctionSync(
     try {
         let resultBytes: Buffer;
         try {
-            resultBytes = rt.callFunctionSync(argsProto);
+            resultBytes = rt.callFunctionSync(encoded.bytes, encoded.kwargs, encoded.cancel);
         } catch (err) {
             throw wrapNativeError(err);
         }
@@ -138,8 +147,8 @@ export async function callFunction(
     baml?: InvocationOptions | null,
 ): Promise<FunctionResult> {
     const callId = newFunctionCall();
-    const argsProto = encodeCallArgs(kwargs, { callId, functionName, baml });
-    const callCtxBinding = attachInvocation(argsProto, callId);
+    const encoded = encodeCallArgs(kwargs, { callId, functionName, baml });
+    const callCtxBinding = attachInvocation(encoded.bytes, callId);
     // Only the napi call gets `wrapNativeError`'d — its `napi::Error`
     // messages need parsing into typed `Baml*Error` subclasses. The
     // decoder's throws (`BamlError`/`BamlPanic`, *or* a re-raised
@@ -148,7 +157,7 @@ export async function callFunction(
     try {
         let resultBytes: Buffer;
         try {
-            resultBytes = await rt.callFunction(argsProto);
+            resultBytes = await rt.callFunction(encoded.bytes, encoded.kwargs, encoded.cancel);
         } catch (err) {
             throw wrapNativeError(err);
         }
@@ -162,7 +171,7 @@ export async function callFunction(
 installShutdownOnExit();
 
 export { current as _currentExecutionContext, ExecutionContext as _ExecutionContext, currentContext as _currentTraceContext, currentContextAsync as _currentTraceContextAsync, currentCancelToken as _currentCancelToken, withExecutionContext as _withExecutionContext } from './execution_context.js';
-export { invoke as _invoke, invokeAsync as _invokeAsync } from './invocation.js';
+export { invoke as _invoke, invokeSync as _invokeSync } from './invocation.js';
 export { instrument as _instrument, TraceUsageError } from './instrumentation.js';
 export { registerCapture, captureFor } from './host_capture.js';
 import type { InvocationOptions } from './invocation.js';

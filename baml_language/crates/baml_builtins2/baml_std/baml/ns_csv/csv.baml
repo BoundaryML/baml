@@ -188,8 +188,7 @@ type Value = null | bool | int | bigint | float | string;
 
 /// (internal) Marker: the reader needs more input bytes before it can make
 /// progress. Do not use directly.
-class _NeedData {
-}
+class _NeedData {}
 
 /// (internal) Marker: a record was skipped under `on_error = "skip"`.
 /// Do not use directly.
@@ -224,9 +223,7 @@ class _Headers {
 /// `ReaderOptions.null_values`; quoting a cell always makes it data. The one
 /// asymmetry: an empty cell read as `T = string` is `""`, not `null`, since an
 /// empty string is a perfectly good string and CSV cannot tell the two apart.
-class Record {
-    _handle: $rust_type,
-
+rust "std_csv" class Record {
     /// Converts the cell under header `column` to `T`.
     ///
     /// # Returns
@@ -269,22 +266,16 @@ class Record {
     /// `null_values` is *not* applied, so a null cell still reads as whatever
     /// text spelled it. Padding and truncation under `ReaderOptions.ragged`
     /// are reflected here, so the length matches `length()`.
-    //baml:mut_vm
-    function fields(self) -> string[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function fields(self) -> string[] throws never
 
     /// Number of cells in this record.
-    //baml:vm
-    function length(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function length(self) -> int throws never
 
     /// The position of the start of this record in the source.
-    //baml:mut_vm
-    function position(self) -> Position throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function position(self) -> Position throws never
 
     /// Applies the full typed-decode rules to this one record — useful for
     /// routing heterogeneous rows.
@@ -319,11 +310,15 @@ class Record {
     ///
     /// - `Error { kind: Header }` when headers are unavailable or duplicated
     ///   — a duplicate name would silently lose a column.
-    //baml:mut_vm
-    function to_map(self) -> map<string, string> throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust function to_map(self) -> map<string, string> throws Error
 }
+
+/// (internal) A `Reader`'s state: its options, its input and its position.
+rust "std_csv" class _ReaderState {}
+
+/// (internal) A `Writer`'s state: its options, its counts and its buffer.
+rust "std_csv" class _WriterState {}
 
 /// A streaming CSV reader. Create one with `baml.csv.open` or
 /// `baml.csv.reader`.
@@ -349,7 +344,7 @@ class Record {
 /// before the throw, so a caller that swallows it gets `baml.iter.Done` rather
 /// than an infinite retry.
 class Reader {
-    _handle: $rust_type,
+    _state: _ReaderState,
     _file: root.fs.File?,
     _on_skip: ((Error) -> null throws never)?,
     _owns_file: bool,
@@ -363,7 +358,9 @@ class Reader {
         /// second traversal would resume mid-file rather than restart.
         function iter(
             self,
-        ) -> root.iter.Iterator<Item = Record, Error = root.csv.Error | root.errors.Io> throws never {
+        ) -> root.iter.Iterator<Item = Record, Error = root.csv.Error | root.errors.Io>
+            throws never
+        {
             self
         }
     }
@@ -399,7 +396,6 @@ class Reader {
                     },
                 }
             }
-            root.sys.panic("unreachable: Reader.next loop ended")
         }
     }
 
@@ -432,7 +428,6 @@ class Reader {
                 },
             }
         }
-        root.sys.panic("unreachable: Reader.headers loop ended")
     }
 
     /// A typed iterator over the remaining records, decoding each into `T`.
@@ -453,9 +448,9 @@ class Reader {
     /// - `Error { kind: Options }` if `T` is not a flat class of
     ///   cell-decodable fields.
     /// - Anything `headers()` throws, since it is called first.
-    function rows<T>(
-        self,
-    ) -> root.iter.Iterator<Item = T, Error = Error | root.errors.Io> throws Error | root.errors.Io {
+    function rows<T>(self) -> root.iter.Iterator<Item = T, Error = Error | root.errors.Io>
+        throws Error | root.errors.Io
+    {
         self.headers();
         _validate_columns<T>(self);
         Rows<T> { reader: self }
@@ -469,26 +464,20 @@ class Reader {
     /// errors rather than the last, because the first ones usually explain the
     /// rest. Use `ReaderOptions.on_skip` to observe every skip, and
     /// `skipped_count()` for the true total.
-    //baml:mut_vm
-    function skipped(self) -> Error[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function skipped(self) -> Error[] throws never
 
     /// Exact count of records skipped under `on_error = "skip"`.
     ///
     /// Unaffected by `max_skipped` — the counter is kept even once retention
     /// stops.
-    //baml:vm
-    function skipped_count(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function skipped_count(self) -> int throws never
 
     /// The position of the start of the next unread record. Its `record`
     /// field counts all data records consumed so far, including skipped ones.
-    //baml:mut_vm
-    function position(self) -> Position throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function position(self) -> Position throws never
 
     /// Releases the reader. Idempotent.
     ///
@@ -515,40 +504,28 @@ class Reader {
     }
 
     /// (internal) Advance the native parser by one step.
-    //baml:mut_vm
-    function _poll(self) -> Record | _Skip | _NeedData | root.iter.Done throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _poll(self) -> Record | _Skip | _NeedData | root.iter.Done throws Error
 
     /// (internal) Resolve headers, or request more input.
-    //baml:mut_vm
-    function _poll_headers(self) -> _Headers | _NeedData throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _poll_headers(self) -> _Headers | _NeedData throws Error
 
     /// (internal) Append a chunk of source bytes to the parse buffer.
-    //baml:vm
-    function _feed(self, chunk: uint8array) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _feed(self, chunk: uint8array) -> null throws never
 
     /// (internal) Mark the source as exhausted.
-    //baml:vm
-    function _feed_eof(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _feed_eof(self) -> null throws never
 
     /// (internal) Mark the reader closed (idempotent).
-    //baml:vm
-    function _mark_closed(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _mark_closed(self) -> null throws never
 
     /// (internal) Mark the iterator exhausted: subsequent polls return Done.
-    //baml:vm
-    function _mark_exhausted(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _mark_exhausted(self) -> null throws never
 
     /// (internal) Pull the next chunk from the backing file, or mark EOF for
     /// in-memory sources.
@@ -561,7 +538,7 @@ class Reader {
         let chunk = self._file?.read(65536) catch (e) {
             root.errors.Io => {
                 self._mark_exhausted();
-                throw e
+                throw e;
             },
         };
         match (chunk) {
@@ -591,9 +568,9 @@ class Rows<T> {
 
         /// Returns `self`, for the same one-cursor reason `Reader` is its own
         /// iterator.
-        function iter(
-            self,
-        ) -> root.iter.Iterator<Item = T, Error = root.csv.Error | root.errors.Io> throws never {
+        function iter(self) -> root.iter.Iterator<Item = T, Error = root.csv.Error | root.errors.Io>
+            throws never
+        {
             self
         }
     }
@@ -629,7 +606,6 @@ class Rows<T> {
                     },
                 }
             }
-            root.sys.panic("unreachable: Rows.next loop ended")
         }
     }
 }
@@ -646,7 +622,7 @@ class Rows<T> {
 /// `bool`, `null`, any enum (written as its variant name),
 /// `baml.time.Instant`, `baml.time.PlainDate`, and `baml.time.PlainDateTime`.
 /// A nested class or list is not a cell — serialize it yourself with
-/// `baml.json.to_string` and write the string.
+/// `baml.json.stringify` and write the string.
 ///
 /// Everything that emits output shares three failure modes. A cell that would
 /// need quoting under `quote_style: "never"`, or a non-finite float, throws
@@ -654,7 +630,7 @@ class Rows<T> {
 /// `baml.errors.Io`. A write after `close()` throws `Error { kind: Closed }`,
 /// while `records_written()` stays valid.
 class Writer {
-    _handle: $rust_type,
+    _state: _WriterState,
     _file: root.fs.File?,
     _owns_file: bool,
 
@@ -707,10 +683,8 @@ class Writer {
     }
 
     /// Number of data records written so far, headers excluded.
-    //baml:vm
-    function records_written(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function records_written(self) -> int throws never
 
     /// The accumulated CSV text. Valid only on `buffer()` writers.
     ///
@@ -721,10 +695,8 @@ class Writer {
     ///
     /// - `Error { kind: Options }` on a file-backed writer, whose output has
     ///   already gone to the file and is not retained.
-    //baml:mut_vm
-    function text(self) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function text(self) -> string throws Error
 
     /// Flushes pending output.
     ///
@@ -753,28 +725,20 @@ class Writer {
     }
 
     /// (internal) Encode one raw record, updating writer state.
-    //baml:mut_vm
-    function _encode_record(self, record: Value[]) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _encode_record(self, record: Value[]) -> string throws Error
 
     /// (internal) Encode an explicit header record, updating writer state.
-    //baml:mut_vm
-    function _encode_header(self, names: string[]) -> string throws Error {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _encode_header(self, names: string[]) -> string throws Error
 
     /// (internal) Total bytes encoded so far.
-    //baml:vm
-    function _bytes_written(self) -> int throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _bytes_written(self) -> int throws never
 
     /// (internal) Mark the writer closed (idempotent).
-    //baml:vm
-    function _mark_closed(self) -> null throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust "std_csv" function _mark_closed(self) -> null throws never
 
     /// (internal) Write encoded text to the backing file, if any. Buffer
     /// writers accumulate natively and receive `""` here.
@@ -823,10 +787,9 @@ function reader(
 ///
 /// - `Error { kind: Options }` if `options` is invalid.
 /// - `baml.errors.Io` if `path` cannot be opened for reading.
-function open(
-    path: string,
-    options: ReaderOptions? = null,
-) -> Reader throws Error | root.errors.Io {
+function open(path: string, options: ReaderOptions? = null) -> Reader
+    throws Error | root.errors.Io
+{
     let f = root.fs.open(path, "r") catch (_) {
         root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
@@ -844,10 +807,9 @@ function open(
 /// - `Error` for anything `open` and `Reader.rows<T>` throw, and for any
 ///   `Decode` failure not suppressed by `on_error = "skip"`.
 /// - `baml.errors.Io` if the file cannot be opened or read.
-function read<T>(
-    path: string,
-    options: ReaderOptions? = null,
-) -> T[] throws Error | root.errors.Io {
+function read<T>(path: string, options: ReaderOptions? = null) -> T[]
+    throws Error | root.errors.Io
+{
     let r = open(path, options = options);
     let result = r.rows<T>().collect();
     r.close();
@@ -866,10 +828,9 @@ function read<T>(
 /// - `Error` for a malformed record, unless `on_error = "skip"`. The reader is
 ///   not returned, so its errors are unreachable afterwards; pass `on_skip` if
 ///   you need to see them.
-function parse(
-    source: string | uint8array,
-    options: ReaderOptions? = null,
-) -> string[][] throws Error {
+function parse(source: string | uint8array, options: ReaderOptions? = null) -> string[][]
+    throws Error
+{
     {
         let r = reader(source, options = options);
         let out: string[][] = [];
@@ -902,13 +863,10 @@ function parse(
 ///
 /// - `Error` for anything `reader` and `Reader.rows<T>` throw, and for any
 ///   `Decode` failure not suppressed by `on_error = "skip"`.
-function decode<T>(
-    source: string | uint8array,
-    options: ReaderOptions? = null,
-) -> T[] throws Error {
-    {
-        reader(source, options = options).rows<T>().collect()
-    } catch (_) {
+function decode<T>(source: string | uint8array, options: ReaderOptions? = null) -> T[]
+    throws Error
+{
+    { reader(source, options = options).rows<T>().collect() } catch (_) {
         root.errors.Io { message } => {
             root.sys.panic("unreachable: in-memory CSV source raised Io: " + message)
         },
@@ -926,13 +884,15 @@ function decode<T>(
 /// - `Error { kind: TooManyRows }` if the input holds more than one data
 ///   record.
 /// - `Error` for anything `decode<T>` throws.
-function decode_optional<T>(
-    source: string | uint8array,
-    options: ReaderOptions? = null,
-) -> T? throws Error {
+function decode_optional<T>(source: string | uint8array, options: ReaderOptions? = null) -> T?
+    throws Error
+{
     let all = decode<T>(source, options = options);
     if (all.length() > 1) {
-        throw _error(ErrorKind.TooManyRows, `expected at most one data record, found ${all.length()}`);
+        throw _error(
+            ErrorKind.TooManyRows,
+            `expected at most one data record, found ${all.length()}`,
+        );
     }
     all.at(0)
 }
@@ -948,16 +908,21 @@ function decode_optional<T>(
 /// - `Error { kind: NotFound }` if the input holds no data record.
 /// - `Error { kind: TooManyRows }` if it holds more than one.
 /// - `Error` for anything `decode<T>` throws.
-function decode_one<T>(
-    source: string | uint8array,
-    options: ReaderOptions? = null,
-) -> T throws Error {
+function decode_one<T>(source: string | uint8array, options: ReaderOptions? = null) -> T
+    throws Error
+{
     let all = decode<T>(source, options = options);
     if (all.length() == 0) {
-        throw _error(ErrorKind.NotFound, "expected exactly one data record, found none");
+        throw _error(
+            ErrorKind.NotFound,
+            "expected exactly one data record, found none",
+        );
     }
     if (all.length() > 1) {
-        throw _error(ErrorKind.TooManyRows, `expected exactly one data record, found ${all.length()}`);
+        throw _error(
+            ErrorKind.TooManyRows,
+            `expected exactly one data record, found ${all.length()}`,
+        );
     }
     match (all.at(0)) {
         null => root.sys.panic("unreachable: decode_one lost its record"),
@@ -990,10 +955,9 @@ function writer(file: root.fs.File, options: WriterOptions? = null) -> Writer th
 ///
 /// - `Error { kind: Options }` if `options` is invalid.
 /// - `baml.errors.Io` if `path` cannot be opened for writing.
-function create(
-    path: string,
-    options: WriterOptions? = null,
-) -> Writer throws Error | root.errors.Io {
+function create(path: string, options: WriterOptions? = null) -> Writer
+    throws Error | root.errors.Io
+{
     let f = root.fs.open(path, "w") catch (_) {
         root.errors.InvalidArgument { message } => throw root.errors.Io { message: message },
     };
@@ -1026,11 +990,9 @@ function buffer(options: WriterOptions? = null) -> Writer throws Error {
 ///
 /// - `Error` for anything `create` and `Writer.write_rows<T>` throw.
 /// - `baml.errors.Io` if the file cannot be opened, written, or closed.
-function write<T>(
-    path: string,
-    rows: T[],
-    options: WriterOptions? = null,
-) -> int throws Error | root.errors.Io {
+function write<T>(path: string, rows: T[], options: WriterOptions? = null) -> int
+    throws Error | root.errors.Io
+{
     let w = create(path, options = options);
     w.write_rows<T>(rows);
     w.close();
@@ -1069,10 +1031,9 @@ function stringify<T>(rows: T[], options: WriterOptions? = null) -> string throw
 /// # Throws
 ///
 /// - `Error` for anything `buffer` and `Writer.write_record` throw.
-function stringify_records(
-    records: Value[][],
-    options: WriterOptions? = null,
-) -> string throws Error {
+function stringify_records(records: Value[][], options: WriterOptions? = null) -> string
+    throws Error
+{
     {
         let w = buffer(options = options);
         for (let rec in records) {
@@ -1115,100 +1076,127 @@ function to_markdown_records(
     headers: string[]? = null,
     max_rows: int = 100,
 ) -> string throws never {
-    _to_markdown_records(records, headers = headers, max_rows = max_rows)
+    let limit = if (max_rows > 0) { max_rows } else { 0 };
+    let total_rows = records.length();
+    let count = if (total_rows < limit) {
+        total_rows
+    } else {
+        limit
+    };
+    let width = 0;
+    let i = 0;
+    while (i < count) {
+        let rlen = records[i].length();
+        if (rlen > width) {
+            width = rlen;
+        }
+        i += 1;
+    }
+    let header_names: string[] = match (headers) {
+        let hs: string[] => hs,
+        null => {
+            let generated: string[] = [];
+            let c = 1;
+            while (c <= width) {
+                generated.push(`col${c}`);
+                c += 1;
+            }
+            generated
+        },
+    };
+    if (header_names.length() == 0 && count == 0) {
+        return "";
+    }
+    let escape = (cell: string) -> string throws never {
+        cell
+            .replace_all("|", "\\|")
+            .replace_all("\n", " ")
+            .replace_all("\r", " ")
+    };
+    let lines: string[] = [];
+    let header_parts: string[] = ["|"];
+    for (let h in header_names) {
+        header_parts.push(" " + escape(h) + " |");
+    }
+    lines.push(header_parts.join(""));
+    let sep_parts: string[] = ["|"];
+    for (let _ in header_names) {
+        sep_parts.push(" --- |");
+    }
+    lines.push(sep_parts.join(""));
+    let r = 0;
+    while (r < count) {
+        let row_parts: string[] = ["|"];
+        for (let cell in records[r]) {
+            row_parts.push(" " + escape(cell) + " |");
+        }
+        lines.push(row_parts.join(""));
+        r += 1;
+    }
+    if (total_rows > count) {
+        lines.push(`… (${total_rows - count} more rows)`);
+    }
+    lines.join("\n")
 }
 
 // ─── Internal natives ───────────────────────────────────────────────────────
 
 /// (internal) Construct a reader handle. Do not call directly; use `reader`.
-//baml:mut_vm
-function _reader(
+//rust:gc
+rust "std_csv" function _reader(
     source: string | uint8array | root.fs.File,
     options: ReaderOptions?,
     owns_file: bool,
-) -> Reader throws Error {
-    $rust_function
-}
+) -> Reader throws Error
 
 /// (internal) Construct a file-backed writer handle. Use `writer`.
-//baml:mut_vm
-function _writer(
+//rust:gc
+rust "std_csv" function _writer(
     file: root.fs.File,
     options: WriterOptions?,
     owns_file: bool,
-) -> Writer throws Error {
-    $rust_function
-}
+) -> Writer throws Error
 
 /// (internal) Construct a buffer writer handle. Use `buffer`.
-//baml:mut_vm
-function _buffer(options: WriterOptions?) -> Writer throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _buffer(options: WriterOptions?) -> Writer throws Error
 
 /// (internal) Check that every non-optional field of `T` is satisfiable by
 /// the reader's columns. Use `Reader.rows<T>`.
-//baml:mut_vm
-function _validate_columns<T>(r: Reader) -> void throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _validate_columns<T>(r: Reader) -> void throws Error
 
 /// (internal) Decode one record into `T`, honoring the reader's `on_error`
 /// policy: returns `_Skip` instead of throwing under `"skip"`.
-//baml:mut_vm
-function _try_decode<T>(rec: Record, r: Reader) -> T | _Skip throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _try_decode<T>(rec: Record, r: Reader) -> T | _Skip throws Error
 
 /// (internal) Decode one record into `T`, always throwing on failure. Use
 /// `Record.decode<T>`.
-//baml:mut_vm
-function _decode_record<T>(rec: Record) -> T throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _decode_record<T>(rec: Record) -> T throws Error
 
 /// (internal) Convert one cell by header name. Use `Record.get<T>`.
-//baml:mut_vm
-function _cell_by_name<T>(rec: Record, column: string) -> T? throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _cell_by_name<T>(rec: Record, column: string) -> T? throws Error
 
 /// (internal) Convert one cell by index. Use `Record.get_at<T>`.
-//baml:mut_vm
-function _cell_by_index<T>(rec: Record, index: int) -> T? throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _cell_by_index<T>(rec: Record, index: int) -> T? throws Error
 
 /// (internal) Encode one typed row (plus auto-header). Use
 /// `Writer.write_row<T>`.
-//baml:mut_vm
-function _encode_row<T>(w: Writer, row: T) -> string throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _encode_row<T>(w: Writer, row: T) -> string throws Error
 
 /// (internal) Encode many typed rows (plus auto-header). Use
 /// `Writer.write_rows<T>`.
-//baml:mut_vm
-function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _encode_rows<T>(w: Writer, rows: T[]) -> string throws Error
 
 /// (internal) Render typed rows as a Markdown table. Use `to_markdown`.
-//baml:mut_vm
-function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never {
-    $rust_function
-}
-
-/// (internal) Render raw records as a Markdown table. Use
-/// `to_markdown_records`.
-//baml:mut_vm
-function _to_markdown_records(
-    records: string[][],
-    headers: string[]?,
-    max_rows: int,
-) -> string throws never {
-    $rust_function
-}
+//rust:gc
+rust "std_csv" function _to_markdown<T>(rows: T[], max_rows: int) -> string throws never
 
 /// (internal) Construct an `Error` with no positional fields — for the
 /// input-scoped kinds (`NotFound`, `TooManyRows`) that no single record

@@ -14,7 +14,7 @@ use crate::analysis::{self, AnalysisResult};
 /// Intended for debug builds to catch invariant drift between MIR lowering,
 /// analysis, and emission.
 pub(crate) fn verify_mir_emit_invariants(
-    body: &MirFunctionBody<'_>,
+    body: &MirFunctionBody,
     arity: usize,
     analysis: &AnalysisResult,
 ) {
@@ -96,10 +96,12 @@ mod tests {
             span: None,
             scope_span: None,
             is_captured: false,
+            maybe_omitted: false,
+            checked_unknown: false,
         }
     }
 
-    fn stmt_assign(local: Local, value: i64) -> Statement<'static> {
+    fn stmt_assign(local: Local, value: i64) -> Statement {
         Statement {
             kind: StatementKind::Assign {
                 destination: Place::Local(local),
@@ -129,6 +131,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -140,6 +143,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -151,9 +155,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
         };
         // Ensure IDs/indexes stay coherent for this synthetic MIR.
@@ -186,6 +192,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(1),
@@ -197,6 +204,7 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
                 BasicBlock {
                     id: BlockId(2),
@@ -208,9 +216,11 @@ mod tests {
                     handling: None,
                     landing: None,
                     shielded: false,
+                    inline: None,
                 },
             ],
             entry: BlockId(0),
+            captures: Vec::new(),
             locals: vec![local("ret")],
         };
         for (i, block) in body.blocks.iter_mut().enumerate() {

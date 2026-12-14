@@ -14,7 +14,7 @@
 //!
 //! ## Per-file pipeline
 //!
-//! 1. **Parse errors** — via `baml_compiler_parser::parse_errors`. Always fast
+//! 1. **Parse errors** — via `baml_parser::typed_parse_errors`. Always fast
 //!    because parsing is Salsa-cached per file.
 //! 2. **HIR2 diagnostics** — stored in `file_semantic_index(...).extra`. These
 //!    cover duplicate field/variant/binding names found during scope tree
@@ -40,7 +40,7 @@ use std::collections::{HashMap, HashSet};
 use baml_base::{FileId, Name, SourceFile, Span};
 use baml_compiler_diagnostics::{
     Diagnostic, DiagnosticId, DiagnosticIdentifierKind, DiagnosticPhase, DiagnosticText,
-    ParseError, ToDiagnostic, runtime_type,
+    runtime_type, typed_parse_error_diagnostic,
 };
 use baml_compiler2_hir::{file_semantic_index, scope::ScopeKind};
 use baml_compiler2_hir_ty::diagnostics::{ScopedTypeEscapeKind, TirTypeError};
@@ -69,8 +69,8 @@ pub struct CheckResult {
 /// and checks every file.
 ///
 /// Per-file narrowing is deliberately not done yet. Callers that hold a per-file
-/// "dirty set" (e.g. from the bytecode-cache reuse plan) must NOT expect this
-/// function to honor it as a filter. Per-file diagnostics invalidation is not yet
+/// "dirty set" must NOT expect this function to honor it as a filter. Per-file
+/// diagnostics invalidation is not yet
 /// proven complete — narrowing the checked set to only the dirty files would risk
 /// surfacing stale diagnostics for clean files that transitively depend on a
 /// changed signature. Until that invalidation is proven sound, every file is
@@ -142,8 +142,56 @@ pub fn prime_file_indexes_parallel(db: &ProjectDatabase) {
     rayon::scope(move |s| {
         for (chunk, db) in chunks.into_iter().zip(handles) {
             s.spawn(move |_| {
-                for file in chunk {
-                    let _ = baml_compiler2_hir::file_semantic_index(&db, *file);
+                salsa::attach_allow_change(&db, || {
+                    for file in chunk {
+                        let _ = baml_compiler2_hir::file_semantic_index(&db, *file);
+                    }
+                });
+            });
+        }
+    });
+}
+
+/// Infer every body of every file (functions, their parameter defaults, and
+/// top-level `let`s) across worker threads, as [`check_files_parallel`] does
+/// in passing. For a caller about to walk every body on one thread (the test
+/// impact and priority analyses of `baml test --since`), which then finds
+/// each inference memoized.
+pub fn prime_inference_parallel(db: &ProjectDatabase) {
+    use baml_compiler2_hir::body::BodyOwnerId;
+
+    const CHUNK: usize = 4;
+
+    prime_file_indexes_parallel(db);
+    let all_files = baml_compiler2_hir::compiler2_all_files(db);
+    let chunks: Vec<&[SourceFile]> = all_files.chunks(CHUNK).collect();
+    let handles: Vec<ProjectDatabase> = chunks.iter().map(|_| db.clone()).collect();
+    rayon::scope(move |s| {
+        for (chunk, db) in chunks.into_iter().zip(handles) {
+            s.spawn(move |_| {
+                for &file in chunk {
+                    let functions = baml_compiler2_hir::item_data::file_functions(&db, file);
+                    let owners = functions
+                        .iter()
+                        .flat_map(|&function| {
+                            [
+                                BodyOwnerId::Function(function),
+                                BodyOwnerId::ParameterDefaults(function),
+                            ]
+                        })
+                        .chain(
+                            baml_compiler2_hir::item_data::file_lets(&db, file)
+                                .iter()
+                                .map(|&binding| BodyOwnerId::Let(binding)),
+                        );
+                    for owner in owners {
+                        if baml_compiler2_hir::body::body(&db, owner)
+                            .expr_body()
+                            .is_some()
+                        {
+                            let _ = baml_compiler2_hir_ty::infer::infer_body(&db, owner);
+                        }
+                    }
                 }
             });
         }
@@ -178,8 +226,9 @@ pub fn check_files_parallel(db: &ProjectDatabase, files: &[SourceFile]) -> Vec<V
         for ((chunk_index, chunk), db) in chunks.into_iter().zip(handles) {
             let tx = tx.clone();
             s.spawn(move |_| {
-                let out: Vec<Vec<Diagnostic>> =
-                    chunk.iter().map(|file| check_file(&db, *file)).collect();
+                let out: Vec<Vec<Diagnostic>> = salsa::attach_allow_change(&db, || {
+                    chunk.iter().map(|file| check_file(&db, *file)).collect()
+                });
                 // Receiver outlives the scope; a send only fails if it
                 // dropped early, which would mean a panic elsewhere.
                 let _ = tx.send((chunk_index, out));
@@ -195,14 +244,60 @@ pub fn check_files_parallel(db: &ProjectDatabase, files: &[SourceFile]) -> Vec<V
     slots.into_iter().map(Option::unwrap_or_default).collect()
 }
 
+/// The project's diagnostics as one of this crate's collectors produced them
+/// ([`Self::collect`], or a narrowed collection's
+/// [`NarrowedDiagnostics::merged`]): the only evidence
+/// [`crate::CheckedWorld::check`] accepts. It borrows the database, so no
+/// edit can land between the collection and the check; nothing outside this
+/// crate can build one from an arbitrary list.
+pub struct ProjectDiagnostics<'db> {
+    db: &'db ProjectDatabase,
+    diagnostics: Vec<Diagnostic>,
+}
+
+impl<'db> ProjectDiagnostics<'db> {
+    /// Every file's diagnostics and the package-level ones
+    /// ([`collect_compiler2_diagnostics`]).
+    pub fn collect(db: &'db ProjectDatabase) -> Self {
+        Self {
+            db,
+            diagnostics: collect_compiler2_diagnostics(db),
+        }
+    }
+
+    /// The database the diagnostics were collected from.
+    pub fn db(&self) -> &'db ProjectDatabase {
+        self.db
+    }
+
+    pub fn into_vec(self) -> Vec<Diagnostic> {
+        self.diagnostics
+    }
+}
+
+impl std::fmt::Debug for ProjectDiagnostics<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_list().entries(&self.diagnostics).finish()
+    }
+}
+
+impl std::ops::Deref for ProjectDiagnostics<'_> {
+    type Target = [Diagnostic];
+
+    fn deref(&self) -> &[Diagnostic] {
+        &self.diagnostics
+    }
+}
+
 /// The per-checked-file split alongside the merged, honest-ordered set produced
 /// by [`collect_compiler2_diagnostics_narrowed`].
-pub struct NarrowedDiagnostics {
+pub struct NarrowedDiagnostics<'db> {
     /// Merged set: freshly-checked files' diagnostics, the caller-supplied
     /// clean-file `precomputed`, and the always-recomputed package-level
     /// diagnostics — sorted by the same comparator as the honest collector, so
-    /// it renders byte-identically to a full run.
-    pub merged: Vec<Diagnostic>,
+    /// it renders byte-identically to a full run. The `precomputed` rows are
+    /// the caller's to vouch for: a store that serves them answers for them.
+    pub merged: ProjectDiagnostics<'db>,
     /// Only the diagnostics `check_file` freshly produced for the checked
     /// files. Excludes `precomputed` and the package-level set, so it is exactly
     /// what the caller persists per dirty file (the package-level set is never
@@ -218,11 +313,11 @@ pub struct NarrowedDiagnostics {
 /// conflicts/shadows are always recomputed. The final sort re-runs on
 /// current-process `FileId`s, so the merged set renders byte-identically to the
 /// honest collector when `should_check` is all-true and `precomputed` is empty.
-pub fn collect_compiler2_diagnostics_narrowed(
-    db: &ProjectDatabase,
+pub fn collect_compiler2_diagnostics_narrowed<'db>(
+    db: &'db ProjectDatabase,
     should_check: &dyn Fn(SourceFile) -> bool,
     precomputed: Vec<Diagnostic>,
-) -> NarrowedDiagnostics {
+) -> NarrowedDiagnostics<'db> {
     let source_files = baml_compiler2_hir::compiler2_all_files(db);
     // Even a fully-served (zero-checked-files) collection ends in
     // `package_level_diagnostics`, which derives the whole-package aggregates
@@ -257,7 +352,13 @@ pub fn collect_compiler2_diagnostics_narrowed(
     merged.extend(precomputed);
     merged.extend(package_level_diagnostics(db, &source_files));
     sort_diagnostics(&mut merged);
-    NarrowedDiagnostics { merged, fresh }
+    NarrowedDiagnostics {
+        merged: ProjectDiagnostics {
+            db,
+            diagnostics: merged,
+        },
+        fresh,
+    }
 }
 
 /// Public wrapper over the private `package_level_diagnostics` for callers that assemble
@@ -270,8 +371,7 @@ pub fn collect_package_level_diagnostics(db: &ProjectDatabase) -> Vec<Diagnostic
 }
 
 /// Package-level diagnostics (cross-file name conflicts and namespace shadows),
-/// emitted outside `check_file` and therefore recomputed on every compile —
-/// never served from the per-file diagnostics cache.
+/// emitted outside `check_file` and therefore recomputed on every compile.
 pub(crate) fn package_level_diagnostics(
     db: &ProjectDatabase,
     source_files: &[SourceFile],
@@ -386,11 +486,11 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
 
     // ── 1. Parse errors ───────────────────────────────────────────────────────
     //
-    // `parse_errors` is Salsa-cached per file. Calling it here is cheap after
-    // the first call for a given file revision.
-    let parse_errors = baml_compiler_parser::parse_errors(db, file);
-    for err in &parse_errors {
-        diagnostics.push(err.to_diagnostic());
+    // The parse is Salsa-cached per file. Reading its errors here is cheap
+    // after the first call for a given file revision.
+    let parse_errors = baml_parser::typed_parse_errors(db, file);
+    for err in parse_errors.iter() {
+        diagnostics.push(typed_parse_error_diagnostic(err, file_id));
     }
 
     // ── 2. HIR2 diagnostics ───────────────────────────────────────────────────
@@ -522,18 +622,40 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     diagnostic.render(db, file, None),
                 ));
             }
-        }
-        // BEP-042: `cleanup` is a reserved finalizer name, so a class's own
-        // method called `cleanup` must have the finalizer's shape (E0144).
-        for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
-            if baml_compiler2_hir_ty::cleanup::cleanup_method(db, func_loc)
-                == Some(baml_compiler2_hir_ty::cleanup::CleanupMethod::Malformed)
-            {
-                diagnostics.push(malformed_cleanup_diagnostic(db, file, func_loc));
+            // LLM OUTPUT warnings: a return-type member a model can never
+            // return (E0184), at the written return type.
+            let findings = baml_compiler2_hir_ty::llm_output::llm_output_findings(db, func_loc);
+            if !findings.dropped.is_empty() {
+                let data = baml_compiler2_hir::item_data::elaborated_function_data(db, func_loc);
+                let source_map =
+                    baml_compiler2_hir::item_data::elaborated_function_source_map(db, func_loc);
+                let range = data.return_type.map_or_else(
+                    || baml_compiler2_hir::item_data::function_source_map(db, func_loc).name_span,
+                    |ret| source_map.type_refs.span(ret),
+                );
+                let function = baml_compiler2_hir::item_data::function_data(db, func_loc)
+                    .name
+                    .clone();
+                for (member, no_values) in &findings.dropped {
+                    let error = TirTypeError::LlmOutputMemberDropped {
+                        function: function.clone(),
+                        member: member.clone(),
+                        no_values: *no_values,
+                        kept: findings.kept.clone(),
+                    };
+                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                        message: error.render(&vp),
+                        error,
+                        range,
+                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                        related: Vec::new(),
+                    };
+                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                }
             }
         }
-        // TOP-LEVEL DECLARATION effect diagnostics: io reachable from a
-        // `client`/`let` initializer, which `$init` cannot run (E0158).
+        // Global initializer effect diagnostics: io reachable from
+        // an initializer, which `$init` cannot run (E0163).
         //
         // Parse-tainted declarations are skipped for the same reason inference
         // findings are above: recovery rebuilds a broken initializer into some
@@ -553,17 +675,59 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                             .any(|i| tainted.contains(&(i as usize)))
                 }
             });
+            // The written `: T` is a declaration-level type, checked like a
+            // type alias body: unresolved names, argument counts, bounds.
+            let annotation = baml_compiler2_hir_ty::lower::let_lowering_diagnostics(db, let_loc);
             if tainted_decl {
+                for (range, error) in annotation {
+                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                        message: error.render(&vp),
+                        error,
+                        range,
+                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                        related: Vec::new(),
+                    };
+                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                }
                 continue;
             }
-            for (range, error) in
-                baml_compiler2_hir_ty::init_io::let_init_io_diagnostics(db, let_loc)
+            // Effects `$init` cannot perform (E0163, E0182), a throw nothing
+            // catches (E0183), and initialization cycles (E0181). An effect
+            // error already explains a throw its io would raise, so the
+            // throw is reported only on its own.
+            let effects = baml_compiler2_hir_ty::init_io::let_init_io_diagnostics(db, let_loc);
+            let throws = if effects.is_empty() {
+                baml_compiler2_hir_ty::globals::let_init_throw_diagnostics(db, let_loc)
+            } else {
+                Vec::new()
+            };
+            let throws = throws.into_iter().map(|(range, error)| {
+                (
+                    range,
+                    error,
+                    baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                )
+            });
+            for (range, error, severity) in annotation
+                .into_iter()
+                .chain(effects)
+                .chain(baml_compiler2_hir_ty::globals::let_init_cycle_diagnostics(
+                    db, let_loc,
+                ))
+                .map(|(range, error)| {
+                    (
+                        range,
+                        error,
+                        baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                    )
+                })
+                .chain(throws)
             {
                 let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
                     message: error.render(&vp),
                     error,
                     range,
-                    severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                    severity,
                     related: Vec::new(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
@@ -582,6 +746,114 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
                     related: Vec::new(),
                 };
                 diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+            }
+        }
+        // `@json` ATTRIBUTE errors: a declaration's own, and each union its
+        // types spell that can't pick a member by tag.
+        let package = baml_compiler2_hir::file_package::file_package(db, file).root;
+        let overrides = baml_compiler2_hir_ty::json_attrs::json_overrides(db, package);
+        let mut errors = Vec::new();
+        for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
+            let data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+            let head = baml_compiler2_hir_ty::lower::qualify_def(
+                db,
+                baml_compiler2_hir::contributions::Definition::Class(class_loc),
+                &data.name,
+            );
+            errors.extend(baml_compiler2_hir_ty::json_attrs::class_errors(
+                db, class_loc, &head, overrides,
+            ));
+            let source_map = baml_compiler2_hir::item_data::class_source_map(db, class_loc);
+            let fields = baml_compiler2_hir_ty::lower::resolve_class_fields(db, class_loc);
+            for (field, (_, ty, _)) in data.fields.iter().zip(fields.iter()) {
+                if let Some(error) = baml_compiler2_hir_ty::json_attrs::union_error(db, ty) {
+                    errors.push((source_map.type_refs.span(field.type_ref), error));
+                }
+            }
+        }
+        for &enum_loc in baml_compiler2_hir::item_data::file_enums(db, file) {
+            let data = baml_compiler2_hir::item_data::enum_data(db, enum_loc);
+            let head = baml_compiler2_hir_ty::lower::qualify_def(
+                db,
+                baml_compiler2_hir::contributions::Definition::Enum(enum_loc),
+                &data.name,
+            );
+            let renames = data
+                .variants
+                .iter()
+                .any(|variant| variant.attrs.json_rename.is_some());
+            if renames
+                && let Some(interface) =
+                    baml_compiler2_hir_ty::json_attrs::override_of(overrides, &head)
+            {
+                errors.push((
+                    baml_compiler2_hir::item_data::enum_source_map(db, enum_loc).name_span,
+                    TirTypeError::JsonAttributesWithOverride {
+                        name: data.name.clone(),
+                        interface: interface.to_string(),
+                    },
+                ));
+            }
+        }
+        for &func_loc in baml_compiler2_hir::item_data::file_functions(db, file) {
+            let signature = baml_compiler2_hir_ty::lower::function_signature(db, func_loc);
+            let error = signature
+                .params
+                .iter()
+                .map(|param| &param.ty)
+                .chain([&signature.ret])
+                .find_map(|ty| baml_compiler2_hir_ty::json_attrs::union_error(db, ty));
+            if let Some(error) = error {
+                let name_span =
+                    baml_compiler2_hir::item_data::function_source_map(db, func_loc).name_span;
+                errors.push((name_span, error));
+            }
+        }
+        for (range, error) in errors {
+            let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                message: error.render(&vp),
+                error,
+                range,
+                severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Error,
+                related: Vec::new(),
+            };
+            diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+        }
+        // LLM OUTPUT field warnings: an optional field an LLM function's
+        // output reaches, which a model can never fill (E0185), at the
+        // field's written type.
+        let always_null = baml_compiler2_hir_ty::llm_output::package_always_null_fields(
+            db,
+            baml_compiler2_hir::file_package::file_package(db, file).root,
+        );
+        if !always_null.is_empty() {
+            for &class_loc in baml_compiler2_hir::item_data::file_classes(db, file) {
+                let data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+                let head = baml_compiler2_hir_ty::lower::qualify_def(
+                    db,
+                    baml_compiler2_hir::contributions::Definition::Class(class_loc),
+                    &data.name,
+                );
+                let source_map = baml_compiler2_hir::item_data::class_source_map(db, class_loc);
+                for field in &data.fields {
+                    if always_null
+                        .binary_search(&(head.clone(), field.name.clone()))
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let error = TirTypeError::LlmOutputFieldAlwaysNull {
+                        field: field.name.clone(),
+                    };
+                    let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
+                        message: error.render(&vp),
+                        error,
+                        range: source_map.type_refs.span(field.type_ref),
+                        severity: baml_compiler2_hir_ty::diagnostics::DiagnosticSeverity::Warning,
+                        related: Vec::new(),
+                    };
+                    diagnostics.push(tir_rendered_to_diagnostic_for_file(db, file, rendered));
+                }
             }
         }
         // INTERFACE requires-clause diagnostics.
@@ -610,8 +882,15 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
         let Definition::TypeAlias(alias_loc) = contrib.definition else {
             continue;
         };
+        let value = baml_compiler2_hir_ty::lower::type_alias_value(db, alias_loc);
+        let untagged = baml_compiler2_hir_ty::json_attrs::union_error(db, &value);
+        let declaration_span =
+            baml_compiler2_hir::item_data::type_alias_source_map(db, alias_loc).name_span;
         for (range, error) in
             baml_compiler2_hir_ty::lower::type_alias_lowering_diagnostics(db, alias_loc)
+                .iter()
+                .cloned()
+                .chain(untagged.map(|error| (declaration_span, error)))
         {
             let rendered = baml_compiler2_hir_ty::diagnostics::RenderedTirDiagnostic {
                 message: error.render(&vp),
@@ -670,18 +949,11 @@ pub fn check_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile) -> Vec<Diag
 /// are ignored here, leaving genuine type errors elsewhere in the file intact.
 fn parse_error_tainted_scopes(
     index: &baml_compiler2_hir::semantic_index::FileSemanticIndex<'_>,
-    parse_errors: &[ParseError],
+    parse_errors: &[baml_parser::ParseError],
 ) -> HashSet<usize> {
     let mut tainted = HashSet::new();
     for err in parse_errors {
-        let span = match err {
-            ParseError::UnexpectedToken { span, .. }
-            | ParseError::UnexpectedEof { span, .. }
-            | ParseError::InvalidSyntax { span, .. }
-            | ParseError::AmbiguousUnion { span, .. }
-            | ParseError::RemovedFeature { span, .. } => span,
-        };
-        let fsid = index.scope_at_offset(span.range.start(), None);
+        let fsid = index.scope_at_offset(err.range().start(), None);
         let scope = &index.scopes[fsid.index() as usize];
         if !matches!(
             scope.kind,
@@ -841,6 +1113,7 @@ dependency's `{partner}`)"
                 fields,
                 required_methods,
                 default_methods,
+                in_class_only,
                 ..
             }) = baml_compiler2_hir_ty::package_interface::mounted_type_row(
                 db,
@@ -891,19 +1164,31 @@ dependency's `{partner}`)"
                     ));
                 }
             }
-            let out_of_body = match &block.subject {
-                baml_compiler2_hir::item_data::ImplSubjectData::InClass { out_of_body, .. } => {
-                    *out_of_body
-                }
-                baml_compiler2_hir::item_data::ImplSubjectData::Free { .. } => true,
-            };
-            if out_of_body && !fields.is_empty() {
+            let out_of_body = block.origin == baml_compiler2_ast::ImplOrigin::OutOfBody;
+            if out_of_body && (*in_class_only || !fields.is_empty()) {
                 mounted_structural.push((
-                    TirTypeError::OutOfBodyImplementsFieldInterface {
+                    TirTypeError::OutOfBodyImplementsInClassOnlyInterface {
                         interface: source.interface.name.clone(),
+                        in_class_only: *in_class_only,
                     },
                     baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
                 ));
+            }
+            if !out_of_body
+                && baml_compiler2_hir_ty::layout::cleanup_interface_head(db).as_ref()
+                    == Some(&source.interface.name)
+                && let Some(class) =
+                    baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc)
+            {
+                let class_data = baml_compiler2_hir::item_data::class_data(db, class);
+                if class_data.rust_type.is_some() {
+                    mounted_structural.push((
+                        TirTypeError::RustClassImplementsCleanup {
+                            class_name: class_data.name.clone(),
+                        },
+                        baml_compiler2_hir_ty::interfaces::ImplDiagnosticLocation::InterfaceTarget,
+                    ));
+                }
             }
             for (error, loc) in &mounted_structural {
                 for span in impl_diagnostic_spans(loc, sm) {
@@ -1032,19 +1317,6 @@ fn validate_associated_type_bindings_in_items(
                         namespace_path,
                         &mut diagnostics,
                     );
-                }
-                for block in &class.implements {
-                    for method in &block.methods {
-                        validate_associated_type_bindings_in_function(
-                            db,
-                            file_id,
-                            method,
-                            &outer_bounds,
-                            pkg_items,
-                            namespace_path,
-                            &mut diagnostics,
-                        );
-                    }
                 }
             }
             baml_compiler2_ast::Item::Interface(iface) => {
@@ -1562,11 +1834,16 @@ fn tir_rendered_to_diagnostic_with_message(
             range: related.range,
         };
         let message = related.message;
+        // The reachability family labels the code it talks about in the
+        // same frame: the unreachable branch, body or arm of a constant
+        // condition, and the never-ending loop that leaves the code after
+        // it dead.
         if matches!(
             rendered.error,
             TirTypeError::UncalledFunctionInCondition { .. }
                 | TirTypeError::ConditionAlwaysConstant { .. }
                 | TirTypeError::ComparisonAlwaysDisjoint { .. }
+                | TirTypeError::DeadCode { .. }
         ) {
             return diag.with_secondary(span, message);
         }
@@ -1587,37 +1864,6 @@ fn tir_rendered_to_diagnostic_for_file(
     let message = rich_source_aware_tir_type_error_message(db, file, &rendered.error);
     let vp = baml_compiler2_hir_ty::render::Viewpoint::for_file(db, file);
     tir_rendered_to_diagnostic_with_message(&vp, rendered, file.file_id(db), message)
-}
-
-/// E0144 for a class's own `cleanup` method that is not shaped as a
-/// finalizer, at the method's name.
-fn malformed_cleanup_diagnostic<'db>(
-    db: &'db dyn baml_compiler2_hir::Db,
-    file: SourceFile,
-    method: baml_compiler2_hir::loc::FunctionLoc<'db>,
-) -> Diagnostic {
-    use baml_compiler2_hir::item_data::{
-        MethodOwner, class_data, function_source_map, method_owner,
-    };
-    let Some(MethodOwner::Class(class)) = method_owner(db, method) else {
-        unreachable!("only a class's own method is a `cleanup` finalizer")
-    };
-    let class_name = &class_data(db, class).name;
-    Diagnostic::error(
-        DiagnosticId::CleanupMagicMethodSignature,
-        format!(
-            "`cleanup` on class `{class_name}` must have the signature \
-             `cleanup(self) -> void`; it is a reserved magic finalizer name"
-        ),
-    )
-    .with_primary(
-        Span {
-            file_id: file.file_id(db),
-            range: function_source_map(db, method).name_span,
-        },
-        "expected `cleanup(self) -> void`",
-    )
-    .with_phase(DiagnosticPhase::Type)
 }
 
 fn new_tir_diagnostic(
@@ -1699,7 +1945,10 @@ fn new_tir_diagnostic(
     }
     if matches!(
         error,
-        TirTypeError::TypeMismatch { .. } | TirTypeError::UnitExpected { .. }
+        TirTypeError::TypeMismatch { .. }
+            | TirTypeError::UnitExpected { .. }
+            | TirTypeError::SpreadTypeMismatch { .. }
+            | TirTypeError::ListPatternNeverMatches { .. }
     ) {
         let base = runtime_type::mismatched_types();
         let diagnostic = if warning {
@@ -1767,20 +2016,34 @@ fn rich_source_aware_tir_type_error_message(
         }
         TirTypeError::UnresolvedMember {
             base_type, member, ..
-        } => DiagnosticText::new()
-            .text("type ")
-            .type_expr(ty(base_type))
-            .text(" has no member ")
-            .identifier(member, DiagnosticIdentifierKind::Field),
+        } => {
+            let message = DiagnosticText::new()
+                .text("type ")
+                .type_expr(ty(base_type))
+                .text(" has no member ")
+                .identifier(member, DiagnosticIdentifierKind::Field);
+            if matches!(base_type, Ty::Tuple(_)) {
+                message.text("; tuple slots are numbered, such as `.0`")
+            } else {
+                message
+            }
+        }
         TirTypeError::NotCallable { ty: callee_ty } => DiagnosticText::new()
             .type_expr(ty(callee_ty))
             .text(" is not a function and cannot be called"),
         TirTypeError::NotIterable { ty: iter_ty } => DiagnosticText::new()
             .text("cannot iterate over type ")
             .type_expr(ty(iter_ty)),
-        TirTypeError::NotIndexable { ty: index_ty } => DiagnosticText::new()
-            .text("cannot index into type ")
-            .type_expr(ty(index_ty)),
+        TirTypeError::NotIndexable { ty: index_ty } => {
+            let message = DiagnosticText::new()
+                .text("cannot index into type ")
+                .type_expr(ty(index_ty));
+            if matches!(index_ty, Ty::Tuple(_)) {
+                message.text("; tuples use fixed dot slots such as `.0`; use `reflect.Tuple.get_element` for a runtime-selected slot")
+            } else {
+                message
+            }
+        }
         TirTypeError::ImplicitUnit {
             form,
             expected,
@@ -1792,6 +2055,9 @@ fn rich_source_aware_tir_type_error_message(
                 .type_expr(ty(expected))
                 .text(after)
         }
+        TirTypeError::ListPatternNeverMatches { scrutinee } => DiagnosticText::new()
+            .text("a list pattern never matches a value of type ")
+            .type_expr(ty(scrutinee)),
         TirTypeError::UnitExpected { context, found } => {
             let (before, after) = context.around_found();
             DiagnosticText::new()
@@ -1910,9 +2176,18 @@ fn source_aware_tir_type_error_message(
                 ty(other_type)
             )
         }
-        TirTypeError::ThrowsContractViolation { declared, extra } => {
+        TirTypeError::ThrowsContractViolation {
+            declared,
+            extra,
+            unknown_help,
+        } => {
+            let help = unknown_help.as_ref().map_or_else(String::new, |help| {
+                baml_compiler2_hir_ty::diagnostics::unknown_throws_violation_help(
+                    declared, help, &ty,
+                )
+            });
             format!(
-                "declared throws is `{}`, but this function may also throw `{}`",
+                "declared throws is `{}`, but this function may also throw `{}`{help}",
                 ty(declared),
                 ty(extra)
             )
@@ -1936,7 +2211,7 @@ fn source_aware_tir_type_error_message(
             }
         }
         // Both spellings that write an interface qualifier report here:
-        // `x.as<T>` and `(Base as T).item`.
+        // `x.upcast<T>()` and `(Base as T).item`.
         TirTypeError::InvalidInterfaceUpcastTarget { target } => {
             format!("expected an interface qualifier, got {}", ty(target))
         }
@@ -1955,10 +2230,15 @@ fn tir_type_error_to_diagnostic_id(
 ) -> DiagnosticId {
     use baml_compiler2_hir_ty::diagnostics::TirTypeError;
     match error {
-        TirTypeError::InvalidTraceHook { .. } => DiagnosticId::MalformedAttribute,
-        TirTypeError::TypeMismatch { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::InvalidTraceHook { .. } | TirTypeError::InvalidTrustMeBroBody { .. } => {
+            DiagnosticId::MalformedAttribute
+        }
+        TirTypeError::TypeMismatch { .. } | TirTypeError::ListPatternNeverMatches { .. } => {
+            DiagnosticId::TypeMismatch
+        }
         TirTypeError::UnresolvedMember { .. } => DiagnosticId::NoSuchField,
         TirTypeError::UnionMemberNoCommonInterface { .. } => DiagnosticId::NoSuchField,
+        TirTypeError::UnionMemberAssociatedTypeConflict { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::UnknownClassField { .. } | TirTypeError::UnknownClassPatternField { .. } => {
             DiagnosticId::NoSuchField
         }
@@ -1977,6 +2257,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::MountedPackageCallUnsupported { path } => {
             runtime_type::mounted_package_call_unsupported(path.as_str()).id
         }
+        TirTypeError::InvalidAssignmentTarget { .. } => DiagnosticId::InvalidSyntax,
         TirTypeError::InvalidRegexPattern { .. } => DiagnosticId::InvalidRegexPattern,
         TirTypeError::CannotConstructReflectionKind { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::CannotConstructAlias { .. }
@@ -1988,9 +2269,11 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ConditionAlwaysConstant { .. }
         | TirTypeError::UncalledFunctionInCondition { .. } => DiagnosticId::ConditionAlwaysConstant,
         TirTypeError::UnitExpected { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::TraceOpaqueValue => DiagnosticId::TypeMismatch,
+        TirTypeError::SpreadTypeMismatch { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::InvalidSpreadOperand { .. } => DiagnosticId::InvalidSpreadOperand,
         TirTypeError::NotCallable { .. } => DiagnosticId::NotCallable,
         TirTypeError::NotIterable { .. } => DiagnosticId::NotCallable,
+        TirTypeError::ExplicitCleanupCall => DiagnosticId::ExplicitCleanupCall,
         TirTypeError::NotIndexable { .. } => DiagnosticId::NotIndexable,
         TirTypeError::InvalidMapKeyType { .. } => DiagnosticId::InvalidMapKeyType,
         TirTypeError::InvalidBinaryOp { .. } => DiagnosticId::InvalidOperator,
@@ -2002,6 +2285,11 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::ItemShadowsPackage { .. } => DiagnosticId::UnknownVariable,
         TirTypeError::RemovedReflectSpelling { .. } => DiagnosticId::RemovedFeature,
         TirTypeError::NonInterfaceProjectionQualifier => DiagnosticId::TypeMismatch,
+        TirTypeError::TupleElementNotAssignable | TirTypeError::FunctionFieldNeedsParens => {
+            DiagnosticId::TypeMismatch
+        }
+        TirTypeError::TupleIndexOutOfRange { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::TupleTypeTestNeverMatches { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::UnknownAssociatedType { .. } => DiagnosticId::UnknownType,
         TirTypeError::AmbiguousAssociatedTypeProjection { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ArgumentCountMismatch { .. }
@@ -2013,6 +2301,7 @@ fn tir_type_error_to_diagnostic_id(
         | TirTypeError::MissingRequiredArgument { .. } => DiagnosticId::ArgumentCountMismatch,
         TirTypeError::RequiredParamAfterDefault { .. }
         | TirTypeError::SelfParamDefault
+        | TirTypeError::SelfParamOutsideMethod
         | TirTypeError::DefaultParamForwardReference { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::ImplicitUnit { .. } => DiagnosticId::MissingReturnExpression,
         TirTypeError::AliasCycle { .. } => DiagnosticId::AliasCycle,
@@ -2031,14 +2320,17 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::IrrefutablePatternInWhileLet => DiagnosticId::IrrefutablePatternInWhileLet,
         TirTypeError::InvalidCatchBindingType { .. } => DiagnosticId::InvalidCatchBindingType,
         TirTypeError::DeferControlFlowEscape { .. } => DiagnosticId::DeferControlFlowEscape,
+        TirTypeError::LoopControlOutsideLoop { .. } => DiagnosticId::LoopControlOutsideLoop,
+        TirTypeError::LoopControlInLoopHeader { .. } => DiagnosticId::LoopControlInLoopHeader,
         TirTypeError::ThrowsContractViolation { .. }
         | TirTypeError::CallbackThrowsContractViolation { .. } => {
             DiagnosticId::ThrowsContractViolation
         }
         TirTypeError::ExtraneousThrowsDeclaration { .. }
         | TirTypeError::ImpreciseUnknownThrows { .. } => DiagnosticId::ThrowsContractExtraneous,
-        TirTypeError::CannotInferTypeParameter { .. } => DiagnosticId::UnknownType,
-        TirTypeError::TypeParamShadowed { .. } => DiagnosticId::TypeMismatch,
+        TirTypeError::CannotInferTypeParameter { .. }
+        | TirTypeError::CannotInferAssociatedType { .. }
+        | TirTypeError::ConflictingTypeArguments { .. } => DiagnosticId::UnknownType,
         TirTypeError::CannotInferLambdaParamType { .. } => DiagnosticId::UnknownType,
         TirTypeError::WrongNumberOfTypeArgs { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::TypeIsNotGeneric { .. } => DiagnosticId::TypeMismatch,
@@ -2046,7 +2338,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::WrongTypeArgArity { .. } => DiagnosticId::ArgumentCountMismatch,
         TirTypeError::ScopedTypeEscapesBlock { .. } => DiagnosticId::ScopedTypeEscapesBlock,
         TirTypeError::CannotConstructOpaqueClass { .. } => DiagnosticId::CannotConstructOpaqueClass,
-        TirTypeError::CallSiteBuiltinValue { .. } => DiagnosticId::CallSiteBuiltinValue,
         // Optional chaining diagnostics
         TirTypeError::UnnecessaryOptionalChaining { .. } => DiagnosticId::InvalidOperator,
         TirTypeError::UnnecessaryNullCoalesce { .. } => DiagnosticId::InvalidOperator,
@@ -2058,7 +2349,7 @@ fn tir_type_error_to_diagnostic_id(
             DiagnosticId::TypeMismatch
         }
         TirTypeError::InterpolatedValueMaybeNull { .. }
-        | TirTypeError::TypeNotInterpolatable { .. }
+        | TirTypeError::RoleMarkerInUntaggedTemplate { .. }
         | TirTypeError::OutputFormatNotCalled => DiagnosticId::TypeMismatch,
         TirTypeError::AmbiguousInterfaceMethod { .. } => DiagnosticId::AmbiguousInterfaceMethod,
         TirTypeError::AmbiguousInterfaceField { .. } => DiagnosticId::AmbiguousInterfaceField,
@@ -2076,7 +2367,6 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::BareDefaultKeyword => DiagnosticId::BareDefaultKeyword,
         TirTypeError::TypeDoesNotImplementInterface { .. } => DiagnosticId::TypeMismatch,
         TirTypeError::BlanketBoundNotSatisfied { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::IntegerLiteralOutOfRange { .. } => DiagnosticId::IntegerLiteralOutOfRange,
         TirTypeError::GenericBoundNotInterface { .. } => DiagnosticId::GenericBoundNotInterface,
         // Builtin interfaces (BEP-062, E0153/E0154).
         TirTypeError::BuiltinInterfaceNotImplementable { .. } => {
@@ -2084,13 +2374,16 @@ fn tir_type_error_to_diagnostic_id(
         }
         TirTypeError::BuiltinInterfaceNotABound { .. } => DiagnosticId::BuiltinInterfaceNotABound,
         // A `_` placeholder in a non-inferable position.
-        TirTypeError::CannotInferType => DiagnosticId::WildcardTypeNotAllowed,
+        TirTypeError::CannotInferType | TirTypeError::WildcardInProjectionSubject => {
+            DiagnosticId::WildcardTypeNotAllowed
+        }
         TirTypeError::TypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::ReceiverTypeMustBeKnown { .. } => DiagnosticId::TypeMustBeKnown,
         TirTypeError::AmbiguousImplementation { .. } => DiagnosticId::TypeMustBeKnown,
         // Generic-parameter / associated-type declaration hygiene.
-        TirTypeError::TypeParamShadowedImplParam { .. } => DiagnosticId::TypeMismatch,
-        TirTypeError::DuplicateGenericParam { .. }
+        TirTypeError::TypeParamShadowed { .. }
+        | TirTypeError::TypeParamShadowedImplParam { .. }
+        | TirTypeError::DuplicateGenericParam { .. }
         | TirTypeError::DuplicateAssociatedType { .. }
         | TirTypeError::AssociatedTypeConflictsWithGenericParam { .. } => {
             DiagnosticId::DuplicateField
@@ -2102,15 +2395,30 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::InterfaceProjectionBase { .. } => DiagnosticId::InterfaceProjectionBase,
         // `$init` effect rules.
         TirTypeError::InitIoNotAllowed { .. } => DiagnosticId::InitIoNotAllowed,
+        TirTypeError::InitSuspendNotAllowed { .. } => DiagnosticId::InitSuspendNotAllowed,
+        TirTypeError::InitThrowNotHandled { .. } => DiagnosticId::InitThrowNotHandled,
+        TirTypeError::LlmOutputMemberDropped { .. } => DiagnosticId::LlmOutputMemberDropped,
+        TirTypeError::LlmOutputFieldAlwaysNull { .. } => DiagnosticId::LlmOutputFieldAlwaysNull,
+        TirTypeError::JsonAttributesWithOverride { .. }
+        | TirTypeError::JsonRestFieldType { .. }
+        | TirTypeError::JsonRestRenamed { .. }
+        | TirTypeError::JsonRestRepeated { .. }
+        | TirTypeError::JsonAttributeSkipped { .. }
+        | TirTypeError::JsonFallbackFieldNotLiteral { .. }
+        | TirTypeError::JsonFallbackNoTag { .. }
+        | TirTypeError::JsonFallbackUntaggedMember { .. }
+        | TirTypeError::JsonFallbackOverlap { .. } => DiagnosticId::InvalidJsonAttribute,
+        // Global variables.
+        TirTypeError::AssignmentToGlobal { .. } => DiagnosticId::AssignmentToGlobal,
+        TirTypeError::ReturnOutsideFunctionBody { .. } => DiagnosticId::ReturnOutsideFunctionBody,
+        TirTypeError::GlobalInitializationCycle { .. } => DiagnosticId::GlobalInitializationCycle,
         // Interface impl conformance (BEP-044, E0113–E0139): tir2 owns these and
         // check.rs surfaces them via `check_interfaces`.
         TirTypeError::MissingInterfaceMethod { .. } => DiagnosticId::MissingInterfaceMethod,
-        TirTypeError::GenericSysOpMethodInInterfaceImpl { .. } => {
-            DiagnosticId::GenericSysOpMethodInInterfaceImpl
+        TirTypeError::OutOfBodyImplementsInClassOnlyInterface { .. } => {
+            DiagnosticId::OutOfBodyImplementsInClassOnlyInterface
         }
-        TirTypeError::OutOfBodyImplementsFieldInterface { .. } => {
-            DiagnosticId::OutOfBodyImplementsFieldInterface
-        }
+        TirTypeError::RustClassImplementsCleanup { .. } => DiagnosticId::RustClassImplementsCleanup,
         TirTypeError::UnknownInterfaceMember { .. } => DiagnosticId::UnknownInterfaceMember,
         TirTypeError::MissingInterfaceField { .. } => DiagnosticId::MissingInterfaceField,
         TirTypeError::InterfaceFieldTypeMismatch { .. } => DiagnosticId::InterfaceFieldTypeMismatch,
@@ -2171,6 +2479,18 @@ pub fn display_ty_for_file(db: &dyn baml_compiler2_hir::Db, file: SourceFile, ty
 }
 
 #[cfg(test)]
+impl<'db> ProjectDiagnostics<'db> {
+    /// A collection with exactly `diagnostics`, for this crate's tests of
+    /// what the check does with them.
+    pub(crate) fn from_parts_for_test(
+        db: &'db ProjectDatabase,
+        diagnostics: Vec<Diagnostic>,
+    ) -> Self {
+        Self { db, diagnostics }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use std::path::Path;
 
@@ -2192,7 +2512,7 @@ mod tests {
     fn b_1681_if_let_function_return_and_throws_unions_compile_without_parse_errors() {
         let source = "function Demo(x: unknown) -> int { if let callback: (int, image) -> string | int throws unknown = x { 1 } else { 0 } }";
         let (db, file) = single_file(source);
-        let parse_errors = baml_compiler_parser::parse_errors(&db, file);
+        let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
             parse_errors.is_empty(),
             "unparenthesized bare return and throws unions must parse: {parse_errors:#?}"
@@ -2325,6 +2645,444 @@ function demo() -> int throws never {
         // The concrete-type violation carries no callback-provenance related
         // info (that path only fires when the thrown type cannot be named).
         assert!(diag.related_info.is_empty());
+    }
+
+    /// The E0096 messages `source` produces, in source order.
+    fn throws_violations(source: &str) -> Vec<String> {
+        let (db, file) = single_file(source);
+        check_file(&db, file)
+            .into_iter()
+            .filter(|diag| diag.id == DiagnosticId::ThrowsContractViolation)
+            .map(|diag| diag.message)
+            .collect()
+    }
+
+    #[test]
+    fn uncovered_unknown_from_a_stored_function_type_suggests_unknown_error() {
+        // The help leads with declaring a specific error type at the source,
+        // then the `UnknownError` fallback, then what removing the clause does.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function run_tool(tool: Tool) -> int throws Boom {
+    (tool.run)()
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert_eq!(
+            message,
+            "declared throws is `Boom`, but this function may also throw `unknown`\n\
+             help: declare a specific error type where `unknown` comes from: a function \
+             type or interface method written `throws unknown` should name the error type \
+             its implementations must throw\n\
+             help: if the `unknown` comes from code you don't control, convert it where \
+             it enters: `catch_all (e) { _ => throw baml.errors.UnknownError.from<Boom>(e) }`, \
+             then declare `throws Boom | baml.errors.UnknownError`. Removing the clause, or \
+             writing `throws Boom | _`, also compiles, but passes `unknown` on to callers"
+        );
+    }
+
+    #[test]
+    fn uncovered_unknown_under_throws_never_suggests_wrapping_everything() {
+        // `throws never` names no known error, so the conversion is
+        // `from<never>` and the open spelling `throws never | _` is not offered.
+        let messages = throws_violations(
+            r#"class Tool {
+    run: () -> int throws unknown,
+}
+
+function run_tool(tool: Tool) -> int throws never {
+    (tool.run)()
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert_eq!(
+            message,
+            "declared throws is `never`, but this function may also throw `unknown`\n\
+             help: declare a specific error type where `unknown` comes from: a function \
+             type or interface method written `throws unknown` should name the error type \
+             its implementations must throw\n\
+             help: if the `unknown` comes from code you don't control, convert it where \
+             it enters: `catch_all (e) { _ => throw baml.errors.UnknownError.from<never>(e) }`, \
+             then declare `throws baml.errors.UnknownError`. Removing the `throws` clause \
+             also compiles, but passes `unknown` on to callers"
+        );
+    }
+
+    #[test]
+    fn uncovered_unknown_from_a_callee_parameter_names_that_parameter() {
+        // `apply` writes `throws unknown` on its callback, so the caller's
+        // `Boom` is erased even though it catches `Boom`. The first help line
+        // points at the parameter; the general one follows.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+function apply(f: () -> int throws unknown) -> int {
+    f()
+}
+
+function caller() -> int throws never {
+    apply(() -> int { throw Boom { message: "x" } }) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "message, parameter help, general help: {message}"
+        );
+        assert_eq!(
+            lines[1],
+            "help: parameter `f` of `apply` is declared `throws unknown`, which hides what \
+             the function passed to it throws. Declare the specific error type it must throw \
+             instead, or remove `throws unknown` so a call to `apply` throws what its \
+             argument throws"
+        );
+        assert!(
+            lines[2].contains("UnknownError.from<never>(e)"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn uncovered_unknown_from_the_function_s_own_parameter_names_it() {
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+function call_it(f: () -> int throws unknown) -> int throws Boom {
+    f()
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "message, parameter help, general help: {message}"
+        );
+        assert_eq!(
+            lines[1],
+            "help: parameter `f` is declared `throws unknown`, which hides what the function \
+             passed to it throws. Declare the specific error type it must throw instead, or \
+             remove `throws unknown` so BAML infers what `f` throws at each call"
+        );
+        assert!(lines[2].contains("UnknownError.from<Boom>(e)"), "{message}");
+    }
+
+    #[test]
+    fn uncovered_unknown_from_a_method_parameter_names_that_parameter() {
+        // The callee is reached through a value (`runner.apply`), the shape
+        // a registry method has.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Runner {
+    label: string,
+
+    function apply(self, f: () -> int throws unknown) -> int {
+        f()
+    }
+}
+
+function caller(runner: Runner) -> int throws never {
+    runner.apply(() -> int { throw Boom { message: "x" } }) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(
+            lines.len(),
+            3,
+            "message, parameter help, general help: {message}"
+        );
+        assert!(
+            lines[1].starts_with("help: parameter `f` of `apply` is declared `throws unknown`"),
+            "{message}"
+        );
+    }
+
+    #[test]
+    fn clause_that_already_lists_unknown_error_is_not_told_to_add_it_again() {
+        // The state right after following the help at one call: the clause
+        // names `UnknownError`, and another call still lets `unknown` out.
+        // The conversion targets the other declared types only.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function run_tool(tool: Tool) -> int throws Boom | baml.errors.UnknownError {
+    (tool.run)()
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        let lines: Vec<&str> = message.lines().collect();
+        assert_eq!(lines.len(), 3, "{message}");
+        assert_eq!(
+            lines[2],
+            "help: if the `unknown` comes from code you don't control, convert it where \
+             it enters: `catch_all (e) { _ => throw baml.errors.UnknownError.from<Boom>(e) }`; \
+             the clause already lists `baml.errors.UnknownError`. Removing the clause, or \
+             writing `throws baml.errors.UnknownError | Boom | _`, also compiles, but passes \
+             `unknown` on to callers"
+        );
+    }
+
+    #[test]
+    fn unknown_from_elsewhere_in_a_callee_does_not_blame_an_inferred_parameter() {
+        // `apply` leaves the callback's clause off, so it is inferred per
+        // call. The `unknown` comes from the stored `tool.run`, and no
+        // parameter is named.
+        let messages = throws_violations(
+            r#"class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(tool: Tool, f: () -> int) -> int {
+    f() + (tool.run)()
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(tool, () -> int { 1 })
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn unused_unknown_parameter_of_a_callee_is_not_blamed() {
+        // `f` writes `throws unknown` but `apply` never calls it; the
+        // `unknown` comes from the stored `tool.run`.
+        let messages = throws_violations(
+            r#"class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(tool: Tool, f: () -> int throws unknown) -> int {
+    (tool.run)()
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(tool, () -> int { 1 })
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn unknown_parameter_of_a_callee_is_not_blamed_when_unknown_also_enters_elsewhere() {
+        // `apply` calls `f`, which writes `throws unknown`, and also the
+        // stored `tool.run`. Removing `f`'s clause would not close the
+        // effect, so `f` is not named.
+        let messages = throws_violations(
+            r#"class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(tool: Tool, f: () -> int throws unknown) -> int {
+    f() + (tool.run)()
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(tool, () -> int { 1 })
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn unknown_parameter_is_not_blamed_when_a_catch_merges_it_with_another_source() {
+        // The `catch` base calls `f` and the stored `tool.run`; what its arm
+        // leaves is re-recorded as one fact, so neither source is named.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(tool: Tool, f: (int) -> int throws unknown) -> int {
+    f((tool.run)()) catch (e) {
+        Boom => 0,
+    }
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(tool, (x: int) -> int { x })
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn unknown_parameter_is_not_blamed_when_an_alias_of_unknown_is_also_thrown() {
+        let messages = throws_violations(
+            r#"type AnyError = unknown
+
+function apply(f: () -> int throws unknown, e: AnyError) -> int {
+    let n = f();
+    if (n > 0) {
+        throw e;
+    }
+    n
+}
+
+function caller(e: AnyError) -> int throws never {
+    apply(() -> int { 1 }, e)
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+    }
+
+    #[test]
+    fn own_parameter_is_not_blamed_when_a_catch_merges_an_unknown_argument() {
+        // The `catch` base is the call `f(...)`, and its argument also throws
+        // `unknown`. What the arm leaves is re-recorded at that call, so `f`
+        // is not the only source and is not named.
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function call_it(tool: Tool, f: (int) -> int throws unknown) -> int throws never {
+    f((tool.run)()) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn callee_parameter_is_not_blamed_when_a_catch_merges_an_unknown_argument() {
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Tool {
+    run: () -> int throws unknown,
+}
+
+function apply(f: () -> int throws unknown, x: int) -> int {
+    f() + x
+}
+
+function caller(tool: Tool) -> int throws never {
+    apply(() -> int { 1 }, (tool.run)()) catch (e) {
+        Boom => 0,
+    }
+}
+"#,
+        );
+        let [message] = messages.as_slice() else {
+            panic!("expected one E0096, got: {messages:?}");
+        };
+        assert!(message.contains("may also throw `unknown`"), "{message}");
+        assert!(!message.contains("parameter"), "{message}");
+        assert_eq!(message.lines().count(), 3, "{message}");
+    }
+
+    #[test]
+    fn uncovered_known_type_carries_no_unknown_error_help() {
+        let messages = throws_violations(
+            r#"class Boom {
+    message: string,
+}
+
+class Bang {
+    message: string,
+}
+
+function demo() -> int throws Boom {
+    throw Bang { message: "y" }
+}
+"#,
+        );
+        assert_eq!(
+            messages,
+            ["declared throws is `Boom`, but this function may also throw `Bang`"]
+        );
     }
 
     #[test]
@@ -2586,14 +3344,12 @@ interface Pair<A, B> {
     #[test]
     fn check_file_reports_builtin_function_default_constraints() {
         let (db, file) = single_file(
-            r#"function BadBuiltin(
+            r#"rust function BadBuiltin(
   a: int = b,
   b: int = 1,
   label: string = 2,
   required: int
-) -> int {
-  $rust_function
-}
+) -> int
 "#,
         );
 
@@ -2630,9 +3386,7 @@ interface Pair<A, B> {
             r#"class Counter {
   value int
 
-  function Current(self = null) -> int {
-    $rust_function
-  }
+  rust function Current(self = null) -> int
 }
 "#,
         );
@@ -2661,7 +3415,7 @@ interface Pair<A, B> {
         );
 
         let index = file_semantic_index(&db, file);
-        let parse_errors = baml_compiler_parser::parse_errors(&db, file);
+        let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
             !parse_errors.is_empty(),
             "missing right-hand operand should produce a parse error"
@@ -2707,7 +3461,7 @@ interface Pair<A, B> {
             single_file("class 123Bad {\n  field string\n}\n\nfunction Good() -> int {\n  42\n}\n");
 
         let index = file_semantic_index(&db, file);
-        let parse_errors = baml_compiler_parser::parse_errors(&db, file);
+        let parse_errors = baml_parser::typed_parse_errors(&db, file);
         assert!(
             !parse_errors.is_empty(),
             "invalid class name should produce a parse error"
@@ -2821,7 +3575,7 @@ interface Pair<A, B> {
         let honest = collect_compiler2_diagnostics(&db);
         let narrowed = collect_compiler2_diagnostics_narrowed(&db, &|_| true, Vec::new());
         assert_eq!(
-            honest, narrowed.merged,
+            honest, *narrowed.merged,
             "narrowed all-true must equal honest"
         );
         // `fresh` is exactly `merged` minus the always-recomputed package-level
@@ -2838,7 +3592,7 @@ interface Pair<A, B> {
         );
         let mut fresh_sorted = narrowed.fresh;
         sort_diagnostics(&mut fresh_sorted);
-        let mut merged_minus_pkg = narrowed.merged;
+        let mut merged_minus_pkg = narrowed.merged.into_vec();
         for pkg in &package_level {
             let pos = merged_minus_pkg
                 .iter()

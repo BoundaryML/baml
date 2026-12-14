@@ -913,7 +913,7 @@ test "1.12 variant subset decodes" {
 
 function case_1_13_request() -> bool {
     let criteria = criteria_of(Collide@build_request(message()), "result");
-    assert.equal(criteria.keys().length(), 3);
+    assert.equal(criteria.length(), 3);
     assert.is_true(criteria.has("high"));
     assert.equal(criteria.get("critical"), "Production is down or data is at risk");
     assert.equal(criteria_of(CollideReversed@build_request(message()), "result"), criteria);
@@ -1041,7 +1041,7 @@ function case_2_4_request() -> bool {
     let req = AssessTicketWithContext@build_request(tier(), message());
     let context = "You are triaging support tickets for an API company.";
     let questions = questions_of(req);
-    assert.equal(questions.keys().length(), 4);
+    assert.equal(questions.length(), 4);
     for (let id in ["urgent", "route", "reply_within_hour", "mood"]) {
         let text = instructions_of(req, id);
         let local = baml.json.path<string>(assessment_questions().get(id), ".instructions");
@@ -1122,7 +1122,7 @@ test "2.5 nested class rebuilds the tree" {
 function case_2_6_request() -> bool {
     let req = JudgeThread@build_request(tier(), message());
     let questions = questions_of(req);
-    let keys = questions.keys();
+    let keys = questions.keys().collect();
     keys.sort();
     assert.equal(
         keys,
@@ -1251,7 +1251,7 @@ test "2.8 generic class decodes" {
 
 function case_3_1_request() -> bool {
     let questions = questions_of(AssessWithConfidence@build_request(tier(), message()));
-    assert.equal(questions.keys().length(), 5);
+    assert.equal(questions.length(), 5);
     assert.equal(questions.get("route_confidence"), noul("How confident are you in the route?"));
     true
 }

@@ -41,10 +41,45 @@ class ChatClient {
     // records delivered through on_event. Status, headers, and timing are
     // always recorded; this flag only gates the bodies.
     capture_wire: bool,
+    /// Hold the model to the output type with OpenAI Structured Outputs: the
+    /// request carries a strict JSON Schema of the type as `response_format`,
+    /// and the answer is read strictly as JSON rather than parsed leniently.
+    ///
+    /// The model sees that schema, with every `@description` and `///` on the
+    /// type's classes, fields and enum variants, so the prompt need not
+    /// include `${ctx.output_format()}`. A prompt that keeps it sends the
+    /// schema twice, which is harmless but costs tokens.
+    ///
+    /// An output type strict mode cannot describe (a map, media, a type with
+    /// no JSON form) is rejected before the request is sent, and so is a call
+    /// that streams: streaming does not support it yet.
+    structured_output: bool,
+    /// Fetch a PDF given by URL and send its bytes inline as `file_data`
+    /// (true, the default), or send the URL itself (false) as
+    /// `{"type": "file", "file": {"type": "input_file", "file_url": <url>, "filename": <name>}}`,
+    /// so the endpoint downloads it rather than this client. A PDF that is
+    /// already inline (base64, read from a file, a `data:` URL) is sent as
+    /// `file_data` either way.
+    ///
+    /// First-party OpenAI Chat Completions does not accept the URL part, so
+    /// leave this true there. Set it false only for an OpenAI-compatible
+    /// server that documents PDF URLs: a server that ignores the part drops
+    /// the document without an error. This is the counterpart of the legacy
+    /// `media_url_handler { pdf "send_url" }` client option.
+    inline_pdf_urls: bool,
 
     /// Creates a client. Construction reads no environment variable, so
     /// declaring one is always safe; credentials and endpoints resolve when a
     /// request is built.
+    ///
+    /// # Parameters
+    ///
+    /// - `structured_output`: send OpenAI Structured Outputs and read the
+    ///   answer strictly (see the field of the same name). The model sees
+    ///   the output type's schema, documentation included, so a prompt need
+    ///   not include `${ctx.output_format()}`.
+    /// - `inline_pdf_urls`: fetch a PDF URL and send it inline (true), or
+    ///   send the URL itself (false; see the field of the same name).
     function new(
         model: string = "gpt-4o-mini",
         api_key: ai.Credential? = null,
@@ -60,6 +95,8 @@ class ChatClient {
         stop: string[]? = null,
         seed: int? = null,
         capture_wire: bool = true,
+        structured_output: bool = false,
+        inline_pdf_urls: bool = true,
     ) -> ChatClient {
         ChatClient {
             model: model,
@@ -76,6 +113,8 @@ class ChatClient {
             stop: stop,
             seed: seed,
             capture_wire: capture_wire,
+            structured_output: structured_output,
+            inline_pdf_urls: inline_pdf_urls,
         }
     }
 
@@ -106,6 +145,7 @@ class ChatClient {
             send_stream_options = true,
             cache_breakpoints = true,
             default_cache_args = self.default_cache_args(),
+            inline_pdf_urls = self.inline_pdf_urls,
         )
     }
 
@@ -132,6 +172,7 @@ class ChatClient {
             headers = self.headers,
             query_params = self.query_params,
             request_body = self.request_body,
+            structured_output = self.structured_output,
         )
     }
 
@@ -152,9 +193,10 @@ class ChatClient {
         }
 
         function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-            root.internal.chat_preview(self.compat(), self.params(preview = true), input) catch_all (e) {
-                _ => throw ai.errors.normalize(e),
-            }
+            root.internal
+                .chat_preview(self.compat(), self.params(preview = true), input) catch_all (e) {
+                    _ => throw ai.errors.normalize(e),
+                }
         }
 
         function invoke(self, input: ai.ModelTurnInput) -> ai.ModelTurn {

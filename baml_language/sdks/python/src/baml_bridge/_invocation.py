@@ -5,7 +5,6 @@ from __future__ import annotations
 from typing import Any
 
 from .baml_py import (
-    BamlPyHandle,
     _trace_selection,
     invocation_clock_ns,
 )
@@ -69,17 +68,8 @@ def normalize(options: Any, call_id: int):
             raise TypeError(
                 "trace must be generated trace.Options or trace.ReservedSpan"
             )
-        handle = next(
-            (
-                getattr(trace, name)
-                for name, field in type(trace).model_fields.items()
-                if (field.serialization_alias or field.alias or name) == "_handle"
-            ),
-            None,
-        )
-        if not isinstance(handle, BamlPyHandle):
-            raise TypeError("trace value must contain a live generated handle")
-        selection, reservation = _trace_selection(handle, call_id)
+        # The selection is a reference to the runtime's instance.
+        selection, reservation = _trace_selection(trace._to_pyhandle(), call_id)
         wire.trace.ParseFromString(bytes(selection))
         retained.extend((trace, reservation))
     cancel = snapshot.get("cancel")
@@ -123,7 +113,7 @@ def _dynamic_args(target, arguments, types, options):
     )
 
 
-def invoke(target, arguments, *, _types=None, _baml=None):
+def invoke_sync(target, arguments, *, _types=None, _baml=None):
     from . import get_runtime
     from .proto import decode_call_result
 
@@ -132,22 +122,28 @@ def invoke(target, arguments, *, _types=None, _baml=None):
         from ._stream import _decode_stream_result
 
         return _decode_stream_result(
-            get_runtime().call_function_sync(encoded, stream=True)
+            get_runtime().call_function_sync(
+                encoded, encoded.kwargs, encoded.cancel, stream=True
+            )
         )
-    return decode_call_result(get_runtime().call_function_sync(encoded))
+    return decode_call_result(
+        get_runtime().call_function_sync(encoded, encoded.kwargs, encoded.cancel)
+    )
 
 
-async def invoke_async(target, arguments, *, _types=None, _baml=None):
+async def invoke(target, arguments, *, _types=None, _baml=None):
     import asyncio
     from . import _decode_call_result_async, get_runtime
     from .baml_py import cancel_function_call
 
     call_id, encoded = _dynamic_args(target, arguments, _types, _baml)
     try:
-        if isinstance(target, str) and target.endswith("@stream"):
-            result = await get_runtime().call_function(encoded, stream=True)
-        else:
-            result = await get_runtime().call_function(encoded)
+        result = await get_runtime().call_function(
+            encoded,
+            encoded.kwargs,
+            encoded.cancel,
+            stream=isinstance(target, str) and target.endswith("@stream"),
+        )
     except asyncio.CancelledError:
         cancel_function_call(call_id)
         raise

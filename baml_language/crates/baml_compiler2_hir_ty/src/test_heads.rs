@@ -45,7 +45,7 @@ struct World {
 /// Every package a test may spell. The world is built once and never
 /// mutated afterwards, so viewpoints can borrow its database for `'static`;
 /// a test naming a package outside this list is told to add it here.
-const PACKAGES: [&str; 22] = [
+const PACKAGES: [&str; 23] = [
     "ai",
     "anthropic",
     "app",
@@ -54,6 +54,7 @@ const PACKAGES: [&str; 22] = [
     "aws",
     "baml",
     "claude_code",
+    "codex",
     "dep",
     "google",
     "ifacepkg",
@@ -144,16 +145,6 @@ pub(crate) fn local(name: Name) -> DeclName {
     DeclName::in_root(root("user"), Vec::new(), name)
 }
 
-/// `Class(name)` at the nameless workspace root, no type args.
-pub(crate) fn class(name: &str) -> Ty {
-    Ty::Class(local(Name::new(name)), Box::new([]))
-}
-
-/// `Class(name, args)` at the nameless workspace root.
-pub(crate) fn class_with_args(name: &str, args: Vec<Ty>) -> Ty {
-    Ty::Class(local(Name::new(name)), args.into())
-}
-
 /// The language-root table over the test roots.
 pub(crate) fn lang() -> LangRoots {
     LangPackage::ALL
@@ -168,6 +159,7 @@ pub(crate) fn alias_ctx(aliases: &dyn baml_type::unify::AliasMap) -> AliasEquivC
     AliasEquivCtx {
         aliases,
         lang: lang(),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     }
 }
 

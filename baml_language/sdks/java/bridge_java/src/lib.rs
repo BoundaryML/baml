@@ -21,9 +21,9 @@ use std::{
     sync::{Arc, Mutex, Once, OnceLock},
 };
 
-use bex_project::{BexExternalAdt, MediaKind, MediaValue};
+use bex_project::{ConcreteMediaKind, MediaValue};
 use bridge_cffi::handle_cffi::media_kind_from_proto;
-use bridge_ctypes::{CffiHandleTableEntry, HANDLE_TABLE};
+use bridge_ctypes::{CffiHandleTableEntry, HANDLE_TABLE, TableKey};
 use jni::{
     JNIEnv, JavaVM,
     objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue},
@@ -227,9 +227,9 @@ const COMPLETE_CALL_SIG: &str = "(J[B)V";
 /// The Java host-dispatch route: `static void hostDispatch(long, long, byte[])`.
 const HOST_DISPATCH_METHOD: &str = "hostDispatch";
 const HOST_DISPATCH_SIG: &str = "(JJ[BJ[B)V";
-/// The Java host-release route: `static void hostRelease(long)`.
+/// The Java host-release route: `static void hostRelease(long key, long count)`.
 const HOST_RELEASE_METHOD: &str = "hostRelease";
-const HOST_RELEASE_SIG: &str = "(J)V";
+const HOST_RELEASE_SIG: &str = "(JJ)V";
 const UNHANDLED_SPAWN_ERROR_METHOD: &str = "unhandledSpawnError";
 const UNHANDLED_SPAWN_ERROR_SIG: &str = "([BZ)V";
 
@@ -462,7 +462,7 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeCancelFunctionCall(
 // Host-callable dispatch + release — the JVM analog of bridge_python's
 // `host_dispatch_callback` / `host_release_callback` (host_value.rs).
 //
-// When BAML invokes a host callable, the engine's `call_host_value` sysop fires
+// When BAML invokes a host callable, the engine's `_call_host_value` sysop fires
 // the registered dispatch callback on a runtime thread; the trampoline attaches
 // that thread to the JVM and hands the V2 frame's key, callback ID,
 // application bytes, and owned effective-state handle to `BamlFfi.hostDispatch`, which submits the decode / invoke
@@ -472,10 +472,10 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeCancelFunctionCall(
 // than a tokio spawn). The Java side reports the result via
 // `nativeCompleteHostCall` → `bridge_cffi::complete_host_call`. Release fires
 // when the engine drops the last `HostValueArc`; the trampoline forwards the key
-// to `BamlFfi.hostRelease`.
+// and the count of references it gives back to `BamlFfi.hostRelease`.
 //
 // The registry (callable + opaque-throwable objects) lives entirely Java-side
-// (BamlFfi.HOST_VALUES); Rust is a pure router, so identity is a plain JVM
+// (HostCalls.HOST_VALUES); Rust is a pure router, so identity is a plain JVM
 // reference (no GlobalRef bookkeeping) and `assertSame` round-trips for free.
 // ===========================================================================
 
@@ -519,7 +519,9 @@ extern "C" fn host_dispatch_trampoline(request: *const u8, length: usize) {
         }
     };
     let cancel_bytes = prost::Message::encode_to_vec(&cancel);
-    let Some(state) = HANDLE_TABLE.clone_handle(wire.effective_state) else {
+    let Some(state) =
+        TableKey::new(wire.effective_state).and_then(|state| HANDLE_TABLE.clone_handle(state))
+    else {
         drop(bridge_ctypes::OwnedHostInvocation(wire));
         complete_host_call_bridge_failure(id);
         return;
@@ -528,7 +530,7 @@ extern "C" fn host_dispatch_trampoline(request: *const u8, length: usize) {
         .lock()
         .unwrap()
         .insert(id, bridge_ctypes::OwnedHostInvocation(wire));
-    if let Err(error) = dispatch_into_java(key, id, &args, state, &cancel_bytes) {
+    if let Err(error) = dispatch_into_java(key, id, &args, state.get(), &cancel_bytes) {
         eprintln!("bridge_java: host dispatch failed: {error}");
         HANDLE_TABLE.release(state);
         complete_host_call_bridge_failure(id);
@@ -579,50 +581,55 @@ fn dispatch_into_java(
     })
 }
 
-/// Notify Java that a host-value key can be released (the engine dropped the
-/// last `HostValueArc`). Best-effort — a failure to reach Java only delays the
-/// registry entry's removal (a leak until process exit), matching the
-/// `xfail`/`@Disabled` release semantics across bridges.
-extern "C" fn host_release_trampoline(host_value_key: u64) {
-    if let Err(e) = release_into_java(host_value_key) {
-        eprintln!("bridge_java: host release for key {host_value_key} failed: {e}");
+/// Give Java back `count` references to the host value `host_value_key`
+/// (`BamlFfi.hostRelease`). A failure to reach Java leaves the registry entry
+/// in place: a leak until process exit, never a lost key.
+extern "C" fn host_release_trampoline(host_value_key: u64, count: u64) {
+    if let Err(e) = release_into_java(host_value_key, count) {
+        eprintln!("bridge_java: host release of {count} for key {host_value_key} failed: {e}");
     }
 }
 
-fn release_into_java(host_value_key: u64) -> Result<(), String> {
+fn release_into_java(host_value_key: u64, count: u64) -> Result<(), String> {
     with_java_callback("host release", |env, class| {
         env.call_static_method(
             class,
             HOST_RELEASE_METHOD,
             HOST_RELEASE_SIG,
-            &[JValue::Long(host_value_key as jlong)],
+            &[
+                JValue::Long(host_value_key as jlong),
+                JValue::Long(count as jlong),
+            ],
         )
         .map(|_| ())
         .map_err(|error| format!("hostRelease invocation failed: {error}"))
     })
 }
 
-/// Complete an in-flight host call with an empty error payload, which
-/// `bridge_cffi::complete_host_call` maps to a `BridgeFailure` — the routing for
-/// a bridge-layer fault (missing callable, unreachable JVM).
+/// Complete an in-flight host call as a failure of the bridge's own (missing
+/// callable, unreachable JVM), which the engine surfaces as `SdkPanic`.
 fn complete_host_call_bridge_failure(call_id: u32) {
-    bridge_cffi::complete_host_call(call_id, 1, std::ptr::null(), 0);
+    use bridge_ctypes::baml_bridge::cffi::{HostCallCompletion, host_call_completion::Outcome};
+    let bytes = prost::Message::encode_to_vec(&HostCallCompletion {
+        outcome: Some(Outcome::BridgeFailure(
+            "the Java bridge could not run the host callable".to_string(),
+        )),
+    });
+    bridge_cffi::complete_host_call(call_id, bytes.as_ptr().cast(), bytes.len());
     HOST_FRAMES.lock().unwrap().remove(&call_id);
 }
 
-/// `baml_bridge.BamlFfi.nativeCompleteHostCall(long callId, boolean isError, byte[] content)`.
+/// `baml_bridge.BamlFfi.nativeCompleteHostCall(long callId, byte[] content)`.
 ///
-/// Forwards a completed host-callable result (or thrown value) to
-/// `bridge_cffi::complete_host_call`. `content` is a protobuf-encoded
-/// `InboundValue` (host→engine direction); an empty error payload is the
-/// bridge-failure signal. `complete_host_call` reads `content` synchronously, so
-/// the Java-owned array stays valid for the call.
+/// Forwards a completed host-callable call to `bridge_cffi::complete_host_call`.
+/// `content` is a protobuf-encoded `HostCallCompletion` (host→engine
+/// direction). `complete_host_call` reads `content` synchronously, so the
+/// Java-owned array stays valid for the call.
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeCompleteHostCall<'local>(
     env: JNIEnv<'local>,
     _class: JClass<'local>,
     call_id: jlong,
-    is_error: jboolean,
     content: JByteArray<'local>,
 ) {
     let bytes = match env.convert_byte_array(&content) {
@@ -635,12 +642,7 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeCompleteHostCall<'local>(
             return;
         }
     };
-    bridge_cffi::complete_host_call(
-        call_id as u32,
-        i32::from(is_error != 0),
-        bytes.as_ptr() as *const i8,
-        bytes.len(),
-    );
+    bridge_cffi::complete_host_call(call_id as u32, bytes.as_ptr().cast(), bytes.len());
     HOST_FRAMES.lock().unwrap().remove(&(call_id as u32));
 }
 
@@ -697,7 +699,7 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeTraceSelection<'local>(
     match result {
         Ok(value) => value,
         Err(error) => {
-            if let Some(owner) = owner {
+            if let Some(owner) = owner.and_then(TableKey::new) {
                 HANDLE_TABLE.release(owner);
             }
             throw_runtime_exception(&mut env, &error.to_string());
@@ -795,9 +797,9 @@ fn optional_string_to_jstring<'local>(
 /// Resolve a live media row by key, or `None` when the key does not identify an
 /// `Adt(Media)` entry (invalid key or wrong handle kind).
 fn resolve_media(key: jlong) -> Option<Arc<MediaValue>> {
-    let entry = HANDLE_TABLE.resolve(key as u64)?;
+    let entry = HANDLE_TABLE.resolve(TableKey::new(key as u64)?)?;
     match &*entry {
-        CffiHandleTableEntry::Adt(BexExternalAdt::Media(media)) => Some(media.clone()),
+        CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(media)) => Some(media.clone()),
         _ => None,
     }
 }
@@ -850,7 +852,7 @@ fn media_from<'local>(
     value: JString<'local>,
     mime: JString<'local>,
     ctx: &str,
-    make: impl FnOnce(MediaKind, &str, Option<&str>) -> Arc<MediaValue>,
+    make: impl FnOnce(ConcreteMediaKind, &str, Option<&str>) -> Arc<MediaValue>,
 ) -> jlong {
     let Some(media_kind) = media_kind_from_proto(kind) else {
         throw_runtime_exception(env, &format!("{ctx}: unsupported media kind {kind}"));
@@ -864,7 +866,11 @@ fn media_from<'local>(
         Err(()) => return 0,
     };
     let media = make(media_kind, &value, mime.as_deref());
-    HANDLE_TABLE.insert(CffiHandleTableEntry::Adt(BexExternalAdt::Media(media))) as jlong
+    HANDLE_TABLE
+        .insert(CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(
+            media,
+        )))
+        .get() as jlong
 }
 
 /// `nativeMediaUrl(long key) -> String` (Java `null` when the media has no URL).
@@ -970,8 +976,8 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeHandleClone(
     _class: JClass<'_>,
     key: jlong,
 ) -> jlong {
-    match HANDLE_TABLE.clone_handle(key as u64) {
-        Some(new_key) => new_key as jlong,
+    match TableKey::new(key as u64).and_then(|key| HANDLE_TABLE.clone_handle(key)) {
+        Some(new_key) => new_key.get() as jlong,
         None => {
             throw_runtime_exception(
                 &mut env,
@@ -993,7 +999,9 @@ pub extern "system" fn Java_baml_1bridge_BamlFfi_nativeHandleRelease(
     _class: JClass<'_>,
     key: jlong,
 ) {
-    let _ = HANDLE_TABLE.release(key as u64);
+    if let Some(key) = TableKey::new(key as u64) {
+        HANDLE_TABLE.release(key);
+    }
 }
 
 /// `nativeEnvSet(String name, String value)`. Mutate the **process**

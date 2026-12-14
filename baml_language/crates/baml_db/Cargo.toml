@@ -18,7 +18,8 @@ workspace = true
 
 [dependencies]
 baml_artifact = { workspace = true }
-baml_base = { workspace = true }
+baml_base = { workspace = true, features = [ "salsa" ] }
+baml_bcu = { workspace = true }
 baml_builtins2 = { workspace = true }
 baml_compiler2_ast = { workspace = true }
 baml_compiler2_emit = { workspace = true }
@@ -26,12 +27,13 @@ baml_compiler2_hir = { workspace = true }
 baml_compiler2_hir_ty = { workspace = true }
 baml_compiler2_mir = { workspace = true }
 baml_compiler_diagnostics = { workspace = true }
-baml_compiler_lexer = { workspace = true }
-baml_compiler_parser = { workspace = true }
-baml_compiler_syntax = { workspace = true }
+baml_env = { workspace = true }
 baml_linker = { workspace = true }
 baml_linker_types = { workspace = true }
-baml_type = { workspace = true }
+baml_mir_linker = { workspace = true }
+baml_parser = { workspace = true }
+baml_project_root = { workspace = true }
+baml_type = { workspace = true, features = [ "salsa" ] }
 bex_vm_types = { workspace = true }
 borsh = { workspace = true }
 ignore = { workspace = true }

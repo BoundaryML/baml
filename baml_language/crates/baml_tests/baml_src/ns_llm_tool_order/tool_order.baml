@@ -42,38 +42,38 @@ function ToolOrderAsk(question: string) -> string {
     tools: [tool_order_zulu, tool_order_alpha, tool_order_mike, tool_order_bravo]
 }
 
-client ToolOrderResponses = openai.ResponsesClient.new(
+const ToolOrderResponses = openai.ResponsesClient.new(
     model = "responses-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client ToolOrderChat = openai.ChatClient.new(
+const ToolOrderChat = openai.ChatClient.new(
     model = "chat-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client ToolOrderAnthropic = anthropic.Client.new(
+const ToolOrderAnthropic = anthropic.Client.new(
     model = "claude-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-client ToolOrderGemini = google.GeminiClient.new(
+const ToolOrderGemini = google.GeminiClient.new(
     model = "gemini-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-client ToolOrderVertex = google.VertexClient.new(
+const ToolOrderVertex = google.VertexClient.new(
     model = "gemini-test",
     project_id = "my-project",
     location = "us-central1",
     api_key = "express-key",
 );
 
-client ToolOrderBedrock = aws.BedrockClient.new(
+const ToolOrderBedrock = aws.BedrockClient.new(
     model = "amazon.test",
     endpoint_url = "http://localhost:1234",
 );
@@ -151,7 +151,7 @@ test "a toolbox built at run time keeps the order of its list" {
 // A tool's schema lists its parameters in the handler's parameter order.
 
 function tool_order_parameters() -> string {
-    let schema = baml.json.to_string(ai.tools.tool(tool_order_zulu).input_schema);
+    let schema = baml.json.stringify(ai.tools.tool(tool_order_zulu).input_schema);
     tool_order_seen(schema, ["apple", "mango", "zebra"])
 }
 
@@ -179,7 +179,7 @@ test "a tool schema lists the required parameters in declaration order" {
 // their declaration order too.
 
 function tool_order_fields_and_variants() -> string[] {
-    let schema = baml.json.to_string(ai.tools.tool(tool_order_zulu).input_schema);
+    let schema = baml.json.stringify(ai.tools.tool(tool_order_zulu).input_schema);
     [tool_order_seen(schema, ["high", "low"]), tool_order_seen(schema, ["Alpha", "Zeta"])]
 }
 

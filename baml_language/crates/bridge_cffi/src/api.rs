@@ -20,12 +20,25 @@ use crate::Buffer;
 /// Revision 4: a media value holds content, never a file path.
 /// `media_from_file` always fails and `media_file` is always absent;
 /// `media_name` and `media_from_file_content` are required.
-pub const BAML_API_V1_ABI_VERSION: u32 = 4;
+///
+/// Revision 5: `complete_host_call` takes `(call_id, content, length)`, the
+/// payload a `HostCallCompletion` with one of five outcomes; the `is_error`
+/// flag is gone. The slot changed in place, which is why the revision is
+/// required exactly rather than as a minimum.
+///
+/// Revision 6: host-value keys are counted. The release callback takes
+/// `(host_value_key, count)` and gives back that many references; an
+/// outbound host value carries a `HOST_VALUE_PIN` row the host releases.
+///
+/// Revision 6 also reserves media kind 5 and handle type 10: a media value
+/// always has a concrete kind.
+pub const BAML_API_V1_ABI_VERSION: u32 = 6;
 
 /// Valid `media_kind` values for media constructors.
 ///
 /// These values are shared with the V1 protobuf `MediaTypeEnum` wire contract.
-/// Zero is not a constructible media kind.
+/// Zero is not a constructible media kind, and 5 is permanently reserved: a
+/// media value always has one of the kinds below.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub enum BamlCffiMediaKind {
@@ -34,27 +47,23 @@ pub enum BamlCffiMediaKind {
     Audio = 2,
     Pdf = 3,
     Video = 4,
-    Generic = 5,
 }
 
 /// Handle-type values returned by media constructors and carried on the wire.
 ///
-/// Values 3 and 4 are permanently reserved. Host-value handle keys use their
+/// Values 1, 3, 4, 10 and 13 are permanently reserved. Host-value handle keys use their
 /// own registry and release callback rather than `handle_release`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(i32)]
 pub enum BamlCffiHandleType {
     Unspecified = 0,
-    UntaggedRustData = 1,
     UntaggedBexHeap = 2,
     FunctionRef = 5,
     MediaImage = 6,
     MediaAudio = 7,
     MediaVideo = 8,
     MediaPdf = 9,
-    MediaGeneric = 10,
     PromptAst = 11,
-    Type = 13,
     TaggedHeapHandle = 14,
     HostValueCallable = 15,
     HostValueOpaque = 16,
@@ -62,6 +71,7 @@ pub enum BamlCffiHandleType {
     RuntimeValue = 18,
     InvocationState = 19,
     TraceReservation = 20,
+    HostValuePin = 21,
 }
 
 /// Receives the completed result of `call_function`.
@@ -85,12 +95,17 @@ pub type BamlResultCallback = extern "C" fn(call_id: u32, content: *const i8, le
 pub type BamlHostDispatchCallback =
     extern "C" fn(host_value_key: u64, call_id: u32, args: *const u8, length: usize);
 
-/// Notifies the host that a host-owned value key can be released.
+/// Gives a host back `count` references to the host value `host_value_key`.
+///
+/// A host counts references per key: it takes one each time it sends the key
+/// to the engine (a fresh registration or a key it sends again), and drops its
+/// object when the engine has given them all back. A notification may batch
+/// several references to one key.
 ///
 /// Notifications are deferred until an engine safepoint, may occur on any
 /// runtime thread, and may be concurrent. The callback must not unwind or
 /// throw across the C boundary.
-pub type BamlHostReleaseCallback = extern "C" fn(host_value_key: u64);
+pub type BamlHostReleaseCallback = extern "C" fn(host_value_key: u64, count: u64);
 
 /// Receives an error from spawned work whose future became unreachable.
 ///
@@ -117,8 +132,11 @@ pub type BamlRegisterHostReleaseCallbackFn = extern "C" fn(callback: BamlHostRel
 pub type BamlRegisterUnhandledSpawnErrorCallbackFn =
     extern "C" fn(callback: BamlUnhandledSpawnErrorCallback);
 pub type BamlShutdownRuntimeFn = extern "C" fn() -> Buffer;
-pub type BamlCompleteHostCallFn =
-    extern "C" fn(call_id: u32, is_error: i32, content: *const i8, length: usize);
+/// Completes a BAML→host callback with a protobuf-encoded `HostCallCompletion`:
+/// the callable's result or thrown value encoded against its declared types,
+/// an exception of the host's own, a broken contract, or a bridge failure.
+/// `content` is borrowed only for the call.
+pub type BamlCompleteHostCallFn = extern "C" fn(call_id: u32, content: *const i8, length: usize);
 pub type BamlHandleCloneFn = unsafe extern "C" fn(key: u64, out_key: *mut u64) -> BamlCffiStatus;
 pub type BamlHandleReleaseFn = unsafe extern "C" fn(key: u64) -> BamlCffiStatus;
 /// Construct media using a raw `BamlCffiMediaKind` value.
@@ -180,12 +198,13 @@ pub type BamlInvocationContextFn =
 /// An otherwise unexpected panic aborts the process rather than crossing into
 /// foreign frames. Likewise, host callbacks must not unwind or throw into Rust.
 ///
-/// V1 is append-only: existing fields may never be reordered or removed, and
-/// a field changes type or semantics only with a new ABI revision. New fields
-/// may only be appended. Before reading a field, consumers must verify that
-/// `struct_size` reaches the end of that field. `baml_api_v1_is_compatible`
-/// performs the check for the fields this revision requires. A larger unknown
-/// size is compatible; a truncated prefix is not.
+/// Fields are never reordered or removed, and a field changes type or
+/// semantics only with a new ABI revision, which every SDK in this repository
+/// requires exactly (`BAML_API_V1_ABI_VERSION`) and ships lockstep with. Within
+/// a revision new fields may only be appended. Before reading a field,
+/// consumers must verify that `struct_size` reaches the end of that field.
+/// `baml_api_v1_is_compatible` performs the check for the fields this revision
+/// requires. A larger unknown size is compatible; a truncated prefix is not.
 #[repr(C)]
 pub struct BamlApiV1 {
     /// Function-table ABI version. Always `BAML_API_V1_ABI_VERSION`.
@@ -239,11 +258,13 @@ pub struct BamlApiV1 {
     pub register_host_release_callback: BamlRegisterHostReleaseCallbackFn,
     /// Complete one outstanding host-value call synchronously.
     ///
-    /// `is_error` must be exactly 0 or 1. `content` is borrowed only for this
-    /// call and may be null only when `length` is zero. The payload is a
-    /// protobuf-encoded `InboundValue`; an empty success means BAML null, while
-    /// an empty error is rejected as a bridge failure. Unknown or cancelled
-    /// call IDs are ignored after a diagnostic.
+    /// `content` is borrowed only for this call and may be null only when
+    /// `length` is zero. The payload is a protobuf-encoded
+    /// `HostCallCompletion` with one of `returned`, `thrown`, `raised`,
+    /// `contract_violation` or `bridge_failure`; a payload with no outcome,
+    /// an empty one included, is a bridge failure (`baml.panics.SdkPanic`).
+    /// A `returned` null is an `InboundValue` with no arm. Unknown or
+    /// cancelled call IDs are ignored after a diagnostic.
     pub complete_host_call: BamlCompleteHostCallFn,
     /// Take one more ownership of an engine handle, writing the key to release
     /// it through into `out_key`.
@@ -265,8 +286,8 @@ pub struct BamlApiV1 {
     /// Always `UnsupportedHandleType`: a media value is built from content,
     /// never from a file path, and this library reads no file. A host reads
     /// the file itself and calls `media_from_file_content`, or calls
-    /// `baml.media.<Kind>.from_file`. The slot stays because this table is
-    /// append-only.
+    /// `baml.media.<Kind>.from_file`. The slot stays so the table's offsets
+    /// are stable within a revision.
     pub media_from_file: BamlMediaConstructorFn,
     /// Create an owned media handle from borrowed NUL-terminated base64 data.
     /// Ownership and output rules match `media_from_url`.
@@ -278,8 +299,8 @@ pub struct BamlApiV1 {
     /// once with `free_buffer`.
     pub media_url: BamlMediaAccessorFn,
     /// Always absent: a media value holds content, never a file path. The
-    /// slot stays because this table is append-only. Ownership rules match
-    /// `media_url`.
+    /// slot stays so the table's offsets are stable within a revision.
+    /// Ownership rules match `media_url`.
     pub media_file: BamlMediaAccessorFn,
     /// Read media base64 data. Ownership rules match `media_url`.
     pub media_base64: BamlMediaAccessorFn,
@@ -386,7 +407,8 @@ mod tests {
 
     #[test]
     fn a_changed_contract_uses_a_new_abi_revision() {
-        assert_eq!(BAML_API_V1_ABI_VERSION, 4);
+        // Revision 6: counted host-value keys and pins.
+        assert_eq!(BAML_API_V1_ABI_VERSION, 6);
     }
 
     #[test]
@@ -489,7 +511,6 @@ mod tests {
             (BamlCffiMediaKind::Audio, MediaTypeEnum::Audio),
             (BamlCffiMediaKind::Pdf, MediaTypeEnum::Pdf),
             (BamlCffiMediaKind::Video, MediaTypeEnum::Video),
-            (BamlCffiMediaKind::Generic, MediaTypeEnum::Other),
         ];
         for (public, wire) in media_pairs {
             assert_eq!(public as i32, wire as i32);
@@ -499,10 +520,6 @@ mod tests {
             (
                 BamlCffiHandleType::Unspecified,
                 BamlHandleType::HandleUnspecified,
-            ),
-            (
-                BamlCffiHandleType::UntaggedRustData,
-                BamlHandleType::UntaggedRustData,
             ),
             (
                 BamlCffiHandleType::UntaggedBexHeap,
@@ -522,12 +539,7 @@ mod tests {
                 BamlHandleType::AdtMediaVideo,
             ),
             (BamlCffiHandleType::MediaPdf, BamlHandleType::AdtMediaPdf),
-            (
-                BamlCffiHandleType::MediaGeneric,
-                BamlHandleType::AdtMediaGeneric,
-            ),
             (BamlCffiHandleType::PromptAst, BamlHandleType::AdtPromptAst),
-            (BamlCffiHandleType::Type, BamlHandleType::AdtType),
             (
                 BamlCffiHandleType::TaggedHeapHandle,
                 BamlHandleType::AdtTaggedHeapHandle,
@@ -547,6 +559,18 @@ mod tests {
             (
                 BamlCffiHandleType::RuntimeValue,
                 BamlHandleType::AdtRuntimeValue,
+            ),
+            (
+                BamlCffiHandleType::InvocationState,
+                BamlHandleType::InvocationState,
+            ),
+            (
+                BamlCffiHandleType::TraceReservation,
+                BamlHandleType::TraceReservation,
+            ),
+            (
+                BamlCffiHandleType::HostValuePin,
+                BamlHandleType::HostValuePin,
             ),
         ];
         for (public, wire) in handle_pairs {

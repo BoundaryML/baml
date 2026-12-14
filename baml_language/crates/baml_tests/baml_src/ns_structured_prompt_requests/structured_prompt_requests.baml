@@ -4,60 +4,60 @@
 // invocation. Ported from the Rust `structured_prompt_requests.rs` suite; the
 // one env-isolation test (Vertex late-bound project id) remains in Rust.
 
-client PreviewResponses = openai.ResponsesClient.new(
+const PreviewResponses = openai.ResponsesClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client SecondResponses = openai.ResponsesClient.new(
+const SecondResponses = openai.ResponsesClient.new(
     model = "second",
     api_key = "test-key",
     base_url = "http://localhost:5678/v1",
 );
 
-client PreviewAnthropic = anthropic.Client.new(
+const PreviewAnthropic = anthropic.Client.new(
     model = "claude-test",
     api_key = "test-key",
     base_url = "http://localhost:1234",
 );
 
-client PreviewGemini = google.GeminiClient.new(
+const PreviewGemini = google.GeminiClient.new(
     model = "gemini-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client PreviewBedrock = aws.BedrockClient.new(
+const PreviewBedrock = aws.BedrockClient.new(
     model = "amazon.test",
     endpoint_url = "http://localhost:1234",
 );
 
-client PreviewChat = openai.ChatClient.new(
+const PreviewChat = openai.ChatClient.new(
     model = "chat-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client PreviewImages = openai.ImageClient.new(
+const PreviewImages = openai.ImageClient.new(
     model = "gpt-image-1",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
 // Port 9 (discard) makes any accidental network attempt fail loudly.
-client UnroutableChat = openai.ChatClient.new(
+const UnroutableChat = openai.ChatClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://127.0.0.1:9/v1",
 );
 
-client UnroutableOllama = openai.OllamaClient.new(
+const UnroutableOllama = openai.OllamaClient.new(
     model = "local-test",
     base_url = "http://127.0.0.1:9/v1",
 );
 
-client UnroutableResponses = openai.ResponsesClient.new(
+const UnroutableResponses = openai.ResponsesClient.new(
     model = "gpt-test",
     api_key = "test-key",
     base_url = "http://127.0.0.1:9/v1",
@@ -503,12 +503,12 @@ test "google lowers every supported media part" {
 // exactly the request it would send for the same prompt without the delimiter:
 // same text, same parts, same string-versus-array content shape.
 
-client PreviewGeneric = openai.GenericClient.new(
+const PreviewGeneric = openai.GenericClient.new(
     model = "generic-test",
     base_url = "http://localhost:1234/v1",
 );
 
-client PreviewOpenRouter = openai.OpenRouterClient.new(
+const PreviewOpenRouter = openai.OpenRouterClient.new(
     model = "router-test",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
@@ -562,42 +562,42 @@ test "bedrock sends a cachePoint for a cache delimiter" {
 // that sends the request fills in its own `default_cache_args()`, or sends
 // nothing when it has none.
 
-client DefaultBedrockClaude = aws.BedrockClient.new(
+const DefaultBedrockClaude = aws.BedrockClient.new(
     model = "us.anthropic.claude-haiku-4-5-20251001-v1:0",
     endpoint_url = "http://localhost:1234",
 );
 
-client DefaultResponses = openai.ResponsesClient.new(
+const DefaultResponses = openai.ResponsesClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client DefaultChat = openai.ChatClient.new(
+const DefaultChat = openai.ChatClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client OldResponses = openai.ResponsesClient.new(
+const OldResponses = openai.ResponsesClient.new(
     model = "gpt-5.5",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client OldChat = openai.ChatClient.new(
+const OldChat = openai.ChatClient.new(
     model = "gpt-5-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234/v1",
 );
 
-client DefaultAzure = openai.AzureClient.new(
+const DefaultAzure = openai.AzureClient.new(
     model = "gpt-5.6-luna",
     api_key = "test-key",
     base_url = "http://localhost:1234/openai/deployments/gpt-5.6-luna",
 );
 
-client OldAzure = openai.AzureClient.new(
+const OldAzure = openai.AzureClient.new(
     model = "gpt-5.5",
     api_key = "test-key",
     base_url = "http://localhost:1234/openai/deployments/gpt-5.5",

@@ -20,14 +20,12 @@ class Class {
 
     /// (internal) Internal native backing `new`; all arguments have been
     /// materialized and every field type is a `type` value.
-    //baml:mut_vm
-    function _new(
+    //rust:gc
+    rust function _new(
         name: string,
         fields: map<string, root.Type | root.WithMeta<root.Type>>,
         implementations: root.interface.Implementation[],
-    ) -> root.Class throws root.errors.CompilationError {
-        $rust_function
-    }
+    ) -> root.Class throws root.errors.CompilationError
 
     /// Construct a closed runtime class that implements the interface `I`.
     ///
@@ -59,47 +57,87 @@ class Class {
 
     /// (internal) Internal native backing `extends`; every field type is a
     /// `type` value.
-    //baml:mut_vm
-    function _extends<I>(
+    //rust:gc
+    rust function _extends<I>(
         name: string,
         fields: map<string, root.Type | root.WithMeta<root.Type>>,
-    ) -> root.Class throws root.errors.CompilationError {
-        $rust_function
-    }
+    ) -> root.Class throws root.errors.CompilationError
 
     /// Start an incrementally-defined runtime class. Builders are required when
     /// one or more fields recursively refer to the class being defined.
-    //baml:mut_vm
-    function builder(name: string) -> root.class.Builder throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function builder(name: string) -> root.class.Builder throws never
 
     /// Assert-read a named field from a runtime-shaped class instance.
-    //baml:mut_vm
-    function get_field<T>(value: unknown, name: string) -> T throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function get_field<T>(value: unknown, name: string) -> T
+        throws root.errors.CompilationError
+
+    /// Builds an instance of the class `T` from its field values.
+    ///
+    /// `T` is a class, or a generic class with its type arguments, such as
+    /// `Box<int>`. It may be a class built at runtime and named with
+    /// `let type`. Keys are the declared field names: `@alias` and `@skip`
+    /// do not apply. Each value is stored as given, not copied or converted:
+    /// an enum value stays an enum value, and a string with the same text
+    /// stays a string. A field left out of `fields` holds `null` when its
+    /// type accepts `null`.
+    ///
+    /// A list or map value must already have its field's type. A literal
+    /// written inside `fields` is typed by its own elements: `[1, 2]` is
+    /// `int[]`, and `[]` fits no typed list. Build such a value with the
+    /// field's type first, as in `let tags: string[] = [];`.
+    ///
+    /// # Parameters
+    ///
+    /// - `fields`: each field's value, keyed by the field's declared name.
+    ///
+    /// # Returns
+    ///
+    /// A new instance of `T`.
+    ///
+    /// # Throws
+    ///
+    /// - `reflect.errors.InvalidArgument` if `T` is not a class, if a value
+    ///   is not of its field's type, if a field whose type does not accept
+    ///   `null` is left out, or if a key names no field of `T`. The message
+    ///   names the field and the type it expects. For a list or map built
+    ///   with other element types, it also names the type to build. It is
+    ///   also thrown for a class that a class literal cannot build either: a
+    ///   reflection kind such as `reflect.Class`, or a class holding native
+    ///   state such as `baml.fs.File`.
+    ///
+    /// # Examples
+    ///
+    /// ```baml
+    /// let ticket = reflect.Class.instantiate<Ticket>({ "team": Team.Technical, "urgent": true });
+    ///
+    /// let tags: string[] = [];  // typed first: `[]` written inside `fields` would be `unknown[]`
+    /// let post = reflect.Class.instantiate<Post>({ "tags": tags });
+    ///
+    /// let type T = ty;  // `ty` is a class held as a `reflect.Type`
+    /// let value = reflect.Class.instantiate<T>(fields);
+    /// ```
+    //rust:gc
+    rust function instantiate<T>(fields: map<string, unknown>) -> T
+        throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
     /// The class's fields, in declaration order. Ownerless: these describe
     /// the type, so `Field.value` on them returns `null`.
-    //baml:mut_vm
-    //baml:fallible
-    function fields(self) -> root.class.Field[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function fields(self) -> root.class.Field[] throws never
     /// The class declaration's own schema metadata.
-    //baml:mut_vm
-    //baml:fallible
-    function metadata(self) -> root.Meta throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function metadata(self) -> root.Meta throws never
     /// The class's name, rendered like `to_string`: `Runtime`,
     /// `shape.Inner`, `Box<int>`.
     function name(self) -> string throws never {
@@ -115,7 +153,6 @@ class Enum {
     _ty: root.Type,
 
     /// Construct one enum row with optional schema metadata.
-    //baml:mut_vm
     function value(
         name: string,
         alias: string? = null,
@@ -123,19 +160,23 @@ class Enum {
         docstring: string? = null,
         other: map<string, string>? = null,
     ) -> root.enum.Value throws never {
-        $rust_function
+        root.enum.Value {
+            name: name,
+            meta: root.Meta {
+                alias: alias,
+                description: description,
+                docstring: docstring,
+                other: root._copy_string_map(other),
+                skip: false,
+            },
+        }
     }
 
     /// Mint a fresh runtime enum definition. Every evaluation has distinct type
     /// identity even when its name and rows are byte-identical.
-    //baml:mut_vm
-    //baml:fallible
-    function new(
-        name: string,
-        values: (string | root.enum.Value)[],
-    ) -> root.Enum throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(name: string, values: (string | root.enum.Value)[]) -> root.Enum
+        throws root.errors.CompilationError
 
     /// Recover the source variant name from a runtime or static enum value.
     ///
@@ -143,30 +184,50 @@ class Enum {
     /// - `reflect.errors.InvalidArgument` if `value` is not an enum value. The
     ///   parameter is `unknown` by design — the check is a runtime one, so a
     ///   caller that passes a non-enum gets an error value rather than a panic.
-    //baml:mut_vm
-    function get_value(value: unknown) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function get_value(value: unknown) -> string throws root.errors.InvalidArgument
+
+    /// The value of the enum `T` whose declared name is `name`.
+    ///
+    /// `name` is the variant's declared name, not its `@alias`. A variant
+    /// marked `@skip` is found like any other.
+    ///
+    /// # Parameters
+    ///
+    /// - `name`: the declared name of the variant.
+    ///
+    /// # Returns
+    ///
+    /// The enum value, equal to writing the variant in code.
+    ///
+    /// # Throws
+    ///
+    /// - `reflect.errors.InvalidArgument` if `T` is not an enum, or if `T`
+    ///   declares no variant called `name`.
+    ///
+    /// # Examples
+    ///
+    /// ```baml
+    /// reflect.Enum.value_of<Team>("Technical") == Team.Technical  // true
+    /// ```
+    //rust:gc
+    rust function value_of<T>(name: string) -> T throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
-    //baml:mut_vm
-    //baml:fallible
     /// The enum's variants, in declaration order.
-    function values(self) -> root.enum.Value[] throws never {
-        $rust_function
-    }
-    //baml:mut_vm
-    //baml:fallible
+    //rust:gc
+    rust function values(self) -> root.enum.Value[] throws never
     /// The enum declaration's own schema metadata.
-    function metadata(self) -> root.Meta throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function metadata(self) -> root.Meta throws never
     /// The enum's name, rendered like `to_string`: `Color`, `shape.Kind`.
     function name(self) -> string throws never {
         self.as_type()._to_string_impl()
@@ -191,24 +252,21 @@ class Union {
 
     /// (internal) Internal native backing `new`; every member is a `type`
     /// value.
-    //baml:mut_vm
-    function _new(types: root.Type[]) -> root.Union throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function _new(types: root.Type[]) -> root.Union throws root.errors.CompilationError
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
     /// The union's members, in canonical order.
-    //baml:mut_vm
-    //baml:fallible
-    function member_types(self) -> root.Type[] throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function member_types(self) -> root.Type[] throws never
 }
 
 /// A literal-kind view of a `type` value. Users never construct this class.
@@ -219,27 +277,24 @@ class Literal {
     _ty: root.Type,
 
     /// Constructs the literal type matching exactly a string, int, bigint, or bool value.
-    //baml:mut_vm
-    function new(value: string | int | bigint | bool) -> root.Literal throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(value: string | int | bigint | bool) -> root.Literal throws never
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
 
     /// Returns the string, int, bigint, bool, or enum variant represented by this literal type.
     /// The return type is unknown because enum variants can belong to any enum.
     /// This API cannot return class values today.
-    //baml:mut_vm
-    //baml:fallible
-    function value(self) -> unknown throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function value(self) -> unknown throws never
 }
 
 /// An array-kind view of a `type` value. Users never construct this class.
@@ -249,19 +304,18 @@ class Array {
     /// classifies as this view's kind.
     _ty: root.Type,
 
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
+
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
     /// The type of the array's elements.
-    //baml:mut_vm
-    //baml:fallible
-    function element_type(self) -> root.Type throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function element_type(self) -> root.Type throws never
 }
 
 /// A map-kind view of a `type` value. Users never construct this class.
@@ -277,30 +331,24 @@ class Map {
     }
 
     /// (internal) Internal native backing `new`; both types are `type` values.
-    //baml:mut_vm
-    function _new(key: root.Type, value: root.Type) -> root.Map throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function _new(key: root.Type, value: root.Type) -> root.Map throws never
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
     /// The type of the map's keys.
-    //baml:mut_vm
-    //baml:fallible
-    function key_type(self) -> root.Type throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function key_type(self) -> root.Type throws never
     /// The type of the map's values.
-    //baml:mut_vm
-    //baml:fallible
-    function value_type(self) -> root.Type throws never {
-        $rust_function
-    }
+    //rust:gc
+    rust function value_type(self) -> root.Type throws never
 }
 
 /// An interface-kind view of a `type` value. Users never construct this class.
@@ -311,17 +359,17 @@ class Interface {
     _ty: root.Type,
 
     /// Start a structural witness for a static interface.
-    //baml:mut_vm
-    function implementation<I>(
-    ) -> root.interface.Implementation throws root.errors.CompilationError {
-        $rust_function
-    }
+    //rust:gc
+    rust function implementation<I>() -> root.interface.Implementation
+        throws root.errors.CompilationError
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
 
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
 }
@@ -333,11 +381,13 @@ class Primitive {
     /// classifies as this view's kind.
     _ty: root.Type,
 
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
+
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
 }
@@ -350,23 +400,49 @@ class Function {
     /// classifies as this view's kind.
     _ty: root.Type,
 
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
+
     implements root.TypeView {
-        //baml:vm
-        //baml:fallible
         function as_type(self) -> root.Type throws never {
-            $rust_function
+            self._as_type()
         }
     }
-    //baml:mut_vm
-    //baml:fallible
     /// The function's parameters, in declaration order.
-    function params(self) -> root.function.Parameter[] throws never {
-        $rust_function
-    }
-    //baml:mut_vm
-    //baml:fallible
+    //rust:gc
+    rust function params(self) -> root.function.Parameter[] throws never
     /// The function's return type.
-    function return_type(self) -> root.Type throws never {
-        $rust_function
+    //rust:gc
+    rust function return_type(self) -> root.Type throws never
+}
+
+class Tuple {
+    _ty: root.Type,
+
+    function new(element_types: root.TypeView[]) -> root.Tuple throws never {
+        Tuple._new(root._as_types(element_types))
     }
+
+    //rust:gc
+    rust function _new(element_types: root.Type[]) -> root.Tuple throws never
+
+    //rust:gc
+    rust function instantiate<T>(values: unknown[]) -> T throws root.errors.InvalidArgument
+
+    //rust:gc
+    rust function get_element(value: unknown, index: int) -> unknown
+        throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `as_type`.
+    //rust:gc
+    rust function _as_type(self) -> root.Type throws never
+
+    implements root.TypeView {
+        function as_type(self) -> root.Type throws never {
+            self._as_type()
+        }
+    }
+    //rust:gc
+    rust function element_types(self) -> root.Type[] throws never
 }

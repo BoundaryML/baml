@@ -1,13 +1,15 @@
-use std::path::PathBuf;
-
 use anyhow::Result;
 use baml_db::{
-    ProjectDatabase,
-    baml_compiler_diagnostics::{Diagnostic, Severity, render},
+    CheckedWorld, ProjectDatabase, ProjectDiagnostics, SourceRoot, WorldHasErrors,
+    baml_compiler_diagnostics::{Diagnostic, render},
 };
 use clap::Args;
 
-use crate::reporter::Reporter;
+use crate::{
+    ExitCode,
+    output::{Command, CommandContext, Outcome},
+    reporter::Reporter,
+};
 
 /// Check BAML source files for compiler errors.
 ///
@@ -20,136 +22,97 @@ Examples:
     baml check
 
   Check a specific project:
-    baml check --project ./my-project")]
+    baml check --project-dir ./my-project")]
 pub struct CheckArgs {
     #[command(flatten)]
     pub compiler: crate::commands::CompilerArgs,
 
-    /// Deprecated alias for `--project`.
-    #[arg(long, value_name = "PATH", hide = true)]
-    pub from: Option<PathBuf>,
+    /// Also verify native (Cranelift AOT) lowerability without writing any files
+    /// or invoking Cargo.
+    #[arg(long, help_heading = "Build options")]
+    pub native: bool,
 }
 
-impl CheckArgs {
-    pub fn run(&self) -> Result<crate::ExitCode> {
+impl Command for CheckArgs {
+    type Output = ();
+
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<()>> {
         let reporter = Reporter::new();
-        let mut session = crate::project_session::ProjectSession::open(
-            self.from.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
+        let session = crate::project_session::ProjectSession::open(cx.project_dir.as_deref())?;
         if session.is_empty() {
-            reporter.abandon();
             crate::reporter::print_error(format_args!(
                 "no .baml files found in {}",
                 session.root().display()
             ));
-            return Ok(crate::ExitCode::Other);
+            return Ok(Outcome::new((), ExitCode::Failure));
         }
         let file_count = session.file_count();
-
-        // The manifest can only advance alongside a stored program, so a clean
-        // check *seeds* the cache below by running the same compile-and-store
-        // path as run/test (gated to checks that actually have something to
-        // advance). That turns a check-only workflow warm instead of leaving
-        // it on the full-compile path forever.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-        let (db, package, cache) = (&session.db, session.package, &session.cache);
+        let (db, package) = (&session.db, session.package);
 
         reporter.spin("Checking", format!("{file_count} file(s)"));
-        // With a cache, collect through the incremental collector so the fresh
-        // per-file blobs are available for seeding below; its merged set is
-        // identical to the read-only collector's.
-        let (diagnostics, fresh_diagnostics) = match cache {
-            Some(ctx) => {
-                let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-                (incremental.merged, Some(incremental.fresh_by_file))
-            }
-            None => (baml_db::collect_diagnostics(db), None),
-        };
-        if let Some(cache) = cache {
-            cache.verify_diagnostics(db, package)?;
-            cache.verify_stdlib_diagnostics(db)?;
-            // Sampled field verification (rustc-style 1-in-32): `baml check`
-            // serves the check rows and seeds their throws, so it is a warm
-            // serving path like run/test. After the served result exists, ~1
-            // run in 32 re-derives one served file on a fresh, un-seeded
-            // database and hard-errors on any drift.
-            cache.maybe_sampled_verify(served.as_ref(), || session.honest_db())?;
-            // Materialize the per-toolchain builtin-diagnostics blob on a miss.
-            // Unlike the manifest, this blob is a build constant (keyed only by
-            // the compiler fingerprint), so a read-only `check` may safely write
-            // it — letting a check-only workflow drop the builtin re-inference
-            // tail on its second run. Self-gates on blob presence, and the honest
-            // re-derivation is Salsa-memoized against the check just performed.
-            cache.store_stdlib_diagnostics(db);
-        }
+        let diagnostics = ProjectDiagnostics::collect(db);
         if !diagnostics.is_empty() {
             let rendered = render_project_diagnostics(db, &diagnostics);
-            reporter.suspend(|| {
-                #[allow(clippy::print_stderr)]
-                {
-                    eprintln!("{rendered}");
-                }
-            });
-        }
-
-        let error_count = diagnostics
-            .iter()
-            .filter(|diag| diag.severity == Severity::Error)
-            .count();
-        if error_count > 0 {
-            reporter.abandon();
-            return Ok(crate::ExitCode::Other);
-        }
-
-        // Seed the bytecode cache from this clean check — the same
-        // compile-and-store path run/test use — but only when it advances the
-        // manifest: a project whose rows were served is the one the manifest
-        // already describes, so there is nothing to store, and skipping keeps
-        // the no-op check emit-free. Seeding is an optimization: a failed
-        // emit on a diagnostics-clean project is not a check failure, except
-        // an internal lowering error, which is a compiler bug.
-        if let Some(ctx) = cache {
-            if served.is_none() {
-                match crate::bytecode_cache::compile_program(db, package, cache.as_ref()) {
-                    Ok(program) => {
-                        let fresh = fresh_diagnostics
-                            .as_ref()
-                            .expect("a cache is present, so fresh diagnostics were computed");
-                        ctx.verify_and_store(
-                            &session,
-                            &program,
-                            fresh,
-                            served.as_ref(),
-                            stdlib_interface_hit,
-                        )?;
-                    }
-                    // An internal lowering error is a compiler bug the checked
-                    // program would hit on every `run`/`test`, not a cold
-                    // cache: report it rather than pass the check.
-                    Err(baml_db::CompileProgramError::Emit(
-                        baml_db::baml_compiler2_emit::LoweringError::Internal(message),
-                    )) => {
-                        reporter.suspend(|| {
-                            #[allow(clippy::print_stderr)]
-                            {
-                                eprintln!("error: internal compiler error: {message}");
-                            }
-                        });
-                        reporter.abandon();
-                        return Ok(crate::ExitCode::Other);
-                    }
-                    // Any other failed emit leaves the cache cold and is not
-                    // an error.
-                    Err(_) => {}
-                }
+            #[allow(clippy::print_stderr)]
+            {
+                eprintln!("{rendered}");
             }
+        }
+
+        // Every diagnostic is rendered above; the world's check is the verdict.
+        let Ok(world) = CheckedWorld::check(&diagnostics, package) else {
+            return Ok(Outcome::new((), ExitCode::Failure));
+        };
+
+        if self.native {
+            reporter.spin("Checking", format!("{file_count} file(s) (native)"));
+            let linked = match world.compile_linked_mir(crate::project_session::CLI_OPT_LEVEL) {
+                Ok(linked) => linked,
+                Err(err) => {
+                    crate::reporter::print_error(format_args!("native check failed: {err}"));
+                    return Ok(Outcome::new((), ExitCode::Failure));
+                }
+            };
+            if let Err(err) = crate::native_build::check_native_readonly(db, package, &linked) {
+                crate::reporter::print_error(format_args!("{err}"));
+                return Ok(Outcome::new((), ExitCode::Failure));
+            }
+            reporter.finish("Finished", format!("checked {file_count} file(s) (native)"));
+            return Ok(Outcome::ok(()));
         }
 
         reporter.finish("Finished", format!("checked {file_count} file(s)"));
-        Ok(crate::ExitCode::Success)
+        Ok(Outcome::ok(()))
     }
+}
+
+/// The world `package` heads, admitted by its check
+/// ([`CheckedWorld::check`]); a refused world has its errors rendered and the
+/// command bails with `context`.
+pub(crate) fn checked_world<'db>(
+    diagnostics: &ProjectDiagnostics<'db>,
+    package: SourceRoot,
+    context: &str,
+) -> Result<CheckedWorld<'db>> {
+    CheckedWorld::check(diagnostics, package)
+        .map_err(|refused| refused_world_error(diagnostics.db(), &refused, context))
+}
+
+/// Renders a refused world's errors and returns the command's error.
+pub(crate) fn refused_world_error(
+    db: &ProjectDatabase,
+    refused: &WorldHasErrors,
+    context: &str,
+) -> anyhow::Error {
+    let rendered = render_project_diagnostics(db, refused.errors());
+    #[expect(
+        clippy::print_stderr,
+        reason = "a refused compile's diagnostics are the command's error output"
+    )]
+    {
+        eprintln!("{rendered}");
+    }
+    anyhow::anyhow!("{context}")
 }
 
 pub(crate) fn render_project_diagnostics(
@@ -167,7 +130,7 @@ pub(crate) fn render_project_diagnostics(
         file_paths.insert(file_id, source_file.path(db));
         source_files.insert(file_id, source_file);
     }
-    let config = crate::output::policy().diagnostic_render_config();
+    let config = crate::output::diagnostic_render_config();
     // Colorized human output classifies the offending sources through the
     // same compiler classifier the editor uses; every other preset renders
     // plain, so the highlighting work is skipped entirely.

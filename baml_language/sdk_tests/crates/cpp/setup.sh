@@ -53,6 +53,20 @@ clone_pinned() {
 clone_pinned https://github.com/protocolbuffers/protobuf.git v31.1 "$PROTOBUF_SRC"
 clone_pinned https://github.com/abseil/abseil-cpp.git 20250127.0 "$ABSL_SRC"
 
+# A CMake build tree records the path it was configured at and refuses to
+# configure anywhere else. A warm CI template baked at another checkout path
+# leaves such trees behind, so start those over.
+for cache in "$WORKSPACE_ROOT"/target/bridge-cpp-smoke/CMakeCache.txt \
+    "$WORKSPACE_ROOT"/target/cpp-fixture-builds/*/build/CMakeCache.txt; do
+    [[ -f "$cache" ]] || continue
+    tree="$(dirname "$cache")"
+    configured_at="$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$cache")"
+    if [[ "$(cd "$configured_at" 2> /dev/null && pwd -P)" != "$(cd "$tree" && pwd -P)" ]]; then
+        echo "==> discard $tree (configured at $configured_at)"
+        rm -rf "$tree"
+    fi
+done
+
 case "$(uname -s)" in
     Darwin) RUNTIME_LIB="libbridge_cffi.dylib" ;;
     MSYS* | MINGW* | CYGWIN*) RUNTIME_LIB="bridge_cffi.dll" ;;

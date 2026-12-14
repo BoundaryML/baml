@@ -68,7 +68,7 @@ function fs_file_bytes_reads_past_one_chunk_fn() -> string {
     let direct = file.bytes();
     file.close();
     let again = baml.fs.open(path, "r");
-    let through_read = again.as<baml.io.Read>.bytes();
+    let through_read = again.upcast<baml.io.Read>().bytes();
     again.close();
     baml.fs.remove(path);
     `${direct.length()}|${through_read.length()}|${direct.to_base64() == through_read.to_base64()}`
@@ -836,4 +836,60 @@ function fs_symlink_onto_existing_path_errors_fn() -> bool {
 
 test "fs_symlink_onto_existing_path_errors" {
     assert.is_true(fs_symlink_onto_existing_path_errors_fn())
+}
+
+// ============================================================================
+// a file's state is the platform's: a copy shares it
+// ============================================================================
+
+function fs_deep_copy_shares_the_open_file_fn() -> string {
+    let path = fs_tmp("deep_copy.txt");
+    baml.fs.write(path, "Hello from BAML!");
+    let file = baml.fs.open(path, "r");
+    let copy = baml.deep_copy(file);
+    copy.seek_from("start", 6);
+    let through_original = file.text();
+    // Negative control: a second open has a cursor of its own.
+    let separate = baml.fs.open(path, "r").text();
+    baml.fs.remove(path);
+    `${through_original}|${separate}`
+}
+
+test "fs_deep_copy_shares_the_open_file" {
+    assert.equal(fs_deep_copy_shares_the_open_file_fn(), "from BAML!|Hello from BAML!")
+}
+
+// ============================================================================
+// make_temp_dir
+// ============================================================================
+
+function fs_make_temp_dir_fn() -> string {
+    let first = baml.fs.make_temp_dir("baml_fs_temp_");
+    let second = baml.fs.make_temp_dir("baml_fs_temp_");
+    let parent = baml.path.parent(first) ?? "";
+    let named = baml.fs.read_dir(parent).some((e: baml.fs.DirEntry) -> bool {
+        e.is_dir && e.name.starts_with("baml_fs_temp_") && baml.path.join([parent, e.name]) == first
+    });
+    let fresh = baml.fs.metadata(first).is_dir && baml.fs.read_dir(first).length() == 0;
+    baml.fs.write(baml.path.join([first, "inside.txt"]), "x");
+    baml.fs.remove_dir_all(first);
+    baml.fs.remove_dir_all(second);
+    `${baml.path.is_absolute(first)}|${first != second}|${named}|${fresh}|${baml.fs.exists(first)}`
+}
+
+test "fs_make_temp_dir_creates_a_fresh_directory" {
+    assert.equal(fs_make_temp_dir_fn(), "true|true|true|true|false")
+}
+
+function fs_make_temp_dir_rejects_a_separator_fn() -> string {
+    let _ = baml.fs.make_temp_dir("nested/prefix") catch (e) {
+        let err: baml.errors.InvalidArgument => {
+            return `InvalidArgument: ${err.message}`;
+        },
+    };
+    "accepted"
+}
+
+test "fs_make_temp_dir_rejects_a_separator" {
+    assert.contains(fs_make_temp_dir_rejects_a_separator_fn(), "InvalidArgument: ")
 }

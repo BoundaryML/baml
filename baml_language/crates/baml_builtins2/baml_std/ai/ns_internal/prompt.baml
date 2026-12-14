@@ -6,9 +6,9 @@
 
 /// Reject output types that cannot be represented faithfully at the shared
 /// LLM render boundary. Both prompt preview and execution call this guard.
-function validate_output_type(
-    return_type: reflect.Type,
-) -> void throws reflect.errors.CompilationError {
+function validate_output_type(return_type: reflect.Type) -> void
+    throws reflect.errors.CompilationError
+{
     return_type._validate_renderable();
     match (return_type.as_enum()) {
         let enum_type: reflect.Enum => {
@@ -18,19 +18,21 @@ function validate_output_type(
                     + "` cannot be rendered as an LLM output schema";
                 throw reflect.errors.CompilationError {
                     message: message,
-                    diagnostics: [reflect.Diagnostic {
-                        code: "E0159",
-                        span: null,
-                        message: message,
-                        severity: "error",
-                        phase: null,
-                        headline: message,
-                        primary_label: null,
-                        message_highlights: [],
-                        annotations: [],
-                        related_info: [],
-                    }],
-                }
+                    diagnostics: [
+                        reflect.Diagnostic {
+                            code: "E0159",
+                            span: null,
+                            message: message,
+                            severity: "error",
+                            phase: null,
+                            headline: message,
+                            primary_label: null,
+                            message_highlights: [],
+                            annotations: [],
+                            related_info: [],
+                        },
+                    ],
+                };
             }
         },
         null => null,
@@ -38,18 +40,29 @@ function validate_output_type(
 }
 
 /// Render a return type's schema with the default output-format options.
-function render_output_format(return_type: reflect.Type) -> string throws never {
-    $rust_io_function
-}
+//baml:effects none
+//rust:async
+rust function render_output_format(return_type: reflect.Type) -> string throws never
+
+/// Whether a value of `t` can hold media anywhere a model's JSON answer fills:
+/// in a union member, a list element, a map value, a class field that is not
+/// `@skip`, or behind a recursive alias. A `@skip` field is not in the JSON, so
+/// its value never comes from the model, and neither is a union member with
+/// no JSON form, which `baml.json.schema` drops. A model returns the media it
+/// generates as content of its own, never inside its text, so a client that
+/// holds the answer to a JSON Schema rejects an output type that can.
+//baml:effects none
+//rust:async
+rust function reaches_media(t: reflect.Type) -> bool throws baml.errors.Unsupported
 
 /// Local spelling of the public handle, so the builtin-IO extractor keeps
 /// resolving the return type to `ai.OutputFormat`'s generated struct.
 type OutputFormat = root.OutputFormat;
 
 /// Build the output-format handle used by render contexts.
-function build_output_format(return_type: reflect.Type) -> OutputFormat throws never {
-    $rust_io_function
-}
+//baml:effects none
+//rust:async
+rust function build_output_format(return_type: reflect.Type) -> OutputFormat throws never
 
 /// Marker used to distinguish an omitted output-format option from an
 /// explicit `null`.
@@ -62,11 +75,13 @@ enum OutputFormatDefault {
 ///
 /// `metadata` is free-form per-message data, which reaches the client as
 /// `ai.PromptMessage.metadata`. The built-in clients do not read it.
-function make_role(
-    name: string,
-    metadata: map<string, baml.json.json> = {},
-) -> root.Role throws never {
-    root.Role { name: name, metadata: metadata }
+function make_role(name: string, metadata: map<string, baml.json.json> = {}) -> root.Role
+    throws never
+{
+    root.Role {
+        name: name,
+        metadata: metadata,
+    }
 }
 
 /// Construct a cache delimiter for structural prompt assembly.
@@ -77,6 +92,7 @@ function make_cache(args: baml.json.json = null) -> root.CacheDelimiter throws n
 
 /// Look up an LLM function's declared return type. Retained for type-reflection
 /// compatibility; the `ai.Agent` path uses lexical type arguments instead.
-function get_return_type(function_name: string) -> reflect.Type throws baml.errors.InvalidArgument {
-    $rust_io_function
-}
+//baml:effects none
+//rust:async
+rust function get_return_type(function_name: string) -> reflect.Type
+    throws baml.errors.InvalidArgument

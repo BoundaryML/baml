@@ -18,7 +18,10 @@ use baml_type::{
 use indexmap::IndexMap;
 
 use crate::{
+    body::{FunctionBody, function_body},
     contributions::Definition,
+    item_data::{file_functions, is_required_interface_method},
+    loc::FunctionLoc,
     namespace::{NameConflict, NamespaceId, NamespaceItems, namespace_items},
 };
 
@@ -49,7 +52,7 @@ impl<'db> NamespaceShadow<'db> {
             .find(|(_, c)| c.definition == def)
             .map(|(_, c)| c.name_span);
 
-        let kind = def.source_kind_name(db);
+        let kind = def.kind_name();
         let message = format!(
             "`{}` is both a root-level {kind} and the namespace `ns_{}/`",
             self.ns_name, self.ns_name
@@ -341,6 +344,75 @@ pub fn package_dependency_closure(db: &dyn crate::Db, root: SourceRoot) -> Vec<S
     order
 }
 
+/// Where each of `packages` sits in `root`'s program — a function of the
+/// world graph alone, so one world links to one executable however its
+/// packages were installed: the stdlib packages first, in the order given
+/// (the stdlib's user-independent prefix of every index space), then `root`
+/// and every package it reaches, breadth-first, a package's edges
+/// ([`edge_table`]) in name order. A package the walk does not reach (one
+/// behind a dependency missing from `packages`) follows in the order given.
+/// The rule is [`baml_base::package_order::placement_order`].
+pub fn program_order(
+    db: &dyn crate::Db,
+    root: SourceRoot,
+    packages: &[SourceRoot],
+) -> Vec<SourceRoot> {
+    let position = |target: SourceRoot| packages.iter().position(|&package| package == target);
+    let edges: Vec<Vec<usize>> = packages
+        .iter()
+        .map(|&package| {
+            let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, package)
+                .iter()
+                .filter(|(_, target)| target.kind(db) != SourceRootKind::Stdlib)
+                .collect();
+            edges.sort_by(|(left, _), (right, _)| left.cmp(right));
+            edges
+                .into_iter()
+                .filter_map(|&(_, target)| position(target))
+                .collect()
+        })
+        .collect();
+    baml_base::package_order::placement_order(
+        &edges,
+        |index| packages[index].kind(db) == SourceRootKind::Stdlib,
+        position(root),
+    )
+    .into_iter()
+    .map(|index| packages[index])
+    .collect()
+}
+
+/// Whether `function` owns neither a global slot nor a pooled object. A
+/// required interface method is signature-only; a `builtin function` /
+/// `$await_any` body is never called (its call sites lower to an intrinsic
+/// statement / an await-any terminator). Every pass that enumerates
+/// functions skips exactly this set — slot assignment, the stdlib splice
+/// replay, the reuse gate, rule baking — so their orders agree by
+/// construction instead of by four copies of one test.
+///
+/// The body kind is read from the span-free `function_body` firewall query,
+/// not from a lowered body's kind: fully lowering every function just to
+/// inspect that one field would double the lowering work.
+pub fn owns_no_slot<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> bool {
+    is_required_interface_method(db, function)
+        || matches!(
+            function_body(db, function).as_ref(),
+            FunctionBody::Builtin(kind) if kind.lowers_at_call_site()
+        )
+}
+
+/// Every function of `root` that owns a slot ([`owns_no_slot`] is false),
+/// in slot order: file order, each file's functions in source order. A
+/// lambda is not here: it belongs to the function it is written in.
+#[salsa::tracked(returns(ref))]
+pub fn package_functions(db: &dyn crate::Db, root: SourceRoot) -> Vec<FunctionLoc<'_>> {
+    root.files(db)
+        .iter()
+        .flat_map(|&file| file_functions(db, file).iter().copied())
+        .filter(|&function| !owns_no_slot(db, function))
+        .collect()
+}
+
 /// Whether `root` is served from its serialized compiler interface rather
 /// than from source (a runtime mount, or a precompiled stdlib package in a
 /// runtime compile). Such a package has no files: its interface is the
@@ -502,7 +574,7 @@ mod tests {
     use baml_base::{Dependency, Name, SourceRoot, SourceRootKind, SourceRootTable};
     use salsa::Setter;
 
-    use super::{PathHead, dependency_named, package_dependency_closure, path_head};
+    use super::{PathHead, dependency_named, edge_spelling, package_dependency_closure, path_head};
     use crate::Db;
 
     #[salsa::db]
@@ -601,6 +673,49 @@ mod tests {
         assert_eq!(package_dependency_closure(&db, leaf), &[]);
     }
 
+    /// Two equally short edge paths reach `l` from an app that depends on
+    /// `b` and `c`, both of which depend on `l`. The spelling is the one
+    /// whose edge names come first, whichever order the app lists its edges
+    /// in, so two databases that list them differently agree.
+    #[test]
+    fn a_tie_between_equally_short_edge_paths_is_broken_by_edge_name() {
+        let mut db = TestDb::default();
+        let leaf = db.add_root("/l", Some("l"), SourceRootKind::Dependency, Vec::new());
+        let on_leaf = || {
+            vec![Dependency {
+                name: Name::new("l"),
+                root: leaf,
+            }]
+        };
+        let b = db.add_root("/b", Some("b"), SourceRootKind::Dependency, on_leaf());
+        let c = db.add_root("/c", Some("c"), SourceRootKind::Dependency, on_leaf());
+        let edge = |name: &str, root| Dependency {
+            name: Name::new(name),
+            root,
+        };
+        let c_first = db.add_root(
+            "/app1",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("c", c), edge("b", b)],
+        );
+        let b_first = db.add_root(
+            "/app2",
+            None,
+            SourceRootKind::Workspace,
+            vec![edge("b", b), edge("c", c)],
+        );
+        let spelled = |owner| {
+            edge_spelling(&db, owner, leaf)
+                .0
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(spelled(c_first), ["b", "l"]);
+        assert_eq!(spelled(b_first), ["b", "l"]);
+    }
+
     #[test]
     fn a_path_head_is_root_an_edge_or_a_plain_name() {
         let mut db = TestDb::default();
@@ -657,8 +772,11 @@ mod tests {
 
 /// The shortest edge path from `owner` to `target`, as `(parent, edge name,
 /// child)` hops in order — breadth-first over the edge tables, so the located
-/// root is always the nearest one. `None` when no edge path from `owner`
-/// reaches `target`.
+/// root is always the nearest one. Among equally short paths it is the one
+/// whose edge names come first in name order: each package's edges are
+/// followed sorted by name, so the answer depends on the edges' names and
+/// targets alone, never on the order a database lists them in. `None` when
+/// no edge path from `owner` reaches `target`.
 pub fn edge_path(
     db: &dyn crate::Db,
     owner: SourceRoot,
@@ -670,7 +788,9 @@ pub fn edge_path(
         if current == target {
             break;
         }
-        for (edge, root) in edge_table(db, current) {
+        let mut edges: Vec<&(Name, SourceRoot)> = edge_table(db, current).iter().collect();
+        edges.sort_by(|(left, _), (right, _)| left.as_str().cmp(right.as_str()));
+        for (edge, root) in edges {
             let root = *root;
             if root == owner || parents.contains_key(&root) {
                 continue;
@@ -750,16 +870,17 @@ pub fn resolve_located(db: &dyn crate::Db, owner: SourceRoot, name: &PathName) -
 }
 
 /// An artifact's dependency table under construction: one slot per package
-/// root the artifact's owner names, located through the owner's edge table
-/// directly or through an earlier slot's ([`Locator`]). The one interner
-/// behind every wire artifact — a package interface's rows and a compilation
-/// unit's imports spell foreign declarations by these slots — so the two
-/// agree on what a slot means by construction.
+/// root the artifact's owner names — direct dependencies carry their edge name
+/// in the owner's edge table (`Locator::Direct`), language packages carry their
+/// identity (`Locator::Prelude`), and transitive dependencies carry only their
+/// content digest (`Locator::Transitive { digest }`), completely independent of
+/// which intermediate path reached them.
 #[derive(Debug, Clone)]
 pub struct DependencyTable {
     owner: SourceRoot,
-    /// Slot `k + 1`: the root it binds, and the hop that located it.
-    entries: Vec<(SourceRoot, DepSlot, Name)>,
+    /// Slot `k + 1`: the root it binds, and its direct edge name in `owner`'s
+    /// edge table (`None` for prelude and transitive entries).
+    entries: Vec<(SourceRoot, Option<Name>)>,
 }
 
 impl DependencyTable {
@@ -770,22 +891,42 @@ impl DependencyTable {
         }
     }
 
-    /// The package the table belongs to: slot [`DepSlot::SELF`].
-    pub fn owner(&self) -> SourceRoot {
-        self.owner
+    /// The package bound to `slot` (`DepSlot::SELF` is the table's owner).
+    pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
+        match slot.dependency_index() {
+            None => self.owner,
+            Some(idx) => self.entries[idx].0,
+        }
     }
 
-    /// The slot `root` is (or becomes) bound to. A root the owner has no
-    /// direct edge to is located through the nearest package that does: the
-    /// path from the owner is interned hop by hop, each hop `via` its
-    /// parent's slot.
+    /// Number of external dependency slots (excluding [`DepSlot::SELF`]).
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    /// Whether no external dependency slots have been interned.
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// Remove every dependency slot at index `>= base` and return their roots
+    /// in slot order.
+    pub fn drain_roots_from(&mut self, base: usize) -> Vec<SourceRoot> {
+        self.entries.drain(base..).map(|(root, _)| root).collect()
+    }
+
+    /// The slot `root` is (or becomes) bound to.
+    ///
+    /// A direct dependency records the lexicographically first edge in `owner`'s
+    /// edge table that reaches `root`; a language package or transitive
+    /// dependency records no route at all, so diamond graphs (`A -> {B, C} -> D`)
+    /// never inject spurious intermediate hops or depend on which parent
+    /// discovered `D` first.
     ///
     /// # Panics
     ///
-    /// When no edge path from the owner reaches `root`. Every head an
-    /// artifact names lies in its owner's dependency closure — the checker
-    /// resolved it through those edges — so this is an internal invariant,
-    /// not an input error.
+    /// In debug builds, if `root` is neither a language package nor reachable
+    /// from `owner` via edge tables.
     pub fn slot(&mut self, db: &dyn crate::Db, root: SourceRoot) -> DepSlot {
         if root == self.owner {
             return DepSlot::SELF;
@@ -793,54 +934,41 @@ impl DependencyTable {
         if let Some(slot) = self.existing(root) {
             return slot;
         }
-        let path = edge_path(db, self.owner, root).unwrap_or_else(|| {
-            unreachable!(
+        let direct_edge = edge_table(db, self.owner)
+            .iter()
+            .filter_map(|(edge, target)| (*target == root).then_some(edge))
+            .min_by(|a, b| a.as_str().cmp(b.as_str()))
+            .cloned();
+        if direct_edge.is_none() && lang_roots(db).package_of(root).is_none() {
+            debug_assert!(
+                edge_path(db, self.owner, root).is_some(),
                 "package `{}` names package `{}`, which no edge path from it reaches",
                 self.owner.path(db).display(),
                 root.path(db).display()
-            )
-        });
-        for (parent, edge, hop) in path {
-            if self.existing(hop).is_some() {
-                continue;
-            }
-            let via = if parent == self.owner {
-                DepSlot::SELF
-            } else {
-                self.existing(parent)
-                    .unwrap_or_else(|| unreachable!("a path's parent is interned before its child"))
-            };
-            self.entries.push((hop, via, edge));
+            );
         }
-        self.existing(root)
-            .unwrap_or_else(|| unreachable!("the path ends at the root"))
+        self.entries.push((root, direct_edge));
+        DepSlot::of_dependency_index(self.entries.len() - 1)
     }
 
     fn existing(&self, root: SourceRoot) -> Option<DepSlot> {
         self.entries
             .iter()
-            .position(|(bound, _, _)| *bound == root)
+            .position(|(bound, _)| *bound == root)
             .map(DepSlot::of_dependency_index)
-    }
-
-    /// The root bound to `slot`.
-    pub fn root_of(&self, slot: DepSlot) -> SourceRoot {
-        match slot.dependency_index() {
-            None => self.owner,
-            Some(index) => self.entries[index].0,
-        }
     }
 
     /// The roots bound to slots `1..`, in slot order.
     pub fn roots(&self) -> impl Iterator<Item = SourceRoot> + '_ {
-        self.entries.iter().map(|(root, _, _)| *root)
+        self.entries.iter().map(|(root, _)| *root)
     }
 
-    /// The table as an artifact carries it: a direct entry is
-    /// [`Locator::Direct`] with `digest(root)` — the interface payload the
-    /// owner compiled against — or [`Locator::Prelude`] for a language
-    /// package (by identity; no payload by design); a transitive entry is
-    /// [`Locator::Transitive`], covered by its parent's digest.
+    /// The table as an artifact carries it: a language package is always
+    /// [`Locator::Prelude`] (by identity; no payload by design); a direct
+    /// non-prelude entry is [`Locator::Direct`] with `digest(root)` — the
+    /// interface payload the owner compiled against; a transitive entry is
+    /// [`Locator::Transitive`] carrying only `digest(root)` so linkers and
+    /// importers bind and unify diamond dependencies purely by content hash.
     pub fn locators(
         &self,
         db: &dyn crate::Db,
@@ -849,17 +977,16 @@ impl DependencyTable {
         let lang = lang_roots(db);
         self.entries
             .iter()
-            .map(|(root, via, edge)| {
-                if !via.is_self() {
-                    Locator::Transitive {
-                        via: *via,
-                        edge: edge.clone(),
-                    }
-                } else if let Some(language) = lang.package_of(*root) {
+            .map(|(root, edge)| {
+                if let Some(language) = lang.package_of(*root) {
                     Locator::Prelude(language)
-                } else {
+                } else if let Some(edge) = edge {
                     Locator::Direct {
                         edge: edge.clone(),
+                        digest: digest(*root),
+                    }
+                } else {
+                    Locator::Transitive {
                         digest: digest(*root),
                     }
                 }

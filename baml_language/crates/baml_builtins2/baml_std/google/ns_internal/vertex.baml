@@ -25,49 +25,70 @@ function _vertex_scope() -> string {
     "https://www.googleapis.com/auth/cloud-platform"
 }
 
-/// (internal) `vercel env pull` and friends store a credential document as a JSON *string*
-/// (`"{\"type\": …}"`). Unwrap that one level so both spellings work; anything
-/// else is returned untouched.
-function _vertex_unwrap_json(document: string) -> string {
-    let trimmed = document.trim();
-    if (trimmed.starts_with("\"")) {
-        baml.json.from_string<string>(trimmed) catch_all (e) {
-            _ => document,
-        }
-    } else {
-        document
-    }
-}
+/// (internal) The credential document a request authenticates with (null for
+/// Application Default Credentials), and a note naming the `env.NAME` options
+/// skipped on the way to it (see `ai.wire.unset_credentials_note`), for the
+/// error when it cannot be used.
+type VertexCredentials = (string?, string);
 
-/// (internal) The credential document to authenticate with, or null to run the Rust
-/// Application Default Credentials chain (GOOGLE_APPLICATION_CREDENTIALS, the
-/// well-known ADC file, the gcloud config file, the GCE metadata server).
+/// (internal) The credential to authenticate with, in the client's order:
+/// `credentials_json`, the file `credentials_file` names, the
+/// `GOOGLE_APPLICATION_CREDENTIALS_CONTENT` env var, else Application Default
+/// Credentials (a null `document`).
 ///
-/// An explicitly configured source is used AS-IS: a broken value raises rather
-/// than silently cascading to the next one.
-function _vertex_credentials(c: root.VertexClient) -> string? {
-    if let inline: string = c.credentials_json {
-        return _vertex_unwrap_json(inline);
+/// A configured source is used AS-IS: a broken value raises rather than
+/// silently cascading to the next one. A source whose `env.NAME` is unset or
+/// blank is not configured (see `ai.wire.resolve_credential`).
+function _vertex_credentials(c: root.VertexClient) -> VertexCredentials {
+    if let document: string = ai.wire.resolve_credential(c.credentials_json, null) {
+        return (document, "");
     }
-    if let path: string = c.credentials_file {
+    let past_json = ai.wire.unset_credentials_note({ "credentials_json": c.credentials_json });
+    if let path: string = ai.wire.resolve_credential(c.credentials_file, null) {
         let contents = baml.fs.read(path) catch_all (e) {
             _ => {
+                let read_error = match (e) {
+                    let io: baml.errors.Io => io.message,
+                    let parse: baml.errors.ParseError => parse.message,
+                };
                 throw ai.errors.InvalidRequest {
                     provider: "vertex",
                     status_code: null,
-                    detail: `Vertex AI credentials file ${path} could not be read: ${e.to_string()}`,
+                    detail: `${ai.internal._describe_unreadable_credential_file("Vertex AI credentials_file", path, read_error, "credentials_json")}${past_json}`,
                     raw_body: null,
-                }
+                };
             },
         };
-        return _vertex_unwrap_json(contents);
+        return (contents, past_json);
     }
+    let skipped = ai.wire.unset_credentials_note({
+        "credentials_json": c.credentials_json,
+        "credentials_file": c.credentials_file,
+    });
     if let from_env: string = baml.env.get("GOOGLE_APPLICATION_CREDENTIALS_CONTENT") {
         if (from_env.trim() != "") {
-            return _vertex_unwrap_json(from_env);
+            return (from_env, skipped);
         }
     }
-    null
+    (null, skipped)
+}
+
+/// (internal) The failure for a credential that could not be used, from the
+/// project lookup or the token mint alike.
+function _vertex_auth_failure(
+    error: baml.errors.Io | baml.errors.AccessError,
+    skipped: string,
+) -> ai.errors.InvalidRequest {
+    let message = match (error) {
+        let io: baml.errors.Io => io.message,
+        let access: baml.errors.AccessError => access.message,
+    };
+    ai.errors.InvalidRequest {
+        provider: "vertex",
+        status_code: null,
+        detail: `Vertex AI authentication failed: ${message}${skipped}`,
+        raw_body: null,
+    }
 }
 
 /// (internal) Express mode: a Vertex API key, which replaces the whole OAuth2 flow with a
@@ -160,7 +181,10 @@ function vertex_project_id(c: root.VertexClient, preview: bool = false) -> strin
         // Do not enter the ADC/credential-file chain during a request preview.
         "preview-project"
     } else {
-        root.internal.gcp_project_id(_vertex_credentials(c))
+        let (let document, let skipped) = _vertex_credentials(c);
+        root.internal.gcp_project_id(document) catch_all (e) {
+            _ => throw _vertex_auth_failure(e, skipped),
+        }
     }
 }
 
@@ -211,9 +235,9 @@ function _vertex_models_base(c: root.VertexClient, preview: bool = false) -> str
         throw ai.errors.InvalidRequest {
             provider: "vertex",
             status_code: null,
-            detail: "Could not resolve project_id for Vertex AI. Set the client's project_id option, the GOOGLE_CLOUD_PROJECT env var, or supply credentials that carry a project_id.",
+            detail: `Could not resolve project_id for Vertex AI. Set the client's project_id option, the GOOGLE_CLOUD_PROJECT env var, or supply credentials that carry a project_id.${ai.wire.unset_credentials_note({ "project_id": c.project_id, "credentials_json": c.credentials_json, "credentials_file": c.credentials_file })}`,
             raw_body: null,
-        }
+        };
     }
 }
 
@@ -338,29 +362,27 @@ function _vertex_request(
                 let _ = with_user.set("authorization", "Bearer <PREVIEW>");
             }
         } else {
-            let credentials = _vertex_credentials(c);
-            let token = root.internal.gcp_access_token(credentials, _vertex_scope()) catch_all (e) {
-                _ => {
-                    throw ai.errors.InvalidRequest {
-                        provider: "vertex",
-                        status_code: null,
-                        detail: `Vertex AI authentication failed: ${e.to_string()}`,
-                        raw_body: null,
-                    }
-                },
+            let (let document, let skipped) = _vertex_credentials(c);
+            let token = root.internal.gcp_access_token(document, _vertex_scope()) catch_all (e) {
+                _ => throw _vertex_auth_failure(e, skipped),
             };
             let _ = with_user.set("authorization", `Bearer ${token}`);
             // google-auth parity (`Credentials.apply`): bill quota to the
             // configured project, unless the caller set the header themselves.
             if (with_user.get("x-goog-user-project") == null) {
-                if let quota: string = root.internal.gcp_quota_project_id(credentials) {
+                if let quota: string = root.internal.gcp_quota_project_id(document) {
                     let _ = with_user.set("x-goog-user-project", quota);
                 }
             }
         }
         null
     };
-    baml.http.Request { method: "POST", url: url, headers: with_user, body: body }
+    baml.http.Request {
+        method: "POST",
+        url: url,
+        headers: with_user,
+        body: body,
+    }
 }
 
 /// The one internal entry point: render, send, normalize — one model turn.
@@ -370,7 +392,10 @@ function vertex_invoke(c: root.VertexClient, input: ai.ModelTurnInput) -> ai.Mod
     if (_vertex_publisher(c) == "anthropic") {
         let sent = ai.wire.send_as_with_wire<anthropic.internal.Response>(
             req,
-            ai.events.ModelKey { provider: c.provider(), model: c.model },
+            ai.events.ModelKey {
+                provider: c.provider(),
+                model: c.model,
+            },
             capture_wire = c.capture_wire,
         );
         return ai.internal.with_own_call(
@@ -384,7 +409,10 @@ function vertex_invoke(c: root.VertexClient, input: ai.ModelTurnInput) -> ai.Mod
     let seq = input.journal.entries().length();
     let sent = ai.wire.send_as_with_wire<root.internal.GmResponse>(
         req,
-        ai.events.ModelKey { provider: c.provider(), model: c.model },
+        ai.events.ModelKey {
+            provider: c.provider(),
+            model: c.model,
+        },
         capture_wire = c.capture_wire,
     );
     ai.internal.with_own_call(
@@ -443,9 +471,16 @@ function vertex_invoke_stream(
         )
     };
     let call = ai.events.ModelCall {
-        resolved_model: ai.events.ModelKey { provider: c.provider(), model: c.model },
+        resolved_model: ai.events.ModelKey {
+            provider: c.provider(),
+            model: c.model,
+        },
         usage: null,
-        timing: ai.events.Timing { start_time: started, duration: null, ttft: null },
+        timing: ai.events.Timing {
+            start_time: started,
+            duration: null,
+            ttft: null,
+        },
         http_request: if (c.capture_wire) {
             baml.http.Request {
                 method: req.method,
@@ -457,12 +492,12 @@ function vertex_invoke_stream(
         } else {
             null
         },
-        http_response: ai.events.HttpResponse { status: sse.status_code, headers: sse.headers, body: null },
-        sse_responses: if (c.capture_wire) {
-            []
-        } else {
-            null
+        http_response: ai.events.HttpResponse {
+            status: sse.status_code,
+            headers: sse.headers,
+            body: null,
         },
+        sse_responses: if (c.capture_wire) { [] } else { null },
     };
     stream._wire_call = call;
     stream._requested_model = c.model;

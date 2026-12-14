@@ -51,7 +51,7 @@
 
 use std::fmt::{self, Write as _};
 
-use baml_base::{MediaKind, Name, SourceFile, SourceRoot};
+use baml_base::{Name, SourceFile, SourceRoot};
 use baml_compiler2_ast::ast::FunctionOrigin;
 use baml_compiler2_hir::{
     contributions::Definition,
@@ -128,14 +128,8 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Bool => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Bool))),
         Ty::Null => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Null))),
         Ty::Uint8Array => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Uint8Array))),
-        Ty::Media(kind) => match kind {
-            MediaKind::Image => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Image))),
-            MediaKind::Audio => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Audio))),
-            MediaKind::Video => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Video))),
-            MediaKind::Pdf => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::Pdf))),
-            // "Any media" has no single companion class.
-            MediaKind::Generic => None,
-        },
+        // Media values are instances of the `baml.media` classes, headed by
+        // their class; this structural form has no head of its own.
         Ty::Literal(lit, _) => Some(TyHead::Nominal(primitive_qtn(PrimitiveType::from_literal(
             lit,
         )))),
@@ -157,8 +151,9 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         ))),
         Ty::TypeVar(_) => Some(TyHead::Blanket),
         Ty::Union(_) => None,
+        Ty::Tuple(_) => None,
         Ty::AssociatedTypeProjection { .. } => None,
-        Ty::RustType | Ty::Type | Ty::Resource | Ty::PromptAst => None,
+        Ty::Type | Ty::Resource | Ty::PromptAst => None,
         Ty::Unknown | Ty::Never | Ty::Error => None,
     }
 }
@@ -408,8 +403,9 @@ pub struct TyRef {
     /// the link target for cross-referencing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub head: Option<String>,
-    /// `true` when the type carries a compiler sentinel — an `!error` or
-    /// `unknown` leaf. Consumers must not treat the display string as a real
+    /// `true` when the type carries a compiler sentinel — an `!error` leaf or
+    /// an unfilled `_` hole. A written `unknown` is the top type and is not
+    /// flagged. Consumers must not treat the display string as a real
     /// type. Deliberately-symbolic forms (`(Self as I).Member`, free type
     /// variables) are *not* flagged: they are the correct declaration-site
     /// types.
@@ -438,8 +434,8 @@ impl TyRef {
             display: baml_compiler2_hir_ty::render::Viewpoint::user_facing(db, viewer)
                 .labelled_text(ty),
             head,
-            // `RuntimeTy` excludes exactly the compiler-sentinel axis
-            // (`Error`/`Unknown`/`Infer`) while keeping symbolic
+            // `RuntimeTy` excludes exactly the compiler-only axes (the
+            // `Error` sentinel and the `Infer` hole) while keeping symbolic
             // projections and type variables — the precise "is this a real
             // type" oracle.
             unresolved: RuntimeTy::try_from(ty).is_err(),

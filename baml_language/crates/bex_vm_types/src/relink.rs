@@ -59,12 +59,16 @@ macro_rules! visit_bytecode_index_operands {
             | I::MakeBoundMethod(slot)
             | I::CallHooked { callee: slot, .. }
             | I::Call { callee: slot, .. }
-            | I::MakeGenericFunction { function: slot, .. } => {
+            | I::CallLocal { callee: slot, .. }
+            | I::CallEquals(slot)
+            | I::MakeGenericFunction { function: slot, .. }
+            | I::MakeGenericBoundMethod { function: slot, .. } => {
                 $visit($operand::Global(slot));
             }
             // ── object-pool operands ─────────────────────────────────────
             I::AllocInstance { class_obj: obj, .. }
             | I::AllocVariant(obj)
+            | I::LoadVariant { enum_obj: obj, .. }
             | I::MakeClosure { obj_idx: obj, .. } => {
                 $visit($operand::Object(obj));
             }
@@ -73,6 +77,10 @@ macro_rules! visit_bytecode_index_operands {
             // uses this bit to add its conservative layout dependency.
             I::LoadField(..)
             | I::StoreField(..)
+            | I::LoadFieldLocal(..)
+            | I::LoadVarField(..)
+            | I::LoadVarFieldLocal(..)
+            | I::StoreFieldLocal(..)
             | I::VirtualLoadField(..)
             | I::VirtualStoreField(..)
             | I::InitField(..)
@@ -101,9 +109,6 @@ macro_rules! visit_bytecode_index_operands {
             | I::PopJumpIfFalse(..)
             | I::JumpIfFalse(..)
             | I::PopJumpIfTrue(..)
-            | I::JumpIfFalseOrPop(..)
-            | I::JumpIfTrueOrPop(..)
-            | I::JumpIfNotNullOrPop(..)
             | I::BinOp(..)
             | I::CmpOp(..)
             | I::AddInt
@@ -130,15 +135,22 @@ macro_rules! visit_bytecode_index_operands {
             | I::CmpBigintOp(..)
             | I::UnaryOp(..)
             | I::AllocArray(..)
+            | I::ConcatStrings(..)
+            | I::AllocTuple(..)
+            | I::LoadTupleField(..)
             | I::AllocMap(..)
             | I::LoadArrayElement
             | I::ContainerLen
             | I::LoadMapElement
             | I::StoreArrayElement
+            | I::LoadArrayElementLocal
+            | I::StoreArrayElementLocal
+            | I::ContainerLenLocal
+            | I::IsNull
+            | I::IntToFloat
             | I::StoreMapElement
             | I::Spawn
             | I::Await
-            | I::AwaitAny
             | I::CallIndirect
             | I::BeginTraceHook(_)
             | I::EndTraceHook
@@ -162,7 +174,10 @@ macro_rules! visit_bytecode_index_operands {
             | I::CaptureRef(..)
             | I::SendEvent
             | I::LoadVar2(..)
-            | I::StoreVar2(..) => {}
+            | I::StoreVar2(..)
+            | I::AddLocalSmall(..)
+            | I::JumpIfLocalsCmp { .. }
+            | I::JumpIfLocalConstCmp { .. } => {}
             }
         }
         // Constant-pool object references. Exhaustive on `ConstValue` so a new
@@ -260,7 +275,9 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         Object::Interface(interface) => {
             let mut visit = visit;
             if let Some(default) = &mut interface.structural_default {
-                visit(IndexOperand::Object(&mut default.function));
+                for (_, func) in &mut default.methods {
+                    visit(IndexOperand::Object(func));
+                }
             }
             for method in &mut interface.methods {
                 if let Some(default) = &mut method.default {
@@ -268,12 +285,16 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
                 }
             }
         }
-        // A class names each inherent method's pooled function — relocated
-        // exactly like an interface's default bodies.
+        // A class names each inherent method's pooled function and its optional
+        // `baml.Cleanup` finalizer — relocated exactly like an interface's
+        // default bodies.
         Object::Class(class) => {
             let mut visit = visit;
             for method in class.methods.values_mut() {
                 visit(IndexOperand::Object(&mut method.function));
+            }
+            if let Some(cleanup) = &mut class.cleanup {
+                visit(IndexOperand::Object(&mut cleanup.function));
             }
         }
         // Inert at relink time: no cross-function index operands.
@@ -289,7 +310,7 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         #[cfg(feature = "heap_debug")]
         Object::Sentinel(..) => {}
         // Runtime-only heap shapes, unreachable in a compiled pool.
-        Object::Instance(..)
+        Object::Instance
         | Object::Variant(..)
         | Object::Closure(..)
         | Object::BoundMethod(..)
@@ -297,15 +318,17 @@ pub fn visit_object_operands(object: &mut crate::Object, visit: impl FnMut(Index
         | Object::Cell(..)
         | Object::Array(..)
         | Object::Map(..)
+        | Object::Tuple(..)
         | Object::Float(..)
+        | Object::Int(..)
         | Object::Future(..)
-        | Object::RustData(..)
+        | Object::RustInstance(..)
         | Object::Tombstone => {}
     }
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::{
         HeapPtr, Object,
@@ -313,7 +336,7 @@ mod tests {
         types::{FunctionKind, FunctionOrigin},
     };
 
-    fn test_function() -> Function {
+    pub(crate) fn test_function() -> Function {
         use Instruction as I;
         let bytecode = Bytecode {
             instructions: vec![
@@ -370,6 +393,7 @@ mod tests {
             telemetry_function_id: None,
             telemetry_registration: crate::FunctionRegistration::default(),
             telemetry_policy_id: crate::TelemetryPolicyId::none(),
+            hotswap_redirect: crate::types::HotswapRedirect::default(),
             local_names: Vec::new(),
             debug_locals: Vec::new(),
             span: baml_base::Span::fake(),

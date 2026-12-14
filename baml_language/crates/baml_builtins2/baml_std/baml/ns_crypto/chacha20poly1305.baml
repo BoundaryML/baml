@@ -31,24 +31,36 @@
 /// nonce is large enough to draw at random.
 ///
 /// The nonce is not part of the ciphertext. Store or transmit it alongside.
-class ChaCha20Poly1305 {
-    /// Opaque, runtime-owned cipher state.
-    ///
-    /// The key lives here rather than in a `uint8array` field so that a cipher
-    /// carrying a wrong-length key cannot be constructed, and so key material
-    /// stays unreachable from BAML. It cannot be read back, rendered by
-    /// `string.from`, or serialized by `baml.json.from`.
-    _cipher: $rust_type,
-
+///
+/// The key is runtime-owned: a cipher carrying a wrong-length key cannot be
+/// constructed, and key material stays unreachable from BAML. It cannot be read
+/// back, rendered by `string.from`, or serialized by `baml.json.from`.
+rust "std_crypto" class ChaCha20Poly1305 {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> ChaCha20Poly1305 throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> ChaCha20Poly1305 throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -62,14 +74,13 @@ class ChaCha20Poly1305 {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `plaintext` exceeds the RFC 8439 limit of 2^38 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -80,14 +91,13 @@ class ChaCha20Poly1305 {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 12 bytes,
         ///   or `ciphertext` exceeds the RFC 8439 limit.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 
@@ -132,24 +142,36 @@ class ChaCha20Poly1305 {
 /// negligible; it does not make repetition safe.
 ///
 /// The nonce is not part of the ciphertext. Store or transmit it alongside.
-class XChaCha20Poly1305 {
-    /// Opaque, runtime-owned cipher state.
-    ///
-    /// The key lives here rather than in a `uint8array` field so that a cipher
-    /// carrying a wrong-length key cannot be constructed, and so key material
-    /// stays unreachable from BAML. It cannot be read back, rendered by
-    /// `string.from`, or serialized by `baml.json.from`.
-    _cipher: $rust_type,
-
+///
+/// The key is runtime-owned: a cipher carrying a wrong-length key cannot be
+/// constructed, and key material stays unreachable from BAML. It cannot be read
+/// back, rendered by `string.from`, or serialized by `baml.json.from`.
+rust "std_crypto" class XChaCha20Poly1305 {
     /// Creates a cipher from a 32-byte (256-bit) key.
     ///
     /// ## Throws
     ///
     /// - `baml.errors.InvalidArgument` if `key` is not exactly 32 bytes.
-    //baml:mut_vm
-    function new(key: uint8array) -> XChaCha20Poly1305 throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    //rust:gc
+    rust function new(key: uint8array) -> XChaCha20Poly1305 throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `encrypt`.
+    //rust:gc
+    rust function _encrypt(
+        self,
+        nonce: uint8array,
+        plaintext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument
+
+    /// (internal) The Rust implementation of `decrypt`.
+    //rust:gc
+    rust function _decrypt(
+        self,
+        nonce: uint8array,
+        ciphertext: uint8array,
+        aad: uint8array,
+    ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure
 
     implements Aead {
         /// Encrypts `plaintext` under `nonce`, authenticating `aad` alongside
@@ -160,14 +182,13 @@ class XChaCha20Poly1305 {
         ///
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 24 bytes,
         ///   or `plaintext` exceeds the RFC 8439 limit of 2^38 bytes.
-        //baml:vm
         function encrypt(
             self,
             nonce: uint8array,
             plaintext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument {
-            $rust_function
+            self._encrypt(nonce, plaintext, aad)
         }
 
         /// Authenticates and decrypts `ciphertext`, which must have been
@@ -178,14 +199,13 @@ class XChaCha20Poly1305 {
         /// - `baml.errors.InvalidArgument` if `nonce` is not exactly 24 bytes,
         ///   or `ciphertext` exceeds the RFC 8439 limit.
         /// - `DecryptionFailure` if the ciphertext does not authenticate.
-        //baml:mut_vm
         function decrypt(
             self,
             nonce: uint8array,
             ciphertext: uint8array,
             aad: uint8array,
         ) -> uint8array throws root.errors.InvalidArgument | DecryptionFailure {
-            $rust_function
+            self._decrypt(nonce, ciphertext, aad)
         }
     }
 

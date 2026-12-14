@@ -1,9 +1,13 @@
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 use anyhow::{Context, Result};
 use baml_db::{
-    BAML_TOML, ProjectDatabase, SourceRoot, SourceRootKind, SourceRootSpec, discover_baml_files,
-    find_baml_project_root, project_search_dir, project_source_root, resolve_project_search_start,
+    BAML_TOML, Dependency, Name, ProjectDatabase, SourceRoot, SourceRootKind, SourceRootSpec,
+    discover_baml_files, find_baml_project_root, project_search_dir, project_source_root,
+    resolve_project_search_start,
 };
 
 use crate::reporter::Reporter;
@@ -17,14 +21,14 @@ pub(crate) enum SourceLocation {
     StandaloneFile { file: PathBuf, root: PathBuf },
 }
 
-/// `--file` and `--project` both name a source location.
+/// `--file` and `--project-dir` both name a source location.
 pub(crate) fn validate_file_project_flags(
     file: Option<&Path>,
     project: Option<&Path>,
 ) -> Result<()> {
     if file.is_some() && project.is_some() {
-        anyhow::bail!(
-            "`--file` and `--project` are mutually exclusive; `--file` already names \
+        crate::usage_bail!(
+            "`--file` and `--project-dir` are mutually exclusive; `--file` already names \
              the single source to load."
         );
     }
@@ -99,21 +103,20 @@ pub(crate) fn resolve_standalone_file(file_path: &Path) -> Result<PathBuf> {
 ///   stalling while salsa type-infers hundreds of stray fixtures) the old
 ///   "`baml.toml` required" rule guarded against.
 ///
-/// An explicit `--from` is also a source-root escape hatch. Normal containing-
+/// An explicit `--project-dir` is also a source-root escape hatch. Normal containing-
 /// project discovery still wins when the supplied path overlaps the selected
 /// `baml_src/`, but a disjoint sibling tree is loaded directly instead of being
 /// silently redirected to that `baml_src/`. The nearest ancestor `baml.toml`
 /// still supplies package/settings in that case. With no ancestor manifest,
 /// the explicit directory is a standalone manifest-less project.
 ///
-/// Without an explicit `--from`, a marker is still required. This keeps default
+/// Without an explicit `--project-dir`, a marker is still required. This keeps default
 /// current-directory discovery from recursively loading an arbitrary workspace.
 ///
 /// Standalone single-file callers (`baml run --file …`, `baml pack --file
 /// …`) skip this path entirely; they don't need a project at all.
 ///
-/// Callers decide how to surface an empty `files` result (e.g. `run` bails,
-/// `test` returns `NoTestsRun`, `generate` returns `Other`).
+/// Callers decide how to surface an empty `files` result.
 pub(crate) fn load_project_from(from: Option<&Path>) -> Result<LoadedProject> {
     load_project_from_inner(from, |_| {})
 }
@@ -135,9 +138,8 @@ pub(crate) fn load_project_from_reporting(
 
 /// Lenient counterpart to [`resolve_project_sources`] for introspection
 /// sessions: `Ok(None)` when no project root is found (instead of an error),
-/// and a present `baml.toml` is read **raw, unvalidated** — its bytes still
-/// key the bytecode cache identically to the strict path, but a broken
-/// manifest must not lock an agent out of introspection.
+/// and a present `baml.toml` is read **raw, unvalidated** so a broken
+/// manifest does not lock an agent out of introspection.
 pub(crate) fn resolve_project_sources_lenient(
     from: Option<&Path>,
 ) -> Result<Option<ResolvedProject>> {
@@ -150,8 +152,17 @@ pub(crate) fn resolve_project_sources_lenient(
     } else {
         None
     };
+    let (dependencies, dep_edges) = manifest
+        .as_deref()
+        .and_then(|content| baml_db::manifest::parse(content).ok())
+        .and_then(|parsed| resolve_manifest_dependencies(&layout.root, &parsed, true).ok())
+        .unwrap_or_default();
+    let dep_roots: Vec<&Path> = dependencies.iter().map(|d| d.root.as_path()).collect();
     use rayon::prelude::*;
     let files = discover_baml_files(&layout.source_root)
+        .into_iter()
+        .filter(|path| !is_inside_nested_root(path, &layout.source_root, &dep_roots))
+        .collect::<Vec<_>>()
         .into_par_iter()
         .map(|path| {
             let content = std::fs::read_to_string(&path)
@@ -163,6 +174,8 @@ pub(crate) fn resolve_project_sources_lenient(
         root: layout.root,
         manifest,
         files,
+        dependencies,
+        dep_edges,
     }))
 }
 
@@ -191,7 +204,7 @@ pub(crate) fn projectless_search_dir(from: Option<&Path>) -> Result<PathBuf> {
 ///
 /// Note the two branches differ in what they load:
 /// - The **default-state** branch (2) loads zero user files, so omitted
-///   `--from` can never trigger the workspace-slurp hang.
+///   `--project-dir` can never trigger the workspace-slurp hang.
 /// - The **walk-up** branch (1) loads the ancestor project exactly as
 ///   [`load_project_from`] would — including the "no `baml_src/` → walk the
 ///   whole root" path. So if an ancestor
@@ -327,14 +340,29 @@ impl LoadedProject {
     }
 }
 
+type DepEdge = (String, PathBuf);
+
+/// One resolved local path dependency package loaded from `[dependencies]`.
+#[derive(Clone)]
+pub(crate) struct ResolvedDependency {
+    /// Canonical root directory of the dependency package.
+    pub root: PathBuf,
+    /// Package self-name (from `[package].name` or directory name fallback).
+    pub package_name: String,
+    /// Raw `baml.toml` content when present.
+    pub manifest: Option<String>,
+    /// Discovered `.baml` files in discovery order.
+    pub files: Vec<(PathBuf, String)>,
+    /// Direct dependency edges `(edge_name, canonical_dep_root)`.
+    pub dep_edges: Vec<DepEdge>,
+}
+
 /// A resolved project with every source read into memory but no
 /// [`ProjectDatabase`] built yet.
 ///
-/// This is the seam the bytecode cache needs: computing a cache key requires
-/// the root, manifest, and file contents — but *not* a database. On a cache
-/// hit the database (and everything downstream of it: typecheck, emit) is
-/// skipped entirely; on a miss [`build_db_from_sources`] reuses these
-/// already-read contents instead of re-reading from disk.
+/// [`build_db_from_sources`] reuses these already-read contents instead of
+/// re-reading from disk.
+#[derive(Clone)]
 pub(crate) struct ResolvedProject {
     /// Canonical settings root: the directory holding the effective
     /// `baml.toml`, or the explicit standalone source root without a manifest.
@@ -343,6 +371,183 @@ pub(crate) struct ResolvedProject {
     pub manifest: Option<String>,
     /// Discovered `.baml` files with contents, in discovery (sorted) order.
     pub files: Vec<(PathBuf, String)>,
+    /// Transitive local path dependencies declared via `[dependencies]`.
+    pub dependencies: Vec<ResolvedDependency>,
+    /// Direct dependency edges `(edge_name, canonical_dep_root)` on the root project.
+    pub dep_edges: Vec<DepEdge>,
+}
+
+/// Returns `true` when `path` (discovered under `source_root`) falls inside a
+/// more specific nested root in `other_roots`, so manifest-only projects
+/// without `baml_src/` do not steal files belonging to a child dependency.
+fn is_inside_nested_root(path: &Path, source_root: &Path, other_roots: &[&Path]) -> bool {
+    other_roots.iter().any(|&other| {
+        other != source_root && other.starts_with(source_root) && path.starts_with(other)
+    })
+}
+
+fn validate_dependency_edge_name(edge_name: &str, manifest_dir: &Path) -> Result<()> {
+    if baml_builtins2::RESERVED_EDGE_NAMES.contains(&edge_name) {
+        anyhow::bail!(
+            "dependency name `{edge_name}` in `{}` is reserved",
+            manifest_dir.join(BAML_TOML).display()
+        );
+    }
+    Ok(())
+}
+
+/// Recursively resolve local path `[dependencies]` declared in `root_manifest`.
+fn resolve_manifest_dependencies(
+    root_dir: &Path,
+    root_manifest: &baml_db::manifest::BamlToml,
+    lenient: bool,
+) -> Result<(Vec<ResolvedDependency>, Vec<DepEdge>)> {
+    if root_manifest.dependencies.is_empty() {
+        return Ok((Vec::new(), Vec::new()));
+    }
+
+    let mut visited: BTreeMap<PathBuf, ResolvedDependency> = BTreeMap::new();
+    let mut order: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<PathBuf> = vec![root_dir.to_path_buf()];
+
+    #[allow(clippy::too_many_arguments)]
+    fn visit_dep(
+        root_dir: &Path,
+        parent_dir: &Path,
+        edge_name: &str,
+        rel_path: &str,
+        lenient: bool,
+        visited: &mut BTreeMap<PathBuf, ResolvedDependency>,
+        order: &mut Vec<PathBuf>,
+        stack: &mut Vec<PathBuf>,
+    ) -> Result<PathBuf> {
+        validate_dependency_edge_name(edge_name, parent_dir)?;
+        let joined = parent_dir.join(rel_path);
+        let canonical = std::fs::canonicalize(&joined).with_context(|| {
+            format!(
+                "dependency `{edge_name}` path `{rel_path}` (resolved to `{}`) does not exist",
+                joined.display()
+            )
+        })?;
+        if !canonical.is_dir() {
+            anyhow::bail!(
+                "dependency `{edge_name}` path `{}` is not a directory",
+                canonical.display()
+            );
+        }
+        if stack.contains(&canonical) {
+            anyhow::bail!(
+                "dependency cycle detected involving `{edge_name}` (`{}`)",
+                canonical.display()
+            );
+        }
+        if visited.contains_key(&canonical) {
+            return Ok(canonical);
+        }
+
+        stack.push(canonical.clone());
+        let outcome = (|| -> Result<ResolvedDependency> {
+            let toml_path = canonical.join(BAML_TOML);
+            let (manifest_raw, parsed_manifest, package_name) = if toml_path.exists() {
+                let content = std::fs::read_to_string(&toml_path)
+                    .with_context(|| format!("failed to read {}", toml_path.display()))?;
+                let parsed = baml_db::manifest::parse(&content)
+                    .with_context(|| format!("failed to parse {}", toml_path.display()))?;
+                let name = baml_db::manifest::package_name(&parsed, &toml_path)?;
+                baml_db::manifest::reject_stdlib_only_tables(&parsed, &toml_path)?;
+                (Some(content), Some(parsed), name)
+            } else {
+                let fallback = canonical
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or(edge_name)
+                    .to_string();
+                (None, None, fallback)
+            };
+
+            let mut dep_edges = Vec::new();
+            if let Some(parsed) = &parsed_manifest {
+                for (child_edge, spec) in &parsed.dependencies {
+                    match visit_dep(
+                        root_dir, &canonical, child_edge, &spec.path, lenient, visited, order,
+                        stack,
+                    ) {
+                        Ok(child_root) => dep_edges.push((child_edge.clone(), child_root)),
+                        Err(_) if lenient => {}
+                        Err(err) => return Err(err),
+                    }
+                }
+            }
+
+            let source_root = project_source_root(&canonical);
+            let nested_roots: Vec<&Path> = std::iter::once(root_dir)
+                .chain(visited.keys().map(PathBuf::as_path))
+                .collect();
+            let files = discover_baml_files(&source_root)
+                .into_iter()
+                .filter(|path| !is_inside_nested_root(path, &source_root, &nested_roots))
+                .map(|path| {
+                    let content = std::fs::read_to_string(&path)
+                        .with_context(|| format!("failed to read {}", path.display()))?;
+                    Ok((path, content))
+                })
+                .collect::<Result<Vec<_>>>()?;
+
+            Ok(ResolvedDependency {
+                root: canonical.clone(),
+                package_name,
+                manifest: manifest_raw,
+                files,
+                dep_edges,
+            })
+        })();
+        stack.pop();
+
+        let dep = outcome?;
+        visited.insert(canonical.clone(), dep);
+        order.push(canonical.clone());
+        Ok(canonical)
+    }
+
+    let mut root_edges = Vec::new();
+    for (edge_name, spec) in &root_manifest.dependencies {
+        match visit_dep(
+            root_dir,
+            root_dir,
+            edge_name,
+            &spec.path,
+            lenient,
+            &mut visited,
+            &mut order,
+            &mut stack,
+        ) {
+            Ok(dep_root) => root_edges.push((edge_name.clone(), dep_root)),
+            Err(_) if lenient => {}
+            Err(err) => return Err(err),
+        }
+    }
+
+    let mut dependencies: Vec<ResolvedDependency> = order
+        .into_iter()
+        .filter_map(|path| visited.remove(&path))
+        .collect();
+    // Second pass: if a nested dependency was visited after its enclosing
+    // dependency in traversal order, prune its files from the enclosing dep.
+    let all_dep_roots: Vec<PathBuf> = dependencies.iter().map(|d| d.root.clone()).collect();
+    for dep in &mut dependencies {
+        let dep_source_root = project_source_root(&dep.root);
+        let other_roots: Vec<&Path> = std::iter::once(root_dir)
+            .chain(
+                all_dep_roots
+                    .iter()
+                    .filter(|r| **r != dep.root)
+                    .map(PathBuf::as_path),
+            )
+            .collect();
+        dep.files
+            .retain(|(path, _)| !is_inside_nested_root(path, &dep_source_root, &other_roots));
+    }
+    Ok((dependencies, root_edges))
 }
 
 /// Resolve the project root, validate the manifest, and read every source
@@ -354,7 +559,7 @@ pub(crate) fn resolve_project_sources(from: Option<&Path>) -> Result<ResolvedPro
             "`{}` doesn't look like it belongs to a BAML project — no `baml.toml` \
              and no `baml_src/` directory found in it or its ancestors.\n\
              add a `baml_src/` directory with your `.baml` files, run `baml init`, \
-             or pass `--project <DIR>` to load an explicit source directory.",
+             or pass `--project-dir <DIR>` to load an explicit source directory.",
             search_start.display()
         );
     };
@@ -367,29 +572,34 @@ pub(crate) fn resolve_project_sources(from: Option<&Path>) -> Result<ResolvedPro
     // `Cargo.toml`, rather than crashing several seconds in when a packaging
     // verb tries to use the name. A manifest-less `baml_src/` project skips
     // this: `baml.toml` is opt-in.
-    let manifest = if toml_path.exists() {
+    let (manifest, dependencies, dep_edges) = if toml_path.exists() {
         let content = std::fs::read_to_string(&toml_path)
             .with_context(|| format!("failed to read {}", toml_path.display()))?;
-        let manifest = baml_db::manifest::parse(&content)
+        let parsed = baml_db::manifest::parse(&content)
             .with_context(|| format!("failed to parse {}", toml_path.display()))?;
-        baml_db::manifest::package_name(&manifest, &toml_path)?;
-        baml_db::manifest::reject_stdlib_only_tables(&manifest, &toml_path)?;
+        baml_db::manifest::package_name(&parsed, &toml_path)?;
+        baml_db::manifest::reject_stdlib_only_tables(&parsed, &toml_path)?;
         // Unknown keys are advisory, not fatal: a typo (`[scriptz]`,
         // `nmae = ...`) warns rather than silently no-ops, but a
         // forward-compatible manifest still loads.
-        for warning in baml_db::manifest::unknown_field_warnings(&manifest) {
+        for warning in baml_db::manifest::unknown_field_warnings(&parsed) {
             crate::reporter::print_warning(format_args!("{warning}"));
         }
-        Some(content)
+        let (deps, edges) = resolve_manifest_dependencies(&layout.root, &parsed, false)?;
+        (Some(content), deps, edges)
     } else {
-        None
+        (None, Vec::new(), Vec::new())
     };
 
     // Read sources across worker threads; `collect` on an indexed parallel
     // iterator preserves discovery order, so `FileId` assignment (and with it
     // diagnostic ordering) is identical to a serial read.
+    let dep_roots: Vec<&Path> = dependencies.iter().map(|d| d.root.as_path()).collect();
     use rayon::prelude::*;
     let files = discover_baml_files(&layout.source_root)
+        .into_iter()
+        .filter(|path| !is_inside_nested_root(path, &layout.source_root, &dep_roots))
+        .collect::<Vec<_>>()
         .into_par_iter()
         .map(|path| {
             let content = std::fs::read_to_string(&path)
@@ -402,6 +612,8 @@ pub(crate) fn resolve_project_sources(from: Option<&Path>) -> Result<ResolvedPro
         root: layout.root,
         manifest,
         files,
+        dependencies,
+        dep_edges,
     })
 }
 
@@ -430,6 +642,71 @@ pub(crate) fn build_db_from_sources(
     on_file: impl Fn(&Path),
 ) -> (ProjectDatabase, SourceRoot) {
     let (mut db, workspace) = workspace_db(&resolved.root);
+    // A manifest that does not parse claims nothing: the strict loader has
+    // already refused it, and a caller that got this far without one chose
+    // to compile anyway.
+    if let Some(manifest) = resolved
+        .manifest
+        .as_deref()
+        .and_then(|content| baml_db::manifest::parse(content).ok())
+    {
+        db.set_claimed_identity(workspace, baml_db::manifest::claimed_identity(&manifest));
+    }
+    // Register transitive path dependency roots first, then wire dependency edges.
+    let mut dep_roots: BTreeMap<PathBuf, SourceRoot> = BTreeMap::new();
+    for dep in &resolved.dependencies {
+        let Ok(dep_root) = db.add_source_root(
+            SourceRootSpec::new(&dep.root, SourceRootKind::Dependency)
+                .named(Name::new(&dep.package_name)),
+        ) else {
+            continue;
+        };
+        if let Some(manifest) = dep
+            .manifest
+            .as_deref()
+            .and_then(|content| baml_db::manifest::parse(content).ok())
+        {
+            db.set_claimed_identity(dep_root, baml_db::manifest::claimed_identity(&manifest));
+        }
+        for (path, _) in &dep.files {
+            on_file(path);
+        }
+        db.add_or_update_files_in(
+            dep_root,
+            dep.files
+                .iter()
+                .map(|(path, content)| (path.as_path(), content.as_str())),
+        );
+        dep_roots.insert(dep.root.clone(), dep_root);
+    }
+    for dep in &resolved.dependencies {
+        let Some(&from_root) = dep_roots.get(&dep.root) else {
+            continue;
+        };
+        for (edge_name, target_path) in &dep.dep_edges {
+            if let Some(&target_root) = dep_roots.get(target_path) {
+                let _ = db.add_dependency(
+                    from_root,
+                    Dependency {
+                        name: Name::new(edge_name),
+                        root: target_root,
+                    },
+                );
+            }
+        }
+    }
+    for (edge_name, target_path) in &resolved.dep_edges {
+        if let Some(&target_root) = dep_roots.get(target_path) {
+            let _ = db.add_dependency(
+                workspace,
+                Dependency {
+                    name: Name::new(edge_name),
+                    root: target_root,
+                },
+            );
+        }
+    }
+
     for (path, _) in &resolved.files {
         on_file(path);
     }
@@ -541,7 +818,7 @@ mod tests {
     }
 
     /// An ancestor manifest remains the settings/package root even when
-    /// `--from` selects a disjoint source tree.
+    /// `--project-dir` selects a disjoint source tree.
     #[test]
     fn explicit_sibling_source_retains_ancestor_manifest() {
         let tmp = TempDir::new().unwrap();
@@ -881,5 +1158,89 @@ mod tests {
         let files = &loaded.files;
         assert_eq!(files.len(), 1, "got files: {files:?}");
         assert!(files[0].ends_with("main.baml"));
+    }
+
+    #[test]
+    fn manifest_only_project_does_not_steal_nested_dependency_files() {
+        let tmp = TempDir::new().unwrap();
+        let dep_dir = tmp.path().join("deps/sub");
+        fs::create_dir_all(&dep_dir).unwrap();
+        fs::write(dep_dir.join("baml.toml"), "[package]\nname = \"sub\"\n").unwrap();
+        fs::write(dep_dir.join("lib.baml"), "function helper() -> int { 42 }").unwrap();
+
+        fs::write(
+            tmp.path().join("baml.toml"),
+            "[package]\nname = \"app\"\n\n[dependencies]\nsub = { path = \"deps/sub\" }\n",
+        )
+        .unwrap();
+        fs::write(
+            tmp.path().join("main.baml"),
+            "function main() -> int { sub.helper() }",
+        )
+        .unwrap();
+
+        let strict = resolve_project_sources(Some(tmp.path())).unwrap();
+        assert_eq!(strict.files.len(), 1, "root files: {:?}", strict.files);
+        assert!(strict.files[0].0.ends_with("main.baml"));
+        assert_eq!(strict.dependencies.len(), 1);
+        assert_eq!(strict.dependencies[0].files.len(), 1);
+        assert!(strict.dependencies[0].files[0].0.ends_with("lib.baml"));
+
+        let lenient = resolve_project_sources_lenient(Some(tmp.path()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            lenient.files.len(),
+            1,
+            "lenient root files: {:?}",
+            lenient.files
+        );
+        assert!(lenient.files[0].0.ends_with("main.baml"));
+
+        // Removing root `main.baml` leaves only dependency sources: the root
+        // stays empty, yet the session is non-empty because `sub` has sources.
+        fs::remove_file(tmp.path().join("main.baml")).unwrap();
+        let dep_only_session =
+            crate::project_session::ProjectSession::open(Some(tmp.path())).unwrap();
+        assert!(dep_only_session.resolved.files.is_empty());
+        assert!(!dep_only_session.is_empty());
+
+        // Removing the dependency source too makes the session genuinely empty.
+        fs::remove_file(dep_dir.join("lib.baml")).unwrap();
+        let empty_session = crate::project_session::ProjectSession::open(Some(tmp.path())).unwrap();
+        assert!(empty_session.is_empty());
+    }
+
+    #[test]
+    fn reserved_dependency_name_errors_in_strict_and_skips_in_lenient() {
+        let tmp = TempDir::new().unwrap();
+        let app_dir = tmp.path().join("app");
+        let dep_dir = tmp.path().join("dep");
+        let good_dir = tmp.path().join("good");
+        fs::create_dir_all(&app_dir).unwrap();
+        fs::create_dir_all(&dep_dir).unwrap();
+        fs::create_dir_all(&good_dir).unwrap();
+        fs::write(dep_dir.join("baml.toml"), "[package]\nname = \"dep\"\n").unwrap();
+        fs::write(dep_dir.join("dep.baml"), "function d() -> int { 1 }").unwrap();
+        fs::write(good_dir.join("baml.toml"), "[package]\nname = \"good\"\n").unwrap();
+        fs::write(good_dir.join("good.baml"), "function g() -> int { 2 }").unwrap();
+        fs::write(
+            app_dir.join("baml.toml"),
+            "[package]\nname = \"app\"\n\n[dependencies]\nroot = { path = \"../dep\" }\ngood = { path = \"../good\" }\n",
+        )
+        .unwrap();
+        fs::write(app_dir.join("main.baml"), "function main() -> int { 0 }").unwrap();
+
+        let err = resolve_project_sources(Some(&app_dir))
+            .err()
+            .expect("expected reserved dependency error");
+        assert!(
+            format!("{err}").contains("reserved"),
+            "expected reserved dependency error, got: {err}"
+        );
+
+        // Lenient loader skips the invalid `root` edge without panicking and keeps `good`.
+        let loaded = load_project_or_default(Some(&app_dir)).unwrap();
+        assert_eq!(loaded.files.len(), 1);
     }
 }

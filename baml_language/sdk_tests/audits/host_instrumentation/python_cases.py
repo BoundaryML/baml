@@ -121,9 +121,23 @@ async def main():
             ready[value].set()
             await release.wait()
         current = trace.current_context()
+        version = current.metadata["baml.ctx.baml_version"]
+        assert isinstance(version, str) and version
+        assert (
+            isinstance(current.metadata.get("baml.ctx.os"), str)
+            and current.metadata["baml.ctx.os"]
+        )
+        assert (
+            isinstance(current.metadata.get("baml.ctx.architecture"), str)
+            and current.metadata["baml.ctx.architecture"]
+        )
+        assert isinstance(current.metadata.get("baml.ctx.is_ci"), bool)
+        authored = {
+            k: v for k, v in current.metadata.items() if not k.startswith("baml.ctx.")
+        }
         if value < 2:
             assert current.distinct_id == f"request-{value}"
-            assert current.metadata == {
+            assert authored == {
                 "audit": "python",
                 "case": f"call-{value}",
                 "keep": 1,
@@ -131,7 +145,7 @@ async def main():
             }
         else:
             assert current.distinct_id == "audit-python"
-            assert current.metadata == {
+            assert authored == {
                 "audit": "python",
                 "case": "marker",
                 "keep": 1,

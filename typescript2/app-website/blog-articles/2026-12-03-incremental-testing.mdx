@@ -1,0 +1,266 @@
+---
+title: "Stop Running Your Whole Test Suite"
+description: "BAML's new effect system powers an incremental test runner that skips tests __safely__ and finds failures up to __7x sooner__."
+slug: incremental-testing
+date: December 3, 2026
+isPublished: true
+tags: ["Engineering"]
+author:
+  name: Philip Blair
+---
+
+When you update BAML, you'll probably see that your tests run faster and your CI bill gets smaller.
+
+We're excited to share that thanks to BAML's new effect tracking system and static analysis,
+we are able to offer an updated testing experience which is fast and safe.
+
+<BarChart
+  title="Median # of tests run"
+  arrows={[{ from: 0, to: 1, label: "3.0x reduction" }]}
+  bars={[
+    { label: "Full Test Suite", value: 627 },
+    { label: "Incremental Testing", value: 212, highlight: true },
+  ]}
+  caption={
+    <>
+      Impact of incremental testing on the{" "}
+      <a href="https://github.com/BoundaryML/baml-in-baml/">baml-in-baml</a>{" "}
+      repository
+    </>
+  }
+/>
+
+## Testing is hard
+
+It's no secret that humans have always had a love-hate relationship with software testing. Even in the
+AI era, it is not a solved problem by any stretch. One problem with AI-driven testing
+is the accumulation of tests: even if agents are writing good quality tests, software has become
+so fast to write that projects quickly accumulate a substantial test suite. Every time we push
+code for review, that test suite needs to run, so as it grows, so does the amount of time we are not
+shipping software.
+
+One popular solution to this is the concept of _incremental testing_. These frameworks analyze
+your test suite to identify the minimal set of tests which need to be run after a set of changes.
+
+<AnimatedSvg
+  src="/blog/incremental-testing/test-graph-0.svg"
+  alt="Two functions side by side, func1 and func2, with func1 marked as edited. Tests A and B call func1 and tests C and D call func2."
+/>
+
+In the above code, `func1` and `func2` are unit-tested. Imagine we edit `func1`. Generally, we don't need to
+run tests `C` and `D`. An incremental testing framework codifies this concept by analyzing the reachability
+of code in your project. We can see this with a more interesting example:
+
+<a id="control-flow" />
+<AnimatedSvg
+  src="/blog/incremental-testing/test-graph-1.svg"
+  alt="A reachability graph with two functions, func3 calling func4. Tests E and F call func3 and Tests G and H call func4."
+/>
+
+Since `func3` calls `func4`, the compiler can automatically detect that we need to run tests `E` and `F` in addition to the `G` and `H` unit tests.
+
+Incremental testing is a concept in some familiar testing libraries, such as Vitest. The `--changed` flag in Vitest asks git which files changed, then walks the module graph (the chain of `import` statements) to find every test that depends on them. For most edits, that works well. But consider a function whose behavior depends on something that's never imported:
+
+```ts
+// src/pricing.ts
+export function applyDiscount(price: number) {
+  const rate = Number(process.env.DISCOUNT_RATE ?? 0);
+  return price * (1 - rate);
+}
+```
+
+```ts
+// src/pricing.test.ts
+import { applyDiscount } from "./pricing";
+
+test("applies a 10% discount", () => {
+  expect(applyDiscount(100)).toBe(90);
+});
+```
+
+```bash
+# .env.test
+DISCOUNT_RATE=0.1
+```
+
+Now change `DISCOUNT_RATE` to `0.15` and run `vitest --changed`. Vitest sees that `.env.test` changed, but nothing imports it, because it's loaded at runtime.
+No test is selected and the run comes back green, even though the full suite would fail. Vitest's workaround is to list files like this by hand in `forceRerunTriggers`,
+which only works as long as someone remembers to keep that list current. Incremental runners in Python have the same blind spot:
+they can see which code a test touches, not which outside state that code reads.
+
+The runner isn't buggy here. It simply has no way of knowing that `applyDiscount` reads from the environment. To know that, a test runner has to understand what a function does, not just what it imports.
+
+This is where BAML is different. By baking incremental testing into the language, we are able to do more sophisticated impact tracing and give developers a different choice:
+
+<ComparisonTable
+  columns={["Correct", "Fast", "Trades off speed & accuracy"]}
+  rows={[
+    {
+      label: "Full test suite",
+      cells: [
+        { tone: "good", text: "Yes" },
+        { tone: "bad", text: "No" },
+        { tone: "good", text: "No" },
+      ],
+    },
+    {
+      label: "Traditional incremental testing",
+      cells: [
+        { tone: "warn", text: "Sometimes" },
+        { tone: "good", text: "Yes" },
+        { tone: "bad", text: "Yes" },
+      ],
+    },
+    {
+      label: "BAML incremental testing",
+      highlight: true,
+      cells: [
+        { tone: "good", text: "Yes" },
+        { tone: "good", text: "Yes" },
+        { tone: "good", text: "Opt-in only" },
+      ],
+    },
+  ]}
+/>
+
+## Reachability is not enough
+
+An incremental testing library aspires to give you a promise: if the tests passed on the previous revision, then the tests will
+pass with the incremental test runner if and only if the full test suite would pass[^1].
+
+Reachability is a major part of this (if there is a path between an edit and a test, we need to
+assume that the test is potentially impacted), but what about a test like this:
+
+```baml
+const FOO: int[] = [];
+
+function func5() -> int {
+    FOO.push(1)
+}
+
+// imagine we just edited this function:
+function func6() -> int {
+    FOO.push(1)
+}
+
+test "broken test 1" {
+  func5();
+  assert.is_true(FOO.length() > 0)
+}
+
+test "broken test 2" {
+  func6();
+  assert.is_true(FOO.length() > 1)
+}
+```
+
+First, to be clear, these are not good tests, since `baml` does not give any guarantees about test order execution.
+Therefore, you should not expect them to pass even when running the full suite.
+Even still, you can see that using reachability analysis is insufficient here: if we run both tests, we have a chance
+that both tests will pass, but if we only run `broken test 2` (the only test connected to our edited function, `func6`) we guarantee
+that the test suite will fail.
+
+Some incremental test runners compromise on this risk, putting the onus on the user to sort out whether global state
+can cause any test breakages like this. In contrast, since this is the default behavior of `baml test` the BAML compiler
+detects this possibility through the reachability graph, erring on the side of re-running tests. For some projects, like the [`baml-in-baml`](https://github.com/BoundaryML/baml-in-baml/) compiler, this can bring many tests into each run, even when there have been no edits.
+
+Even when that is addressed, there is another source of instability in test suites. Consider the following:
+
+```baml
+test "file contents are good" {
+  assert.equal(baml.fs.read("./foo.txt"), "foo")
+}
+```
+
+This test is different from a simple functional unit test because it depends on _external state_. Many tests do this, directly
+or indirectly: reading/writing files, checking the time, reading environment variables, and so on. In programming languages,
+these phenomena are known as _effects_, and they are trackable in a type system. The latest release of BAML now can trace
+effects during compilation and automatically flag tests like the one above as being potentially unsafe to skip.
+
+Most incremental test libraries are written on top of older programming languages and can only guarantee so much. That's why they advise you to configure your CI to periodically run the entire test suite, using up a runner's capacity. With BAML's default settings, we aim to guarantee that the incremental test runner can take the place of the full test suite[^3].
+
+If a loaded BAML dependency lives outside the Git repository, `baml test --since` runs the full suite because Git cannot tell which files in that dependency changed. The guarantee covers source changes and tracked project inputs. Changes to stray files outside the project, such as `../fixtures/x.json`, and interference through CPU, memory, or timing can still go undetected.
+
+The [CLI guide to incremental testing](https://developer.boundaryml.com/cli#configure-incremental-testing) covers the optional manifest settings, the assumptions they require, and how to run the full suite.
+
+## Effects in action
+
+Beyond tests, we are excited about what this effect system will let us do in the future: memoization, pre-compilation, and more. In the latest
+version of the BAML language server, you can see effects in action.
+A function with no external effects has `effects: none`:
+![A function with no external effects](/blog/incremental-testing/no-effect.png)
+
+A function reading from disk has the `FsRead` effect:
+![A function which reads from disk](/blog/incremental-testing/fsread-effect.png)
+
+These are tracked through the full program, including points in your code where effects are not fully known:
+![A function which reads from disk and has an effect derived from its parameters](/blog/incremental-testing/parameter-effect.png)
+
+There are limits to effect tracing. For one, interaction with native Rust code cannot be traced through by the compiler. The sources of uncertainty are tracked, and consumers of the effect system such as the incremental test runner can decide what to do with them. For tests, we assume that anything we can't prove is safe is potentially unsafe and err on the side of selecting a test to be run.
+
+## Making the test runner fail sooner
+
+We've all been there: we push a PR and let CI churn for twenty minutes, only for test #5342 to fail because of a one-line typo. Now scale that up to an organization: a perfect recipe for wasted developer time and wasted CI compute. We've devised a neat trick to make this less likely based on the same reachability information we needed to compute for incremental testing.
+
+Let's think again about the control flow diagram we previously looked at:
+
+![A reachability graph with two functions, func3 calling func4. Tests E and F
+call func3 and Tests G and H call
+func4.](/blog/incremental-testing/test-graph-1.svg)
+
+Now, given that we've edited `func4` and made a pull request, let's assume there is a bug. If I want you to run the test suite in a way which finds any failures as soon as possible, how should you do it?
+These tests are all black boxes in a Turing-complete language, so we cannot create an algorithm which mathematically solves this, but we can use a pretty simple heuristic: `G` and `H` are much _closer_ to `func4` in the call graph than `E` and `F` are, so why not run those first? This makes sense for a couple of reasons:
+
+1. If a function has unit tests (which generally exercise the range of intended behavior of the function), those are naturally the closest tests to that function.
+2. In general, each function node between the test and the edited function raises your odds of computation branching in a way which never reaches your edited function (`if` branches which never exercise, etc.).
+
+In a sense, we are literally measuring the "blast radius" of a change and prioritizing tests accordingly.
+Is it perfect? Of course not. It does, however, work surprisingly well in practice:
+
+<BarChart
+  title="P90 time to failure"
+  unit=" s"
+  bars={[
+    { label: "No Fail Fast", value: 649 },
+    { label: "Fail Fast", sublabel: "(default order)", value: 529 },
+    {
+      label: "Fail Fast",
+      sublabel: "(with prioritization)",
+      value: 87,
+      highlight: true,
+    },
+  ]}
+  caption="Speed at which test failures are found in baml-in-baml using test prioritization"
+/>
+
+A related problem is deciding when precisely we should stop the test runner once we _find_ a failure.
+
+One option (`--fail-fast=immediate`) is to end the run as soon as any test fails.
+In reality, however, bugs often cause a few tests to break, and it can often speed up debugging
+if developers can see the entire constellation of failures in order to identify the root cause.
+
+This is something we can naturally support via this reachability analysis: in the instance of the above
+diagram, we can see that `G` and `H` have similar proximity to the edited function,
+so we can run both even if one fails. Then, when we proceed to `E` or `F`, we see that the proximity is much lower,
+so we go ahead and stop. That doesn't say anything about whether `E` or `F` would or wouldn't have passed;
+this is a trade-off we are making to say that `G` and `H` are hopefully all we need in order to debug `func4`.
+
+This is the behavior we generally expect to be most useful for CI, so we have made this "tiered" approach the
+default behavior of `baml test`.
+
+## Try out incremental testing today
+
+Most incremental testing libraries require you to sacrifice some degree of reliability. BAML's built in testing
+framework does not. Thanks to the power of having total control over the programming stack your agents
+are writing tests in, we are able to deliver these performance gains without losing safety in our [war on AI slop](/blog/teaching-agents-to-write-maintainable-code).
+
+Set `incremental: true` in the BAML GitHub Action when the baseline passed with the same project, test profile, and compiler version. The baseline is the pull request’s base commit or, on a push, the branch tip before the push. Run the full suite when the compiler version changes, or when tests read files outside the project or Git-ignored fixtures inside it.
+
+{/* TODO: migrate the demo repo to BoundaryML org */}
+Want to play with it yourself and understand how it works? Grab the latest BAML update and take a look at the [demo repository](https://github.com/peblair/baml-test-runner-demo)!
+
+[^1]: We primarily want to guarantee this for _non-flaky_ tests.
+
+[^2]: BAML will add support for this in a future version of the incremental test runner.
+
+[^3]: Assuming the BAML compiler version stays the same between the compared revision and the working tree.

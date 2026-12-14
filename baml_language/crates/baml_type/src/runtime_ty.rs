@@ -16,7 +16,7 @@
 use std::collections::{HashMap, HashSet};
 
 use crate::{
-    DeclName, Freshness, Head, Interface, Name, NotRuntimeTy, RuntimeFunctionParamTy,
+    DefaultCompilerHead, Freshness, Head, Interface, Name, NotRuntimeTy, RuntimeFunctionParamTy,
     RuntimeInterface, RuntimeTy, Ty, TypeName,
 };
 
@@ -32,11 +32,6 @@ impl<N: Clone> RuntimeTy<N> {
     /// `int` with default attributes.
     pub fn int() -> Self {
         RuntimeTy::Int
-    }
-
-    /// `bigint` with default attributes.
-    pub fn bigint() -> Self {
-        RuntimeTy::Bigint
     }
 
     /// `float` with default attributes.
@@ -107,16 +102,6 @@ impl<N: Clone> RuntimeTy<N> {
         RuntimeTy::Unknown
     }
 
-    /// Opaque resource handle type (file, socket, HTTP response body).
-    pub fn resource() -> Self {
-        RuntimeTy::Resource
-    }
-
-    /// Opaque structured prompt tree type for LLM calls.
-    pub fn prompt_ast() -> Self {
-        RuntimeTy::PromptAst
-    }
-
     /// Meta-type — a runtime value that wraps a [`RuntimeTy`].
     pub fn type_type() -> Self {
         RuntimeTy::Type
@@ -129,12 +114,13 @@ impl<N: Clone> RuntimeTy<N> {
         matches!(self, RuntimeTy::Null)
     }
 
-    /// True if this is the unit type — the type with exactly one value, which
-    /// source spells `null` or `void`. A unit-returning function carries no
+    /// True if this is the unit type — a type whose only value is `null`,
+    /// spelled `null` or `void`. A unit-returning function carries no
     /// information in its result, which is what a consumer that elides the
     /// result (a CLI's stdout) keys on. A type that merely *admits* the unit
     /// value (`int?`) is not unit; one that admits nothing else is, however it
-    /// is spelled (`null | null`, `never | null`).
+    /// is spelled (`null | null`, `never | null`). Tuples are distinct values,
+    /// including the empty tuple and tuples containing only `null`.
     ///
     /// Decided structurally, which is exact for a runtime type: non-recursive
     /// aliases are already expanded, and a recursive alias always reaches a
@@ -155,17 +141,16 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
             | RuntimeTy::Enum(..)
             | RuntimeTy::EnumVariant(..)
             | RuntimeTy::List(..)
+            | RuntimeTy::Tuple(..)
             | RuntimeTy::Map { .. }
             | RuntimeTy::Function { .. }
             | RuntimeTy::Future(..)
-            | RuntimeTy::RustType
             | RuntimeTy::Type
             | RuntimeTy::Resource
             | RuntimeTy::PromptAst
@@ -181,6 +166,7 @@ impl<N: Clone> RuntimeTy<N> {
         match self {
             RuntimeTy::Never => true,
             RuntimeTy::Union(members) => members.iter().all(RuntimeTy::is_uninhabited),
+            RuntimeTy::Tuple(elements) => elements.iter().any(RuntimeTy::is_uninhabited),
             RuntimeTy::Null => false,
             RuntimeTy::Int
             | RuntimeTy::Bigint
@@ -188,7 +174,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::String
             | RuntimeTy::Bool
             | RuntimeTy::Uint8Array
-            | RuntimeTy::Media(..)
             | RuntimeTy::Literal(..)
             | RuntimeTy::Class(..)
             | RuntimeTy::Interface(..)
@@ -198,7 +183,6 @@ impl<N: Clone> RuntimeTy<N> {
             | RuntimeTy::Map { .. }
             | RuntimeTy::Function { .. }
             | RuntimeTy::Future(..)
-            | RuntimeTy::RustType
             | RuntimeTy::Type
             | RuntimeTy::Resource
             | RuntimeTy::PromptAst
@@ -212,6 +196,25 @@ impl<N: Clone> RuntimeTy<N> {
     /// True if this is a union that includes `null` — i.e. an optional type.
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, RuntimeTy::Union(members) if members.iter().any(RuntimeTy::is_null))
+    }
+
+    /// The members of this type: a union's, with nested unions spliced in
+    /// place, and any other type as its own one member. Nothing is dropped
+    /// or reordered.
+    pub fn union_members(&self) -> Vec<&RuntimeTy<N>> {
+        fn splice<'t, N: Clone>(ty: &'t RuntimeTy<N>, out: &mut Vec<&'t RuntimeTy<N>>) {
+            match ty {
+                RuntimeTy::Union(members) => {
+                    for member in members {
+                        splice(member, out);
+                    }
+                }
+                _ => out.push(ty),
+            }
+        }
+        let mut out = Vec::new();
+        splice(self, &mut out);
+        out
     }
 
     // --- Transforms ---
@@ -305,7 +308,7 @@ impl<N: Clone + crate::HeadDisplay> std::fmt::Display for RuntimeTy<N> {
 /// to keep opaque. Built per package by the compiler (see
 /// `baml_compiler2_mir::resolved_aliases_for_package`).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ResolvedAliases<N: Head = DeclName> {
+pub struct ResolvedAliases<N: Head = DefaultCompilerHead> {
     pub aliases: HashMap<N, Ty<N>>,
     pub recursive: HashSet<N>,
 }
@@ -339,8 +342,8 @@ impl<N: Head> ResolvedAliases<N> {
     ///
     /// This is the compiler's ergonomic entry point and asserts the conversion
     /// succeeds. Per the type-system golden rule (prefer compiler errors over
-    /// type-erasure), reaching here with an `Unknown`/`Error` sentinel means an
-    /// error-recovery type slipped past type-checking into MIR lowering — a
+    /// type-erasure), reaching here with the `Error` sentinel means an
+    /// error-recovery type slipped past the checked world into lowering — a
     /// compiler bug — so it panics loudly rather than silently producing a
     /// degraded type. Callers that genuinely tolerate failure use
     /// [`lower_to_runtime`] directly.
@@ -375,7 +378,6 @@ pub fn lower_to_runtime<N: Head>(
         Ty::Bool => RuntimeTy::Bool,
         Ty::Null => RuntimeTy::Null,
         Ty::Uint8Array => RuntimeTy::Uint8Array,
-        Ty::Media(kind) => RuntimeTy::Media(*kind),
 
         // Named types
         Ty::Class(qtn, type_args) => RuntimeTy::Class(qtn.clone(), lower_vec(type_args, resolved)?),
@@ -419,6 +421,7 @@ pub fn lower_to_runtime<N: Head>(
             value: Box::new(lower_to_runtime(v, resolved)?),
         },
         Ty::Union(members) => RuntimeTy::Union(lower_vec(members, resolved)?),
+        Ty::Tuple(elements) => RuntimeTy::Tuple(lower_vec(elements, resolved)?),
         // Freshness is a compiler-only flag; runtime literal types are uniform,
         // so normalize to `Regular` at the boundary.
         Ty::Literal(lit, _freshness) => RuntimeTy::Literal(lit.clone(), Freshness::Regular),
@@ -448,7 +451,6 @@ pub fn lower_to_runtime<N: Head>(
         // Bottom, opaque-leaf, and reflection types map faithfully.
         Ty::Never => RuntimeTy::Never,
         Ty::Unknown => RuntimeTy::Unknown,
-        Ty::RustType => RuntimeTy::RustType,
         Ty::Type => RuntimeTy::Type,
         Ty::Resource => RuntimeTy::Resource,
         Ty::PromptAst => RuntimeTy::PromptAst,
@@ -536,9 +538,13 @@ fn ty_has_cycle<N: Head>(
             ty_has_cycle(key, aliases, visited, stack)
                 || ty_has_cycle(value, aliases, visited, stack)
         }
-        Ty::Union(types) => types
+        Ty::Union(types) | Ty::Tuple(types) => types
             .iter()
             .any(|t| ty_has_cycle(t, aliases, visited, stack)),
+        Ty::Future(value, error) => {
+            ty_has_cycle(value, aliases, visited, stack)
+                || ty_has_cycle(error, aliases, visited, stack)
+        }
         Ty::Class(_, type_args) => type_args
             .iter()
             .any(|t| ty_has_cycle(t, aliases, visited, stack)),
@@ -570,7 +576,24 @@ fn ty_has_cycle<N: Head>(
                 || ty_has_cycle(ret, aliases, visited, stack)
                 || ty_has_cycle(throws, aliases, visited, stack)
         }
-        _ => false,
+        Ty::TypeAlias(_)
+        | Ty::Int
+        | Ty::Bigint
+        | Ty::Float
+        | Ty::String
+        | Ty::Bool
+        | Ty::Null
+        | Ty::Uint8Array
+        | Ty::Literal(..)
+        | Ty::Enum(..)
+        | Ty::EnumVariant(..)
+        | Ty::Type
+        | Ty::Resource
+        | Ty::PromptAst
+        | Ty::TypeVar(..)
+        | Ty::Unknown
+        | Ty::Never
+        | Ty::Error => false,
     }
 }
 
@@ -589,11 +612,18 @@ mod tests {
         for ty in unit {
             assert!(ty.is_unit(), "{ty:?}");
         }
-        let not_unit: [RuntimeTy; 4] = [
+        let not_unit: [RuntimeTy; 8] = [
             RuntimeTy::Never,
             RuntimeTy::Union(Box::new([RuntimeTy::Int, RuntimeTy::Null])),
             RuntimeTy::Union(Box::new([RuntimeTy::Never, RuntimeTy::Never])),
             RuntimeTy::Unknown,
+            RuntimeTy::Tuple(Box::new([])),
+            RuntimeTy::Tuple(Box::new([RuntimeTy::Null])),
+            RuntimeTy::Tuple(Box::new([RuntimeTy::Null, RuntimeTy::Null])),
+            RuntimeTy::Union(Box::new([
+                RuntimeTy::Null,
+                RuntimeTy::Tuple(Box::new([RuntimeTy::Null])),
+            ])),
         ];
         for ty in not_unit {
             assert!(!ty.is_unit(), "{ty:?}");

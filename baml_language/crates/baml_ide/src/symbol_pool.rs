@@ -52,7 +52,7 @@ fn lower_codegen_default(
         ast::Expr::Array { elements } if elements.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyList),
         ),
-        ast::Expr::Map { entries } if entries.is_empty() => Some(
+        ast::Expr::Map { members } if members.is_empty() => Some(
             cg::FunctionArgumentDefault::Literal(cg::DefaultLiteral::EmptyMap),
         ),
         // Only empty array/map defaults become structured
@@ -75,6 +75,16 @@ fn lower_codegen_default(
 fn split_companion(name: &str) -> Option<(&str, &str)> {
     let pos = name.find('@')?;
     Some((&name[..pos], &name[pos + 1..]))
+}
+
+/// `baml.sync` has no host surface: its functions and methods are not part of
+/// generated SDKs, and its classes cross only as opaque handles. Every host
+/// call is its own task, so a key `atomic` held for it would be released as
+/// the call returned, and a host callback run inside `atomic` could deadlock
+/// re-entering BAML for the same key.
+fn host_has_no_operations(pkg: &baml_type::Package, ns_path: &[Name]) -> bool {
+    matches!(pkg, baml_type::Package::Dep(label) if label.as_str() == "baml")
+        && matches!(ns_path, [ns] if ns.as_str() == "sync")
 }
 
 /// Only the spec and stream callable companions are part of generated host
@@ -205,6 +215,9 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         name: field.name.clone(),
                         docstring: field.docstring.clone(),
                         ty,
+                        json_rename: field.attrs.json_rename.clone(),
+                        json_flatten: field.attrs.json_flatten,
+                        json_fallback: field.attrs.json_fallback,
                     })
                 })
                 .collect();
@@ -228,7 +241,9 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     continue;
                 }
 
-                if hide_from_host_sdk(method.name.as_str()) {
+                if hide_from_host_sdk(method.name.as_str())
+                    || host_has_no_operations(&pkg, &ns_path)
+                {
                     continue;
                 }
 
@@ -353,6 +368,11 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                         .collect(),
                     docstring: class.docstring.clone(),
                     properties,
+                    json_omit_nulls: class.attrs.json_omit_nulls,
+                    crossing: baml_compiler2_hir_ty::layout::class_crossing(
+                        db,
+                        baml_compiler2_hir::loc::DeclRef::Source(class_loc),
+                    ),
                     static_methods: Vec::new(),
                     instance_methods: Vec::new(),
                     origin: Origin {
@@ -378,6 +398,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                     name: v.name.clone(),
                     docstring: v.docstring.clone(),
                     value: v.name.to_string(),
+                    json_rename: v.attrs.json_rename.clone(),
                 })
                 .collect();
             pool.insert(
@@ -457,7 +478,7 @@ pub fn build_symbol_pool(db: &ProjectDatabase, viewer: SourceRoot) -> SymbolPool
                 continue;
             }
 
-            if hide_from_host_sdk(func.name.as_str()) {
+            if hide_from_host_sdk(func.name.as_str()) || host_has_no_operations(&pkg, &ns_path) {
                 continue;
             }
 
@@ -642,6 +663,7 @@ fn convert_tir_to_codegen_ty(
     let unit = UnitCtx(baml_type::unify::AliasEquivCtx {
         aliases: alias_map,
         lang: baml_compiler2_hir::package::lang_roots(db),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     });
     convert_tir_leaf(db, viewer, ty, &unit).canonicalize()
 }
@@ -676,8 +698,16 @@ fn convert_tir_leaf(
         TirTy::Bool => cg::Ty::Bool,
         TirTy::Null => cg::Ty::Null,
         TirTy::Uint8Array => cg::Ty::Uint8Array,
-        TirTy::Media(kind) => cg::Ty::Media(*kind),
         TirTy::Literal(literal, _) => cg::Ty::Literal(literal.clone(), Freshness::Regular),
+        // A host knows a `baml.media` class's values as media.
+        TirTy::Class(qtn, _)
+            if let Some(kind) = baml_type::compiler_aliases::media_class(
+                baml_compiler2_hir::package::lang_roots(db),
+                qtn,
+            ) =>
+        {
+            cg::Ty::Media(kind)
+        }
         TirTy::Class(qtn, type_args) => cg::Ty::Class(
             name_from_qtn(db, viewer, qtn),
             type_args.iter().map(convert).collect(),
@@ -703,6 +733,7 @@ fn convert_tir_leaf(
             value: Box::new(convert(v)),
         },
         TirTy::Union(members) => cg::Ty::Union(members.iter().map(convert).collect()),
+        TirTy::Tuple(elements) => cg::Ty::Tuple(elements.iter().map(convert).collect()),
         TirTy::Function {
             params,
             ret,
@@ -723,7 +754,6 @@ fn convert_tir_leaf(
         TirTy::Future(value, error) => {
             cg::Ty::Future(Box::new(convert(value)), Box::new(convert(error)))
         }
-        TirTy::RustType => cg::Ty::RustType,
         TirTy::Type => cg::Ty::Type,
         TirTy::Resource => cg::Ty::Resource,
         TirTy::PromptAst => cg::Ty::PromptAst,
@@ -856,6 +886,38 @@ mod tests {
                 matches!(pool.get(key), Some(cg::Symbol::Function(_))),
                 "{expected} must be a Function symbol",
             );
+        }
+    }
+
+    /// Nothing in `baml.sync` is callable from a host SDK, and its classes
+    /// reach hosts as opaque handles with no methods.
+    #[test]
+    fn sync_has_no_host_operations() {
+        let root = Path::new("/tmp/sync_host_surface");
+        let mut db = ProjectDatabase::new();
+        db.workspace(root);
+        db.file(
+            root.join("main.baml").as_path(),
+            "class Counter {\n    n int\n}\n",
+        );
+
+        let pool = build_symbol_pool(&db, db.workspace_root().unwrap());
+        let in_sync = |name: &cg::Name| {
+            name.package().as_str() == "baml"
+                && name.namespace().iter().map(Name::as_str).eq(["sync"])
+        };
+        for (name, symbol) in &pool {
+            if !in_sync(name) {
+                continue;
+            }
+            match symbol {
+                cg::Symbol::Class(class) => assert!(
+                    class.static_methods.is_empty() && class.instance_methods.is_empty(),
+                    "{name} must reach hosts without methods",
+                ),
+                cg::Symbol::Function(_) => panic!("{name} must not reach hosts"),
+                _ => {}
+            }
         }
     }
 
@@ -1082,13 +1144,7 @@ function Watch(on_event: ((string) -> void throws never)? = null) -> string {
         db.file(
             root.join("main.baml").as_path(),
             r##"
-client<llm> GPT4 {
-  provider "openai"
-  options {
-    model "gpt-4o"
-    api_key "test"
-  }
-}
+const GPT4 = openai.ResponsesClient.new(model = "gpt-4o", api_key = "test");
 
 function extract(client: string, text: string) -> string {
   client: GPT4

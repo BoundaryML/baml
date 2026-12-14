@@ -8,8 +8,9 @@
 /// overflow (`1e308 * 10.0` is `inf`), and from other invalid operations
 /// (`(-1.0).sqrt()` is `NaN`).
 ///
-/// Neither has a JSON representation, so `baml.json.from` renders NaN and both
-/// infinities as `null`.
+/// JSON text has neither, so `baml.json.stringify` throws on NaN and both
+/// infinities. A `json` value holds them as they are: `baml.json.from` keeps
+/// them, and `baml.json.to<float>` takes them.
 ///
 /// Comparison departs from raw IEEE: `==` is reflexive and `<`/`<=`/`>`/`>=`
 /// are a *total* order, with NaN a single value ordered above every number
@@ -34,7 +35,7 @@ class Float {
     /// float.inf().is_nan()   // false
     /// ```
     function is_nan(self) -> bool throws never {
-        $rust_function
+        self == float.nan()
     }
 
     /// Returns `true` if `self` is positive or negative infinity.
@@ -48,7 +49,7 @@ class Float {
     /// float.nan().is_infinite()                 // false
     /// ```
     function is_infinite(self) -> bool throws never {
-        $rust_function
+        self == float.inf() || self == -float.inf()
     }
 
     /// Returns `true` if `self` is neither NaN nor infinite. Subnormals and
@@ -78,8 +79,14 @@ class Float {
     /// (-0.0).abs()           // 0.0
     /// float.nan().abs()      // NaN
     /// ```
+    //baml:trust_me_bro
     function abs(self) -> float throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = float_abs copy _1;
+                return;
+            }
+        `
     }
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
@@ -111,9 +118,7 @@ class Float {
     /// (-float.inf()).signum() // -1.0
     /// float.nan().signum()    // 1.0
     /// ```
-    function signum(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function signum(self) -> float throws never
 
     // ─── Rounding (returns float) ─────────────────────────────────────────────
     //
@@ -130,8 +135,14 @@ class Float {
     /// (-1.5).floor()   // -2.0
     /// (3.0).floor()    // 3.0
     /// ```
+    //baml:trust_me_bro
     function floor(self) -> float throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = float_floor copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns the smallest integer greater than or equal to `self`, as a
@@ -143,8 +154,14 @@ class Float {
     /// (3.2).ceil()    // 4.0
     /// (-1.5).ceil()   // -1.0
     /// ```
+    //baml:trust_me_bro
     function ceil(self) -> float throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = float_ceil copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns the integer nearest to `self`, as a float, with ties rounded
@@ -158,9 +175,7 @@ class Float {
     /// (1.4).round()    // 1.0
     /// (1.6).round()    // 2.0
     /// ```
-    function round(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function round(self) -> float throws never
 
     /// Returns the integer part of `self`, discarding the fraction — that is,
     /// `self` rounded toward zero.
@@ -171,8 +186,14 @@ class Float {
     /// (3.7).trunc()    // 3.0
     /// (-3.7).trunc()   // -3.0
     /// ```
+    //baml:trust_me_bro
     function trunc(self) -> float throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = float_trunc copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns the fractional part of `self`, `self - self.trunc()`.
@@ -185,14 +206,14 @@ class Float {
     /// (5.0).fract()    // 0.0
     /// ```
     function fract(self) -> float throws never {
-        $rust_function
+        self - self.trunc()
     }
 
     // ─── Rounding to int (fallible) ───────────────────────────────────────────
     //
     // Each of these throws `InvalidArgument` if `self` is NaN, ±∞, or — after
-    // rounding — falls outside the `int` (`i63`) range. The exact threshold is
-    // `[-2^62, 2^62)`; values strictly less than `int.min_value()` or ≥ `2^62`
+    // rounding — falls outside the `int` (`i64`) range. The exact threshold is
+    // `[-2^63, 2^63)`; values strictly less than `int.min_value()` or ≥ `2^63`
     // (one past `int.max_value()`, the smallest value not representable as `int`)
     // throw.
 
@@ -203,7 +224,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function ifloor(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.floor(), "ifloor")
     }
 
     /// Like `ceil`, but returns `int`.
@@ -213,7 +234,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function iceil(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.ceil(), "iceil")
     }
 
     /// Like `round`, but returns `int`.
@@ -223,7 +244,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function iround(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.round(), "iround")
     }
 
     /// Like `trunc`, but returns `int`.
@@ -233,7 +254,7 @@ class Float {
     /// - `baml.errors.InvalidArgument` if `self` is NaN or `±inf`, or rounds to
     ///   a value outside the `int` range.
     function itrunc(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        root._float_to_int(self.trunc(), "itrunc")
     }
 
     // ─── Power / logarithm ────────────────────────────────────────────────────
@@ -248,8 +269,14 @@ class Float {
     /// (-1.0).sqrt()      // NaN
     /// (0.0).sqrt()       // 0.0
     /// ```
+    //baml:trust_me_bro
     function sqrt(self) -> float throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = float_sqrt copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns `self ** exp`, computed in floating point.
@@ -265,9 +292,7 @@ class Float {
     /// (2.0).pow(0.5)          // sqrt(2)
     /// (-1.0).pow(0.5)         // NaN
     /// ```
-    function pow(self, exp: float) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function pow(self, exp: float) -> float throws never
 
     /// Returns the logarithm of `self` in the given `base`, computed as
     /// `ln(self) / ln(base)`.
@@ -303,9 +328,7 @@ class Float {
     /// (2.0).log(1.0)       // +infinity
     /// (1.0).log(1.0)       // NaN
     /// ```
-    function log(self, base: float) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function log(self, base: float) -> float throws never
 
     /// Returns `e ** self`, the natural exponential of `self`.
     ///
@@ -320,10 +343,7 @@ class Float {
     /// float.nan().exp()     // NaN
     /// ```
     function exp(self) -> float throws never {
-        // `self * 1.0` coerces `Float` to `float`: `pow` takes a `float`
-        // exponent, and `self` is not one inside the class body. The multiply
-        // is exact for every input, NaN and ±0.0 included.
-        float.e().pow(self * 1.0)
+        float.e().pow(self)
     }
 
     /// Returns the natural logarithm (base `e`) of `self`.
@@ -377,9 +397,7 @@ class Float {
     /// (1.0).log10()     // 0.0
     /// (0.0).log10()     // -infinity
     /// ```
-    function log10(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function log10(self) -> float throws never
 
     /// Returns the real cube root of `self`.
     ///
@@ -396,9 +414,7 @@ class Float {
     /// (1000.0).cbrt()   // 10.0
     /// (0.0).cbrt()      // 0.0
     /// ```
-    function cbrt(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function cbrt(self) -> float throws never
 
     /// Returns the Euclidean distance `sqrt(self² + other²)`, computed so that
     /// large magnitudes do not overflow along the way.
@@ -409,9 +425,7 @@ class Float {
     /// (3.0).hypot(4.0)    // 5.0
     /// (0.0).hypot(0.0)    // 0.0
     /// ```
-    function hypot(self, other: float) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function hypot(self, other: float) -> float throws never
 
     // ─── Trigonometry (radians) ───────────────────────────────────────────────
     //
@@ -419,34 +433,22 @@ class Float {
     // to convert from degrees (or `to_degrees()` to convert results back).
 
     /// Sine of `self`, in radians.
-    function sin(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function sin(self) -> float throws never
 
     /// Cosine of `self`, in radians.
-    function cos(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function cos(self) -> float throws never
 
     /// Tangent of `self`, in radians. Very large near odd multiples of π/2.
-    function tan(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function tan(self) -> float throws never
 
     /// Inverse sine, in `[-π/2, π/2]`. NaN if `self` is outside `[-1, 1]`.
-    function asin(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function asin(self) -> float throws never
 
     /// Inverse cosine, in `[0, π]`. NaN if `self` is outside `[-1, 1]`.
-    function acos(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function acos(self) -> float throws never
 
     /// Inverse tangent, in `(-π/2, π/2)`.
-    function atan(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function atan(self) -> float throws never
 
     /// Returns the angle in radians from the positive x-axis to the point
     /// `(x = other, y = self)`, in `[-π, π]`.
@@ -458,40 +460,26 @@ class Float {
     /// (1.0).atan2(0.0)        // π/2    (90°, due north)
     /// (0.0).atan2(-1.0)       // π      (180°, due west)
     /// ```
-    function atan2(self, other: float) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function atan2(self, other: float) -> float throws never
 
     /// Hyperbolic sine.
-    function sinh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function sinh(self) -> float throws never
 
     /// Hyperbolic cosine.
-    function cosh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function cosh(self) -> float throws never
 
     /// Hyperbolic tangent, bounded to `(-1, 1)`.
-    function tanh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function tanh(self) -> float throws never
 
     /// Inverse hyperbolic sine, defined for every real.
-    function asinh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function asinh(self) -> float throws never
 
     /// Inverse hyperbolic cosine, defined on `[1, ∞)`. NaN for `self < 1`.
-    function acosh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function acosh(self) -> float throws never
 
     /// Inverse hyperbolic tangent, defined on `(-1, 1)`. `±∞` at the
     /// endpoints, NaN outside them.
-    function atanh(self) -> float throws never {
-        $rust_function
-    }
+    rust "std_core" function atanh(self) -> float throws never
 
     // ─── Angle conversions ────────────────────────────────────────────────────
 
@@ -533,9 +521,7 @@ class Float {
     /// float.parse("hello")      // throws — non-numeric
     /// float.parse(" 1.0 ")      // throws — whitespace; trim first
     /// ```
-    function parse(text: string) -> float throws root.errors.ParseError {
-        $rust_function
-    }
+    rust "std_core" function parse(text: string) -> float throws root.errors.ParseError
 
     /// Returns a uniformly distributed random float in the half-open range
     /// `[0.0, 1.0)`, drawn from `rng`.
@@ -555,12 +541,10 @@ class Float {
     /// float.random(rng = rng)
     /// ```
     function random(rng: root.random.Rng = root.random.SystemRandom.get()) -> float throws never {
-        float._unit_from_draw(rng.random_int())
-    }
-
-    /// (internal) Maps 53 bits of an `int` draw onto `[0.0, 1.0)`.
-    function _unit_from_draw(draw: int) -> float throws never {
-        $rust_function
+        // A `random_int` draw is 64 uniform bits; mask off the top 11
+        // sign-extended bits after shifting to take the top 53 unsigned bits.
+        let bits = (rng.random_int() >> 11) & 9007199254740991;
+        bits * (1.0 / 9007199254740992.0)
     }
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────
@@ -568,28 +552,28 @@ class Float {
     /// Returns π, the ratio of a circle's circumference to its diameter, to
     /// float precision (about 15 decimal digits).
     function pi() -> float throws never {
-        $rust_function
+        3.141592653589793
     }
 
     /// Returns Euler's number `e`, the base of the natural logarithm.
     function e() -> float throws never {
-        $rust_function
+        2.718281828459045
     }
 
     /// Returns the golden ratio `φ = (1 + √5) / 2`, about `1.618`.
     function golden_ratio() -> float throws never {
-        $rust_function
+        1.618033988749895
     }
 
     /// Returns a NaN value. Test for it with `x.is_nan()`, never with equality.
     function nan() -> float throws never {
-        $rust_function
+        0.0 / 0.0
     }
 
     /// Returns positive infinity. Negate it — `-float.inf()` — for negative
     /// infinity.
     function inf() -> float throws never {
-        $rust_function
+        1.0 / 0.0
     }
 
     /// Returns the largest finite `float`, approximately
@@ -599,7 +583,7 @@ class Float {
     /// `float.inf()` is larger. Named `max_finite` rather than `max_value`
     /// (the `int` spelling) because `float`'s range includes the infinities.
     function max_finite() -> float throws never {
-        $rust_function
+        1.7976931348623157e308
     }
 
     /// Returns the smallest (most negative) finite `float`, approximately
@@ -609,7 +593,7 @@ class Float {
     /// one — some languages (notably Java's `Double.MIN_VALUE`) use the latter
     /// meaning for a similarly-named constant.
     function min_finite() -> float throws never {
-        $rust_function
+        -1.7976931348623157e308
     }
 
     /// Returns the machine epsilon: the difference between `1.0` and the next
@@ -619,22 +603,42 @@ class Float {
     /// e.g. `(a - b).abs() < float.epsilon() * scale`. It is *not* the smallest
     /// positive float, which is far smaller (`5e-324`, subnormal).
     function epsilon() -> float throws never {
-        $rust_function
+        2.220446049250313e-16
     }
 }
 
-// ─── Internal (private) native helpers ────────────────────────────────────────
+// ─── Internal (private) helpers ───────────────────────────────────────────────
+
+/// (internal) Range-checked conversion of an already-rounded float to `int`.
+function _float_to_int(value: float, op: string) -> int throws root.errors.InvalidArgument {
+    if (value.is_nan()) {
+        throw root.errors.InvalidArgument {
+            message: `float.${op}: cannot convert NaN to int`,
+        };
+    }
+    if (value < -9223372036854775808.0 || value >= 9223372036854775808.0) {
+        throw root.errors.InvalidArgument {
+            message: `float.${op}: ${value} is out of int range`,
+        };
+    }
+    root._trunc_to_int(value)
+}
 
 /// (internal) Truncates `value` toward zero and returns the integer part,
-/// saturating to the full 64-bit machine range rather than BAML's narrower
-/// 63-bit `int` range, and mapping NaN to `0`. It never throws, so a saturated
-/// result for a very large magnitude or `±∞` input can itself land outside
-/// `[int.min_value(), int.max_value()]`.
+/// saturating to `[int.min_value(), int.max_value()]` and mapping NaN to `0`.
+/// It never throws, so a very large magnitude or `±∞` input gives an end of
+/// the range.
 ///
 /// Backs internal retry-delay math, whose inputs stay well within `int`'s range
 /// in practice. User code should prefer the range-checked `float.itrunc()`, or
 /// the float-returning `float.trunc()`; this saturating form is deliberately
 /// not public surface.
+//baml:trust_me_bro
 function _trunc_to_int(value: float) -> int throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = float_trunc_to_int copy _1;
+            return;
+        }
+    `
 }

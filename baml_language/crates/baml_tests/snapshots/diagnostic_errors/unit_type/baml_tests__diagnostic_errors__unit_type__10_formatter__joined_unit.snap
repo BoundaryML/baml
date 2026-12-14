@@ -16,7 +16,7 @@ function yes() -> bool {
 }
 
 function fails() -> int throws string {
-    throw "no"
+    throw "no";
 }
 
 function pick<T>(a: T, b: T) -> T {
@@ -138,10 +138,9 @@ function lambda_tail_join() -> int {
 // --- `??` ---
 
 function coalesce_join(v: int?) -> int {
-    let x = v
-        ?? {
-            side();
-        };
+    let x = v ?? {
+        side();
+    };
     1
 }
 
@@ -162,17 +161,15 @@ function inferred_return_join() -> int {
 }
 
 function inferred_argument_join() -> int {
-    let x = pick(
-        1,
-        {
-            side();
-        },
-    );
+    let x = pick(1, {
+        side();
+    });
     1
 }
 
-// The type parameter has nothing to solve from, so it reports as `!error`:
-// the block is refused either way.
+// The type parameter has nothing to solve from, so it is reported as
+// uninferable and the expectation renders as `!error`: the block is refused
+// either way.
 function unsolved_callback_return() -> int {
     let ys = [1, 2].filter_map((x) -> {
         side();
@@ -181,22 +178,15 @@ function unsolved_callback_return() -> int {
 }
 
 function unsolved_element() -> int {
-    length_of(
-        {
-            side();
-        },
-    )
+    length_of({
+        side();
+    })
 }
 
 function conflicting_callback_returns() -> int {
-    let x = pick(
-        () -> {
-            1
-        },
-        () -> {
-            side();
-        },
-    );
+    let x = pick(() -> { 1 }, () -> {
+        side();
+    });
     1
 }
 

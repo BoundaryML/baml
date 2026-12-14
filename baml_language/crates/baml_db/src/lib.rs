@@ -10,7 +10,7 @@
 //! import point:
 //!
 //! ```ignore
-//! use baml_db::{FileId, ProjectDatabase, SourceFile, baml_compiler2_hir, baml_compiler_parser};
+//! use baml_db::{FileId, ProjectDatabase, SourceFile, baml_compiler2_hir};
 //! ```
 
 pub mod check;
@@ -18,30 +18,27 @@ pub mod db;
 pub mod discovery;
 pub mod manifest;
 pub mod program;
-pub mod project_resolution;
+pub use baml_project_root as project_resolution;
 pub mod stdlib_prefix;
 pub mod testing;
 
 // Re-export all public APIs
 pub use baml_base::*;
 pub use baml_compiler_diagnostics;
-pub use baml_compiler_lexer;
-pub use baml_compiler_parser;
-pub use baml_compiler_syntax;
 pub use baml_compiler2_emit;
 pub use baml_compiler2_hir;
 pub use baml_compiler2_hir_ty;
 pub use baml_compiler2_mir;
 pub use check::{
-    CheckResult, NarrowedDiagnostics, check_file, check_files_parallel,
+    CheckResult, NarrowedDiagnostics, ProjectDiagnostics, check_file, check_files_parallel,
     collect_compiler2_diagnostics, collect_compiler2_diagnostics_narrowed, collect_diagnostics,
-    collect_package_level_diagnostics, prime_file_indexes_parallel,
+    collect_package_level_diagnostics, prime_file_indexes_parallel, prime_inference_parallel,
 };
 pub use db::{EventCallback, ProjectDatabase, SourceRootError, SourceRootSpec, canonicalize_lossy};
 pub use discovery::discover_baml_files;
 pub use program::{
-    CompileProgramError, EmittedPackage, NoCache, PackageCache, compile_program,
-    compile_program_with,
+    CheckedWorld, CompileProgramError, EmittedPackage, NoCache, PackageCache, ProgramPackage,
+    ProgramPackages, SerializedArtifacts, SerializedProgram, WorldHasErrors,
 };
 pub use project_resolution::{
     BAML_SRC_DIR, BAML_TOML, find_baml_project_root, find_baml_project_root_from_ancestors,
@@ -49,6 +46,5 @@ pub use project_resolution::{
 };
 pub use salsa::Setter;
 pub use testing::{
-    OptLevel, assert_no_diagnostic_errors, compile_multi_file, compile_source,
-    compile_source_with_opt, setup_test_db,
+    OptLevel, assert_no_diagnostic_errors, compile_source, compile_source_with_opt, setup_test_db,
 };

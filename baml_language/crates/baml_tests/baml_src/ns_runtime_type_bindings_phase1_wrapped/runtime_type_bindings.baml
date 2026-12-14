@@ -92,7 +92,7 @@ function source_3() -> string {
 
 function source_4() -> string {
     `
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -111,7 +111,7 @@ function source_4() -> string {
                 }
 
                 function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-                    let prompt = input.prompt(ai.internal.build_output_format(input.output_type)).text();
+                    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type)).text();
                     let _ = self.requests.push(prompt);
                     baml.http.Request { method: "POST", url: "https://probe.invalid", headers: {}, body: prompt }
                 }
@@ -155,7 +155,7 @@ function source_4() -> string {
 
 function source_5() -> string {
     `
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -174,7 +174,7 @@ function source_5() -> string {
                 }
 
                 function render(self, input: ai.ModelTurnInput) -> baml.http.Request {
-                    let prompt = input.prompt(ai.internal.build_output_format(input.output_type)).text();
+                    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type)).text();
                     let _ = self.requests.push(prompt);
                     baml.http.Request { method: "POST", url: "https://probe.invalid", headers: {}, body: prompt }
                 }
@@ -563,7 +563,7 @@ function source_13() -> string {
 
 function source_14() -> string {
     `
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -624,7 +624,7 @@ function source_15() -> string {
 
 function source_16() -> string {
     `
-        client TestClient = openai.ResponsesClient.new(
+        const TestClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",

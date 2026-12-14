@@ -1,6 +1,6 @@
 //! Type inference for the BAML compiler, modeled on rust-analyzer's `hir-ty`.
 //!
-//! This crate will own body type inference: a real inference-variable table
+//! This crate owns body type inference: a real inference-variable table
 //! with unification and snapshot/rollback, bidirectional checking driven by
 //! expectations, canonicalizing union joins at control-flow merge points,
 //! probe/confirm member resolution, an interface obligation queue, and
@@ -10,12 +10,11 @@
 //!
 //! Layering (mirrors rust-analyzer's `hir-def -> hir-ty -> hir`):
 //!
-//! - This crate may depend on `baml_compiler2_ast`, `baml_compiler2_hir`,
-//!   `baml_compiler2_hir` and `baml_type`.
-//! - It must NEVER depend on `baml_compiler2_mir` or
-//!   `baml_compiler2_emit`. Until the cutover slice, nothing outside the test
-//!   harness in `baml_tests` consumes it, and every existing compiler snapshot
-//!   stays byte-identical.
+//! - This crate may depend on `baml_compiler2_ast`, `baml_compiler2_hir` and
+//!   `baml_type`.
+//! - It must NEVER depend on `baml_compiler2_mir` or `baml_compiler2_emit`;
+//!   they, `baml_db`, `bex_project`, the IDE, metrics and test-impact
+//!   analysis consume it.
 //!
 //! The spec-conformance test harness (rust-analyzer-style `//^ ty` annotation
 //! checks plus `check_infer`-style dump snapshots) lives in
@@ -25,19 +24,22 @@
 //! backend; it only appears in the S15 differential sweep.
 
 pub mod callable;
-pub mod cleanup;
 pub mod coherence;
 pub mod defaults;
 pub mod diagnostics;
+pub mod effects;
 pub mod exhaustiveness;
 pub mod extern_loc;
 pub mod facts;
+pub mod globals;
 pub mod ide;
 pub mod impls;
 pub mod infer;
 pub mod init_io;
 pub mod interfaces;
+pub mod json_attrs;
 pub mod layout;
+pub mod llm_output;
 pub mod lower;
 pub mod method_resolution;
 pub mod ops;

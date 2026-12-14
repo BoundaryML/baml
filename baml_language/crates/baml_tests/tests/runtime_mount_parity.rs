@@ -29,6 +29,7 @@ use baml_compiler2_emit::{OptLevel, emit_package};
 use baml_db::{ProjectDatabase, testing::assert_no_diagnostic_errors};
 use baml_linker_types::CompilationUnit;
 use baml_tests::engine::TestDbExt;
+use baml_type::typetag::TypeTag;
 use bex_vm_types::{
     MountHead, RuntimeCompileRequest, RuntimeMountEdge, RuntimeMountSurface, RuntimeMountedClass,
     RuntimeMountedEnum, RuntimeMountedFieldAttrs, RuntimeMountedImpl, RuntimeMountedVariantAttrs,
@@ -124,7 +125,7 @@ fn request(
             .into_iter()
             .map(|(alias, identity)| (alias.to_string(), identity))
             .collect(),
-        ..RuntimeCompileRequest::default()
+        record_build: None,
     }
 }
 
@@ -194,8 +195,8 @@ fn wire_contract(unit: &CompilationUnit) -> String {
             baml_linker_types::Locator::Prelude(language) => {
                 format!("dep @{slot} {} prelude", language.manifest_name())
             }
-            baml_linker_types::Locator::Transitive { via, edge } => {
-                format!("dep @{slot} {edge} via @{}", via.0)
+            baml_linker_types::Locator::Transitive { .. } => {
+                format!("dep @{slot} transitive, digested")
             }
         });
     }
@@ -292,12 +293,15 @@ fn runtime_mount_consumer_unit_is_byte_identical_to_the_source_dependency_compil
 /// through the view's edge, never from the view.
 #[test]
 fn with_types_consumer_wire_contract_is_pinned() {
-    use baml_compiler2_hir_ty::package_interface::{PackageInterface, WireInterface};
-    let empty = WireInterface {
+    use baml_compiler2_hir_ty::package_interface::{BcuMeta, PackageInterface};
+    let empty = BcuMeta {
+        claimed: baml_base::ClaimedIdentity::default(),
+        compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: Vec::new(),
         rows: PackageInterface::<baml_type::WireName> {
             types: indexmap::IndexMap::new(),
             functions: indexmap::IndexMap::new(),
+            values: Default::default(),
             throw_sets: Default::default(),
             namespaces: Default::default(),
             impls: Vec::new(),
@@ -332,6 +336,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
     let minted_mount = RuntimePackageMount {
         edges: indexmap::IndexMap::new(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(2),
             classes: vec![RuntimeMountedClass {
                 name: Name::new("Minted"),
                 docstring: Some("A minted class".to_string()),
@@ -354,6 +359,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
     let level_mount = RuntimePackageMount {
         edges: indexmap::IndexMap::new(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(3),
             classes: Vec::new(),
             enums: vec![RuntimeMountedEnum {
                 name: Name::new("Level"),
@@ -403,6 +409,7 @@ fn with_types_consumer_wire_contract_is_pinned() {
         .into_iter()
         .collect(),
         surface: RuntimeMountSurface::Projected(RuntimeProjectedSurface {
+            identity: TypeTag::from_i64(4),
             classes: Vec::new(),
             enums: Vec::new(),
             aliases: Vec::new(),

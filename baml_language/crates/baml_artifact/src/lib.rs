@@ -114,7 +114,105 @@ pub const MAGIC: &[u8; 8] = b"BAMLART\0";
 ///
 /// Version 23: `FunctionMeta::Llm` lost its `client` string and marks every
 /// LLM function, including one whose client is an expression.
-pub const FORMAT_VERSION: u32 = 23;
+///
+/// Version 24 adds the publisher's `http_bodies` setting to the telemetry
+/// policy in the packed dispatch envelope.
+///
+/// Version 25: appended `MakeGenericBoundMethod` to the instruction/opcode
+/// sets — a bound method whose frame type arguments the reference site
+/// supplies (`default.m` as a value inside an `implements` block).
+///
+/// Version 26: a `Class` carries its `declared_crossing`, how an instance
+/// crosses the host boundary.
+///
+/// Version 27: appended `ConcatStrings` to the instruction/opcode sets, which
+/// joins a chain of string `+` in one step.
+///
+/// Version 28 replaces the embedded telemetry build-token registration with the
+/// publisher's API key in the packed dispatch envelope.
+///
+/// Version 29: a `Class` and each of its fields carry `redact`, whether
+/// telemetry records a redaction in place of the value (`@@trace.redact`,
+/// `@trace.redact`).
+///
+/// Version 30: a class field and an enum variant carry their `@json`
+/// attributes.
+///
+/// Version 31: a package interface opens with the package's claimed identity
+/// and the compiler version, both covered by its digest, and a
+/// `ProgramPackage` carries the package's `metadata` (BEP-085).
+///
+/// Version 32: an interface's exported class row holds a body that is either
+/// the class's fields or the `rust class` kind of the Rust-owned state in
+/// their place, so a dependent refuses a literal of such a class.
+///
+/// Version 33: the packed dispatch envelope carries the heap collection
+/// policy (`[pack.gc]`) and the variables that may override it.
+///
+/// Version 34: a `ProgramPackage` carries the record of the build that
+/// produced it, and the artifact telemetry policy `omit_source` (BEP-088).
+///
+/// Version 35: the packed dispatch envelope carries the variable its `log.*`
+/// filter is read from.
+///
+/// Version 36: `Bytecode` carries `inline_frames` and `inline_table`, the
+/// calls the optimizer inlined into a function and the PCs each one covers,
+/// which a stack trace expands back into frames.
+///
+/// Version 37: `int` is 64-bit and its arithmetic wraps. An int constant may
+/// lie outside the inline range of a runtime `Value`, folded constants and
+/// compiled bodies change meaning, and `Rng.random_int` draws all 64 bits.
+///
+/// Version 38: a package has no `$init_test` and its tail no test part
+/// (`InitTail` lost three fields, `ProgramPackage` its `test_init`, and
+/// `FunctionIdentity` its `InitTest`). A file's tests are a `testing.TestFile`
+/// global the package's `$init` writes.
+///
+/// Version 39: the build record a `ProgramPackage` carries names the build
+/// that compiled it at run time (BEP-088).
+///
+/// Version 40: a `Class` carries `media`, whether it implements
+/// `baml.media.Media`, and compiler and runtime types have no media variant
+/// (tag 7 is reserved): media is the `baml.media` classes. `RustPayloadKind`
+/// loses its four media kinds, and the kinds after them move up.
+///
+/// Version 41: `reflect.Session` is gone. The generated `SysOp` enum, which a
+/// pooled function's kind stores, loses `ReflectSessionCompile`, so the tags
+/// after it move up.
+///
+/// Version 42: the instruction and opcode sets changed. `ArrayIterNext`,
+/// `ArrayIterNextLocal`, `JumpIfFalseOrPop`, `JumpIfTrueOrPop`,
+/// `JumpIfNotNullOrPop` and `IsNotNull` are gone and `IntToFloat` is new, so
+/// every opcode declared after them moved: `for` over an array runs the
+/// iterator protocol, `&&`, `||` and `??` are plain branches, and an operator
+/// on two primitives is the specialized instruction its kind names (the
+/// `baml.ops` bitwise drivers are gone). No function written in Rust has a
+/// defaulted parameter: a direct call records no argument layout, and a
+/// defaulted parameter is read through a local of its own.
+///
+/// Version 43: the build record a `ProgramPackage` carries no longer names
+/// the build that compiled it at run time.
+///
+/// Version 44 (BEP-093): `Class` carries `is_panic: bool` and stores its
+/// `baml.Cleanup` finalizer directly as `cleanup: Option<ClassMethodDef>`
+/// rather than an index into inherent `methods`; `InterfaceDef` carries
+/// `in_class_only: bool`.
+///
+/// Version 45: `baml.io.println`, `baml.io.eprintln`, and `baml.fs.write` are
+/// implemented in pure BAML instead of IO `rust function`, removing those
+/// variants from the generated `SysOp` enum and shifting later tags.
+/// Version 46: `BcuModule` carries `well_known_types: Vec<(WellKnownType, TypeDefId)>`
+/// populated from `baml_builtins2` so native/linker consumers identify stdlib
+/// panic, error, JSON, and ordering types by BCU identity rather than names.
+/// Version 47: `PureHeapOp::ArrayAt` (`heap.array_at`) added to `baml_bcu` for
+/// atomic `baml.Array.at`, shifting subsequent `PureHeapOp` Borsh discriminants.
+/// Version 48: `IndexKind::Tuple` is gone from `baml_bcu`: MIR reads a tuple
+/// slot as `Place::Field`. `baml.Map._entries` returns `(K[], V[])`.
+/// Version 49: `Locator::Transitive { digest }` is purely content-addressed by
+/// the transitive dependency's `.bmeta` payload digest (dropping route `via`
+/// and `edge`) so `.bmeta` and `.bcu` bind and unify diamond dependencies by
+/// content hash.
+pub const FORMAT_VERSION: u32 = 49;
 
 /// Git commit this crate was built from (`BAML_GIT_SHA`, else the checkout's
 /// HEAD), or empty when neither was available.
@@ -167,6 +265,12 @@ pub enum ArtifactKind {
     Program,
     PackageInterface,
     PackedProgram,
+    /// The declared surface a generated SDK embeds beside its bytecode
+    /// (`baml_sdkgen_types::ProgramDescriptor`). Never written to an
+    /// artifact header; it only names the payload in embedded-decode errors.
+    ProgramDescriptor,
+    /// A package's compiled MIR module (`.bcu`, `baml_bcu::BcuModule`).
+    BcuModule,
 }
 
 impl ArtifactKind {
@@ -175,13 +279,17 @@ impl ArtifactKind {
             Self::Program => "generated bytecode",
             Self::PackageInterface => "package interface",
             Self::PackedProgram => "packed program",
+            Self::ProgramDescriptor => "program descriptor",
+            Self::BcuModule => "compilation unit",
         }
     }
 
     const fn remediation(self) -> &'static str {
         match self {
-            Self::Program => "regenerate baml_sdk and rebuild the bridge from the same commit",
-            Self::PackageInterface => {
+            Self::Program | Self::ProgramDescriptor => {
+                "regenerate baml_sdk and rebuild the bridge from the same commit"
+            }
+            Self::PackageInterface | Self::BcuModule => {
                 "recompile the package and runtime with the same BAML toolchain"
             }
             Self::PackedProgram => "re-run baml pack with the matching BAML toolchain",
@@ -290,11 +398,19 @@ fn decode_embedded_within(
 
 /// Serialize `value` and wrap it in a versioned artifact envelope.
 pub fn encode<T: BorshSerialize>(kind: ArtifactKind, value: &T) -> Result<Vec<u8>, Error> {
+    encode_with_digest(kind, value).map(|(artifact, _)| artifact)
+}
+
+/// Encode an artifact and return its content digest, including authenticated metadata.
+pub fn encode_with_digest<T: BorshSerialize>(
+    kind: ArtifactKind,
+    value: &T,
+) -> Result<(Vec<u8>, Hash), Error> {
     let payload = borsh::to_vec(value).map_err(|error| Error::Encode {
         kind,
         message: error.to_string(),
     })?;
-    encode_payload(kind, &payload)
+    encode_payload_with_metadata(FORMAT_VERSION, BUILD_FINGERPRINT, kind, &payload)
 }
 
 /// Encode a value with an explicit artifact format for cross-crate skew tests.
@@ -310,11 +426,13 @@ pub fn encode_with_format_for_test<T: BorshSerialize>(
         message: error.to_string(),
     })?;
     encode_payload_with_metadata(artifact_format, BUILD_FINGERPRINT, kind, &payload)
+        .map(|(artifact, _)| artifact)
 }
 
 /// Wrap an already-serialized payload in a versioned artifact envelope.
 pub fn encode_payload(kind: ArtifactKind, payload: &[u8]) -> Result<Vec<u8>, Error> {
     encode_payload_with_metadata(FORMAT_VERSION, BUILD_FINGERPRINT, kind, payload)
+        .map(|(artifact, _)| artifact)
 }
 
 fn encode_payload_with_metadata(
@@ -322,7 +440,7 @@ fn encode_payload_with_metadata(
     build_fingerprint: &str,
     kind: ArtifactKind,
     payload: &[u8],
-) -> Result<Vec<u8>, Error> {
+) -> Result<(Vec<u8>, Hash), Error> {
     let payload_len = u64::try_from(payload.len()).map_err(|error| Error::Encode {
         kind,
         message: error.to_string(),
@@ -357,7 +475,7 @@ fn encode_payload_with_metadata(
     artifact.extend_from_slice(&(header_bytes.len() as u64).to_le_bytes());
     artifact.extend_from_slice(&header_bytes);
     artifact.extend_from_slice(payload);
-    Ok(artifact)
+    Ok((artifact, header.payload_hash))
 }
 
 /// Hash the canonical Borsh encoding of the authenticated metadata followed by
@@ -383,11 +501,20 @@ fn authenticated_hash(
 
 /// Validate and deserialize an artifact payload.
 pub fn decode<T: BorshDeserialize>(kind: ArtifactKind, bytes: &[u8]) -> Result<T, Error> {
-    let payload = decode_payload(kind, bytes)?;
-    T::try_from_slice(payload).map_err(|error| Error::Decode {
+    decode_with_digest(kind, bytes).map(|(value, _)| value)
+}
+
+/// Decode an artifact and return its validated content digest, including authenticated metadata.
+pub fn decode_with_digest<T: BorshDeserialize>(
+    kind: ArtifactKind,
+    bytes: &[u8],
+) -> Result<(T, Hash), Error> {
+    let (payload, digest) = decode_payload_with_digest(kind, bytes)?;
+    let value = T::try_from_slice(payload).map_err(|error| Error::Decode {
         kind,
         message: error.to_string(),
-    })
+    })?;
+    Ok((value, digest))
 }
 
 /// The sha256 of an artifact's validated payload — the identity of WHAT the
@@ -402,6 +529,10 @@ pub fn payload_digest(kind: ArtifactKind, bytes: &[u8]) -> Result<[u8; 32], Erro
 
 /// Validate an artifact and borrow its raw payload.
 pub fn decode_payload(kind: ArtifactKind, bytes: &[u8]) -> Result<&[u8], Error> {
+    decode_payload_with_digest(kind, bytes).map(|(payload, _)| payload)
+}
+
+fn decode_payload_with_digest(kind: ArtifactKind, bytes: &[u8]) -> Result<(&[u8], Hash), Error> {
     if bytes.len() < PREFIX_LEN {
         return Err(Error::Truncated { kind });
     }
@@ -484,12 +615,31 @@ pub fn decode_payload(kind: ArtifactKind, bytes: &[u8]) -> Result<&[u8], Error> 
             actual: header.kind,
         });
     }
-    Ok(payload)
+    Ok((payload, header.payload_hash))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn content_digest_round_trips_and_identifies_payload() {
+        let (artifact, digest) = encode_with_digest(ArtifactKind::Program, &7_u32).unwrap();
+        let (decoded, loaded_digest) =
+            decode_with_digest::<u32>(ArtifactKind::Program, &artifact).unwrap();
+        assert_eq!(decoded, 7);
+        assert_eq!(digest, loaded_digest);
+        assert_eq!(artifact, encode(ArtifactKind::Program, &7_u32).unwrap());
+        let (_, changed_digest) = encode_with_digest(ArtifactKind::Program, &8_u32).unwrap();
+        assert_ne!(digest, changed_digest);
+
+        let mut corrupt = artifact;
+        *corrupt.last_mut().unwrap() ^= 1;
+        assert!(matches!(
+            decode_with_digest::<u32>(ArtifactKind::Program, &corrupt),
+            Err(Error::InvalidPayloadHash { .. })
+        ));
+    }
 
     #[test]
     fn payload_digest_is_the_payload_hash_alone() {
@@ -553,7 +703,7 @@ mod tests {
     #[test]
     fn version_skew_has_actionable_message() {
         let payload = borsh::to_vec(&7_u32).unwrap();
-        let artifact = encode_payload_with_metadata(
+        let (artifact, _) = encode_payload_with_metadata(
             FORMAT_VERSION + 1,
             BUILD_FINGERPRINT,
             ArtifactKind::Program,
@@ -574,7 +724,7 @@ mod tests {
     #[test]
     fn build_skew_follows_the_channel_policy() {
         let payload = borsh::to_vec(&7_u32).unwrap();
-        let artifact = encode_payload_with_metadata(
+        let (artifact, _) = encode_payload_with_metadata(
             FORMAT_VERSION,
             "different-build-fingerprint",
             ArtifactKind::Program,
@@ -623,6 +773,21 @@ mod tests {
         assert!(matches!(
             decode::<String>(ArtifactKind::PackageInterface, b"not an artifact"),
             Err(Error::Truncated { .. })
+        ));
+    }
+
+    #[test]
+    fn bcu_module_round_trips_and_rejects_wrong_kind() {
+        let artifact = encode(ArtifactKind::BcuModule, &"module-payload").unwrap();
+        let decoded: String = decode(ArtifactKind::BcuModule, &artifact).unwrap();
+        assert_eq!(decoded, "module-payload");
+
+        assert!(matches!(
+            decode::<String>(ArtifactKind::PackageInterface, &artifact),
+            Err(Error::WrongKind {
+                expected: ArtifactKind::PackageInterface,
+                actual: ArtifactKind::BcuModule,
+            })
         ));
     }
 }

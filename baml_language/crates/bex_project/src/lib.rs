@@ -20,26 +20,25 @@ pub use bex_engine::HostCapture;
 #[cfg(target_arch = "wasm32")]
 pub use bex_engine::configure_workerd_runtime;
 pub use bex_engine::{
-    BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext, FunctionCallContextBuilder,
-    InboundUnionAmbiguityPolicy, InheritedInvocationState, InvocationCapture, UnhandledSpawnError,
+    BexCallArg, BexEngine, CANCELLED_PANIC_CLASS, EngineError, FunctionCallContext,
+    FunctionCallContextBuilder, InheritedInvocationState, InvocationCapture, UnhandledSpawnError,
     UnhandledSpawnErrorHandler, is_cancelled_engine_error,
-    logger::{TraceLogDrainReport, TraceLogMetadata, TraceLogger},
-    register_inbound_union_ambiguity_policy,
+    logger::{LogLevel, TraceLogDrainReport, TraceLogMetadata, TraceLogger},
 };
 #[cfg(not(target_arch = "wasm32"))]
 pub use bex_engine::{
     CallbackHostInvocation, HostCallSite, HostDefinition, HostInvocation, capture_callback_inputs,
 };
 pub use bex_external_types::{
-    BexExternalAdt, BexExternalValue, DynWitnessDef, Handle, HostReleaseFn, HostReturnTypeError,
-    HostValueArc, HostValueKind, MediaKind, PortableClassDef, PortableClassFieldDef,
-    PortableEnumDef, PortableEnumVariantDef, PortableMetadata, PortableTypeDef, RuntimeTy,
-    TaggedHeapHandleKind, TypeDefRef, WeakHeapRef, host_release_dispatch, js_number_to_i64,
-    runtime_ty_structurally_equal, selected_arm_equal, try_convert_rust_data, validate_host_return,
+    AnnotationTy, BexExternalAdt, BexExternalValue, Bounded, CancelTokenCapability,
+    ConcreteMediaKind, Handle, HostCallCompletion, HostException, HostKey, HostOutcome,
+    HostReleaseFn, HostValueArc, HostValueKind, MediaKind, RuntimeTy, TaggedHeapHandleKind,
+    TraceControl, WeakHeapRef, WireFunctionParamTy, WireHead, WireTy, host_release_dispatch,
+    runtime_ty_structurally_equal, selected_arm_equal,
 };
 pub use bex_vm_types::{
     BexRustData, HeapPtr, MediaContent, MediaValue, Meter, Program, PromptAst, PromptAstSimple,
-    RetainedBytes, RustDataArc, TestRustData,
+    RetainedBytes, RustDataArc, RustPayload, TestRustData,
     trace::{HostMarker, ReservedSpanData, TraceOptionsData},
 };
 use indexmap::IndexMap;
@@ -48,7 +47,9 @@ pub use sys_types::{CallId, CancellationToken};
 use thiserror::Error;
 
 mod bex;
+pub mod build;
 mod fs;
+pub mod hotswap_fingerprint;
 mod precompiled_stdlib;
 mod precompiled_stdlib_config;
 mod runtime_compile;
@@ -121,7 +122,8 @@ pub fn is_cancelled_runtime_error(err: &RuntimeError) -> bool {
 /// Compile a BAML project from in-memory sources and initialize a runtime.
 ///
 /// `files` are the project's `.baml` sources keyed by the path the host
-/// spelled (relative to `root_path` or absolute); the embedded stdlib is
+/// spelled (relative to `root_path` or absolute), optionally including the root
+/// `baml.toml` for shared package metadata; the embedded stdlib is
 /// compiled from source alongside them. Compile errors surface as
 /// [`RuntimeError::Compilation`] listing every diagnostic.
 ///
@@ -167,8 +169,9 @@ impl PreparedRuntime {
     pub fn build(self) -> Result<Arc<BexEngine>, RuntimeError> {
         if let Some(policy) = self.artifact_telemetry {
             #[cfg(not(target_arch = "wasm32"))]
-            let recording =
-                bex_engine::TelemetryRecording::from_artifact(&policy)?.with_host("bridge");
+            let recording = bex_engine::TelemetryRecording::from_artifact(&policy)?
+                .with_host("bridge")
+                .preferring_cwd_project();
             let config = bex_engine::EngineConfig {
                 runtime_compiler: Some(runtime_compiler()),
                 artifact_telemetry: Some(policy),
@@ -184,7 +187,9 @@ impl PreparedRuntime {
             )?));
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(recording) = bex_engine::TelemetryRecording::from_boundary_env() {
+        if let Some(recording) = bex_engine::TelemetryRecording::from_boundary_env()
+            .map(bex_engine::TelemetryRecording::preferring_cwd_project)
+        {
             let engine = BexEngine::new_with_telemetry_recording(
                 self.program,
                 Arc::new(self.sys_ops),
@@ -212,6 +217,32 @@ pub fn prepare(
     sys_ops: SysOps,
     files: std::collections::HashMap<crate::fs::FsPath, String>,
 ) -> Result<PreparedRuntime, RuntimeError> {
+    let manifest_path =
+        root_path
+            .join("baml.toml")
+            .map_err(|error| RuntimeError::InvalidArgument {
+                name: format!("root path: {error}"),
+            })?;
+    let is_manifest = |path: &crate::fs::FsPath| {
+        let relative = path.as_path().strip_prefix(".").unwrap_or(path.as_path());
+        relative == std::path::Path::new("baml.toml")
+            || path.as_path() == std::path::Path::new(manifest_path.as_str())
+    };
+    let mut manifests = files.iter().filter(|(path, _)| is_manifest(path));
+    let manifest = manifests.next();
+    if manifests.next().is_some() {
+        return Err(RuntimeError::InvalidArgument {
+            name: "baml.toml supplied with both relative and absolute paths".to_owned(),
+        });
+    }
+    let claim = manifest
+        .map(|(_, text)| baml_db::manifest::parse(text))
+        .transpose()
+        .map_err(|error| RuntimeError::InvalidArgument {
+            name: format!("baml.toml: {error}"),
+        })?
+        .map(|manifest| baml_db::manifest::claimed_identity(&manifest))
+        .unwrap_or_default();
     let mut db = baml_db::ProjectDatabase::new();
     db.ensure_stdlib_sources();
     let root = db
@@ -220,18 +251,17 @@ pub fn prepare(
             baml_base::SourceRootKind::Workspace,
         ))
         .unwrap_or_else(|e| unreachable!("fresh database accepts one workspace root: {e}"));
+    db.set_claimed_identity(root, claim);
     db.add_or_update_files_in(
         root,
         files
             .iter()
+            .filter(|(path, _)| !is_manifest(path))
             .map(|(path, text)| (path.as_path(), text.as_str())),
     );
 
-    let diagnostics = baml_db::collect_diagnostics(&db);
-    if diagnostics
-        .iter()
-        .any(|diagnostic| diagnostic.severity == baml_compiler_diagnostics::Severity::Error)
-    {
+    let diagnostics = baml_db::ProjectDiagnostics::collect(&db);
+    let world = baml_db::CheckedWorld::check(&diagnostics, root).map_err(|refused| {
         let source_files = baml_compiler2_hir::compiler2_all_files(&db);
         let sources = source_files
             .iter()
@@ -241,16 +271,17 @@ pub fn prepare(
             .iter()
             .map(|file| (file.file_id(&db), file.path(&db)))
             .collect();
-        let message = baml_compiler_diagnostics::render::render_diagnostics(
-            &diagnostics,
-            &sources,
-            &file_paths,
-            &baml_compiler_diagnostics::render::RenderConfig::agent(),
-        );
-        return Err(RuntimeError::Compilation { message });
-    }
-    let program = db
-        .get_bytecode_unchecked(root)
+        RuntimeError::Compilation {
+            message: baml_compiler_diagnostics::render::render_diagnostics(
+                refused.errors(),
+                &sources,
+                &file_paths,
+                &baml_compiler_diagnostics::render::RenderConfig::agent(),
+            ),
+        }
+    })?;
+    let program = world
+        .compile(baml_compiler2_emit::OptLevel::Two)
         .map_err(|e| RuntimeError::Compilation {
             message: e.to_string(),
         })?;
@@ -299,6 +330,79 @@ mod bytecode_artifact_tests {
     use super::*;
 
     #[test]
+    fn source_runtime_reads_the_shared_root_manifest() {
+        let root = vfs::VfsPath::new(vfs::MemoryFS::new())
+            .join("project")
+            .unwrap();
+        for path in ["baml.toml", "./baml.toml", "/project/baml.toml"] {
+            let mut files = HashMap::from([
+                (
+                    FsPath::from_str("main.baml".to_owned()),
+                    "function main() -> int { 7 }".to_owned(),
+                ),
+                (
+                    FsPath::from_str(path.to_owned()),
+                    "[package]\nname = 'app'\nversion = '  1.2.3-beta.4+build.5  '".to_owned(),
+                ),
+            ]);
+            let prepared = prepare(root.clone(), sys_ops::SysOps::native(), files.clone()).unwrap();
+            assert_eq!(
+                prepared.program.packages[prepared.program.root as usize]
+                    .metadata
+                    .as_ref()
+                    .unwrap()
+                    .claimed
+                    .version
+                    .as_deref(),
+                Some("1.2.3-beta.4+build.5")
+            );
+            files
+                .get_mut(&FsPath::from_str(path.to_owned()))
+                .unwrap()
+                .push_str("invalid");
+            assert!(matches!(
+                prepare(root.clone(), sys_ops::SysOps::native(), files),
+                Err(RuntimeError::InvalidArgument { .. })
+            ));
+        }
+        for path in ["./baml.toml", "/project/baml.toml"] {
+            let files = HashMap::from([
+                (FsPath::from_str("baml.toml".to_owned()), String::new()),
+                (FsPath::from_str(path.to_owned()), String::new()),
+            ]);
+            assert!(matches!(
+                prepare(root.clone(), sys_ops::SysOps::native(), files),
+                Err(RuntimeError::InvalidArgument { .. })
+            ));
+        }
+        let prepared = prepare(
+            vfs::VfsPath::new(vfs::MemoryFS::new()),
+            sys_ops::SysOps::native(),
+            HashMap::from([
+                (
+                    FsPath::from_str("/main.baml".to_owned()),
+                    "function main() -> int { 7 }".to_owned(),
+                ),
+                (
+                    FsPath::from_str("/baml.toml".to_owned()),
+                    "[package]\nversion = '4.5.6'".to_owned(),
+                ),
+            ]),
+        )
+        .unwrap();
+        assert_eq!(
+            prepared.program.packages[prepared.program.root as usize]
+                .metadata
+                .as_ref()
+                .unwrap()
+                .claimed
+                .version
+                .as_deref(),
+            Some("4.5.6")
+        );
+    }
+
+    #[test]
     fn bytecode_without_artifact_policy_uses_source_runtime_defaults() {
         const CHILD: &str = "BAML_BYTECODE_POLICY_TEST";
         if std::env::var_os(CHILD).is_none() {
@@ -343,13 +447,13 @@ mod bytecode_artifact_tests {
         ] {
             assert_eq!(engine.telemetry_recording_id(), None);
         }
-        // An explicit publisher policy still controls generated artifacts.
+        // Legacy unbound policies also honor the standard off-only veto.
         let artifact = prepare_from_bytecode(&bytecode, sys_ops::SysOps::native())
             .unwrap()
             .with_artifact_telemetry(btel_settings::artifact::ArtifactTelemetry::default())
             .build()
             .unwrap();
-        assert!(artifact.telemetry_recording_id().is_some());
+        assert_eq!(artifact.telemetry_recording_id(), None);
     }
 
     #[test]
@@ -358,7 +462,7 @@ mod bytecode_artifact_tests {
         let files = HashMap::from([(
             FsPath::from_str("/p/a.baml".to_string()),
             r#"
-client StartupClient = openai.ResponsesClient.new(model = fail_startup());
+const StartupClient = openai.ResponsesClient.new(model = fail_startup());
 
 function fail_startup() -> string {
     baml.sys.panic("package initializer failed")

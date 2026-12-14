@@ -197,15 +197,13 @@ rpi/
 .humanlayer/tasks/
 .codeboarding/
 
-# Track generated Node bridge package JS/TS dist outputs, but not native addons.
-!baml_language/sdks/typescript/bridge_typescript/dist/
-!baml_language/sdks/typescript/bridge_typescript/dist/**
-baml_language/sdks/typescript/bridge_typescript/dist/*.node
-
 # Local developer-docs planning artifacts
 /DEVELOPER_DOCS_*.md
 
-# Pinned telemetry clock dependency (source and license only).
+# Pinned vendored dependencies (source and license only).
 !/baml_language/vendor/
 /baml_language/vendor/*
+!/baml_language/vendor/libsui/
 !/baml_language/vendor/quanta/
+!/baml_language/vendor/cranelift-codegen/
+!/baml_language/vendor/cranelift-codegen-meta/

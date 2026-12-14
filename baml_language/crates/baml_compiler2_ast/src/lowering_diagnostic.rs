@@ -3,9 +3,20 @@
 //! Uses `TextRange` (file-relative) — `FileId` is added at the conversion
 //! boundary in `check_file()`.
 
-use baml_base::{ClientOptionsValidationError, FileId, Span};
+use baml_base::{FileId, Span};
 use baml_compiler_diagnostics::diagnostic::{Diagnostic, DiagnosticId, DiagnosticPhase, Severity};
 use text_size::TextRange;
+
+/// The book chapter on patterns and destructuring, linked from
+/// [`LoweringDiagnostic::InvalidAssignmentTarget`].
+pub const DESTRUCTURING_DOCS_URL: &str = "https://developer.boundaryml.com/baml/book/patterns";
+
+/// Which keyword a test block was written with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TestBlockKind {
+    Test,
+    Testset,
+}
 
 /// Diagnostic emitted during CST → AST lowering.
 ///
@@ -13,8 +24,6 @@ use text_size::TextRange;
 /// rather than semantic ones ("duplicate definition", "type mismatch").
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweringDiagnostic {
-    /// A declaration trace hook directive is malformed or misplaced.
-    InvalidTraceHook { message: String, span: TextRange },
     /// Builtin aliases have a fixed arity and no associated bindings. Report
     /// these before AST lowering erases their written type arguments.
     InvalidBuiltinTypeArguments {
@@ -24,28 +33,14 @@ pub enum LoweringDiagnostic {
         associated_bindings: usize,
         span: TextRange,
     },
-
-    /// A top-level item (class, function, enum, etc.) has no name token.
-    MissingItemName {
-        item_kind: &'static str,
-        span: TextRange,
-    },
-
-    /// A class field has no name token.
-    MissingFieldName { class_name: String, span: TextRange },
-
+    /// `expr@spec(…)` whose `expr` is not a bare function name (`f<T>@spec`,
+    /// `(f)@spec`): a companion is named, not computed.
+    SpecTargetNotFunctionName { span: TextRange },
     /// A type expression could not be parsed — lowered to `TypeExpr::Unknown`.
     UnparseableType {
         context: String, // "field `Foo.bar`", "return type", "parameter `x`"
         span: TextRange,
     },
-
-    /// A function parameter has no name token.
-    MissingParamName {
-        function_name: String,
-        span: TextRange,
-    },
-
     /// A parameter default was parsed in a context that does not support defaults.
     UnsupportedParameterDefault { context: String, span: TextRange },
 
@@ -57,16 +52,6 @@ pub enum LoweringDiagnostic {
         reserved_for: &'static str,
         span: TextRange,
     },
-
-    /// An enum variant has no name token.
-    MissingVariantName { enum_name: String, span: TextRange },
-
-    /// An attribute could not be lowered (missing name token).
-    MalformedAttribute {
-        context: String, // "field `Foo.bar`", "class `Foo`"
-        span: TextRange,
-    },
-
     /// A `generator { … }` block was found in `.baml`. Code generators are
     /// now configured in `baml.toml` under `[generator.<name>]`; the block is
     /// ignored. Carries the optional generator name for the message.
@@ -74,51 +59,28 @@ pub enum LoweringDiagnostic {
         name: Option<String>,
         span: TextRange,
     },
-
-    /// A config block item (client, test, `retry_policy`) has a missing key.
-    MissingConfigKey {
-        block_kind: &'static str,
-        block_name: String,
-        span: TextRange,
-    },
-
-    /// A required config block is missing entirely (e.g., client without
-    /// options block, `retry_policy` without config block).
-    MissingConfigBlock {
-        block_kind: &'static str,
-        block_name: String,
-        span: TextRange,
-    },
-
-    /// The client's `provider` value is not a recognized provider name.
-    UnknownProvider {
-        client_name: String,
-        provider: String,
-        span: TextRange,
-    },
-
-    /// A client is missing required provider-specific options.
-    MissingClientOptions {
-        client_name: String,
-        error: ClientOptionsValidationError,
-        span: TextRange,
-    },
-
-    /// A `"..."`, backtick, or `b"..."` literal contains an unknown or
-    /// malformed escape sequence, or a byte string contains a non-ASCII
-    /// character.
-    InvalidStringEscape {
-        issue: baml_base::escape::EscapeIssue,
-        span: TextRange,
-    },
-
     /// The `instanceof` operator was used; it has been removed. Use `match` instead.
     InstanceofRemoved { span: TextRange },
 
-    /// A backtick template has a malformed block tag — an unclosed,
-    /// mismatched, or stray `${for}`/`${if}` open/close.
-    MalformedTemplateBlock {
-        kind: baml_compiler_syntax::BacktickStructuralErrorKind,
+    /// A `rust function` or `builtin function` with a body: it is implemented
+    /// outside BAML.
+    BodyOnBodilessFunction {
+        keyword: &'static str,
+        span: TextRange,
+    },
+    /// A `rust function` or `builtin function` in an interface, `implement`
+    /// or `implements` block.
+    BodilessFunctionInBlock {
+        keyword: &'static str,
+        block: &'static str,
+        span: TextRange,
+    },
+    /// A `//rust:` directive on a function that is not a `rust function`.
+    RustDirectiveWithoutRustFunction { directive: String, span: TextRange },
+    /// A `rust function` or `builtin function` whose `throws` clause leaves
+    /// an open `_` slot: with no body, there is nothing to infer it from.
+    OpenThrowsOnBodilessFunction {
+        keyword: &'static str,
         span: TextRange,
     },
 
@@ -130,51 +92,70 @@ pub enum LoweringDiagnostic {
     /// annotation or a `throws`-clause member).
     WildcardTypeNotAllowed { context: String, span: TextRange },
 
-    /// A `:` type ascription was applied to a pattern that doesn't accept
-    /// one. Only `let x: T` and `[…]: T` are supported. Things like
-    /// `_: T`, `int: T`, `Class { … }: T`, `(a | b): T`, and progressive
-    /// chains (`let x: T1: T2`) are all rejected.
-    InvalidPatternAscription {
+    /// A file-scope binding that does not bind exactly one name: a
+    /// destructure, a wildcard, an alias chain, or a `const … else`. A global
+    /// variable is one named binding (optionally annotated with `: T`);
+    /// `reason` says which rule the declaration broke.
+    InvalidTopLevelLet {
         reason: &'static str,
         span: TextRange,
     },
 
-    /// A source-authored `let` appeared at file scope. Only compiler-synthesized
-    /// globals (such as clients and retry policies) are supported.
-    TopLevelLetNotSupported { span: TextRange },
+    /// A `$rust_io_function` without a `//baml:effects` declaration
+    /// (BEP-91): every IO builtin states what it does outside the engine.
+    IoBuiltinWithoutEffects { span: TextRange },
+
+    /// A `//baml:may_yield` native without a `//baml:dispatches` declaration,
+    /// or a declaration on a native that cannot call back (BEP-91).
+    MayYieldWithoutDispatches { span: TextRange, may_yield: bool },
+
+    /// A declaration with more than one `//baml:<directive>` of a kind that
+    /// takes a payload (`effects`, `dispatches`): only one is read.
+    DuplicateDirective {
+        directive: &'static str,
+        span: TextRange,
+    },
+
+    /// A `let type` binding at file scope. It binds a runtime type for the
+    /// rest of a block, and a file has no block for it to bind in.
+    TopLevelLetType { span: TextRange },
+
+    /// A `test`/`testset` block in a body that is no testset's.
+    TestOutsideTestset {
+        kind: TestBlockKind,
+        span: TextRange,
+    },
 
     /// `const` currently parses as a non-immutable alias for `let`.
     ConstBindingIntroducer { span: TextRange },
 
+    LetInConstDestructure {
+        span: TextRange,
+        const_span: TextRange,
+    },
+
+    /// `let` introducing a global variable. A global is declared with `const`;
+    /// `let` declares a reassignable binding, which only a body has.
+    TopLevelLetIntroducer { span: TextRange },
+
     /// `const` is reserved as future language surface and cannot be used as a
     /// binding name.
     ReservedConstBindingName { span: TextRange },
-
-    /// An assignment operator (`=`, `+=`, …) appeared in expression position,
-    /// e.g. `(x = 5)`. Assignment is statement-only in BAML, so the expression
-    /// has no value; without this diagnostic it would lower to a `Missing` that
-    /// only fails at runtime.
-    AssignmentInExpressionPosition { span: TextRange },
+    /// The left-hand side of an assignment (`=`, `+=`, …) is not a place:
+    /// e.g. `[x, y] = [1, 2]` or `P { a: a } = mk()`. BAML destructures with
+    /// `let` patterns (`let P { a, b } = v;`, `let P { a: let other_a, b } =
+    /// v;`); the left-hand side of an assignment is an expression, so these
+    /// are a class or array *literal*, not a pattern. Without this diagnostic
+    /// the store went into a temporary and the statement silently did
+    /// nothing. `destructure` is set for a plain `=` into a class or array
+    /// literal, which reads as a destructure; the message then links to
+    /// [`DESTRUCTURING_DOCS_URL`].
+    InvalidAssignmentTarget { span: TextRange, destructure: bool },
 
     /// Parser recovery produced an object-literal node without a constructor
     /// identifier. The AST cannot represent a constructor-less object, so the
     /// expression lowers to `Missing` and this diagnostic preserves the error.
     MissingObjectConstructor { span: TextRange },
-
-    /// Top-level `implements I for T` where `T` does not match any class in the file.
-    UnresolvedImplementsForTarget {
-        interface_name: String,
-        target_name: String,
-        span: TextRange,
-    },
-
-    /// Top-level `implements I for T` tried to add fields to a non-class
-    /// target. Primitive and fixed-shape types may only provide methods.
-    InvalidImplementsForFieldsTarget {
-        target_name: String,
-        span: TextRange,
-    },
-
     /// Field declarations inside `implements` blocks are the obsolete
     /// qualified-field model. Interface fields are satisfied by class fields
     /// or explicit `field as class_field` links.
@@ -188,30 +169,8 @@ pub enum LoweringDiagnostic {
     /// plain function reference (e.g. `(foo)<int>`). Only a path reference to a
     /// generic function may be specialized into a value (`foo<int>`).
     TypeArgsOnNonPathBase { span: TextRange },
-
-    /// An LLM function's `tools` field cannot switch the function to the
-    /// ai-package spec desugar: the function is missing a backtick prompt or a
-    /// `"provider/model"` client string with a known provider prefix.
-    InvalidLlmToolsField {
-        function_name: String,
-        reason: &'static str,
-        span: TextRange,
-    },
-
-    /// A legacy `client<llm> Name { ... }` config block. Removed: clients are
-    /// plain values now — `client Name = <expr>;`.
-    ///
-    /// `provider` is the block's own `provider` value when it had one, so the
-    /// suggested replacement names the class that actually speaks to that
-    /// provider; see this module's private `client_replacement_expr`.
-    ClientBlockRemoved {
-        name: String,
-        provider: Option<String>,
-        span: TextRange,
-    },
-
     /// A legacy `retry_policy` block. Removed: retry composes at the client
-    /// boundary via `ai.Retry.new(inner, ...)`.
+    /// boundary via `ai.clients.Retry.new(inner, ...)`.
     RetryPolicyRemoved { name: String, span: TextRange },
 
     /// A legacy Jinja `#"..."#` prompt on an LLM function. Removed: prompts
@@ -235,15 +194,6 @@ pub enum LoweringDiagnostic {
         reason: String,
         span: TextRange,
     },
-
-    /// A `${role(...)}` marker in an LLM prompt. Removed: the prompt is
-    /// instructions-only; the conversation lives in the journal and roles are
-    /// the client's wire concern.
-    LlmRoleMarkerRemoved {
-        function_name: String,
-        span: TextRange,
-    },
-
     /// A numeric literal token failed validation (`baml_base::num_lit`):
     /// uppercase base prefix, no digits after the prefix, a digit invalid
     /// for the base, or an integer magnitude exceeding `i64::MAX`. For
@@ -255,40 +205,6 @@ pub enum LoweringDiagnostic {
     },
 }
 
-/// The client expression a removed `client<llm>` block should become, given the
-/// block's own `provider` value.
-///
-/// The suggestion is the whole point of the diagnostic, so it has to name the
-/// class that speaks the provider's protocol: telling the author of an
-/// `anthropic` block to write `openai.ResponsesClient` is migration guidance
-/// that changes behavior. The mapping is the legacy `provider` name -> the
-/// native client, and it is deliberately the same set the `"provider/model"`
-/// shorthand resolves (`SHORTHAND_PROVIDERS` in `lower_cst.rs`).
-///
-/// An unrecognized or absent provider keeps the generic `OpenAI` suggestion:
-/// there is nothing better to say, and it is still a valid client expression.
-///
-/// KNOWN GAP: the composite providers only get a shape, not their configured
-/// `strategy` list — the diagnostic does not carry the block's option values.
-fn client_replacement_expr(provider: Option<&str>) -> &'static str {
-    match provider.map(str::trim).map(|p| p.trim_matches('"')) {
-        Some("anthropic") => "anthropic.Client.new(model = \"...\")",
-        Some("google-ai" | "google" | "gemini") => "google.GeminiClient.new(model = \"...\")",
-        Some("vertex-ai" | "vertex") => "google.VertexClient.new(model = \"...\")",
-        Some("aws-bedrock" | "bedrock") => "aws.BedrockClient.new(model = \"...\")",
-        Some("azure-openai" | "azure") => {
-            "openai.AzureClient.new(model = \"...\", base_url = \"...\")"
-        }
-        Some("ollama") => "openai.OllamaClient.new(model = \"...\")",
-        Some("openrouter") => "openai.OpenRouterClient.new(model = \"...\")",
-        Some("openai-generic") => "openai.GenericClient.new(model = \"...\", base_url = \"...\")",
-        Some("openai-chat") => "openai.ChatClient.new(model = \"...\")",
-        Some("fallback") => "ai.Fallback.new(members = [FirstClient, SecondClient])",
-        Some("round-robin") => "ai.RoundRobin.new(members = [FirstClient, SecondClient])",
-        _ => "openai.ResponsesClient.new(model = \"...\")",
-    }
-}
-
 impl LoweringDiagnostic {
     /// Convert to the shared `Diagnostic` type for rendering.
     ///
@@ -296,10 +212,6 @@ impl LoweringDiagnostic {
     /// construct `Span` values from the stored `TextRange`s.
     pub fn to_diagnostic(&self, file_id: FileId) -> Diagnostic {
         let (id, severity, message, range, label) = match self {
-            Self::InvalidTraceHook { message, span } => (
-                DiagnosticId::MalformedAttribute, Severity::Error, message.clone(),
-                *span, "invalid trace hook",
-            ),
             LoweringDiagnostic::InvalidBuiltinTypeArguments {
                 name,
                 expected,
@@ -317,19 +229,12 @@ impl LoweringDiagnostic {
                 *span,
                 "invalid builtin type arguments",
             ),
-            LoweringDiagnostic::MissingItemName { item_kind, span } => (
-                DiagnosticId::MissingName,
+            LoweringDiagnostic::SpecTargetNotFunctionName { span } => (
+                DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                format!("{item_kind} is missing a name"),
+                "`@spec` applies to a function name: write `Function@spec(...)` without type arguments or parentheses around the name".to_string(),
                 *span,
-                "expected a name here",
-            ),
-            LoweringDiagnostic::MissingFieldName { class_name, span } => (
-                DiagnosticId::MissingName,
-                Severity::Error,
-                format!("field in class `{class_name}` is missing a name"),
-                *span,
-                "expected a field name",
+                "not a function name",
             ),
             LoweringDiagnostic::UnparseableType { context, span } => (
                 DiagnosticId::UnparseableType,
@@ -337,16 +242,6 @@ impl LoweringDiagnostic {
                 format!("could not parse type expression for {context}"),
                 *span,
                 "unparseable type",
-            ),
-            LoweringDiagnostic::MissingParamName {
-                function_name,
-                span,
-            } => (
-                DiagnosticId::MissingName,
-                Severity::Error,
-                format!("parameter in function `{function_name}` is missing a name"),
-                *span,
-                "expected a parameter name",
             ),
             LoweringDiagnostic::UnsupportedParameterDefault { context, span } => (
                 DiagnosticId::InvalidSyntax,
@@ -368,20 +263,6 @@ impl LoweringDiagnostic {
                 ),
                 *span,
                 "reserved LLM parameter name",
-            ),
-            LoweringDiagnostic::MissingVariantName { enum_name, span } => (
-                DiagnosticId::MissingName,
-                Severity::Error,
-                format!("variant in enum `{enum_name}` is missing a name"),
-                *span,
-                "expected a variant name",
-            ),
-            LoweringDiagnostic::MalformedAttribute { context, span } => (
-                DiagnosticId::MalformedAttribute,
-                Severity::Error,
-                format!("attribute on {context} is missing a name"),
-                *span,
-                "malformed attribute",
             ),
             LoweringDiagnostic::GeneratorBlockInBaml { name, span } => {
                 let what = match name {
@@ -405,56 +286,40 @@ impl LoweringDiagnostic {
                 )
                 .with_phase(DiagnosticPhase::Hir);
             }
-            LoweringDiagnostic::MissingConfigKey {
-                block_kind,
-                block_name,
+            LoweringDiagnostic::BodyOnBodilessFunction { keyword, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("a `{keyword} function` has no body: it is implemented outside BAML"),
+                *span,
+                "remove this body",
+            ),
+            LoweringDiagnostic::BodilessFunctionInBlock {
+                keyword,
+                block,
                 span,
             } => (
-                DiagnosticId::MissingConfigKey,
+                DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                format!("config entry in {block_kind} `{block_name}` is missing a key"),
+                format!("a `{keyword} function` cannot be declared in {block}"),
                 *span,
-                "expected a key",
+                "give the method a body that calls a rust function declared outside the block",
             ),
-            LoweringDiagnostic::MissingConfigBlock {
-                block_kind,
-                block_name,
-                span,
-            } => (
-                DiagnosticId::MissingConfigBlock,
+            LoweringDiagnostic::RustDirectiveWithoutRustFunction { directive, span } => (
+                DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                format!("{block_kind} `{block_name}` is missing a required config block"),
+                format!("`{directive}` applies only to a `rust function`"),
                 *span,
-                "expected a config block",
+                "this function is not a `rust function`",
             ),
-            LoweringDiagnostic::UnknownProvider {
-                client_name: _,
-                provider,
-                span,
-            } => (
-                DiagnosticId::UnknownProvider,
+            LoweringDiagnostic::OpenThrowsOnBodilessFunction { keyword, span } => (
+                DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                format!("unknown provider '{provider}'"),
+                format!(
+                    "a `{keyword} function` must declare every error it throws: it has no body \
+                     to infer `_` from"
+                ),
                 *span,
-                "unknown provider",
-            ),
-            LoweringDiagnostic::MissingClientOptions {
-                client_name: _,
-                error,
-                span,
-            } => (
-                DiagnosticId::MissingClientOptions,
-                Severity::Error,
-                error.to_string(),
-                *span,
-                "missing options",
-            ),
-            LoweringDiagnostic::InvalidStringEscape { issue, span } => (
-                DiagnosticId::InvalidStringEscape,
-                Severity::Error,
-                issue.to_string(),
-                *span,
-                issue.kind.label(),
+                "name the errors, or write `throws never`",
             ),
             LoweringDiagnostic::InstanceofRemoved { span } => (
                 DiagnosticId::RemovedFeature,
@@ -463,58 +328,6 @@ impl LoweringDiagnostic {
                 *span,
                 "use `match` instead",
             ),
-            LoweringDiagnostic::MalformedTemplateBlock { kind, span } => {
-                use baml_compiler_syntax::BacktickStructuralErrorKind as K;
-                let (message, label): (&str, &str) = match kind {
-                    K::UnclosedFor => (
-                        "unclosed ${for} block — expected ${endfor}",
-                        "this ${for} is never closed",
-                    ),
-                    K::UnclosedIf => (
-                        "unclosed ${if} block — expected ${endif}",
-                        "this ${if} is never closed",
-                    ),
-                    K::MismatchedForClose => (
-                        "${for} block closed by ${endif} — expected ${endfor}",
-                        "expected ${endfor} here",
-                    ),
-                    K::MismatchedIfClose => (
-                        "${if} block closed by ${endfor} — expected ${endif}",
-                        "expected ${endif} here",
-                    ),
-                    K::StrayEndfor => (
-                        "stray ${endfor} with no matching ${for}",
-                        "no open ${for} to close",
-                    ),
-                    K::StrayEndif => (
-                        "stray ${endif} with no matching ${if}",
-                        "no open ${if} to close",
-                    ),
-                    K::StrayElse => (
-                        "stray ${else} outside an ${if} block",
-                        "${else} must be inside ${if}…${endif}",
-                    ),
-                    K::StrayElseIf => (
-                        "stray ${else if} outside an ${if} block",
-                        "${else if} must be inside ${if}…${endif}",
-                    ),
-                    K::DuplicateElse => (
-                        "duplicate ${else} in the same ${if} chain",
-                        "this ${if} already has an ${else}",
-                    ),
-                    K::ElseIfAfterElse => (
-                        "${else if} after ${else} in the same ${if} chain",
-                        "move ${else if} branches before ${else}",
-                    ),
-                };
-                (
-                    DiagnosticId::InvalidSyntax,
-                    Severity::Error,
-                    message.to_string(),
-                    *span,
-                    label,
-                )
-            }
             LoweringDiagnostic::EmptyInterpolation { span } => (
                 DiagnosticId::InvalidSyntax,
                 // Advisory, not fatal: an empty `${}` renders to the empty
@@ -536,17 +349,61 @@ impl LoweringDiagnostic {
                 *span,
                 "`_` cannot be inferred here",
             ),
-            LoweringDiagnostic::InvalidPatternAscription { reason, span } => (
-                DiagnosticId::TypeMismatch,
-                Severity::Error,
-                format!("invalid pattern type ascription: {reason}"),
-                *span,
-                "type ascription not allowed here",
-            ),
-            LoweringDiagnostic::TopLevelLetNotSupported { span } => (
+            LoweringDiagnostic::InvalidTopLevelLet { reason, span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                "top-level `let` bindings are not supported".to_string(),
+                format!("invalid top-level `const`: {reason}"),
+                *span,
+                "a global variable binds one name: `const NAME = value;` or `const NAME: Type = value;`",
+            ),
+            LoweringDiagnostic::TestOutsideTestset { kind, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "invalid syntax".to_string(),
+                *span,
+                match kind {
+                    TestBlockKind::Test => {
+                        "test blocks are only allowed at the top level or inside a testset"
+                    }
+                    TestBlockKind::Testset => {
+                        "testset blocks are only allowed at the top level or inside a testset"
+                    }
+                },
+            ),
+            LoweringDiagnostic::DuplicateDirective { directive, span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                format!("`//baml:{directive}` is declared more than once"),
+                *span,
+                "list everything in one directive",
+            ),
+            LoweringDiagnostic::IoBuiltinWithoutEffects { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "a `$rust_io_function` must declare its effects".to_string(),
+                *span,
+                "add `//baml:effects <Tag>...` (or `//baml:effects none`) above the function",
+            ),
+            LoweringDiagnostic::MayYieldWithoutDispatches { span, may_yield } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                if *may_yield {
+                    "a `//baml:may_yield` native must declare what it dispatches to".to_string()
+                } else {
+                    "only a `//baml:may_yield` native can dispatch to BAML code".to_string()
+                },
+                *span,
+                if *may_yield {
+                    "add `//baml:dispatches <method>...` (or `//baml:dispatches none`) above the function"
+                } else {
+                    "remove `//baml:dispatches`, or mark the function `//baml:may_yield`"
+                },
+            ),
+            LoweringDiagnostic::TopLevelLetType { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "`let type` binds a type for the rest of a block, so it is only allowed inside a body"
+                    .to_string(),
                 *span,
                 "move this binding into a function body",
             ),
@@ -557,6 +414,20 @@ impl LoweringDiagnostic {
                 *span,
                 "`const` behaves like `let` for now",
             ),
+            LoweringDiagnostic::LetInConstDestructure { span, .. } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "a destructure started with `const` binds only with `const`".to_string(),
+                *span,
+                "write `const` here, or start the destructure with `let` to mix introducers",
+            ),
+            LoweringDiagnostic::TopLevelLetIntroducer { span } => (
+                DiagnosticId::InvalidSyntax,
+                Severity::Error,
+                "global variables are declared with `const`: `const NAME = value;`".to_string(),
+                *span,
+                "write `const` here; `let` is only allowed inside a body",
+            ),
             LoweringDiagnostic::ReservedConstBindingName { span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
@@ -564,13 +435,22 @@ impl LoweringDiagnostic {
                 *span,
                 "`const` is reserved here",
             ),
-            LoweringDiagnostic::AssignmentInExpressionPosition { span } => (
+            LoweringDiagnostic::InvalidAssignmentTarget { span, destructure } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
-                "assignment is not allowed in expression position; assignment is a statement"
-                    .to_string(),
+                if *destructure {
+                    format!(
+                        "invalid assignment target; the left side of `=` is an expression, \
+                         not a pattern. To destructure, use a `let` pattern: see \
+                         {DESTRUCTURING_DOCS_URL}"
+                    )
+                } else {
+                    "invalid assignment target; only a variable, a field, or an index can be \
+                     assigned to"
+                        .to_string()
+                },
                 *span,
-                "assignment not allowed here",
+                "cannot assign to this expression",
             ),
             LoweringDiagnostic::MissingObjectConstructor { span } => (
                 DiagnosticId::InvalidSyntax,
@@ -578,26 +458,6 @@ impl LoweringDiagnostic {
                 "object construction requires a class or type name".to_string(),
                 *span,
                 "expected a constructor name before `{`",
-            ),
-            LoweringDiagnostic::UnresolvedImplementsForTarget {
-                interface_name,
-                target_name,
-                span,
-            } => (
-                DiagnosticId::UnknownType,
-                Severity::Error,
-                format!("`implements {interface_name} for {target_name}`: type `{target_name}` not found"),
-                *span,
-                "unknown target type",
-            ),
-            LoweringDiagnostic::InvalidImplementsForFieldsTarget { target_name, span } => (
-                DiagnosticId::TypeMismatch,
-                Severity::Error,
-                format!(
-                    "`implements for {target_name}` cannot declare fields; only class targets can add interface fields"
-                ),
-                *span,
-                "fields are not allowed for this target",
             ),
             LoweringDiagnostic::InterfaceFieldDeclaredInImplementsBlock {
                 interface_name,
@@ -619,39 +479,12 @@ impl LoweringDiagnostic {
                 *span,
                 "specialize a generic function directly, e.g. `foo<int>`",
             ),
-            LoweringDiagnostic::InvalidLlmToolsField {
-                function_name,
-                reason,
-                span,
-            } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                format!("LLM function `{function_name}` cannot use a `tools` field: {reason}"),
-                *span,
-                "`tools` requires a backtick prompt and a \"provider/model\" client string",
-            ),
-            LoweringDiagnostic::ClientBlockRemoved {
-                name,
-                provider,
-                span,
-            } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                format!(
-                    "`client<llm>` config blocks are removed; declare a client value instead: \
-                     `client {name} = {replacement};` \
-                     (compose reliability with ai.Retry / ai.Fallback / ai.RoundRobin)",
-                    replacement = client_replacement_expr(provider.as_deref()),
-                ),
-                *span,
-                "replace with `client Name = <expr>;`",
-            ),
             LoweringDiagnostic::RetryPolicyRemoved { name, span } => (
                 DiagnosticId::InvalidSyntax,
                 Severity::Error,
                 format!(
                     "`retry_policy` blocks are removed; wrap the client instead: \
-                     `client Reliable = ai.Retry.new(<inner>, max_attempts = ...);` \
+                     `const Reliable = ai.clients.Retry.new(<inner>, max_attempts = ...);` \
                      (`{name}` has no effect)"
                 ),
                 *span,
@@ -695,20 +528,6 @@ impl LoweringDiagnostic {
                 *span,
                 "use a \"provider/model\" string or an expression evaluating to ai.Client",
             ),
-            LoweringDiagnostic::LlmRoleMarkerRemoved {
-                function_name,
-                span,
-            } => (
-                DiagnosticId::InvalidSyntax,
-                Severity::Error,
-                format!(
-                    "`${{role(...)}}` markers are removed; the prompt of `{function_name}` is \
-                     instructions-only — the conversation lives in the journal, and message \
-                     roles are the client's wire concern"
-                ),
-                *span,
-                "delete the role marker; write plain instructions",
-            ),
             LoweringDiagnostic::InvalidNumericLiteral { error, span } => {
                 use baml_base::num_lit::IntLitError;
                 (
@@ -730,8 +549,18 @@ impl LoweringDiagnostic {
             }
         };
 
-        Diagnostic::new(id, severity, message)
-            .with_primary(Span { file_id, range }, label)
-            .with_phase(DiagnosticPhase::Hir)
+        let diagnostic =
+            Diagnostic::new(id, severity, message).with_primary(Span { file_id, range }, label);
+        let diagnostic = match self {
+            Self::LetInConstDestructure { const_span, .. } => diagnostic.with_secondary(
+                Span {
+                    file_id,
+                    range: *const_span,
+                },
+                "the destructure starts with `const` here",
+            ),
+            _ => diagnostic,
+        };
+        diagnostic.with_phase(DiagnosticPhase::Hir)
     }
 }

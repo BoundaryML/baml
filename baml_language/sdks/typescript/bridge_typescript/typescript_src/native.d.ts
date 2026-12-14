@@ -6,6 +6,16 @@ export declare class _HostExecution {
 }
 export type HostExecution = _HostExecution
 
+/**
+ * The marker of an instrumented function, which the wrapper keeps beside the
+ * function and the bridge reads when the function is registered as a
+ * callback. JavaScript holds it but cannot build or look into one.
+ */
+export declare class _HostMarker {
+
+}
+export type HostMarker = _HostMarker
+
 export declare class BamlAudio {
   static fromUrl(url: string, mimeType?: string | undefined | null): BamlAudio
   /**
@@ -44,8 +54,26 @@ export declare class BamlHandle {
   constructor(key: HandleKey, handleType: number)
   get key(): HandleKey
   get handleType(): number
+  /**
+   * Another wrapper of the same reference: a fresh engine reference for
+   * an engine object; for a host value, which no wrapper owns, the key
+   * itself.
+   */
   clone(): BamlHandle
+  /**
+   * The key one more wire occurrence of this handle carries: a fresh
+   * engine reference for an engine object. A host value is the engine's
+   * reference to the host's own object: its key goes as it is, taking one
+   * more of the host's references to it, and is refused once the key is
+   * no longer registered. Either is the caller's to give back if the
+   * occurrence never reaches the engine.
+   */
   _cloneKeyForWire(): HandleKey
+  /**
+   * Whether this handle is the engine's reference to a host object, as
+   * opposed to the host's reference to an engine object.
+   */
+  get isHostValue(): boolean
 }
 
 export declare class BamlImage {
@@ -121,10 +149,22 @@ export declare class BamlRuntime {
    * natively, never in JavaScript).
    */
   static initializeRuntimeFromBlob(bytecode: string | Buffer, embeddedBamlToml?: string | undefined | null): BamlRuntime
-  /** Call a BAML function synchronously (blocking). */
-  callFunctionSync(argsProto: Buffer): Buffer
-  /** Call a BAML function asynchronously. */
-  callFunction(argsProto: Buffer): Promise<Buffer>
+  /**
+   * Call a BAML function synchronously (blocking).
+   *
+   * `args_proto` carries the call's control part (target, type arguments,
+   * invocation options) with no `kwargs`; `kwargs` are the arguments by
+   * declared parameter name as JavaScript values, encoded here against the
+   * target's declared types, and `cancel` the `$baml.cancel` token. A value
+   * that does not fit raises before anything is sent.
+   */
+  callFunctionSync(argsProto: Buffer, kwargs?: object | undefined | null, cancel?: unknown | undefined | null): Buffer
+  /**
+   * Call a BAML function asynchronously. Arguments as for
+   * [`Self::call_function_sync`]; they are encoded on the JavaScript thread
+   * before the future is spawned.
+   */
+  callFunction(argsProto: Buffer, kwargs?: object | undefined | null, cancel?: unknown | undefined | null): Promise<Buffer>
 }
 
 export declare class BamlVideo {
@@ -155,11 +195,19 @@ export declare class BamlVideo {
   _toHandle(): BamlHandle
 }
 
-export declare function _beginHostInvocation(definition: HostDefinition, inherited: BamlHandle | undefined | null, options: BamlHandle | undefined | null, caller: HostCallSite, inputs?: string | undefined | null): [_HostExecution, BamlHandle, Buffer]
+export declare function _beginHostInvocation(marker: HostMarker, inherited: BamlHandle | undefined | null, caller: HostCallSite, inputs?: string | undefined | null): [_HostExecution, BamlHandle, Buffer]
 
-export declare function _defineHostMarker(definition: HostDefinition, options?: BamlHandle | undefined | null): BamlHandle
+export declare function _defineHostMarker(definition: HostDefinition, options?: BamlHandle | undefined | null): _HostMarker
 
 export declare function _discardHostCallArgs(args: Buffer): void
+
+/**
+ * Encode one JavaScript value as the bridge would send it where the program
+ * declares no type: the value's own type, stated on the wire where a
+ * container or class needs it. Returns `InboundValue` bytes; raises for a
+ * value the bridge cannot send. For inspection and tests.
+ */
+export declare function _encodeInbound(value: unknown, name?: string | undefined | null): Buffer
 
 /** Close execution ownership only when the callback/Promise actually exits. */
 export declare function _finishHostCallExecution(execution: object): void
@@ -178,6 +226,12 @@ export declare function _hostCaptureRequested(execution: object, outcome: string
 
 export declare function _hostInvocationFrame(execution: object): [BamlHandle, Buffer]
 
+/** Test-only: how many host-value keys (callable and opaque) are registered. */
+export declare function _hostValueCount(): number
+
+/** Test-only: whether `key` is registered. */
+export declare function _hostValueRegistered(key: HandleKey): boolean
+
 export declare function _invocationContext(handle?: BamlHandle | undefined | null): Buffer
 
 export declare function _isInvocationCancelled(handle: BamlHandle): boolean
@@ -194,20 +248,17 @@ export declare function _recordHostCallResult(execution: object, outcome: string
 export declare function _releaseWireHandle(key: HandleKey): void
 
 /**
- * Test-only: seed a `FunctionRef` entry into `HANDLE_TABLE`, returning
- * `[key, handleType]` so test code can construct a `BamlHandle`.
- */
-export declare function _seedFunctionRefHandle(globalIndex: number): [HandleKey, number]
-
-/** Test-only: seed an `Adt(Media(generic))` entry into `HANDLE_TABLE`. */
-export declare function _seedGenericMediaHandle(): [HandleKey, number]
-
-/**
  * Test-only: seed an engine-heap (`BexHeapHandle`) entry into `HANDLE_TABLE`
  * — the identity-bearing, deduplicating arm — returning `[key, handleType]`.
  * Two seeds of one `slabKey` share a key.
  */
 export declare function _seedHeapHandle(slabKey: number): [HandleKey, number]
+
+/**
+ * Test-only: seed an image media entry into `HANDLE_TABLE`, returning
+ * `[key, handleType]`.
+ */
+export declare function _seedMediaHandle(): [HandleKey, number]
 
 /** Claim actual JS execution atomically against waiter retirement. */
 export declare function _startHostCallExecution(execution: object): string | null
@@ -225,18 +276,48 @@ export declare function _watchInvocationCancellation(handle: BamlHandle, callbac
 export declare function cancelFunctionCall(callId: string): boolean
 
 /**
- * Complete an in-flight host call from the JS dispatch wrapper.
+ * Complete an in-flight host call as a failure of the bridge's own: the
+ * engine surfaces it as `baml.panics.SdkPanic`, never as a catchable error.
  *
- * Exposed to JS as `completeHostCall(callId, isError, content)`. The JS
- * dispatch wrapper invokes this after it has decoded `argsBytes`, called
- * the user function, and encoded the result as an `InboundValue` (success
- * is the value itself; an error is an `Instance` of
- * `baml.errors.HostCallable` carrying the four metadata fields).
- *
- * Forwards directly to the `bridge_cffi::complete_host_call` C entry point
- * the engine uses for cross-language completion.
+ * Exposed to JS as `completeHostCallBridgeFailure(callId, message)`.
  */
-export declare function completeHostCall(callId: number, isError: number, content: Buffer): void
+export declare function completeHostCallBridgeFailure(callId: number, message: string): void
+
+/**
+ * Complete an in-flight host call as the host's own exception: the engine
+ * builds the `baml.errors.HostCallable` whose `_handle` is `handle`, the
+ * JS-side registration of the error object.
+ *
+ * Exposed to JS as `completeHostCallRaised(callId, className, message, stack, handle)`.
+ */
+export declare function completeHostCallRaised(callId: number, className: string, message: string, stack: string | undefined | null, handle: HandleKey): void
+
+/**
+ * Complete an in-flight host call with a thrown BAML value (the `value` of
+ * a `BamlError`), encoded against the throws type of the slot the callable
+ * was bound to. A `baml.panics.*` value (`is_panic`, the value of a
+ * `BamlPanic`) is a panic whatever the slot declares, so it is encoded
+ * against `unknown`: encoding it against the declared throws type would
+ * refuse it as a contract violation before the engine's panic exemption
+ * applies.
+ *
+ * Exposed to JS as `completeHostCallThrow(callId, value, isPanic)`. An error
+ * raised while the value was read is raised here; the JS wrapper then
+ * completes the call with it as the host's own exception.
+ */
+export declare function completeHostCallThrow(callId: number, value: unknown, isPanic: boolean): void
+
+/**
+ * Complete an in-flight host call with its JavaScript result, encoded
+ * against the return type of the slot the callable was bound to.
+ *
+ * Exposed to JS as `completeHostCallValue(callId, value)`. A value that does
+ * not fit completes the call as a `HostContractViolation` panic; a value the
+ * bridge could not carry as an `SdkPanic`; an error the callable's own code
+ * raised while the value was read is raised here, and the JS dispatch
+ * wrapper then completes the call with that error.
+ */
+export declare function completeHostCallValue(callId: number, value: unknown): string
 
 export declare function getBridgeRuntimeVersion(): string
 
@@ -300,25 +381,17 @@ export declare function mintHostValueKey(): HandleKey
 export declare function newFunctionCall(): string
 
 /**
- * Register a JS dispatch wrapper in the host-value table and return its key.
- *
- * Exposed to JS as `registerHostCallable(fn) -> HandleKey`. Called from
- * the inbound encoder in `typescript_src/proto.ts` whenever a JS callable
- * appears as a kwarg — the encoder constructs the dispatch wrapper around
- * the user's function before calling this.
- *
- * The `Function` is converted into a `ThreadsafeFunction` so it can outlive
- * the napi call scope and be invoked from any thread (the engine's tokio
- * runtime calls into this entry point from a worker thread).
+ * Install the runtime's adapter: `classOf(value)`, `typeArgsOf(value)`,
+ * `leafKindOf(value)`, `leafOf(value)`, `dispatchFor(fn)` and
+ * `describe(value)`. Called once at module load by the TypeScript runtime.
  */
-export declare function registerHostCallable(callable: (callId: number, argsBytes: Buffer, execution: object) => void, marker?: BamlHandle): HandleKey
+export declare function registerHostAdapter(adapter: object): void
 
 /**
  * Install the TS-side release callback. First-call-wins; subsequent
  * calls are a no-op (matching the bridge_cffi dispatch-registration
- * semantics). The callback fires for *every* `HostValueArc` release —
- * for callable keys it's a TS-side no-op (`Map.delete(key)` on an absent
- * key), so Rust doesn't need to distinguish kinds here.
+ * semantics). The callback fires once per opaque key, when its last
+ * reference is given back.
  *
  * The tsfn is built with `weak::<true>()` (i.e. `napi_unref_threadsafe_
  * function`). Holding it strong would pin the libuv loop for the
@@ -327,11 +400,10 @@ export declare function registerHostCallable(callable: (callId: number, argsByte
  * host work is done. Weak is correct here: the callback is a *release*
  * notification — purely informational from the engine's side. Pending
  * notifications that never deliver because the loop has already exited
- * are harmless; the engine has already dropped its `Arc<HostValueArc>`,
- * and the TS-side map entry would be torn down with the process
- * anyway.
+ * are harmless; the key is already unregistered, and the TS-side map
+ * entry would be torn down with the process anyway.
  *
- * Note this is the inverse of `register_host_callable`'s dispatch tsfn,
+ * Note this is the inverse of `register_callable`'s dispatch tsfn,
  * which is `weak::<false>()` — that one pins the loop because a hung
  * host callback awaiting completion *must* keep the loop alive so the
  * JS callback can actually run.
@@ -341,26 +413,28 @@ export declare function registerHostCallable(callable: (callId: number, argsByte
  */
 export declare function registerHostValueReleaseCallback(callback: (key: HandleKey) => void): void
 
+/**
+ * Install the program descriptor a generated SDK embeds in its typemap
+ * (`setTypeMap` calls this), or clear it with `null`.
+ */
+export declare function registerProgramDescriptor(descriptor?: string | undefined | null): void
+
 export declare function registerUnhandledSpawnErrorCallback(callback: (errorBytes: Buffer, cancelled: boolean) => void): void
 
 export declare function releaseFunctionCall(callId: string): boolean
 
 /**
- * Release a host callable the inbound encoder registered but never handed to
- * the engine — the encode-error rollback path.
+ * Give back one reference to a host value JS registered or sent again but
+ * never handed to the engine — the rollback of a send.
  *
- * Exposed to JS as `releaseHostCallable(key)`. When `encodeCallArgs`
- * registers a callable for an early kwarg and then fails to encode a later
- * kwarg, the `CallFunctionArgs` is never sent, so the engine never decodes
- * (and so never releases) that key. Without this, the registry entry — and
- * its strong `weak::<false>` tsfn ref, which keeps the libuv loop alive —
- * would leak for the life of the process. The encoder calls this for every
- * key it registered during a failed encode.
+ * Exposed to JS as `releaseHostValueKey(key)`.
  */
-export declare function releaseHostCallable(key: HandleKey): void
+export declare function releaseHostValueKey(key: HandleKey): void
 
 /**
  * Finalize the SDK lifetime, drain work and finish telemetry delivery.
  * Repeated calls are harmless; the OS process's exit outcome remains unknown.
+ * BAML calls made afterwards fail. Runs automatically on `beforeExit`; await
+ * it yourself before `process.exit()` or other early exits.
  */
 export declare function shutdownRuntime(): Promise<void>

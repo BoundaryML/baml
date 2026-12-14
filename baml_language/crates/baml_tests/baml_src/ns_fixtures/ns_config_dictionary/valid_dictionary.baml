@@ -1,9 +1,7 @@
-// The legacy `client<llm>` options dictionary is removed. This fixture keeps
-// exercising the same value shapes — nested maps, arrays, backtick strings, quoted
-// keys, comments between entries — as ordinary map literals in expression
-// position.
+// Exercise nested maps, arrays, backtick strings, quoted keys, and comments
+// between entries in map literals.
 
-client MyClient = openai.ResponsesClient.new(
+const MyClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

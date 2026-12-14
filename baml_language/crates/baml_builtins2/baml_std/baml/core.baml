@@ -6,10 +6,14 @@
 /// independent copies. `Future` is the exception — a future is a handle onto
 /// live async state the runtime owns, not a value with contents to clone, so a
 /// future nested inside `value` is shared, not duplicated.
-//baml:mut_vm
-//baml:fallible
+//baml:trust_me_bro
 function deep_copy<T>(value: T) -> T throws never {
-    $rust_function
+    `
+        bb0: {
+            _0 = heap.deep_copy(copy _1);
+            return;
+        }
+    `
 }
 
 /// Implemented by all concrete types.
@@ -30,8 +34,28 @@ interface Concrete {
     }
 }
 
-implement<T> Concrete for T {
+implement<T> Concrete for T {}
 
+/// Opt-in destructor and GC finalizer for a class (BEP-042 / BEP-093).
+///
+/// Implement `baml.Cleanup` inside a class body to register a `cleanup`
+/// finalizer that runs at most once per instance — whether invoked explicitly
+/// (`value.cleanup()`), scheduled with `defer`, or run by the garbage
+/// collector when the instance becomes unreachable.
+///
+/// ```baml
+/// class TempFile {
+///     path: string,
+///     implements baml.Cleanup {
+///         function cleanup(self) -> void throws never {
+///             baml.fs.remove(self.path) catch_all (_) { _ => null };
+///         }
+///     }
+/// }
+/// ```
+//baml:in_class_only
+interface Cleanup {
+    function cleanup(self) -> void throws never;
 }
 
 /// The structured value a tagged template literal produces.

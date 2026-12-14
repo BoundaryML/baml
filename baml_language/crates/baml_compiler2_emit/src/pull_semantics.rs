@@ -6,49 +6,56 @@
 //!
 //! Keeping a single traversal avoids semantic drift between emitter and analysis.
 
-use std::collections::{HashMap, HashSet};
-
-use baml_compiler2_hir_ty::extern_loc::ClassRef;
 use baml_compiler2_mir::{
-    AggregateKind, BinOp, CellId, Constant, IndexKind, Local, Operand, Place, Rvalue, TyTemplate,
-    TypeTest, UnaryOp,
+    AggregateKind, BinOp, CellId, Constant, FuncId, IndexKind, Local, Operand, OperandKind, Place,
+    Rvalue, TyTemplate, TypeDefId, TypeTest, UnaryOp,
 };
 
-use crate::analysis::{LocalClassification, LocalDefUse};
+use crate::analysis::LocalClassification;
 
 /// What to do when pulling a local.
-pub(crate) enum LocalPullAction<'db> {
+pub(crate) enum LocalPullAction {
     /// Local pull fully handled by the sink.
     Done,
     /// Inline this local by recursively pulling its defining rvalue.
-    Inline(Box<Rvalue<'db>>),
+    Inline(Box<Rvalue>),
 }
 
 /// Backend for pull-model traversal.
-///
-/// `'db` is the lifetime of the MIR the sink traverses (the inlined rvalues a
-/// [`LocalPullAction::Inline`] hands back are clones out of that MIR).
-pub(crate) trait PullSink<'db> {
+pub(crate) trait PullSink {
     fn trace_hook_settings(&mut self, with_settings: bool) -> Result<(), Self::Error>;
     type Error;
 
-    fn pull_constant(&mut self, constant: &Constant<'db>) -> Result<(), Self::Error>;
-    fn pull_local(&mut self, local: Local) -> Result<LocalPullAction<'db>, Self::Error>;
+    fn pull_constant(&mut self, constant: &Constant) -> Result<(), Self::Error>;
+    fn pull_local(&mut self, local: Local) -> Result<LocalPullAction, Self::Error>;
 
-    fn load_field(&mut self, field: usize, name: &str) -> Result<(), Self::Error>;
-    fn load_index(&mut self, kind: IndexKind) -> Result<(), Self::Error>;
+    /// Load a field of `base`, the instance place the field applies to.
+    fn load_field(&mut self, field: usize, name: &str, base: &Place) -> Result<(), Self::Error>;
+    /// Load an element of `base`, the container place the index applies to.
+    fn load_index(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error>;
 
-    /// Complete a binary operation after its operands have been pulled. Typed
-    /// code generators can use the operands to select a specialized opcode.
+    /// Complete the typed instruction `op` on operands of `kind` after its
+    /// operands have been pulled. The operands are given for a sink that
+    /// must know where they were read from.
     fn binary_op(
         &mut self,
         op: BinOp,
-        left: &Operand<'db>,
-        right: &Operand<'db>,
+        kind: OperandKind,
+        left: &Operand,
+        right: &Operand,
     ) -> Result<(), Self::Error>;
     fn unary_op(&mut self, op: UnaryOp) -> Result<(), Self::Error>;
+    /// Complete the conversion of the pulled value from `from` to `to`.
+    fn convert(&mut self, from: OperandKind, to: OperandKind) -> Result<(), Self::Error>;
+    /// Complete whether the pulled parameter is the omission sentinel, which
+    /// has been pulled after it.
+    fn omitted_test(&mut self) -> Result<(), Self::Error>;
+    /// Complete `is_type(x, null)` after `x` alone has been pulled.
+    fn null_test(&mut self) -> Result<(), Self::Error>;
+    fn concat_strings(&mut self, len: usize) -> Result<(), Self::Error>;
 
     fn alloc_array(&mut self, element_ty: &TyTemplate, len: usize) -> Result<(), Self::Error>;
+    fn alloc_tuple(&mut self, tuple_ty: &TyTemplate, len: usize) -> Result<(), Self::Error>;
     fn alloc_uint8array(&mut self, bytes: &[u8]) -> Result<(), Self::Error>;
     fn alloc_map(
         &mut self,
@@ -57,14 +64,11 @@ pub(crate) trait PullSink<'db> {
         len: usize,
     ) -> Result<(), Self::Error>;
 
-    fn alloc_class_instance(
-        &mut self,
-        class: ClassRef<'db>,
-        ntypeargs: u16,
-    ) -> Result<(), Self::Error>;
+    fn alloc_class_instance(&mut self, class: TypeDefId, ntypeargs: u16)
+    -> Result<(), Self::Error>;
     fn init_class_instance(
         &mut self,
-        class: ClassRef<'db>,
+        class: TypeDefId,
         ntypeargs: u16,
         field_count: usize,
     ) -> Result<(), Self::Error>;
@@ -74,7 +78,7 @@ pub(crate) trait PullSink<'db> {
     fn type_tag(&mut self) -> Result<(), Self::Error>;
 
     fn len_of_place(&mut self, place: &Place) -> Result<(), Self::Error>;
-    fn is_type(&mut self, test: &TypeTest<'db>) -> Result<(), Self::Error>;
+    fn is_type(&mut self, test: &TypeTest) -> Result<(), Self::Error>;
     /// Coarse runtime type-tag test (`Rvalue::IsTypeTag`): the MIR lowering
     /// proved the `baml_type::typetag` constant `tag` a sound substitute for
     /// the structural check, so the test is the tag comparison itself.
@@ -112,11 +116,7 @@ pub(crate) trait PullSink<'db> {
     /// Build a generic-function value (`foo<T>`) for a param-dependent
     /// instantiation: pops `ntypeargs` `Object::Type` values (pushed by
     /// preceding `load_type` calls) and resolves `item` to a function global.
-    fn make_generic_function(
-        &mut self,
-        func: baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>,
-        ntypeargs: usize,
-    ) -> Result<(), Self::Error>;
+    fn make_generic_function(&mut self, func: FuncId, ntypeargs: usize) -> Result<(), Self::Error>;
 
     /// Specialize a runtime callable *value* (`g<int>`): the callable and
     /// `ntypeargs` `Object::Type` values are already on the stack (pushed by
@@ -141,13 +141,20 @@ pub(crate) trait PullSink<'db> {
     fn resolve_field_name(&self, base: &Place, field_idx: usize) -> String;
 
     /// Resolve a field name given the class directly (used for `Aggregate::Class`).
-    fn class_field_name(&self, class: ClassRef<'db>, field_idx: usize) -> String;
+    fn class_field_name(&self, class: TypeDefId, field_idx: usize) -> String;
 }
 
 /// Stack-effect callbacks for statement/terminator helpers.
-pub(crate) trait StackEffectSink<'db>: PullSink<'db> {
-    fn store_field_value(&mut self, field: usize, name: &str) -> Result<(), Self::Error>;
-    fn store_index_value(&mut self, kind: IndexKind) -> Result<(), Self::Error>;
+pub(crate) trait StackEffectSink: PullSink {
+    /// Store a field of `base`, the instance place the field applies to.
+    fn store_field_value(
+        &mut self,
+        field: usize,
+        name: &str,
+        base: &Place,
+    ) -> Result<(), Self::Error>;
+    /// Store an element of `base`, the container place the index applies to.
+    fn store_index_value(&mut self, kind: IndexKind, base: &Place) -> Result<(), Self::Error>;
     fn pop_values(&mut self, n: usize) -> Result<(), Self::Error>;
 }
 
@@ -208,24 +215,27 @@ pub(crate) fn local_store_behavior(class: LocalClassification) -> LocalStoreBeha
 /// Returns `Ok(true)` when `destination` is a projection and was handled here.
 /// Returns `Ok(false)` for `Place::Local(_)` and `Place::Deref(_)`, which the
 /// caller stores to a slot or through a cell.
-pub(crate) fn walk_projection_store<'db, S: StackEffectSink<'db>>(
+/// `pull_rvalue` uses the backend's full rvalue evaluator, including forms
+/// that need special materialization or conservative stack-carry handling.
+pub(crate) fn walk_projection_store<S: StackEffectSink>(
     sink: &mut S,
     destination: &Place,
-    value: &Rvalue<'db>,
+    value: &Rvalue,
+    mut pull_rvalue: impl FnMut(&mut S, &Rvalue) -> Result<(), S::Error>,
 ) -> Result<bool, S::Error> {
     match destination {
         Place::Field { base, field } => {
             let name = sink.resolve_field_name(base, *field);
             walk_place_pull(sink, base)?;
-            walk_rvalue_pull(sink, value)?;
-            sink.store_field_value(*field, &name)?;
+            pull_rvalue(sink, value)?;
+            sink.store_field_value(*field, &name, base)?;
             Ok(true)
         }
         Place::Index { base, index, kind } => {
             walk_place_pull(sink, base)?;
             walk_place_pull(sink, &Place::Local(*index))?;
-            walk_rvalue_pull(sink, value)?;
-            sink.store_index_value(*kind)?;
+            pull_rvalue(sink, value)?;
+            sink.store_index_value(*kind, base)?;
             Ok(true)
         }
         Place::Local(_) | Place::Deref(_) => Ok(false),
@@ -234,7 +244,7 @@ pub(crate) fn walk_projection_store<'db, S: StackEffectSink<'db>>(
 }
 
 /// Shared evaluation for `Drop(place)`.
-pub(crate) fn walk_drop_statement<'db, S: StackEffectSink<'db>>(
+pub(crate) fn walk_drop_statement<S: StackEffectSink>(
     sink: &mut S,
     place: &Place,
 ) -> Result<(), S::Error> {
@@ -243,9 +253,9 @@ pub(crate) fn walk_drop_statement<'db, S: StackEffectSink<'db>>(
 }
 
 /// Shared pull order for direct calls: each arg only.
-pub(crate) fn walk_call_direct_args<'db, S: PullSink<'db>>(
+pub(crate) fn walk_call_direct_args<S: PullSink>(
     sink: &mut S,
-    args: &[Operand<'db>],
+    args: &[Operand],
 ) -> Result<(), S::Error> {
     for arg in args {
         walk_operand_pull(sink, arg)?;
@@ -254,10 +264,10 @@ pub(crate) fn walk_call_direct_args<'db, S: PullSink<'db>>(
 }
 
 /// Shared pull order for indirect calls: `args..., callee, trace?`.
-pub(crate) fn walk_call_indirect_operands<'db, S: PullSink<'db>>(
+pub(crate) fn walk_call_indirect_operands<S: PullSink>(
     sink: &mut S,
-    callee: &Operand<'db>,
-    args: &[Operand<'db>],
+    callee: &Operand,
+    args: &[Operand],
     has_trace: bool,
 ) -> Result<(), S::Error> {
     let value_count = args.len() - usize::from(has_trace);
@@ -266,86 +276,20 @@ pub(crate) fn walk_call_indirect_operands<'db, S: PullSink<'db>>(
     walk_call_direct_args(sink, &args[value_count..])
 }
 
-/// Resolve a call operand to a statically-known function item through
-/// `Virtual`/`CopyOf` forwarding chains.
-pub(crate) fn resolve_constant_function_item<'db>(
-    operand: &Operand<'db>,
-    classifications: &HashMap<Local, LocalClassification>,
-    def_use: &HashMap<Local, LocalDefUse<'db>>,
-) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
-    resolve_constant_function_item_inner(operand, classifications, def_use, &mut HashSet::new())
-}
-
-fn resolve_constant_function_item_inner<'db>(
-    operand: &Operand<'db>,
-    classifications: &HashMap<Local, LocalClassification>,
-    def_use: &HashMap<Local, LocalDefUse<'db>>,
-    visited_locals: &mut HashSet<Local>,
-) -> Option<baml_compiler2_hir_ty::extern_loc::FunctionRef<'db>> {
-    match operand {
-        Operand::Constant(Constant::Function(func)) => Some(*func),
-        Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
-            if !visited_locals.insert(*local) {
-                return None;
-            }
-
-            match classifications.get(local).copied() {
-                Some(LocalClassification::Virtual) => {
-                    let def = def_use.get(local).and_then(|du| du.def.as_ref())?;
-                    let Rvalue::Use(inner) = &def.rvalue else {
-                        return None;
-                    };
-                    resolve_constant_function_item_inner(
-                        inner,
-                        classifications,
-                        def_use,
-                        visited_locals,
-                    )
-                }
-                Some(LocalClassification::CopyOf) => {
-                    let def = def_use.get(local).and_then(|du| du.def.as_ref())?;
-                    let Rvalue::Use(copy_operand) = &def.rvalue else {
-                        return None;
-                    };
-                    let source = match copy_operand {
-                        Operand::Copy(Place::Local(source))
-                        | Operand::Move(Place::Local(source)) => *source,
-                        _ => return None,
-                    };
-                    if source == *local {
-                        return None;
-                    }
-                    resolve_constant_function_item_inner(
-                        &Operand::copy_local(source),
-                        classifications,
-                        def_use,
-                        visited_locals,
-                    )
-                }
-                _ => None,
-            }
-        }
-        _ => None,
-    }
-}
-
 /// Shared pull for `Return` value place (`_0`).
-pub(crate) fn walk_return_value<'db, S: PullSink<'db>>(sink: &mut S) -> Result<(), S::Error> {
+pub(crate) fn walk_return_value<S: PullSink>(sink: &mut S) -> Result<(), S::Error> {
     walk_place_pull(sink, &Place::Local(Local(0)))
 }
 
 /// Shared pull for `Await` future place.
-pub(crate) fn walk_await_future<'db, S: PullSink<'db>>(
-    sink: &mut S,
-    future: &Place,
-) -> Result<(), S::Error> {
+pub(crate) fn walk_await_future<S: PullSink>(sink: &mut S, future: &Place) -> Result<(), S::Error> {
     walk_place_pull(sink, future)
 }
 
 /// Walk an operand in pull order.
-pub(crate) fn walk_operand_pull<'db, S: PullSink<'db>>(
+pub(crate) fn walk_operand_pull<S: PullSink>(
     sink: &mut S,
-    operand: &Operand<'db>,
+    operand: &Operand,
 ) -> Result<(), S::Error> {
     match operand {
         Operand::Copy(place) | Operand::Move(place) => walk_place_pull(sink, place),
@@ -354,10 +298,7 @@ pub(crate) fn walk_operand_pull<'db, S: PullSink<'db>>(
 }
 
 /// Walk a place read in pull order.
-pub(crate) fn walk_place_pull<'db, S: PullSink<'db>>(
-    sink: &mut S,
-    place: &Place,
-) -> Result<(), S::Error> {
+pub(crate) fn walk_place_pull<S: PullSink>(sink: &mut S, place: &Place) -> Result<(), S::Error> {
     match place {
         Place::Local(local) => match sink.pull_local(*local)? {
             LocalPullAction::Done => Ok(()),
@@ -369,32 +310,55 @@ pub(crate) fn walk_place_pull<'db, S: PullSink<'db>>(
         Place::Field { base, field } => {
             let name = sink.resolve_field_name(base, *field);
             walk_place_pull(sink, base)?;
-            sink.load_field(*field, &name)
+            sink.load_field(*field, &name, base)
         }
         Place::Index { base, index, kind } => {
             walk_place_pull(sink, base)?;
             walk_place_pull(sink, &Place::Local(*index))?;
-            sink.load_index(*kind)
+            sink.load_index(*kind, base)
         }
     }
 }
 
 /// Walk an rvalue in pull order.
-pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
-    sink: &mut S,
-    rvalue: &Rvalue<'db>,
-) -> Result<(), S::Error> {
+pub(crate) fn walk_rvalue_pull<S: PullSink>(sink: &mut S, rvalue: &Rvalue) -> Result<(), S::Error> {
     match rvalue {
         Rvalue::TraceHookSettings { with_settings } => sink.trace_hook_settings(*with_settings),
-        Rvalue::Use(operand) => walk_operand_pull(sink, operand),
-        Rvalue::BinaryOp { op, left, right } => {
+        Rvalue::Use(operand) | Rvalue::Narrow(operand) | Rvalue::Widen(operand) => {
+            walk_operand_pull(sink, operand)
+        }
+        // The parameter compared with the omission sentinel.
+        Rvalue::IsOmitted(place) => {
+            let tested = Operand::Copy(place.clone());
+            let omitted = Operand::Constant(Constant::OmittedArg);
+            walk_operand_pull(sink, &tested)?;
+            walk_operand_pull(sink, &omitted)?;
+            sink.omitted_test()
+        }
+        Rvalue::Take(place) => walk_operand_pull(sink, &Operand::Copy(place.clone())),
+        Rvalue::BinaryOp {
+            op,
+            kind,
+            left,
+            right,
+        } => {
             walk_operand_pull(sink, left)?;
             walk_operand_pull(sink, right)?;
-            sink.binary_op(*op, left, right)
+            sink.binary_op(*op, *kind, left, right)
         }
         Rvalue::UnaryOp { op, operand } => {
             walk_operand_pull(sink, operand)?;
             sink.unary_op(*op)
+        }
+        Rvalue::Convert { from, to, operand } => {
+            walk_operand_pull(sink, operand)?;
+            sink.convert(*from, *to)
+        }
+        Rvalue::ConcatStrings(parts) => {
+            for part in parts {
+                walk_operand_pull(sink, part)?;
+            }
+            sink.concat_strings(parts.len())
         }
         Rvalue::Array(element_ty, elements) => {
             for element in elements {
@@ -430,6 +394,7 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             AggregateKind::Class {
                 class,
                 type_arg_templates,
+                ..
             } => {
                 let ntypeargs = u16::try_from(type_arg_templates.len())
                     .expect("type_arg_templates count fits in u16");
@@ -450,6 +415,15 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
                 }
                 sink.init_class_instance(*class, ntypeargs, fields.len())
             }
+            AggregateKind::Tuple { element_templates } => {
+                for field in fields {
+                    walk_operand_pull(sink, field)?;
+                }
+                sink.alloc_tuple(
+                    &TyTemplate::Tuple(element_templates.clone().into()),
+                    fields.len(),
+                )
+            }
         },
         Rvalue::Discriminant(place) => {
             walk_place_pull(sink, place)?;
@@ -462,6 +436,9 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
         Rvalue::Len(place) => sink.len_of_place(place),
         Rvalue::IsType { operand, test } => {
             walk_operand_pull(sink, operand)?;
+            if rvalue.null_test().is_some() {
+                return sink.null_test();
+            }
             sink.is_type(test)
         }
         Rvalue::IsTypeTag { operand, tag } => {
@@ -505,6 +482,10 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             // Handled specially in emit_rvalue_pull before this function is called.
             unreachable!("VirtualFieldAccess must be handled in emit_rvalue_pull")
         }
+        Rvalue::Heap { .. } => {
+            // Handled specially in emit_rvalue_pull before this function is called.
+            unreachable!("Heap must be handled in emit_rvalue_pull")
+        }
         Rvalue::MakeGenericFunction {
             func,
             type_arg_templates,
@@ -529,7 +510,7 @@ pub(crate) fn walk_rvalue_pull<'db, S: PullSink<'db>>(
             walk_operand_pull(sink, value)?;
             sink.make_generic_function_from_value(type_arg_templates.len())
         }
-        Rvalue::LoadType(template) => sink.load_type(template),
+        Rvalue::LoadType { template, .. } => sink.load_type(template),
         Rvalue::CurrentPackage => sink.load_current_package(),
     }
 }

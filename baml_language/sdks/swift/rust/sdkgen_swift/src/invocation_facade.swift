@@ -9,7 +9,7 @@ extension Baml {
         public enum Selection: Sendable {
             case options(Options)
             case reserved(ReservedSpan)
-            fileprivate var handle: BamlHandle? { switch self { case .options(let value): value._handle; case .reserved(let value): value._handle } }
+            fileprivate var handle: BamlHandle? { switch self { case .options(let value): value._bamlHandle; case .reserved(let value): value._bamlHandle } }
         }
     }
     public struct BamlOptions: Sendable {
@@ -19,8 +19,8 @@ extension Baml {
         public init(trace: Trace.Selection? = nil, cancel: CancelToken? = nil, timeoutMs: Int64? = nil) { self.trace = trace; self.cancel = cancel; self.timeoutMs = timeoutMs }
         internal func lowered() throws -> BamlInvocationOptions {
             if trace != nil && trace?.handle == nil { throw BamlDecodeError.unsupported("trace selection has no live handle") }
-            var encodeCancel: (@Sendable () -> BamlInboundValue)?
-            if let token = cancel { encodeCancel = { token._bamlEncode() } }
+            var encodeCancel: (@Sendable () throws -> BamlInboundValue)?
+            if let token = cancel { encodeCancel = { try token._bamlEncode() } }
             return BamlInvocationOptions(trace: trace?.handle, cancel: encodeCancel, timeoutMs: timeoutMs)
         }
     }

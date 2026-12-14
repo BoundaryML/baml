@@ -4,8 +4,10 @@
 //! source-root model that partitions those files into packages
 //! (rust-analyzer's `SourceRoot` shape).
 
+#[cfg(feature = "salsa")]
 use std::path::PathBuf;
 
+#[cfg(feature = "salsa")]
 use crate::{FileId, Name};
 
 /// What kind of package a [`SourceRoot`] holds. Drives editability,
@@ -24,8 +26,8 @@ pub enum SourceRootKind {
     Dependency,
     /// A user project: editable, diagnosed, watched, emitted.
     Workspace,
-    /// A package loaded at run time (a runtime mount's stub units, an eval
-    /// session's submissions). Always last, so runtime-loaded code never
+    /// A package loaded at run time (a runtime mount's stub units).
+    /// Always last, so runtime-loaded code never
     /// shifts the indices of the statically compiled prefix.
     Dynamic,
 }
@@ -38,12 +40,33 @@ pub enum SourceRootKind {
 /// and a root needs no name of its own to be depended on. A package's
 /// [`SourceRoot::self_name`] is display metadata and the default edge name a
 /// manifest offers; it is never an identity.
+#[cfg(feature = "salsa")]
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Dependency {
     /// The spelling `root`'s items are qualified by inside the depending
     /// package (`baml` in `baml.Array`).
     pub name: Name,
     pub root: SourceRoot,
+}
+
+/// What a package's manifest claims it is: a name, a version, and where and
+/// by whom it is published (BEP-085).
+///
+/// A claim is an assertion, not an identity: the compiler and runtime never
+/// compare or index packages by it, and two packages may make the same
+/// claim. It is hashed into the package's interface and so into its
+/// compilation unit, and tooling decides what the claim is worth.
+#[derive(
+    Debug, Clone, Default, PartialEq, Eq, Hash, borsh::BorshSerialize, borsh::BorshDeserialize,
+)]
+pub struct ClaimedIdentity {
+    /// URL of the package repository. `None` is the default repository.
+    pub registry: Option<String>,
+    /// The publishing organization. `None` for a local, dynamically loaded,
+    /// or builtin package.
+    pub organization: Option<String>,
+    pub name: Option<String>,
+    pub version: Option<String>,
 }
 
 /// Input: one source root — a directory subtree holding the files of exactly
@@ -60,6 +83,7 @@ pub struct Dependency {
 // until stack overflow the first time anyone logs a file. The root prints
 // id-only (impl below); `SourceFile`'s field-level Debug prints the root as
 // that id and terminates.
+#[cfg(feature = "salsa")]
 #[salsa::input]
 pub struct SourceRoot {
     /// Root directory. A real filesystem path for `Workspace` and on-disk
@@ -94,6 +118,13 @@ pub struct SourceRoot {
     #[returns(clone)]
     pub exclude_tests: bool,
 
+    /// What the package's manifest claims it is. Empty for a package with
+    /// no manifest. Unlike [`Self::self_name`] it names nothing the compiler
+    /// resolves or renders: it is metadata the package's hashes cover.
+    #[default]
+    #[returns(clone)]
+    pub claim: ClaimedIdentity,
+
     /// The package's serialized compiler interface (`borsh(PackageInterface)`,
     /// versioned as a `baml_artifact`), when the package is served from one
     /// instead of from source: a runtime mount, or a precompiled stdlib
@@ -110,6 +141,7 @@ pub struct SourceRoot {
     pub dependencies: Vec<Dependency>,
 }
 
+#[cfg(feature = "salsa")]
 impl std::fmt::Debug for SourceRoot {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         // Id-only by design: printing `files` would recurse through
@@ -129,12 +161,14 @@ impl std::fmt::Debug for SourceRoot {
 /// roots in manifest order, then the workspace root, then runtime mounts in
 /// alias order) and is never serialized or rendered: every artifact boundary
 /// spells a root by name and orders by that spelling.
+#[cfg(feature = "salsa")]
 impl PartialOrd for SourceRoot {
     fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
         Some(self.cmp(other))
     }
 }
 
+#[cfg(feature = "salsa")]
 impl Ord for SourceRoot {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
         salsa::plumbing::AsId::as_id(self).cmp(&salsa::plumbing::AsId::as_id(other))
@@ -150,6 +184,7 @@ impl Ord for SourceRoot {
 /// keeps the stdlib a stable prefix of every index space independent of user
 /// code — the precondition for splicing a precompiled stdlib `Program` slice
 /// into any project's compile.
+#[cfg(feature = "salsa")]
 #[salsa::input(debug)]
 pub struct SourceRootTable {
     #[returns(ref)]
@@ -161,6 +196,7 @@ pub struct SourceRootTable {
 /// This is a salsa input, which means it's the primary way to provide
 /// source text to the compiler. The struct itself just stores an ID,
 /// with the actual data stored in the salsa database.
+#[cfg(feature = "salsa")]
 #[salsa::input(debug)]
 pub struct SourceFile {
     /// Source text for the file
@@ -178,12 +214,6 @@ pub struct SourceFile {
     /// the full SourceFile reference (which is a Salsa-tracked entity).
     #[returns(clone)]
     pub file_id: FileId,
-
-    /// Whether this is compiler-generated source for a `Session.eval`
-    /// submission. Session lowering represents persistent bindings as root
-    /// lets internally; ordinary BAML source files must reject them.
-    #[returns(clone)]
-    pub is_session_submission: bool,
 
     /// The source root this file belongs to.
     ///

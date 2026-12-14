@@ -100,6 +100,8 @@ impl BexEngine {
                     parent_function: None,
                     lambda_path: None,
                     package_name: Some(definition.module.clone()),
+                    compilation_unit_hash: None,
+                    build_id: None,
                     namespace: vec![definition.language.clone()],
                     argument_layout: None,
                     source_map: None,
@@ -267,6 +269,7 @@ impl BexEngine {
                 .or_else(|| inherited.and_then(|state| state.ancestry.clone())),
             host_environment: inherited.map_or(0, |state| state.host_environment),
             hook_suppression: inherited.is_some_and(|state| state.hook_suppression),
+            finalizer_id: inherited.map_or(0, |state| state.finalizer_id),
         };
         Ok(HostInvocation {
             state,
@@ -283,6 +286,14 @@ impl BexEngine {
 impl HostInvocation {
     pub fn inherited_state(&self) -> InheritedInvocationState {
         self.state.clone()
+    }
+
+    /// The `baml.spawn.CancelToken` this execution's host body holds, as the
+    /// reference a host receives: it observes the execution's effective
+    /// cancellation, including its deadline.
+    pub fn cancel_token(&self) -> Result<bex_external_types::BexExternalValue, EngineError> {
+        self.engine
+            .issue_cancel_token(self.state.cancel_token_state())
     }
 
     pub fn finish(self, outcome: InvocationOutcome) {
@@ -437,12 +448,12 @@ pub fn capture_callback_inputs(value: &crate::BexExternalValue) -> btel_snapshot
 
     use crate::BexExternalValue as V;
     fn type_copy(
-        value: &baml_type::RuntimeTy,
+        value: &bex_external_types::WireTy,
         depth: usize,
         nodes: &mut usize,
         bytes: &mut usize,
     ) -> btel_snapshot::host::HostType {
-        use baml_type::RuntimeTy as T;
+        use baml_type::{HeadDisplay, RealizedTy as T};
         use btel_snapshot::host::HostType as O;
         if depth > MAX_DEPTH || *nodes == 0 {
             return O::Unknown;
@@ -467,7 +478,7 @@ pub fn capture_callback_inputs(value: &crate::BexExternalValue) -> btel_snapshot
                     .into(),
             ),
             T::Class(name, args) if args.len() <= *nodes => {
-                let name = name.to_string();
+                let name = name.head_display_name();
                 if name.len() > *bytes {
                     return O::Unknown;
                 }
@@ -481,7 +492,7 @@ pub fn capture_callback_inputs(value: &crate::BexExternalValue) -> btel_snapshot
                 )
             }
             T::Enum(name) => {
-                let name = name.to_string();
+                let name = name.head_display_name();
                 if name.len() > *bytes {
                     return O::Unknown;
                 }

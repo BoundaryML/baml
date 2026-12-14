@@ -6,9 +6,10 @@
 //! CST `Option` handling in one layer so everything downstream gets clean
 //! typed data and can be constructed directly in tests without parsing.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet};
 
 use baml_base::{Name, Path};
+pub use baml_syntax::nodes::{DispatchMethods, EffectTag, EffectTags};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -33,7 +34,7 @@ pub struct RawAttributeArg {
 
 /// Full recursive type expression — all structural content in memory.
 ///
-/// Corresponds to `TypeRef` in `baml_compiler_hir/src/type_ref.rs` but lives
+/// The HIR lowers it into `TypeRef`s (`baml_compiler2_hir::type_ref`); this lives
 /// in the AST layer (before any name resolution). CST → `TypeExpr` conversion
 /// happens once during `lower_file` and is never repeated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -62,10 +63,6 @@ pub enum TypeExprKind {
     Never,
     /// `Uint8Array` (binary data) type
     Uint8Array,
-    /// Media types
-    Media {
-        kind: baml_base::MediaKind,
-    },
     /// T?
     Optional {
         inner: Box<TypeExpr>,
@@ -83,6 +80,9 @@ pub enum TypeExprKind {
     Union {
         variants: Vec<TypeExpr>,
     },
+    Tuple {
+        elements: Vec<TypeExpr>,
+    },
     /// Literal types in unions: `"user"`, `200`, `3.14`, `true`.
     Literal {
         value: baml_base::Literal,
@@ -99,8 +99,6 @@ pub enum TypeExprKind {
     Unknown,
     /// The `type` meta-type keyword
     Type,
-    /// `$rust_type` — opaque Rust-managed state field type.
-    Rust,
     /// Error recovery sentinel
     Error,
     /// No type was written at this slot (an omitted annotation), as distinct
@@ -160,6 +158,15 @@ impl TypeExprKind {
     pub fn at(self, span: TextRange) -> TypeExpr {
         TypeExpr { kind: self, span }
     }
+
+    /// A path type with no type arguments.
+    pub fn named(path: Path) -> Self {
+        TypeExprKind::Path {
+            path,
+            generic_args: Vec::new(),
+            associated_type_bindings: Vec::new(),
+        }
+    }
 }
 
 impl TypeExpr {
@@ -186,74 +193,89 @@ impl TypeExpr {
 
     fn collect_spans(&self, out: &mut Vec<TextRange>) {
         out.push(self.span);
-        match &self.kind {
-            TypeExprKind::Path {
-                generic_args,
-                associated_type_bindings,
-                ..
-            } => {
-                for arg in generic_args {
-                    arg.collect_spans(out);
-                }
-                for binding in associated_type_bindings {
-                    binding.ty.collect_spans(out);
-                }
-            }
-            TypeExprKind::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                base.collect_spans(out);
-                if let Some(interface) = interface {
-                    interface.collect_spans(out);
-                }
-            }
-            TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
-                inner.collect_spans(out);
-            }
-            TypeExprKind::Map { key, value, .. } => {
-                key.collect_spans(out);
-                value.collect_spans(out);
-            }
-            TypeExprKind::Union { variants, .. } => {
-                for variant in variants {
-                    variant.collect_spans(out);
-                }
-            }
-            TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                for param in params {
-                    param.ty.collect_spans(out);
-                }
-                ret.collect_spans(out);
-                if let Some(throws) = throws {
-                    throws.collect_spans(out);
-                }
-            }
-            TypeExprKind::Int
-            | TypeExprKind::Bigint
-            | TypeExprKind::Float
-            | TypeExprKind::String
-            | TypeExprKind::Bool
-            | TypeExprKind::Null
-            | TypeExprKind::Uint8Array
-            | TypeExprKind::Never
-            | TypeExprKind::Rust
-            | TypeExprKind::Literal { .. }
-            | TypeExprKind::Media { .. }
-            | TypeExprKind::Unknown
-            | TypeExprKind::Type
-            | TypeExprKind::Error
-            | TypeExprKind::Missing
-            | TypeExprKind::Infer => {}
+        for child in self.kind.children() {
+            child.collect_spans(out);
         }
     }
 }
 
-impl TypeExprKind {}
+/// One body for [`TypeExprKind::children`] and [`TypeExprKind::children_mut`].
+macro_rules! type_expr_children {
+    ($(#[$doc:meta])* $name:ident $(, $mut:tt)?) => {
+        $(#[$doc])*
+        pub fn $name(&$($mut)? self) -> Vec<&$($mut)? TypeExpr> {
+            let mut out = Vec::new();
+            match self {
+                TypeExprKind::Path {
+                    generic_args,
+                    associated_type_bindings,
+                    ..
+                } => {
+                    out.extend(generic_args);
+                    for binding in associated_type_bindings {
+                        out.push(&$($mut)? *binding.ty);
+                    }
+                }
+                TypeExprKind::AssociatedTypeProjection {
+                    base, interface, ..
+                } => {
+                    out.push(&$($mut)? **base);
+                    if let Some(interface) = interface {
+                        out.push(&$($mut)? **interface);
+                    }
+                }
+                TypeExprKind::Optional { inner } | TypeExprKind::List { inner } => {
+                    out.push(&$($mut)? **inner);
+                }
+                TypeExprKind::Map { key, value } => {
+                    out.push(&$($mut)? **key);
+                    out.push(&$($mut)? **value);
+                }
+                TypeExprKind::Union { variants: children }
+                | TypeExprKind::Tuple { elements: children } => out.extend(children),
+                TypeExprKind::Function {
+                    params,
+                    ret,
+                    throws,
+                } => {
+                    for param in params {
+                        out.push(&$($mut)? param.ty);
+                    }
+                    out.push(&$($mut)? **ret);
+                    if let Some(throws) = throws {
+                        out.push(&$($mut)? **throws);
+                    }
+                }
+                TypeExprKind::Int
+                | TypeExprKind::Bigint
+                | TypeExprKind::Float
+                | TypeExprKind::String
+                | TypeExprKind::Bool
+                | TypeExprKind::Null
+                | TypeExprKind::Uint8Array
+                | TypeExprKind::Never
+                | TypeExprKind::Literal { .. }
+                | TypeExprKind::Unknown
+                | TypeExprKind::Type
+                | TypeExprKind::Error
+                | TypeExprKind::Missing
+                | TypeExprKind::Infer => {}
+            }
+            out
+        }
+    };
+}
+
+impl TypeExprKind {
+    type_expr_children!(
+        /// The direct child types, in source order.
+        children
+    );
+    type_expr_children!(
+        /// [`Self::children`], mutably.
+        children_mut, mut
+    );
+}
 
 impl std::fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -333,7 +355,6 @@ impl std::fmt::Display for TypeExprKind {
             TypeExprKind::Null => write!(f, "null"),
             TypeExprKind::Never => write!(f, "never"),
             TypeExprKind::Uint8Array => write!(f, "uint8array"),
-            TypeExprKind::Media { kind, .. } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeExprKind::Optional { inner, .. } => {
                 write_postfix_base(f, inner)?;
                 write!(f, "?")
@@ -355,6 +376,19 @@ impl std::fmt::Display for TypeExprKind {
                     }
                 }
                 Ok(())
+            }
+            TypeExprKind::Tuple { elements } => {
+                write!(f, "(")?;
+                for (i, e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{e}")?;
+                }
+                if elements.len() == 1 {
+                    write!(f, ",")?;
+                }
+                write!(f, ")")
             }
             TypeExprKind::Literal { value, .. } => write!(f, "{value}"),
             TypeExprKind::Function {
@@ -388,7 +422,6 @@ impl std::fmt::Display for TypeExprKind {
             }
             TypeExprKind::Unknown => write!(f, "unknown"),
             TypeExprKind::Type => write!(f, "reflect.Type"),
-            TypeExprKind::Rust => write!(f, "$rust_type"),
             TypeExprKind::Error => write!(f, "error"),
             TypeExprKind::Missing => write!(f, "?"),
             TypeExprKind::Infer => write!(f, "_"),
@@ -509,7 +542,10 @@ impl ExprBody {
                 format!("{}?.{member}", self.display_expr_inner(*base, depth + 1))
             }
             Expr::Upcast { base, target } => {
-                format!("{}.as<{target}>", self.display_expr_inner(*base, depth + 1))
+                format!(
+                    "{}.upcast<{target}>()",
+                    self.display_expr_inner(*base, depth + 1)
+                )
             }
             Expr::QualifiedPath {
                 qself,
@@ -593,10 +629,74 @@ impl ExprBody {
                     format!("{}`…`", self.display_expr_inner(*tag, depth + 1))
                 }
             },
+            Expr::Tuple { elements } => {
+                let elems: Vec<_> = elements
+                    .iter()
+                    .map(|e| self.display_expr_inner(*e, depth + 1))
+                    .collect();
+                match elems.as_slice() {
+                    [only] => format!("({only},)"),
+                    _ => format!("({})", elems.join(", ")),
+                }
+            }
             Expr::Literal(lit) => lit.to_string(),
             Expr::Null => "null".to_string(),
             _ => "...".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod display_expr_tests {
+    use super::*;
+
+    fn path(body: &mut ExprBody, name: &str) -> ExprId {
+        body.exprs
+            .alloc(Expr::Path(Path::new(vec![Name::new(name)])))
+    }
+
+    fn int(body: &mut ExprBody, value: i64) -> ExprId {
+        body.exprs.alloc(Expr::Literal(Literal::Int(value)))
+    }
+
+    #[test]
+    fn tuples_and_tuple_access_render_as_source() {
+        let mut body = ExprBody::default();
+        let a = path(&mut body, "a");
+        let b = path(&mut body, "b");
+        let pair = body.exprs.alloc(Expr::Tuple {
+            elements: vec![a, b],
+        });
+        let single = body.exprs.alloc(Expr::Tuple { elements: vec![a] });
+        assert_eq!(body.display_expr(pair), "(a, b)");
+        assert_eq!(body.display_expr(single), "(a,)");
+
+        let zero = int(&mut body, 0);
+        let one = int(&mut body, 1);
+        let first = body.exprs.alloc(Expr::Index {
+            base: single,
+            index: zero,
+        });
+        let nested = body.exprs.alloc(Expr::Index {
+            base: first,
+            index: one,
+        });
+        assert_eq!(body.display_expr(nested), "(a,)[0][1]");
+
+        let t = path(&mut body, "t");
+        let i = path(&mut body, "i");
+        let sum = body.exprs.alloc(Expr::Binary {
+            op: BinaryOp::Add,
+            lhs: i,
+            rhs: one,
+        });
+        let computed = body.exprs.alloc(Expr::Index {
+            base: t,
+            index: sum,
+        });
+        assert_eq!(body.display_expr(computed), "t[i + 1]");
+        let optional = body.exprs.alloc(Expr::OptionalIndex { base: t, index: i });
+        assert_eq!(body.display_expr(optional), "t?.[i]");
     }
 }
 
@@ -615,10 +715,10 @@ pub struct AstSourceMap {
     /// than highlight the binding, so the two spans cannot be the same
     /// entry. Absent for binds the compiler synthesizes, which have no name
     /// token to point at.
-    pub bind_name_spans: HashMap<PatId, TextRange>,
+    pub bind_name_spans: BTreeMap<PatId, TextRange>,
     /// The NAME token of each body `let type T = …` binding, as distinct from its
     /// statement's span. Absent when the statement has no name token.
-    pub type_binding_name_spans: HashMap<StmtId, TextRange>,
+    pub type_binding_name_spans: BTreeMap<StmtId, TextRange>,
     pub match_arm_spans: Arena<TextRange>,
     pub type_annotation_spans: Arena<TextRange>,
     pub catch_arm_spans: Arena<TextRange>,
@@ -627,18 +727,18 @@ pub struct AstSourceMap {
     /// receiver, differing only in how the receiver is written, so both
     /// record it here — an editor asking "what name is at this offset"
     /// must not have to know which spelling produced it.
-    pub member_access_member_spans: HashMap<ExprId, TextRange>,
+    pub member_access_member_spans: BTreeMap<ExprId, TextRange>,
     /// For multi-segment `Path` expressions, per-segment spans.
     /// `path_segment_spans[expr_id][i]` is the `TextRange` of `segments[i]`.
-    pub path_segment_spans: HashMap<ExprId, Vec<TextRange>>,
+    pub path_segment_spans: BTreeMap<ExprId, Vec<TextRange>>,
     /// For labeled call arguments, the span of the label name keyed by
     /// `(call_expr_id, argument_expr_id)`.
-    pub call_arg_label_spans: HashMap<(ExprId, ExprId), TextRange>,
+    pub call_arg_label_spans: BTreeMap<(ExprId, ExprId), TextRange>,
     /// For object-constructor fields, the span of the field name keyed by
     /// `(object_expr_id, value_expr_id)`.
-    pub object_field_name_spans: HashMap<(ExprId, ExprId), TextRange>,
+    pub object_field_name_spans: BTreeMap<(ExprId, ExprId), TextRange>,
     /// For lambda expressions, the spans of their parameter names in declaration order.
-    pub lambda_parameter_spans: HashMap<ExprId, Vec<TextRange>>,
+    pub lambda_parameter_spans: BTreeMap<ExprId, Vec<TextRange>>,
     /// Ids of compiler-synthesized nodes — desugarings that have no
     /// user-written source of their own (e.g. the `string.from(${…})` wrapper
     /// and the concat accumulator that backtick interpolation lowers to). Their
@@ -648,9 +748,9 @@ pub struct AstSourceMap {
     /// uniform replacement for fragile structural heuristics (e.g. comparing a
     /// call's span to its callee's). Populated at the `alloc_*` chokepoints
     /// during lowering, via a scoped "synthesizing" flag.
-    pub synthetic_exprs: HashSet<ExprId>,
-    pub synthetic_stmts: HashSet<StmtId>,
-    pub synthetic_patterns: HashSet<PatId>,
+    pub synthetic_exprs: BTreeSet<ExprId>,
+    pub synthetic_stmts: BTreeSet<StmtId>,
+    pub synthetic_patterns: BTreeSet<PatId>,
 }
 
 impl AstSourceMap {
@@ -659,19 +759,19 @@ impl AstSourceMap {
             expr_spans: Arena::new(),
             stmt_spans: Arena::new(),
             pattern_spans: Arena::new(),
-            bind_name_spans: HashMap::new(),
-            type_binding_name_spans: HashMap::new(),
+            bind_name_spans: BTreeMap::new(),
+            type_binding_name_spans: BTreeMap::new(),
             match_arm_spans: Arena::new(),
             type_annotation_spans: Arena::new(),
             catch_arm_spans: Arena::new(),
-            member_access_member_spans: HashMap::new(),
-            path_segment_spans: HashMap::new(),
-            call_arg_label_spans: HashMap::new(),
-            object_field_name_spans: HashMap::new(),
-            lambda_parameter_spans: HashMap::new(),
-            synthetic_exprs: HashSet::new(),
-            synthetic_stmts: HashSet::new(),
-            synthetic_patterns: HashSet::new(),
+            member_access_member_spans: BTreeMap::new(),
+            path_segment_spans: BTreeMap::new(),
+            call_arg_label_spans: BTreeMap::new(),
+            object_field_name_spans: BTreeMap::new(),
+            lambda_parameter_spans: BTreeMap::new(),
+            synthetic_exprs: BTreeSet::new(),
+            synthetic_stmts: BTreeSet::new(),
+            synthetic_patterns: BTreeSet::new(),
         }
     }
 
@@ -846,6 +946,49 @@ impl MapExprEntry {
     }
 }
 
+/// One member of a map literal, in source order. The order is semantic: a
+/// later member overrides an earlier one that has an equal key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MapExprMember {
+    /// `key: value`
+    Entry(MapExprEntry),
+    /// `...map`: every entry of the map, copied in at this position.
+    Spread(ExprId),
+}
+
+impl MapExprMember {
+    pub fn entry(key: ExprId, value: ExprId) -> Self {
+        Self::Entry(MapExprEntry::explicit(key, value))
+    }
+
+    /// The member's subexpressions, in evaluation order.
+    pub fn exprs(&self) -> impl Iterator<Item = ExprId> + use<> {
+        let (first, second) = match self {
+            Self::Entry(entry) => (entry.key, Some(entry.value)),
+            Self::Spread(expr) => (*expr, None),
+        };
+        std::iter::once(first).chain(second)
+    }
+}
+
+/// One element of a list literal, in source order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArrayExprElement {
+    /// `value`
+    Item(ExprId),
+    /// `...list`: every element of the list, copied in at this position.
+    Spread(ExprId),
+}
+
+impl ArrayExprElement {
+    /// The element's expression: the value, or the spread's operand.
+    pub fn expr(self) -> ExprId {
+        match self {
+            Self::Item(expr) | Self::Spread(expr) => expr,
+        }
+    }
+}
+
 /// Expressions — modeled after `Expr` in `body.rs`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Expr {
@@ -950,11 +1093,18 @@ pub enum Expr {
         fields: Vec<ObjectExprField>,
         spreads: Vec<SpreadField>,
     },
+    /// `[a, ...b]`. A spread copies the elements of its operand into the
+    /// new list; it never makes the new list an alias of the operand.
     Array {
+        elements: Vec<ArrayExprElement>,
+    },
+    Tuple {
         elements: Vec<ExprId>,
     },
+    /// `{ k: v, ...m }`. A spread copies the entries of its operand into the
+    /// new map.
     Map {
-        entries: Vec<MapExprEntry>,
+        members: Vec<MapExprMember>,
     },
     Block {
         stmts: Vec<StmtId>,
@@ -967,7 +1117,7 @@ pub enum Expr {
         base: ExprId,
         member: Name,
     },
-    /// Explicit static projection/upcast: `expr.as<T>`.
+    /// Explicit static projection/upcast: `expr.upcast<T>()`.
     Upcast {
         base: ExprId,
         target: TypeExpr,
@@ -1277,7 +1427,10 @@ pub enum Pattern {
     /// Progressive widening like `let x: int: float` is naturally
     /// impossible because `Pattern::Type` doesn't itself have a sub-
     /// pattern slot.
-    Bind { name: Name, subpat: Option<PatId> },
+    Bind {
+        name: Name,
+        subpat: Option<PatId>,
+    },
     /// `pkg.Foo { a, b: <pat>, ... }` — class destructure. `class` is the
     /// dotted path as segments (single-element vec for unqualified names).
     /// Class destructures cannot carry `: T` ascriptions.
@@ -1299,6 +1452,7 @@ pub enum Pattern {
         suffix: Vec<PatId>,
         ascription: Option<TypeExpr>,
     },
+    Tuple(Vec<PatId>),
     /// Bare type expression in pattern position. Subsumes literal patterns
     /// (`42`, `"hi"`, `true`), `null`, enum variants (`Status.Active`),
     /// path types, generics, function types, etc. — anything in `TypeExpr`.
@@ -1399,6 +1553,11 @@ impl Pattern {
                     patterns[*id].collect_bound_names(patterns, out);
                 }
             }
+            Pattern::Tuple(elements) => {
+                for id in elements {
+                    patterns[*id].collect_bound_names(patterns, out);
+                }
+            }
             // Pick any one alternative to report — the uniformity check is
             // the caller's job.
             Pattern::Or(parts) => {
@@ -1489,7 +1648,14 @@ pub type Literal = baml_base::Literal;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LetOrigin {
     Source,
-    Client,
+    /// The global lowering synthesizes for a file with tests
+    /// (`$tests_<file>`): a `testing.TestFile` holding the file's registrar,
+    /// listed by the package's `$tests`.
+    TestFile,
+    /// The global one file of a package with tests also declares (`$tests`):
+    /// every file's `$tests_<file>`, in file order. It is how the testing
+    /// package finds a package's tests.
+    TestList,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1501,8 +1667,8 @@ pub enum FunctionOrigin {
     /// methods generated on every user class).
     AutoDerive,
     /// The per-file test registrar lowering synthesizes for a file with
-    /// tests (`$init_test_<file>`): the one function a package's
-    /// `$init_test` chainer calls per file.
+    /// tests (`$init_test_<file>`): the function the file's
+    /// `$tests_<file>` global holds.
     TestInitializer,
 }
 
@@ -1682,19 +1848,49 @@ pub struct FunctionDef {
     pub body: Option<FunctionBodyDef>,
     pub declarative_meta: Option<DeclarativeMeta>,
     pub metadata: FunctionMetadata,
-    pub attributes: Vec<RawAttribute>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
+    /// The title of the `//#` header line directly above this declaration,
+    /// without its `#`s; the control-flow visualizer labels the function
+    /// with it. `None` for a function without one, or an empty title.
+    pub header_title: Option<std::string::String>,
     /// True when this fn is preceded by a `//baml:tagged_string` marker
     /// comment. BEP-049 §10: such fns are callable as tagged template
     /// tags (a tag name immediately followed by a backtick literal), and
     /// their first parameter must be `body: (...) -> TaggedString`.
     pub is_tagged_template_tag: bool,
+    /// When this fn is preceded by `//baml:trust_me_bro` or
+    /// `//baml:trust_me_bro(suspend)`, its body is a single literal string
+    /// containing inline MIR.
+    pub trust_me_bro: Option<TrustMeBroKind>,
+    /// The `//rust:` directives a rust function is declared with.
+    pub directives: RustDirectives,
+    /// The `//baml:effects` declaration of an IO `rust function` (BEP-91).
+    pub effects: Option<EffectTags>,
+    /// The `//baml:dispatches` declaration of an async GC `rust function`
+    /// (BEP-91).
+    pub dispatches: Option<DispatchMethods>,
+    /// Optional crate name from `rust "<crate>" function ...`. `None` for bare
+    /// `rust function` (default crate) and non-rust functions.
+    pub rust_crate: Option<Name>,
+    /// Source span of the `"<crate>"` string literal when written.
+    pub rust_crate_span: Option<TextRange>,
     /// Declaration-only trace policy; resolved in the declaration scope.
     pub trace_hook: Option<TraceHookDirective>,
     pub span: TextRange,
     pub name_span: TextRange,
 }
+
+/// Kind of `//baml:trust_me_bro` inline-MIR directive attached to a function.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TrustMeBroKind {
+    /// `//baml:trust_me_bro` — synchronous inline MIR (must not call any suspending op).
+    Sync,
+    /// `//baml:trust_me_bro(suspend)` — inline MIR invoking a suspending op (forbidden in `$init`).
+    Suspend,
+}
+
+pub use baml_base::{RustDirective, RustDirectives};
 
 /// What produced a [`LambdaDef`], where that changes how TIR types it.
 ///
@@ -1717,7 +1913,7 @@ pub enum LambdaKind {
 /// Distinct from [`FunctionDef`], which describes a declared item. A lambda has
 /// no name, no generic parameters (the parser rejects them), no attributes, no
 /// docstring and no declarative metadata, and its body is always an expression
-/// body — never a `$rust_function` builtin. Carrying only those fields keeps
+/// body — never a `rust function` builtin. Carrying only those fields keeps
 /// those states unrepresentable rather than filling them with synthetic values
 /// that every reader then has to know to ignore.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1765,42 +1961,11 @@ impl FunctionDefaults {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FunctionBodyDef {
     Expr(ExprBody, AstSourceMap),
-    /// Body is `$rust_function` or `$rust_io_function` — Rust-bound implementation.
+    /// Body is `rust function` or IO `rust function` — Rust-bound implementation.
     Builtin(BuiltinKind),
 }
 
-/// What kind of builtin a function is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, borsh::BorshSerialize, borsh::BorshDeserialize)]
-pub enum BuiltinKind {
-    /// VM instruction — fast, synchronous, no I/O.
-    Vm,
-    /// I/O operation — may be async, may fail with I/O errors.
-    Io,
-    /// Compiler intrinsic — lowered to `StatementKind::Intrinsic` in MIR,
-    /// not compiled as a callable function.
-    Intrinsic,
-    /// BEP-034 `baml.future.__await_any` — lowered to a `Terminator::AwaitAny`
-    /// suspend point (like `await`), not a normal call. The single argument is
-    /// the array of futures; the result is the `int` index of the first to
-    /// settle.
-    AwaitAny,
-    /// `baml.spawn.__spawn` — lowered to a `Terminator::Spawn` suspend point,
-    /// not a normal call. The single argument is the `baml.spawn.Plan<T, E>`
-    /// to run; the result is the new task's `Future<T, E>`.
-    Spawn,
-}
-
-impl BuiltinKind {
-    /// Whether the builtin is lowered where it is called instead of compiled
-    /// into a callable: it has no function value, so it may only be the callee
-    /// of a direct call.
-    pub const fn lowers_at_call_site(self) -> bool {
-        match self {
-            BuiltinKind::Vm | BuiltinKind::Io => false,
-            BuiltinKind::Intrinsic | BuiltinKind::AwaitAny | BuiltinKind::Spawn => true,
-        }
-    }
-}
+pub use baml_type::BuiltinKind;
 
 /// Source geometry of an LLM function's prompt literal.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1829,6 +1994,10 @@ pub struct LlmBodyDef {
     /// desugared spec body's aliased spans. `None` when the prompt was
     /// unusable.
     pub prompt_spans: Option<LlmPromptSpans>,
+    /// The prompt template as written, before it is flattened into the
+    /// `"spec"` companion body. Its `ExprId`s index that body. Empty when the
+    /// spec body was not synthesized.
+    pub prompt_segments: Vec<TemplateSegment>,
     /// True when the function's `tools` field can hold tools at runtime:
     /// any value other than an absent field or a literal empty list (`tools
     /// []`). A non-literal expression (`tools: shared()`) counts as `true`
@@ -1865,12 +2034,18 @@ impl DefaultExprId {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ClassDef {
     pub name: Name,
+    /// Declared `rust class`: an instance's state is a Rust value that BAML
+    /// code cannot inspect.
+    pub is_rust: bool,
+    /// Optional crate name from `rust "<crate>" class ...`. `None` for bare
+    /// `rust class` (default crate) and plain classes.
+    pub rust_crate: Option<Name>,
+    /// Source span of the `"<crate>"` string literal when written.
+    pub rust_crate_span: Option<TextRange>,
     /// Generic type parameters (e.g., `["T"]` for `Array<T>`). Empty for non-generic classes.
     pub generic_params: Vec<GenericParam>,
     pub fields: Vec<FieldDef>,
     pub methods: Vec<FunctionDef>,
-    /// `implements I { ... }` blocks declared inside the class body (BEP-044).
-    pub implements: Vec<ImplementsBlockDef>,
     pub attributes: Vec<RawAttribute>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
@@ -1880,8 +2055,8 @@ pub struct ClassDef {
 
 /// Definition of an `interface` declaration (BEP-044).
 ///
-/// Interfaces declare a contract over fields and methods. Classes opt in to
-/// the contract via [`ImplementsBlockDef`] inside the class body.
+/// Interfaces declare a contract over fields and methods. Types opt in to
+/// the contract with an `implements` block ([`ImplementsForDef`]).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InterfaceDef {
     pub name: Name,
@@ -1899,6 +2074,9 @@ pub struct InterfaceDef {
     pub required_methods: Vec<MethodSigDef>,
     /// Default methods (with body). Implementing classes inherit unless they override.
     pub default_methods: Vec<FunctionDef>,
+    /// True when this interface is preceded by `//baml:in_class_only`,
+    /// forbidding out-of-body `implement` blocks.
+    pub in_class_only: bool,
     pub attributes: Vec<RawAttribute>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
@@ -1912,32 +2090,11 @@ pub struct MethodSigDef {
     pub name: Name,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
-    pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
-    pub attributes: Vec<RawAttribute>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
     pub name_span: TextRange,
-}
-
-/// One `implements I { ... }` block inside a class body (BEP-044).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ImplementsBlockDef {
-    /// The target interface, captured as a `TypeExpr` so we can accept generic
-    /// parameterization like `implements Container<int>`. The path's first
-    /// segment is the interface name.
-    pub target: TypeExpr,
-    /// Explicit mappings from interface fields to class fields:
-    /// `interface_field as class_field`.
-    pub field_links: Vec<InterfaceFieldLinkDef>,
-    /// Associated type bindings, e.g. `type Item = int`.
-    pub associated_type_bindings: Vec<AssociatedTypeBindingDef>,
-    /// Method overrides / definitions inside this `implements` block.
-    pub methods: Vec<FunctionDef>,
-    /// True when this block came from top-level `implements I for T`.
-    pub is_out_of_body: bool,
-    pub span: TextRange,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1949,7 +2106,23 @@ pub struct InterfaceFieldLinkDef {
     pub class_field_span: TextRange,
 }
 
-/// Top-level `implements I for T { ... }` block (BEP-044).
+/// Where an `implements` block was written. The in-body spelling is
+/// shorthand for the out-of-body one (`TYPE_SYSTEM.md`, "Interface
+/// Implementations"); the origin is kept for the rules that read it — an
+/// interface with fields can only be implemented in-body — and must not
+/// influence resolution, dispatch or coherence.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ImplOrigin {
+    /// `class C<T> { implements I { … } }`: the block's generics are the
+    /// class's and its for-target is `C<T>`.
+    InBody,
+    /// `implements<…> I for T { … }` at the top level.
+    OutOfBody,
+}
+
+/// An `implements` block (BEP-044), in either spelling: `implements I for T
+/// { ... }` at the top level, or `implements I { ... }` inside the body of
+/// the class it is for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImplementsForDef {
     /// Generic type parameters on the implements block, each with its set of
@@ -1966,8 +2139,68 @@ pub struct ImplementsForDef {
     pub associated_type_bindings: Vec<AssociatedTypeBindingDef>,
     /// Method definitions inside the block.
     pub methods: Vec<FunctionDef>,
+    pub origin: ImplOrigin,
     pub span: TextRange,
     pub docstring: Option<String>,
+}
+
+impl ImplementsForDef {
+    /// Whether this block implements for `class` itself; see
+    /// [`impl_is_for_class`].
+    pub fn is_for_class(&self, class: &ClassDef) -> bool {
+        impl_is_for_class(
+            self.origin,
+            self.generic_params.is_empty(),
+            &self.for_target,
+            &class.name,
+        )
+    }
+}
+
+/// Whether an `implements` block with these parts implements for the class
+/// named `class_name` itself: written in its body, or written out-of-body for
+/// exactly that class (no generics on the block, the class named bare). Such a
+/// block's generics are the class's and its for-type is the class applied to
+/// them; everything else is a free implementation with a for-type of its own.
+/// The ONE rule, read by the AST's consumers and by HIR's `class_impls`.
+pub fn impl_is_for_class(
+    origin: ImplOrigin,
+    no_generics: bool,
+    for_target: &TypeExpr,
+    class_name: &Name,
+) -> bool {
+    let TypeExprKind::Path {
+        path, generic_args, ..
+    } = &for_target.kind
+    else {
+        return false;
+    };
+    match origin {
+        ImplOrigin::InBody => path.last() == Some(class_name),
+        ImplOrigin::OutOfBody => {
+            no_generics
+                && generic_args.is_empty()
+                && matches!(path.segments(), [name] if name == class_name)
+        }
+    }
+}
+
+/// The type a class's in-body `implements` blocks are for: the class applied
+/// to its own generic parameters (`C<T, U>`), spanning its name.
+pub fn class_self_type(
+    class_name: &Name,
+    generic_params: &[GenericParam],
+    span: TextRange,
+) -> TypeExpr {
+    TypeExprKind::Path {
+        path: Path::bare(class_name.clone()),
+        generic_args: generic_params
+            .iter()
+            .map(|param| TypeExprKind::named(Path::bare(param.name.clone())).at(param.name_span))
+            .collect(),
+        associated_type_bindings: Vec::new(),
+    }
+    .at(span)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2031,14 +2264,20 @@ pub struct TypeAliasDef {
     pub docstring: Option<String>,
 }
 
-/// A top-level let binding. Source `let` declarations and compiler-generated
-/// client bindings share the same `$init` pipeline.
+/// A global variable (`const NAME: T = expr;` at file scope). Its initializer
+/// runs once during `$init`, and the binding is immutable afterwards.
 /// Carries an optional `ExprBody` initializer that flows through TIR type-checking.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LetDef {
     pub name: Name,
+    /// The written `: T`, when the declaration has one. The binding's type is
+    /// this annotation, which the initializer is checked against; without one
+    /// it is the initializer's own (widened) type.
+    pub type_annotation: Option<TypeExpr>,
     pub initializer: Option<(ExprBody, AstSourceMap)>,
     pub origin: LetOrigin,
+    /// Joined `///` doc-comment lines preceding this declaration.
+    pub docstring: Option<String>,
     pub span: TextRange,
     pub name_span: TextRange,
 }

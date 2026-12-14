@@ -1,8 +1,7 @@
 //! Tests for network operations that require Rust-side infrastructure.
 //!
-//! These tests need host-created TCP/UDP servers (to write raw bytes to
-//! accepted connections or provide UDP echo peers with a known address,
-//! since `baml.net` lacks `local_addr`) and insta bytecode snapshots.
+//! Most of these tests need host-created TCP/UDP peers (to write raw bytes to
+//! accepted connections or to echo datagrams) and insta bytecode snapshots.
 
 use baml_tests::baml_test;
 use bex_engine::BexExternalValue;
@@ -43,9 +42,7 @@ async fn net_connect_and_read() {
         load_const <omitted>
         call baml.net.TcpStream.connect
         load_const 1024
-        load_type baml.io.Read
-        load_const "read"
-        virtual_call nargs=2 ntypeargs=0 self_arg=0
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         return
     }
     "#);
@@ -72,9 +69,7 @@ async fn net_connect_failure() {
         load_const <omitted>
         call baml.net.TcpStream.connect
         load_const 1024
-        load_type baml.io.Read
-        load_const "read"
-        virtual_call nargs=2 ntypeargs=0 self_arg=0
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         return
     }
     "#);
@@ -143,15 +138,11 @@ async fn net_multiple_reads() {
         store_var sock
         load_var sock
         load_const 1024
-        load_type baml.io.Read
-        load_const "read"
-        virtual_call nargs=2 ntypeargs=0 self_arg=0
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         store_var first
         load_var sock
         load_const 1024
-        load_type baml.io.Read
-        load_const "read"
-        virtual_call nargs=2 ntypeargs=0 self_arg=0
+        call baml.<(baml.net.TcpStream as baml.io.Read)>.read
         store_var second
         load_var first
         return
@@ -361,5 +352,55 @@ async fn net_udp_recv_succeeds_within_timeout() {
     assert_eq!(
         output.result,
         Ok(BexExternalValue::Uint8Array(b"pong".to_vec()))
+    );
+}
+
+#[tokio::test]
+async fn net_listener_accepts_a_connection() {
+    // The listener binds port 0 and reports the port the OS chose, so the
+    // client dials this listener and no other.
+    let output = baml_test!(
+        r#"
+            function main() -> uint8array? {
+                let listener = baml.net.TcpListener.bind("127.0.0.1:0");
+                let addr = listener.local_addr();
+                let client = spawn {
+                    let sock = baml.net.TcpStream.connect(addr);
+                    sock.write("accepted");
+                    sock.close()
+                };
+                let conn = listener.accept();
+                let data = conn.read(1024);
+                await client;
+                conn.close();
+                listener.close();
+                data
+            }
+        "#
+    );
+
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::Uint8Array(b"accepted".to_vec()))
+    );
+}
+
+#[tokio::test]
+async fn net_udp_socket_receives_from_its_own_address() {
+    let output = baml_test!(
+        r#"
+            function main() -> uint8array {
+                let sock = baml.net.UdpSocket.bind("127.0.0.1:0");
+                sock.send_to("ping".to_utf8(), sock.local_addr());
+                let datagram = sock.recv_from(timeout = baml.time.Duration.from_seconds(5n));
+                sock.close();
+                datagram.data
+            }
+        "#
+    );
+
+    assert_eq!(
+        output.result,
+        Ok(BexExternalValue::Uint8Array(b"ping".to_vec()))
     );
 }

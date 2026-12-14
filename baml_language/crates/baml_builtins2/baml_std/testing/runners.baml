@@ -30,17 +30,16 @@ function Quorum(n: int, m: int) -> TestRunner {
                     runs.push(run)
                 }
                 if (report.outcome == "pass") {
-                    passes += 1
+                    passes += 1;
                 } else {
                     null
                 }
             }
-            let outcome: Outcome = if (passes >= m) {
-                "pass"
-            } else {
-                "fail"
-            };
-            TestReport { outcome: outcome, runs: runs }
+            let outcome: Outcome = if (passes >= m) { "pass" } else { "fail" };
+            TestReport {
+                outcome: outcome,
+                runs: runs,
+            }
         }
     };
 }
@@ -66,17 +65,16 @@ function Retry(max_attempts: int) -> TestRunner {
                     runs.push(run)
                 }
                 if (report.outcome == "pass") {
-                    passed = true
+                    passed = true;
                 } else {
                     null
                 }
             }
-            let outcome: Outcome = if (passed) {
-                "pass"
-            } else {
-                "fail"
-            };
-            TestReport { outcome: outcome, runs: runs }
+            let outcome: Outcome = if (passed) { "pass" } else { "fail" };
+            TestReport {
+                outcome: outcome,
+                runs: runs,
+            }
         }
     };
 }
@@ -90,10 +88,7 @@ function PassRate(threshold: float) -> TestSetRunner {
     }
 
     return (children) -> TestSetReport {
-        // Runner middleware runs outside the CLI's shared pool (the closure
-        // cannot capture it); a local fallback pool still bounds the fan-out. The
-        // pool's deadline is unused: each child closure already carries its own.
-        let report = root._run_children_parallel(children, root._test_pool(0, 0));
+        let report = root._run_children_parallel(children);
         let outcome: Outcome = if (report.total == 0) {
             "pass"
         } else if ((report.passed + 0.0) / (report.total + 0.0) >= threshold) {
@@ -116,9 +111,7 @@ function PassRate(threshold: float) -> TestSetRunner {
 /// Creates a testset runner that runs children one at a time, in
 /// registration order, instead of in parallel.
 function Sequential() -> TestSetRunner {
-    return (children) -> TestSetReport {
-        root._run_children_sequential(children, false)
-    };
+    return (children) -> TestSetReport { root._run_children_sequential(children, false) };
 }
 
 /// Creates a testset runner that runs children in registration order and
@@ -126,22 +119,67 @@ function Sequential() -> TestSetRunner {
 ///
 /// The children after it are never run, so they appear in no report.
 function FailFast() -> TestSetRunner {
-    return (children) -> TestSetReport {
-        root._run_children_sequential(children, true)
-    };
+    return (children) -> TestSetReport { root._run_children_sequential(children, true) };
 }
 
 /// (internal)
 function _run_children_sequential(children: TestSetChild[], fail_fast: bool) -> TestSetReport {
     let named_results: _NamedChildReport[] = [];
-    for (let child in children) {
-        let report = child.run();
-        named_results.push(_NamedChildReport { name: child.name, report: report });
+    for (let index = 0; index < children.length(); index += 1) {
+        let child = children[index];
+        // A leaf holds one of the run's slots while it runs, as under the
+        // parallel dispatcher, so `--max-concurrency` holds across testsets.
+        let run = child.test_run;
+        let leaf = !child.is_container;
+        if (leaf) {
+            // Keep the parent's reservation until the leaf enters the queue.
+            if (!run.schedule.admits(child.priority)) {
+                continue;
+            }
+            run.acquire(child.name, child.priority);
+            // The cutoff may have risen while this leaf waited for a slot.
+            if (!(child.admit)()) {
+                run.release();
+                continue;
+            }
+        } else {
+            // Transfer the reservation to the nested testset before it expands.
+            if (run.schedule.priorities.length() > 0) {
+                run.reserve(child.name, child.priority)
+            } else {
+                null
+            }
+            if (!(child.admit)()) {
+                run.unreserve(child.name);
+                continue;
+            }
+        }
+        let report = (child.run)();
         let outcome = match (report) {
             let r: TestReport => r.outcome,
             let r: TestSetReport => r.outcome,
         };
-        if (fail_fast && outcome != "pass") {
+        let stop = fail_fast && outcome != "pass" && outcome != "skip";
+        if (leaf) {
+            // Advertise the next eligible child while this leaf still holds
+            // its slot. Its admission transfers or clears this reservation.
+            if (!stop && run.schedule.priorities.length() > 0) {
+                if let parent: string = run.leaf_parents.get(child.name) {
+                    for (let next = index + 1; next < children.length(); next += 1) {
+                        if (run.schedule.admits(children[next].priority)) {
+                            run.reserve(parent, children[next].priority);
+                            break;
+                        }
+                    }
+                }
+            }
+            run.release();
+        }
+        if (outcome == "skip") {
+            continue;
+        }
+        named_results.push((child.name, report));
+        if (stop) {
             return root._aggregate_reports(named_results);
         } else {
             null

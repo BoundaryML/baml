@@ -53,19 +53,16 @@ var (
 )
 
 func ownOutboundHandles(value *cffi.BamlOutboundValue) *resultOwner {
-	keys := make(map[uint64]struct{})
-	collectOutboundHandles(value, keys)
-	return ownOutboundHandleKeys(keys)
+	return ownOutboundHandleKeys(appendOutboundHandles(nil, value))
 }
 
-func ownOutboundHandleKeys(keys map[uint64]struct{}) *resultOwner {
+// ownOutboundHandleKeys owns one engine reference per entry of keys: a key
+// that occurs twice was transferred twice.
+func ownOutboundHandleKeys(keys []uint64) *resultOwner {
 	if len(keys) == 0 {
 		return nil
 	}
-	owner := &resultOwner{keys: make([]uint64, 0, len(keys))}
-	for key := range keys {
-		owner.keys = append(owner.keys, key)
-	}
+	owner := &resultOwner{keys: keys}
 	runtime.SetFinalizer(owner, finalizeResultOwner)
 	return owner
 }
@@ -95,7 +92,12 @@ func finalizeResultOwner(owner *resultOwner) {
 	owner.keys = nil
 }
 
-func collectOutboundHandles(value *cffi.BamlOutboundValue, keys map[uint64]struct{}) {
+// appendOutboundHandles appends the engine references value transfers to
+// Go, once per occurrence: every engine handle, every live head of a returned
+// `type` value, and the pin of every host-value handle. A host key is Go's
+// own registration; its pin is the engine's hold on it, which keeps the key
+// registered until the owner releases the pin.
+func appendOutboundHandles(keys []uint64, value *cffi.BamlOutboundValue) []uint64 {
 	stack := []*cffi.BamlOutboundValue{value}
 	for len(stack) > 0 {
 		last := len(stack) - 1
@@ -109,10 +111,16 @@ func collectOutboundHandles(value *cffi.BamlOutboundValue, keys map[uint64]struc
 			if item.HandleValue == nil || item.HandleValue.Key == 0 {
 				continue
 			}
-			handleType := item.HandleValue.HandleType
-			if handleType != cffi.BamlHandleType_HOST_VALUE_CALLABLE && handleType != cffi.BamlHandleType_HOST_VALUE_OPAQUE {
-				keys[item.HandleValue.Key] = struct{}{}
+			switch item.HandleValue.HandleType {
+			case cffi.BamlHandleType_HOST_VALUE_CALLABLE, cffi.BamlHandleType_HOST_VALUE_OPAQUE:
+				if pin := item.HandleValue.Pin; pin != 0 {
+					keys = append(keys, pin)
+				}
+			default:
+				keys = append(keys, item.HandleValue.Key)
 			}
+		case *cffi.BamlOutboundValue_TyValue:
+			keys = append(keys, liveHeadKeys(item.TyValue)...)
 		case *cffi.BamlOutboundValue_ClassValue:
 			if item.ClassValue != nil {
 				for _, field := range item.ClassValue.Fields {
@@ -124,6 +132,10 @@ func collectOutboundHandles(value *cffi.BamlOutboundValue, keys map[uint64]struc
 		case *cffi.BamlOutboundValue_ListValue:
 			if item.ListValue != nil {
 				stack = append(stack, item.ListValue.Items...)
+			}
+		case *cffi.BamlOutboundValue_TupleValue:
+			if item.TupleValue != nil {
+				stack = append(stack, item.TupleValue.Items...)
 			}
 		case *cffi.BamlOutboundValue_MapValue:
 			if item.MapValue != nil {
@@ -139,57 +151,7 @@ func collectOutboundHandles(value *cffi.BamlOutboundValue, keys map[uint64]struc
 			}
 		}
 	}
-}
-
-// releaseOutboundOpaqueHostValues releases Go-native error identities only
-// after an error/panic envelope has been fully formatted. These handles are
-// not native handle-table entries and deliberately remain excluded from the
-// ordinary result owner; callable handles may have independent live uses and
-// are never reclaimed here.
-func releaseOutboundOpaqueHostValues(value *cffi.BamlOutboundValue) {
-	keys := make(map[uint64]struct{})
-	stack := []*cffi.BamlOutboundValue{value}
-	for len(stack) > 0 {
-		last := len(stack) - 1
-		value = stack[last]
-		stack = stack[:last]
-		if value == nil {
-			continue
-		}
-		switch item := value.Value.(type) {
-		case *cffi.BamlOutboundValue_HandleValue:
-			if item.HandleValue != nil && item.HandleValue.Key != 0 && item.HandleValue.HandleType == cffi.BamlHandleType_HOST_VALUE_OPAQUE {
-				keys[item.HandleValue.Key] = struct{}{}
-			}
-		case *cffi.BamlOutboundValue_ClassValue:
-			if item.ClassValue != nil {
-				for _, field := range item.ClassValue.Fields {
-					if field != nil {
-						stack = append(stack, field.Value)
-					}
-				}
-			}
-		case *cffi.BamlOutboundValue_ListValue:
-			if item.ListValue != nil {
-				stack = append(stack, item.ListValue.Items...)
-			}
-		case *cffi.BamlOutboundValue_MapValue:
-			if item.MapValue != nil {
-				for _, entry := range item.MapValue.Entries {
-					if entry != nil {
-						stack = append(stack, entry.Value)
-					}
-				}
-			}
-		case *cffi.BamlOutboundValue_UnionVariantValue:
-			if item.UnionVariantValue != nil {
-				stack = append(stack, item.UnionVariantValue.Value)
-			}
-		}
-	}
-	for key := range keys {
-		unregisterHostValue(key)
-	}
+	return keys
 }
 
 type mediaConstructor uint8
@@ -629,9 +591,6 @@ func (value Image) Url() (*string, error) { return value.media.access(mediaKindI
 
 // Name is the base name of the file the content was read from, if any.
 func (value Image) Name() (*string, error) { return value.media.access(mediaKindImage, mediaName) }
-func (value Image) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindImage, mediaBase64))
-}
 func (value Image) MimeType() (*string, error) {
 	return value.media.access(mediaKindImage, mediaMIMEType)
 }
@@ -639,9 +598,6 @@ func (value Audio) Url() (*string, error) { return value.media.access(mediaKindA
 
 // Name is the base name of the file the content was read from, if any.
 func (value Audio) Name() (*string, error) { return value.media.access(mediaKindAudio, mediaName) }
-func (value Audio) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindAudio, mediaBase64))
-}
 func (value Audio) MimeType() (*string, error) {
 	return value.media.access(mediaKindAudio, mediaMIMEType)
 }
@@ -649,30 +605,14 @@ func (value Video) Url() (*string, error) { return value.media.access(mediaKindV
 
 // Name is the base name of the file the content was read from, if any.
 func (value Video) Name() (*string, error) { return value.media.access(mediaKindVideo, mediaName) }
-func (value Video) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindVideo, mediaBase64))
-}
 func (value Video) MimeType() (*string, error) {
 	return value.media.access(mediaKindVideo, mediaMIMEType)
 }
 func (value Pdf) Url() (*string, error) { return value.media.access(mediaKindPDF, mediaURL) }
 
 // Name is the base name of the file the content was read from, if any.
-func (value Pdf) Name() (*string, error) { return value.media.access(mediaKindPDF, mediaName) }
-func (value Pdf) Base64() (string, error) {
-	return requiredMediaString(value.media.access(mediaKindPDF, mediaBase64))
-}
+func (value Pdf) Name() (*string, error)     { return value.media.access(mediaKindPDF, mediaName) }
 func (value Pdf) MimeType() (*string, error) { return value.media.access(mediaKindPDF, mediaMIMEType) }
-
-func requiredMediaString(value *string, err error) (string, error) {
-	if err != nil {
-		return "", err
-	}
-	if value == nil {
-		return "", nil
-	}
-	return *value, nil
-}
 
 func decodeMedia(value Value, kind mediaKind) (mediaValue, error) {
 	unwrapped, err := value.unwrapUnionVariants()

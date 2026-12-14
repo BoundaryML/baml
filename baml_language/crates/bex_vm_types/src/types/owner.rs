@@ -1,5 +1,7 @@
 //! What a class or enum declaration belongs to.
 
+use std::sync::OnceLock;
+
 use crate::HeapPtr;
 
 /// What a class or enum declaration belongs to. Interfaces and type aliases
@@ -18,8 +20,10 @@ pub enum Owner {
     /// implements, alive exactly as long as it is. A `with_types` view
     /// exports such a declaration through an edge whose target is the
     /// declaration itself ([`Edge`](super::Edge)), and the compile seam gives
-    /// it a root of its own.
-    Anonymous { witnesses: Vec<HeapPtr> },
+    /// it a root of its own. The witnesses are set once, when they are
+    /// registered, through a `OnceLock`: readers see none or all of them,
+    /// never a declaration's witnesses changing.
+    Anonymous { witnesses: OnceLock<Box<[HeapPtr]>> },
 }
 
 impl Owner {
@@ -29,7 +33,19 @@ impl Owner {
     #[must_use]
     pub const fn anonymous() -> Self {
         Self::Anonymous {
-            witnesses: Vec::new(),
+            witnesses: OnceLock::new(),
+        }
+    }
+
+    /// Register an anonymous declaration's witness rules. Once: a second
+    /// registration is a protocol error, and a package-owned declaration has
+    /// no witnesses of its own.
+    pub fn set_witnesses(&self, rules: Box<[HeapPtr]>) {
+        match self {
+            Self::Anonymous { witnesses } => witnesses
+                .set(rules)
+                .unwrap_or_else(|_| unreachable!("a class's witnesses are registered once")),
+            Self::Package(_) => unreachable!("a package-owned declaration holds no witnesses"),
         }
     }
 
@@ -48,7 +64,17 @@ impl Owner {
     pub fn witnesses(&self) -> &[HeapPtr] {
         match self {
             Self::Package(_) => &[],
-            Self::Anonymous { witnesses } => witnesses,
+            Self::Anonymous { witnesses } => witnesses.get().map_or(&[], |rules| &rules[..]),
+        }
+    }
+
+    /// Every heap edge the owner carries, for the collector to repoint.
+    pub fn edges_mut(&mut self) -> &mut [HeapPtr] {
+        match self {
+            Self::Package(package) => std::slice::from_mut(package),
+            Self::Anonymous { witnesses } => {
+                witnesses.get_mut().map_or(&mut [], |rules| &mut rules[..])
+            }
         }
     }
 }
@@ -108,6 +134,51 @@ pub fn package_label(package: HeapPtr) -> Option<baml_base::Name> {
         unreachable!("a declaration's owner edge points at a package")
     };
     Some(package.name.clone())
+}
+
+/// The compilation unit hash of the package at `package`
+/// ([`super::Package::metadata`]), or `None` for a null pointer and for a
+/// package no compile produced.
+#[must_use]
+pub fn package_compilation_unit_hash(
+    package: HeapPtr,
+) -> Option<crate::identity::CompilationUnitHash> {
+    if package.is_null() {
+        return None;
+    }
+    // SAFETY: as in `package_label`: the owner edge keeps the package live
+    // wherever the function is. Read-only.
+    #[expect(
+        unsafe_code,
+        reason = "a function's telemetry metadata reads its package's hash"
+    )]
+    let crate::Object::Package(package) = (unsafe { package.get() }) else {
+        unreachable!("a function's owner edge points at a package")
+    };
+    package
+        .metadata
+        .as_ref()
+        .map(|metadata| metadata.compilation_unit_hash)
+}
+
+/// The build of the package at `package` ([`super::Package::build_id`]), or
+/// `None` for a null pointer and for a package that carries none.
+#[must_use]
+pub fn package_build_id(package: HeapPtr) -> Option<[u8; 16]> {
+    if package.is_null() {
+        return None;
+    }
+    // SAFETY: as in `package_label`: the owner edge keeps the package live
+    // wherever the function is. Read-only: a package's build is set when it
+    // is allocated and never changes.
+    #[expect(
+        unsafe_code,
+        reason = "a function's telemetry metadata reads its package's build"
+    )]
+    let crate::Object::Package(package) = (unsafe { package.get() }) else {
+        unreachable!("a function's owner edge points at a package")
+    };
+    package.build_id
 }
 
 impl Default for Owner {

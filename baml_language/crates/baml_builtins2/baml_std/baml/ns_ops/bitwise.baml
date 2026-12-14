@@ -11,11 +11,11 @@
 //!
 //! Panics are orthogonal to the `throws` contract (see `math.baml`), so every
 //! signature stays `throws never`:
-//!   - `int << int` truncates: bits shifted past the 63-bit width are
-//!     discarded, so `1 << 62` is `int.min_value()` and any count at or past 63
+//!   - `int << int` truncates: bits shifted past the 64-bit width are
+//!     discarded, so `1 << 63` is `int.min_value()` and any count at or past 64
 //!     gives `0`. Only a negative count raises `baml.panics.NegativeBitShift`.
 //!   - `int << bigint` does not truncate: the `bigint` count widens the shifted
-//!     value first, so no bits are lost and `1 << 62n` is the exact `bigint`,
+//!     value first, so no bits are lost and `1 << 63n` is the exact `bigint`,
 //!     not `int.min_value()`.
 //!   - `int >> int` raises `baml.panics.NegativeBitShift` on a negative count; a
 //!     count past every bit saturates to the sign (arithmetic shift).
@@ -135,74 +135,70 @@ interface ShiftRight<Rhs extends root.Concrete> requires root.Concrete {
 implement BitAnd<int> for int {
     type Output = int;
     function bit_and(self, rhs: int) -> int throws never {
-        $rust_function
+        self & rhs
     }
 }
 
 implement BitOr<int> for int {
     type Output = int;
     function bit_or(self, rhs: int) -> int throws never {
-        $rust_function
+        self | rhs
     }
 }
 
 implement BitXor<int> for int {
     type Output = int;
     function bit_xor(self, rhs: int) -> int throws never {
-        $rust_function
+        self ^ rhs
     }
 }
 
 implement ShiftLeft<int> for int {
     type Output = int;
-    //baml:fallible
     function shl(self, rhs: int) -> int throws never {
-        $rust_function
+        self << rhs
     }
 }
 
 implement ShiftRight<int> for int {
     type Output = int;
-    //baml:fallible
     function shr(self, rhs: int) -> int throws never {
-        $rust_function
+        self >> rhs
     }
 }
 
 implement BitAnd<bigint> for int {
     type Output = bigint;
     function bit_and(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self & rhs
     }
 }
 
 implement BitOr<bigint> for int {
     type Output = bigint;
     function bit_or(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self | rhs
     }
 }
 
 implement BitXor<bigint> for int {
     type Output = bigint;
     function bit_xor(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self ^ rhs
     }
 }
 
 implement ShiftLeft<bigint> for int {
     type Output = bigint;
-    //baml:fallible
     function shl(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self << rhs
     }
 }
 
 implement ShiftRight<bigint> for int {
     type Output = bigint;
-    //baml:fallible
     function shr(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self >> rhs
     }
 }
 
@@ -210,73 +206,69 @@ implement ShiftRight<bigint> for int {
 implement BitAnd<int> for bigint {
     type Output = bigint;
     function bit_and(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self & rhs
     }
 }
 
 implement BitOr<int> for bigint {
     type Output = bigint;
     function bit_or(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self | rhs
     }
 }
 
 implement BitXor<int> for bigint {
     type Output = bigint;
     function bit_xor(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self ^ rhs
     }
 }
 
 implement ShiftLeft<int> for bigint {
     type Output = bigint;
-    //baml:fallible
     function shl(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self << rhs
     }
 }
 
 implement ShiftRight<int> for bigint {
     type Output = bigint;
-    //baml:fallible
     function shr(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self >> rhs
     }
 }
 
 implement BitAnd<bigint> for bigint {
     type Output = bigint;
     function bit_and(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self & rhs
     }
 }
 
 implement BitOr<bigint> for bigint {
     type Output = bigint;
     function bit_or(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self | rhs
     }
 }
 
 implement BitXor<bigint> for bigint {
     type Output = bigint;
     function bit_xor(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self ^ rhs
     }
 }
 
 implement ShiftLeft<bigint> for bigint {
     type Output = bigint;
-    //baml:fallible
     function shl(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self << rhs
     }
 }
 
 implement ShiftRight<bigint> for bigint {
     type Output = bigint;
-    //baml:fallible
     function shr(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self >> rhs
     }
 }

@@ -9,12 +9,21 @@ use indexmap::IndexMap;
 const BACKTICKS: &str = include_str!("../baml_src/ns_backtick_strings/backtick_strings.baml");
 const SOURCE: &str = r#"
 class PrefixCounter { value: int }
-function prefix_number(value: int) -> int { value }
-function prefix_identity(value: int) -> int { value }
+// Each calls itself on a path never taken, which keeps its calls from being
+// inlined: a call's result in an operand prefix is the subject here.
+function prefix_number(value: int) -> int {
+    if (value < 0) { return prefix_number(0 - value) }
+    value
+}
+function prefix_identity(value: int) -> int {
+    if (value < 0) { return prefix_identity(0 - value) }
+    value
+}
 function prefix_tick(counter: PrefixCounter) -> int {
     counter.value = counter.value + 1
     counter.value
 }
+function prefix_template(counter: PrefixCounter) -> string { `n=${counter}!` }
 function prefix_subtract() -> int { 20 - prefix_number(3) }
 function prefix_divide() -> int { 20 / prefix_number(4) }
 function prefix_nested() -> int { (20 - prefix_number(3)) * 2 }
@@ -33,13 +42,14 @@ function binary_prefix_unwind(divisor: int) -> int {
         catch (e) { baml.panics.DivisionByZero => counter.value + 40 }
 }
 function binary_prefix_overflow() -> int {
-    { 4611686018427387903 + prefix_number(1) }
-        catch (e) { baml.panics.IntegerOverflow => 7 }
+    { 9223372036854775807 / prefix_number(0) }
+        catch (e) { baml.panics.DivisionByZero => 7 }
 }
 function verify_prefixes() -> string {
     if (bt_case_h() != "!hi") { return "interpolation at end" }
     if (bt_case_i() != "X Y Z") { return "nested concatenation" }
     if (bt_case_n() != "Hello Ada!") { return "interpolation as call argument" }
+    if (prefix_template(PrefixCounter { value: 3 }) != "n=PrefixCounter { value: 3 }!") { return "rendered hole" }
     if (prefix_subtract() != 17) { return "subtraction order" }
     if (prefix_divide() != 5) { return "division order" }
     if (prefix_nested() != 34) { return "nested arithmetic" }
@@ -55,10 +65,16 @@ function verify_prefixes() -> string {
 #[test]
 fn inlined_binary_prefixes_do_not_spill_call_results() {
     let program = compile_source_with_opt(&format!("{BACKTICKS}\n{SOURCE}"), OptLevel::Two);
+    // A string hole needs no call, so the backtick cases fold to constants;
+    // `prefix_template`'s class hole keeps a call result in the prefix of the
+    // one `ConcatStrings` its template joins with.
     for (name, count) in [
-        ("bt_case_h", 6),
-        ("bt_case_i", 8),
-        ("bt_case_n", 7),
+        ("bt_case_h", 2),
+        ("bt_case_i", 2),
+        ("bt_case_n", 2),
+        // The hole's `to_string` helper is inlined: its virtual call sits
+        // in the prefix in place of the call to the helper.
+        ("prefix_template", 7),
         ("prefix_subtract", 5),
         ("prefix_divide", 5),
         ("prefix_nested", 7),

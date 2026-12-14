@@ -41,6 +41,9 @@ impl Blob<'_> {
     /// return and throws types, excluding parameter names/modes. Literal types add
     /// their scalar payload (no extra type prefix); enum-variant types add eight
     /// for the variant ID. Nominal/alias leaves do not expand unavailable schemas.
+    /// A blob of class and enum definitions holds schema, not captured
+    /// content: it counts zero, and a type that names a definition counts as
+    /// it would without one.
     /// Declaration names/source, pure omission/truncation markers and internal
     /// wrappers add no bytes. Partially truncated containers still count their
     /// type information and retained values: a `List<int>` retaining two integers
@@ -59,30 +62,32 @@ impl Blob<'_> {
             Finish(crate::ObjectId, u64),
         }
         fn type_bytes(root: &crate::OwnedType) -> Option<u64> {
-            use baml_type::RealizedTy;
+            use baml_type::RecordedTy;
 
             let mut pending = vec![root];
             let mut total = 0u64;
             while let Some(ty) = pending.pop() {
                 let payload = match ty {
-                    RealizedTy::Class(_, args) | RealizedTy::Union(args) => {
+                    RecordedTy::Class(_, args)
+                    | RecordedTy::Union(args)
+                    | RecordedTy::Tuple(args) => {
                         pending.extend(args.iter());
                         0
                     }
-                    RealizedTy::Interface(_, args, bindings) => {
+                    RecordedTy::Interface(_, args, bindings) => {
                         pending.extend(args.iter());
                         pending.extend(bindings.iter().map(|(_, ty)| ty));
                         8u64.checked_mul(bindings.len() as u64)?
                     }
-                    RealizedTy::List(inner) => {
+                    RecordedTy::List(inner) => {
                         pending.push(inner);
                         0
                     }
-                    RealizedTy::Map { key, value } | RealizedTy::Future(key, value) => {
+                    RecordedTy::Map { key, value } | RecordedTy::Future(key, value) => {
                         pending.extend([key.as_ref(), value.as_ref()]);
                         0
                     }
-                    RealizedTy::Function {
+                    RecordedTy::Function {
                         params,
                         ret,
                         throws,
@@ -91,29 +96,28 @@ impl Blob<'_> {
                         pending.extend([ret.as_ref(), throws.as_ref()]);
                         0
                     }
-                    RealizedTy::Literal(literal, _) => match literal {
+                    RecordedTy::Literal(literal, _) => match literal {
                         baml_type::Literal::Int(_) | baml_type::Literal::Float(_) => 8,
                         baml_type::Literal::Bool(_) => 1,
                         baml_type::Literal::String(value) => value.len() as u64,
                         baml_type::Literal::Bigint(value) => value.bits().div_ceil(8),
                     },
-                    RealizedTy::EnumVariant(_, _) => 8,
-                    RealizedTy::Int
-                    | RealizedTy::Bigint
-                    | RealizedTy::Float
-                    | RealizedTy::String
-                    | RealizedTy::Bool
-                    | RealizedTy::Null
-                    | RealizedTy::Uint8Array
-                    | RealizedTy::Media(_)
-                    | RealizedTy::Enum(_)
-                    | RealizedTy::RustType
-                    | RealizedTy::Type
-                    | RealizedTy::Resource
-                    | RealizedTy::PromptAst
-                    | RealizedTy::TypeAlias(_)
-                    | RealizedTy::Unknown
-                    | RealizedTy::Never => 0,
+                    RecordedTy::EnumVariant(_, _) => 8,
+                    RecordedTy::Int
+                    | RecordedTy::Bigint
+                    | RecordedTy::Float
+                    | RecordedTy::String
+                    | RecordedTy::Bool
+                    | RecordedTy::Null
+                    | RecordedTy::Uint8Array
+                    | RecordedTy::Media(_)
+                    | RecordedTy::Enum(_)
+                    | RecordedTy::Type
+                    | RecordedTy::Resource
+                    | RecordedTy::PromptAst
+                    | RecordedTy::TypeAlias(_)
+                    | RecordedTy::Unknown
+                    | RecordedTy::Never => 0,
                 };
                 total = total.checked_add(8)?.checked_add(payload)?;
             }
@@ -130,15 +134,19 @@ impl Blob<'_> {
         if let LogicalBytesApproxV1::Measured(size) = self.entry().logical_bytes_approx_v1 {
             return size;
         }
+        let root = match &self.entry().content {
+            crate::shape::Content::Capture(root) => *root,
+            crate::shape::Content::Definition(_) => return Some(0),
+        };
         let snapshot = self.snapshot;
         let local_units;
         let units = if snapshot.0.shape.logical_units.is_empty() && snapshot.object_count() > 0 {
-            local_units = crate::shape::logical_units(&snapshot.0.graph, self.entry().root);
+            local_units = crate::shape::logical_units(&snapshot.0.graph, root);
             &local_units[..]
         } else {
             &snapshot.0.shape.logical_units[..]
         };
-        let mut pending = match self.entry().root {
+        let mut pending = match root {
             SnapshotRoot::Value(value) => vec![Task::Value(value)],
             SnapshotRoot::FunctionArgs(args) => snapshot
                 .values(args.slots)
@@ -167,7 +175,10 @@ impl Blob<'_> {
                 }
             };
             let bytes = match value {
-                SnapshotValue::OmittedArg | SnapshotValue::Truncated(_) => 0,
+                // A withheld value carries none of its content.
+                SnapshotValue::OmittedArg
+                | SnapshotValue::Truncated(_)
+                | SnapshotValue::Redacted(_) => 0,
                 SnapshotValue::Null => 8,
                 SnapshotValue::Bool(_) => 8 + 1,
                 SnapshotValue::Int(_) | SnapshotValue::Float(_) => 8 + 8,
@@ -218,6 +229,19 @@ impl Blob<'_> {
                             pending
                                 .extend(snapshot.values(*items).iter().copied().map(Task::Value));
                             8u64.checked_add(type_bytes(snapshot.ty(*element_type))?)?
+                        }
+                        SnapshotObject::Tuple {
+                            element_types,
+                            items,
+                            ..
+                        } => {
+                            pending
+                                .extend(snapshot.values(*items).iter().copied().map(Task::Value));
+                            let mut bytes = 8u64;
+                            for ty in snapshot.type_arguments(*element_types) {
+                                bytes = bytes.checked_add(type_bytes(ty)?)?;
+                            }
+                            bytes
                         }
                         SnapshotObject::Map {
                             key_type,
@@ -304,7 +328,7 @@ mod tests {
 
     #[test]
     fn exact_bytes_include_value_type_ids_but_exclude_uncaptured_content() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
         let text = b.leaves().string_value(&"é".into());
         let bigint = b.leaves().bigint(&Arc::new(BigInt::from(256)));
@@ -321,6 +345,7 @@ mod tests {
             )),
             baml_type::typetag::TypeTag::of_static_index(0),
             true,
+            None,
         );
         let declaration = b.leaves().object(declaration).unwrap();
         let name = b.leaves().label(&"LongVariantName".into()).unwrap();
@@ -335,6 +360,7 @@ mod tests {
             )),
             baml_type::typetag::TypeTag::of_static_index(1),
             false,
+            None,
         );
         let class = b.leaves().object(class).unwrap();
         let instance = b.instance(
@@ -372,7 +398,7 @@ mod tests {
 
     #[test]
     fn containers_and_reflected_types_count_captured_dynamic_type_content() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let check = |make: fn(&mut Builder) -> SnapshotValue, expected| {
             let mut b = pool.try_acquire().unwrap();
             let root = make(&mut b);
@@ -422,6 +448,7 @@ mod tests {
                     )),
                     baml_type::typetag::TypeTag::of_static_index(0),
                     false,
+                    None,
                 );
                 let class = b.leaves().object(class).unwrap();
                 let instance = b.instance(class, [], [()].into_iter(), |_, ()| {
@@ -483,7 +510,7 @@ mod tests {
 
     #[test]
     fn aliases_count_each_occurrence_and_split_preserves_totals_after_releasing_leaves() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         for policy in [
             ShapePolicy::Whole,
             ShapePolicy::Split {
@@ -508,7 +535,7 @@ mod tests {
 
     #[test]
     fn recursive_cycles_count_cas_reference_bytes_but_regular_aliases_repeat_content() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(OwnedType::unknown());
         let cycle = b.leaves().reserve().unwrap();
@@ -530,7 +557,7 @@ mod tests {
 
     #[test]
     fn entering_a_split_cycle_at_either_node_preserves_exact_bytes() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         for policy in [
             ShapePolicy::Whole,
             ShapePolicy::Split {
@@ -581,14 +608,14 @@ mod tests {
 
     #[test]
     fn media_counts_decoded_content_and_customer_metadata() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
         let data = b.leaves().string(&"YWJjZA==".into()).unwrap();
         let mime_type = b.leaves().label(&"image/png".into());
         let media = object(
             &mut b,
             SnapshotObject::Media {
-                kind: baml_type::MediaKind::Image,
+                kind: baml_type::ConcreteMediaKind::Image,
                 mime_type,
                 source: MediaSource::Base64 { data },
             },
@@ -620,7 +647,7 @@ mod tests {
 
     #[test]
     fn repeated_cyclic_subgraph_is_memoized_and_reports_real_overflow() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(OwnedType::unknown());
         let cycle = b.leaves().reserve().unwrap();
@@ -643,7 +670,7 @@ mod tests {
 
     #[test]
     fn repeated_dag_is_memoized_and_unrepresentable_total_is_unknown() {
-        let pool = SnapshotPool::new(1, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut b = pool.try_acquire().unwrap();
         let ty = b.leaves().ty(OwnedType::unknown());
         let mut value = SnapshotValue::Bool(true);

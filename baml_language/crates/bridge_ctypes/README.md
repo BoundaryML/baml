@@ -9,27 +9,22 @@ cargo build -p bridge_ctypes
 #   -> sdks/rust/bridge_rust/src/wire/baml_bridge.cffi.v1.rs (committed)
 #   -> sdks/python/src/baml_bridge/cffi/v1/*_pb2.py(i)
 
-# Node / TypeScript (protobufjs + napi loader)
+# Node / TypeScript (protobufjs)
 cd sdks/typescript/bridge_typescript && pnpm build:debug
 #   -> sdks/typescript/bridge_typescript/typescript_src/proto/baml_cffi.{js,d.ts}
-#   -> sdks/typescript/bridge_typescript/dist/native.js
 #
-# scripts/baml-language-version bump/set/sync install the pinned Node bridge
-# dependencies and run this automatically after version bumps because napi
-# stamps package.json's version into dist/native.js. A proto schema-only
-# change needs no native build, but build:proto alone leaves the generated
-# header off and the tracked dist/proto copies stale:
-#   pnpm build:proto && pnpm build:copy-proto && pnpm build:tag-generated-files
+# The package's dist/ is build output and is not committed. A proto
+# schema-only change needs no native build, but build:proto alone leaves the
+# generated header off:
+#   pnpm build:proto && pnpm build:tag-generated-files
 
 # TypeScript (ts-proto / buf) — typescript2/pkg-proto consumer
 cd typescript2/pkg-proto && pnpm generate
 #   -> typescript2/pkg-proto/src/generated/baml_bridge/cffi/v1/*.ts
 
 # Go (protoc-gen-go)
-cd sdks/go/bridge_go && ./build.sh
-#   -> sdks/go/bridge_go/cffi/proto/baml_bridge/cffi/v1/*.pb.go
-# Keep baml_go's internal copies byte-identical:
-cp cffi/proto/baml_bridge/cffi/v1/*.pb.go ../baml_go/internal/cffi/
+sdks/go/baml_go/internal/cffi/generate.sh
+#   -> sdks/go/baml_go/internal/cffi/*.pb.go
 
 # C++ (pinned vendored protoc)
 cd ../../.. && cargo test -p sdkgen_cpp --test pb_generation regenerate -- --ignored --exact

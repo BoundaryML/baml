@@ -2,6 +2,21 @@
 
 All notable changes to this project will be documented in this file. See [conventional commits](https://www.conventionalcommits.org/) for commit guidelines.
 
+## [0.226.3](https://github.com/boundaryml/baml/compare/0.226.2..0.226.3) - 2026-10-27
+
+### Security
+
+- Update TLS verification and bundled CA trust stores to reject the compromised eMudhra intermediates, including AWS credential discovery and the playground credential loader. ([#5356](https://github.com/BoundaryML/baml/pull/5356), [#5435](https://github.com/BoundaryML/baml/pull/5435))
+- Use Node.js 22.23.4 in engine build workflows for the eMudhra CA distrust and CVE-2026-111497 Brotli fix, and Go 1.26.10 for certificate-verification hardening. Applications using the TypeScript SDK should also update their Node.js runtime to a patched release. ([#5435](https://github.com/BoundaryML/baml/pull/5435))
+
+### Bug Fixes
+
+- Correctly bundle licenses in every BAML SDK. ([#5275](https://github.com/BoundaryML/baml/pull/5275))
+
+### Build Tooling
+
+- Build the engine with Rust 1.98.0 and refresh its GitHub Actions setup. ([#4710](https://github.com/BoundaryML/baml/pull/4710), [#4711](https://github.com/BoundaryML/baml/pull/4711))
+
 ## [0.226.2](https://github.com/boundaryml/baml/compare/0.226.1..0.226.2) - 2026-08-31
 
 ### Miscellaneous Chores
@@ -187,7 +202,7 @@ All notable changes to this project will be documented in this file. See [conven
 ## [0.215.2](https://github.com/boundaryml/baml/compare/0.215.1..0.215.2) - 2025-12-22
 
 ### Features
-- added openrouter first-class support and updated fern docs (#2861) - ([f6de38e](https://github.com/boundaryml/baml/commit/f6de38e6fe29272cfc863d6466d38c086d93fcd5)) - Paulo Rossi Rodrigues
+- added openrouter first-class support and updated the docs (#2861) - ([f6de38e](https://github.com/boundaryml/baml/commit/f6de38e6fe29272cfc863d6466d38c086d93fcd5)) - Paulo Rossi Rodrigues
 
 ### Fixes
 - 0.215.1 release automation broke
@@ -238,7 +253,7 @@ WARNING: this release is incomplete. Release automation was broken for 0.215.1 a
 ### Miscellaneous Chores
 
 - switch npm publishing to use OIDC (#2829) - ([c439d98](https://github.com/boundaryml/baml/commit/c439d98fa734b587cc3790cf6da293e7925fe708)) - mendral-app[bot]
-- Simplify how docs are generated. Only changes to fern/** or typescript/sage*/* should trigger it. (#2757) - ([d1f3e3a](https://github.com/boundaryml/baml/commit/d1f3e3a1da475ae5c21e3f1f6ef37320ec7af1e4)) - hellovai
+- Simplify how docs are generated. (#2757) - ([d1f3e3a](https://github.com/boundaryml/baml/commit/d1f3e3a1da475ae5c21e3f1f6ef37320ec7af1e4)) - hellovai
 - Remove support for deprecated piece of syntax (#2744) - ([6992bd1](https://github.com/boundaryml/baml/commit/6992bd1d1f8f9e2dfbb07a2d088958b6153b6193)) - Greg Hale
 - fix zed release workflow (#2816) - ([6df303c](https://github.com/boundaryml/baml/commit/6df303c4415be283ce3b2611b45e114c6e7c280d)) - Sam Lijin
 - Fix setup-tools action with directory existence checks (#2741) - ([70f77c7](https://github.com/boundaryml/baml/commit/70f77c71235898c9b393b66e7b0f464049b2135d)) - mendral-app[bot]
@@ -1693,8 +1708,6 @@ OpenAPI specification for your BAML functions, so you can now generate a client
 in any language of your choice, be it Golang, Java, PHP, Ruby, Rust, or any of
 the other languages which OpenAPI supports.
 
-Start here to learn more: https://docs.boundaryml.com/docs/get-started/quickstart/openapi
-
 ### Features
 
 - implement BAML-over-HTTP (#908) - ([484fa93](https://github.com/boundaryml/baml/commit/484fa93a5a4b4677f531e6ef03bb88d144925c12)) - Samuel Lijin
@@ -1873,9 +1886,7 @@ The default base URL for the Gemini provider has been updated to v1beta. This ch
 
 ### Miscellaneous Chores
 
-- in fern config, defer to installed version (#789) - ([479f1b2](https://github.com/boundaryml/baml/commit/479f1b2b0b52faf47bc529e4c06c533a9467269a)) - fern
 - publish docs on every push to the default branch (#796) - ([180824a](https://github.com/boundaryml/baml/commit/180824a3857a32eae679e4df5704abba3aa6246c)) - Samuel Lijin
-- 🌿 introducing fern docs (#779) - ([46f06a9](https://github.com/boundaryml/baml/commit/46f06a95a1e262e62476768b812b372b696da1be)) - fern
 - Add test for dynamic list input (#798) - ([7528d6a](https://github.com/boundaryml/baml/commit/7528d6ae10427c1304e356cf5b3c664e4fb2b1b1)) - aaronvg
 
 ## [0.50.0](https://github.com/boundaryml/baml/compare/0.49.0..0.50.0) - 2024-07-11
@@ -1888,7 +1899,6 @@ The default base URL for the Gemini provider has been updated to v1beta. This ch
 ### Features
 
 - [Runtime] Add support for clients that change at runtime using ClientRegistry (#683) - ([c0fb454](https://github.com/boundaryml/baml/commit/c0fb4540d9193194fcafd7fcef71468442d9e6fa)) - hellovai
-  https://docs.boundaryml.com/docs/calling-baml/client-registry
 
 ### Documentation
 
@@ -1951,7 +1961,7 @@ The default base URL for the Gemini provider has been updated to v1beta. This ch
 
 ### Documentation
 
-- Docs for Dynamic Types (#722) [https://docs.boundaryml.com/docs/calling-baml/dynamic-types](https://docs.boundaryml.com/docs/calling-baml/dynamic-types)
+- Docs for Dynamic Types (#722)
 
 ### Features
 

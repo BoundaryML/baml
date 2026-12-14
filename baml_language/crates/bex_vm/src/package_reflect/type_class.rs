@@ -1,5 +1,4 @@
 use bex_vm_types::types::{Object, TypeValue, Value};
-use indexmap::IndexMap;
 
 use super::{BamlClassType, PackageReflectImpl, resolve};
 use crate::{BexVm, errors::VmRustFnError, vec_ext::VecExt};
@@ -34,14 +33,18 @@ impl BamlClassType for PackageReflectImpl {
         Ok(Value::object(vm.tlab.alloc_type(TypeValue::new(ty))))
     }
 
-    fn array(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn array(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let array_ty =
             alloc_runtime_type(vm, bex_vm_types::RealizedTy::List(Box::new(type_value.ty)));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Array, array_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Array,
+            array_ty,
+        ))
     }
 
-    fn optional(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn optional(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let type_value = cloned_type_value(vm, *self_value);
         let mut members = match &type_value.ty {
             bex_vm_types::RealizedTy::Union(members) => members.to_vec(),
@@ -51,7 +54,11 @@ impl BamlClassType for PackageReflectImpl {
             members.push(bex_vm_types::RealizedTy::null());
         }
         let union_ty = alloc_runtime_type(vm, bex_vm_types::RealizedTy::Union(members.into()));
-        super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Union, union_ty)
+        Ok(super::type_kinds::alloc_kind_view(
+            vm,
+            baml_type::type_kind::TypeKind::Union,
+            union_ty,
+        ))
     }
 
     fn to_baml(vm: &mut BexVm, self_value: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
@@ -63,66 +70,11 @@ impl BamlClassType for PackageReflectImpl {
         )))
     }
 
-    fn meta(
-        vm: &mut BexVm,
-        self_value: &Value,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = super::type_kinds::string_map_rows(vm, other);
-        super::type_kinds::alloc_with_meta(
-            vm,
-            *self_value,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-        )
-    }
-
-    fn kind(vm: &mut BexVm, self_value: &Value) -> Value {
+    fn kind(vm: &mut BexVm, self_value: &Value) -> Result<Value, VmRustFnError> {
         let ty = type_value_ty(vm, *self_value)
             .unwrap_or_else(|| unreachable!("kind receiver must be Object::Type"));
         let kind = baml_type::type_kind::classify_type(&ty);
-        super::type_kinds::alloc_kind_view(vm, kind, *self_value)
-    }
-
-    fn as_class(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Class)
-    }
-
-    fn as_enum(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Enum)
-    }
-
-    fn as_union(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Union)
-    }
-
-    fn as_literal(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Literal)
-    }
-
-    fn as_array(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Array)
-    }
-
-    fn as_map(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Map)
-    }
-
-    fn as_interface(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Interface)
-    }
-
-    fn as_primitive(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Primitive)
-    }
-
-    fn as_function(vm: &mut BexVm, self_value: &Value) -> Option<Value> {
-        as_kind(vm, *self_value, baml_type::type_kind::TypeKind::Function)
+        Ok(super::type_kinds::alloc_kind_view(vm, kind, *self_value))
     }
 
     fn _validate_renderable(vm: &mut BexVm, self_value: &Value) -> Result<(), VmRustFnError> {
@@ -160,18 +112,7 @@ impl BamlClassType for PackageReflectImpl {
             ));
         }
 
-        let mut visited = std::collections::HashSet::new();
-        if let Some((path, non_data_ty)) =
-            first_non_data_type(vm, &type_value.ty, &root, &mut visited)
-        {
-            let diagnostic = if path == root {
-                baml_compiler_diagnostics::runtime_type::non_data_type_at_render(&non_data_ty)
-            } else {
-                baml_compiler_diagnostics::runtime_type::non_data_field_at_render(
-                    &path,
-                    &non_data_ty,
-                )
-            };
+        if let Some(diagnostic) = unanswerable_output(vm, &type_value.ty, &root) {
             return Err(VmRustFnError::thrown_fresh(
                 super::type_kinds::alloc_compilation_error(vm, &[diagnostic]),
             ));
@@ -188,14 +129,17 @@ impl BamlClassType for PackageReflectImpl {
     /// This identity guarantee makes the result usable as a stable key in
     /// `map<string, V>` until generic-K interfaces enable a real
     /// `map<reflect.Type, V>`.
-    fn _to_string_impl(vm: &BexVm, self_value: &Value) -> bex_str::BexStr {
+    fn _to_string_impl(
+        vm: &mut BexVm,
+        self_value: &Value,
+    ) -> Result<bex_str::BexStr, VmRustFnError> {
         let Some(ptr) = self_value.as_object_ptr() else {
-            return bex_str::BexStr::from("<type: ?>");
+            return Ok(bex_str::BexStr::from("<type: ?>"));
         };
-        match vm.get_object(ptr) {
+        Ok(match vm.get_object(ptr) {
             Object::Type(type_value) => bex_str::BexStr::from(type_value.ty.to_string()),
             _ => bex_str::BexStr::from("<type: ?>"),
-        }
+        })
     }
 
     /// BEP-044: `t.implements(iface_t)`, for any concrete type `t` (a class,
@@ -219,18 +163,24 @@ impl BamlClassType for PackageReflectImpl {
     /// Both sides are `type` values: `implements` and `implemented_by` call
     /// `as_type()` on their `reflect.TypeView` argument in BAML, and
     /// `implemented_by` swaps the two before it gets here.
-    fn _implements(vm: &BexVm, self_value: &Value, other: &Value) -> bool {
+    fn _implements(
+        vm: &mut BexVm,
+        self_value: &Value,
+        other: &Value,
+    ) -> Result<bool, VmRustFnError> {
         let Some(self_ty) = type_value_ty(vm, *self_value) else {
-            return false;
+            return Ok(false);
         };
         let Some((iface_head, iface_args, iface_assoc)) = reflected_interface(vm, *other) else {
-            return false;
+            return Ok(false);
         };
-        resolve::ImplResolver::for_value(vm, *self_value).type_implements(
-            &self_ty,
-            iface_head,
-            &iface_args,
-            &iface_assoc,
+        Ok(
+            resolve::ImplResolver::for_value(vm, *self_value).type_implements(
+                &self_ty,
+                iface_head,
+                &iface_args,
+                &iface_assoc,
+            ),
         )
     }
 }
@@ -338,7 +288,7 @@ impl RenderDefinitionValidator<'_> {
                     display_name,
                     arity: args.len(),
                 });
-                for field in &class.fields {
+                for field in class.declared_fields() {
                     if field.skip {
                         continue;
                     }
@@ -404,6 +354,10 @@ impl RenderDefinitionValidator<'_> {
                 .iter()
                 .enumerate()
                 .find_map(|(index, member)| self.visit(member, &origins.union_member(index))),
+            bex_vm_types::RealizedTy::Tuple(elements) => elements
+                .iter()
+                .enumerate()
+                .find_map(|(index, element)| self.visit(element, &origins.tuple_element(index))),
             bex_vm_types::RealizedTy::Future(value, error) => self
                 .visit(value, &origins.future_value())
                 .or_else(|| self.visit(error, &origins.future_error())),
@@ -655,11 +609,25 @@ impl RenderDefinitionEquivalence<'_> {
                 if left.description != right.description
                     || left.alias != right.alias
                     || left.generic_param_count != right.generic_param_count
-                    || left.fields.len() != right.fields.len()
                 {
                     return false;
                 }
-                for (left, right) in left.fields.iter().zip(&right.fields) {
+                let (left_fields, right_fields) = match (&left.body, &right.body) {
+                    (
+                        bex_vm_types::ClassBody::RustType(left),
+                        bex_vm_types::ClassBody::RustType(right),
+                    ) => return left == right,
+                    (bex_vm_types::ClassBody::RustType(_), _) => return false,
+                    (
+                        bex_vm_types::ClassBody::Fields(left),
+                        bex_vm_types::ClassBody::Fields(right),
+                    ) => (left, right),
+                    (bex_vm_types::ClassBody::Fields(_), _) => return false,
+                };
+                if left_fields.len() != right_fields.len() {
+                    return false;
+                }
+                for (left, right) in left_fields.iter().zip(right_fields) {
                     if left.name != right.name
                         || left.description != right.description
                         || left.alias != right.alias
@@ -798,6 +766,9 @@ impl RenderDefinitionEquivalence<'_> {
             (RealizedTy::Union(left), RealizedTy::Union(right)) => {
                 self.type_lists_equivalent(left, right)
             }
+            (RealizedTy::Tuple(left), RealizedTy::Tuple(right)) => {
+                self.type_lists_equivalent(left, right)
+            }
             (
                 RealizedTy::Function {
                     params: left_params,
@@ -878,7 +849,7 @@ fn first_open_interface(
             let Object::Class(class) = vm.get_object(head.ptr()) else {
                 return None;
             };
-            for field in class.fields.iter().filter(|field| !field.skip) {
+            for field in class.declared_fields().iter().filter(|field| !field.skip) {
                 let child_path = format!("{path}.{}", field.name);
                 if let Some(runtime) = &field.runtime_type {
                     if let Some(found) = first_open_interface(vm, &runtime.ty, &child_path, visited)
@@ -907,6 +878,9 @@ fn first_open_interface(
         bex_vm_types::RealizedTy::Union(members) => members
             .iter()
             .find_map(|member| first_open_interface(vm, member, path, visited)),
+        bex_vm_types::RealizedTy::Tuple(elements) => elements
+            .iter()
+            .find_map(|element| first_open_interface(vm, element, path, visited)),
         bex_vm_types::RealizedTy::Future(value, error) => {
             first_open_interface(vm, value, path, visited)
                 .or_else(|| first_open_interface(vm, error, path, visited))
@@ -933,116 +907,70 @@ fn first_open_interface(
     }
 }
 
-/// Find the first type that has no output-format representation.
+/// The diagnostic for an output type a model's JSON answer cannot fill, read
+/// under the names a model is shown: one with no JSON form or no values, or
+/// one where the answer would have to fill `unknown`, an interface, or an
+/// enum variant type. A union member or an optional field with no JSON form
+/// is dropped instead (`uint8array | string` asks for a `string`), and a list
+/// of a type with no values is only the empty list.
 ///
-/// This match is exhaustive over `RealizedTy` so a newly added runtime type
-/// must make an explicit renderability decision at the shared LLM boundary.
-fn is_non_data_render_type(ty: &bex_vm_types::RealizedTy) -> bool {
-    match ty {
-        bex_vm_types::RealizedTy::Uint8Array
-        | bex_vm_types::RealizedTy::EnumVariant(..)
-        | bex_vm_types::RealizedTy::Function { .. }
-        | bex_vm_types::RealizedTy::Future(..)
-        | bex_vm_types::RealizedTy::RustType
-        | bex_vm_types::RealizedTy::Type
-        | bex_vm_types::RealizedTy::Resource
-        | bex_vm_types::RealizedTy::PromptAst
-        | bex_vm_types::RealizedTy::Unknown
-        | bex_vm_types::RealizedTy::Never => true,
-        bex_vm_types::RealizedTy::Int
-        | bex_vm_types::RealizedTy::Bigint
-        | bex_vm_types::RealizedTy::Float
-        | bex_vm_types::RealizedTy::String
-        | bex_vm_types::RealizedTy::Bool
-        | bex_vm_types::RealizedTy::Null
-        | bex_vm_types::RealizedTy::Media(..)
-        | bex_vm_types::RealizedTy::Literal(..)
-        | bex_vm_types::RealizedTy::Class(..)
-        | bex_vm_types::RealizedTy::Interface(..)
-        | bex_vm_types::RealizedTy::Enum(..)
-        | bex_vm_types::RealizedTy::List(..)
-        | bex_vm_types::RealizedTy::Map { .. }
-        | bex_vm_types::RealizedTy::Union(..)
-        | bex_vm_types::RealizedTy::TypeAlias(..) => false,
-    }
-}
-
-fn first_non_data_type(
+/// `root` names the output in the path of a field the diagnostic is about.
+/// An enum with no variants is left to the empty-enum check (E0159).
+fn unanswerable_output(
     vm: &BexVm,
     ty: &bex_vm_types::RealizedTy,
-    path: &str,
-    visited: &mut std::collections::HashSet<bex_vm_types::HeapPtr>,
-) -> Option<(String, String)> {
-    if is_non_data_render_type(ty) {
-        return Some((path.to_string(), ty.to_string()));
-    }
+    root: &str,
+) -> Option<baml_compiler_diagnostics::Diagnostic> {
+    use baml_compiler_diagnostics::runtime_type;
+    use baml_type::json_inhabit::{
+        JsonError, JsonInhabitance, JsonNaming, JsonStatus, WitnessCause,
+    };
 
-    match ty {
-        bex_vm_types::RealizedTy::Class(head, args) => {
-            if !visited.insert(head.ptr()) {
-                return None;
-            }
-            let Object::Class(class) = vm.get_object(head.ptr()) else {
-                return None;
-            };
-            for field in class.fields.iter().filter(|field| !field.skip) {
-                let child_path = format!("{path}.{}", field.name);
-                if let Some(runtime) = &field.runtime_type {
-                    if let Some(found) = first_non_data_type(vm, &runtime.ty, &child_path, visited)
-                    {
-                        return Some(found);
-                    }
-                    continue;
+    use crate::json_defs::{HeapDefs, OutputReject};
+
+    let field_path = |fields: &[&str]| -> String {
+        std::iter::once(root)
+            .chain(fields.iter().copied())
+            .collect::<Vec<_>>()
+            .join(".")
+    };
+    let at = |fields: &[&str], ty: &str| {
+        if fields.is_empty() {
+            runtime_type::non_data_type_at_render(ty)
+        } else {
+            runtime_type::non_data_field_at_render(&field_path(fields), ty)
+        }
+    };
+    let root_ty = ty.as_runtime_ty();
+    let analysis = match JsonInhabitance::of(root_ty, &HeapDefs::output(vm), JsonNaming::Aliased) {
+        Ok(analysis) => analysis,
+        Err(JsonError { error, path }) => {
+            let fields: Vec<&str> = path.iter().map(String::as_str).collect();
+            return Some(match error {
+                OutputReject::Interface(open) => {
+                    runtime_type::open_interface_at_render(&field_path(&fields), &open)
                 }
-                let field_ty =
-                    field.field_template.substitute(args, vm).ok().or_else(|| {
-                        bex_vm_types::RealizedTy::try_from(field.field_type.clone()).ok()
-                    });
-                if let Some(field_ty) = field_ty
-                    && let Some(found) = first_non_data_type(vm, &field_ty, &child_path, visited)
-                {
-                    return Some(found);
-                }
-            }
-            None
+                OutputReject::Unknown(ty) | OutputReject::Unrenderable(ty) => at(&fields, &ty),
+            });
         }
-        bex_vm_types::RealizedTy::List(element) => first_non_data_type(vm, element, path, visited),
-        bex_vm_types::RealizedTy::Map { key, value, .. } => {
-            first_non_data_type(vm, key, path, visited)
-                .or_else(|| first_non_data_type(vm, value, path, visited))
-        }
-        bex_vm_types::RealizedTy::Union(members) => members
-            .iter()
-            .find_map(|member| first_non_data_type(vm, member, path, visited)),
-        bex_vm_types::RealizedTy::TypeAlias(head) => {
-            if !visited.insert(head.ptr()) {
-                return None;
-            }
-            vm.type_alias_definition(head.ptr())
-                .cloned()
-                .and_then(|alias| first_non_data_type(vm, &alias, path, visited))
-        }
-        bex_vm_types::RealizedTy::Int
-        | bex_vm_types::RealizedTy::Bigint
-        | bex_vm_types::RealizedTy::Float
-        | bex_vm_types::RealizedTy::String
-        | bex_vm_types::RealizedTy::Bool
-        | bex_vm_types::RealizedTy::Null
-        | bex_vm_types::RealizedTy::Uint8Array
-        | bex_vm_types::RealizedTy::Media(..)
-        | bex_vm_types::RealizedTy::Literal(..)
-        | bex_vm_types::RealizedTy::Interface(..)
-        | bex_vm_types::RealizedTy::Enum(..)
-        | bex_vm_types::RealizedTy::EnumVariant(..)
-        | bex_vm_types::RealizedTy::Function { .. }
-        | bex_vm_types::RealizedTy::Future(..)
-        | bex_vm_types::RealizedTy::RustType
-        | bex_vm_types::RealizedTy::Type
-        | bex_vm_types::RealizedTy::Resource
-        | bex_vm_types::RealizedTy::PromptAst
-        | bex_vm_types::RealizedTy::Unknown
-        | bex_vm_types::RealizedTy::Never => None,
+    };
+    if analysis.status(root_ty) == JsonStatus::Json
+        || matches!(ty, bex_vm_types::RealizedTy::Enum(_))
+    {
+        return None;
     }
+    let witness = analysis.witness(root_ty);
+    let mut fields: Vec<&str> = witness.path.iter().map(|(_, field)| *field).collect();
+    Some(match witness.cause {
+        WitnessCause::Leaf(leaf) => at(&fields, &leaf.to_string()),
+        WitnessCause::Unfillable { field, ty, .. } => {
+            fields.push(field);
+            runtime_type::unfillable_skip_field_at_render(&field_path(&fields), &ty.to_string())
+        }
+        WitnessCause::Cyclic { head, .. } => {
+            runtime_type::cyclic_type_at_render(&baml_type::HeadDisplay::head_display_name(head))
+        }
+    })
 }
 
 fn cloned_type_value(vm: &BexVm, value: Value) -> TypeValue {
@@ -1147,6 +1075,12 @@ fn render_named_ty_source(ty: &baml_type::RealizedTy<baml_type::TaggedTypeName>)
                 render_named_ty_source(value)
             )
         }
+        baml_type::RealizedTy::Tuple(elements) => baml_type::render_tuple(
+            &elements
+                .iter()
+                .map(render_named_ty_source)
+                .collect::<Vec<_>>(),
+        ),
         baml_type::RealizedTy::Class(head, args) if args.is_empty() => {
             head.display_name().to_string()
         }
@@ -1212,7 +1146,7 @@ fn render_witness_sources(
             source.push_str(&render_ty_source(&ty, spellings));
         }
         for (declared, slot) in interface.fields.iter().zip(&*rule.field_links) {
-            let Some(field) = class.fields.get(*slot as usize) else {
+            let Some(field) = class.declared_fields().get(*slot as usize) else {
                 continue;
             };
             source.push_str("\n    ");
@@ -1268,7 +1202,7 @@ fn expanded_type_value_nominals(
         let Object::Class(class) = vm.get_object(ptr) else {
             continue;
         };
-        for field in &class.fields {
+        for field in class.declared_fields() {
             let field_ty = field
                 .runtime_type
                 .as_ref()
@@ -1365,7 +1299,7 @@ fn render_type_value_source(vm: &BexVm, type_value: &TypeValue) -> String {
         source.push_str("class ");
         source.push_str(&name);
         source.push_str(" {");
-        for field in &class.fields {
+        for field in class.declared_fields() {
             source.push('\n');
             push_docstring(&mut source, field.docstring.as_deref(), "  ");
             source.push_str("  ");
@@ -1420,16 +1354,6 @@ pub(super) fn type_value_ty(vm: &BexVm, value: Value) -> Option<bex_vm_types::Re
     }
 }
 
-fn as_kind(
-    vm: &mut BexVm,
-    value: Value,
-    expected: baml_type::type_kind::TypeKind,
-) -> Option<Value> {
-    let ty = type_value_ty(vm, value)?;
-    (baml_type::type_kind::classify_type(&ty) == expected)
-        .then(|| super::type_kinds::alloc_kind_view(vm, expected, value))
-}
-
 /// A realized interface instantiation as reflected off a `type` value: which
 /// interface, its realized generic arguments, and its associated bindings.
 type RealizedInterfaceInstantiation = (
@@ -1474,8 +1398,11 @@ mod renderability_tests {
     ) -> (bex_vm_types::HeapPtr, baml_type::typetag::TypeTag) {
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
         let ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
-            fields: Vec::new(),
+            body: bex_vm_types::ClassBody::Fields(Vec::new()),
             description: description.map(str::to_string),
             alias: None,
             docstring: None,
@@ -1483,9 +1410,11 @@ mod renderability_tests {
             stream_done: false,
             type_tag,
             cleanup: None,
-            methods: IndexMap::new(),
+            methods: indexmap::IndexMap::new(),
             generic_param_count: 0,
             owner: bex_vm_types::types::Owner::Package(owner),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
         })));
         (ptr, type_tag)
     }
@@ -1512,7 +1441,9 @@ mod renderability_tests {
         let (second_shared, _) =
             alloc_test_class(&mut vm, "Shared", Some("second definition"), second_package);
 
-        let mut metered = vm.get_object_mut(first_package);
+        // SAFETY: a single-threaded test VM; nothing else reaches the package.
+        #[expect(unsafe_code, reason = "single-threaded test VM")]
+        let mut metered = unsafe { vm.get_object_mut(first_package) };
 
         let Object::Package(package) = &mut *metered else {
             unreachable!("test package pointer")
@@ -1520,7 +1451,9 @@ mod renderability_tests {
         package
             .classes
             .insert(package_member_name("Shared"), first_shared);
-        let mut metered = vm.get_object_mut(second_package);
+        // SAFETY: a single-threaded test VM; nothing else reaches the package.
+        #[expect(unsafe_code, reason = "single-threaded test VM")]
+        let mut metered = unsafe { vm.get_object_mut(second_package) };
         let Object::Package(package) = &mut *metered else {
             unreachable!("test package pointer")
         };
@@ -1543,71 +1476,5 @@ mod renderability_tests {
             first_type_value_render_schema_error(&vm, &type_value).as_deref(),
             Some("type `Shared` has non-equivalent definitions in the same LLM render context")
         );
-    }
-
-    #[test]
-    fn full_realized_type_family_has_an_explicit_renderability_classification() {
-        // Heads never reach the classifier — it matches on variant shape alone —
-        // so an unresolved one is the honest stand-in for "some declaration".
-        let name =
-            bex_vm_types::TypeHead::unresolved_operand(bex_vm_types::ObjectIndex::from_raw(0));
-        let non_data = vec![
-            bex_vm_types::RealizedTy::Uint8Array,
-            bex_vm_types::RealizedTy::EnumVariant(name, baml_type::Name::new("VALUE")),
-            bex_vm_types::RealizedTy::Function {
-                params: Box::new([]),
-                ret: Box::new(bex_vm_types::RealizedTy::int()),
-                throws: Box::new(bex_vm_types::RealizedTy::never()),
-            },
-            bex_vm_types::RealizedTy::Future(
-                Box::new(bex_vm_types::RealizedTy::int()),
-                Box::new(bex_vm_types::RealizedTy::never()),
-            ),
-            bex_vm_types::RealizedTy::RustType,
-            bex_vm_types::RealizedTy::Type,
-            bex_vm_types::RealizedTy::Resource,
-            bex_vm_types::RealizedTy::PromptAst,
-            bex_vm_types::RealizedTy::unknown(),
-            bex_vm_types::RealizedTy::never(),
-        ];
-        for ty in non_data {
-            assert!(
-                is_non_data_render_type(&ty),
-                "expected `{ty}` to be rejected before output-format rendering"
-            );
-        }
-
-        let data = vec![
-            bex_vm_types::RealizedTy::int(),
-            bex_vm_types::RealizedTy::Bigint,
-            bex_vm_types::RealizedTy::Float,
-            bex_vm_types::RealizedTy::string(),
-            bex_vm_types::RealizedTy::Bool,
-            bex_vm_types::RealizedTy::null(),
-            bex_vm_types::RealizedTy::Media(baml_type::MediaKind::Image),
-            bex_vm_types::RealizedTy::Literal(
-                baml_type::Literal::String("value".to_string()),
-                baml_type::Freshness::Regular,
-            ),
-            bex_vm_types::RealizedTy::Class(name, Box::new([])),
-            bex_vm_types::RealizedTy::Interface(name, Box::new([]), Box::new([])),
-            bex_vm_types::RealizedTy::Enum(name),
-            bex_vm_types::RealizedTy::list(bex_vm_types::RealizedTy::string()),
-            bex_vm_types::RealizedTy::Map {
-                key: Box::new(bex_vm_types::RealizedTy::string()),
-                value: Box::new(bex_vm_types::RealizedTy::int()),
-            },
-            bex_vm_types::RealizedTy::Union(Box::new([
-                bex_vm_types::RealizedTy::string(),
-                bex_vm_types::RealizedTy::null(),
-            ])),
-            bex_vm_types::RealizedTy::TypeAlias(name),
-        ];
-        for ty in data {
-            assert!(
-                !is_non_data_render_type(&ty),
-                "expected `{ty}` to remain eligible for output-format rendering"
-            );
-        }
     }
 }

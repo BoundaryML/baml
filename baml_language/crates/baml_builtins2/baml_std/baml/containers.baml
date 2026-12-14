@@ -1,7 +1,7 @@
 /// An ordered, growable sequence of `T`.
 ///
 /// `Array<T>` and the `T[]` shorthand are the same type. Values come from an
-/// array literal (`[1, 2, 3]`) or from the `Array.filled` / `Array.generate`
+/// array literal (`[1, 2, 3]`) or from the `baml.Array.filled` / `baml.Array.generate`
 /// constructors below.
 ///
 /// Arrays are heap objects with reference semantics: binding one to a second
@@ -32,7 +32,7 @@ class Array<T> {
     ///
     /// Every slot holds that one `value`, so for a reference type all slots
     /// alias the same object and mutating one slot mutates them all. Use
-    /// `Array.generate` for an independent value per slot.
+    /// `baml.Array.generate` for an independent value per slot.
     ///
     /// # Parameters
     /// - `length`: how many elements to create. Zero or negative produces an
@@ -41,20 +41,26 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// Array.filled(3, 0)     // [0, 0, 0]
-    /// Array.filled(-1, 0)    // []
+    /// baml.Array.filled(3, 0)     // [0, 0, 0]
+    /// baml.Array.filled(-1, 0)    // []
     ///
     /// let shared: int[] = [];
-    /// let rows = Array.filled(3, shared);   // every slot is `shared` itself
+    /// let rows = baml.Array.filled(3, shared);   // every slot is `shared` itself
     /// rows[0].push(1);                      // rows is now [[1], [1], [1]]
     /// ```
+    //baml:trust_me_bro
     function filled(length: int, value: T) -> T[] throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_filled(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Returns an array of `length` elements, where element `i` is `f(i)`.
     ///
-    /// Unlike `Array.filled`, which reuses one shared value, every slot gets an
+    /// Unlike `baml.Array.filled`, which reuses one shared value, every slot gets an
     /// independent value — the alias-free way to build runtime-sized buffers of
     /// reference types, such as the rows of a grid. This is JavaScript's
     /// [`Array.from({ length }, f)`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/from)
@@ -68,9 +74,9 @@ class Array<T> {
     ///
     /// # Examples
     /// ```baml
-    /// Array.generate(3, (i: int) -> int { i * i })      // [0, 1, 4]
+    /// baml.Array.generate(3, (i: int) -> int { i * i })      // [0, 1, 4]
     /// // A 2D grid whose rows can be mutated independently:
-    /// Array.generate(rows, (r: int) -> int[] { Array.filled(cols, 0) })
+    /// baml.Array.generate(rows, (r: int) -> int[] { baml.Array.filled(cols, 0) })
     /// ```
     function generate<E>(length: int, f: (int) -> T throws E) -> T[] throws E {
         let out: T[] = [];
@@ -84,8 +90,14 @@ class Array<T> {
 
     /// Returns the number of elements. `O(1)` — the length is stored, not
     /// counted.
+    //baml:trust_me_bro
     function length(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
     }
 
     /// Returns the element at `index`, or `null` if out of bounds.
@@ -105,15 +117,26 @@ class Array<T> {
     /// [10, 20, 30].at(-1)   // 30
     /// [10, 20, 30].at(99)   // null
     /// ```
+    //baml:trust_me_bro
     function at(self, index: int) -> T? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_at(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Appends `item` to the end of the array and returns the new length.
     /// Amortized `O(1)`.
-    //baml:mut_self
+    //baml:trust_me_bro
     function push(self, item: T) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_push(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Removes and returns the last element, or `null` if the array is empty.
@@ -122,9 +145,14 @@ class Array<T> {
     /// When `T` is nullable, `null` means either "the array was empty" or "the
     /// last element was `null`". Drive a drain loop off `length()` in that
     /// case.
-    //baml:mut_self
+    //baml:trust_me_bro
     function pop(self) -> T? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_pop(copy _1);
+                return;
+            }
+        `
     }
 
     /// Removes and returns the element at `index`, or `null` if out of bounds.
@@ -140,15 +168,26 @@ class Array<T> {
     /// xs.remove_at(-1)  // 30   xs is now [10]
     /// xs.remove_at(99)  // null
     /// ```
-    //baml:mut_self
+    //baml:trust_me_bro
     function remove_at(self, index: int) -> T? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_remove_at(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Returns the elements of `self` followed by the elements of `other`.
     /// Neither input is mutated.
+    //baml:trust_me_bro
     function concat(self, other: T[]) -> T[] throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_concat(copy _1, copy _2);
+                return;
+            }
+        `
     }
 
     /// Calls `fn` once for each element, left to right.
@@ -163,10 +202,19 @@ class Array<T> {
     /// JavaScript's
     /// [`Array.prototype.filter`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/filter).
     /// For a lazy version, use `iter().filter(predicate)`.
-    //baml:mut_vm
-    //baml:may_yield
     function filter<E>(self, predicate: (T) -> bool throws E) -> T[] throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let out: T[] = [];
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            let x = items[i];
+            if (predicate(x)) {
+                out.push(x);
+            }
+            i += 1;
+        }
+        out
     }
 
     /// Returns the non-null results of `fn` — mapping and filtering in one
@@ -201,8 +249,14 @@ class Array<T> {
     /// let reversed = arr.reverse();
     /// assert.equal(reversed, [3, 2, 1]);
     /// ```
+    //baml:trust_me_bro
     function reverse(self) -> T[] throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_reverse(copy _1);
+                return;
+            }
+        `
     }
 
     // `sort()` is no longer a method of `Array<T>`: it is provided by the
@@ -235,11 +289,62 @@ class Array<T> {
     /// ```baml
     /// xs.sort_by((a: int, b: int) -> baml.ops.Ordering throws never { a.cmp(b) })
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:mut_self
     function sort_by<E>(self, compare: (T, T) -> root.ops.Ordering throws E) -> T[] throws E {
-        $rust_function
+        let n = self.length();
+        if (n <= 1) {
+            return self;
+        }
+        let source = self.slice(0, n);
+        let merged: T[] = [];
+        let width = 1;
+        while (width < n) {
+            let run_start = 0;
+            while (run_start < n) {
+                let middle = run_start + width;
+                if (middle > n) {
+                    middle = n;
+                }
+                let run_end = middle + width;
+                if (run_end > n) {
+                    run_end = n;
+                }
+                let left = run_start;
+                let right = middle;
+                while (left < middle && right < run_end) {
+                    match (compare(source[left], source[right])) {
+                        root.ops.Ordering.Greater => {
+                            merged.push(source[right]);
+                            right += 1;
+                        },
+                        _ => {
+                            merged.push(source[left]);
+                            left += 1;
+                        },
+                    }
+                }
+                while (left < middle) {
+                    merged.push(source[left]);
+                    left += 1;
+                }
+                while (right < run_end) {
+                    merged.push(source[right]);
+                    right += 1;
+                }
+                run_start = run_end;
+            }
+            let tmp = source;
+            source = merged;
+            merged = tmp;
+            merged.clear();
+            width *= 2;
+        }
+        self.clear();
+        let i = 0;
+        while (i < n) {
+            self.push(source[i]);
+            i += 1;
+        }
+        self
     }
 
     /// Sorts the array in place by a key, then returns `self` — the same array
@@ -257,51 +362,27 @@ class Array<T> {
     ///
     /// The key type must implement `baml.ops.Compare`, whose ordering is total
     /// and `throws never`, so the only error is the key callback's own `E`.
-    //baml:mut_self
-    function sort_by_key<U extends root.ops.Compare, E>(
-        self,
-        key: (T) -> U throws E,
-    ) -> T[] throws E {
+    function sort_by_key<U extends root.ops.Compare, E>(self, key: (T) -> U throws E) -> T[]
+        throws E
+    {
         let n = self.length();
         if (n <= 1) {
             return self;
         }
         let items = self.slice(0, n);
-        // Compute each key exactly once, left to right.
-        let keys: U[] = [];
-        for (let x in items) {
-            keys.push(key(x));
+        // Keep each computed key with its element, including nullable elements.
+        let decorated: (U, T)[] = [];
+        for (let item in items) {
+            decorated.push((key(item), item));
         }
-        // Stably sort the positions `[0, n)` by their keys. `sort_by` is stable, so
-        // equal keys keep their original relative order with no explicit tie-break.
-        let order: int[] = [];
-        let p = 0;
-        while (p < n) {
-            order.push(p);
-            p += 1;
-        }
-        order.sort_by((i: int, j: int) -> root.ops.Ordering throws never {
-            match (keys.at(i)) {
-                null => root.ops.Ordering.Equal,
-                let ki: U => match (keys.at(j)) {
-                    null => root.ops.Ordering.Equal,
-                    let kj: U => ki.cmp(kj),
-                },
-            }
+        // `sort_by` is stable: equal keys retain their original element order.
+        decorated.sort_by((a: (U, T), b: (U, T)) -> root.ops.Ordering throws never {
+            a.0.cmp(b.0)
         });
-        // Materialize the reordered elements, then write them back in place.
-        let sorted: T[] = [];
-        for (let i in order) {
-            match (items.at(i)) {
-                null => {},
-                let item: T => {
-                    sorted.push(item);
-                },
-            }
-        }
+        // Write back only after every key and comparison succeeds.
         self.clear();
-        for (let s in sorted) {
-            self.push(s);
+        for (let pair in decorated) {
+            self.push(pair.1);
         }
         return self;
     }
@@ -322,8 +403,14 @@ class Array<T> {
     /// [1, 2, 3].slice(-2, 3)     // [2, 3]
     /// [1, 2, 3].slice(2, 1)      // []
     /// ```
+    //baml:trust_me_bro
     function slice(self, start: int, end: int) -> T[] throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
     }
 
     /// Joins the elements into one string, separated by `separator`.
@@ -340,17 +427,17 @@ class Array<T> {
     /// [1, 2, 3].join(",")  // "1,2,3"
     /// [true, false, true].join("||")  // "true||false||true"
     /// ```
+    //baml:dispatches to_string
+    //baml:trust_me_bro
     function join(self, separator: string) -> string throws never {
-        match (self) {
-            [] => "",
-            [let first, ..let rest] => {
-                let joined = string.from(first);
-                for (let item in rest) {
-                    joined = joined + separator + string.from(item);
-                }
-                joined
-            },
-        }
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_join(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Applies `f` to each element and returns the results, in order.
@@ -365,10 +452,16 @@ class Array<T> {
     /// [1, 2, 3].map((x: int) -> int { x * 2 })                   // [2, 4, 6]
     /// ["a", "bb", "ccc"].map((x: string) -> int { x.length() })  // [1, 2, 3]
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function map<U, E>(self, f: (T) -> U throws E) -> U[] throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let out: U[] = [];
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            out.push(f(items[i]));
+            i += 1;
+        }
+        out
     }
 
     // ─── Predicate scans (callback-driven) ────────────────────────────────────
@@ -386,10 +479,17 @@ class Array<T> {
     /// [1, 2, 3].some((x: int) -> bool { x > 2 })   // true
     /// [].some((x: int) -> bool { true })           // false
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function some<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (predicate(items[i])) {
+                return true;
+            }
+            i += 1;
+        }
+        false
     }
 
     /// Returns `true` if `predicate` returns true for *every* element.
@@ -404,10 +504,17 @@ class Array<T> {
     /// [2, 4, 6].every((x: int) -> bool { x % 2 == 0 })   // true
     /// [].every((x: int) -> bool { false })               // true
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function every<E>(self, predicate: (T) -> bool throws E) -> bool throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (!predicate(items[i])) {
+                return false;
+            }
+            i += 1;
+        }
+        true
     }
 
     /// Returns the first element matching `predicate`, or `null` if none does.
@@ -421,10 +528,18 @@ class Array<T> {
     /// [1, 2, 3, 4].find((x: int) -> bool { x > 2 })   // 3
     /// [1, 2, 3].find((x: int) -> bool { x > 9 })      // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function find<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            let x = items[i];
+            if (predicate(x)) {
+                return x;
+            }
+            i += 1;
+        }
+        null
     }
 
     /// Returns the index of the first element matching `predicate`, or `null`
@@ -438,10 +553,17 @@ class Array<T> {
     /// [1, 2, 3, 4].find_index((x: int) -> bool { x > 2 })   // 2
     /// [1, 2].find_index((x: int) -> bool { x > 9 })         // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function find_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            if (predicate(items[i])) {
+                return i;
+            }
+            i += 1;
+        }
+        null
     }
 
     /// Returns the *last* element matching `predicate`, or `null` if none does.
@@ -454,10 +576,17 @@ class Array<T> {
     /// [1, 2, 3, 4].find_last((x: int) -> bool { x > 1 })   // 4
     /// [1, 2, 3].find_last((x: int) -> bool { x > 9 })      // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function find_last<E>(self, predicate: (T) -> bool throws E) -> T? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let i = items.length() - 1;
+        while (i >= 0) {
+            let x = items[i];
+            if (predicate(x)) {
+                return x;
+            }
+            i -= 1;
+        }
+        null
     }
 
     /// Returns the index of the *last* element matching `predicate`, or `null`
@@ -470,61 +599,55 @@ class Array<T> {
     /// ```baml
     /// [1, 2, 1, 2].find_last_index((x: int) -> bool { x == 1 })   // 2
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function find_last_index<E>(self, predicate: (T) -> bool throws E) -> int? throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let i = items.length() - 1;
+        while (i >= 0) {
+            if (predicate(items[i])) {
+                return i;
+            }
+            i -= 1;
+        }
+        null
     }
 
     /// Returns `true` if the array contains an element equal to `item`. Scans
     /// left to right, stopping at the first match; `O(n)`.
     ///
-    /// Equality here is a fixed built-in test, *not* the `==` operator. `int`,
-    /// `bool` and `null` compare by value; `float` by IEEE equality, so a `NaN`
-    /// element never matches and `0.0` matches `-0.0`; `string` and
-    /// `uint8array` by content; enum variants by variant identity. Everything
-    /// else — `bigint`, arrays, maps, class instances, `type` values — compares
-    /// by *reference*, so a structurally identical but separately constructed
-    /// value is not found. For `==`'s deep, override-aware comparison, spell it
-    /// out: `self.some((x: T) -> bool { x == item })`.
-    ///
-    /// JavaScript's
-    /// [`includes`](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array/includes)
-    /// matches `NaN` against itself; this does not.
     ///
     /// # Examples
     /// ```baml
-    /// [1, 2, 3].includes(2)     // true
-    /// ["a", "b"].includes("b")  // true
-    /// [[1]].includes([1])       // false — by reference, though [1] == [1]
     /// ```
-    //baml:vm
     function includes(self, item: T) -> bool throws never {
-        $rust_function
+        for (let element in self) {
+            if (element == item) {
+                return true;
+            }
+        }
+        false
     }
 
     /// Returns the index of the first element equal to `item`, or `null` if
     /// there is none. `O(n)`.
     ///
-    /// Equality is the built-in test described on `includes` — notably *not*
-    /// the `==` operator for `bigint` or for container and class-instance
-    /// elements. JavaScript's `indexOf`, but a miss is `null` rather than `-1`.
     ///
     /// # Examples
     /// ```baml
     /// [10, 20, 30].index_of(20)   // 1
     /// [10, 20].index_of(99)       // null
     /// ```
-    //baml:vm
     function index_of(self, item: T) -> int? throws never {
-        $rust_function
+        for (let (let index, let element) in self.enumerate()) {
+            if (element == item) {
+                return index;
+            }
+        }
+        null
     }
 
     /// Returns the index of the last element equal to `item`, or `null` if
     /// there is none.
     ///
-    /// Equality is the built-in test described on `includes`. Scans right to
-    /// left, so it stops early on a match near the end but is `O(n)` in the
     /// worst case.
     ///
     /// # Examples
@@ -532,9 +655,15 @@ class Array<T> {
     /// [10, 20, 10].last_index_of(10)   // 2
     /// [10, 20].last_index_of(99)       // null
     /// ```
-    //baml:vm
     function last_index_of(self, item: T) -> int? throws never {
-        $rust_function
+        let index = self.length() - 1;
+        while (index >= 0) {
+            if (index < self.length() && self[index] == item) {
+                return index;
+            }
+            index -= 1;
+        }
+        null
     }
 
     /// Folds the array into a single value, starting from `initial`.
@@ -552,10 +681,16 @@ class Array<T> {
     /// [1, 2, 3, 4].reduce((acc: int, x: int) -> int { acc + x }, 0)   // 10
     /// [].reduce((acc: int, x: int) -> int { acc + x }, 42)            // 42
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function reduce<A, E>(self, reducer: (A, T) -> A throws E, initial: A) -> A throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let n = items.length();
+        let acc = initial;
+        let i = 0;
+        while (i < n) {
+            acc = reducer(acc, items[i]);
+            i += 1;
+        }
+        acc
     }
 
     /// Maps each element to an array via `f`, then concatenates the results —
@@ -571,10 +706,22 @@ class Array<T> {
     ///   // [1, 10, 2, 20, 3, 30]
     /// [1, 2].flat_map((x: int) -> int[] { [] })   // []
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
     function flat_map<U, E>(self, f: (T) -> U[] throws E) -> U[] throws E {
-        $rust_function
+        let items = self.slice(0, self.length());
+        let out: U[] = [];
+        let n = items.length();
+        let i = 0;
+        while (i < n) {
+            let sub = f(items[i]);
+            let m = sub.length();
+            let j = 0;
+            while (j < m) {
+                out.push(sub[j]);
+                j += 1;
+            }
+            i += 1;
+        }
+        out
     }
 
     /// Removes every element, leaving `length() == 0`.
@@ -582,9 +729,14 @@ class Array<T> {
     /// The array object is emptied, not replaced, so every other reference to
     /// it observes the empty array too. Rebind to a fresh `[]` to leave the
     /// original alone.
-    //baml:mut_self
+    //baml:trust_me_bro
     function clear(self) -> null throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.array_clear(copy _1);
+                return;
+            }
+        `
     }
 
     /// Removes and returns the first element, or `null` if the array is empty.
@@ -600,9 +752,8 @@ class Array<T> {
     /// xs              // [2, 3]
     /// [].shift()      // null
     /// ```
-    //baml:mut_self
     function shift(self) -> T? throws never {
-        $rust_function
+        self.remove_at(0)
     }
 
     /// Inserts `item` at the front of the array and returns the new length.
@@ -616,9 +767,10 @@ class Array<T> {
     /// xs.unshift(1)   // 3   (new length)
     /// xs              // [1, 2, 3]
     /// ```
-    //baml:mut_self
     function unshift(self, item: T) -> int throws never {
-        $rust_function
+        self.insert(item, 0) catch (e) {
+            _ => self.length(),
+        }
     }
 
     /// Inserts `item` at index `idx` and returns the new length. `O(n)`, since
@@ -641,9 +793,16 @@ class Array<T> {
     /// xs.insert(9, -1)       // 5   inserts before the last; xs is now [1, 2, 3, 9, 4]
     /// xs.insert(0, 100)      // throws — idx beyond length
     /// ```
-    //baml:mut_self
+    //baml:trust_me_bro
     function insert(self, item: T, idx: int) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_insert(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Replaces the elements at `[start, start + count)` with the contents of
@@ -675,14 +834,18 @@ class Array<T> {
     /// xs.splice(-1, 1, [])         // removes the last element: [-1, 0, 9, 9, 9, 3]
     /// xs.splice(99, 0, [])         // throws — start out of range
     /// ```
-    //baml:mut_self
-    function splice(
-        self,
-        start: int,
-        count: int,
-        replace: T[],
-    ) -> null throws root.errors.InvalidArgument {
-        $rust_function
+    //baml:trust_me_bro
+    function splice(self, start: int, count: int, replace: T[]) -> null
+        throws root.errors.InvalidArgument
+    {
+        `
+            bb0: {
+                _0 = do_not_use_heap_call array_splice(copy _1, copy _2, copy _3, copy _4) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 }
 
@@ -711,40 +874,110 @@ class Array<T> {
 /// When `V` is nullable, a `null` returned by `get`, `set` or `delete` is
 /// ambiguous between "no such key" and "the key's value is `null`". `has` is
 /// the way to tell the two apart.
-class Map<K extends root.Hash & root.ops.Equals, V> {
+class Map<K, V> {
     /// Returns the number of entries. `O(1)`.
+    //baml:trust_me_bro
     function length(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = len(_1);
+                return;
+            }
+        `
     }
 
     /// Returns `true` if the map contains an entry for `key`. `O(1)`.
     ///
     /// Prefer this to `get(key) != null`: a key mapped to `null` is present,
     /// but `get` cannot say so.
-    //baml:mut_vm
-    //baml:may_yield
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function has(self, key: K) -> bool throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_has(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
-    /// Returns the keys, in insertion order.
-    ///
-    /// The array is a snapshot, not a live view: later `set` and `delete` calls
-    /// do not change it, and mutating it does not change the map. Iterating it
-    /// while mutating the map is therefore safe.
-    //baml:mut_vm
-    function keys(self) -> K[] throws never {
-        $rust_function
+    /// Lazily yields keys in insertion order. The map is read as the iterator
+    /// advances; call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function keys(self) -> root.iter.Iterator<Item = K, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> K throws never {
+            pair.0
+        })
     }
 
-    /// Returns the values, in the same order as `keys()` — so `keys()[i]` maps
-    /// to `values()[i]`.
+    /// Lazily yields values in insertion order, sharing reference values with
+    /// the map. Call `collect()` to capture an array. The caller must prevent
+    /// writes to the map during iteration, including writes from other tasks.
+    function values(self) -> root.iter.Iterator<Item = V, Error = never> throws never {
+        self.entries().map((pair: (K, V)) -> V throws never {
+            pair.1
+        })
+    }
+
+    /// (internal) Returns every key and every value in one step, each in
+    /// insertion order: the key at an index is the key of the value there.
     ///
-    /// The array is a snapshot, but the values are not copied: a reference type
-    /// is shared with the map, so mutating a value obtained here also mutates
-    /// the one the map holds.
-    function values(self) -> V[] throws never {
-        $rust_function
+    /// The compiler copies the operand of a map spread (`{ ...m }`) from this
+    /// snapshot. One read under the map's lock means the copied entries are
+    /// one state of the map: reading `keys()` and then `values()` would let
+    /// another task change the map between the two reads, and pair a key with
+    /// a value it never had. The values are not copied: a reference type is
+    /// shared with the map.
+    //baml:trust_me_bro
+    function _entries(self) -> (K[], V[]) throws never {
+        `
+            bb0: {
+                _0 = heap.map_entries(copy _1);
+                return;
+            }
+        `
+    }
+
+    /// Lazily yields `(key, value)` pairs in insertion order. Each pair is read
+    /// when the iterator advances; creating the iterator does not copy entries.
+    /// Call `collect()` to capture an array. The caller must prevent writes to
+    /// the map during iteration, including writes from other tasks.
+    function entries(self) -> root.iter.Iterator<Item = (K, V), Error = never> throws never {
+        self.iter()
+    }
+
+    /// (internal) Reads one insertion-ordered pair, or `null` past the end.
+    /// The pair's declared slot types and reference sharing are preserved.
+    //baml:trust_me_bro
+    function _entry_at(self, index: int) -> (K, V)? throws never {
+        `
+            bb0: {
+                _0 = heap.map_entry_at(copy _1, copy _2);
+                return;
+            }
+        `
+    }
+
+    /// Builds a map from pairs in source order. A repeated key replaces its
+    /// value while keeping its first insertion position. Source errors propagate.
+    function from_entries<E>(entries: root.iter.Iterable<Item = (K, V), Error = E>) -> map<K, V>
+        throws E
+    {
+        let result: map<K, V> = {};
+        let iterator = entries.iter();
+        while (true) {
+            match (iterator.next()) {
+                root.iter.Done => {
+                    break;
+                },
+                let pair: (K, V) => {
+                    result.set(pair.0, pair.1);
+                },
+            }
+        }
+        result
     }
 
     /// Inserts or replaces the entry for `key` and returns the previous value,
@@ -760,11 +993,17 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.set("a", 1)         // null  (was absent)
     /// m.set("a", 2)         // 1     (returns the old value)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:mut_self
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function set(self, key: K, value: V) -> V? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_set(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Returns the value for `key`, or `null` if the key is absent. `O(1)`.
@@ -778,17 +1017,31 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get("a")     // 1
     /// m.get("b")     // null
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function get(self, key: K) -> V? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_get(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Reads `key`, raising `baml.panics.MapKeyNotFound` if it is absent.
-    //baml:mut_vm
-    //baml:may_yield
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function index(self, key: K) -> V throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_index(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Removes the entry for `key` and returns its value, or `null` if the key
@@ -805,11 +1058,17 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.delete("a")     // 1
     /// m.delete("a")     // null  (already gone)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:mut_self
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function delete(self, key: K) -> V? throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_delete(copy _1, copy _2) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Returns the value for `key`, inserting `default` first if the key was
@@ -829,11 +1088,17 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// m.get_or_insert("k", 10)   // 10  (inserted)
     /// m.get_or_insert("k", 99)   // 10  (existing — `99` ignored)
     /// ```
-    //baml:mut_vm
-    //baml:may_yield
-    //baml:mut_self
+    //baml:dispatches hash eq
+    //baml:trust_me_bro
     function get_or_insert(self, key: K, default: V) -> V throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call map_get_or_insert(copy _1, copy _2, copy _3) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Removes every entry, leaving `length() == 0`.
@@ -841,9 +1106,14 @@ class Map<K extends root.Hash & root.ops.Equals, V> {
     /// The map object is emptied, not replaced, so every other reference to it
     /// observes the empty map too. Rebind to a fresh `{}` to leave the original
     /// alone.
-    //baml:mut_self
+    //baml:trust_me_bro
     function clear(self) -> null throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.map_clear(copy _1);
+                return;
+            }
+        `
     }
 }
 
@@ -862,59 +1132,59 @@ interface Summable {
     /// Adds every element left to right, starting from the additive identity,
     /// so an empty collection sums to that identity.
     ///
-    /// `throws never` does not make summation total: an implementation over a
-    /// bounded integer type overflows the same way repeated `+` does, and
-    /// overflow is a panic rather than an error. See each implementation for
-    /// its range behaviour.
+    /// An implementation over a bounded integer type overflows the same way
+    /// repeated `+` does (`int` wraps). See each implementation for its range
+    /// behaviour.
     function sum(self) -> Self.Sum throws never;
 }
 
-implements Summable for int[] {
-  type Sum = int
+implement Summable for int[] {
+    type Sum = int;
 
-  /// Adds every element left to right starting from `0`, so an empty array
-  /// sums to `0`.
-  ///
-  /// The running total is range-checked at every step, exactly as repeated `+`
-  /// is, so a partial sum that leaves the `int` range panics even when the
-  /// final total would have landed back inside it. Fold with a `bigint`
-  /// accumulator, or map to `float`, when the intermediate values can grow past
-  /// `int`.
-  ///
-  /// # Panics
-  /// - `baml.panics.IntegerOverflow` when a running total leaves the `int`
-  ///   range.
-  ///
-  /// # Examples
-  /// ```baml
-  /// [1, 2, 3].sum()   // 6
-  /// [].sum()          // 0
-  /// ```
-  function sum(self) -> int throws never {
-    root._sum_int(self)
-  }
+    /// Adds every element left to right starting from `0`, so an empty array
+    /// sums to `0`.
+    ///
+    /// The total wraps exactly as repeated `+` does. Fold with a `bigint`
+    /// accumulator, or map to `float`, when the values can grow past `int`.
+    ///
+    /// # Examples
+    /// ```baml
+    /// [1, 2, 3].sum()   // 6
+    /// [].sum()          // 0
+    /// ```
+    function sum(self) -> int throws never {
+        let total = 0;
+        for (let x in self) {
+            total += x;
+        }
+        total
+    }
 }
 
-implements Summable for float[] {
-  type Sum = float
+implement Summable for float[] {
+    type Sum = float;
 
-  /// Adds every element left to right starting from `0.0`, so an empty array
-  /// sums to `0.0`.
-  ///
-  /// Plain sequential IEEE 754 addition with no compensation: the result
-  /// depends on the element order, and a `NaN` or infinity anywhere in the
-  /// array propagates to the total. Unlike `int[].sum()` there is no range to
-  /// leave — a total too large to represent becomes an infinity rather than
-  /// panicking.
-  ///
-  /// # Examples
-  /// ```baml
-  /// [1.0, 2.0, 3.0].sum()   // 6.0
-  /// [].sum()                // 0.0
-  /// ```
-  function sum(self) -> float throws never {
-    root._sum_float(self)
-  }
+    /// Adds every element left to right starting from `0.0`, so an empty array
+    /// sums to `0.0`.
+    ///
+    /// Plain sequential IEEE 754 addition with no compensation: the result
+    /// depends on the element order, and a `NaN` or infinity anywhere in the
+    /// array propagates to the total. Unlike `int[].sum()` there is no range to
+    /// leave — a total too large to represent becomes an infinity rather than
+    /// panicking.
+    ///
+    /// # Examples
+    /// ```baml
+    /// [1.0, 2.0, 3.0].sum()   // 6.0
+    /// [].sum()                // 0.0
+    /// ```
+    function sum(self) -> float throws never {
+        let total = 0.0;
+        for (let x in self) {
+            total += x;
+        }
+        total
+    }
 }
 
 /// Statistical reductions for `float[]`.
@@ -940,7 +1210,7 @@ interface FloatStats {
     function median(self) -> float throws root.errors.InvalidArgument;
 }
 
-implements FloatStats for float[] {
+implement FloatStats for float[] {
     /// Returns the arithmetic mean (average) of `self`.
     ///
     /// Computed as `self.sum() / self.length()` — one sequential IEEE 754 pass
@@ -959,7 +1229,9 @@ implements FloatStats for float[] {
     /// ```
     function mean(self) -> float throws root.errors.InvalidArgument {
         if (self.length() == 0) {
-            throw root.errors.InvalidArgument { message: "float[].mean: cannot take the mean of an empty array" };
+            throw root.errors.InvalidArgument {
+                message: "float[].mean: cannot take the mean of an empty array",
+            };
         }
         Summable.sum(self) / self.length()
     }
@@ -984,43 +1256,29 @@ implements FloatStats for float[] {
     /// [].median()                     // throws InvalidArgument
     /// ```
     function median(self) -> float throws root.errors.InvalidArgument {
-        root._median_float(self)
+        let n = self.length();
+        if (n == 0) {
+            throw root.errors.InvalidArgument {
+                message: "float[].median: cannot take the median of an empty array",
+            };
+        }
+        let sorted = self.slice(0, n);
+        sorted.sort_by((a: float, b: float) -> root.ops.Ordering throws never {
+            a.cmp(b)
+        });
+        let mid = n / 2;
+        if (n % 2 == 1) {
+            return sorted[mid];
+        }
+        let a = sorted[mid - 1];
+        let b = sorted[mid];
+        if (a.is_infinite() || b.is_infinite() || a.is_nan() || b.is_nan()) {
+            return (a + b) / 2.0;
+        }
+        if (a.abs() < 1e300 && b.abs() < 1e300) {
+            (a + b) / 2.0
+        } else {
+            a / 2.0 + b / 2.0
+        }
     }
-}
-
-// ─── Native backings for the numeric-array reductions ─────────────────────────
-// Private helpers (leading `_`) that were formerly the public `baml.math.*`
-// aggregation builtins. The method forms above and `Summable.sum` are now the
-// only public surface; these are the thin native shims they delegate to.
-
-/// (internal) Native backing for `int[].sum()`; call that instead. Adds every
-/// element left to right starting from `0`, range-checking the running total at
-/// each step. The empty array sums to `0`.
-///
-/// # Panics
-/// - `baml.panics.IntegerOverflow` when a running total leaves the `int` range.
-//baml:fallible
-function _sum_int(values: int[]) -> int throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].sum()`; call that instead. Adds every
-/// element left to right starting from `0.0` with plain sequential IEEE 754
-/// addition; the empty array sums to `0.0`. Never fails — a total too large to
-/// represent becomes an infinity.
-//baml:vm
-function _sum_float(values: float[]) -> float throws never {
-    $rust_function
-}
-
-/// (internal) Native backing for `float[].median()`; call that instead. Sorts a
-/// *copy* of `values` by BAML's total float order and returns the middle element,
-/// or the mean of the two middle elements for an even count, leaving `values`
-/// untouched.
-///
-/// # Throws
-/// - `baml.errors.InvalidArgument` when `values` is empty.
-//baml:vm
-function _median_float(values: float[]) -> float throws root.errors.InvalidArgument {
-    $rust_function
 }

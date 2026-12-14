@@ -171,7 +171,7 @@ function pt_media_string_interp_fn() -> string {
 test "ordinary_string_interpolation_keeps_media_tostring_behavior" {
     assert.equal(
         pt_media_string_interp_fn(),
-        "Image Image { _data: <rust_data> }"
+        "Image Image"
     )
 }
 
@@ -345,7 +345,7 @@ test "prompt_interpolates_ctx_output_format_options" {
     assert.contains(pt_output_format_prefix_fn(), "age")
 }
 
-// Regression: a method io-sysop (`$rust_io_function` instance method) called
+// Regression: a method io-sysop (async `rust function` instance method) called
 // with a LATER optional arg provided and an EARLIER one omitted. The call
 // plan's `param_index` is receiver-relative (self stripped), but the sys-op
 // default arena is indexed self-inclusive — so the omitted `prefix` read

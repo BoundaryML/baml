@@ -81,6 +81,7 @@ impl PatternOverlapEnv<'_> {
         AliasEquivCtx {
             aliases: self.aliases,
             lang: self.lang,
+            tuple_elements: crate::unify::TupleElements::StopAtDisjoint,
         }
     }
 }
@@ -228,8 +229,6 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         // `unknown` is the top type: it shares values with every inhabited type
         // (`never` was rejected before unification).
         (Ty::Unknown, _) | (_, Ty::Unknown) => Overlap::Yes,
-        // An opaque `$rust_type` could coincide with anything.
-        (Ty::RustType, _) | (_, Ty::RustType) => Overlap::Yes,
         // A residual projection could stand for any type (defensive mirror of the
         // `unify_into` arm, which normally decides these pairs before the meet).
         (Ty::AssociatedTypeProjection { .. }, _) | (_, Ty::AssociatedTypeProjection { .. }) => {
@@ -260,12 +259,12 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
         (Ty::Union(..), _) | (_, Ty::Union(..)) => Overlap::Unknown,
         // Every remaining pair is genuinely disjoint: distinct concrete constructors
         // denote disjoint value sets, same-constructor pairs already recursed inside
-        // `unify_into`, and a type variable outside `env.vars` is an opaque atom. No
         // total wildcard on the left so a new `Ty` variant must be classified here.
         (
             Ty::Class(..)
             | Ty::List(..)
             | Ty::Map { .. }
+            | Ty::Tuple(..)
             | Ty::Future(..)
             | Ty::Int
             | Ty::Bigint
@@ -274,7 +273,6 @@ fn pattern_atom_meet(pat: &Ty, member: &Ty, env: &PatternOverlapEnv<'_>) -> Over
             | Ty::Bool
             | Ty::Null
             | Ty::Uint8Array
-            | Ty::Media(..)
             | Ty::Literal(..)
             | Ty::Enum(..)
             | Ty::EnumVariant(..)

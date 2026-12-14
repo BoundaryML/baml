@@ -9,9 +9,8 @@ use bex_vm::{
 pub(crate) struct EngineTelemetry {
     pub(super) clock: btel_clock::ClockRuntime,
     pub(super) policies: Arc<TelemetryPolicies>,
-    /// Events of traced HTTP requests, queued by the IO side and written by
-    /// whichever VM thread runs the next sys-op. Holds raw header values:
-    /// never handed to anything but the IO side's `NetworkContext`.
+    /// Serialized heap-free native recording, with a VM-safe fallback queue.
+    /// Raw header/body values are sanitized and permission-filtered on record.
     pub(super) network: Arc<sys_types::network::NetworkQueue>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) runtime: Arc<btel_processor::TelemetryRuntime>,
@@ -24,6 +23,10 @@ pub(crate) struct EngineTelemetry {
     pub(super) process_exit: Option<Arc<btel_types::ProcessExitSlot>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) gc_function: std::sync::OnceLock<Option<btel_types::FunctionMetadata>>,
+    /// Where shutdown appends this engine's diagnostics row, when the host
+    /// asked for one at construction.
+    #[cfg(all(not(target_arch = "wasm32"), feature = "telemetry_diagnostics"))]
+    pub(super) diagnostics_file: Option<std::path::PathBuf>,
 }
 
 /// No producer or snapshot is acquired while the heap is parked. Keeping the
@@ -73,6 +76,8 @@ impl GcTelemetry {
                         lambda_path: None,
                         definition_key: None,
                         package_name: Some("baml".into()),
+                        compilation_unit_hash: None,
+                        build_id: None,
                         namespace: vec![],
                         argument_layout: None,
                         source_map: None,
@@ -84,26 +89,26 @@ impl GcTelemetry {
             return;
         };
 
-        let level = match stats.level {
-            bex_heap::CollectionLevel::Minor => "minor",
-            bex_heap::CollectionLevel::Major => "major",
-        };
         let mut patch = ContextPatch::default();
+        // Every collection is a full one, which promotes each survivor
+        // straight to the survivor space. The level and promotion keys stay,
+        // with what a full collection always reports, so recorded telemetry
+        // keeps one schema.
         for (key, value) in [
-            ("collection_level", ContextValue::String(level.into())),
+            ("collection_level", ContextValue::String("major".into())),
             ("trigger", ContextValue::String(reason.into())),
         ] {
             patch.metadata.insert(key.into(), Some(value));
         }
         // These are slots, including unused TLAB reservations, not object deaths.
         for (key, count) in [
-            ("live_slots", Some(stats.live_count)),
-            ("reclaimed_slots", Some(stats.collected_count)),
-            ("promoted_to_gen1", Some(stats.promoted_to_gen1)),
-            ("promoted_to_gen2", Some(stats.promoted_to_gen2)),
+            ("live_slots", stats.live_count),
+            ("reclaimed_slots", stats.collected_count),
+            ("promoted_to_gen1", 0),
+            ("promoted_to_gen2", stats.live_count),
             ("live_payload_bytes", stats.live_payload_bytes),
         ] {
-            if let Some(value) = count.and_then(|count| i64::try_from(count).ok()) {
+            if let Ok(value) = i64::try_from(count) {
                 patch
                     .metadata
                     .insert(key.into(), Some(ContextValue::Int(value)));
@@ -124,6 +129,90 @@ impl Drop for GcTelemetry {
     }
 }
 impl EngineTelemetry {
+    #[cfg(not(target_arch = "wasm32"))]
+    /// A heap-free recording producer makes native EOF/error visible even
+    /// while every BAML VM is idle. The queue serializes calls to this writer.
+    pub(super) fn start_network_recording(&self) {
+        use std::sync::Mutex;
+
+        use bex_vm::telemetry::{ClockInstant, InvocationOutcome, TelemetryId};
+        use sys_types::network::NetworkEventKind;
+        struct Writer {
+            state: Mutex<TelemetryState>,
+            used: std::sync::atomic::AtomicBool,
+        }
+        impl Writer {
+            fn record(&self, event: &sys_types::network::NetworkEvent) {
+                self.used.store(true, std::sync::atomic::Ordering::Relaxed);
+                let mut state = self
+                    .state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _scope = state.host_recording_scope();
+                let Some(span) = TelemetryId::from_raw(event.span) else {
+                    return;
+                };
+                let at = ClockInstant::from_ticks(event.at_ticks);
+                match &event.kind {
+                    NetworkEventKind::Complete { error } => {
+                        state.complete_network_io(span, at, error.as_ref());
+                    }
+                    NetworkEventKind::Cancelled => {
+                        // SAFETY: owned cancellation contains no VM values.
+                        unsafe {
+                            state.close_network_span(
+                                span,
+                                at,
+                                InvocationOutcome::Cancelled,
+                                None,
+                                &[],
+                            );
+                        }
+                    }
+                    kind => {
+                        state.network_event(span, at, kind);
+                        if *kind == NetworkEventKind::Drop {
+                            // SAFETY: owned network metadata contains no VM values.
+                            unsafe {
+                                state.close_network_span(
+                                    span,
+                                    at,
+                                    InvocationOutcome::Cancelled,
+                                    None,
+                                    &[],
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        impl Drop for Writer {
+            fn drop(&mut self) {
+                let state = self
+                    .state
+                    .get_mut()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _scope = state.host_recording_scope();
+                if self.used.load(std::sync::atomic::Ordering::Relaxed) {
+                    state.complete_thread(InvocationOutcome::Ok);
+                } else {
+                    state.abandon_host();
+                }
+            }
+        }
+        let Some(mut state) = Self::new_root(Some(self)) else {
+            return;
+        };
+        state.name_root_thread("baml.http.response_readers");
+        let writer = Writer {
+            state: Mutex::new(state),
+            used: std::sync::atomic::AtomicBool::new(false),
+        };
+        self.network
+            .set_recorder(Arc::new(move |event| writer.record(&event)));
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn result(&self) -> Option<Result<(), btel_processor::RuntimeError>> {
         let processing = self.runtime.result();

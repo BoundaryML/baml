@@ -211,7 +211,10 @@ function noun_thresholds() -> bool {
         let cl = typesafeai.Client.new(api_key = "test-key", base_url = mock.base_url());
         let result = ai.Agent.new(client = cl).run(Urgent@spec("Production is down."));
         assert.is_true(result.value);
-        let usage = ai.events.usage_for(result.usage, ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" });
+        let usage = ai.events.usage_for(
+            result.usage,
+            ai.events.ModelKey { provider: "typesafeai", model: "jev-latest" },
+        );
         assert.equal(usage?.input_tokens, 142);
         assert.equal(usage?.output_tokens, 9);
         let sent = mock.last_request();
@@ -332,6 +335,40 @@ test "client constructor keeps explicit credentials and endpoint overrides" {
     assert.equal(cl.render(input(bool.type())).url, "http://localhost:1234/systemone")
 }
 
+test "long_context and headers appear in the rendered request" {
+    let request = typesafeai.Client
+        .new(long_context = true, headers = { "X-Trace": "abc", "Authorization": "Bearer proxy" })
+        .render(input(bool.type()));
+    assert.equal(request.headers.get("typesafe-danger-zone-long-context"), "true");
+    assert.equal(request.headers.get("x-trace"), "abc");
+    assert.equal(request.headers.get("authorization"), "Bearer proxy");
+    let plain = typesafeai.Client.new().render(input(bool.type()));
+    assert.equal(plain.headers.get("typesafe-danger-zone-long-context"), null)
+}
+
+function sends_long_context() -> bool {
+    root.llm_mock.mock_json_serve([root.llm_mock.MockResponse.ok(noul_body(0.9))], (
+        mock: root.llm_mock.MockJsonServer,
+    ) -> {
+        let cl = typesafeai.Client.new(
+            api_key = "test-key",
+            base_url = mock.base_url(),
+            long_context = true,
+            headers = { "authorization": "Bearer proxy", "content-type": "application/json; charset=utf-8" },
+        );
+        assert.is_true(ai.Agent.new(client = cl).run(Urgent@spec("Production is down.")).value);
+        let sent = mock.last_request();
+        assert.equal(sent.header("typesafe-danger-zone-long-context"), "true");
+        assert.equal(sent.header("authorization"), "Bearer proxy");
+        assert.equal(sent.header("content-type"), "application/json; charset=utf-8");
+        true
+    })
+}
+
+test "long_context header is sent and user headers override defaults" {
+    assert.is_true(sends_long_context())
+}
+
 test "int literal union" {
     assert.equal(literal_decode(reflect.Type.of<1 | 2 | 3>(), "2"), 2)
 }
@@ -375,7 +412,8 @@ test "false and raw string choice keys" {
 
 class ExactChoice {
     // The enum's wire key is "tech"; the literal's is "Technical".
-    // JSON serializes both values as "Technical", losing their identity.
+    // JSON serializes both values as "Technical", so assembling the class
+    // through JSON would lose which one was chosen.
     route: Team | "Technical" @description("Choose a team or the literal label"),
 }
 
@@ -396,11 +434,13 @@ function exact_class_choice(key: string) -> Team | "Technical" {
     })
 }
 
-test "class JSON reconstruction currently resolves ambiguous strings to enums" {
-    assert.equal(exact_class_choice("tech"), Team.Technical);
-    // TODO(json): preserve the selected literal when it shares an enum's JSON representation.
-    // Both choices currently roundtrip through the same JSON string.
-    assert.equal(exact_class_choice("Technical"), Team.Technical)
+test "class assembly keeps a chosen enum apart from an equal string literal" {
+    let literal: unknown = exact_class_choice("Technical");
+    assert.is_true(literal is string);
+    assert.equal(literal, "Technical");
+    let chosen: unknown = exact_class_choice("tech");
+    assert.is_true(chosen is Team);
+    assert.equal(chosen, Team.Technical)
 }
 
 function MediaInput(media: image | audio | video | pdf) -> bool {
@@ -529,7 +569,7 @@ function nested_report() -> bool {
         assert.equal(report.agent.angry, false);
         assert.equal(report.mood, "angry");
         let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
-        assert.equal(questions.keys().length(), 6);
+        assert.equal(questions.length(), 6);
         let customer = baml.json.path<string>(questions.get("customer.angry"), ".instructions");
         assert.contains(customer, "You are triaging support tickets.");
         assert.contains(customer, "the customer.angry: Is the customer angry?");
@@ -601,7 +641,7 @@ function bigint_class_choice(key: string) -> BigintChoice {
     })
 }
 
-test "bigint choices retain precision through nested generic class JSON reconstruction" {
+test "bigint choices retain precision through nested generic class assembly" {
     assert.equal(
         bigint_class_choice("123456789012345678901234567890"),
         123456789012345678901234567890n,
@@ -763,9 +803,7 @@ test "reject unoffered choice" {
 }
 
 test "reject missing choice" {
-    assert.is_true(
-        malformed(`{"answers":{"result":{"type":"choice"}}}`, ty = Team.type()),
-    )
+    assert.is_true(malformed(`{"answers":{"result":{"type":"choice"}}}`, ty = Team.type()))
 }
 
 function preview_metadata() -> bool {
@@ -805,7 +843,7 @@ function skipped_subset() -> bool {
         baml.json.parse(req.body),
         ".questions.result.criteria",
     );
-    choices.keys().length() == 2 && !choices.has("Hidden")
+    choices.length() == 2 && !choices.has("Hidden")
 }
 
 test "skip applies to enum variant subsets" {
@@ -824,7 +862,7 @@ function skipped_fields() -> bool {
         assert.equal(value.flag, null);
         assert.equal(value.media, null);
         let questions = baml.json.path<map<string, baml.json.json>>(mock.last_request().json(), ".questions");
-        assert.equal(questions.keys().length(), 1);
+        assert.equal(questions.length(), 1);
         assert.is_true(questions.has("route"));
         true
     })

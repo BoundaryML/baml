@@ -10,12 +10,14 @@
 //! row is written once, in key order.
 use std::{borrow::Cow, collections::BTreeMap};
 
-use btel_reader::{
-    evidence::{self, ArgumentNames},
-    source_map::SourceMap,
-    timing::EpochStatus,
+use btel_core::{
+    reader::{
+        evidence::{self, ArgumentNames},
+        source_map::SourceMap,
+        timing::EpochStatus,
+    },
+    recording::v2::{self as proto, function_definition::Resolution, span_event::Event},
 };
-use btel_recorder::proto::{self, function_definition::Resolution, span_event::Event};
 use prost::Message as _;
 use rusqlite::{Transaction, params};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -402,6 +404,8 @@ pub(super) struct Bulk {
     calls: Table<u64, CallRow>,
     /// Futures' names, first one wins; rare next to threads.
     thread_names: FxHashMap<u64, String>,
+    /// The error a thread's first completion carried; rare next to threads.
+    thread_errors: FxHashMap<u64, [u8; 16]>,
     /// Sysop count and ticks per call path.
     sysops: BTreeMap<u32, (u128, u128)>,
     /// The model usage a call's or thread's first completion carried, stored
@@ -662,7 +666,10 @@ impl Bulk {
                             match row.completion() {
                                 None => {
                                     row.complete(completed, outcome, done.panicked);
-                                    let usage = crate::usage::from_proto(&done.usage);
+                                    if let Some(error) = &done.error_cas_id {
+                                        self.thread_errors.insert(section.thread_id, cas_id(error));
+                                    }
+                                    let usage = crate::usage::from_wire(&done.usage);
                                     if !usage.is_empty() {
                                         self.usage.insert(section.thread_id, usage);
                                     }
@@ -832,7 +839,7 @@ impl Bulk {
         let completed_sequence = Some(saturating_sequence(sequence));
         // The first usage stored wins, as on the incremental path: a second
         // completion is a conflict.
-        let usage = crate::usage::from_proto(&done.usage);
+        let usage = crate::usage::from_wire(&done.usage);
         if !usage.is_empty() {
             self.usage.entry(done.id).or_insert(usage);
         }
@@ -1027,7 +1034,7 @@ impl Bulk {
                 let utc = epoch
                     .utc
                     .as_ref()
-                    .and_then(btel_reader::timing::UtcAnchor::from_wire);
+                    .and_then(btel_core::reader::timing::UtcAnchor::from_wire);
                 row.def = Some(EpochDef {
                     domain: epoch.domain_id,
                     source: epoch.source,
@@ -1316,7 +1323,11 @@ impl Bulk {
                 let node = match parent_node {
                     Some(None) => None,
                     parent => self.node_name(def.callee).map(|name| {
-                        crate::functions::node_hash(parent.flatten(), &name, i64::from(def.edge))
+                        btel_core::reader::profile::node_hash(
+                            parent.flatten(),
+                            &name,
+                            i64::from(def.edge),
+                        )
                     }),
                 };
                 nodes.insert(path, node);
@@ -1503,8 +1514,8 @@ impl Bulk {
             tx,
             "thread (rec, thread_id, defined, parent_id, spawn_call_path_id, started_ticks,
                epoch_id, announced, ran_ticks, completed_ticks, outcome, panicked, name,
-               completion_conflict, conflict, entry_call_path_id, usage)",
-            17,
+               completion_conflict, conflict, entry_call_path_id, usage, error_cas)",
+            18,
             &ids,
             |b, thread| {
                 let row = &self.threads[&thread];
@@ -1530,7 +1541,8 @@ impl Bulk {
                     self.usage
                         .get(&thread)
                         .and_then(|u| crate::usage::to_json(u)),
-                )
+                )?;
+                b.bind(self.thread_errors.get(&thread).map(<[u8; 16]>::as_slice))
             },
         )
     }

@@ -3,10 +3,27 @@ use std::path::Path;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 pub(crate) struct Boundary {
     pub project: Option<String>,
     pub api_url: Option<String>,
+    /// Builds sent to Boundary carry the package's source text (BEP-088).
+    #[serde(default = "enabled")]
+    pub upload_source: bool,
+}
+
+fn enabled() -> bool {
+    true
+}
+
+impl Default for Boundary {
+    fn default() -> Self {
+        Self {
+            project: None,
+            api_url: None,
+            upload_source: true,
+        }
+    }
 }
 impl Boundary {
     pub fn read(root: &Path) -> Result<Self> {
@@ -32,11 +49,11 @@ impl Boundary {
             .unwrap_or_else(|| Ok(Self::default()))
     }
     pub fn endpoint(&self) -> bcs_api::error::Result<bcs_api::Endpoint> {
-        bcs_api::Endpoint::with_default(self.api_url.as_deref())
+        bcs_api::endpoint(self.api_url.as_deref())
     }
 }
-pub(crate) fn login_endpoint() -> Result<bcs_api::Endpoint> {
-    let root =
-        crate::project_load::find_project_root_from(None)?.unwrap_or(std::env::current_dir()?);
+pub(crate) fn login_endpoint(project_dir: Option<&Path>) -> Result<bcs_api::Endpoint> {
+    let root = crate::project_load::find_project_root_from(project_dir)?
+        .unwrap_or(std::env::current_dir()?);
     Ok(Boundary::read(&root)?.endpoint()?)
 }

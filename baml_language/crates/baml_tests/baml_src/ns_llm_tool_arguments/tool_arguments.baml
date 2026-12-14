@@ -60,10 +60,21 @@ function tool_arg_limit(q: string, limit: int = 10) -> string {
 }
 
 function tool_arg_open(n: int, extra: unknown) -> string {
-    let written = baml.json.to_string(extra) catch_all (e) {
+    let written = baml.json.stringify(extra) catch_all (e) {
         _ => "unserializable",
     };
     `${n}|${written.length()}`
+}
+
+function tool_arg_when(at: baml.time.Instant) -> string {
+    at.to_string()
+}
+
+function tool_arg_when_or_text(at: baml.time.Instant | string) -> string {
+    match (at) {
+        let instant: baml.time.Instant => `instant ${instant.to_string()}`,
+        let text: string => `string ${text}`,
+    }
 }
 
 /// The arguments as a provider hands them over: parsed JSON.
@@ -71,7 +82,7 @@ function tool_arg_from_model(text: string) -> map<string, unknown> {
     let parsed = baml.json.parse(text) catch (e) {
         _ => baml.sys.panic("the test arguments are JSON"),
     };
-    baml.json.from_json<map<string, unknown>>(parsed) catch (e) {
+    baml.json.to<map<string, unknown>>(parsed) catch (e) {
         _ => baml.sys.panic("the test arguments are an object"),
     }
 }
@@ -342,25 +353,33 @@ test "coerce throws for a type the parser cannot model" {
     assert.equal(tool_arg_coerce_unmodelled(), "ParseError,ParseError,ParseError,ParseError")
 }
 
-// So a tool with such a parameter fails as an `InvalidArgument` when a model
-// calls it, and does not panic.
+// A tool with such a parameter is rejected when it is built, before a model
+// is offered it: its schema has no JSON form, because the `@skip` field has no
+// empty value to hold.
 
 function tool_arg_skips_image(item: ToolArgSkipsImage) -> string {
     item.label
 }
 
-test "an argument of a type the parser cannot model is an InvalidArgument, not a panic" {
-    assert.is_true(
-        tool_arg_model_call(tool_arg_skips_image, `{"item": {"label": "x"}}`)
-            .starts_with("InvalidArgument: invalid arguments for tool_arg_skips_image: "),
-    )
+function tool_arg_build_skips_image() -> string {
+    {
+        ai.tools.tool(tool_arg_skips_image);
+        "built"
+    } catch_all (e) {
+        let unsupported: baml.errors.Unsupported => unsupported.message,
+        _ => "another error",
+    }
+}
+
+test "a tool whose argument has no JSON form is rejected when it is built" {
+    assert.contains(tool_arg_build_skips_image(), "ToolArgSkipsImage.picture` is `@skip`")
 }
 
 // The parser's integer is wider than an `int`: a number that fits the one and
 // not the other does not align, and fails as any other mismatch does.
 
 function tool_arg_coerce_wide_int() -> string {
-    let sent = baml.json.parse("4611686018427387904") catch (e) {
+    let sent = baml.json.parse("9223372036854775808") catch (e) {
         _ => baml.sys.panic("the test value is JSON"),
     };
     let n = baml.sap.coerce<int>(sent) catch (e) {
@@ -374,7 +393,131 @@ function tool_arg_coerce_wide_int() -> string {
 test "an integer too wide for an int does not align" {
     assert.equal(tool_arg_coerce_wide_int(), "ParseError");
     assert.is_true(
-        tool_arg_model_call(tool_arg_limit, `{"q": "x", "limit": 4611686018427387904}`)
+        tool_arg_model_call(tool_arg_limit, `{"q": "x", "limit": 9223372036854775808}`)
             .starts_with("InvalidArgument: invalid arguments for tool_arg_limit: "),
+    )
+}
+
+// A union member with no JSON form is dropped, as the schema drops it: the
+// model is told `string`, and its answer is read back as one. An optional
+// field of such a type is only `null`.
+
+class ToolArgMaybeBytes {
+    label: string,
+    raw: uint8array?,
+}
+
+class ToolArgBytes {
+    raw: uint8array,
+}
+
+function tool_arg_coerce_bytes_or_text() -> string {
+    let sent: baml.json.json = "hello";
+    let aligned = baml.sap.coerce<uint8array | string>(sent) catch (e) {
+        baml.errors.ParseError => {
+            return "ParseError";
+        },
+    };
+    match (aligned) {
+        let text: string => text,
+        _ => "bytes",
+    }
+}
+
+function tool_arg_coerce_maybe_bytes() -> string {
+    let sent: baml.json.json = { "label": "photo", "raw": "AAEC" };
+    let aligned = baml.sap.coerce<ToolArgMaybeBytes>(sent) catch (e) {
+        baml.errors.ParseError => {
+            return "ParseError";
+        },
+    };
+    `${aligned.label}|${aligned.raw == null}`
+}
+
+function tool_arg_coerce_bytes_or_text_list() -> string {
+    let sent: baml.json.json = ["a", "b"];
+    let aligned = baml.sap.coerce<(uint8array | string)[]>(sent) catch (e) {
+        baml.errors.ParseError => {
+            return "ParseError";
+        },
+    };
+    let texts: string[] = [];
+    for (let item in aligned) {
+        match (item) {
+            let text: string => texts.push(text),
+            _ => texts.push("bytes"),
+        }
+    }
+    texts.join("+")
+}
+
+test "coerce drops a union member with no JSON form" {
+    assert.equal(tool_arg_coerce_bytes_or_text(), "hello");
+    assert.equal(tool_arg_coerce_bytes_or_text_list(), "a+b");
+    assert.is_true(
+        tool_arg_coerce_runtime_type(reflect.Type.of<(uint8array | string)[]>()) != "ParseError",
+    )
+}
+
+test "coerce reads an optional field with no JSON form as null" {
+    assert.equal(tool_arg_coerce_maybe_bytes(), "photo|true")
+}
+
+test "coerce still throws for a type with no JSON form at all" {
+    assert.equal(
+        [
+            tool_arg_coerce_runtime_type(reflect.Type.of<never>()),
+            tool_arg_coerce_runtime_type(ToolArgBytes.type()),
+            tool_arg_coerce_runtime_type(reflect.Type.of<uint8array[]>()),
+        ]
+            .join(","),
+        "ParseError,ParseError,ParseError",
+    )
+}
+
+function tool_arg_bytes_or_text(item: uint8array | string) -> string {
+    match (item) {
+        let text: string => `text:${text}`,
+        _ => "bytes",
+    }
+}
+
+test "a tool whose parameter has a member with no JSON form reads the rest" {
+    assert.equal(
+        tool_arg_model_call(tool_arg_bytes_or_text, `{"item": "hi"}`),
+        `"text:hi"`,
+    )
+}
+
+// `baml.time.Instant` implements `baml.FromLlmOutput` with a string shape: the
+// tool schema asks for a string, and the model's string becomes an `Instant`.
+function tool_arg_when_schema() -> string {
+    let schema = baml.json.from(ai.tools.tool(tool_arg_when).input_schema);
+    baml.json.path<string>(schema, ".properties.at.type")
+}
+
+test "an Instant argument is asked for as a string and read from the string" {
+    assert.equal(tool_arg_when_schema(), "string");
+    assert.equal(
+        tool_arg_model_call(tool_arg_when, `{"at": "2026-01-01T09:30:00+02:00"}`),
+        `"2026-01-01T07:30:00Z"`,
+    );
+    assert.contains(
+        tool_arg_model_call(tool_arg_when, `{"at": "next tuesday"}`),
+        "InvalidArgument: invalid arguments for tool_arg_when",
+    )
+}
+
+// A model's JSON for a parameter whose type holds a shaped type is read as
+// `baml.sap.parse` reads it, even when the JSON is already a value of the type:
+// the timestamp string is an `Instant`, not a `string`.
+test "a timestamp for an Instant or string parameter is an Instant, as sap reads it" {
+    assert.equal(
+        tool_arg_model_call(tool_arg_when_or_text, `{"at": "2026-01-01T00:00:00Z"}`),
+        `"instant 2026-01-01T00:00:00Z"`,
+    );
+    assert.equal(
+        tool_arg_model_call(tool_arg_when_or_text, `{"at": "next tuesday"}`),
+        `"string next tuesday"`,
     )
 }

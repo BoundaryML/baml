@@ -15,16 +15,16 @@
 //! reserve a placeholder slot per impl rule and per package, build the heap
 //! unsealed, fill each slot with its resolved pointers, then seal.
 
-use std::{
-    collections::HashMap,
-    sync::{Arc, RwLock},
+use std::sync::{
+    Arc, RwLock,
+    atomic::{AtomicU64, Ordering},
 };
 
 use baml_base::{LangItem, LangPackage};
-use baml_type::{MediaKind, Name};
-use bex_heap::{BexHeap, Generation};
+use baml_type::{ConcreteMediaKind, Name};
+use bex_heap::BexHeap;
 use bex_vm_types::{
-    HeapPtr, Object, ObjectIndex, TypeHead,
+    HeapPtr, Object, ObjectIndex, RootVisitor, TypeHead, Weak,
     types::{
         LocalName, MethodImpl, Package, PackageKind, ProgramImplRule, ProgramPackage,
         RuntimeImplRule,
@@ -32,20 +32,21 @@ use bex_vm_types::{
 };
 use indexmap::IndexMap;
 
-/// One anonymous-class witness in the dynamic dispatch table.
+/// The anonymous-class witnesses of one interface: each runtime class's
+/// rules, under the class.
 ///
-/// Both pointers are **weak**: the table never keeps a minted definition or its
-/// rule alive. `class` decides liveness (the witness dies with its class);
-/// `rule` is the heap `Object::ImplRule` the resolver borrows — the one
+/// Every pointer is **weak**: the table never keeps a minted definition or its
+/// rule alive. The class decides liveness (its witnesses die with it); a rule
+/// is the heap `Object::ImplRule` the resolver borrows — the one
 /// authoritative copy, so the collector's fixup of that object is what keeps
 /// the rule's own `interface_head`/`methods[].fqn` pointers current. The
 /// class keeps its rules alive itself, as the witnesses of its
 /// [`Owner::Anonymous`](bex_vm_types::types::Owner::Anonymous).
-#[derive(Clone, Copy, Debug)]
-pub struct DynRuleEntry {
-    pub class: HeapPtr,
-    pub rule: HeapPtr,
-}
+///
+/// Keyed by class because a witness's `for` pattern is exactly its class: a
+/// lookup for a receiver of class `C` needs `C`'s rules only, not every
+/// minted class's.
+type DynClassRules = IndexMap<Weak, Vec<Weak>>;
 
 /// Engine-local side tables for runtime-created nominal definitions.
 ///
@@ -55,19 +56,45 @@ pub struct DynRuleEntry {
 /// `impl_rules` map uses. It is a *findability* index only: the class holds
 /// its rules, nothing here is a GC root, and every entry is dropped the moment
 /// its class is collected.
+///
+/// The tables also own the engine's resolution generation. Every VM of the
+/// engine keeps its own cache of impl-resolver answers and drops it when this
+/// number moves, so a change to the rules any resolver can see must bump it.
 #[derive(Default, Debug)]
 pub struct DynDispatchTables {
-    impl_rules: RwLock<IndexMap<HeapPtr, Vec<DynRuleEntry>>>,
+    impl_rules: RwLock<IndexMap<Weak, DynClassRules>>,
+    generation: AtomicU64,
 }
 
 impl DynDispatchTables {
-    pub fn register_rule(&self, interface: HeapPtr, entry: DynRuleEntry) {
+    /// Index `rule`, a witness that `class` implements `interface`. Every
+    /// pointer is held weakly: the class owns its rules, and the entry goes
+    /// when the class does.
+    pub fn register_rule(&self, interface: HeapPtr, class: HeapPtr, rule: HeapPtr) {
         self.impl_rules
             .write()
             .expect("dynamic-impl table lock poisoned")
-            .entry(interface)
+            .entry(Weak::new(interface))
             .or_default()
-            .push(entry);
+            .entry(Weak::new(class))
+            .or_default()
+            .push(Weak::new(rule));
+        // After the push: a VM that reads the new generation also sees the rule.
+        self.bump_generation();
+    }
+
+    /// The current resolution generation. A cached resolver answer is valid
+    /// only while this number has not moved since the answer was computed.
+    pub fn generation(&self) -> u64 {
+        self.generation.load(Ordering::Acquire)
+    }
+
+    /// Record a change to the impl rules a resolver can see: a registered
+    /// witness, or a package whose rule tables were rewritten. Call it after
+    /// the change is visible, so a VM that reads the new generation also
+    /// reads the new rules.
+    pub fn bump_generation(&self) {
+        self.generation.fetch_add(1, Ordering::Release);
     }
 
     /// The witness rules registered for `interface`, as pointers to their heap
@@ -77,10 +104,25 @@ impl DynDispatchTables {
         self.impl_rules
             .read()
             .expect("dynamic-impl table lock poisoned")
-            .get(&interface)
+            .get(&Weak::new(interface))
+            .into_iter()
+            .flat_map(IndexMap::values)
+            .flatten()
+            .map(|rule| rule.ptr())
+            .collect()
+    }
+
+    /// The witness rules `class` registered for `interface`: the only dynamic
+    /// rules that can apply to a receiver of that class.
+    pub fn rules_of_class(&self, interface: HeapPtr, class: HeapPtr) -> Vec<HeapPtr> {
+        self.impl_rules
+            .read()
+            .expect("dynamic-impl table lock poisoned")
+            .get(&Weak::new(interface))
+            .and_then(|classes| classes.get(&Weak::new(class)))
             .into_iter()
             .flatten()
-            .map(|entry| entry.rule)
+            .map(|rule| rule.ptr())
             .collect()
     }
 
@@ -97,60 +139,51 @@ impl DynDispatchTables {
             .read()
             .expect("dynamic-impl table lock poisoned")
             .values()
+            .filter_map(|classes| classes.get(&Weak::new(class)))
             .flatten()
-            .filter(|entry| entry.class == class)
-            .map(|entry| entry.rule)
+            .map(|rule| rule.ptr())
             .collect()
     }
 
-    /// Update weak pointers after a moving collection and sweep entries whose
-    /// owning runtime class died.
+    /// Walk every weak pointer in the table for a collection: forward what
+    /// moved, and sweep the entries whose owning runtime class died.
     ///
-    /// Death is decided by `survived`, not by mere absence from `forwarding`:
-    /// a *minor* collection identity-maps every Gen2 object it does not
-    /// visit, so an old runtime class reachable only from other old objects is
-    /// alive yet absent from the map. Treating absence as death there evicted
-    /// live classes on every minor GC. `survived` must answer for exactly the
-    /// pointers the collection left in place.
-    pub fn sweep_and_forward(
-        &self,
-        forwarding: &HashMap<HeapPtr, HeapPtr>,
-        survived: impl Fn(HeapPtr) -> bool,
-    ) {
-        // Forward a weak pointer, or report it dead.
-        let follow = |ptr: &mut HeapPtr| -> bool {
-            if let Some(&forwarded) = forwarding.get(ptr) {
-                *ptr = forwarded;
-                true
-            } else {
-                survived(*ptr)
-            }
-        };
+    /// Death is the visitor's verdict, never mere absence from the forwarding
+    /// map: the compile-time region is never collected, so a pointer into it
+    /// is live however many collections leave it in place.
+    pub fn visit_weak_entries(&self, visitor: &mut dyn RootVisitor) {
         let mut table = self
             .impl_rules
             .write()
             .expect("dynamic-impl table lock poisoned");
-        // The keys are interface pointers, which move too when the interface
-        // was declared at runtime — rebuild the map through the forwarding.
+        // The keys are interface and class pointers, which move too (an
+        // interface when it was declared at runtime) — rebuild both levels
+        // through the visitor.
         let entries = std::mem::take(&mut *table);
-        for (mut interface, mut rules) in entries {
-            if !follow(&mut interface) {
+        for (mut interface, classes) in entries {
+            if !interface.visit(visitor) {
                 continue;
             }
-            rules.retain_mut(|entry| {
-                if !follow(&mut entry.class) {
-                    return false;
+            for (mut class, mut rules) in classes {
+                if !class.visit(visitor) {
+                    continue;
                 }
-                // The rule is reachable iff its class is; a class that survived
-                // keeps its rule alive through the same tracing that found the
-                // class, so a live class with an unforwarded rule means the rule
-                // sat in a generation the collection left in place.
-                let rule_live = follow(&mut entry.rule);
-                debug_assert!(rule_live, "a witness rule outlived by its class");
-                rule_live
-            });
-            if !rules.is_empty() {
-                table.entry(interface).or_default().extend(rules);
+                rules.retain_mut(|rule| {
+                    // The rule is reachable iff its class is: a class that
+                    // survived keeps its rule alive through the same tracing
+                    // that found the class.
+                    let rule_live = rule.visit(visitor);
+                    debug_assert!(rule_live, "a witness rule outlived by its class");
+                    rule_live
+                });
+                if !rules.is_empty() {
+                    table
+                        .entry(interface)
+                        .or_default()
+                        .entry(class)
+                        .or_default()
+                        .extend(rules);
+                }
             }
         }
     }
@@ -161,42 +194,29 @@ impl DynDispatchTables {
             .read()
             .expect("dynamic-impl table lock poisoned")
             .values()
+            .flat_map(IndexMap::values)
             .map(Vec::len)
             .sum()
     }
 }
 
 /// Permit-holder view. Dynamic entries are weak (no roots), but this holder
-/// observes every forwarding map to sweep dead rules and move live pointers.
+/// observes every collection to sweep dead rules and move live pointers.
 #[derive(Clone, Debug)]
 pub struct DynDispatchRoot {
     pub tables: Arc<DynDispatchTables>,
-    heap: Arc<BexHeap>,
 }
 
 impl DynDispatchRoot {
-    pub fn new(tables: Arc<DynDispatchTables>, heap: Arc<BexHeap>) -> Self {
-        Self { tables, heap }
+    pub fn new(tables: Arc<DynDispatchTables>) -> Self {
+        Self { tables }
     }
 }
 
 impl bex_vm_types::RootHaver for DynDispatchRoot {
-    fn collect_roots(&self, _roots: &mut Vec<HeapPtr>) {}
-
-    fn forward_roots(&mut self, forwarding: &HashMap<HeapPtr, HeapPtr>) {
-        // A pointer the collection left in place is one that still lives in
-        // Gen2 (a minor collection never moves or frees Gen2; a major moves
-        // every survivor to a fresh buffer, so no stale address lands there)
-        // or in the compile-time region (never collected). Everything else
-        // absent from the map was in a swept generation and is dead. Only the
-        // positive range tests are consulted, never the Gen0 fallthrough.
-        let heap = Arc::clone(&self.heap);
-        self.tables.sweep_and_forward(forwarding, move |ptr| {
-            matches!(
-                heap.generation_of(ptr),
-                Generation::Gen2 | Generation::CompileTime
-            )
-        });
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self { tables } = self;
+        tables.visit_weak_entries(visitor);
     }
 }
 
@@ -503,6 +523,8 @@ fn fill_package_slots(
                     )
                 })
                 .collect(),
+            metadata: pkg.metadata.clone(),
+            build_id: None,
             classes: resolve_members(heap, &pkg.classes),
             enums: resolve_members(heap, &pkg.enums),
             interfaces: resolve_members(heap, &pkg.interfaces),
@@ -517,11 +539,7 @@ fn fill_package_slots(
             init: pkg
                 .init
                 .map(|index| heap.compile_time_ptr(index.into_raw())),
-            test_init: pkg
-                .test_init
-                .map(|index| heap.compile_time_ptr(index.into_raw())),
             diagnostics: Vec::new(),
-            session: None,
         };
         heap.set_compile_time_object(slots.package_slot, Object::Package(Box::new(package)));
         // Every declaration knows its package: the edge a runtime declaration
@@ -621,8 +639,8 @@ pub enum TimeClass {
 }
 
 /// The stdlib declarations the runtime recognizes structurally — the CSV
-/// cell classes, the JSON media wrappers, the `json` alias, the classes whose
-/// instances it reads by shape, and the live capabilities a host proxies —
+/// cell classes, the JSON media wrappers, the `json` alias and the classes
+/// whose instances it reads by shape —
 /// resolved to heads once from the loaded packages and shared by every VM
 /// the engine spawns, like the error and panic class tables.
 ///
@@ -631,10 +649,9 @@ pub enum TimeClass {
 #[derive(Debug, Default)]
 pub struct StdlibHeads {
     time: Vec<(TimeClass, TypeHead)>,
-    media: Vec<(MediaKind, TypeHead)>,
+    media: Vec<(ConcreteMediaKind, TypeHead)>,
     json: Option<TypeHead>,
     classes: Vec<(StdlibClass, TypeHead)>,
-    capabilities: Vec<(StdlibCapability, TypeHead)>,
 }
 
 /// A stdlib class the runtime reads by shape: native code knows an
@@ -685,16 +702,6 @@ impl StdlibClass {
     }
 }
 
-/// A live stdlib capability a host reaches through a proxy rather than a
-/// value: an instance stays on the heap behind a handle.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StdlibCapability {
-    /// `ai.FunctionSpec`.
-    FunctionSpec,
-    /// `ai.stream.Stream`.
-    Stream,
-}
-
 impl StdlibHeads {
     /// Every head by identity, once, at load: the language package by what it
     /// is and the item by its path there; nothing here is ever derived from a
@@ -715,25 +722,11 @@ impl StdlibHeads {
         .into_iter()
         .filter_map(|(class, item)| Some((class, head(item)?)))
         .collect();
-        // A runtime media value is an instance of one of these classes; there
-        // is no `Generic` media value, and no wrapper class for it.
-        let media = MediaKind::ALL
+        // A runtime media value is an instance of one of these classes.
+        let media = ConcreteMediaKind::ALL
             .into_iter()
-            .filter_map(|kind| Some((kind, head(kind.wrapper_class()?)?)))
+            .filter_map(|kind| Some((kind, head(kind.wrapper_class())?)))
             .collect();
-        let capabilities = [
-            (
-                StdlibCapability::FunctionSpec,
-                crate::lang_items::AI_FUNCTION_SPEC,
-            ),
-            (
-                StdlibCapability::Stream,
-                crate::lang_items::AI_STREAM_STREAM,
-            ),
-        ]
-        .into_iter()
-        .filter_map(|(capability, item)| Some((capability, head(item)?)))
-        .collect();
         let classes = StdlibClass::ALL
             .into_iter()
             .filter_map(|class| Some((class, head(class.item())?)))
@@ -743,17 +736,7 @@ impl StdlibHeads {
             media,
             json: head(crate::lang_items::BAML_JSON_JSON),
             classes,
-            capabilities,
         }
-    }
-
-    /// Which live stdlib capability the declaration tagged `tag` is, if any:
-    /// the stdlib's own declaration, by identity, never a same-spelled one.
-    pub fn capability(&self, tag: baml_type::typetag::TypeTag) -> Option<StdlibCapability> {
-        self.capabilities
-            .iter()
-            .find(|(_, head)| head.tag() == tag)
-            .map(|(capability, _)| *capability)
     }
 
     /// Which stdlib time class `head` is, if any.
@@ -764,12 +747,12 @@ impl StdlibHeads {
             .map(|(class, _)| *class)
     }
 
-    /// Which media wrapper class `head` is, if any.
-    pub fn media_kind(&self, head: TypeHead) -> Option<MediaKind> {
+    /// The wrapper class of media of `kind`, if the program loads it.
+    pub fn media_wrapper(&self, kind: ConcreteMediaKind) -> Option<TypeHead> {
         self.media
             .iter()
-            .find(|(_, h)| *h == head)
-            .map(|(kind, _)| *kind)
+            .find(|(k, _)| *k == kind)
+            .map(|(_, head)| *head)
     }
 
     /// The recursive `baml.json.json` alias, if the program loads it.
@@ -848,9 +831,10 @@ pub fn build_heap_with_packages(
     mut compile_time_objects: Vec<Object>,
     packages: &[ProgramPackage],
     root: u32,
+    gc: bex_heap::gc_policy::GcSettings,
 ) -> (Arc<BexHeap>, PackageIndex) {
     let layout = reserve_package_slots(&mut compile_time_objects, packages);
-    let mut heap = BexHeap::build_unsealed_default(compile_time_objects);
+    let mut heap = BexHeap::build_unsealed_default_with_gc(compile_time_objects, gc);
     let index = fill_package_slots(&mut heap, packages, root, &layout);
     // Every slot is now real (impl rules carry heads in their patterns), so
     // this is the one point where the whole image can bind — and prove it
@@ -862,8 +846,8 @@ pub fn build_heap_with_packages(
 
 #[cfg(test)]
 mod tests {
-    use bex_heap::{CollectionLevel, Tlab};
-    use bex_vm_types::{RootHaver, types::Object};
+    use bex_heap::Tlab;
+    use bex_vm_types::{ForwardRoots, RootHaverExt, types::Object};
 
     use super::*;
 
@@ -897,10 +881,31 @@ mod tests {
             let head =
                 bex_vm_types::TypeHead::new(owner, baml_type::typetag::TypeTag::fresh_dynamic());
             let rule = tlab.alloc(Object::ImplRule(Box::new(empty_rule(interface, head))));
-            tables.register_rule(interface, DynRuleEntry { class: owner, rule });
+            tables.register_rule(interface, owner, rule);
             owners.push(owner);
         }
         (tlab, owners)
+    }
+
+    /// A class's lookup sees its own witnesses only, however many other
+    /// classes witnessed the same interface (B-2000).
+    #[test]
+    fn a_class_finds_only_its_own_witnesses() {
+        let heap = BexHeap::new(vec![Object::String(bex_str::BexStr::from(
+            "static interface",
+        ))]);
+        let interface = heap.compile_time_ptr(0);
+        let tables = DynDispatchTables::default();
+        let (_tlab, owners) = register_witnesses(&heap, &tables, interface, 1000);
+
+        assert_eq!(tables.rules_of(interface).len(), 1000);
+        for &owner in &owners {
+            let rules = tables.rules_of_class(interface, owner);
+            assert_eq!(rules.len(), 1);
+            assert_eq!(rules, tables.rules_for_class(owner));
+        }
+        // Any pointer that registered nothing, here the interface itself.
+        assert!(tables.rules_of_class(interface, interface).is_empty());
     }
 
     #[test]
@@ -910,7 +915,7 @@ mod tests {
         ))]);
         let interface = heap.compile_time_ptr(0);
         let tables = Arc::new(DynDispatchTables::default());
-        let mut hook = DynDispatchRoot::new(Arc::clone(&tables), Arc::clone(&heap));
+        let mut hook = DynDispatchRoot::new(Arc::clone(&tables));
         let (mut tlab, owners) = register_witnesses(&heap, &tables, interface, 128);
 
         // Root every other owner AND its rule, as a live class's own reachability
@@ -920,19 +925,23 @@ mod tests {
         live.extend(tables.rules_of(interface).into_iter().step_by(2));
         #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
         let (_stats, _remapped, forwarding) = unsafe { heap.collect_garbage(&live) };
-        hook.forward_roots(&forwarding);
+        hook.forward_roots(&mut ForwardRoots::new(&forwarding, &*heap));
         assert_eq!(
             tables.rule_count(),
             64,
             "dead owners must sweep their rules"
         );
         let forwarded_owner = forwarding
-            .get(&owners[0])
-            .copied()
+            .get(owners[0])
             .expect("live owner must be forwarded");
         assert!(
             !tables.rules_for_class(forwarded_owner).is_empty(),
             "live owner pointers must follow relocation"
+        );
+        assert_eq!(
+            tables.rules_of_class(interface, forwarded_owner),
+            tables.rules_for_class(forwarded_owner),
+            "the per-class index must follow relocation too"
         );
         for rule in tables.rules_of(interface) {
             #[expect(unsafe_code, reason = "reading a just-forwarded pointer")]
@@ -946,71 +955,11 @@ mod tests {
         tlab.invalidate();
         #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
         let (_stats, _remapped, forwarding) = unsafe { heap.collect_garbage(&[]) };
-        hook.forward_roots(&forwarding);
+        hook.forward_roots(&mut ForwardRoots::new(&forwarding, &*heap));
         assert_eq!(
             tables.rule_count(),
             0,
             "dropping the last runtime class/witness reachability must sweep every rule"
         );
-    }
-
-    /// A minor collection identity-maps every Gen2 object it does not visit, so
-    /// an old runtime class reachable only from other old objects is alive yet
-    /// absent from the forwarding map. The sweep must not evict it.
-    #[test]
-    fn minor_collection_keeps_unvisited_old_witnesses() {
-        let heap = BexHeap::new(vec![Object::String(bex_str::BexStr::from(
-            "static interface",
-        ))]);
-        let interface = heap.compile_time_ptr(0);
-        let tables = Arc::new(DynDispatchTables::default());
-        let mut hook = DynDispatchRoot::new(Arc::clone(&tables), Arc::clone(&heap));
-        let (mut tlab, owners) = register_witnesses(&heap, &tables, interface, 8);
-
-        // Promote everything into Gen2: two minors move Gen0 -> Gen1 -> Gen2.
-        // `roots[0]` is the first owner throughout — each collection returns
-        // the remapped root list in order.
-        let mut roots = owners;
-        roots.extend(tables.rules_of(interface));
-        #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
-        let (_, roots, forwarding) =
-            unsafe { heap.collect_garbage_generational(&roots, CollectionLevel::Minor) };
-        hook.forward_roots(&forwarding);
-        #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
-        let (_, roots, forwarding) =
-            unsafe { heap.collect_garbage_generational(&roots, CollectionLevel::Minor) };
-        hook.forward_roots(&forwarding);
-        assert_eq!(tables.rule_count(), 8);
-        let old_class = roots[0];
-        assert_eq!(heap.generation_of(old_class), Generation::Gen2);
-
-        // Now a minor collection with NO roots at all: nothing young is live,
-        // and the old witnesses are simply not visited. They must all survive.
-        tlab.invalidate();
-        #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
-        let (_, _, forwarding) =
-            unsafe { heap.collect_garbage_generational(&[], CollectionLevel::Minor) };
-        assert!(
-            !forwarding.contains_key(&old_class),
-            "precondition: an unvisited Gen2 object is absent from a minor forwarding map"
-        );
-        hook.forward_roots(&forwarding);
-        assert_eq!(
-            tables.rule_count(),
-            8,
-            "a minor collection must not evict live, unvisited old witnesses"
-        );
-        assert!(
-            !tables.rules_for_class(old_class).is_empty(),
-            "the unvisited owner keeps its witness"
-        );
-
-        // A major with no roots reclaims them for real.
-        #[expect(unsafe_code, reason = "standalone stop-the-world GC test")]
-        let (_, _, forwarding) =
-            unsafe { heap.collect_garbage_generational(&[], CollectionLevel::Major) };
-        hook.forward_roots(&forwarding);
-        assert_eq!(tables.rule_count(), 0);
-        drop(roots);
     }
 }

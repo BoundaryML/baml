@@ -364,13 +364,10 @@ fn class_export_carries_attrs_bounds_and_interface_targets() {
     let db = fixture_db();
     let iface = user_interface(&db);
 
-    let ExportedType::Class {
-        fields, methods, ..
-    } = lookup(iface, &[], "Card")
-    else {
+    let ExportedType::Class { body, methods, .. } = lookup(iface, &[], "Card") else {
         panic!("Card must export as ExportedType::Class");
     };
-    let (field_name, _, attrs) = &fields[0];
+    let (field_name, _, attrs) = &body.fields()[0];
     assert_eq!(field_name.as_str(), "title");
     assert_eq!(attrs.alias.as_deref(), Some("t"));
     assert_eq!(attrs.description.as_deref(), Some("card title"));
@@ -1058,7 +1055,7 @@ fn stdlib_impls_export_and_int_equals_is_complete() {
     assert_eq!(
         eq.sig.builtin_kind,
         Some(baml_compiler2_ast::BuiltinKind::Vm),
-        "`$rust_function` bodies keep their builtin kind"
+        "`rust function` bodies keep their builtin kind"
     );
 }
 
@@ -1159,6 +1156,9 @@ class Widget {
 implement baml.ops.Equals for Widget {
     function eq(self, other: Self) -> bool throws never {
         self.x == other.x
+    }
+    function hash(self, state: baml.hash.Hasher) -> void throws never {
+        self.x.hash(state)
     }
 }
 
@@ -1460,7 +1460,7 @@ implement app.Taggable for Mine {
             &[(
                 "main.baml",
                 r##"
-client Dummy = openai.ResponsesClient.new(
+const Dummy = openai.ResponsesClient.new(
     model = "gpt-4o",
     api_key = "test",
 );

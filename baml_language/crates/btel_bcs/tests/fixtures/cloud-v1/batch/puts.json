@@ -13,7 +13,7 @@
       "headers": {"content-type": "application/x-protobuf", "x-bcs-fixture": "cloud-v1", "x-amz-meta-upload-id": "recording"},
       "body_file": "recording.hex",
       "length": 186,
-      "sha256": "fd268e968f4e20a495aa3cf6918b24477f1760236137dcb9ed93e66d620261b6"
+      "sha256": "eb28616250b04afd1578c38adbf923fb3021b2233b84b977b78b51796c44ad9e"
     },
     {
       "upload_id": "batch",
@@ -22,7 +22,7 @@
       "headers": {"content-type": "application/x-protobuf", "x-bcs-fixture": "cloud-v1", "x-amz-meta-upload-id": "batch"},
       "body_file": "batch.hex",
       "length": 237,
-      "sha256": "22e9fcd11242541cb8d8574f99739537a04cb5c84700433798b12916367fb930"
+      "sha256": "9dd557dc0b6c74302dc1559a9111c5d9469d9f37a43796c8454523576862d73f"
     }
   ]
 }

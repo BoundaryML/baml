@@ -24,6 +24,7 @@ pub struct InheritedInvocationState {
     pub(crate) ancestry: Option<bex_vm::telemetry::ThreadSpawnContext>,
     pub(crate) host_environment: u64,
     pub(crate) hook_suppression: bool,
+    pub(crate) finalizer_id: u64,
 }
 
 impl InheritedInvocationState {
@@ -33,22 +34,16 @@ impl InheritedInvocationState {
         &self.context
     }
 
-    /// Concrete generated token payload observing this retained environment.
-    /// Its private authority never grants cancellation of inherited sources.
-    pub fn cancellation_projection(&self) -> bex_external_types::BexExternalValue {
-        let payload = bex_vm::package_baml::projected_cancel_token_data(
+    /// The state of a `baml.spawn.CancelToken` observing this retained
+    /// environment, including its deadline. Its own authority cancels the
+    /// environment's task, never the sources it inherits.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn cancel_token_state(&self) -> bex_vm_types::cancellation::CancelTokenState {
+        bex_vm_types::cancellation::CancelTokenState::new(
             self.cancellation.own().clone(),
             vec![bex_vm_types::cancellation::CancellationSource::Observer(
                 std::sync::Arc::new(self.cancellation.clone()),
             )],
-        );
-        bex_external_types::BexExternalValue::instance(
-            "baml.spawn.CancelToken",
-            [(
-                "_handle",
-                bex_external_types::BexExternalValue::RustData(payload),
-            )]
-            .into(),
         )
     }
 
@@ -127,25 +122,24 @@ pub struct FunctionCallContext {
     pub trace_options: Option<bex_vm_types::trace::TraceOptionsData>,
     pub trace_reservation: Option<std::sync::Arc<bex_vm_types::trace::ReservedSpanData>>,
     pub host_environment: u64,
+    /// Non-zero when invoked by `BexEngine::drain_finalizers`: the ID of the
+    /// last finalizer in the batch this one belongs to.
+    pub(crate) finalizer_id: u64,
     // A relative timeout is consumed at the first runtime binding boundary.
     // All subsequent preparation/execution paths carry only `deadline`.
     pub(crate) timeout: Option<std::time::Duration>,
     pub(crate) deadline_ns: Option<u64>,
     pub(crate) deadline: Option<InvocationDeadline>,
     pub(crate) bound_runtime: Option<bex_events::ids::EngineId>,
-
     /// Named `TypeVar` bindings for a generic call. Each entry is
     /// `TypeVar name -> concrete type`; insertion order is the callee's De
     /// Bruijn order. Sourced from a host SDK call (`CallFunctionArgs.type_args`)
     /// or from internal Rust callers invoking generic stdlib functions like
-    /// `baml.json.from_string<T>` (which binds `T` by name here). The engine
+    /// `baml.json.decode<T>` (which binds `T` by name here). The engine
     /// lowers these to the positional `type_args` slot by matching names against
     /// the callee's generic params in `set_entry_point_with_type_args`.
     /// Empty for non-generic / internal calls.
-    pub type_args: IndexMap<String, baml_type::RuntimeTy>,
-    /// Definition graphs accompanying entries in `type_args`. Only host
-    /// reflected runtime types populate this map.
-    pub type_defs: IndexMap<String, bex_vm_types::types::PortableTypeDef>,
+    pub type_args: IndexMap<String, bex_external_types::WireTy>,
 }
 
 /// Builder for `FunctionCallContext`.
@@ -161,9 +155,7 @@ pub struct FunctionCallContextBuilder {
     host_environment: u64,
     timeout: Option<std::time::Duration>,
     deadline_ns: Option<u64>,
-
-    type_args: Option<IndexMap<String, baml_type::RuntimeTy>>,
-    type_defs: Option<IndexMap<String, bex_vm_types::types::PortableTypeDef>>,
+    type_args: Option<IndexMap<String, bex_external_types::WireTy>>,
 }
 
 impl FunctionCallContextBuilder {
@@ -182,7 +174,6 @@ impl FunctionCallContextBuilder {
             timeout: None,
             deadline_ns: None,
             type_args: None,
-            type_defs: None,
         }
     }
 
@@ -198,13 +189,12 @@ impl FunctionCallContextBuilder {
             trace_options: self.trace_options,
             trace_reservation: self.trace_reservation,
             host_environment: self.host_environment,
+            finalizer_id: 0,
             timeout: self.timeout,
             deadline_ns: self.deadline_ns,
             deadline: None,
             bound_runtime: None,
-
             type_args: self.type_args.unwrap_or_default(),
-            type_defs: self.type_defs.unwrap_or_default(),
         }
     }
 
@@ -224,17 +214,11 @@ impl FunctionCallContextBuilder {
     /// be the callee's De Bruijn order. The engine resolves them to positional
     /// slots against the callee's generic params.
     #[must_use]
-    pub fn with_type_args(mut self, type_args: IndexMap<String, baml_type::RuntimeTy>) -> Self {
-        self.type_args = Some(type_args);
-        self
-    }
-
-    #[must_use]
-    pub fn with_type_defs(
+    pub fn with_type_args(
         mut self,
-        type_defs: IndexMap<String, bex_vm_types::types::PortableTypeDef>,
+        type_args: IndexMap<String, bex_external_types::WireTy>,
     ) -> Self {
-        self.type_defs = Some(type_defs);
+        self.type_args = Some(type_args);
         self
     }
 

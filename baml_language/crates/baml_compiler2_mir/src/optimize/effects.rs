@@ -4,15 +4,15 @@
 
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use baml_type::{Int63, Literal, RuntimeTy};
+use baml_type::Literal;
 
 use crate::{
-    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, Place, Rvalue, StatementKind,
-    Terminator, UnaryOp, memory,
+    BinOp, Constant, IndexKind, Local, MirFunctionBody, Operand, OperandKind, Place, RuntimeTy,
+    Rvalue, StatementKind, Terminator, UnaryOp, memory,
 };
 
-const MIN: i64 = Int63::MIN.get();
-const MAX: i64 = Int63::MAX.get();
+const MIN: i64 = baml_type::int::MIN;
+const MAX: i64 = baml_type::int::MAX;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Range {
@@ -136,7 +136,7 @@ impl Facts {
         self.aliases.get(&local).copied().unwrap_or(local)
     }
 
-    fn read_key(&self, place: &Place, body: &MirFunctionBody<'_>) -> Option<ReadKey> {
+    fn read_key(&self, place: &Place, body: &MirFunctionBody) -> Option<ReadKey> {
         let key = match place {
             Place::Local(local) => {
                 // A bare captured local is its cell pointer, which no value
@@ -169,7 +169,7 @@ impl Facts {
         )
     }
 
-    fn number(&self, operand: &Operand<'_>, body: &MirFunctionBody<'_>) -> Option<Number> {
+    fn number(&self, operand: &Operand, body: &MirFunctionBody) -> Option<Number> {
         match operand {
             Operand::Constant(Constant::Int(n)) => Some(Number::Constant(*n)),
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
@@ -210,7 +210,7 @@ impl Facts {
         }
     }
 
-    fn length_value(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> Option<(Local, i64)> {
+    fn length_value(&self, value: &Rvalue, body: &MirFunctionBody) -> Option<(Local, i64)> {
         match value {
             Rvalue::Len(place) => match self.read_key(place, body)? {
                 ReadKey::Local(local) => Some((local, 0)),
@@ -222,6 +222,7 @@ impl Facts {
             },
             Rvalue::BinaryOp {
                 op: BinOp::Sub,
+                kind: OperandKind::Int,
                 left,
                 right,
             } => {
@@ -230,28 +231,33 @@ impl Facts {
                 };
                 let rhs = self.range(self.number(right, body)?);
                 let offset = offset.checked_add(rhs.lo)?;
-                (rhs.lo == rhs.hi && rhs.lo >= 0 && offset <= MAX).then_some((local, offset))
+                (rhs.lo == rhs.hi && rhs.lo >= 0).then_some((local, offset))
             }
             _ => None,
         }
     }
 
-    fn integer_value(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> Option<Range> {
+    fn integer_value(&self, value: &Rvalue, body: &MirFunctionBody) -> Option<Range> {
         match value {
             Rvalue::Use(operand) => Some(self.range(self.number(operand, body)?)),
             Rvalue::Len(_) => Some(Range::LENGTH),
-            Rvalue::BinaryOp { op, left, right } => self
+            Rvalue::BinaryOp {
+                op,
+                kind: OperandKind::Int,
+                left,
+                right,
+            } => self
                 .range(self.number(left, body)?)
                 .arithmetic(*op, self.range(self.number(right, body)?)),
             Rvalue::UnaryOp {
-                op: UnaryOp::Neg,
+                op: UnaryOp::Neg(OperandKind::Int),
                 operand,
             } => Range::exact(0).arithmetic(BinOp::Sub, self.range(self.number(operand, body)?)),
             _ => None,
         }
     }
 
-    fn condition(&self, operand: &Operand<'_>) -> Option<Condition> {
+    fn condition(&self, operand: &Operand) -> Option<Condition> {
         match operand {
             Operand::Copy(Place::Local(local)) | Operand::Move(Place::Local(local)) => {
                 self.conditions.get(local).copied()
@@ -276,8 +282,14 @@ impl Facts {
         });
     }
 
-    fn statement(&mut self, statement: &StatementKind<'_>, body: &MirFunctionBody<'_>) {
+    fn statement(&mut self, statement: &StatementKind, body: &MirFunctionBody) {
         match statement {
+            StatementKind::Assign { value, .. }
+                if matches!(value, Rvalue::TraceHookSettings { .. })
+                    || matches!(value, Rvalue::Heap { op, .. } if op.has_side_effects()) =>
+            {
+                *self = Self::default();
+            }
             StatementKind::Assign {
                 destination: Place::Local(local),
                 value,
@@ -292,11 +304,15 @@ impl Facts {
                 let length_value = self.length_value(value, body);
                 let condition = match value {
                     Rvalue::Use(operand) => self.condition(operand),
-                    Rvalue::BinaryOp { op, left, right }
-                        if matches!(
-                            op,
-                            BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
-                        ) =>
+                    Rvalue::BinaryOp {
+                        op,
+                        kind: OperandKind::Int,
+                        left,
+                        right,
+                    } if matches!(
+                        op,
+                        BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge
+                    ) =>
                     {
                         self.number(left, body).zip(self.number(right, body)).map(
                             |(left, right)| Condition {
@@ -360,8 +376,10 @@ impl Facts {
             StatementKind::FreshCell { local, .. } => self.forget(*local),
             // Aliasing writes may invalidate both a container and references
             // obtained through it. Do not try to infer disjointness here.
+            // Storing a global forgets every fact, as any heap write does.
             StatementKind::Assign { .. }
             | StatementKind::VirtualFieldStore { .. }
+            | StatementKind::StoreGlobal { .. }
             | StatementKind::Intrinsic { .. } => *self = Self::default(),
             StatementKind::Drop(_) | StatementKind::Nop => {}
         }
@@ -406,43 +424,31 @@ impl Facts {
                     (condition.left, left, right),
                     (condition.right, right, left),
                 ] {
+                    // At the edge of the int range there is no neighbour to
+                    // narrow to; leaving the range as it is stays sound.
                     if excluded.lo == excluded.hi {
-                        if range.lo == excluded.lo {
-                            self.constrain(
-                                number,
-                                Range {
-                                    lo: range.lo + 1,
-                                    ..range
-                                },
-                            );
-                        } else if range.hi == excluded.lo {
-                            self.constrain(
-                                number,
-                                Range {
-                                    hi: range.hi - 1,
-                                    ..range
-                                },
-                            );
+                        if range.lo == excluded.lo
+                            && let Some(lo) = range.lo.checked_add(1)
+                        {
+                            self.constrain(number, Range { lo, ..range });
+                        } else if range.hi == excluded.lo
+                            && let Some(hi) = range.hi.checked_sub(1)
+                        {
+                            self.constrain(number, Range { hi, ..range });
                         }
                     }
                 }
             }
             BinOp::Lt | BinOp::Le => {
+                // `x < MIN` and `MAX < x` have no bound to state; leaving the
+                // range as it is stays sound.
                 let strict = i64::from(op == BinOp::Lt);
-                self.constrain(
-                    condition.left,
-                    Range {
-                        lo: MIN,
-                        hi: right.hi - strict,
-                    },
-                );
-                self.constrain(
-                    condition.right,
-                    Range {
-                        lo: left.lo + strict,
-                        hi: MAX,
-                    },
-                );
+                if let Some(hi) = right.hi.checked_sub(strict) {
+                    self.constrain(condition.left, Range { lo: MIN, hi });
+                }
+                if let Some(lo) = left.lo.checked_add(strict) {
+                    self.constrain(condition.right, Range { lo, hi: MAX });
+                }
             }
             BinOp::Gt | BinOp::Ge => self.branch(
                 Condition {
@@ -460,7 +466,7 @@ impl Facts {
         }
     }
 
-    fn in_bounds(&self, place: &Place, body: &MirFunctionBody<'_>) -> bool {
+    fn in_bounds(&self, place: &Place, body: &MirFunctionBody) -> bool {
         let Place::Index {
             base,
             index,
@@ -495,13 +501,13 @@ impl Facts {
         index.lo >= -length.lo && index.hi < length.lo
     }
 
-    fn can_discard(&self, value: &Rvalue<'_>, body: &MirFunctionBody<'_>) -> bool {
+    fn can_discard(&self, value: &Rvalue, body: &MirFunctionBody) -> bool {
         value.can_discard_with(|place| self.in_bounds(place, body))
             || matches!(
                 value,
                 Rvalue::BinaryOp { .. }
                     | Rvalue::UnaryOp {
-                        op: UnaryOp::Neg,
+                        op: UnaryOp::Neg(_),
                         ..
                     }
             ) && self.integer_value(value, body).is_some()
@@ -554,7 +560,7 @@ pub(super) struct Analysis {
 }
 
 impl Analysis {
-    pub(super) fn new(body: &MirFunctionBody<'_>) -> Self {
+    pub(super) fn new(body: &MirFunctionBody) -> Self {
         let handlers: HashSet<_> = body.handlers().map(|(handler, _)| handler).collect();
         let clobber_model = memory::ClobberModel::for_body(body);
         let mut entries = vec![None; body.blocks.len()];
@@ -577,13 +583,6 @@ impl Analysis {
                 // heap location, and every fact here is about one.
                 term if memory::terminator_clobbers(clobber_model, term).heap => {
                     facts = Facts::default();
-                }
-                Terminator::ShortCircuit { destination, .. } => {
-                    if let Place::Local(local) = destination {
-                        facts.forget(*local);
-                    } else {
-                        facts = Facts::default();
-                    }
                 }
                 Terminator::NarrowBind { destination, .. } => facts.forget(*destination),
                 _ => {}
@@ -646,7 +645,7 @@ impl Analysis {
 /// A local read used only to discard its result has no effect itself. Removing
 /// these sinks lets DCE reconsider their producers; potentially trapping
 /// producers will get an explicit discard again in `eliminate_dead_locals`.
-pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody<'_>) {
+pub(super) fn remove_trivial_drops(body: &mut MirFunctionBody) {
     let analysis = Analysis::new(body);
     for block in &mut body.blocks {
         let mut index = 0;

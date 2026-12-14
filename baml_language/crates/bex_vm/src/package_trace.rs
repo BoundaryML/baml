@@ -7,7 +7,7 @@ use bex_heap::TlabHolder;
 use bex_vm_types::{
     MapReadGuard,
     trace::{ReservedSpanData, SpanId, TraceOptionsData},
-    types::{Instance, Object, Type, Value},
+    types::{InstanceRef, Object, Type, Value},
 };
 use btel_types::{
     InvocationMode,
@@ -45,16 +45,15 @@ pub use generated::*;
 pub struct PackageTraceImpl;
 
 fn options_data(vm: &BexVm, value: Value) -> TraceOptionsData {
-    let instance = vm.as_instance(&value).expect("trace.Options receiver");
-    vm.as_rust_data::<TraceOptionsData>(&instance.load_field(0))
-        .expect("trace.Options handle")
-        .clone()
+    let instance = vm.as_rust_instance(&value).expect("trace.Options receiver");
+    TraceOptionsData::clone(view::Options { instance }.payload())
 }
 
 fn reservation_data(vm: &BexVm, value: Value) -> &ReservedSpanData {
-    let instance = vm.as_instance(&value).expect("trace.ReservedSpan receiver");
-    vm.as_rust_data::<ReservedSpanData>(&instance.load_field(0))
-        .expect("trace.ReservedSpan handle")
+    let instance = vm
+        .as_rust_instance(&value)
+        .expect("trace.ReservedSpan receiver");
+    view::ReservedSpan { instance }.payload()
 }
 
 fn mode_from_value(vm: &BexVm, value: Option<&Value>) -> Option<InvocationMode> {
@@ -77,14 +76,21 @@ fn mode_from_value(vm: &BexVm, value: Option<&Value>) -> Option<InvocationMode> 
 
 fn alloc_options(vm: &mut BexVm, options: TraceOptionsData) -> Value {
     copy::Options {
-        _handle: Arc::new(options),
+        payload: Arc::new(options),
     }
     .to_value(vm)
 }
 
 fn alloc_id(vm: &mut BexVm, id: SpanId) -> Value {
     copy::SpanId {
-        _handle: Arc::new(id),
+        payload: Box::new(id),
+    }
+    .to_value(vm)
+}
+
+fn alloc_reservation(vm: &mut BexVm, reservation: ReservedSpanData) -> Value {
+    copy::ReservedSpan {
+        payload: Arc::new(reservation),
     }
     .to_value(vm)
 }
@@ -137,11 +143,12 @@ fn patch_from_values(
                     Some(ContextValue::Bool(value))
                 } else if let Some(value) = value.as_int() {
                     Some(ContextValue::Int(value))
+                } else if let Some(value) = value.as_float() {
+                    Some(ContextValue::Float(value))
                 } else {
                     Some(
                         match vm.get_object(value.as_object_ptr().expect("context primitive")) {
                             Object::String(value) => ContextValue::String(value.to_string()),
-                            Object::Float(value) => ContextValue::Float(*value),
                             _ => unreachable!("context metadata must be primitive"),
                         },
                     )
@@ -164,8 +171,8 @@ fn alloc_metadata<'a>(
             let value = match value {
                 None => Value::NULL,
                 Some(ContextValue::String(value)) => Value::object(vm.alloc_string(value.as_str())),
-                Some(ContextValue::Int(value)) => Value::int(*value),
-                Some(ContextValue::Float(value)) => Value::object(vm.alloc_float(*value)),
+                Some(ContextValue::Int(value)) => vm.int_value(*value),
+                Some(ContextValue::Float(value)) => vm.float_value(*value),
                 Some(ContextValue::Bool(value)) => Value::bool(*value),
             };
             (key.as_str().into(), value)
@@ -237,7 +244,7 @@ fn compose_context(mut options: TraceOptionsData, patch: ContextPatch) -> TraceO
 }
 
 impl BamlPackageTrace for PackageTraceImpl {
-    fn start_span(
+    fn _start_span(
         vm: &mut BexVm,
         target: &Value,
         inputs: Option<&IndexMap<bex_str::BexStr, Value>>,
@@ -262,10 +269,7 @@ impl BamlPackageTrace for PackageTraceImpl {
             context: trace.context,
         };
         Ok(match trace.reservation {
-            Some(reservation) => copy::ReservedSpan {
-                _handle: Arc::new(reservation.claimed_view(options)),
-            }
-            .to_value(vm),
+            Some(reservation) => alloc_reservation(vm, reservation.claimed_view(options)),
             None => alloc_options(vm, options),
         })
     }
@@ -290,49 +294,32 @@ impl BamlPackageTrace for PackageTraceImpl {
         )
     }
 
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         metadata: &IndexMap<bex_str::BexStr, Value>,
         distinct_id: Option<&bex_str::BexStr>,
-    ) -> Value {
+    ) -> Result<Value, VmRustFnError> {
         let patch = patch_from_values(vm, metadata, distinct_id);
-        alloc_options(vm, compose_context(TraceOptionsData::default(), patch))
+        Ok(alloc_options(
+            vm,
+            compose_context(TraceOptionsData::default(), patch),
+        ))
     }
 
-    fn current_context(vm: &mut BexVm) -> Value {
+    fn current_context(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         let context = vm.current_context().clone();
-        alloc_context(vm, &context)
+        Ok(alloc_context(vm, &context))
     }
 
-    fn _options(vm: &mut BexVm, mode: Option<&Value>) -> Value {
+    fn _options(vm: &mut BexVm, mode: Option<&Value>) -> Result<Value, VmRustFnError> {
         let mode = mode_from_value(vm, mode);
-        alloc_options(
+        Ok(alloc_options(
             vm,
             TraceOptionsData {
                 mode,
                 ..Default::default()
             },
-        )
-    }
-
-    fn hidden(vm: &mut BexVm) -> Value {
-        alloc_options(
-            vm,
-            TraceOptionsData {
-                mode: Some(InvocationMode::Hidden),
-                ..Default::default()
-            },
-        )
-    }
-
-    fn timing(vm: &mut BexVm) -> Value {
-        alloc_options(
-            vm,
-            TraceOptionsData {
-                mode: Some(InvocationMode::Timing),
-                ..Default::default()
-            },
-        )
+        ))
     }
 
     fn _span(
@@ -340,8 +327,8 @@ impl BamlPackageTrace for PackageTraceImpl {
         inputs: Option<bool>,
         output: Option<bool>,
         error: Option<bool>,
-    ) -> Value {
-        alloc_options(
+    ) -> Result<Value, VmRustFnError> {
+        Ok(alloc_options(
             vm,
             TraceOptionsData {
                 mode: Some(InvocationMode::Span),
@@ -350,11 +337,11 @@ impl BamlPackageTrace for PackageTraceImpl {
                 error,
                 context: None,
             },
-        )
+        ))
     }
 
-    fn current_span_id(vm: &mut BexVm) -> Option<Value> {
-        vm.current_span_id().map(|id| alloc_id(vm, id))
+    fn current_span_id(vm: &mut BexVm) -> Result<Option<Value>, VmRustFnError> {
+        Ok(vm.current_span_id().map(|id| alloc_id(vm, id)))
     }
 }
 
@@ -363,21 +350,21 @@ impl BamlPackageTrace for PackageTraceImpl {
     reason = "the native _span method implements the BAML internal builder API"
 )]
 impl BamlClassOptions for PackageTraceImpl {
-    fn context(
+    fn _context(
         vm: &mut BexVm,
         options: &Value,
         metadata: &IndexMap<bex_str::BexStr, Value>,
         distinct_id: Option<&bex_str::BexStr>,
-    ) -> Value {
+    ) -> Result<Value, VmRustFnError> {
         let options = options_data(vm, *options);
         let patch = patch_from_values(vm, metadata, distinct_id);
-        alloc_options(vm, compose_context(options, patch))
+        Ok(alloc_options(vm, compose_context(options, patch)))
     }
 
-    fn mode(vm: &mut BexVm, options: &Value, mode: Option<&Value>) -> Value {
+    fn mode(vm: &mut BexVm, options: &Value, mode: Option<&Value>) -> Result<Value, VmRustFnError> {
         let mut data = options_data(vm, *options);
         data.mode = mode_from_value(vm, mode);
-        alloc_options(vm, data)
+        Ok(alloc_options(vm, data))
     }
 
     fn _span(
@@ -386,49 +373,41 @@ impl BamlClassOptions for PackageTraceImpl {
         inputs: Option<bool>,
         output: Option<bool>,
         error: Option<bool>,
-    ) -> Value {
+    ) -> Result<Value, VmRustFnError> {
         let mut options = options_data(vm, *options);
         options.mode = Some(InvocationMode::Span);
         options.inputs = inputs;
         options.output = output;
         options.error = error;
-        alloc_options(vm, options)
+        Ok(alloc_options(vm, options))
     }
 
-    fn inspect(vm: &mut BexVm, options: &Value) -> Value {
+    fn inspect(vm: &mut BexVm, options: &Value) -> Result<Value, VmRustFnError> {
         let data = options_data(vm, *options);
-        alloc_settings(vm, &data)
+        Ok(alloc_settings(vm, &data))
     }
 
-    fn reserve(vm: &mut BexVm, options: &Value) -> Value {
+    fn reserve(vm: &mut BexVm, options: &Value) -> Result<Value, VmRustFnError> {
         let data = ReservedSpanData::new(vm.trace_scope, options_data(vm, *options));
-        copy::ReservedSpan {
-            _handle: Arc::new(data),
-        }
-        .to_value(vm)
+        Ok(alloc_reservation(vm, data))
     }
 }
 
 impl BamlClassReservedSpan for PackageTraceImpl {
-    fn id(vm: &mut BexVm, reservedspan: &Value) -> Value {
+    fn id(vm: &mut BexVm, reservedspan: &Value) -> Result<Value, VmRustFnError> {
         let id = reservation_data(vm, *reservedspan).id;
-        alloc_id(vm, id)
+        Ok(alloc_id(vm, id))
     }
 
-    fn inspect(vm: &mut BexVm, reservedspan: &Value) -> Value {
+    fn inspect(vm: &mut BexVm, reservedspan: &Value) -> Result<Value, VmRustFnError> {
         let options = reservation_data(vm, *reservedspan).options.clone();
-        alloc_settings(vm, &options)
+        Ok(alloc_settings(vm, &options))
     }
 }
 
 fn span_data(vm: &BexVm, value: Value) -> Arc<crate::telemetry::manual::ManualSpan> {
-    use bex_vm_types::RustDataArc as _;
-    let instance = vm.as_instance(&value).expect("trace.Span receiver");
-    let handle = instance.load_field(0).as_object_ptr().expect("span handle");
-    let Object::RustData(data) = vm.get_object(handle) else {
-        unreachable!("span handle")
-    };
-    data.clone().downcast_payload().expect("manual span")
+    vm.foreign_payload(&value)
+        .unwrap_or_else(|error| unreachable!("trace.Span holds its operation: {error:?}"))
 }
 
 pub(crate) fn span_error(vm: &mut BexVm, message: &str) -> VmRustFnError {
@@ -437,23 +416,25 @@ pub(crate) fn span_error(vm: &mut BexVm, message: &str) -> VmRustFnError {
 }
 
 impl BamlClassSpan for PackageTraceImpl {
-    fn id(vm: &mut BexVm, span: &Value) -> Option<Value> {
-        span_data(vm, *span).id.map(|id| alloc_id(vm, id))
+    fn id(vm: &mut BexVm, span: &Value) -> Result<Option<Value>, VmRustFnError> {
+        Ok(span_data(vm, *span).id.map(|id| alloc_id(vm, id)))
     }
-    fn is_closed(vm: &mut BexVm, span: &Value) -> bool {
-        span_data(vm, *span).is_closed()
+    fn is_closed(vm: &mut BexVm, span: &Value) -> Result<bool, VmRustFnError> {
+        Ok(span_data(vm, *span).is_closed())
     }
-    fn finish(vm: &mut BexVm, span: &Value, value: &Value) {
+    fn finish(vm: &mut BexVm, span: &Value, value: &Value) -> Result<(), VmRustFnError> {
         // SAFETY: native entry holds the heap permit and roots the argument.
         unsafe {
             span_data(vm, *span).finish(Some(btel_types::InvocationOutcome::Ok), Some(*value));
         }
+        Ok(())
     }
-    fn fail(vm: &mut BexVm, span: &Value, error: &Value) {
+    fn fail(vm: &mut BexVm, span: &Value, error: &Value) -> Result<(), VmRustFnError> {
         // SAFETY: native entry holds the heap permit and roots the argument.
         unsafe {
             span_data(vm, *span).finish(Some(btel_types::InvocationOutcome::Errored), Some(*error));
         }
+        Ok(())
     }
     fn fail_with_context(
         vm: &mut BexVm,
@@ -467,8 +448,8 @@ impl BamlClassSpan for PackageTraceImpl {
             }));
         }
         let original = vm.as_instance(context).expect("validated error Context");
-        let stack = original.load_field(1);
-        let cause = original.load_field(2);
+        let stack = original.load_value(1);
+        let cause = original.load_value(2);
         // Preserve the supplied stack/cause while recording the supplied error,
         // even when it differs from the Context's original error value.
         let recorded = vm.alloc_error_value(
@@ -481,11 +462,12 @@ impl BamlClassSpan for PackageTraceImpl {
         }
         Ok(())
     }
-    fn close(vm: &mut BexVm, span: &Value) {
+    fn close(vm: &mut BexVm, span: &Value) -> Result<(), VmRustFnError> {
         // SAFETY: no value is traversed.
         unsafe {
             span_data(vm, *span).finish(None, None);
         }
+        Ok(())
     }
     fn _activate(vm: &mut BexVm, span: &Value) -> Result<(), VmRustFnError> {
         let span = span_data(vm, *span);
@@ -506,7 +488,13 @@ fn start_span_impl(
 ) -> Result<Value, VmRustFnError> {
     (|| -> Result<Value, String> {
         let invalid = |message: &str| message.to_owned();
+        // A named span has no function policy, but the engine's still
+        // applies: without HTTP bodies it records no error value.
         let mut options = crate::telemetry::manual::OperationOptions::default();
+        options.errors_withheld = vm
+            .telemetry
+            .as_ref()
+            .is_some_and(|state| !state.records_errors());
         let mut captured_type_args = None;
         let definition = if let Ok(name) = vm.as_string(&target) {
             if name.is_empty() {
@@ -528,6 +516,8 @@ fn start_span_impl(
                 parent_function: None,
                 lambda_path: None,
                 package_name: None,
+                compilation_unit_hash: None,
+                build_id: None,
                 namespace: vec![],
                 argument_layout: None,
                 source_map: None,
@@ -617,10 +607,8 @@ fn start_span_impl(
                 captured_type_args,
             )
         };
-        Ok(copy::Span {
-            _handle: span.into_owner(),
-        }
-        .to_value(vm))
+        let payload: Arc<dyn bex_vm_types::BexRustData> = span.into_owner();
+        Ok(copy::Span { payload }.to_value(vm))
     })()
     .map_err(|message| span_error(vm, &message))
 }

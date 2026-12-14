@@ -48,10 +48,8 @@
 interface StreamingClient requires root.Client {
     /// InvokeError, not just Failure | UnknownError: a streaming invocation
     /// preserves Timeout/Cancelled/CompilationError exactly like Client.invoke.
-    function invoke_stream(
-        self,
-        input: root.ModelTurnInput,
-    ) -> TurnStream throws root.errors.InvokeError;
+    function invoke_stream(self, input: root.ModelTurnInput) -> TurnStream
+        throws root.errors.InvokeError;
 }
 
 /// One decoded raw SSE event, as produced by `baml.http.SseStream.next()`:
@@ -65,7 +63,7 @@ class SseEvent {
 /// One `SseStream.next()` batch -> the raw SSE events it contains. Provider
 /// decoders parse each event's `data` payload with their own envelope classes.
 function decode_sse_batch(batch: string) -> SseEvent[] {
-    baml.json.from_string<SseEvent[]>(batch)
+    baml.json.decode<SseEvent[]>(batch)
 }
 
 // The provider-agnostic events a decoder yields from one SSE batch.
@@ -96,8 +94,7 @@ class TurnMeta {
 /// connection that closed early as a failure instead of a complete turn. For a
 /// protocol with no terminal marker, TurnDone is optional and a socket close
 /// still completes the turn.
-class TurnDone {
-}
+class TurnDone {}
 
 /// Non-empty content that is not assistant text: a reasoning or tool-input
 /// delta, or a complete tool-call or file part. There is nothing to deliver to
@@ -106,8 +103,7 @@ class TurnDone {
 /// it for every content-bearing event that produces no TextDelta; events that
 /// carry no content (`message_start`, `response.created`, pings, usage-only
 /// frames, empty deltas) yield nothing.
-class ContentSeen {
-}
+class ContentSeen {}
 
 /// One provider-agnostic event decoded from an SSE batch: a piece of
 /// assistant text, content that is not text, the turn metadata that arrived
@@ -117,15 +113,23 @@ type Event = TextDelta | ContentSeen | TurnMeta | TurnDone;
 /// The single end-of-stream marker returned by both raw turn streams and typed
 /// function streams. A nominal sentinel is required because null may itself be
 /// a valid partial value.
-class Done {
-}
+class Done {}
 
-/// Pulls the next normalized event, or `Done` once the turn is over.
+/// Pulls every normalized event that is ready, or `Done` once the turn is
+/// over.
 ///
 /// The callback behind `TurnStream.from_event_source`: it lets a composite
 /// client relay a member's events without exposing that member's wire
-/// format.
-type EventSource = () -> Event | Done throws root.errors.InvokeError;
+/// format. The text deltas of one batch reach the caller as one
+/// `TurnStream.next()` batch, so a source holding several ready events
+/// returns them together rather than one per call.
+///
+/// # Panics
+///
+/// - The stream panics if the source returns an empty batch. A source waits
+///   until it has at least one event or the turn is over, so the stream never
+///   spins on a source with nothing ready.
+type EventSource = () -> Event[] | Done throws root.errors.InvokeError;
 
 /// The raw text-delta stream of ONE model turn. Pull-based: nothing is read
 /// from the wire until `next()` or `final_turn()` is called.
@@ -230,7 +234,7 @@ class TurnStream {
         if let limit: baml.time.Duration = first_token_timeout {
             if (waited.to_nanoseconds() >= limit.to_nanoseconds()) {
                 sse.close();
-                throw _token_timeout_error(limit, "first_token_timeout")
+                throw _token_timeout_error(limit, "first_token_timeout");
             }
         }
         TurnStream {
@@ -300,7 +304,8 @@ class TurnStream {
     /// use this to relay a chosen member's deltas and final metadata while
     /// retaining TurnStream's ordinary accumulation and termination behavior.
     /// The source itself owns any retry/fallback policy; once it returns a
-    /// TextDelta, that delta is immediately visible to the caller.
+    /// batch, the TextDeltas in it are immediately visible to the caller,
+    /// together as one `next()` batch.
     ///
     /// `call` records the model call behind the source, when there is one: it
     /// is the turn's call, and the token counts the source's `TurnMeta`
@@ -383,7 +388,7 @@ class TurnStream {
                 let remaining = limit.sub(self._token_waited);
                 if (remaining.to_nanoseconds() <= 0n) {
                     self._finish();
-                    throw _token_timeout_error(limit, timeout_type)
+                    throw _token_timeout_error(limit, timeout_type);
                 }
                 let pull_started = baml.time.Instant.now();
                 let pulled = baml.future.with_timeout(remaining, () -> {
@@ -393,7 +398,7 @@ class TurnStream {
                 }) catch (e) {
                     baml.errors.Timeout => {
                         self._finish();
-                        throw _token_timeout_error(limit, timeout_type)
+                        throw _token_timeout_error(limit, timeout_type);
                     },
                 };
                 self._token_waited = self._token_waited.add(pull_started.elapsed());
@@ -419,7 +424,11 @@ class TurnStream {
             };
             let records = call.sse_responses ?? [];
             for (let e in decoded) {
-                records.push(root.events.SseEventRecord { event: e.event, data: e.data, id: e.id });
+                records.push(root.events.SseEventRecord {
+                    event: e.event,
+                    data: e.data,
+                    id: e.id,
+                });
             }
             call.sse_responses = records;
         }
@@ -443,16 +452,13 @@ class TurnStream {
     function _check_terminal(self) -> void {
         if let provider: string = self._require_terminal {
             if (!self._saw_terminal) {
-                let partial: string? = if (self._text == "") {
-                    null
-                } else {
-                    self._text
-                };
-                throw root.errors.NetworkFailure { status_code: null,
+                let partial: string? = if (self._text == "") { null } else { self._text };
+                throw root.errors.NetworkFailure {
+                    status_code: null,
                     provider: provider,
                     detail: `stream ended before the provider's terminal event: the connection closed after ${self._text.length()} characters of assistant text with no end-of-turn event, so the turn is truncated`,
                     raw_body: partial,
-                }
+                };
             }
         }
     }
@@ -469,7 +475,8 @@ class TurnStream {
     /// one-element batches; a consumer that falls behind (e.g. a partial
     /// parse slower than the token interval) gets the whole backlog in one
     /// return instead of replaying it delta by delta — the pull-model
-    /// equivalent of the legacy engine's latest-snapshot watch channel.
+    /// equivalent of the legacy engine's latest-snapshot watch channel. A
+    /// returned batch is never empty.
     function next(self) -> string[] | Done {
         let ready: string[] = [];
         while (true) {
@@ -525,8 +532,14 @@ class TurnStream {
             }
             if let source: EventSource = self._event_source {
                 match (source()) {
-                    let event: Event => {
-                        self._pending.push(event);
+                    let events: Event[] => {
+                        // Pulling again at once would spin; see EventSource.
+                        if (events.length() == 0) {
+                            baml.sys.panic("an EventSource returned an empty batch");
+                        }
+                        for (let e in events) {
+                            self._pending.push(e);
+                        }
                         null
                     },
                     let done: Done => {
@@ -549,7 +562,9 @@ class TurnStream {
                         },
                         let batch: string => {
                             self._capture_batch(batch);
-                            if let decode: (string) -> Event[] throws root.errors.InvokeError = self._decode {
+                            if let decode: (string) -> Event[]
+                                throws root.errors.InvokeError = self._decode
+                            {
                                 for (let e in decode(batch)) {
                                     self._pending.push(e);
                                 }
@@ -579,7 +594,6 @@ class TurnStream {
                 },
             };
         }
-        baml.sys.panic("unreachable")
     }
 
     /// Drain the stream and return the completed turn. Safe to call at any
@@ -732,12 +746,7 @@ class Stream<T> {
         }
         let caller = trace.current_context();
         self._span.run(() -> {
-            _in_context(
-                () -> {
-                    self._next()
-                },
-                $trace = _context_patch(caller),
-            )
+            _in_context(() -> { self._next() }, $trace = _context_patch(caller))
         }) catch_all_panics (e, context) {
             _ => {
                 self._fail(e, context);
@@ -748,23 +757,26 @@ class Stream<T> {
 
     function _next(self) -> T | Done {
         while (true) {
-            match (self._next_text()) {
+            match ((self._next_text)()) {
                 null => {
                     self._finished = true;
                     self._settle() catch (e) {
-                        root.errors.ParseFailed => {}
+                        root.errors.ParseFailed => {},
                     };
                     return Done {};
                 },
                 let s: string => {
                     self._text = self._text + s;
-                    let parsed: T | baml.sap._NoYield = self._cache._parse_partial(self._text) catch (e) {
-                        let parse: baml.errors.LlmClient => {
-                            throw root.errors.ParseFailed {
-                                provider: self._provider, raw_output: self._text, message: parse.message,
-                            }
-                        },
-                    };
+                    let parsed: T | baml.sap._NoYield = self._cache
+                        ._parse_partial(self._text) catch (e) {
+                            let parse: baml.errors.LlmClient => {
+                                throw root.errors.ParseFailed {
+                                    provider: self._provider,
+                                    raw_output: self._text,
+                                    message: parse.message,
+                                };
+                            },
+                        };
                     match (parsed) {
                         baml.sap._NoYield => {},
                         let p: T => {
@@ -774,7 +786,6 @@ class Stream<T> {
                 },
             }
         }
-        baml.sys.panic("unreachable")
     }
 
     /// Drain and return the cached final value, or rethrow the cached error.
@@ -787,7 +798,7 @@ class Stream<T> {
             _in_context(
                 () -> {
                     while (!self._finished) {
-                        match (self._next_text()) {
+                        match ((self._next_text)()) {
                             null => {
                                 self._finished = true;
                             },
@@ -836,7 +847,7 @@ class Stream<T> {
                     provider: self._provider,
                     raw_output: self._text,
                     message: parse.message,
-                }
+                };
             },
         }
     }
@@ -849,22 +860,24 @@ class Stream<T> {
         if (self._result == null) {
             self._finished = true;
             self._result = _StreamError { error: error };
-            self._release();
+            (self._release)();
             self._span.fail_with_context(error, context);
         }
     }
 
-    /// Release stream resources and end any still-open tracing lifetime.
-    /// Abandonment does not imply cancellation or successful parsing.
-    function cleanup(self) -> void {
-        self._finished = true;
-        self._release() catch_all (e) {
-            _ => {
-                self._span.close();
-                throw e;
-            },
-        };
-        self._span.close();
+    implements baml.Cleanup {
+        /// Release stream resources and end any still-open tracing lifetime.
+        /// Abandonment does not imply cancellation or successful parsing.
+        function cleanup(self) -> void throws never {
+            self._finished = true;
+            (self._release)() catch_all (e) {
+                _ => {
+                    self._span.close();
+                    throw e;
+                },
+            };
+            self._span.close();
+        }
     }
 }
 
@@ -877,8 +890,8 @@ function _in_context<T, E>(body: () -> T throws E) -> T throws E {
 /// stream does for a step keeps the context that step was called in.
 function _context_patch(caller: trace.Context) -> trace.Options throws never {
     let metadata: map<string, string | int | float | bool | null> = {};
-    for (let key in caller.metadata.keys()) {
-        metadata[key] = caller.metadata[key];
+    for (let (let key, let entry_value) in caller.metadata.entries()) {
+        metadata[key] = entry_value;
     }
     trace.context(metadata = metadata, distinct_id = caller.distinct_id)
 }
@@ -908,38 +921,43 @@ function from_spec<T>(
                 _ => {
                     throw root.errors.StreamingUnsupported {
                         requested_model: spec.default_client.requested_model(),
-                    }
+                    };
                 },
             }
         },
     };
     let inputs: map<string, unknown> = {};
     let arguments = spec.arguments();
-    for (let key in arguments.keys()) {
-        inputs[key] = arguments[key];
+    for (let (let key, let entry_value) in arguments.entries()) {
+        inputs[key] = entry_value;
     }
     inputs["client"] = selected;
     inputs["on_event"] = on_event;
-    let span = trace._create_span(spec.target(), inputs = inputs, config = trace._passthrough());
+    let span = trace._create_span(
+        spec.target(),
+        inputs = inputs,
+        config = trace._passthrough(),
+    );
     span.run(() -> {
         if (!spec.tools().is_empty()) {
             throw baml.errors.InvalidArgument {
                 message: `streaming does not run the tool loop yet: ${spec.name()} has a non-empty toolbox`,
-            }
+            };
         }
         let emit = root.events.guard(on_event);
         let settled = false;
         if let cb: (root.events.Event) -> void throws never = emit {
-            cb(root.events.RunStarted { spec_name: spec.name(), arguments: spec.arguments() });
+            cb(root.events.RunStarted {
+                spec_name: spec.name(),
+                arguments: spec.arguments(),
+            });
         }
-        let turns = selected.invoke_stream(
-            root.ModelTurnInput {
-                prompt: spec.prompt_template,
-                journal: root.Journal.new(spec),
-                toolbox: spec.tools(),
-                output_type: spec.output_type(),
-            },
-        );
+        let turns = selected.invoke_stream(root.ModelTurnInput {
+            prompt: spec.prompt_template,
+            journal: root.Journal.new(spec),
+            toolbox: spec.tools(),
+            output_type: spec.output_type(),
+        });
         // A relay has no call of its own until a member answers.
         let provider = turns._wire_call?.resolved_model?.provider ?? "unknown";
         // The host-facing stream is `ai.stream.Stream`. It is provider-agnostic:
@@ -958,13 +976,11 @@ function from_spec<T>(
                             settled = true;
                             if let cb: (root.events.Event) -> void throws never = emit {
                                 let turn = turns.final_turn();
-                                cb(
-                                    root.events.AssistantMessage {
-                                        content: turn.content,
-                                        resolved_model: turn.resolved_model,
-                                        requested_model: turn.requested_model,
-                                    },
-                                );
+                                cb(root.events.AssistantMessage {
+                                    content: turn.content,
+                                    resolved_model: turn.resolved_model,
+                                    requested_model: turn.requested_model,
+                                });
                                 for (let call in turn.all_calls()) {
                                     cb(call);
                                 }
@@ -982,7 +998,13 @@ function from_spec<T>(
             },
             _span: span,
             _result: null,
-            _cache: baml.sap._new_parse_cache<T>(),
+            _cache: baml.sap._new_parse_cache<T>() catch (e) {
+                let err: baml.errors.ParseError => {
+                    throw baml.errors.InvalidArgument {
+                        message: err.message,
+                    };
+                },
+            },
             _text: "",
             _finished: false,
         }

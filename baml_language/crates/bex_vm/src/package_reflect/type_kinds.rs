@@ -8,168 +8,37 @@ use baml_compiler_diagnostics::{
     runtime_type::{self, DuplicateMemberKind, InvalidIdentifierKind, SerializedKeyContainer},
 };
 use bex_heap::TlabHolder;
-use bex_vm_types::types::{
-    Class, ClassField, Enum, EnumVariant, InterfaceDef, Object, PortableTypeDef, RuntimeImplRule,
-    TypeValue, Value,
+use bex_vm_types::{
+    InterfaceWitness,
+    types::{
+        Class, ClassField, Enum, EnumVariant, InterfaceDef, Object, RuntimeImplRule, TypeValue,
+        Value,
+    },
 };
 use indexmap::IndexMap;
 
 use super::{
     BamlClassArray, BamlClassClass, BamlClassEnum, BamlClassFunction, BamlClassInterface,
-    BamlClassInterfaceImplementation, BamlClassLiteral, BamlClassMap,
-    BamlClassReflectTypeView_for_Array, BamlClassReflectTypeView_for_Class,
-    BamlClassReflectTypeView_for_Enum, BamlClassReflectTypeView_for_Function,
-    BamlClassReflectTypeView_for_Interface, BamlClassReflectTypeView_for_Literal,
-    BamlClassReflectTypeView_for_Map, BamlClassReflectTypeView_for_Primitive,
-    BamlClassReflectTypeView_for_Union, BamlClassUnion, BamlNamespaceClass, BamlNamespaceInterface,
-    BamlNamespaceReflect, PackageReflectImpl, copy,
+    BamlClassInterfaceImplementation, BamlClassLiteral, BamlClassMap, BamlClassPrimitive,
+    BamlClassTuple, BamlClassUnion, BamlNamespaceClass, BamlNamespaceInterface, PackageReflectImpl,
+    copy,
 };
-use crate::{BexVm, package_load::StdlibClass};
+use crate::{BexVm, errors::VmRustFnError, package_load::StdlibClass};
 
-impl BexVm {
-    /// Create the declarations a host asked for, and return the type naming them.
-    ///
-    /// This is the one inbound path that *creates* a declaration, and it is
-    /// legitimate: the host is not shipping a definition to be reconstructed, it
-    /// is driving BAML to declare one over FFI. BAML allocates it, owns it, and
-    /// keeps it — so the resulting heads point at declarations this engine made,
-    /// exactly like every other runtime declaration.
-    ///
-    /// A request describes its graph by name because names are all it has: a
-    /// class being authored has no head to refer to until it exists. Those names
-    /// are resolved only *within the request* — nothing consults a global
-    /// registry, so a request naming a compiled FQN cannot capture the compiled
-    /// declaration's identity.
-    pub fn materialize_portable_type_def(
-        &mut self,
-        definition: &PortableTypeDef,
-    ) -> Result<TypeValue, String> {
-        // Allocate every declaration first, field-less, so members that name
-        // each other have something to point at. Same ordering constraint the
-        // runtime class builder has, for the same reason.
-        let mut declared = IndexMap::new();
-        for class in &definition.classes {
-            let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
-            let ptr = self.tlab.alloc(Object::Class(Box::new(Class {
-                // The wire qtn is the request's internal linking spelling; the
-                // declaration it authors is anonymous — item name only.
-                path: bex_vm_types::types::LocalName::new(Vec::new(), class.name.name().clone()),
-                fields: Vec::new(),
-                description: class.metadata.description.clone(),
-                alias: class.metadata.alias.clone(),
-                docstring: class.metadata.docstring.clone(),
-                other: class.metadata.other.clone(),
-                // Host type definitions carry no streaming behaviour.
-                stream_done: false,
-                type_tag,
-                cleanup: None,
-                methods: IndexMap::new(),
-                generic_param_count: class.generic_param_count,
-                owner: bex_vm_types::types::Owner::anonymous(),
-            })));
-            declared.insert(
-                class.name.clone(),
-                bex_vm_types::TypeHead::new(ptr, type_tag),
-            );
-        }
-        for enm in &definition.enums {
-            let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
-            let ptr = self.tlab.alloc(Object::Enum(Box::new(Enum {
-                path: bex_vm_types::types::LocalName::new(Vec::new(), enm.name.name().clone()),
-                variants: enm
-                    .variants
-                    .iter()
-                    .map(|variant| EnumVariant {
-                        name: variant.name.clone(),
-                        description: variant.metadata.description.clone(),
-                        alias: variant.metadata.alias.clone(),
-                        docstring: variant.metadata.docstring.clone(),
-                        other: variant.metadata.other.clone(),
-                        skip: variant.skip,
-                    })
-                    .collect(),
-                description: enm.metadata.description.clone(),
-                alias: enm.metadata.alias.clone(),
-                docstring: enm.metadata.docstring.clone(),
-                other: enm.metadata.other.clone(),
-                type_tag,
-                owner: bex_vm_types::types::Owner::anonymous(),
-            })));
-            declared.insert(enm.name.clone(), bex_vm_types::TypeHead::new(ptr, type_tag));
-        }
-
-        // Anchor every name the request used: a member of this request, or a
-        // declaration the program already has. Anything else is a request for a
-        // type that does not exist, which is an error rather than a stand-in.
-        let anchor = |vm: &Self, name: &baml_type::TypeName| -> Result<_, String> {
-            declared
-                .get(name)
-                .copied()
-                .or_else(|| vm.declaration_head(name))
-                .ok_or_else(|| format!("host type definition names unknown type `{name}`"))
-        };
-
-        let root = definition
-            .root
-            .try_map_heads(&mut |name: &baml_type::TypeName| anchor(self, name))
-            .and_then(|ty| {
-                bex_vm_types::RealizedTy::try_from(ty)
-                    .map_err(|e| format!("host type definition root is not realized: {e}"))
-            })?;
-
-        for class in &definition.classes {
-            let mut fields = Vec::with_capacity(class.fields.len());
-            for field in &class.fields {
-                let ty = field
-                    .ty
-                    .try_map_heads(&mut |name: &baml_type::TypeName| anchor(self, name))
-                    .and_then(|ty| {
-                        bex_vm_types::RealizedTy::try_from(ty).map_err(|e| {
-                            format!(
-                                "host type definition field `{}.{}` is not realized: {e}",
-                                class.name, field.name
-                            )
-                        })
-                    })?;
-                fields.push(ClassField {
-                    name: field.name.clone(),
-                    field_type: bex_vm_types::RuntimeTy::from(ty.clone()),
-                    field_template: bex_vm_types::TyTemplate::from(ty),
-                    description: field.metadata.description.clone(),
-                    alias: field.metadata.alias.clone(),
-                    docstring: field.metadata.docstring.clone(),
-                    other: field.metadata.other.clone(),
-                    skip: field.skip,
-                    stream_done: false,
-                    must_exist: false,
-                    runtime_type: None,
-                });
-            }
-            let head = declared[&class.name];
-            let mut metered = self.get_object_mut(head.ptr());
-            let Object::Class(declaration) = &mut *metered else {
-                unreachable!("a just-allocated class changed variant")
+macro_rules! impl_as_type {
+    ($kind:ident) => {
+        #[expect(
+            clippy::used_underscore_items,
+            reason = "the generated view accessor is named for the `_ty` field it reads"
+        )]
+        fn _as_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
+            let instance = vm.as_instance(r#type)?;
+            let r#type = super::view::$kind {
+                instance: &instance,
             };
-            declaration.fields = fields;
+            check_kind_invariant(vm, r#type._ty(), baml_type::type_kind::TypeKind::$kind)
         }
-
-        Ok(TypeValue::new(root))
-    }
-}
-
-#[derive(Clone, Debug)]
-struct InterfaceWitness {
-    interface_ptr: bex_vm_types::HeapPtr,
-    interface_ty: bex_vm_types::RealizedTy,
-    field_links: IndexMap<baml_type::Name, baml_type::Name>,
-}
-
-impl bex_vm_types::BexRustData for InterfaceWitness {
-    fn measure(&self, meter: &mut bex_vm_types::Meter) {
-        meter.bytes(
-            self.field_links.capacity() * size_of::<(baml_type::Name, baml_type::Name, usize)>(),
-        );
-    }
+    };
 }
 
 pub(super) struct WitnessField {
@@ -184,22 +53,18 @@ pub(super) struct ValidatedClassWitness {
     field_links: Vec<u32>,
 }
 
+/// The witness `value` holds. Only a `reflect.interface.Implementation`
+/// holds one.
 fn witness_state(vm: &BexVm, value: Value) -> Result<InterfaceWitness, String> {
-    let instance = vm
-        .as_instance(&value)
-        .map_err(|_| "implementations must contain reflect.interface.Implementation values")?;
-    let Object::Class(class) = vm.get_object(instance.class) else {
-        unreachable!("Instance.class must point to Object::Class")
-    };
-    if !vm
-        .stdlib_heads()
-        .is_class(StdlibClass::InterfaceImplementation, class.type_tag)
+    match vm
+        .as_rust_instance(&value)
+        .map(|instance| &instance.payload)
     {
-        return Err("implementations must contain reflect.interface.Implementation values".into());
+        Ok(bex_vm_types::RustPayload::InterfaceWitness(witness)) => {
+            Ok(InterfaceWitness::clone(witness))
+        }
+        _ => Err("implementations must contain reflect.interface.Implementation values".into()),
     }
-    vm.as_rust_data::<InterfaceWitness>(&instance.load_field(0))
-        .cloned()
-        .map_err(|_| "invalid reflect.interface.Implementation handle".into())
 }
 
 pub(super) fn validate_class_witnesses(
@@ -427,31 +292,15 @@ pub(super) fn register_class_witnesses(
             (interface, rule)
         })
         .collect();
-    for (_, rule) in &entries {
-        vm.tlab
-            .heap()
-            .write_barrier(class_ptr, Value::object(*rule));
-    }
-    let mut metered = vm.get_object_mut(class_ptr);
-    let Object::Class(class) = &mut *metered else {
+    let Object::Class(class) = vm.get_object(class_ptr) else {
         unreachable!("witnessed class placeholder changed variant")
     };
-    let bex_vm_types::types::Owner::Anonymous { witnesses } = &mut class.owner else {
-        unreachable!("a minted class belongs to no package")
-    };
-    debug_assert!(
-        witnesses.is_empty(),
-        "a class's witnesses are registered once"
-    );
-    witnesses.extend(entries.iter().map(|(_, rule)| *rule));
+    class
+        .owner
+        .set_witnesses(entries.iter().map(|(_, rule)| *rule).collect());
     for (interface, rule) in entries {
-        vm.dynamic_dispatch.register_rule(
-            interface,
-            crate::package_load::DynRuleEntry {
-                class: class_ptr,
-                rule,
-            },
-        );
+        vm.dynamic_dispatch
+            .register_rule(interface, class_ptr, rule);
     }
 }
 
@@ -465,7 +314,7 @@ fn mint_class(
     class_name: &str,
     fields: Vec<FieldRow>,
     witnesses: Vec<Result<InterfaceWitness, String>>,
-) -> Result<Value, crate::errors::VmRustFnError> {
+) -> Result<Value, VmRustFnError> {
     let mut diagnostics = Vec::new();
     if !is_baml_identifier(class_name) {
         diagnostics.push(
@@ -519,31 +368,42 @@ fn mint_class(
             skip: false,
             stream_done: false,
             must_exist: false,
+            json_rename: None,
+            json_flatten: false,
+            json_fallback: false,
+            json_omit_null: false,
             runtime_type: Some(row.type_value),
+            redact: false,
         });
     }
 
     let witnesses = validate_witness_states(vm, &witness_fields, witnesses, &mut diagnostics);
     if !diagnostics.is_empty() {
-        return Err(crate::errors::VmRustFnError::thrown_fresh(
-            alloc_compilation_error(vm, &diagnostics),
-        ));
+        return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+            vm,
+            &diagnostics,
+        )));
     }
 
     let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
     let class_ptr = vm.tlab.alloc(Object::Class(Box::new(Class {
         path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(class_name)),
-        fields: class_fields,
+        body: bex_vm_types::ClassBody::Fields(class_fields),
         description: None,
         alias: None,
         docstring: None,
         other: IndexMap::new(),
         stream_done: false,
+        declared_crossing: baml_type::ClassCrossing::Fields,
+        media: None,
         type_tag,
         cleanup: None,
         methods: IndexMap::new(),
         generic_param_count: 0,
         owner: bex_vm_types::types::Owner::anonymous(),
+        telemetry_definition: bex_vm_types::DefinitionCell::default(),
+        redact: false,
+        is_panic: false,
     })));
     // The head is built off the declaration that was just allocated, so the
     // type reaches it directly — there is no table to consult and no name
@@ -553,7 +413,7 @@ fn mint_class(
         Box::new([]),
     );
     let rules = prepare_class_witnesses(vm, &ty, witnesses).map_err(|diagnostic| {
-        crate::errors::VmRustFnError::thrown_fresh(alloc_compilation_error(vm, &[diagnostic]))
+        VmRustFnError::thrown_fresh(alloc_compilation_error(vm, &[diagnostic]))
     })?;
     register_class_witnesses(vm, class_ptr, rules);
     let ty_value = Value::object(vm.tlab.alloc_type(TypeValue::new(ty)));
@@ -564,9 +424,16 @@ fn mint_class(
     ))
 }
 
-/// Why a structural witness cannot implement `interface`, if it cannot: a
-/// witness supplies fields only, so every method needs a default body.
+/// Why a structural witness cannot implement `interface`, if it cannot:
+/// `//baml:in_class_only` interfaces are static-declaration-only, and a witness
+/// supplies fields only, so every method needs a default body.
 fn structural_witness_blocker(interface: &InterfaceDef) -> Option<String> {
+    if interface.in_class_only {
+        return Some(format!(
+            "interface `{}` is marked `//baml:in_class_only` and cannot be implemented via runtime reflection; declare a class with an in-body `implements` block",
+            interface.name().display_name(),
+        ));
+    }
     let required = interface
         .methods
         .iter()
@@ -763,12 +630,14 @@ fn interface_closure_members(
 }
 
 impl BamlClassClass for PackageReflectImpl {
+    impl_as_type!(Class);
+
     fn _new(
         vm: &mut BexVm,
         name: &bex_str::BexStr,
         fields: &IndexMap<bex_str::BexStr, Value>,
         implementations: &[Value],
-    ) -> Result<Value, crate::errors::VmRustFnError> {
+    ) -> Result<Value, VmRustFnError> {
         let rows = fields
             .iter()
             .map(|(field_name, value)| {
@@ -788,7 +657,7 @@ impl BamlClassClass for PackageReflectImpl {
         vm: &mut BexVm,
         name: &bex_str::BexStr,
         fields: &IndexMap<bex_str::BexStr, Value>,
-    ) -> Result<Value, crate::errors::VmRustFnError> {
+    ) -> Result<Value, VmRustFnError> {
         let Some(interface_ty) = vm.current_call_type_args().first().cloned() else {
             unreachable!("extends<I> receives one runtime type argument")
         };
@@ -805,7 +674,7 @@ impl BamlClassClass for PackageReflectImpl {
             declared_by,
             witnesses,
         } = members.map_err(|message| {
-            crate::errors::VmRustFnError::thrown_fresh(alloc_compilation_error(
+            VmRustFnError::thrown_fresh(alloc_compilation_error(
                 vm,
                 &[compiler_diagnostic(DiagnosticId::TypeMismatch, message)],
             ))
@@ -827,17 +696,20 @@ impl BamlClassClass for PackageReflectImpl {
         mint_class(vm, name.as_str(), rows, witnesses)
     }
 
-    fn builder(vm: &mut BexVm, name: &bex_str::BexStr) -> Value {
-        super::runtime_class_builder::alloc_builder(vm, name.as_str())
+    fn builder(vm: &mut BexVm, name: &bex_str::BexStr) -> Result<Value, VmRustFnError> {
+        Ok(super::runtime_class_builder::alloc_builder(
+            vm,
+            name.as_str(),
+        ))
     }
 
     fn get_field(
         vm: &mut BexVm,
         value: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, crate::errors::VmRustFnError> {
+    ) -> Result<Value, VmRustFnError> {
         let fail = |vm: &mut BexVm, message: String| {
-            crate::errors::VmRustFnError::thrown_fresh(alloc_compilation_error(
+            VmRustFnError::thrown_fresh(alloc_compilation_error(
                 vm,
                 &[compiler_diagnostic(DiagnosticId::TypeMismatch, message)],
             ))
@@ -848,20 +720,29 @@ impl BamlClassClass for PackageReflectImpl {
                 &vm.type_of(value).to_string(),
             )
             .with_phase(DiagnosticPhase::Hir);
-            crate::errors::VmRustFnError::thrown_fresh(alloc_compilation_error(vm, &[diagnostic]))
+            VmRustFnError::thrown_fresh(alloc_compilation_error(vm, &[diagnostic]))
         };
         let Some(instance_ptr) = value.as_object_ptr() else {
             return Err(fail_non_instance(vm));
         };
         let (field_value, class_name) = {
-            let Object::Instance(instance) = vm.get_object(instance_ptr) else {
+            // A `rust class` instance holds native state, not fields.
+            if let Object::RustInstance(instance) = vm.get_object(instance_ptr) {
+                let Object::Class(class) = vm.get_object(instance.class) else {
+                    unreachable!("RustInstance.class must point to Object::Class")
+                };
+                let message = format!(
+                    "class `{}` has no field `{name}`",
+                    class.name().display_name()
+                );
+                return Err(fail(vm, message));
+            }
+            let Some(instance) = vm.get_instance(instance_ptr) else {
                 return Err(fail_non_instance(vm));
             };
-            let Object::Class(class) = vm.get_object(instance.class) else {
-                unreachable!("Instance.class must point to Object::Class")
-            };
+            let class = instance.class_object();
             let Some(index) = class
-                .fields
+                .instance_fields()
                 .iter()
                 .position(|field| field.name == name.as_str())
             else {
@@ -874,7 +755,7 @@ impl BamlClassClass for PackageReflectImpl {
                 ));
             };
             (
-                instance.load_field(index),
+                vm.load_field_value(instance, index),
                 class.name().display_name().to_string(),
             )
         };
@@ -883,7 +764,7 @@ impl BamlClassClass for PackageReflectImpl {
         // type; an absent type argument is a frame-seeding bug, not a value to
         // stand in for.
         let Some(expected) = vm.current_call_type_args().first().cloned() else {
-            return Err(crate::errors::VmRustFnError::InternalError(
+            return Err(VmRustFnError::InternalError(
                 bex_vm_types::errors::VmInternalError::MissingNativeFunction {
                     name: "reflect.Class.get_field: missing type argument".to_string(),
                 },
@@ -895,7 +776,7 @@ impl BamlClassClass for PackageReflectImpl {
             &bex_vm_types::TyTemplate::from(expected.clone()),
             &[],
         )
-        .map_err(crate::errors::VmRustFnError::InternalError)?;
+        .map_err(VmRustFnError::InternalError)?;
         if !matches {
             let got = vm.value_concrete_ty(field_value).map_or_else(
                 || "unknown".to_string(),
@@ -909,7 +790,128 @@ impl BamlClassClass for PackageReflectImpl {
         Ok(field_value)
     }
 
-    fn fields(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, crate::errors::VmRustFnError> {
+    fn instantiate(
+        vm: &mut BexVm,
+        fields: &IndexMap<bex_str::BexStr, Value>,
+    ) -> Result<Value, VmRustFnError> {
+        // The caller's `T`, as in `get_field`: a missing one is a
+        // frame-seeding bug.
+        let Some(class_ty) = vm.current_call_type_args().first().cloned() else {
+            return Err(VmRustFnError::InternalError(
+                bex_vm_types::errors::VmInternalError::MissingNativeFunction {
+                    name: "reflect.Class.instantiate: missing type argument".to_string(),
+                },
+            ));
+        };
+        let bex_vm_types::RealizedTy::Class(head, type_args) = &class_ty else {
+            return Err(invalid_argument(
+                vm,
+                format!("reflect.Class.instantiate expects a class type, got `{class_ty}`"),
+            ));
+        };
+        debug_assert!(head.is_resolved());
+        let class_ptr = head.ptr();
+        let Object::Class(class) = vm.get_object(class_ptr) else {
+            unreachable!("a class type's head points at Object::Class")
+        };
+        // Refuse what the compiler refuses for a class literal: a reflection
+        // kind view, whose values only reflection creates, and (below) a
+        // class whose state is the runtime's own.
+        if baml_type::type_kind::TypeKind::ALL
+            .iter()
+            .any(|kind| vm.lang_declaration(kind.class()) == Some(class_ptr))
+        {
+            return Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Class.instantiate cannot build `{class_ty}`: reflection kinds are obtained from a type value"
+                ),
+            ));
+        }
+        // A `rust class`, whose instance is its payload, or a
+        // capability whose fields are the runtime's own.
+        let Ok(class_fields) = class.buildable_fields() else {
+            return Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Class.instantiate cannot build `{class_ty}`: its state is the runtime's own, which only the class's own functions create"
+                ),
+            ));
+        };
+        let param_count = class.generic_param_count;
+        if type_args.len() != param_count {
+            return Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Class.instantiate expects {param_count} type arguments for `{class_ty}`, got {}",
+                    type_args.len()
+                ),
+            ));
+        }
+        // Each declared field with its type realized against `T`'s arguments,
+        // and whether a missing value may stand in as `null`.
+        let program: &BexVm = vm;
+        let declared: Vec<(String, bex_vm_types::RealizedTy, bool)> = class_fields
+            .iter()
+            .map(|field| {
+                let ty = program.realize_field_ty(&field.field_template, type_args);
+                let nullable = baml_type::accepts_null::accepts_null(ty.as_ty(), &|head| {
+                    baml_type::normalize::TypeContext::alias_def(program, head)
+                });
+                (field.name.clone(), ty, nullable)
+            })
+            .collect();
+        // Values are stored exactly as given: the membership test only, never
+        // `call_any`'s int-to-float widening, which would allocate a new value.
+        let mut values = Vec::with_capacity(declared.len());
+        for (name, ty, nullable) in &declared {
+            let value = match fields.get(name.as_str()) {
+                Some(&value) if field_value_fits(vm, value, ty) => value,
+                Some(&value) => {
+                    let got = match vm.value_concrete_ty(value) {
+                        Some(got) => {
+                            let got = bex_vm_types::RealizedTy::from(got);
+                            let hint = container_hint(vm, &got, ty);
+                            format!("`{got}`{hint}")
+                        }
+                        None => "a value with no BAML type".to_string(),
+                    };
+                    return Err(invalid_argument(
+                        vm,
+                        format!(
+                            "reflect.Class.instantiate: field `{class_ty}.{name}` expects `{ty}`, got {got}"
+                        ),
+                    ));
+                }
+                None if *nullable => Value::NULL,
+                None => {
+                    return Err(invalid_argument(
+                        vm,
+                        format!(
+                            "reflect.Class.instantiate: missing field `{class_ty}.{name}` of type `{ty}`"
+                        ),
+                    ));
+                }
+            };
+            values.push(value);
+        }
+        if let Some(key) = fields
+            .keys()
+            .find(|key| !declared.iter().any(|(name, ..)| name == key.as_str()))
+        {
+            return Err(invalid_argument(
+                vm,
+                format!("reflect.Class.instantiate: class `{class_ty}` has no field `{key}`"),
+            ));
+        }
+        Ok(Value::object(vm.tlab.alloc_instance_with_type_args(
+            class_ptr,
+            type_args.clone(),
+            values,
+        )))
+    }
+
+    fn fields(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
         Ok(reflected_class_fields(vm, *r#type)?
             .into_iter()
             .map(|(field, type_value)| {
@@ -934,7 +936,7 @@ impl BamlClassClass for PackageReflectImpl {
             .collect())
     }
 
-    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let (class, _) = reflected_class(vm, *r#type)?;
         Ok(alloc_meta(
             vm,
@@ -947,32 +949,13 @@ impl BamlClassClass for PackageReflectImpl {
     }
 }
 impl BamlClassEnum for PackageReflectImpl {
-    fn value(
-        vm: &mut BexVm,
-        name: &bex_str::BexStr,
-        alias: Option<&bex_str::BexStr>,
-        description: Option<&bex_str::BexStr>,
-        docstring: Option<&bex_str::BexStr>,
-        other: Option<&IndexMap<bex_str::BexStr, Value>>,
-    ) -> Value {
-        let other = other.map_or_else(IndexMap::new, |other| string_map(vm, other));
-        let meta = alloc_meta(
-            vm,
-            alias.map(bex_str::BexStr::as_str),
-            description.map(bex_str::BexStr::as_str),
-            docstring.map(bex_str::BexStr::as_str),
-            &other,
-            false,
-        );
-        let name = Value::object(vm.alloc_string(name.clone()));
-        copy::r#enum::Value { name, meta }.to_value(vm)
-    }
+    impl_as_type!(Enum);
 
     fn new(
         vm: &mut BexVm,
         name: &bex_str::BexStr,
         values: &[Value],
-    ) -> Result<Value, crate::errors::VmRustFnError> {
+    ) -> Result<Value, VmRustFnError> {
         let enum_name = name.as_str();
         let mut diagnostics = Vec::new();
         if !is_baml_identifier(enum_name) {
@@ -1030,9 +1013,10 @@ impl BamlClassEnum for PackageReflectImpl {
         }
 
         if !diagnostics.is_empty() {
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(vm, &diagnostics),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &diagnostics,
+            )));
         }
 
         let type_tag = baml_type::typetag::TypeTag::fresh_dynamic();
@@ -1045,6 +1029,8 @@ impl BamlClassEnum for PackageReflectImpl {
             other: IndexMap::new(),
             type_tag,
             owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            shared_variants: Box::default(),
         })));
         let ty = bex_vm_types::RealizedTy::Enum(bex_vm_types::TypeHead::new(enum_ptr, type_tag));
         Ok({
@@ -1053,10 +1039,7 @@ impl BamlClassEnum for PackageReflectImpl {
         })
     }
 
-    fn get_value(
-        vm: &mut BexVm,
-        value: &Value,
-    ) -> Result<bex_str::BexStr, crate::errors::VmRustFnError> {
+    fn get_value(vm: &mut BexVm, value: &Value) -> Result<bex_str::BexStr, VmRustFnError> {
         let Some(ptr) = value.as_object_ptr() else {
             return Err(invalid_enum_value(vm, *value));
         };
@@ -1075,7 +1058,49 @@ impl BamlClassEnum for PackageReflectImpl {
         Ok(bex_str::BexStr::from(name))
     }
 
-    fn values(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, crate::errors::VmRustFnError> {
+    fn value_of(vm: &mut BexVm, name: &bex_str::BexStr) -> Result<Value, VmRustFnError> {
+        let Some(enum_ty) = vm.current_call_type_args().first().cloned() else {
+            return Err(VmRustFnError::InternalError(
+                bex_vm_types::errors::VmInternalError::MissingNativeFunction {
+                    name: "reflect.Enum.value_of: missing type argument".to_string(),
+                },
+            ));
+        };
+        // A single variant's type (`Team.Technical`) is a literal type, not an
+        // enum, and is refused here like any other non-enum.
+        let bex_vm_types::RealizedTy::Enum(head) = &enum_ty else {
+            return Err(invalid_argument(
+                vm,
+                format!("reflect.Enum.value_of expects an enum type, got `{enum_ty}`"),
+            ));
+        };
+        debug_assert!(head.is_resolved());
+        let enum_ptr = head.ptr();
+        let Object::Enum(enm) = vm.get_object(enum_ptr) else {
+            unreachable!("an enum type's head points at Object::Enum")
+        };
+        if let Some(index) = enm
+            .variants
+            .iter()
+            .position(|variant| variant.name == name.as_str())
+        {
+            return Ok(Value::object(vm.alloc_variant(enum_ptr, index)));
+        }
+        let message = match enm
+            .variants
+            .iter()
+            .find(|variant| variant.alias.as_deref() == Some(name.as_str()))
+        {
+            Some(aliased) => format!(
+                "reflect.Enum.value_of: enum `{enum_ty}` has no variant `{name}`; `{name}` is the alias of `{}`",
+                aliased.name
+            ),
+            None => format!("reflect.Enum.value_of: enum `{enum_ty}` has no variant `{name}`"),
+        };
+        Err(invalid_argument(vm, message))
+    }
+
+    fn values(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let enm = reflected_enum(vm, *r#type)?;
         Ok(enm
             .variants
@@ -1095,7 +1120,7 @@ impl BamlClassEnum for PackageReflectImpl {
             .collect())
     }
 
-    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn metadata(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let enm = reflected_enum(vm, *r#type)?;
         Ok(alloc_meta(
             vm,
@@ -1112,14 +1137,14 @@ impl BamlNamespaceClass for PackageReflectImpl {}
 impl BamlNamespaceInterface for PackageReflectImpl {}
 
 impl BamlClassInterfaceImplementation for PackageReflectImpl {
-    fn field(
+    fn _field(
         vm: &mut BexVm,
         implementation: &Value,
         interface_field: &bex_str::BexStr,
         class_field: Option<&bex_str::BexStr>,
-    ) -> Result<Value, crate::errors::VmRustFnError> {
+    ) -> Result<Value, VmRustFnError> {
         let mut witness = witness_state(vm, *implementation).map_err(|message| {
-            crate::errors::VmRustFnError::thrown_fresh(alloc_compilation_error(
+            VmRustFnError::thrown_fresh(alloc_compilation_error(
                 vm,
                 &[compiler_diagnostic(DiagnosticId::TypeMismatch, message)],
             ))
@@ -1134,58 +1159,54 @@ impl BamlClassInterfaceImplementation for PackageReflectImpl {
             .any(|field| field.name == field_name)
         {
             let interface_name = interface.name().display_name().to_string();
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(
-                    vm,
-                    &[compiler_diagnostic(
-                        DiagnosticId::NoSuchField,
-                        format!("interface `{interface_name}` has no field `{interface_field}`"),
-                    )],
-                ),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &[compiler_diagnostic(
+                    DiagnosticId::NoSuchField,
+                    format!("interface `{interface_name}` has no field `{interface_field}`"),
+                )],
+            )));
         }
         if witness.field_links.contains_key(&field_name) {
             let interface_name = interface.name().display_name().to_string();
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(
-                    vm,
-                    &[compiler_diagnostic(
-                        DiagnosticId::DuplicateField,
-                        format!(
-                            "interface witness for `{interface_name}` links field `{interface_field}` more than once"
-                        ),
-                    )],
-                ),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &[compiler_diagnostic(
+                    DiagnosticId::DuplicateField,
+                    format!(
+                        "interface witness for `{interface_name}` links field `{interface_field}` more than once"
+                    ),
+                )],
+            )));
         }
         let class_field = baml_type::Name::new(
             class_field.map_or(interface_field.as_str(), bex_str::BexStr::as_str),
         );
         witness.field_links.insert(field_name, class_field);
         Ok(copy::interface::Implementation {
-            _handle: Arc::new(witness),
+            payload: Box::new(witness),
         }
         .to_value(vm))
     }
 }
 
 impl BamlClassInterface for PackageReflectImpl {
-    fn implementation(vm: &mut BexVm) -> Result<Value, crate::errors::VmRustFnError> {
+    impl_as_type!(Interface);
+
+    fn implementation(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
         let Some(interface_ty) = vm.current_call_type_args().first().cloned() else {
             unreachable!("implementation<I> receives one runtime type argument")
         };
         let bex_vm_types::RealizedTy::Interface(interface_head, _, _) = &interface_ty else {
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(
-                    vm,
-                    &[compiler_diagnostic(
-                        DiagnosticId::TypeMismatch,
-                        format!(
-                            "reflect.Interface.implementation expects an interface type, got `{interface_ty}`"
-                        ),
-                    )],
-                ),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &[compiler_diagnostic(
+                    DiagnosticId::TypeMismatch,
+                    format!(
+                        "reflect.Interface.implementation expects an interface type, got `{interface_ty}`"
+                    ),
+                )],
+            )));
         };
         // The head is the canonical `Object::Interface` pointer, so there is
         // nothing to look up.
@@ -1195,15 +1216,13 @@ impl BamlClassInterface for PackageReflectImpl {
             unreachable!("an interface type's head points at Object::Interface")
         };
         if let Some(message) = structural_witness_blocker(interface) {
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(
-                    vm,
-                    &[compiler_diagnostic(DiagnosticId::TypeMismatch, message)],
-                ),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &[compiler_diagnostic(DiagnosticId::TypeMismatch, message)],
+            )));
         }
         Ok(copy::interface::Implementation {
-            _handle: Arc::new(InterfaceWitness {
+            payload: Box::new(InterfaceWitness {
                 interface_ptr,
                 interface_ty,
                 field_links: IndexMap::new(),
@@ -1213,7 +1232,9 @@ impl BamlClassInterface for PackageReflectImpl {
     }
 }
 impl BamlClassLiteral for PackageReflectImpl {
-    fn new(vm: &mut BexVm, value: &Value) -> Value {
+    impl_as_type!(Literal);
+
+    fn new(vm: &mut BexVm, value: &Value) -> Result<Value, VmRustFnError> {
         let literal = if let Some(value) = value.as_int() {
             baml_type::Literal::Int(value)
         } else if let Some(value) = value.as_bool() {
@@ -1225,26 +1246,24 @@ impl BamlClassLiteral for PackageReflectImpl {
         } else {
             unreachable!("reflect.Literal.new argument checked by native glue")
         };
-        alloc_runtime_composite(
+        Ok(alloc_runtime_composite(
             vm,
             baml_type::type_kind::TypeKind::Literal,
             bex_vm_types::RealizedTy::Literal(literal, baml_type::Freshness::Regular),
-        )
+        ))
     }
 
-    fn value(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn value(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Literal)?;
         match ty {
             bex_vm_types::RealizedTy::Literal(literal, _) => Ok(match literal {
                 baml_type::Literal::String(s) => Value::object(vm.alloc_string(s)),
-                baml_type::Literal::Int(n) => Value::int(n),
+                baml_type::Literal::Int(n) => vm.int_value(n),
                 baml_type::Literal::Bool(b) => Value::bool(b),
                 baml_type::Literal::Bigint(n) => vm.try_alloc_bigint(Arc::new(n))?,
-                baml_type::Literal::Float(s) => Value::object(
-                    vm.alloc_float(
-                        s.parse()
-                            .expect("a float literal has a valid representation"),
-                    ),
+                baml_type::Literal::Float(s) => vm.float_value(
+                    s.parse()
+                        .expect("a float literal has a valid representation"),
                 ),
             }),
             bex_vm_types::RealizedTy::EnumVariant(head, name) => {
@@ -1264,20 +1283,22 @@ impl BamlClassLiteral for PackageReflectImpl {
 }
 
 impl BamlClassMap for PackageReflectImpl {
-    fn _new(vm: &mut BexVm, key: &Value, value: &Value) -> Value {
+    impl_as_type!(Map);
+
+    fn _new(vm: &mut BexVm, key: &Value, value: &Value) -> Result<Value, VmRustFnError> {
         let key = reflected_type_value(vm, *key);
         let value = reflected_type_value(vm, *value);
-        alloc_runtime_composite(
+        Ok(alloc_runtime_composite(
             vm,
             baml_type::type_kind::TypeKind::Map,
             bex_vm_types::RealizedTy::Map {
                 key: Box::new(key.ty),
                 value: Box::new(value.ty),
             },
-        )
+        ))
     }
 
-    fn key_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn key_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Map)?;
         let bex_vm_types::RealizedTy::Map { key, .. } = ty else {
             unreachable!("a Map-classified type is RealizedTy::Map")
@@ -1287,7 +1308,7 @@ impl BamlClassMap for PackageReflectImpl {
         ))
     }
 
-    fn value_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn value_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Map)?;
         let bex_vm_types::RealizedTy::Map { value, .. } = ty else {
             unreachable!("a Map-classified type is RealizedTy::Map")
@@ -1298,12 +1319,15 @@ impl BamlClassMap for PackageReflectImpl {
     }
 }
 impl BamlClassUnion for PackageReflectImpl {
-    fn _new(vm: &mut BexVm, types: &[Value]) -> Result<Value, crate::errors::VmRustFnError> {
+    impl_as_type!(Union);
+
+    fn _new(vm: &mut BexVm, types: &[Value]) -> Result<Value, VmRustFnError> {
         if types.is_empty() {
             let diagnostic = runtime_type::runtime_empty_union().with_phase(DiagnosticPhase::Hir);
-            return Err(crate::errors::VmRustFnError::thrown_fresh(
-                alloc_compilation_error(vm, &[diagnostic]),
-            ));
+            return Err(VmRustFnError::thrown_fresh(alloc_compilation_error(
+                vm,
+                &[diagnostic],
+            )));
         }
         let members = types
             .iter()
@@ -1316,10 +1340,7 @@ impl BamlClassUnion for PackageReflectImpl {
         ))
     }
 
-    fn member_types(
-        vm: &mut BexVm,
-        r#type: &Value,
-    ) -> Result<Vec<Value>, crate::errors::VmRustFnError> {
+    fn member_types(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Union)?;
         let bex_vm_types::RealizedTy::Union(members) = ty else {
             unreachable!("a Union-classified type is RealizedTy::Union")
@@ -1335,7 +1356,7 @@ fn reflected_ty(
     vm: &BexVm,
     view: Value,
     expected: baml_type::type_kind::TypeKind,
-) -> Result<bex_vm_types::RealizedTy, crate::errors::VmRustFnError> {
+) -> Result<bex_vm_types::RealizedTy, VmRustFnError> {
     let ty_value = view_type_value(vm, view, expected)?;
     Ok(super::type_class::type_value_ty(vm, ty_value)
         .unwrap_or_else(|| unreachable!("view_type_value returns an Object::Type")))
@@ -1411,6 +1432,12 @@ fn substitute_witness_field_type(
             members
                 .iter()
                 .map(|member| substitute_witness_field_type(member, interface, args, assoc))
+                .collect::<Result<Box<[_]>, _>>()?,
+        )),
+        RuntimeTy::Tuple(elements) => Ok(RuntimeTy::Tuple(
+            elements
+                .iter()
+                .map(|element| substitute_witness_field_type(element, interface, args, assoc))
                 .collect::<Result<Box<[_]>, _>>()?,
         )),
         RuntimeTy::Class(name, type_args) => Ok(RuntimeTy::Class(
@@ -1543,12 +1570,8 @@ pub(super) struct WithMetaRow {
 
 /// Read `value` as a `reflect.WithMeta` wrapper. `None` when it is not one.
 pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaRow, String>> {
-    let Object::Instance(instance) = vm.get_object(value.as_object_ptr()?) else {
-        return None;
-    };
-    let Object::Class(class) = vm.get_object(instance.class) else {
-        unreachable!("Instance.class must point to Object::Class")
-    };
+    let instance = vm.get_instance(value.as_object_ptr()?)?;
+    let class = instance.class_object();
     if !vm
         .stdlib_heads()
         .is_class(StdlibClass::WithMeta, class.type_tag)
@@ -1556,7 +1579,7 @@ pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaR
         return None;
     }
     let optional_string = |index| {
-        let value = instance.load_field(index);
+        let value = instance.load_value(index);
         if value.is_null() {
             Ok(None)
         } else {
@@ -1567,7 +1590,7 @@ pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaR
     };
     let read = || {
         let other = vm
-            .as_string_map(&instance.load_field(4))
+            .as_string_map(&instance.load_value(4))
             .map_err(|_| "reflect.WithMeta.other must be map<string, string>".to_string())?
             .iter()
             .map(|(key, value)| {
@@ -1577,7 +1600,7 @@ pub(super) fn with_meta_row(vm: &BexVm, value: Value) -> Option<Result<WithMetaR
             })
             .collect::<Result<IndexMap<_, _>, _>>()?;
         Ok(WithMetaRow {
-            payload: instance.load_field(0),
+            payload: instance.load_value(0),
             alias: optional_string(1)?,
             description: optional_string(2)?,
             docstring: optional_string(3)?,
@@ -1644,9 +1667,9 @@ pub(crate) fn check_kind_invariant(
     vm: &BexVm,
     ty_value: Value,
     expected: baml_type::type_kind::TypeKind,
-) -> Result<Value, crate::errors::VmRustFnError> {
+) -> Result<Value, VmRustFnError> {
     let invariant_panic = |actual: &str| {
-        crate::errors::VmRustFnError::Panic(bex_vm_types::errors::VmPanic::UserPanic {
+        VmRustFnError::Panic(bex_vm_types::errors::VmPanic::UserPanic {
             message: format!(
                 "{} `_ty` holds a {actual} type; the field is private to \
                  reflection and must keep its view's kind",
@@ -1667,40 +1690,27 @@ pub(crate) fn check_kind_invariant(
     Ok(ty_value)
 }
 
-/// If `value` is an instance of one of the nine kind views, its `_ty` value
-/// (no kind check — callers that accept `reflect.TypeView` accept any kind).
-pub(crate) fn as_view_type_value(vm: &BexVm, value: Value) -> Option<Value> {
-    let ptr = value.as_object_ptr()?;
-    let Object::Instance(instance) = vm.get_object(ptr) else {
-        return None;
-    };
-    let is_view = baml_type::type_kind::TypeKind::ALL
-        .iter()
-        .any(|kind| vm.lang_declaration(kind.class()) == Some(instance.class));
-    is_view.then(|| instance.fields[0].load())
-}
-
 /// The `Object::Type` value a kind-view instance wraps (`_ty`, its sole
 /// declared field), after enforcing the kind invariant.
 pub(crate) fn view_type_value(
     vm: &BexVm,
     view: Value,
     expected: baml_type::type_kind::TypeKind,
-) -> Result<Value, crate::errors::VmRustFnError> {
+) -> Result<Value, VmRustFnError> {
     // The receiver shape is guaranteed by static dispatch on the view class.
     let ptr = view
         .as_object_ptr()
         .unwrap_or_else(|| unreachable!("kind-view receiver must be an instance"));
-    let Object::Instance(instance) = vm.get_object(ptr) else {
+    let Some(instance) = vm.get_instance(ptr) else {
         unreachable!("kind-view receiver must be an Object::Instance")
     };
-    check_kind_invariant(vm, instance.fields[0].load(), expected)
+    check_kind_invariant(vm, instance.load_value(0), expected)
 }
 
 fn reflected_class(
     vm: &BexVm,
     view: Value,
-) -> Result<(bex_vm_types::Class, Box<[bex_vm_types::RealizedTy]>), crate::errors::VmRustFnError> {
+) -> Result<(bex_vm_types::Class, Box<[bex_vm_types::RealizedTy]>), VmRustFnError> {
     let ty_value = view_type_value(vm, view, baml_type::type_kind::TypeKind::Class)?;
     let ptr = ty_value
         .as_object_ptr()
@@ -1718,10 +1728,7 @@ fn reflected_class(
     Ok(((**class).clone(), args.clone()))
 }
 
-fn reflected_enum(
-    vm: &BexVm,
-    view: Value,
-) -> Result<bex_vm_types::Enum, crate::errors::VmRustFnError> {
+fn reflected_enum(vm: &BexVm, view: Value) -> Result<bex_vm_types::Enum, VmRustFnError> {
     let ty_value = view_type_value(vm, view, baml_type::type_kind::TypeKind::Enum)?;
     let ptr = ty_value
         .as_object_ptr()
@@ -1741,23 +1748,6 @@ fn reflected_enum(
 
 fn opt_string(vm: &mut BexVm, value: Option<&str>) -> Value {
     value.map_or(Value::NULL, |s| Value::object(vm.alloc_string(s)))
-}
-
-/// Read a native `map<string, string>` argument into owned rows.
-pub(super) fn string_map_rows(
-    vm: &BexVm,
-    other: Option<&IndexMap<bex_str::BexStr, Value>>,
-) -> IndexMap<String, String> {
-    other
-        .into_iter()
-        .flatten()
-        .map(|(key, value)| {
-            let value = vm
-                .as_string(value)
-                .expect("map<string, string> value checked by native glue");
-            (key.to_string(), value.to_string())
-        })
-        .collect()
 }
 
 /// Pair `payload` with schema metadata as a `reflect.WithMeta` row. `payload`
@@ -1840,22 +1830,6 @@ fn alloc_meta(
         skip,
     }
     .to_value(vm)
-}
-
-fn string_map(
-    vm: &mut BexVm,
-    values: &IndexMap<bex_str::BexStr, Value>,
-) -> IndexMap<String, String> {
-    values
-        .iter()
-        .map(|(key, value)| {
-            let value = vm
-                .as_string(value)
-                .expect("map<string, string> value checked by native glue")
-                .to_string();
-            (key.to_string(), value)
-        })
-        .collect()
 }
 
 pub(super) fn is_baml_identifier(value: &str) -> bool {
@@ -1977,11 +1951,11 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
             docstring: None,
             other: IndexMap::new(),
             skip: false,
+            json_rename: None,
         }),
-        Object::Instance(instance) => {
-            let Object::Class(class) = vm.get_object(instance.class) else {
-                unreachable!("Instance.class must point to Object::Class")
-            };
+        Object::Instance => {
+            let instance = vm.get_instance(ptr).expect("an instance pointer");
+            let class = instance.class_object();
             if !vm
                 .stdlib_heads()
                 .is_class(StdlibClass::EnumValue, class.type_tag)
@@ -1991,19 +1965,17 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 );
             }
             let name = vm
-                .as_string(&instance.load_field(0))
+                .as_string(&instance.load_value(0))
                 .map_err(|_| "reflect.enum.Value.name must be a string")?
                 .to_string();
-            let meta_value = instance.load_field(1);
+            let meta_value = instance.load_value(1);
             let Some(meta_ptr) = meta_value.as_object_ptr() else {
                 return Err("reflect.enum.Value.meta must be reflect.Meta".into());
             };
-            let Object::Instance(meta) = vm.get_object(meta_ptr) else {
+            let Some(meta) = vm.get_instance(meta_ptr) else {
                 return Err("reflect.enum.Value.meta must be reflect.Meta".into());
             };
-            let Object::Class(meta_class) = vm.get_object(meta.class) else {
-                unreachable!("Instance.class must point to Object::Class")
-            };
+            let meta_class = meta.class_object();
             if !vm
                 .stdlib_heads()
                 .is_class(StdlibClass::Meta, meta_class.type_tag)
@@ -2011,7 +1983,7 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 return Err("reflect.enum.Value.meta must be reflect.Meta".into());
             }
             let optional_string = |index| {
-                let value = meta.load_field(index);
+                let value = meta.load_value(index);
                 if value.is_null() {
                     Ok(None)
                 } else {
@@ -2021,7 +1993,7 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 }
             };
             let other = vm
-                .as_string_map(&meta.load_field(3))
+                .as_string_map(&meta.load_value(3))
                 .map_err(|_| "reflect.Meta.other must be map<string, string>".to_string())?
                 .iter()
                 .map(|(key, value)| {
@@ -2032,7 +2004,7 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 .collect::<Result<IndexMap<_, _>, _>>()?;
             // A row read back from `values()` keeps its skip flag, so
             // rebuilding an enum from reflected rows does not unskip a variant.
-            let skip = meta.load_field(4).as_bool().unwrap_or(false);
+            let skip = meta.load_value(4).as_bool().unwrap_or(false);
             Ok(EnumVariant {
                 name,
                 alias: optional_string(0)?,
@@ -2040,18 +2012,101 @@ fn enum_row(vm: &BexVm, value: Value) -> Result<EnumVariant, String> {
                 docstring: optional_string(2)?,
                 other,
                 skip,
+                json_rename: None,
             })
         }
         _ => Err("reflect.Enum.new values must be strings or reflect.enum.Value rows".into()),
     }
 }
 
-fn invalid_enum_value(vm: &mut BexVm, value: Value) -> crate::errors::VmRustFnError {
+fn invalid_enum_value(vm: &mut BexVm, value: Value) -> VmRustFnError {
     let message = format!(
         "reflect.Enum.get_value expects an enum value, got {}",
         vm.type_of(&value)
     );
     invalid_argument(vm, message)
+}
+
+/// Whether `value` fits the field type `expected` in
+/// `reflect.Class.instantiate`: the membership test `call_any` uses, but
+/// failing CLOSED where `call_any` fails open. A value with no BAML type, such
+/// as an opaque native handle, fits only a field that accepts anything
+/// (`unknown`). The instance outlives the call, so a handle let into a
+/// `string` field would fail later, at a use no `catch` can see.
+fn field_value_fits(vm: &BexVm, value: Value, expected: &bex_vm_types::RealizedTy) -> bool {
+    let expected = expected.as_ty();
+    crate::type_match::value_is_member(vm, value, expected).unwrap_or_else(|| {
+        baml_type::normalize::TypeContext::is_subtype(vm, &bex_vm_types::Ty::Unknown, expected)
+    })
+}
+
+fn container_hint(
+    vm: &BexVm,
+    got: &bex_vm_types::RealizedTy,
+    expected: &bex_vm_types::RealizedTy,
+) -> String {
+    let (kind, rule) = match got {
+        bex_vm_types::RealizedTy::List(_) => (
+            ContainerKind::List,
+            "a list keeps the element type it was built with",
+        ),
+        bex_vm_types::RealizedTy::Map { .. } => (
+            ContainerKind::Map,
+            "a map keeps the key and value types it was built with",
+        ),
+        bex_vm_types::RealizedTy::Tuple(slots) => (
+            ContainerKind::Tuple(slots.len()),
+            "a tuple keeps the slot types it was built with",
+        ),
+        _ => return String::new(),
+    };
+    let mut wanted = Vec::new();
+    same_kind_containers(vm, expected.as_ty(), kind, &mut Vec::new(), &mut wanted);
+    if wanted.is_empty() {
+        return String::new();
+    }
+    let wanted = wanted
+        .iter()
+        .map(|ty| format!("`{ty}`"))
+        .collect::<Vec<_>>()
+        .join(" or ");
+    format!(": {rule}; build it as {wanted} first")
+}
+
+#[derive(Clone, Copy)]
+enum ContainerKind {
+    List,
+    Map,
+    Tuple(usize),
+}
+
+/// type aliases not in `within`.
+fn same_kind_containers(
+    vm: &BexVm,
+    ty: &bex_vm_types::Ty,
+    kind: ContainerKind,
+    within: &mut Vec<bex_vm_types::TypeHead>,
+    out: &mut Vec<bex_vm_types::Ty>,
+) {
+    match (ty, kind) {
+        (bex_vm_types::Ty::List(_), ContainerKind::List)
+        | (bex_vm_types::Ty::Map { .. }, ContainerKind::Map) => out.push(ty.clone()),
+        (bex_vm_types::Ty::Tuple(slots), ContainerKind::Tuple(arity)) if slots.len() == arity => {
+            out.push(ty.clone());
+        }
+        (bex_vm_types::Ty::Union(members), _) => {
+            for member in members {
+                same_kind_containers(vm, member, kind, within, out);
+            }
+        }
+        (bex_vm_types::Ty::TypeAlias(head), _) if !within.contains(head) => {
+            within.push(*head);
+            if let Some(definition) = baml_type::normalize::TypeContext::alias_def(vm, head) {
+                same_kind_containers(vm, &definition, kind, within, out);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Throw `reflect.errors.InvalidArgument { message }`: how a reflection
@@ -2060,26 +2115,9 @@ fn invalid_enum_value(vm: &mut BexVm, value: Value) -> crate::errors::VmRustFnEr
 pub(super) fn invalid_argument(
     vm: &mut BexVm,
     message: impl Into<bex_str::BexStr>,
-) -> crate::errors::VmRustFnError {
+) -> VmRustFnError {
     let message = Value::object(vm.alloc_string(message));
-    crate::errors::VmRustFnError::thrown_fresh(
-        copy::errors::InvalidArgument { message }.to_value(vm),
-    )
-}
-
-macro_rules! impl_as_type {
-    ($kind:ident) => {
-        #[expect(
-            clippy::used_underscore_items,
-            reason = "the generated view accessor is named for the `_ty` field it reads"
-        )]
-        fn as_type(
-            vm: &BexVm,
-            r#type: &super::view::$kind<'_>,
-        ) -> Result<Value, crate::errors::VmRustFnError> {
-            check_kind_invariant(vm, r#type._ty(), baml_type::type_kind::TypeKind::$kind)
-        }
-    };
+    VmRustFnError::thrown_fresh(copy::errors::InvalidArgument { message }.to_value(vm))
 }
 
 /// A reflected class's fields in declaration order, each paired with its type
@@ -2087,10 +2125,13 @@ macro_rules! impl_as_type {
 pub(super) fn reflected_class_fields(
     vm: &BexVm,
     view: Value,
-) -> Result<Vec<(ClassField, TypeValue)>, crate::errors::VmRustFnError> {
+) -> Result<Vec<(ClassField, TypeValue)>, VmRustFnError> {
     let (class, args) = reflected_class(vm, view)?;
-    Ok(class
-        .fields
+    let fields = match class.body {
+        bex_vm_types::ClassBody::Fields(fields) => fields,
+        bex_vm_types::ClassBody::RustType(_) => Vec::new(),
+    };
+    Ok(fields
         .into_iter()
         .map(|field| {
             let type_value = if let Some(type_value) = &field.runtime_type {
@@ -2110,7 +2151,9 @@ pub(super) fn reflected_class_fields(
 }
 
 impl BamlClassArray for PackageReflectImpl {
-    fn element_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    impl_as_type!(Array);
+
+    fn element_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Array)?;
         let bex_vm_types::RealizedTy::List(element) = ty else {
             unreachable!("an Array-classified type is RealizedTy::List")
@@ -2121,8 +2164,112 @@ impl BamlClassArray for PackageReflectImpl {
     }
 }
 
+impl BamlClassTuple for PackageReflectImpl {
+    impl_as_type!(Tuple);
+
+    fn _new(vm: &mut BexVm, element_types: &[Value]) -> Result<Value, VmRustFnError> {
+        let elements = element_types
+            .iter()
+            .map(|value| reflected_type_value(vm, *value).ty)
+            .collect();
+        Ok(alloc_runtime_composite(
+            vm,
+            baml_type::type_kind::TypeKind::Tuple,
+            bex_vm_types::RealizedTy::Tuple(elements),
+        ))
+    }
+
+    fn instantiate(vm: &mut BexVm, values: &[Value]) -> Result<Value, VmRustFnError> {
+        let Some(tuple_ty) = vm.current_call_type_args().first().cloned() else {
+            return Err(VmRustFnError::InternalError(
+                bex_vm_types::errors::VmInternalError::MissingNativeFunction {
+                    name: "reflect.Tuple.instantiate: missing type argument".to_string(),
+                },
+            ));
+        };
+        let bex_vm_types::RealizedTy::Tuple(element_tys) = &tuple_ty else {
+            return Err(invalid_argument(
+                vm,
+                format!("reflect.Tuple.instantiate expects a tuple type, got `{tuple_ty}`"),
+            ));
+        };
+        if element_tys.len() != values.len() {
+            return Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Tuple.instantiate: `{tuple_ty}` has {} slots, got {} values",
+                    element_tys.len(),
+                    values.len()
+                ),
+            ));
+        }
+        for (index, (value, ty)) in values.iter().zip(element_tys.iter()).enumerate() {
+            if field_value_fits(vm, *value, ty) {
+                continue;
+            }
+            let got = match vm.value_concrete_ty(*value) {
+                Some(got) => {
+                    let got = bex_vm_types::RealizedTy::from(got);
+                    let hint = container_hint(vm, &got, ty);
+                    format!("`{got}`{hint}")
+                }
+                None => "a value with no BAML type".to_string(),
+            };
+            return Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Tuple.instantiate: slot {index} of `{tuple_ty}` expects `{ty}`, got {got}"
+                ),
+            ));
+        }
+        let tuple = bex_vm_types::Tuple::new(element_tys.clone(), values.to_vec())
+            .unwrap_or_else(|err| unreachable!("arity checked above: {err}"));
+        Ok(Value::object(vm.tlab.alloc_tuple(tuple)))
+    }
+
+    fn get_element(vm: &mut BexVm, value: &Value, index: i64) -> Result<Value, VmRustFnError> {
+        let result = value
+            .as_object_ptr()
+            .and_then(|ptr| match vm.get_object(ptr) {
+                bex_vm_types::Object::Tuple(tuple) => Some((
+                    usize::try_from(index)
+                        .ok()
+                        .and_then(|slot| tuple.try_load_slot(slot)),
+                    tuple.len(),
+                )),
+                _ => None,
+            });
+        match result {
+            Some((Some(value), _)) => Ok(value),
+            Some((None, arity)) => Err(invalid_argument(
+                vm,
+                format!(
+                    "reflect.Tuple.get_element: slot {index} is out of range for a tuple of {arity} slots"
+                ),
+            )),
+            None => Err(invalid_argument(
+                vm,
+                "reflect.Tuple.get_element expects a tuple value".to_string(),
+            )),
+        }
+    }
+
+    fn element_types(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Tuple)?;
+        let bex_vm_types::RealizedTy::Tuple(elements) = ty else {
+            unreachable!("a Tuple-classified type is RealizedTy::Tuple")
+        };
+        Ok(elements
+            .into_iter()
+            .map(|ty| Value::object(vm.alloc_type(bex_vm_types::types::TypeValue::new(ty))))
+            .collect())
+    }
+}
+
 impl BamlClassFunction for PackageReflectImpl {
-    fn params(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, crate::errors::VmRustFnError> {
+    impl_as_type!(Function);
+
+    fn params(vm: &mut BexVm, r#type: &Value) -> Result<Vec<Value>, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Function)?;
         let bex_vm_types::RealizedTy::Function { params, .. } = ty else {
             unreachable!("a Function-classified type is RealizedTy::Function")
@@ -2144,7 +2291,7 @@ impl BamlClassFunction for PackageReflectImpl {
             .collect())
     }
 
-    fn return_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, crate::errors::VmRustFnError> {
+    fn return_type(vm: &mut BexVm, r#type: &Value) -> Result<Value, VmRustFnError> {
         let ty = reflected_ty(vm, *r#type, baml_type::type_kind::TypeKind::Function)?;
         let bex_vm_types::RealizedTy::Function { ret, .. } = ty else {
             unreachable!("a Function-classified type is RealizedTy::Function")
@@ -2155,55 +2302,15 @@ impl BamlClassFunction for PackageReflectImpl {
     }
 }
 
-// The `implements root.TypeView` blocks' `as_type` bodies — impl-block
-// methods, so codegen emits one `…ReflectTypeView_for_<Kind>` trait per view
-// class (plus the aggregating `BamlNamespaceReflect` supertrait): the native
-// key spells the written `root.` as the package's fixed name
-// (`baml_base::native_key_spelling`).
-
-impl BamlClassReflectTypeView_for_Array for PackageReflectImpl {
-    impl_as_type!(Array);
-}
-
-impl BamlClassReflectTypeView_for_Class for PackageReflectImpl {
-    impl_as_type!(Class);
-}
-
-impl BamlClassReflectTypeView_for_Enum for PackageReflectImpl {
-    impl_as_type!(Enum);
-}
-
-impl BamlClassReflectTypeView_for_Function for PackageReflectImpl {
-    impl_as_type!(Function);
-}
-
-impl BamlClassReflectTypeView_for_Interface for PackageReflectImpl {
-    impl_as_type!(Interface);
-}
-
-impl BamlClassReflectTypeView_for_Literal for PackageReflectImpl {
-    impl_as_type!(Literal);
-}
-
-impl BamlClassReflectTypeView_for_Map for PackageReflectImpl {
-    impl_as_type!(Map);
-}
-
-impl BamlClassReflectTypeView_for_Primitive for PackageReflectImpl {
+impl BamlClassPrimitive for PackageReflectImpl {
     impl_as_type!(Primitive);
 }
-
-impl BamlClassReflectTypeView_for_Union for PackageReflectImpl {
-    impl_as_type!(Union);
-}
-
-impl BamlNamespaceReflect for PackageReflectImpl {}
 
 #[cfg(test)]
 mod registration_tests {
     use std::sync::{Arc, atomic::AtomicBool};
 
-    use bex_vm_types::{RealizedTy, RootHaver, TypeHead};
+    use bex_vm_types::{RealizedTy, RootHaverExt, TypeHead};
 
     use super::*;
 
@@ -2246,9 +2353,7 @@ class Fresh {}
         );
         let value = <PackageReflectImpl as BamlClassLiteral>::value(&mut vm, &literal)
             .expect("a literal view has a value");
-        let Object::Float(value) = vm.get_object(value.as_object_ptr().unwrap()) else {
-            panic!("expected a float value")
-        };
+        let value = value.as_float().expect("expected a float value");
         assert_eq!(value.to_bits(), (-1.25_f64).to_bits());
     }
 
@@ -2262,7 +2367,7 @@ class Fresh {}
         );
         let error = <PackageReflectImpl as BamlClassLiteral>::value(&mut vm, &forged)
             .expect_err("the literal view must retain its kind invariant");
-        assert!(matches!(error, crate::errors::VmRustFnError::Panic(_)));
+        assert!(matches!(error, VmRustFnError::Panic(_)));
     }
 
     /// A fresh anonymous class, as `reflect.Class.new` allocates one.
@@ -2308,18 +2413,13 @@ class Fresh {}
         // every survivor, so the rule appears in the forwarding map iff the
         // class kept it alive.
         let heap = Arc::clone(&vm.heap);
-        let mut index = crate::package_load::DynDispatchRoot::new(
-            Arc::clone(&vm.dynamic_dispatch),
-            Arc::clone(&heap),
-        );
-        let (_, _, forwarding) = unsafe {
-            heap.collect_garbage_generational(&[class.ptr()], bex_heap::CollectionLevel::Major)
-        };
-        assert!(forwarding.contains_key(&rule), "the class owns its rule");
-        vm.forward_roots(&forwarding);
-        index.forward_roots(&forwarding);
+        let mut index = crate::package_load::DynDispatchRoot::new(Arc::clone(&vm.dynamic_dispatch));
+        let (_, _, forwarding) = unsafe { heap.collect_garbage(&[class.ptr()]) };
+        assert!(forwarding.get(rule).is_some(), "the class owns its rule");
+        vm.forward_roots(&mut bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
+        index.forward_roots(&mut bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
         assert_eq!(index.tables.rule_count(), 1);
-        let moved = TypeHead::new(forwarding[&class.ptr()], class.tag());
+        let moved = TypeHead::new(forwarding.get(class.ptr()).unwrap(), class.tag());
         assert!(
             crate::package_baml::resolve::ImplResolver::new(&vm).type_implements(
                 &class_ty(moved),
@@ -2331,9 +2431,8 @@ class Fresh {}
 
         // Nothing reaches the class any more: the rule goes with it.
         drop(vm);
-        let (_, _, forwarding) =
-            unsafe { heap.collect_garbage_generational(&[], bex_heap::CollectionLevel::Major) };
-        index.forward_roots(&forwarding);
+        let (_, _, forwarding) = unsafe { heap.collect_garbage(&[]) };
+        index.forward_roots(&mut bex_vm_types::ForwardRoots::new(&forwarding, &*heap));
         assert_eq!(index.tables.rule_count(), 0);
     }
 }

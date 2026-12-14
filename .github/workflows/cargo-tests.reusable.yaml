@@ -70,12 +70,41 @@ jobs:
 
   cargo-test-linux:
     name: "cargo test (x86_64-unknown-linux-gnu)"
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge
     timeout-minutes: 25
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v7
         with:
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: false
           persist-credentials: false
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
 
       - name: "Install Rust toolchain"
         run: rustup show
@@ -86,18 +115,11 @@ jobs:
       - name: "Install tools (mise)"
         uses: ./.github/actions/setup-mise
         with:
+          cache: "false"
           install_args: "sccache direnv cargo:cargo-nextest"
 
       - name: "Verify sccache"
         run: sccache --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "baml_language -> target"
-          cache-all-crates: true
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
-          shared-key: "linux-cargo"
 
       - name: "Load .envrc with direnv"
         run: |
@@ -173,14 +195,43 @@ jobs:
 
   cargo-test-linux-musl:
     name: "cargo test (x86_64-unknown-linux-musl)"
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=xlarge..memory=high
     timeout-minutes: 35
     env:
       CARGO_BUILD_TARGET: x86_64-unknown-linux-musl
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v7
         with:
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: false
           persist-credentials: false
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
 
       - name: "Install Rust toolchain"
         run: |
@@ -188,6 +239,11 @@ jobs:
           rustup show
           rustup target add x86_64-unknown-linux-musl
         working-directory: baml_language
+
+      # The Trunk runner image lists the HashiCorp apt repository, whose signing
+      # key is stale, so the musl toolchain's `apt-get update` fails without this.
+      - name: "Work around the stale HashiCorp apt key"
+        run: sudo rm -f /etc/apt/sources.list.d/hashicorp.list
 
       - name: "Setup musl cross toolchain"
         uses: ./.github/actions/setup-musl-cross
@@ -197,18 +253,11 @@ jobs:
       - name: "Install tools (mise)"
         uses: ./.github/actions/setup-mise
         with:
+          cache: "false"
           install_args: "sccache direnv cargo:cargo-nextest"
 
       - name: "Verify sccache"
         run: sccache --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "baml_language -> target"
-          cache-all-crates: true
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
-          shared-key: "linux-cargo"
 
       - name: "Load .envrc with direnv"
         run: |
@@ -380,6 +429,9 @@ jobs:
       # Drop to "0" if this is still too tight.
       CARGO_PROFILE_DEV_DEBUG: "line-tables-only"
       CARGO_PROFILE_TEST_DEBUG: "line-tables-only"
+      WINDOWS_CLI_E2E_FILTER: >-
+        binary(=pack_e2e) or binary(=exit_code_e2e) or
+        (binary(=telemetry_recording_e2e) and test(=packed_modes_write_to_user_home_even_when_launched_in_another_project))
     # TODO: Reduce this once our changes to aws-sdk-rust are upstreamed
     # Right now it needs to download our repo every time which is very slow
     timeout-minutes: 50
@@ -444,28 +496,23 @@ jobs:
         run: cargo test --no-run --all-features --timings --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge
         working-directory: baml_language
 
-      # CLI binary e2e tests run separately after disk cleanup below.
-      - name: "Run tests"
-        run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge -E 'not binary(=pack_e2e) and not binary(=exit_code_e2e) and not binary(=baml_corpus) and not binary(=type_quiz)'
-        working-directory: baml_language
-
-      - name: "Free disk for CLI binary e2e tests"
-        run: |
-          set -euo pipefail
-          mv target/cargo-timings/cargo-timing.html cargo-timing-test-windows.html
-          cp target/debug/baml-sccache.exe baml-sccache.exe
-          echo "RUSTC_WRAPPER=$(pwd -W)/baml-sccache.exe" >> "$GITHUB_ENV"
-          cargo clean
+      - name: "Preserve workspace Cargo timings"
+        run: mv target/cargo-timings/cargo-timing.html cargo-timing-test-windows.html
         working-directory: baml_language
 
       - name: "Build CLI binary e2e tests and pack host (windows)"
-        # Include the normal host executable and both integration targets in
-        # one feature graph. No nested default-feature Cargo build is needed.
-        run: cargo build -p baml_cli -p baml_pack_host --bins --test pack_e2e --test exit_code_e2e --all-features
+        # Both nextest runs reuse this host instead of building it in test processes.
+        run: cargo build -p baml_cli -p baml_pack_host --bins --test pack_e2e --test exit_code_e2e --test telemetry_recording_e2e --all-features
         working-directory: baml_language
 
+      - name: "Run tests"
+        run: cargo nextest run --all-features --workspace --exclude baml_tests --exclude "sdk_test_*" --exclude baml_bridge -E "not ($WINDOWS_CLI_E2E_FILTER) and not binary(=baml_corpus) and not binary(=type_quiz)"
+        working-directory: baml_language
+        env:
+          BAML_PACK_HOST_PREBUILT: "1"
+
       - name: "Run CLI binary e2e tests (windows)"
-        run: cargo nextest run -p baml_cli -p baml_pack_host --test pack_e2e --test exit_code_e2e --all-features
+        run: cargo nextest run -p baml_cli -p baml_pack_host --test pack_e2e --test exit_code_e2e --test telemetry_recording_e2e --all-features -E "$WINDOWS_CLI_E2E_FILTER"
         working-directory: baml_language
         env:
           BAML_PACK_HOST_PREBUILT: "1"
@@ -507,6 +554,12 @@ jobs:
         uses: actions/github-script@v9
         with:
           script: |
+            // Linux legs run on Trunk runners. The label routes one job to one
+            // fresh runner: the run id and attempt keep it unique to this run,
+            // and size/memory pick the machine (vCPU, and GB per vCPU:
+            // low = 1, standard = 2, high = 4).
+            const trunkRunner = (size, memory) =>
+              `trunk=${context.runId}-${process.env.GITHUB_RUN_ATTEMPT}..size=${size}..memory=${memory}`;
             const baseMatrix = [
               {
                 "sdk-label": "go",
@@ -515,7 +568,7 @@ jobs:
                 "sdk-path": "go",
                 "install-args": "sccache direnv go cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("large", "low"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -526,7 +579,7 @@ jobs:
                 "sdk-path": "python_pydantic2",
                 "install-args": "sccache direnv python uv cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("xlarge", "standard"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -537,7 +590,7 @@ jobs:
                 "sdk-path": "ruby_sorbet",
                 "install-args": "sccache direnv cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("large", "low"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -548,7 +601,7 @@ jobs:
                 "sdk-path": "typescript",
                 "install-args": "sccache direnv node npm:pnpm cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("xlarge", "standard"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -559,7 +612,7 @@ jobs:
                 "sdk-path": "typescript_web",
                 "install-args": "sccache direnv node npm:pnpm cargo:cargo-nextest github:rustwasm/wasm-pack",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("large", "high"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -575,7 +628,7 @@ jobs:
                 "sdk-path": "cpp",
                 "install-args": "sccache direnv cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("xlarge", "standard"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -586,7 +639,7 @@ jobs:
                 "sdk-path": "csharp",
                 "install-args": "sccache direnv cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("xlarge", "high"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -597,7 +650,7 @@ jobs:
                 "sdk-path": "rust",
                 "install-args": "sccache direnv cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("large", "low"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -612,7 +665,7 @@ jobs:
                 "sdk-path": "java",
                 "install-args": "sccache direnv java gradle cargo:cargo-nextest",
                 "os-label": "linux",
-                "runs-on": "blacksmith-16vcpu-ubuntu-2404",
+                "runs-on": trunkRunner("large", "low"),
                 "rust-cache-key": "linux-cargo",
                 "timeout": 30,
               },
@@ -925,6 +978,36 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        if: startsWith(matrix.runs-on, 'trunk=')
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
 
       - name: "Install Rust toolchain"
         run: rustup show
@@ -934,12 +1017,16 @@ jobs:
         uses: ./.github/actions/setup-mise
         with:
           install_args: ${{ matrix.install-args }}
+          # The Trunk runner image already holds the mise tools.
+          cache: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
 
       - name: "Install Ruby"
         if: matrix.sdk-label == 'ruby-sorbet'
         uses: ./.github/actions/setup-ruby
         with:
-          ruby-version: "3.2.2"
+          # The Trunk runner image has only the latest patch of each Ruby
+          # series, so ask for the series there.
+          ruby-version: ${{ startsWith(matrix.runs-on, 'trunk=') && '3.2' || '3.2.2' }}
 
       - name: "Install .NET SDK"
         if: matrix.sdk-label == 'csharp'
@@ -1079,7 +1166,10 @@ jobs:
       - name: "Verify sccache"
         run: sccache --version
 
+      # A Trunk runner already holds the Cargo registry and git state in its
+      # warm template, so it skips this restore.
       - uses: Swatinem/rust-cache@v2
+        if: ${{ !startsWith(matrix.runs-on, 'trunk=') }}
         with:
           workspaces: "baml_language -> target"
           cache-all-crates: true
@@ -1242,12 +1332,41 @@ jobs:
 
   cargo-test-wasm:
     name: "cargo test (wasm32-unknown-unknown)"
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium..memory=high
     timeout-minutes: 45
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v7
         with:
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: false
           persist-credentials: false
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
 
       - name: "Install Rust toolchain"
         run: |
@@ -1272,18 +1391,11 @@ jobs:
       - name: "Install sccache and direnv"
         uses: ./.github/actions/setup-mise
         with:
+          cache: "false"
           install_args: "sccache direnv"
 
       - name: "Verify sccache"
         run: sccache --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "baml_language -> target"
-          cache-all-crates: true
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
-          shared-key: "linux-wasm"
 
       - name: "Load .envrc with direnv"
         run: |
@@ -1350,101 +1462,43 @@ jobs:
   # Size-gate jobs live in size-gate.reusable.yaml — they are intentionally
   # decoupled from cargo-tests so a violation never blocks the test workflow.
 
-  cargo-build-msrv:
-    name: "cargo build (msrv)"
-    runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 25
-    steps:
-      - uses: useblacksmith/checkout@v1
-        with:
-          persist-credentials: false
-
-      - uses: SebRollen/toml-action@v1.2.0
-        id: msrv
-        with:
-          file: "baml_language/Cargo.toml"
-          field: "workspace.package.rust-version"
-
-      - name: "Install Rust toolchain (MSRV)"
-        env:
-          MSRV: ${{ steps.msrv.outputs.value }}
-        run: |
-          rustup toolchain install "${MSRV}"
-          rustup default "${MSRV}"
-        working-directory: baml_language
-
-      - name: "Install sccache and direnv"
-        uses: ./.github/actions/setup-mise
-        with:
-          install_args: "sccache direnv"
-
-      - name: "Verify sccache"
-        run: sccache --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "baml_language -> target"
-          cache-all-crates: true
-          cache-targets: false
-          save-if: ${{ github.ref == 'refs/heads/canary' }}
-          shared-key: "linux-msrv"
-
-      - name: "Load .envrc with direnv"
-        run: |
-          set -euo pipefail
-
-          direnv allow .envrc
-          direnv export gha >> "$GITHUB_ENV"
-
-      # Separate step so if fetch is slow, build is fast.
-      - name: "Fetch cargo dependencies"
-        env:
-          MSRV: ${{ steps.msrv.outputs.value }}
-        run: cargo "+${MSRV}" fetch
-        working-directory: baml_language
-
-      - name: "Build with MSRV"
-        env:
-          MSRV: ${{ steps.msrv.outputs.value }}
-        run: cargo "+${MSRV}" test --no-run --all-features --timings
-        working-directory: baml_language
-
-      - name: "Show sccache stats"
-        if: always()
-        run: sccache --show-stats
-
-      - name: "Dump sccache stats (json)"
-        if: always()
-        run: sccache --show-stats --stats-format json > sccache-stats-msrv.json
-
-      - name: "Upload sccache stats"
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: sccache-stats-msrv
-          path: sccache-stats-msrv.json
-          if-no-files-found: ignore
-
-      - name: "Rename cargo timings"
-        if: always()
-        run: mv target/cargo-timings/cargo-timing.html target/cargo-timings/cargo-timing-msrv.html
-        working-directory: baml_language
-      - name: "Upload cargo timings"
-        if: always()
-        uses: actions/upload-artifact@v7
-        with:
-          name: cargo-timings-msrv
-          path: baml_language/target/cargo-timings/cargo-timing-msrv.html
-          if-no-files-found: ignore
-
   cargo-doc:
     name: "cargo doc"
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: trunk=${{ github.run_id }}-${{ github.run_attempt }}..size=medium
     timeout-minutes: 25
     steps:
-      - uses: useblacksmith/checkout@v1
+      - uses: actions/checkout@v7
         with:
+          # A Trunk runner starts from a warm checkout of canary with a built
+          # target/ tree. Keep the untracked build output so cargo reuses it.
+          clean: false
           persist-credentials: false
+
+      # baml_artifact's build script tracks HEAD and refs/heads/canary. The
+      # checkout rewrites both, which makes cargo rebuild every crate that
+      # depends on baml_artifact. Backdate the refs so the warm target/ tree
+      # stays fresh, and stamp the SHA that the warm tree was built from.
+      - name: "Backdate the git refs baml_artifact tracks"
+        run: |
+          echo "variant=$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-variant" 2>/dev/null || echo NONE)"
+          basis="$(cat "${XDG_CACHE_HOME:-/cache}/trunk-template-basis-sha" 2>/dev/null || true)"
+          git cat-file -e "${basis}^{commit}" 2>/dev/null || basis=""
+          p=("$(git rev-parse --git-path HEAD)")
+          if r="$(git symbolic-ref -q HEAD)"; then p+=("$(git rev-parse --git-path "${r}")"); fi
+          if ! git show-ref --verify --quiet refs/heads/canary; then
+            b="${basis:-$(git rev-parse HEAD)}"
+            git update-ref refs/heads/canary "${b}"
+            echo "recreated refs/heads/canary at ${b}"
+          fi
+          p+=("$(git rev-parse --git-path refs/heads/canary)")
+          touch -t 197001010000 "${p[@]}"
+          ls -l --time-style=+%Y-%m-%d\ %H:%M "${p[@]}"
+          if [ -n "${basis}" ]; then
+            echo "BAML_GIT_SHA=${basis}" >> "$GITHUB_ENV"
+            echo "stamping BAML_GIT_SHA=${basis}"
+          else
+            echo "no warm template; build.rs reads HEAD, which matches a cold tree"
+          fi
 
       - name: "Install Rust toolchain"
         run: rustup show
@@ -1453,18 +1507,11 @@ jobs:
       - name: "Install sccache and direnv"
         uses: ./.github/actions/setup-mise
         with:
+          cache: "false"
           install_args: "sccache direnv"
 
       - name: "Verify sccache"
         run: sccache --version
-
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: "baml_language -> target"
-          cache-all-crates: true
-          cache-targets: false
-          save-if: false
-          shared-key: "linux-cargo"
 
       - name: "Load .envrc with direnv"
         run: |
@@ -1528,11 +1575,12 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
-      - cargo-build-msrv
       - cargo-doc
       - snapshot-tests
     steps:
       - name: "Merge cargo timings artifacts"
+        # Diagnostic artifact failures must not fail otherwise successful tests.
+        continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:
           name: cargo-timings
@@ -1547,11 +1595,12 @@ jobs:
       - cargo-test-windows
       - sdk-tests
       - cargo-test-wasm
-      - cargo-build-msrv
       - cargo-doc
       - snapshot-tests
     steps:
       - name: "Merge sccache stats artifacts"
+        # Diagnostic artifact failures must not fail otherwise successful tests.
+        continue-on-error: true
         uses: actions/upload-artifact/merge@v7
         with:
           name: sccache-stats

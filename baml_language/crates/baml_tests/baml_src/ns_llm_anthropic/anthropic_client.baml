@@ -165,7 +165,7 @@ function anth_batch(payloads: string[]) -> string {
         let _ = item.set("id", null);
         items.push(item);
     }
-    baml.json.stringify(baml.json.to_json(items))
+    baml.json.stringify(items)
 }
 
 // Render one request without any server: the client below the runner.
@@ -1036,8 +1036,8 @@ test "anthropic_stream_error_auth" {
     )
 }
 
-// BUG 7.4: every streaming transport error used to become a retry-SAFE
-// NetworkFailure, so ai.clients.Retry happily replayed a 400. The status
+// BUG 7.4: every streaming transport error used to become a NetworkFailure,
+// so a 400 lost its class and status. The status
 // `send_sse` reports is now routed through the same classifier the
 // non-streaming path uses.
 function anthropic_stream_http_error(status: int) -> string {
@@ -1115,10 +1115,10 @@ function anthropic_decode_tool_stream() -> json {
     }
     let calls: json[] = [];
     for (let u in state.tool_uses()) {
-        calls.push({ "id": u.id, "name": u.name, "args": baml.json.to_json(u.args) });
+        calls.push({ "id": u.id, "name": u.name, "args": baml.json.from(u.args) });
     }
     {
-        "events": baml.json.to_json(seen),
+        "events": baml.json.from(seen),
         "thinking": state.thinking,
         "signature": state.signature,
         "calls": calls,

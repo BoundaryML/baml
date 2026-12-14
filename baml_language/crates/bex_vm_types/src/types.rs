@@ -6,6 +6,7 @@
 //! argument; the unsafe code here is intentional and necessary.
 
 #![allow(unsafe_code)]
+mod cell;
 mod class;
 mod const_value;
 mod containers;
@@ -13,10 +14,12 @@ mod decl_path;
 mod enums;
 mod function;
 mod future;
+mod instance;
 mod interface;
 mod object;
 mod owner;
 mod package;
+mod rust_instance;
 mod type_alias;
 mod type_value;
 mod value;
@@ -27,6 +30,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 /// runtime spells it unqualified everywhere it builds a declaration.
 pub use baml_type::DeclarationName;
 use borsh::{BorshDeserialize, BorshSerialize};
+pub use cell::*;
 pub use class::*;
 pub use const_value::*;
 pub use containers::*;
@@ -35,10 +39,12 @@ pub use enums::*;
 pub use function::*;
 pub use future::*;
 use indexmap::IndexMap;
+pub use instance::*;
 pub use interface::*;
 pub use object::*;
 pub use owner::*;
 pub use package::*;
+pub use rust_instance::*;
 pub use tokio_util::sync::CancellationToken;
 pub use type_alias::*;
 pub use type_value::*;
@@ -118,9 +124,8 @@ pub struct Program {
     /// In-memory metadata, NOT compiled content: it is `borsh(skip)`ped so
     /// program/unit byte-identity oracles compare compiled output only,
     /// and per-file `CompilationUnit`s never carry project-wide state. A
-    /// host that materializes a `Program` from stored bytes restamps it
-    /// (the CLI bytecode cache recomputes from the project files it just
-    /// validated); a host that cannot leaves `None`.
+    /// host that materializes a `Program` from stored bytes can restamp it
+    /// from the project files it validated; a host that cannot leaves `None`.
     #[borsh(skip)]
     pub source_content_hash: Option<[u8; 32]>,
 }
@@ -133,6 +138,43 @@ pub struct Program {
 pub struct InvalidProgram(pub String);
 
 impl Program {
+    /// The program's content identity
+    /// ([`crate::identity::linked_program_id`]): `None` when a package in it
+    /// carries no metadata, which leaves it without one.
+    #[must_use]
+    pub fn linked_id(&self) -> Option<[u8; 16]> {
+        let packages = self
+            .packages
+            .iter()
+            .map(|package| {
+                Some(crate::identity::LinkedPackage {
+                    unit: package.metadata.as_ref()?.compilation_unit_hash,
+                    edges: &package.edges,
+                })
+            })
+            .collect::<Option<Vec<_>>>()?;
+        Some(crate::identity::linked_program_id(self.root, &packages))
+    }
+
+    /// Names `build` as the build that produced the root package, and no
+    /// build for any other: one run of the compiler builds one package
+    /// (BEP-088). `None` clears what a cached or decoded program carried.
+    pub fn set_build(&mut self, build: Option<btel_types::BuildRecord>) {
+        for package in &mut self.packages {
+            package.build = None;
+        }
+        if let Some(root) = self.packages.get_mut(self.root as usize) {
+            root.build = build;
+        }
+    }
+
+    /// The build that produced the root package, when one is named
+    /// ([`Self::set_build`]).
+    #[must_use]
+    pub fn build(&self) -> Option<&btel_types::BuildRecord> {
+        self.packages.get(self.root as usize)?.build.as_ref()
+    }
+
     pub fn new() -> Self {
         Self::default()
     }
@@ -230,13 +272,13 @@ impl Program {
 
         for (index, pooled) in self.objects.iter().enumerate() {
             if let Object::Class(class) = pooled
-                && let Some(position) = class.cleanup
-                && position >= class.methods.len()
+                && let Some(cleanup) = &class.cleanup
             {
-                return Err(invalid(format!(
-                    "class object {index} places its finalizer at method {position} of {}",
-                    class.methods.len()
-                )));
+                function(
+                    cleanup.function,
+                    &format!("class object {index} finalizer"),
+                    true,
+                )?;
             }
             if let Object::Function(function) = pooled
                 && matches!(function.identity, FunctionIdentity::Entry(_))
@@ -301,14 +343,9 @@ impl Program {
                     )))
                 }
             };
-            for (role, index) in [
-                ("`$init`", package.init),
-                ("`$init_test`", package.test_init),
-            ] {
-                if let Some(index) = index {
-                    function(index, &format!("package `{name}` {role}"), false)?;
-                    placed_here(index, &format!("package `{name}` {role}"))?;
-                }
+            if let Some(index) = package.init {
+                function(index, &format!("package `{name}` `$init`"), false)?;
+                placed_here(index, &format!("package `{name}` `$init`"))?;
             }
             for (path, ordinal) in &package.globals {
                 let slot = package.slot_base.raw() + *ordinal as usize;
@@ -379,9 +416,6 @@ impl Program {
             }
             if let Some(init) = package.init {
                 function(init, &format!("package `{name}` `$init`"), false)?;
-            }
-            if let Some(test_init) = package.test_init {
-                function(test_init, &format!("package `{name}` `$init_test`"), false)?;
             }
             for (path, &ordinal) in &package.globals {
                 if !path.owns_global_slot() {
@@ -538,11 +572,13 @@ impl Program {
                 }
                 Object::Interface(interface) => {
                     if let Some(default) = &interface.structural_default {
-                        function(
-                            default.function,
-                            &format!("{role} structural default"),
-                            false,
-                        )?;
+                        for (mname, func) in &default.methods {
+                            function(
+                                *func,
+                                &format!("{role} structural default `{mname}`"),
+                                false,
+                            )?;
+                        }
                     }
                     for method in &interface.methods {
                         if let Some(default) = method.default {
@@ -583,35 +619,6 @@ impl Program {
         let idx = self.objects.len();
         self.objects.push(object);
         idx
-    }
-
-    /// Flatten every package's recursive type aliases into one map keyed by
-    /// declaration identity (only recursive aliases survive; non-recursive ones
-    /// are expanded inline), reconstructing each alias's declared name from its
-    /// package + `LocalName`. The shape output-format rendering consumes.
-    ///
-    /// Aliases are `Object::TypeAlias` declarations, so this dereferences each
-    /// through the object pool rather than reading a side map — which is also
-    /// where the identity comes from.
-    pub fn recursive_type_aliases(&self) -> IndexMap<baml_type::TaggedTypeName, crate::RealizedTy> {
-        let mut out = IndexMap::new();
-        for package in &self.packages {
-            for (local, idx) in &package.type_aliases {
-                let Some(Object::TypeAlias(alias)) = self.objects.get(idx.raw()) else {
-                    // An index that does not resolve to an alias means the pool
-                    // and the package map disagree — skip rather than guess.
-                    continue;
-                };
-                out.insert(
-                    baml_type::TaggedTypeName::new(
-                        alias.type_tag,
-                        baml_type::DeclarationName::Declared(local.under(&package.name)),
-                    ),
-                    alias.definition.clone(),
-                );
-            }
-        }
-        out
     }
 
     /// Add a global value (`ConstValue`, converted to Value at load time).
@@ -762,8 +769,6 @@ pub enum SysOpErrorCategory {
     LlmClient,
     /// Runtime source compilation was rejected with compiler diagnostics.
     CompilationError,
-    /// A live Session already has an evaluation in flight.
-    SessionBusy,
     /// A host-language callable raised an exception or invalid-argument error.
     HostCallable,
 }
@@ -780,7 +785,6 @@ impl std::fmt::Display for SysOpErrorCategory {
             Self::RenderPrompt => write!(f, "RenderPrompt"),
             Self::LlmClient => write!(f, "LlmClient"),
             Self::CompilationError => write!(f, "CompilationError"),
-            Self::SessionBusy => write!(f, "SessionBusy"),
             Self::HostCallable => write!(f, "HostCallable"),
         }
     }
@@ -806,11 +810,11 @@ impl std::fmt::Display for SysOpPanicCategory {
 
 // System operations that run outside the VM.
 //
-// Generated from `.baml` `$rust_io_function` definitions in `baml_builtins2`.
+// Generated from `.baml` IO `rust function` definitions in `baml_builtins2`.
 // The enum, `path()`, `sys_op_for_path()`, and `Display` are all generated
 // by `baml_builtins2_codegen` at build time.
 // SysOp enum, path(), allowed_error_categories(), allowed_panic_categories(),
-// Display, and sys_op_for_path() — generated from .baml $rust_io_function definitions.
+// Display, and sys_op_for_path() — generated from .baml IO rust function definitions.
 include!(concat!(env!("OUT_DIR"), "/sys_op_generated.rs"));
 
 #[cfg(feature = "heap_debug")]
@@ -823,59 +827,92 @@ pub enum SentinelKind {
     },
 }
 
-/// Box every unique `ConstValue::Float` reachable from `compile_time_objects`
-/// (in `Object::Function` constants) and `globals` into a fresh
-/// `Object::Float` entry appended to `compile_time_objects`, and rewrite the
-/// function `ConstValue::Float` entries to `ConstValue::Object(idx)`. Returns
-/// the bit-pattern → object-index map so callers can rewrite their globals.
+/// A numeric constant with no inline `Value` encoding, by content.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum BoxedConstant {
+    Float(FloatBits),
+    Int(i64),
+}
+
+impl BoxedConstant {
+    /// The constant's box key, or `None` when it resolves to an inline
+    /// `Value` (or is not numeric).
+    fn of(cv: &ConstValue) -> Option<Self> {
+        match cv {
+            ConstValue::Float(f) if Value::try_inline_float(f.get()).is_none() => {
+                Some(Self::Float(*f))
+            }
+            ConstValue::Int(i) if !Value::fits_inline(*i) => Some(Self::Int(*i)),
+            _ => None,
+        }
+    }
+
+    fn object(self) -> Object {
+        match self {
+            Self::Float(float) => Object::Float(float.get()),
+            Self::Int(i) => Object::Int(i),
+        }
+    }
+}
+
+/// The compile-time objects [`box_compile_time_constants`] appended, by
+/// constant.
+pub struct BoxedConstants(HashMap<BoxedConstant, usize>);
+
+impl BoxedConstants {
+    /// The compile-time object index holding `cv`, when `cv` was boxed.
+    pub fn index_of(&self, cv: &ConstValue) -> Option<usize> {
+        self.0.get(&BoxedConstant::of(cv)?).copied()
+    }
+}
+
+/// Box every unique numeric constant with no inline `Value` encoding (floats:
+/// NaN, `±inf`, extreme magnitudes, see [`Value::try_inline_float`]; ints
+/// outside [`Value::fits_inline`]) reachable from `compile_time_objects` (in
+/// `Object::Function` constants) and `globals` into a fresh `Object::Float`
+/// or `Object::Int` entry appended to `compile_time_objects`, and rewrite
+/// those function constants to `ConstValue::Object(idx)`. Returns the
+/// constant → object-index map so callers can rewrite their globals.
 ///
-/// Required because the tagged-pointer `Value` encoding can no longer hold a
-/// float inline.
+/// Every other numeric constant stays as it is and resolves to an inline
+/// `Value` in [`ConstValue::to_value`], so a representable value is never
+/// boxed.
 ///
 /// Globals are *not* rewritten in place — callers typically need to consume
 /// them by value (to convert `ConstValue` → `Value`) and rewrite during that
 /// pass.
-pub fn box_compile_time_floats(
+pub fn box_compile_time_constants(
     compile_time_objects: &mut Vec<Object>,
     globals: &[crate::ConstValue],
-) -> HashMap<u64, usize> {
-    let mut float_indices: HashMap<u64, usize> = HashMap::new();
-    // Pre-scan to discover unique floats.
-    for obj in &*compile_time_objects {
-        if let Object::Function(func) = obj {
-            for cv in &func.bytecode.constants {
-                if let ConstValue::Float(f) = cv {
-                    let next_idx = compile_time_objects.len() + float_indices.len();
-                    float_indices.entry(f.to_bits()).or_insert(next_idx);
-                }
-            }
+) -> BoxedConstants {
+    let mut indices: HashMap<BoxedConstant, usize> = HashMap::new();
+    let mut order: Vec<BoxedConstant> = Vec::new();
+    let base = compile_time_objects.len();
+    let function_constants = compile_time_objects.iter().flat_map(|obj| match obj {
+        Object::Function(func) => func.bytecode.constants.as_slice(),
+        _ => &[],
+    });
+    // Pre-scan to discover unique constants, in first-seen order.
+    for cv in function_constants.chain(globals) {
+        if let Some(key) = BoxedConstant::of(cv) {
+            indices.entry(key).or_insert_with(|| {
+                order.push(key);
+                base + order.len() - 1
+            });
         }
     }
-    for cv in globals {
-        if let ConstValue::Float(f) = cv {
-            let next_idx = compile_time_objects.len() + float_indices.len();
-            float_indices.entry(f.to_bits()).or_insert(next_idx);
-        }
-    }
-    // Append boxes in index order.
-    let mut float_entries: Vec<(u64, usize)> =
-        float_indices.iter().map(|(k, v)| (*k, *v)).collect();
-    float_entries.sort_by_key(|(_, idx)| *idx);
-    for (bits, _) in float_entries {
-        compile_time_objects.push(Object::Float(f64::from_bits(bits)));
-    }
-    // Rewrite each function-constant ConstValue::Float -> ConstValue::Object(idx).
+    compile_time_objects.extend(order.into_iter().map(BoxedConstant::object));
+    // Rewrite each boxed function constant to ConstValue::Object(idx).
     for obj in compile_time_objects.iter_mut() {
         if let Object::Function(func) = obj {
             for cv in &mut func.bytecode.constants {
-                if let ConstValue::Float(f) = cv {
-                    let idx = float_indices[&f.to_bits()];
+                if let Some(&idx) = BoxedConstant::of(cv).and_then(|key| indices.get(&key)) {
                     *cv = ConstValue::Object(crate::indexable::ObjectIndex::from_raw(idx));
                 }
             }
         }
     }
-    float_indices
+    BoxedConstants(indices)
 }
 
 /// Format an f64 to string, following JS/TS conventions for special values
@@ -969,8 +1006,8 @@ impl<O: Into<ObjectType>> From<O> for Type {
 impl Type {
     /// Get the type of a value.
     ///
-    /// Heap-boxed floats are normalised back to the top-level `Type::Float`
-    /// so callers comparing `expected` against `got` see the same variant
+    /// Floats, inline or heap-boxed, report the top-level `Type::Float` so
+    /// callers comparing `expected` against `got` see the same variant
     /// regardless of which side originated as an inline label vs. a
     /// runtime heap deref.
     pub fn of(value: &Value, when_object: impl FnOnce(HeapPtr) -> ObjectType) -> Self {
@@ -978,8 +1015,10 @@ impl Type {
             ValueKind::OmittedArg => Type::OmittedArg,
             ValueKind::Int(_) => Type::Int,
             ValueKind::Bool(_) => Type::Bool,
+            ValueKind::Float(_) => Type::Float,
             ValueKind::Object(ptr) => match when_object(ptr) {
                 ObjectType::Float => Type::Float,
+                ObjectType::Int => Type::Int,
                 other => Type::Object(other),
             },
             // TODO: Actually?
@@ -990,7 +1029,7 @@ impl Type {
 
 #[cfg(test)]
 mod tests {
-    use super::{ConstValue, HeapPtr, Instance, Program, Type, Value, format_float};
+    use super::{ConstValue, Program, Type, Value, format_float};
 
     #[test]
     fn compiled_head_names_require_a_matching_named_declaration() {
@@ -1036,6 +1075,8 @@ mod tests {
             docstring: None,
             other: indexmap::IndexMap::new(),
             owner: Owner::anonymous(),
+            telemetry_definition: crate::DefinitionCell::default(),
+            shared_variants: Box::default(),
         }));
         assert!(
             program
@@ -1114,31 +1155,5 @@ mod tests {
             Type::OmittedArg
         );
         assert_eq!(value.to_string(), "<omitted>");
-    }
-
-    #[test]
-    fn instance_field_helpers_load_and_store_checked_slots() {
-        let instance = Instance::new(
-            HeapPtr::null(),
-            Box::new([]),
-            vec![Value::int(10), Value::int(20)],
-        );
-
-        assert_eq!(instance.field_len(), 2);
-        assert_eq!(instance.try_load_field(0), Some(Value::int(10)));
-        assert_eq!(instance.try_load_field(2), None);
-        assert_eq!(instance.load_field(1), Value::int(20));
-
-        assert_eq!(instance.try_store_field(1, Value::int(99)), Ok(()));
-        assert_eq!(instance.try_load_field(1), Some(Value::int(99)));
-        assert_eq!(instance.try_store_field(2, Value::int(123)), Err(2));
-    }
-
-    #[test]
-    #[should_panic(expected = "index out of bounds")]
-    fn instance_load_field_panics_for_invalid_slot() {
-        let instance = Instance::new(HeapPtr::null(), Box::new([]), vec![Value::int(10)]);
-
-        let _ = instance.load_field(1);
     }
 }

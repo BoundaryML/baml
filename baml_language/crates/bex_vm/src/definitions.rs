@@ -10,11 +10,11 @@
 //! parser reads, typed at one instantiation. An enum leaves out skipped
 //! variants, which no consumer reads.
 
-use bex_sap::sap_model::{ParseClass, ParseField, ParseTy};
+use bex_sap::sap_model::{ParseClass, ParseClassFields, ParseField, ParseTy};
 use bex_vm_types::{Class, Enum, RealizedTy, RuntimeTy, TyTemplate, TypeHead};
 use sys_types::{
-    ClassDefinition, ClassFieldDefinition, EnumDefinition, EnumVariantDefinition, SapTy,
-    SapTyTemplate,
+    ClassDefinition, ClassDefinitionBody, ClassFieldDefinition, EnumDefinition,
+    EnumVariantDefinition, SapTy, SapTyTemplate,
 };
 
 /// The definition of `class`, every field included.
@@ -26,38 +26,51 @@ pub fn class_definition(class: &Class) -> ClassDefinition {
         docstring: class.docstring.clone(),
         alias: class.alias.clone(),
         stream_done: class.stream_done,
-        fields: class
-            .fields
-            .iter()
-            .map(|field| ClassFieldDefinition {
-                name: field.name.clone(),
-                field_type: lane_ty(&field.field_type),
-                field_template: Some(lane_template(&field.field_template)),
-                description: field.description.clone(),
-                docstring: field.docstring.clone(),
-                alias: field.alias.clone(),
-                skip: field.skip,
-                stream_done: field.stream_done,
-                must_exist: field.must_exist,
-            })
-            .collect(),
+        media: class.media,
+        body: match class.buildable_fields() {
+            Err(_) => ClassDefinitionBody::RuntimeOwned,
+            Ok(fields) => ClassDefinitionBody::Fields(
+                fields
+                    .iter()
+                    .map(|field| ClassFieldDefinition {
+                        name: field.name.clone(),
+                        field_type: lane_ty(&field.field_type),
+                        field_template: Some(lane_template(&field.field_template)),
+                        description: field.description.clone(),
+                        docstring: field.docstring.clone(),
+                        alias: field.alias.clone(),
+                        skip: field.skip,
+                        json_rename: field.json_rename.clone(),
+                        json_flatten: field.json_flatten,
+                        json_fallback: field.json_fallback,
+                        stream_done: field.stream_done,
+                        must_exist: field.must_exist,
+                    })
+                    .collect(),
+            ),
+        },
     }
 }
 
 /// The parse schema of one instantiation of `class`: the fields the parser
 /// reads (not `@skip` ones), typed by `field_types`, which holds every field's
 /// type realized at the instantiation's type arguments, in declaration order.
+/// `unfillable` names the first `@skip` field whose type has no empty value.
 #[must_use]
-pub fn parse_class(class: &Class, field_types: &[RealizedTy]) -> ParseClass {
+pub fn parse_class(
+    class: &Class,
+    field_types: &[RealizedTy],
+    unfillable: Option<String>,
+) -> ParseClass {
     debug_assert_eq!(
-        class.fields.len(),
+        class.instance_fields().len(),
         field_types.len(),
         "an instantiation of `{}` realizes every field",
         class.name().display_name()
     );
-    ParseClass {
+    ParseClass::Fields(ParseClassFields {
         fields: class
-            .fields
+            .instance_fields()
             .iter()
             .zip(field_types)
             .filter(|(field, _)| !field.skip)
@@ -65,15 +78,18 @@ pub fn parse_class(class: &Class, field_types: &[RealizedTy]) -> ParseClass {
                 name: field.name.clone(),
                 ty: lane_realized_ty(ty),
                 alias: field.alias.clone(),
+                json_rename: field.json_rename.clone(),
                 stream_done: field.stream_done,
                 must_exist: field.must_exist,
             })
             .collect(),
         stream_done: class.stream_done,
-    }
+        unfillable,
+        media: class.media,
+    })
 }
 
-/// The definition of `enm`, without its skipped variants.
+/// The definition of `enm`, its skipped variants included and marked.
 #[must_use]
 pub fn enum_definition(enm: &Enum) -> EnumDefinition {
     EnumDefinition {
@@ -81,15 +97,16 @@ pub fn enum_definition(enm: &Enum) -> EnumDefinition {
         description: enm.description.clone(),
         docstring: enm.docstring.clone(),
         alias: enm.alias.clone(),
-        variants: enm
+        declared_variants: enm
             .variants
             .iter()
-            .filter(|variant| !variant.skip)
             .map(|variant| EnumVariantDefinition {
                 name: variant.name.clone(),
                 description: variant.description.clone(),
                 docstring: variant.docstring.clone(),
                 alias: variant.alias.clone(),
+                skip: variant.skip,
+                json_rename: variant.json_rename.clone(),
             })
             .collect(),
     }
@@ -154,6 +171,11 @@ mod tests {
             stream_done: false,
             must_exist: false,
             runtime_type: None,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+            json_omit_null: false,
+            redact: false,
         }
     }
 
@@ -165,17 +187,21 @@ mod tests {
             docstring: None,
             other: IndexMap::new(),
             skip,
+            json_rename: None,
         }
     }
 
     #[test]
     fn class_definition_keeps_skipped_fields_flagged() {
         let class = Class {
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: LocalName::new(Vec::new(), Name::new("Person")),
-            fields: vec![
+            body: bex_vm_types::ClassBody::Fields(vec![
                 field("name", RuntimeTy::String, TyTemplate::String, false),
                 field("age", RuntimeTy::Int, TyTemplate::Int, true),
-            ],
+            ]),
             description: None,
             alias: None,
             docstring: None,
@@ -186,21 +212,25 @@ mod tests {
             generic_param_count: 0,
             owner: Owner::anonymous(),
             methods: IndexMap::new(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
         };
 
         let definition = class_definition(&class);
+        let ClassDefinitionBody::Fields(definition_fields) = &definition.body else {
+            panic!("a class with fields describes its fields");
+        };
 
-        let fields: Vec<(&str, bool)> = definition
-            .fields
+        let fields: Vec<(&str, bool)> = definition_fields
             .iter()
             .map(|field| (field.name.as_str(), field.skip))
             .collect();
         assert_eq!(fields, [("name", false), ("age", true)]);
-        assert_eq!(definition.fields[1].field_type, SapTy::Int);
+        assert_eq!(definition_fields[1].field_type, SapTy::Int);
     }
 
     #[test]
-    fn enum_definition_leaves_out_skipped_variants() {
+    fn enum_definition_marks_skipped_variants() {
         let enm = Enum {
             path: LocalName::new(Vec::new(), Name::new("Color")),
             type_tag: TypeTag::fresh_dynamic(),
@@ -210,15 +240,22 @@ mod tests {
             docstring: None,
             other: IndexMap::new(),
             owner: Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            shared_variants: Box::default(),
         };
 
         let definition = enum_definition(&enm);
 
         let names: Vec<&str> = definition
-            .variants
-            .iter()
+            .variants()
             .map(|variant| variant.name.as_str())
             .collect();
         assert_eq!(names, ["Red"]);
+        let declared: Vec<&str> = definition
+            .declared_variants
+            .iter()
+            .map(|variant| variant.name.as_str())
+            .collect();
+        assert_eq!(declared, ["Red", "Hidden"]);
     }
 }

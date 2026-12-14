@@ -18,7 +18,7 @@
 
 use std::ops::Index;
 
-use baml_base::{Literal, MediaKind, Name, Path};
+use baml_base::{Literal, Name, Path};
 use la_arena::{Arena, Idx};
 use text_size::TextRange;
 
@@ -60,9 +60,6 @@ pub enum TypeRefKind {
     Never,
     /// `Uint8Array` (binary data).
     Uint8Array,
-    Media {
-        kind: MediaKind,
-    },
     /// `T?`
     Optional {
         inner: TypeRefId,
@@ -80,6 +77,9 @@ pub enum TypeRefKind {
     Union {
         variants: Box<[TypeRefId]>,
     },
+    Tuple {
+        elements: Box<[TypeRefId]>,
+    },
     /// Literal types in unions: `"user"`, `200`, `3.14`, `true`.
     Literal {
         value: Literal,
@@ -94,8 +94,6 @@ pub enum TypeRefKind {
     Unknown,
     /// The `type` meta-type keyword.
     Type,
-    /// `$rust_type` — opaque Rust-managed state field type.
-    Rust,
     /// Error-recovery sentinel.
     Error,
     /// No type was written at this slot (an omitted annotation), as distinct
@@ -239,7 +237,6 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
             TypeRefKind::Null => write!(f, "null"),
             TypeRefKind::Never => write!(f, "never"),
             TypeRefKind::Uint8Array => write!(f, "uint8array"),
-            TypeRefKind::Media { kind } => write!(f, "{}", format!("{kind:?}").to_lowercase()),
             TypeRefKind::Optional { inner } => {
                 write_postfix_base(store, *inner, f)?;
                 write!(f, "?")
@@ -263,6 +260,19 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
                     }
                 }
                 Ok(())
+            }
+            TypeRefKind::Tuple { elements } => {
+                write!(f, "(")?;
+                for (i, &e) in elements.iter().enumerate() {
+                    if i > 0 {
+                        write!(f, ", ")?;
+                    }
+                    write!(f, "{}", store.display(e))?;
+                }
+                if elements.len() == 1 {
+                    write!(f, ",")?;
+                }
+                write!(f, ")")
             }
             TypeRefKind::Literal { value } => write!(f, "{value}"),
             TypeRefKind::Function {
@@ -295,7 +305,6 @@ impl std::fmt::Display for TypeRefDisplay<'_> {
             }
             TypeRefKind::Unknown => write!(f, "unknown"),
             TypeRefKind::Type => write!(f, "reflect.Type"),
-            TypeRefKind::Rust => write!(f, "$rust_type"),
             TypeRefKind::Error => write!(f, "error"),
             TypeRefKind::Missing => write!(f, "?"),
             TypeRefKind::Infer => write!(f, "_"),
@@ -403,7 +412,6 @@ impl TypeRefBuilder {
             TypeExprKind::Null => TypeRefKind::Null,
             TypeExprKind::Never => TypeRefKind::Never,
             TypeExprKind::Uint8Array => TypeRefKind::Uint8Array,
-            TypeExprKind::Media { kind, .. } => TypeRefKind::Media { kind: *kind },
             TypeExprKind::Optional { inner, .. } => TypeRefKind::Optional {
                 inner: self.lower(inner),
             },
@@ -416,6 +424,9 @@ impl TypeRefBuilder {
             },
             TypeExprKind::Union { variants, .. } => TypeRefKind::Union {
                 variants: variants.iter().map(|v| self.lower(v)).collect(),
+            },
+            TypeExprKind::Tuple { elements } => TypeRefKind::Tuple {
+                elements: elements.iter().map(|e| self.lower(e)).collect(),
             },
             TypeExprKind::Literal { value, .. } => TypeRefKind::Literal {
                 value: value.clone(),
@@ -439,7 +450,6 @@ impl TypeRefBuilder {
             },
             TypeExprKind::Unknown => TypeRefKind::Unknown,
             TypeExprKind::Type => TypeRefKind::Type,
-            TypeExprKind::Rust => TypeRefKind::Rust,
             TypeExprKind::Error => TypeRefKind::Error,
             TypeExprKind::Missing => TypeRefKind::Missing,
             TypeExprKind::Infer => TypeRefKind::Infer,
@@ -563,11 +573,9 @@ mod tests {
         let sp = span(0, 0);
         let prim = |k: TypeExprKind| k.at(sp);
         let path = |name: &str| {
-            TypeExprKind::Path {
-                path: baml_base::Path::new(name.split('.').map(Name::new).collect()),
-                generic_args: vec![],
-                associated_type_bindings: vec![],
-            }
+            TypeExprKind::named(baml_base::Path::new(
+                name.split('.').map(Name::new).collect(),
+            ))
             .at(sp)
         };
         let func = |params, ret, throws| {

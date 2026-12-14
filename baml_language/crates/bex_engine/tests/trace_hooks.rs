@@ -6,7 +6,6 @@ use std::{sync::Arc, time::Duration};
 use bex_engine::{
     BexEngine, BexExternalValue, CancellationToken, EngineError, FunctionCallContextBuilder,
 };
-use bex_heap::CollectionLevel;
 use btel_types::{
     InvocationMode,
     context::{ContextPatch, ContextValue},
@@ -21,7 +20,11 @@ function release(box: Box<string>) -> void { box.release = true; }
 function select<T>(box: Box<T>, settings: trace.Settings) -> trace.Options? throws never {
     box.calls += 1;
     assert.equal(settings.context.metadata["entry"], "caller");
-    assert.equal(trace.current_context().metadata.length(), 0);
+    assert.is_true(!trace.current_context().metadata.has("entry"));
+    assert.is_true(trace.current_context().metadata.has("baml.ctx.baml_version"));
+    for (let key in trace.current_context().metadata.keys()) {
+        assert.is_true(key.starts_with("baml.ctx."));
+    }
     while (!box.release) {
         baml.sys.sleep(baml.time.Duration.from_milliseconds(1)) catch (error) { baml.errors.Io => {} };
     }
@@ -98,7 +101,9 @@ function main() -> int { target() }
         );
     }
     engine.shutdown().await;
-    let files = btel_file::read_directory(engine.telemetry_recording_directory().unwrap()).unwrap();
+    let files =
+        btel_core::recording::read_directory(engine.telemetry_recording_directory().unwrap())
+            .unwrap();
     assert!(files.issues.is_empty(), "{:?}", files.issues);
     let definitions: Vec<_> = files
         .files
@@ -208,7 +213,7 @@ async fn sdk_generic_hook_arguments_and_continuation_survive_moving_gc() {
     .await
     .expect("hook must be running before GC");
     assert!(!task.is_finished(), "hook is gated until after collection");
-    let stats = engine.collect_garbage(CollectionLevel::Major).await;
+    let stats = engine.collect_garbage().await;
     assert!(stats.live_count > 0);
     engine
         .call_function(
@@ -356,6 +361,12 @@ async fn internal_vm_failure_in_a_hook_is_not_treated_as_a_null_decision() {
                         bex_vm_types::Instruction::Return,
                     ],
                     constants: vec![bex_vm_types::ConstValue::Int(1)],
+                    // A zero-argument call, so the code passes the load-time
+                    // stack check and fails only when it runs.
+                    call_layouts: std::collections::BTreeMap::from([(
+                        1,
+                        baml_type::CallLayout(Vec::new()),
+                    )]),
                     ..Default::default()
                 };
                 function.bytecode.compact = Some(function.bytecode.lower_to_compact());

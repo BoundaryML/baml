@@ -13,9 +13,11 @@
 
 use std::{collections::BTreeMap, fmt::Write};
 
+use baml_base::RustPayloadKind as RustDataKind;
+
 use crate::{
     rust_ident::{rust_class_type_ident, rust_field_ident, rust_field_value_ident},
-    types::{BamlType, NativeBuiltin, NativeClassDef, Receiver, VmUsage},
+    types::{BamlType, NativeBuiltin, NativeClassBody, NativeClassDef, Receiver, VmUsage},
 };
 
 // ============================================================================
@@ -26,14 +28,12 @@ use crate::{
 /// `Result<T, VmError>` instead of plain `T`.
 ///
 /// A builtin is fallible (its trait method returns `Result<T, VmRustFnError>`) when
-/// it declares a non-empty `throws` clause, or is explicitly `//baml:fallible`.
-///
-/// `//baml:fallible` covers builtins that raise a *panic* (e.g. `AllocFailure`)
-/// rather than a catchable `throws` error, so `throws never` wouldn't flag them on
-/// its own. A missing `throws` clause (`None`) is rejected during extraction
+/// it declares a non-empty `throws` clause, or is `//rust:gc`: a function that
+/// reaches the heap may raise a panic (e.g. `AllocFailure`) whatever it throws.
+/// A missing `throws` clause (`None`) is rejected during extraction
 /// (`extract_native_builtins`), so here it's treated as infallible.
 fn is_fallible(b: &NativeBuiltin) -> bool {
-    b.fallible || matches!(&b.throws, Some(cats) if !cats.is_empty())
+    matches!(b.vm_usage, VmUsage::MutRef) || !b.throws.is_empty()
 }
 
 // ============================================================================
@@ -245,87 +245,40 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
     let inner = "    ".repeat(depth + 1);
     let inner2 = "    ".repeat(depth + 2);
 
+    if let NativeClassBody::RustType(kind) = &def.body {
+        emit_rust_view_struct(out, class_name, def, *kind, depth);
+        return;
+    }
+
     // Struct definition
     writeln!(out, "{indent}/// Generated from `{}`", def.source_file).unwrap();
     writeln!(out, "{indent}pub struct {class_name}<'a> {{").unwrap();
-    writeln!(out, "{inner}pub instance: &'a Instance,").unwrap();
+    writeln!(out, "{inner}pub instance: &'a InstanceRef,").unwrap();
     writeln!(out, "{indent}}}\n").unwrap();
 
     // Impl block with typed accessors
     writeln!(out, "{indent}impl<'a> {class_name}<'a> {{").unwrap();
 
-    for field in &def.fields {
+    for field in def.fields() {
         let raw_name = &field.name;
         let field_name = rust_field_ident(raw_name);
         match &field.field_type {
-            BamlType::RustType => {
-                // Generic downcast accessor: fn _data<T: BexRustData>(&self, vm: &BexVm) -> &T
-                writeln!(
-                    out,
-                    "{inner}pub fn {field_name}<'v, T: bex_vm_types::BexRustData>(&self, vm: &'v BexVm) -> &'v T {{"
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}vm.as_rust_data::<T>(&self.instance.load_field({}))",
-                    field.index
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    .expect(\"{class_name}.{raw_name}: downcast failed\")"
-                )
-                .unwrap();
-                writeln!(out, "{inner}}}\n").unwrap();
-            }
             BamlType::Int => {
                 writeln!(out, "{inner}pub fn {field_name}(&self) -> i64 {{").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}self.instance.load_field({}).as_int()",
-                    field.index
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    .unwrap_or_else(|| panic!(\"{class_name}.{raw_name}: expected Int\"))"
-                )
-                .unwrap();
+                // An `int` field is a raw slot, which holds all 64 bits.
+                writeln!(out, "{inner2}self.instance.load_int({})", field.index).unwrap();
                 writeln!(out, "{inner}}}\n").unwrap();
             }
             BamlType::Float => {
                 writeln!(out, "{inner}pub fn {field_name}(&self) -> f64 {{").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}match self.instance.load_field({}).as_object_ptr() {{",
-                    field.index
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    Some(ptr) => match unsafe {{ ptr.get() }} {{"
-                )
-                .unwrap();
-                writeln!(out, "{inner2}        bex_vm_types::Object::Float(f) => *f,").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}        _ => panic!(\"{class_name}.{raw_name}: expected Float\"),"
-                )
-                .unwrap();
-                writeln!(out, "{inner2}    }},").unwrap();
-                writeln!(
-                    out,
-                    "{inner2}    None => panic!(\"{class_name}.{raw_name}: expected Float\"),"
-                )
-                .unwrap();
-                writeln!(out, "{inner2}}}").unwrap();
+                writeln!(out, "{inner2}self.instance.load_float({})", field.index).unwrap();
                 writeln!(out, "{inner}}}\n").unwrap();
             }
             BamlType::Bool => {
                 writeln!(out, "{inner}pub fn {field_name}(&self) -> bool {{").unwrap();
                 writeln!(
                     out,
-                    "{inner2}self.instance.load_field({}).as_bool()",
+                    "{inner2}self.instance.load_value({}).as_bool()",
                     field.index
                 )
                 .unwrap();
@@ -345,7 +298,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                 .unwrap();
                 writeln!(
                     out,
-                    "{inner2}vm.as_string(&self.instance.load_field({}))",
+                    "{inner2}vm.as_string(&self.instance.load_value({}))",
                     field.index
                 )
                 .unwrap();
@@ -364,7 +317,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                 .unwrap();
                 writeln!(
                     out,
-                    "{inner2}vm.as_array(&self.instance.load_field({}))",
+                    "{inner2}vm.as_array(&self.instance.load_value({}))",
                     field.index
                 )
                 .unwrap();
@@ -383,7 +336,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                 .unwrap();
                 writeln!(
                     out,
-                    "{inner2}vm.as_map(&self.instance.load_field({}))",
+                    "{inner2}vm.as_map(&self.instance.load_value({}))",
                     field.index
                 )
                 .unwrap();
@@ -405,7 +358,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                 .unwrap();
                 writeln!(
                     out,
-                    "{inner2}if self.instance.load_field({}).is_null() {{",
+                    "{inner2}if self.instance.load_value({}).is_null() {{",
                     field.index
                 )
                 .unwrap();
@@ -425,7 +378,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                 .unwrap();
                 writeln!(
                     out,
-                    "{inner2}match self.instance.load_field({}).as_object_ptr() {{",
+                    "{inner2}match self.instance.load_value({}).as_object_ptr() {{",
                     field.index
                 )
                 .unwrap();
@@ -460,7 +413,7 @@ fn emit_view_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
                     "{inner}pub fn {field_name}(&self) -> bex_vm_types::Value {{"
                 )
                 .unwrap();
-                writeln!(out, "{inner2}self.instance.load_field({})", field.index).unwrap();
+                writeln!(out, "{inner2}self.instance.load_value({})", field.index).unwrap();
                 writeln!(out, "{inner}}}\n").unwrap();
             }
         }
@@ -480,36 +433,30 @@ fn view_optional_type_and_expr(
         BamlType::Int => (
             "Option<i64>".to_string(),
             format!(
-                "self.instance.load_field({field_index}).as_int().unwrap_or_else(|| panic!(\"{class_name}.{field_name}: expected Int\"))"
+                "self.instance.load_value({field_index}).as_int().unwrap_or_else(|| panic!(\"{class_name}.{field_name}: expected Int\"))"
             ),
         ),
         BamlType::Float => (
             "Option<f64>".to_string(),
             format!(
-                "{{ \
-                    let Some(ptr) = self.instance.load_field({field_index}).as_object_ptr() \
-                        else {{ panic!(\"{class_name}.{field_name}: expected Float\") }}; \
-                    let bex_vm_types::Object::Float(f) = (unsafe {{ ptr.get() }}) \
-                        else {{ panic!(\"{class_name}.{field_name}: expected Float\") }}; \
-                    *f \
-                }}"
+                "self.instance.load_value({field_index}).as_float().unwrap_or_else(|| panic!(\"{class_name}.{field_name}: expected Float\"))"
             ),
         ),
         BamlType::Bool => (
             "Option<bool>".to_string(),
             format!(
-                "self.instance.load_field({field_index}).as_bool().unwrap_or_else(|| panic!(\"{class_name}.{field_name}: expected Bool\"))"
+                "self.instance.load_value({field_index}).as_bool().unwrap_or_else(|| panic!(\"{class_name}.{field_name}: expected Bool\"))"
             ),
         ),
         BamlType::String => (
             "Option<&'v str>".to_string(),
             format!(
-                "vm.as_string(&self.instance.load_field({field_index})).expect(\"{class_name}.{field_name}: expected String\")"
+                "vm.as_string(&self.instance.load_value({field_index})).expect(\"{class_name}.{field_name}: expected String\")"
             ),
         ),
         _ => (
             "Option<bex_vm_types::Value>".to_string(),
-            format!("self.instance.load_field({field_index})"),
+            format!("self.instance.load_value({field_index})"),
         ),
     }
 }
@@ -546,7 +493,157 @@ fn emit_copy_namespace_contents(out: &mut String, node: &ClassNamespaceNode, dep
     }
 }
 
+/// The `view::` struct of a `rust class`: the instance's type
+/// arguments and its payload, typed by the class's kind.
+fn emit_rust_view_struct(
+    out: &mut String,
+    class_name: &str,
+    def: &NativeClassDef,
+    kind: RustDataKind,
+    depth: usize,
+) {
+    let indent = "    ".repeat(depth);
+    let inner = "    ".repeat(depth + 1);
+    let inner2 = "    ".repeat(depth + 2);
+
+    writeln!(out, "{indent}/// Generated from `{}`", def.source_file).unwrap();
+    writeln!(out, "{indent}pub struct {class_name}<'a> {{").unwrap();
+    writeln!(out, "{inner}pub instance: &'a bex_vm_types::RustInstance,").unwrap();
+    writeln!(out, "{indent}}}\n").unwrap();
+    writeln!(out, "{indent}impl<'a> {class_name}<'a> {{").unwrap();
+    writeln!(
+        out,
+        "{inner}pub fn class_type_args(&self) -> &'a [bex_vm_types::RealizedTy] {{"
+    )
+    .unwrap();
+    writeln!(out, "{inner2}&self.instance.class_type_args").unwrap();
+    writeln!(out, "{inner}}}\n").unwrap();
+    // A kind's spelling is also its payload type's name and its variant's.
+    match kind.spelling() {
+        // An opaque payload, reached by downcasting.
+        None => {
+            writeln!(
+                out,
+                "{inner}pub fn payload<T: bex_vm_types::BexRustData>(&self) -> &'a T {{"
+            )
+            .unwrap();
+            writeln!(out, "{inner2}match &self.instance.payload {{").unwrap();
+            writeln!(
+                out,
+                "{inner2}    bex_vm_types::RustPayload::Foreign(data) => data"
+            )
+            .unwrap();
+            writeln!(out, "{inner2}        .downcast_ref::<T>()").unwrap();
+            writeln!(
+                out,
+                "{inner2}        .expect(\"{class_name}: payload downcast failed\"),"
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "{inner2}    other => unreachable!(\"{class_name} holds a {{:?}} payload\", other.kind()),"
+            )
+            .unwrap();
+            writeln!(out, "{inner2}}}").unwrap();
+            writeln!(out, "{inner}}}\n").unwrap();
+        }
+        // The kind's own payload. Native code builds an instance only with
+        // its class's kind (`RustInstance::fits`, debug-asserted at
+        // allocation), so no other variant is here.
+        Some(spelling) => {
+            writeln!(
+                out,
+                "{inner}pub fn payload(&self) -> &'a bex_vm_types::payload::{spelling} {{"
+            )
+            .unwrap();
+            writeln!(out, "{inner2}match &self.instance.payload {{").unwrap();
+            writeln!(
+                out,
+                "{inner2}    bex_vm_types::RustPayload::{spelling}(payload) => payload,"
+            )
+            .unwrap();
+            writeln!(
+                out,
+                "{inner2}    other => unreachable!(\"{class_name} holds a {{:?}} payload\", other.kind()),"
+            )
+            .unwrap();
+            writeln!(out, "{inner2}}}").unwrap();
+            writeln!(out, "{inner}}}\n").unwrap();
+        }
+    }
+    writeln!(out, "{indent}}}\n").unwrap();
+}
+
+/// The `copy::` struct of a `rust class`: the payload, typed by the
+/// class's kind, and `to_value` building the instance. A generic class takes
+/// its type arguments, which only the caller knows.
+fn emit_rust_copy_struct(
+    out: &mut String,
+    class_name: &str,
+    def: &NativeClassDef,
+    kind: RustDataKind,
+    depth: usize,
+) {
+    let indent = "    ".repeat(depth);
+    let inner = "    ".repeat(depth + 1);
+    let inner2 = "    ".repeat(depth + 2);
+    let class_ident = rust_class_type_ident(class_name);
+    let item = crate::lang_item::lang_item_expr(&def.namespace_prefix, &def.name);
+
+    writeln!(out, "{indent}/// Generated from `{}`", def.source_file).unwrap();
+    writeln!(out, "{indent}pub struct {class_ident} {{").unwrap();
+    match kind.spelling() {
+        None => {
+            writeln!(
+                out,
+                "{inner}pub payload: Arc<dyn bex_vm_types::BexRustData>,"
+            )
+            .unwrap();
+        }
+        Some(spelling) => {
+            writeln!(
+                out,
+                "{inner}pub payload: bex_vm_types::payload::{spelling},"
+            )
+            .unwrap();
+        }
+    }
+    writeln!(out, "{indent}}}\n").unwrap();
+    writeln!(out, "{indent}impl {class_ident} {{").unwrap();
+    let type_args_param = if def.generic_params.is_empty() {
+        String::new()
+    } else {
+        ", class_type_args: bex_vm_types::ThinVec<bex_vm_types::RealizedTy>".to_string()
+    };
+    writeln!(
+        out,
+        "{inner}pub fn to_value(self, vm: &mut BexVm{type_args_param}) -> bex_vm_types::Value {{"
+    )
+    .unwrap();
+    writeln!(out, "{inner2}let class_ptr = vm.lang_object({item});").unwrap();
+    let type_args = if def.generic_params.is_empty() {
+        "bex_vm_types::ThinVec::new()"
+    } else {
+        "class_type_args"
+    };
+    let payload = match kind.spelling() {
+        None => "bex_vm_types::RustPayload::Foreign(self.payload)".to_string(),
+        Some(spelling) => format!("bex_vm_types::RustPayload::{spelling}(self.payload)"),
+    };
+    writeln!(
+        out,
+        "{inner2}vm.alloc_rust_instance(class_ptr, {type_args}, {payload})"
+    )
+    .unwrap();
+    writeln!(out, "{inner}}}").unwrap();
+    writeln!(out, "{indent}}}\n").unwrap();
+}
+
 fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, depth: usize) {
+    if let NativeClassBody::RustType(kind) = &def.body {
+        emit_rust_copy_struct(out, class_name, def, *kind, depth);
+        return;
+    }
     let indent = "    ".repeat(depth);
     let inner = "    ".repeat(depth + 1);
     let inner2 = "    ".repeat(depth + 2);
@@ -558,7 +655,7 @@ fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
     // Struct definition with owned fields
     writeln!(out, "{indent}/// Generated from `{}`", def.source_file).unwrap();
     writeln!(out, "{indent}pub struct {class_ident} {{").unwrap();
-    for field in &def.fields {
+    for field in def.fields() {
         let rust_type = copy_field_type(&field.field_type);
         writeln!(
             out,
@@ -580,7 +677,7 @@ fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
     writeln!(out, "{inner2}let class_ptr = vm.lang_object({item});").unwrap();
 
     // Convert each field to a Value
-    for field in &def.fields {
+    for field in def.fields() {
         let value_ident = rust_field_value_ident(&field.name);
         let conversion = copy_field_to_value(
             &rust_field_ident(&field.name).to_string(),
@@ -595,7 +692,7 @@ fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
         "{inner2}bex_vm_types::Value::object(vm.alloc_instance(class_ptr, vec!["
     )
     .unwrap();
-    for (i, field) in def.fields.iter().enumerate() {
+    for (i, field) in def.fields().iter().enumerate() {
         if i > 0 {
             out.push_str(", ");
         }
@@ -609,7 +706,6 @@ fn emit_copy_struct(out: &mut String, class_name: &str, def: &NativeClassDef, de
 /// Map `BamlType` to the owned Rust type used in copy structs.
 fn copy_field_type(ty: &BamlType) -> String {
     match ty {
-        BamlType::RustType => "Arc<dyn bex_vm_types::BexRustData>".to_string(),
         BamlType::Int => "i64".to_string(),
         BamlType::Bigint => "Arc<num_bigint::BigInt>".to_string(),
         BamlType::Float => "f64".to_string(),
@@ -622,27 +718,19 @@ fn copy_field_type(ty: &BamlType) -> String {
         | BamlType::Map(_, _)
         | BamlType::Optional(_)
         | BamlType::Generic(_)
+        | BamlType::Tuple(_)
         | BamlType::Named(_)
-        | BamlType::Media(_) => "bex_vm_types::Value".to_string(),
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => "bex_vm_types::Value".to_string(),
     }
 }
 
 /// Generate the expression to convert a copy struct field to a Value.
 fn copy_field_to_value(field_name: &str, ty: &BamlType) -> String {
     match ty {
-        BamlType::RustType => {
-            format!("bex_vm_types::Value::object(vm.alloc_rust_data(self.{field_name}))")
-        }
-        // `to_value` has no error channel (`fn to_value(self, vm) -> Value`),
-        // so an out-of-i63 native i64 reaches this path only when caller-side
-        // Rust constructed a struct field that violates the i63 BAML
-        // contract. Fail loudly in *both* debug and release rather than
-        // truncating silently via `Value::int`'s `debug_assert`.
-        BamlType::Int => format!(
-            "bex_vm_types::Value::try_int(self.{field_name}).unwrap_or_else(|| panic!(\
-                \"`{field_name}: int` is outside BAML int range [{{}}, {{}}], got {{}}\", \
-                bex_vm_types::Value::INT_MIN, bex_vm_types::Value::INT_MAX, self.{field_name}))"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value(self.{field_name})"),
         // Bigints are always heap-allocated, and allocation is fallible (the
         // value may exceed `MAX_BIGINT_BITS`). `to_value` has no error channel,
         // so — like the `int` range case above — fail loudly rather than
@@ -654,7 +742,7 @@ fn copy_field_to_value(field_name: &str, ty: &BamlType) -> String {
                 \"failed to allocate bigint field `{field_name}`: {{p}}\"))"
         ),
         BamlType::Float => {
-            format!("bex_vm_types::Value::object(vm.alloc_float(self.{field_name}))")
+            format!("vm.float_value(self.{field_name})")
         }
         BamlType::Bool => format!("bex_vm_types::Value::bool(self.{field_name})"),
         BamlType::Null => "bex_vm_types::Value::NULL".to_string(),
@@ -765,7 +853,7 @@ pub fn generate_native_trait(builtins: &[NativeBuiltin], class_defs: &[NativeCla
 
 /// [`generate_native_trait`] for one stdlib package: emits that package's
 /// `BamlPackage<Pascal>` root trait (with its `get_native_fn` dispatcher) over
-/// the builtins extracted for it. Adding a `$rust_function` to the package's
+/// the builtins extracted for it. Adding a `rust function` to the package's
 /// `.baml` source adds a required trait method, so a missing Rust
 /// implementation is a compile error rather than a runtime lookup miss.
 pub fn generate_native_trait_for(
@@ -783,8 +871,232 @@ pub fn generate_native_trait_for(
 
     emit_subtree_traits(&mut out, &tree, "");
     emit_root_trait(&mut out, &tree, package);
+    emit_entry_module(&mut out, &tree, package);
 
     out
+}
+
+/// Where a builtin's entry point lives and how to call it: `baml.Array.push`
+/// is `bex_vm::package_baml::builtins::Array::push(vm, array, item)`.
+///
+/// The one naming rule shared by the generator, which defines the entry
+/// points, and the Rust emitter, which calls them.
+pub struct NativeEntry {
+    /// The full Rust path of the function.
+    pub path: String,
+    /// The `Value` arguments after `vm`: the receiver, if any, then the params.
+    pub arity: usize,
+    /// Whether the builtin can pause. One that cannot returns its result as
+    /// `NativeFunctionResult`; one that can returns `NativeCallResult`.
+    pub may_yield: bool,
+    /// Whether the builtin can read its call's type arguments: its body takes
+    /// `vm`, it can pause, or its generated glue reads them. A caller passes
+    /// type arguments only to a builtin that can read them.
+    pub reads_type_args: bool,
+}
+
+impl NativeEntry {
+    #[must_use]
+    pub fn of(b: &NativeBuiltin, package: &str) -> Self {
+        let (modules, name) = entry_segments(&b.path, package);
+        let path = std::iter::once(format!("bex_vm::package_{package}::builtins"))
+            .chain(modules)
+            .chain([name])
+            .collect::<Vec<_>>()
+            .join("::");
+        Self {
+            path,
+            arity: entry_params(b).len(),
+            may_yield: b.may_yield,
+            reads_type_args: b.may_yield
+                || !matches!(b.vm_usage, VmUsage::None)
+                || glue_work("Builtin", "builtin", b).contains("current_call_type_args"),
+        }
+    }
+}
+
+/// The modules under `builtins` and the function name of a builtin's entry
+/// point. Modules spell the BAML path's segments (`json`, `Array`,
+/// `media::Pdf`), so a namespace and a same-named class never collide.
+fn entry_segments(path: &str, package: &str) -> (Vec<String>, String) {
+    let rest = path.strip_prefix(&format!("{package}.")).unwrap_or(path);
+    let mut segments: Vec<&str> = rest.split('.').collect();
+    let name = segments.pop().unwrap_or(rest);
+    let modules = segments
+        .iter()
+        .map(|segment| {
+            let ident = sanitize_ident(segment);
+            if syn::parse_str::<syn::Ident>(&ident).is_ok() {
+                ident
+            } else {
+                format!("{ident}_")
+            }
+        })
+        .collect();
+    (modules, rust_method_name(name))
+}
+
+/// The entry point's `Value` parameters, named as the builtin's own (the
+/// receiver, then each param), or positionally if those would clash.
+fn entry_params(b: &NativeBuiltin) -> Vec<String> {
+    let receiver = b
+        .receiver
+        .as_ref()
+        .filter(|recv| !recv.receiver_type.is_static())
+        .map(receiver_param_name);
+    let names: Vec<String> = receiver
+        .into_iter()
+        .chain(
+            b.params
+                .iter()
+                .map(|param| rust_field_ident(&param.name).to_string()),
+        )
+        .collect();
+    let mut seen = std::collections::HashSet::new();
+    let clean = names
+        .iter()
+        .all(|name| name != "vm" && seen.insert(name.as_str()));
+    if clean {
+        names
+    } else {
+        (0..names.len()).map(|i| format!("arg{i}")).collect()
+    }
+}
+
+/// Emit `pub mod builtins`: one plain function per builtin, at its BAML path,
+/// calling the builtin's glue. Compiled code calls these by name, so rustc
+/// sees the callee and can inline it; the interpreter keeps calling the same
+/// glue through its dispatch table.
+fn emit_entry_module(out: &mut String, root: &NamespaceNode, package: &str) {
+    let mut modules: BTreeMap<Vec<String>, String> = BTreeMap::new();
+    collect_entries(
+        &mut modules,
+        root,
+        "",
+        package,
+        &package_trait_name(package),
+    );
+    out.push_str(
+        "/// One plain entry point per builtin, at its BAML path: `baml.Array.push` is\n\
+         /// `builtins::Array::push`. Each is the builtin's `__entry_*`, whose\n\
+         /// body the interpreter's glue runs too.\n",
+    );
+    out.push_str(
+        "#[allow(non_snake_case, clippy::used_underscore_items, clippy::too_many_arguments)]\n",
+    );
+    out.push_str("pub mod builtins {\n    #[allow(unused_imports)]\n    use super::*;\n");
+    emit_entry_tree(out, &modules, &[], 1);
+    out.push_str("}\n");
+}
+
+/// Gather each entry function's source under its module path.
+fn collect_entries(
+    modules: &mut BTreeMap<Vec<String>, String>,
+    node: &NamespaceNode,
+    namespace_prefix: &str,
+    package: &str,
+    free_fn_trait: &str,
+) {
+    for (class_name, entries) in &node.classes {
+        let trait_name = class_trait_name(namespace_prefix, class_name);
+        for entry in entries {
+            push_entry(
+                modules,
+                entry.builtin,
+                package,
+                &trait_name,
+                &entry.rust_method_name,
+            );
+        }
+    }
+    for entry in &node.free_fns {
+        push_entry(
+            modules,
+            entry.builtin,
+            package,
+            free_fn_trait,
+            &entry.rust_method_name,
+        );
+    }
+    for (ns_name, sub_node) in &node.sub_namespaces {
+        let child_prefix = if namespace_prefix.is_empty() {
+            ns_name.clone()
+        } else {
+            format!("{namespace_prefix}.{ns_name}")
+        };
+        let child_trait = namespace_trait_name(&child_prefix);
+        collect_entries(modules, sub_node, &child_prefix, package, &child_trait);
+    }
+}
+
+fn push_entry(
+    modules: &mut BTreeMap<Vec<String>, String>,
+    b: &NativeBuiltin,
+    package: &str,
+    trait_name: &str,
+    glue_method: &str,
+) {
+    let (module, name) = entry_segments(&b.path, package);
+    let params = entry_params(b);
+    let signature = entry_signature(b);
+    let call_args = params.iter().fold(String::new(), |mut args, param| {
+        write!(args, ", {param}").unwrap();
+        args
+    });
+    let impl_ty = format!("Package{}Impl", to_pascal_case(package));
+    let body = modules.entry(module).or_default();
+    let array_args = params.join(", ");
+    let (result_ty, call) = if b.may_yield {
+        (
+            "NativeCallResult",
+            format!("__entry_{glue_method}(vm{call_args})"),
+        )
+    } else {
+        (
+            "NativeFunctionResult",
+            format!("__body_{glue_method}(vm, [{array_args}])"),
+        )
+    };
+    writeln!(
+        body,
+        "/// `{path}`\n#[inline]\npub fn {name}(vm: &mut BexVm{signature}) -> {result_ty} {{\n    \
+         <{impl_ty} as {trait_name}>::{call}\n}}",
+        path = b.path,
+    )
+    .unwrap();
+}
+
+/// Emit `modules` as nested `pub mod` blocks below `prefix`.
+fn emit_entry_tree(
+    out: &mut String,
+    modules: &BTreeMap<Vec<String>, String>,
+    prefix: &[String],
+    depth: usize,
+) {
+    let indent = "    ".repeat(depth);
+    for line in modules
+        .get(prefix)
+        .into_iter()
+        .flat_map(|body| body.lines())
+    {
+        writeln!(out, "{indent}{line}").unwrap();
+    }
+    let children: std::collections::BTreeSet<&String> = modules
+        .keys()
+        .filter(|path| path.len() > prefix.len() && path.starts_with(prefix))
+        .map(|path| &path[prefix.len()])
+        .collect();
+    for child in children {
+        let mut path = prefix.to_vec();
+        path.push(child.clone());
+        writeln!(
+            out,
+            "{indent}pub mod {child} {{\n{indent}    #[allow(unused_imports)]\n{indent}    use super::*;"
+        )
+        .unwrap();
+        emit_entry_tree(out, modules, &path, depth + 1);
+        writeln!(out, "{indent}}}").unwrap();
+    }
 }
 
 /// Recursively emit class traits and namespace traits (bottom-up).
@@ -1065,11 +1377,6 @@ fn emit_required_method(out: &mut String, method_name: &str, b: &NativeBuiltin) 
         VmUsage::None => {
             writeln!(out, "    fn {method_name}({params}) -> {return_type};").unwrap();
         }
-        VmUsage::Ref => writeln!(
-            out,
-            "    fn {method_name}(vm: &BexVm, {params}) -> {return_type};",
-        )
-        .unwrap(),
         VmUsage::MutRef => writeln!(
             out,
             "    fn {method_name}(vm: &mut BexVm, {params}) -> {return_type};",
@@ -1078,18 +1385,110 @@ fn emit_required_method(out: &mut String, method_name: &str, b: &NativeBuiltin) 
     }
 }
 
+/// A builtin's entry point and glue. `__entry_{name}` takes the builtin's
+/// arguments as `Value`s and holds its whole generated body: read each
+/// argument, call the Rust implementation, convert the result. It is
+/// `#[inline]`, so a caller that names it (compiled code, through
+/// `builtins::...`) gets the body inlined. `__glue_{name}` is the
+/// interpreter's adapter: it unpacks the argument slice into the entry.
 fn emit_glue_method(out: &mut String, trait_name: &str, method_name: &str, b: &NativeBuiltin) {
-    let glue_name = format!("__glue_{method_name}");
-    // When the receiver is `&mut self`, parameter extractions run BEFORE the
-    // mutable receiver extraction. If any parameter borrows VM state shared-ly
-    // (e.g. `vm.as_array(&args[i])?` for a `T[]` param), that borrow conflicts
-    // with the subsequent mutable borrow. Cloning param values up front frees
-    // the immutable borrow before the mutable one.
-    let receiver_is_mut_self = b
-        .receiver
-        .as_ref()
-        .is_some_and(|r| r.receiver_type.is_mut());
-    let needs_owned = matches!(b.vm_usage, VmUsage::MutRef) || b.may_yield || receiver_is_mut_self;
+    let work = glue_work(trait_name, method_name, b);
+    out.push_str(&entry_from_work(&work, trait_name, method_name, "", b));
+    emit_glue_adapter(out, trait_name, method_name, "", b);
+}
+
+/// `, a: Value, b: Value`: an entry point's parameters after `vm`.
+fn entry_signature(b: &NativeBuiltin) -> String {
+    entry_params(b)
+        .iter()
+        .fold(String::new(), |mut signature, param| {
+            write!(signature, ", {param}: Value").unwrap();
+            signature
+        })
+}
+
+/// Turn a builtin's [`glue_work`] into its entry point. The work becomes
+/// `__body_{method_name}{suffix}`, an `#[inline(always)]` method
+/// taking the arguments as an array the body reads unchanged, and the entry
+/// `__entry_{method_name}{suffix}` takes them as parameters and converts the
+/// body's result. A closure is not reliably inlined; a method so marked is.
+fn entry_from_work(
+    work: &str,
+    trait_name: &str,
+    method_name: &str,
+    suffix: &str,
+    b: &NativeBuiltin,
+) -> String {
+    let (result_ty, ok) = if b.may_yield {
+        ("Result<NativeCallResult, VmRustFnError>", "r")
+    } else {
+        ("NativeFunctionResult", "NativeCallResult::Done(r)")
+    };
+    let params = entry_params(b);
+    let n = params.len();
+    format!(
+        "    #[inline(always)]\n    #[allow(unused_variables, clippy::inline_always)]\n    \
+         fn __body_{method_name}{suffix}(vm: &mut BexVm, args: [Value; {n}]) -> {result_ty} {{\n\
+         {work}    }}\n\
+         \x20   #[inline]\n    \
+         fn __entry_{method_name}{suffix}(vm: &mut BexVm{sig}) -> NativeCallResult {{\n        \
+         match <Self as {trait_name}>::__body_{method_name}{suffix}(vm, [{args}]) {{\n            \
+         Ok(r) => {ok},\n            \
+         Err(e) => NativeCallResult::Error(e),\n        \
+         }}\n    \
+         }}\n",
+        sig = entry_signature(b),
+        args = params.join(", "),
+    )
+}
+
+/// `__glue_{method_name}{suffix}`: the interpreter's adapter, unpacking the
+/// argument slice into the entry.
+fn emit_glue_adapter(
+    out: &mut String,
+    trait_name: &str,
+    method_name: &str,
+    suffix: &str,
+    b: &NativeBuiltin,
+) {
+    let params = entry_params(b).len();
+    if b.may_yield {
+        let args = (0..params).fold(String::new(), |mut args, i| {
+            write!(args, ", args[{i}]").unwrap();
+            args
+        });
+        writeln!(
+            out,
+            "    fn __glue_{method_name}{suffix}(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {{\n        \
+             <Self as {trait_name}>::__entry_{method_name}{suffix}(vm{args})\n    }}"
+        )
+        .unwrap();
+        return;
+    }
+    let args = (0..params)
+        .map(|i| format!("args[{i}]"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    writeln!(
+        out,
+        "    fn __glue_{method_name}{suffix}(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {{\n        \
+         match <Self as {trait_name}>::__body_{method_name}{suffix}(vm, [{args}]) {{\n            \
+         Ok(r) => NativeCallResult::Done(r),\n            \
+         Err(e) => NativeCallResult::Error(e),\n        \
+         }}\n    }}"
+    )
+    .unwrap();
+}
+
+/// A builtin's generated work, as statements returning its `Result`: read
+/// each argument from `args`, call the Rust implementation, convert the
+/// result.
+fn glue_work(trait_name: &str, method_name: &str, b: &NativeBuiltin) -> String {
+    let mut work = String::new();
+    let out = &mut work;
+    // A `//rust:gc` glue lends the VM mutably, so no parameter may keep a
+    // borrow of VM state: clone param values up front.
+    let needs_owned = matches!(b.vm_usage, VmUsage::MutRef) || b.may_yield;
     // Container extractions return read/write guards that borrow `vm`. If
     // the glue function's result conversion needs `&mut vm` (alloc_string /
     // alloc_array / alloc_map / alloc_uint8array), the guard's borrow would
@@ -1105,21 +1504,19 @@ fn emit_glue_method(out: &mut String, trait_name: &str, method_name: &str, b: &N
     // deadlocks the moment two operands alias the same heap container
     // (`a.eq(a)`), and recursion that re-locks a held container would too.
     // Snapshotting to owned values releases each lock before the next acquire.
-    let arraymap_needs_owned =
-        needs_owned || return_type_needs_alloc(&b.return_type) || reads_multiple_containers(b);
-
-    writeln!(
-        out,
-        "    fn {glue_name}(vm: &mut BexVm, args: &[Value]) -> NativeCallResult {{"
-    )
-    .unwrap();
+    // A native tuple result owns just its slots. The glue can release the
+    // receiver guard before allocating that tuple, without snapshotting the
+    // receiver. Other allocating results retain their existing extraction.
+    let tuple_return = is_tuple_return(&b.return_type);
+    let arraymap_needs_owned = needs_owned
+        || (return_type_needs_alloc(&b.return_type) && !tuple_return)
+        || reads_multiple_containers(b);
 
     if b.may_yield {
         // Yielding method — returns NativeCallResult directly.
         // Use a closure returning Result<NativeCallResult, VmRustFnError> so `?`
         // operators in arg extractions work (VmInternalError -> VmRustFnError via From),
         // then flatten the result.
-        out.push_str("        let __result: Result<NativeCallResult, VmRustFnError> = (|| {\n");
         emit_arg_extractions_indented(out, b, "            ", needs_owned, arraymap_needs_owned);
         let call_args = call_arg_list(b, needs_owned, arraymap_needs_owned);
         writeln!(
@@ -1127,34 +1524,39 @@ fn emit_glue_method(out: &mut String, trait_name: &str, method_name: &str, b: &N
             "            Ok(<Self as {trait_name}>::{method_name}(vm, {call_args}))"
         )
         .unwrap();
-        out.push_str("        })();\n");
-        out.push_str("        match __result {\n");
-        out.push_str("            Ok(r) => r,\n");
-        out.push_str("            Err(e) => NativeCallResult::Error(e),\n");
-        out.push_str("        }\n");
-        out.push_str("    }\n");
-        return;
+        return work;
     }
 
     let fallible = is_fallible(b);
 
-    // Use a closure returning NativeFunctionResult so `?` operators work inside.
-    out.push_str("        let __result: NativeFunctionResult = (|| {\n");
+    // Boxing an int or allocating a tuple borrows the VM mutably. Run the
+    // call in its own block so argument guards drop before allocation.
+    let int_return = int_return_kind(&b.return_type);
+    let scoped_result = int_return.is_some() || tuple_return;
+    if scoped_result {
+        out.push_str("            let result = {\n");
+    }
 
     emit_arg_extractions_indented(out, b, "            ", needs_owned, arraymap_needs_owned);
 
     let call_args = call_arg_list(b, needs_owned, arraymap_needs_owned);
     let returns_null = matches!(b.return_type, BamlType::Null);
 
-    let binding = if returns_null {
+    // In the allocation block the call is the block's own value.
+    let binding = if returns_null || scoped_result {
         "            "
     } else {
         "            let result = "
     };
-    let suffix = if fallible { "?;\n" } else { ";\n" };
+    let suffix = match (fallible, scoped_result) {
+        (true, true) => "?\n",
+        (true, false) => "?;\n",
+        (false, true) => "\n",
+        (false, false) => ";\n",
+    };
 
     match b.vm_usage {
-        VmUsage::MutRef | VmUsage::Ref => {
+        VmUsage::MutRef => {
             write!(
                 out,
                 "{binding}<Self as {trait_name}>::{method_name}(vm, {call_args}){suffix}"
@@ -1170,14 +1572,26 @@ fn emit_glue_method(out: &mut String, trait_name: &str, method_name: &str, b: &N
         }
     }
 
-    emit_result_conversion_ok(out, b, "            ");
+    match int_return {
+        Some(IntReturn::Int) => {
+            out.push_str("            };\n");
+            out.push_str("            Ok(vm.int_value(result))\n");
+        }
+        Some(IntReturn::Optional) => {
+            out.push_str("            };\n");
+            out.push_str(
+                "            Ok(match result { Some(v) => vm.int_value(v), None => Value::NULL })\n",
+            );
+        }
+        None => {
+            if scoped_result {
+                out.push_str("            };\n");
+            }
+            emit_result_conversion_ok(out, b, "            ");
+        }
+    }
 
-    out.push_str("        })();\n");
-    out.push_str("        match __result {\n");
-    out.push_str("            Ok(v) => NativeCallResult::Done(v),\n");
-    out.push_str("            Err(e) => NativeCallResult::Error(e),\n");
-    out.push_str("        }\n");
-    out.push_str("    }\n");
+    work
 }
 
 // ============================================================================
@@ -1213,69 +1627,11 @@ fn clean_param_list(b: &NativeBuiltin) -> String {
 }
 
 fn clean_return_type(b: &NativeBuiltin) -> String {
-    // Static constructors on media classes return copy types
-    if b.receiver
-        .as_ref()
-        .is_none_or(|r| r.receiver_type.is_static())
-    {
-        if let Some(class_name) = constructor_media_class(b) {
-            let ns = constructor_media_namespace(b);
-            let inner = format!("copy::{ns}::{class_name}");
-            if is_fallible(b) {
-                return format!("Result<{inner}, VmRustFnError>");
-            }
-            return inner;
-        }
-    }
     let inner = baml_type_to_output(&b.return_type);
     if is_fallible(b) {
         format!("Result<{inner}, VmRustFnError>")
     } else {
         inner
-    }
-}
-
-/// If this is a static constructor for a media class (no instance receiver, path has a media class segment,
-/// and it returns media), return the class name. Used to determine copy return type.
-fn constructor_media_class(b: &NativeBuiltin) -> Option<&str> {
-    if b.receiver
-        .as_ref()
-        .is_some_and(|r| !r.receiver_type.is_static())
-    {
-        return None;
-    }
-    // A static that returns something else, such as a MIME type, constructs
-    // nothing.
-    if !matches!(b.return_type, BamlType::Media(_)) {
-        return None;
-    }
-    // Indexed from the end, so this needs no package knowledge: the class is
-    // always the segment before the method (`baml.media.Pdf.from_url`).
-    let segments: Vec<&str> = b.path.split('.').collect();
-    if segments.len() < 3 {
-        return None;
-    }
-    let class_seg = segments[segments.len() - 2];
-    // Only uppercase-starting segments are class names
-    if !class_seg.starts_with(|c: char| c.is_uppercase()) {
-        return None;
-    }
-    // Only for media classes
-    if is_media_class(class_seg) {
-        Some(class_seg)
-    } else {
-        None
-    }
-}
-
-fn constructor_media_namespace(b: &NativeBuiltin) -> &str {
-    // `baml.media.Pdf.from_url` → `media`: the segment before the class,
-    // indexed from the end so no package prefix is assumed.
-    let segments: Vec<&str> = b.path.split('.').collect();
-    if segments.len() >= 4 {
-        segments[segments.len() - 3]
-    } else {
-        ""
     }
 }
 
@@ -1292,18 +1648,6 @@ fn emit_single_extraction_indented(
     arraymap_needs_owned: bool,
 ) {
     let name = rust_field_ident(&param.name).to_string();
-    if param.empty_map_default {
-        assert!(
-            matches!(param.ty, BamlType::Map(_, _)),
-            "empty map default needs a map parameter"
-        );
-        writeln!(
-            out,
-            "{indent}let {name} = if args[{idx}].is_omitted() {{ indexmap::IndexMap::new() }} else {{ vm.as_string_map(&args[{idx}])? }};"
-        )
-        .unwrap();
-        return;
-    }
     let rhs = extraction_expr(
         &format!("&args[{idx}]"),
         &param.ty,
@@ -1373,40 +1717,27 @@ fn emit_immut_receiver_extraction_indented(
             )
             .unwrap();
         }
-        cls if is_media_class(cls) => {
-            if needs_owned {
-                // `//baml:mut_vm` media methods: pass the raw `Value` copy so the
-                // `vm` borrow is released before the mutable-vm call.  The view
-                // struct (`view::media::Cls`) holds `&Instance` which borrows `vm`
-                // and cannot coexist with `&mut BexVm`.
-                writeln!(out, "{indent}let {name} = &args[{idx}];").unwrap();
-            } else {
-                writeln!(
-                    out,
-                    "{indent}let __instance = vm.as_instance(&args[{idx}])?;"
-                )
-                .unwrap();
-                writeln!(
-                    out,
-                    "{indent}let {name} = view::media::{cls} {{ instance: __instance }};"
-                )
-                .unwrap();
-            }
-        }
         // Other instance-backed receivers (e.g. `time.Instant`): wrap the heap
         // instance in its `view::<ns>::<Class>` struct. `needs_owned` (set for
         // `//baml:mut_vm` methods) falls through to the raw `&Value` path below,
         // matching `receiver_input_type_with_vm_usage`.
         _ if recv.instance_backed && !needs_owned => {
             let view_path = receiver_view_path(recv);
+            // A `rust class` instance is read by reference; a field-backed
+            // one is an `InstanceRef`, which its view borrows.
+            let (as_instance, borrow) = if recv.rust_type.is_some() {
+                ("as_rust_instance", "")
+            } else {
+                ("as_instance", "&")
+            };
             writeln!(
                 out,
-                "{indent}let __instance = vm.as_instance(&args[{idx}])?;"
+                "{indent}let __instance = vm.{as_instance}(&args[{idx}])?;"
             )
             .unwrap();
             writeln!(
                 out,
-                "{indent}let {name} = {view_path} {{ instance: __instance }};"
+                "{indent}let {name} = {view_path} {{ instance: {borrow}__instance }};"
             )
             .unwrap();
         }
@@ -1422,35 +1753,6 @@ fn emit_immut_receiver_extraction_indented(
     }
 }
 
-fn emit_mut_receiver_extraction_indented(
-    out: &mut String,
-    name: &str,
-    recv: &Receiver,
-    indent: &str,
-    pass_raw_receiver: bool,
-) {
-    if pass_raw_receiver {
-        writeln!(out, "{indent}let {name} = &args[0];").unwrap();
-        return;
-    }
-
-    let expr = match recv.builtin_name() {
-        "Array" => "vm.as_array_mut(&args[0])?".to_string(),
-        "Map" => "vm.as_map_mut(&args[0])?".to_string(),
-        "String" => "vm.as_string_mut(&args[0])?".to_string(),
-        "Uint8Array" => "vm.as_uint8array_mut(&args[0])?".to_string(),
-        _ => "vm.as_value_mut(&args[0])?".to_string(),
-    };
-    // Container receivers now return a guard rather than `&mut Vec/IndexMap`.
-    // Bind mutably so the call site can take `&mut name` and let the DerefMut
-    // impl coerce to the underlying container.
-    let mut_kw = match recv.builtin_name() {
-        "Array" | "Map" | "Uint8Array" => "mut ",
-        _ => "",
-    };
-    writeln!(out, "{indent}let {mut_kw}{name} = {expr};").unwrap();
-}
-
 /// Like `emit_arg_extractions` but uses `indent` for each line.
 fn emit_arg_extractions_indented(
     out: &mut String,
@@ -1463,16 +1765,20 @@ fn emit_arg_extractions_indented(
         .receiver
         .as_ref()
         .filter(|recv| !recv.receiver_type.is_static());
-    if let Some(recv) = receiver.filter(|recv| !recv.receiver_type.is_mut()) {
-        emit_immut_receiver_extraction_indented(
-            out,
-            &receiver_param_name(recv),
-            0,
-            recv,
-            indent,
-            needs_owned,
-            arraymap_needs_owned,
-        );
+    if let Some(recv) = receiver {
+        if receiver_is_handle(recv, b.vm_usage) {
+            writeln!(out, "{indent}let {} = &args[0];", receiver_param_name(recv)).unwrap();
+        } else {
+            emit_immut_receiver_extraction_indented(
+                out,
+                &receiver_param_name(recv),
+                0,
+                recv,
+                indent,
+                needs_owned,
+                arraymap_needs_owned,
+            );
+        }
     }
     for (i, param) in b.params.iter().enumerate() {
         emit_single_extraction_indented(
@@ -1484,15 +1790,16 @@ fn emit_arg_extractions_indented(
             arraymap_needs_owned,
         );
     }
-    if let Some(recv) = receiver.filter(|recv| recv.receiver_type.is_mut()) {
-        emit_mut_receiver_extraction_indented(
-            out,
-            &receiver_param_name(recv),
-            recv,
-            indent,
-            matches!(b.vm_usage, VmUsage::MutRef) && b.may_yield,
-        );
-    }
+}
+
+/// Whether a container receiver reaches the glue as its handle (`&Value`):
+/// a `//rust:gc` method reads and writes it through the VM it is lent.
+fn receiver_is_handle(recv: &Receiver, vm_usage: VmUsage) -> bool {
+    matches!(vm_usage, VmUsage::MutRef)
+        && matches!(
+            recv.builtin_name(),
+            "Array" | "Map" | "String" | "Uint8Array"
+        )
 }
 
 // ============================================================================
@@ -1554,24 +1861,14 @@ fn receiver_immut_extraction_expr(
         "Float" => format!(
             "{{ \
                 let __v = {val}; \
-                let Some(ptr) = __v.as_object_ptr() \
+                let Some(f) = __v.as_float() \
                     else {{ return Err(VmInternalError::TypeError {{ expected: Type::Float, got: vm.type_of(__v) }}.into()); }}; \
-                let bex_vm_types::Object::Float(f) = (unsafe {{ ptr.get() }}) \
-                    else {{ return Err(VmInternalError::TypeError {{ expected: Type::Float, got: vm.type_of(__v) }}.into()); }}; \
-                *f \
+                f \
             }}"
         ),
         // Bigint is heap-allocated behind an Arc; always clone the Arc so the
         // trait method receives an owned `Arc<BigInt>` regardless of needs_owned.
         "Bigint" => format!("vm.as_bigint({val})?.clone()"),
-        name if is_media_class(name) => {
-            let kind = media_kind_expr(&recv.class_name);
-            if needs_owned {
-                format!("vm.as_media({val}, {kind})?.clone()")
-            } else {
-                format!("vm.as_media({val}, {kind})?")
-            }
-        }
         _ => {
             if needs_owned {
                 format!("{val}.clone()")
@@ -1614,11 +1911,9 @@ fn extraction_expr(
         BamlType::Float => format!(
             "{{ \
                 let __v = {val}; \
-                let Some(ptr) = __v.as_object_ptr() \
+                let Some(f) = __v.as_float() \
                     else {{ return Err(VmInternalError::TypeError {{ expected: Type::Float, got: vm.type_of(__v) }}.into()); }}; \
-                let bex_vm_types::Object::Float(f) = (unsafe {{ ptr.get() }}) \
-                    else {{ return Err(VmInternalError::TypeError {{ expected: Type::Float, got: vm.type_of(__v) }}.into()); }}; \
-                *f \
+                f \
             }}"
         ),
         BamlType::Bool => format!(
@@ -1664,11 +1959,8 @@ fn extraction_expr(
                 extraction_expr("other", inner, false, needs_owned, arraymap_needs_owned);
             // Bind `other` so `.is_null()` (Value method) resolves through
             // the `&Value` without triggering `clippy::needless_borrow`.
-            // An omitted optional argument arrives as the `OmittedArg`
-            // sentinel; treat it the same as an explicit `null` (→ `None`) so
-            // the inner extraction (e.g. `as_bool`) never runs on it.
             format!(
-                "{{ let other = {val}; if other.is_null() || other.is_omitted() {{ None }} else {{ Some({inner_expr}) }} }}"
+                "{{ let other = {val}; if other.is_null() {{ None }} else {{ Some({inner_expr}) }} }}"
             )
         }
         BamlType::Uint8Array => {
@@ -1681,15 +1973,12 @@ fn extraction_expr(
             }
         }
         BamlType::Generic(_) => val.to_string(),
-        BamlType::Media(name) => {
-            let kind = media_kind_expr(name);
-            if needs_owned {
-                format!("vm.as_media({val}, {kind})?.clone()")
-            } else {
-                format!("vm.as_media({val}, {kind})?")
-            }
-        }
-        BamlType::Named(_) | BamlType::Null | BamlType::RustType => val.to_string(),
+        BamlType::Tuple(_)
+        | BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_)
+        | BamlType::Null => val.to_string(),
     }
 }
 
@@ -1704,22 +1993,7 @@ fn call_arg_list(b: &NativeBuiltin, needs_owned: bool, arraymap_needs_owned: boo
     if let Some(recv) = &b.receiver {
         if !recv.receiver_type.is_static() {
             let name = receiver_param_name(recv);
-            if recv.receiver_type.is_mut() {
-                // Container mut receivers are guards; take &mut name so
-                // DerefMut coerces to the underlying mutable reference.
-                let arg = if matches!(b.vm_usage, VmUsage::MutRef) && b.may_yield {
-                    name
-                } else {
-                    match recv.builtin_name() {
-                        "Array" | "Map" | "Uint8Array" => format!("&mut {name}"),
-                        _ => name,
-                    }
-                };
-                args.push(arg);
-            } else if needs_owned && is_media_class(recv.builtin_name()) {
-                // For `//baml:mut_vm` media methods the extraction emits
-                // `let pdf = &args[0];` (a `&Value` copy).  Pass `name` directly —
-                // it is already the `&Value` the trait method expects.
+            if receiver_is_handle(recv, b.vm_usage) {
                 args.push(name);
             } else if recv.instance_backed && !needs_owned {
                 // Instance-backed receiver extracted as a `view::<ns>::<Class>`
@@ -1766,7 +2040,7 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
             // Deref/DerefMut coerce to the trait method's slice/map reference.
             format!("&{name}")
         }
-        BamlType::String | BamlType::Media(_) => {
+        BamlType::String => {
             if is_ref {
                 // Extraction already returned a reference — don't double-ref
                 name.to_string()
@@ -1802,22 +2076,19 @@ fn call_arg_for_type(name: &str, ty: &BamlType, is_ref: bool) -> String {
         }
         BamlType::Int | BamlType::Float | BamlType::Bool | BamlType::Null => name.to_string(),
         BamlType::Bigint => name.to_string(),
-        // Media class view types (Pdf, Audio, Video, Image) are Named and need to be passed by ref
-        BamlType::Named(class_name) if is_media_class(class_name.as_str()) => {
-            format!("&{name}")
-        }
-        BamlType::Generic(_) | BamlType::Named(_) | BamlType::RustType => name.to_string(),
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
+        | BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => name.to_string(),
     }
 }
 
 fn call_arg_needs_ref(ty: &BamlType) -> bool {
     matches!(
         ty,
-        BamlType::String
-            | BamlType::Uint8Array
-            | BamlType::List(_)
-            | BamlType::Map(_, _)
-            | BamlType::Media(_)
+        BamlType::String | BamlType::Uint8Array | BamlType::List(_) | BamlType::Map(_, _)
     )
 }
 
@@ -1825,23 +2096,49 @@ fn call_arg_needs_ref(ty: &BamlType) -> bool {
 // Result conversion
 // ============================================================================
 
+/// How a native returns an `int`, when it does.
+#[derive(Clone, Copy)]
+enum IntReturn {
+    Int,
+    Optional,
+}
+
+fn int_return_kind(ty: &BamlType) -> Option<IntReturn> {
+    match ty {
+        BamlType::Int => Some(IntReturn::Int),
+        BamlType::Optional(inner) if matches!(inner.as_ref(), BamlType::Int) => {
+            Some(IntReturn::Optional)
+        }
+        _ => None,
+    }
+}
+
+/// Native tuples own their declared slot types and values before the VM
+/// allocates them. An optional tuple uses the same deferred allocation.
+fn is_tuple_return(ty: &BamlType) -> bool {
+    match ty {
+        BamlType::Tuple(_) => true,
+        BamlType::Optional(inner) => is_tuple_return(inner),
+        _ => false,
+    }
+}
+
 /// Emit `Ok(...)` return for the inner closure body with the given indentation.
 fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) {
-    if b.receiver
-        .as_ref()
-        .is_none_or(|r| r.receiver_type.is_static())
-        && constructor_media_class(b).is_some()
-    {
-        writeln!(out, "{indent}Ok(result.to_value(vm))").unwrap();
-        return;
-    }
     // List(String) needs two steps to avoid double-borrow of vm:
-    // first map+collect into Value vec, then alloc_array.
+    // first fill a Value vec, then alloc_array. The vec is sized up front:
+    // collecting in place from the wider `BexStr` buffer would shrink it with
+    // a realloc on every call.
     if matches!(&b.return_type, BamlType::List(inner) if matches!(inner.as_ref(), BamlType::String))
     {
         writeln!(
             out,
-            "{indent}let result_values: Vec<Value> = result.into_iter().map(|s| Value::object(vm.alloc_string(s))).collect();"
+            "{indent}let mut result_values: Vec<Value> = Vec::with_capacity(result.len());"
+        )
+        .unwrap();
+        writeln!(
+            out,
+            "{indent}for s in result {{ result_values.push(Value::object(vm.alloc_string(s))); }}"
         )
         .unwrap();
         writeln!(
@@ -1857,9 +2154,8 @@ fn emit_result_conversion_ok(out: &mut String, b: &NativeBuiltin, indent: &str) 
 
 /// Returns `true` if `result_conversion_expr` for this return type emits
 /// a `vm.alloc_*` call (which requires `&mut vm`). Used by the glue
-/// emitter to decide whether Array/Map parameter extractions must be
-/// cloned to release the read-guard's borrow before the result
-/// conversion runs.
+/// emitter to decide whether Array/Map reads need owned snapshots or can
+/// release their guards in a scope before the result conversion runs.
 fn return_type_needs_alloc(ty: &BamlType) -> bool {
     match ty {
         BamlType::String
@@ -1867,15 +2163,17 @@ fn return_type_needs_alloc(ty: &BamlType) -> bool {
         | BamlType::Bigint
         | BamlType::Float
         | BamlType::List(_)
-        | BamlType::Map(_, _) => true,
+        | BamlType::Map(_, _)
+        | BamlType::Tuple(_) => true,
         BamlType::Optional(inner) => return_type_needs_alloc(inner),
         BamlType::Int
         | BamlType::Bool
         | BamlType::Null
         | BamlType::Generic(_)
         | BamlType::Named(_)
-        | BamlType::Media(_)
-        | BamlType::RustType => false,
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => false,
     }
 }
 
@@ -1905,13 +2203,6 @@ fn reads_multiple_containers(b: &NativeBuiltin) -> bool {
             _ => false,
         }
     }
-    let receiver_is_mut = b
-        .receiver
-        .as_ref()
-        .is_some_and(|r| r.receiver_type.is_mut());
-    if receiver_is_mut {
-        return false;
-    }
     let receiver_containers = usize::from(
         b.receiver
             .as_ref()
@@ -1937,7 +2228,7 @@ fn reads_multiple_containers(b: &NativeBuiltin) -> bool {
 ///   in `generics` order). This is sound for these non-yielding result
 ///   conversions: the native body makes no nested call that could overwrite the
 ///   pending args before the result is built.
-/// - **Media / named / `$rust_type`** positions map to their concrete
+/// - **Media / named** positions map to their concrete
 ///   `RealizedTy`.
 ///
 /// `unknown` appears only when a generic name is absent from `generics` or its
@@ -1947,11 +2238,11 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
     match ty {
         BamlType::String => "baml_type::RealizedTy::string()".to_string(),
         BamlType::Int => "baml_type::RealizedTy::int()".to_string(),
-        BamlType::Bigint => "baml_type::RealizedTy::bigint()".to_string(),
-        BamlType::Float => "baml_type::RealizedTy::float()".to_string(),
-        BamlType::Bool => "baml_type::RealizedTy::bool()".to_string(),
+        BamlType::Bigint => "baml_type::RealizedTy::Bigint".to_string(),
+        BamlType::Float => "baml_type::RealizedTy::Float".to_string(),
+        BamlType::Bool => "baml_type::RealizedTy::Bool".to_string(),
         BamlType::Null => "baml_type::RealizedTy::null()".to_string(),
-        BamlType::Uint8Array => "baml_type::RealizedTy::uint8array()".to_string(),
+        BamlType::Uint8Array => "baml_type::RealizedTy::Uint8Array".to_string(),
         BamlType::List(inner) => {
             format!(
                 "baml_type::RealizedTy::list({})",
@@ -1959,7 +2250,7 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
             )
         }
         BamlType::Map(key, value) => format!(
-            "baml_type::RealizedTy::map({}, {})",
+            "baml_type::RealizedTy::Map {{ key: Box::new({}), value: Box::new({}) }}",
             runtime_ty_expr(key, generics),
             runtime_ty_expr(value, generics)
         ),
@@ -1982,28 +2273,25 @@ fn runtime_ty_expr(ty: &BamlType, generics: &[String]) -> String {
             ),
             None => format!("compile_error!(\"unknown type arg `{name}`\")"),
         },
-        BamlType::Media(kind) => format!("baml_type::RealizedTy::Media({})", media_kind_path(kind)),
-        BamlType::RustType => "baml_type::RealizedTy::RustType".to_string(),
-        // `Named` is a lossy catch-all: the type parser discards a class's
-        // generic arguments (`Box<int>` → `Named("Box")`) and also funnels
-        // unions/unresolved types through it (`Named("union")`,
-        // `Named("unknown")`). Reconstructing `RuntimeTy::class(name)` would both
-        // drop generics and fabricate a class for the placeholder names, so this
-        // static-`BamlType` path cannot recover a named type — the complete type
-        // lives only on the runtime value's stored `element_ty`.
-        BamlType::Named(_) => "baml_type::RealizedTy::unknown()".to_string(),
-    }
-}
-
-/// The `baml_base::MediaKind` path for a `Media(name)` BAML type. Unknown names
-/// degrade to the catch-all `Generic` media kind (never an erased type).
-fn media_kind_path(name: &str) -> &'static str {
-    match name {
-        "Image" => "baml_base::MediaKind::Image",
-        "Audio" => "baml_base::MediaKind::Audio",
-        "Video" => "baml_base::MediaKind::Video",
-        "Pdf" => "baml_base::MediaKind::Pdf",
-        _ => "baml_base::MediaKind::Generic",
+        BamlType::Tuple(slots) => format!(
+            "baml_type::RealizedTy::Tuple(vec![{}].into_boxed_slice())",
+            slots
+                .iter()
+                .map(|ty| runtime_ty_expr(ty, generics))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        // `Named` is lossy: the type parser discards a class's generic
+        // arguments (`Box<int>` → `Named("Box")`) and also funnels the types it
+        // has no form for through placeholder names (`Named("unknown")`,
+        // `Named("function")`). Reconstructing `RuntimeTy::class(name)` would
+        // both drop generics and fabricate a class for the placeholders, so
+        // this static-`BamlType` path cannot recover a named type — the
+        // complete type lives only on the runtime value's stored `element_ty`.
+        BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => "baml_type::RealizedTy::unknown()".to_string(),
     }
 }
 
@@ -2021,17 +2309,10 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
     match ty {
         BamlType::String => format!("Value::object(vm.alloc_string({name}))"),
         BamlType::Uint8Array => format!("Value::object(vm.alloc_uint8array({name}))"),
-        // Surface out-of-i63 native returns as a normal VM error instead
-        // of silently truncating via the bare `Value::int` constructor's
-        // `debug_assert` (which is a no-op in release).
-        BamlType::Int => format!(
-            "Value::try_int({name}).ok_or_else(|| VmBamlError::InvalidArgument {{ \
-                message: format!(\"native int return value {{}} is outside the BAML int range [{{}}, {{}}]\", \
-                    {name}, Value::INT_MIN, Value::INT_MAX) \
-            }})?"
-        ),
+        // Inline when it fits, boxed otherwise.
+        BamlType::Int => format!("vm.int_value({name})"),
         BamlType::Bigint => format!("vm.try_alloc_bigint({name})?"),
-        BamlType::Float => format!("Value::object(vm.alloc_float({name}))"),
+        BamlType::Float => format!("vm.float_value({name})"),
         BamlType::Bool => format!("Value::bool({name})"),
         BamlType::Null => "Value::NULL".to_string(),
         BamlType::List(inner) => {
@@ -2047,9 +2328,12 @@ fn result_conversion_expr(name: &str, ty: &BamlType, generics: &[String]) -> Str
             let inner_conversion = result_conversion_expr("v", inner, generics);
             format!("match {name} {{ Some(v) => {inner_conversion}, None => Value::NULL }}")
         }
-        BamlType::Generic(_) | BamlType::Named(_) | BamlType::Media(_) | BamlType::RustType => {
-            name.to_string()
-        }
+        BamlType::Tuple(_) => format!("Value::object(vm.tlab.alloc_tuple({name}))"),
+        BamlType::Generic(_)
+        | BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => name.to_string(),
     }
 }
 
@@ -2093,14 +2377,12 @@ fn baml_type_to_input(ty: &BamlType, is_mut: bool) -> String {
             format!("Option<{inner_str}>")
         }
         BamlType::Uint8Array => "&[u8]".to_string(),
-        BamlType::Generic(_) | BamlType::Named(_) | BamlType::RustType => "&Value".to_string(),
-        BamlType::Media(_) => {
-            if is_mut {
-                "&mut MediaValue".to_string()
-            } else {
-                "&MediaValue".to_string()
-            }
-        }
+        BamlType::Tuple(_)
+        | BamlType::Generic(_)
+        | BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => "&Value".to_string(),
     }
 }
 
@@ -2122,9 +2404,12 @@ fn baml_type_to_output(ty: &BamlType) -> String {
             format!("Option<{inner_str}>")
         }
         BamlType::Uint8Array => "Vec<u8>".to_string(),
-        BamlType::Generic(_) | BamlType::Named(_) | BamlType::Media(_) | BamlType::RustType => {
-            "Value".to_string()
-        }
+        BamlType::Tuple(_) => "bex_vm_types::Tuple".to_string(),
+        BamlType::Generic(_)
+        | BamlType::Named(_)
+        | BamlType::Enum(_)
+        | BamlType::Union(_)
+        | BamlType::StringLiteral(_) => "Value".to_string(),
     }
 }
 
@@ -2160,10 +2445,8 @@ fn receiver_view_path(recv: &Receiver) -> String {
 fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> String {
     match recv.builtin_name() {
         "Array" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut Vec<Value>".to_string()
             } else {
                 // A read receiver carries its element type via `ArrayView`, which
                 // derefs to `[Value]` so slice-only builtins are unaffected.
@@ -2171,10 +2454,8 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
             }
         }
         "Map" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut bex_vm_types::MapData".to_string()
             } else {
                 // A read receiver carries its key/value types via `MapView`,
                 // which derefs to `MapData`.
@@ -2182,19 +2463,15 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
             }
         }
         "String" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut bex_str::BexStr".to_string()
             } else {
                 "&bex_str::BexStr".to_string()
             }
         }
         "Uint8Array" => {
-            if recv.receiver_type.is_mut() && matches!(vm_usage, VmUsage::MutRef) {
+            if matches!(vm_usage, VmUsage::MutRef) {
                 "&Value".to_string()
-            } else if recv.receiver_type.is_mut() {
-                "&mut Vec<u8>".to_string()
             } else {
                 "&[u8]".to_string()
             }
@@ -2206,27 +2483,10 @@ fn receiver_input_type_with_vm_usage(recv: &Receiver, vm_usage: VmUsage) -> Stri
         // Bigint is heap-allocated; the glue extracts and clones the Arc so the
         // trait method receives an owned `Arc<num_bigint::BigInt>`.
         "Bigint" => "std::sync::Arc<num_bigint::BigInt>".to_string(),
-        name if is_media_class(name) => {
-            // For `//baml:mut_vm` methods the view struct cannot coexist with
-            // `&mut BexVm` (split-borrow).  Use the raw `Value` instead so the
-            // trait impl can extract / clone what it needs from `vm` before the
-            // mutable allocation calls.
-            if matches!(vm_usage, VmUsage::MutRef) {
-                "&Value".to_string()
-            } else {
-                match name {
-                    "Pdf" => "&view::media::Pdf<'_>".to_string(),
-                    "Audio" => "&view::media::Audio<'_>".to_string(),
-                    "Video" => "&view::media::Video<'_>".to_string(),
-                    "Image" => "&view::media::Image<'_>".to_string(),
-                    _ => "&Value".to_string(),
-                }
-            }
-        }
-        // Other instance-backed classes (e.g. `time.Instant`) are passed as a
-        // borrowed `view::<ns>::<Class>` for typed field access. As with media,
-        // `//baml:mut_vm` methods fall back to the `Copy` `&Value` because the
-        // view's `&Instance` borrow can't coexist with `&mut BexVm`. Opaque
+        // Instance-backed classes (e.g. `time.Instant`) are
+        // passed as a borrowed `view::<ns>::<Class>` for typed field or payload
+        // access. `//baml:mut_vm` methods fall back to the `Copy` `&Value`
+        // because the view's borrow can't coexist with `&mut BexVm`. Opaque
         // classes and primitives stay type-erased.
         _ if recv.instance_backed && !matches!(vm_usage, VmUsage::MutRef) => {
             format!("&{}<'_>", receiver_view_path(recv))
@@ -2247,22 +2507,7 @@ fn receiver_baml_type(recv: &Receiver) -> BamlType {
         "Int" => BamlType::Int,
         "Bigint" => BamlType::Bigint,
         "Float" => BamlType::Float,
-        "Pdf" | "Audio" | "Video" | "Image" => BamlType::Named(recv.class_name.clone()),
         _ => BamlType::Named(recv.class_name.clone()),
-    }
-}
-
-fn is_media_class(name: &str) -> bool {
-    matches!(name, "Pdf" | "Audio" | "Video" | "Image")
-}
-
-fn media_kind_expr(class_name: &str) -> String {
-    match class_name {
-        "Pdf" => "MediaKind::Pdf".to_string(),
-        "Audio" => "MediaKind::Audio".to_string(),
-        "Video" => "MediaKind::Video".to_string(),
-        "Image" => "MediaKind::Image".to_string(),
-        _ => "MediaKind::Generic".to_string(),
     }
 }
 
@@ -2274,6 +2519,29 @@ fn media_kind_expr(class_name: &str) -> String {
 mod tests {
     use super::*;
     use crate::extract::{extract_native_builtins, extract_native_builtins_for};
+
+    #[test]
+    fn map_entry_at_keeps_generic_tuple_slots_in_native_return_metadata() {
+        let (builtins, _, _) = extract_native_builtins().unwrap();
+        let entries = builtins
+            .iter()
+            .find(|b| b.path == "baml.Map._entry_at")
+            .unwrap();
+        assert_eq!(
+            entries.return_type,
+            BamlType::Optional(Box::new(BamlType::Tuple(vec![
+                BamlType::Generic("K".into()),
+                BamlType::Generic("V".into()),
+            ])))
+        );
+        let BamlType::Optional(element) = &entries.return_type else {
+            unreachable!();
+        };
+        let metadata = runtime_ty_expr(element, &["K".into(), "V".into()]);
+        assert!(metadata.starts_with("baml_type::RealizedTy::Tuple("));
+        assert!(metadata.contains("current_call_type_args().get(0)"));
+        assert!(metadata.contains("current_call_type_args().get(1)"));
+    }
 
     #[test]
     fn trace_free_functions_and_class_methods_use_qualified_dispatch() {
@@ -2319,33 +2587,6 @@ mod tests {
             output.contains("pub trait BamlClassString"),
             "missing BamlClassString trait:\n{output}"
         );
-        assert!(
-            output.contains("pub trait BamlClassMediaPdf"),
-            "missing BamlClassMediaPdf trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaAudio"),
-            "missing BamlClassMediaAudio trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaVideo"),
-            "missing BamlClassMediaVideo trait:\n{output}"
-        );
-        assert!(
-            output.contains("pub trait BamlClassMediaImage"),
-            "missing BamlClassMediaImage trait:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_generate_produces_namespace_traits() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("pub trait BamlNamespaceMedia"),
-            "missing BamlNamespaceMedia trait:\n{output}"
-        );
     }
 
     #[test]
@@ -2373,16 +2614,16 @@ mod tests {
             generate_native_trait_for("reflect", &reflect_builtins, &reflect_class_defs);
 
         assert!(
-            output.contains("fn length(array: ArrayView<'_>) -> i64;"),
-            "BamlClassArray should have bare `length` method:\n{output}"
+            output.contains("fn reverse(array: ArrayView<'_>) -> Vec<Value>;"),
+            "BamlClassArray should have bare `reverse` method:\n{output}"
         );
         assert!(
             output.contains("fn to_lower_case(string: &bex_str::BexStr) -> bex_str::BexStr;"),
             "BamlClassString should have bare `to_lower_case` method:\n{output}"
         );
         assert!(
-            output.contains("fn trunc(float: f64) -> f64;"),
-            "BamlClassFloat should have bare `trunc` method:\n{output}"
+            output.contains("fn round(float: f64) -> f64;"),
+            "BamlClassFloat should have bare `round` method:\n{output}"
         );
         assert!(
             reflect_output.contains("fn type_(vm: &mut BexVm"),
@@ -2408,8 +2649,8 @@ mod tests {
             "missing __glue_to_lower_case:\n{output}"
         );
         assert!(
-            output.contains("fn __glue_trunc(vm: &mut BexVm, args: &[Value])"),
-            "missing __glue_trunc:\n{output}"
+            output.contains("fn __glue_round(vm: &mut BexVm, args: &[Value])"),
+            "missing __glue_round:\n{output}"
         );
     }
 
@@ -2430,14 +2671,6 @@ mod tests {
             output.contains("fn __dispatch_string(method: &str)"),
             "missing __dispatch_string:\n{output}"
         );
-        assert!(
-            output.contains("fn __dispatch_ns_media(rest: &str)"),
-            "missing __dispatch_ns_media:\n{output}"
-        );
-        assert!(
-            output.contains("fn __dispatch_media_pdf(method: &str)"),
-            "missing __dispatch_media_pdf:\n{output}"
-        );
     }
 
     #[test]
@@ -2448,10 +2681,6 @@ mod tests {
         assert!(
             output.contains("(\"Array\", method)) => Self::__dispatch_array(method)"),
             "get_native_fn should dispatch Array to __dispatch_array:\n{output}"
-        );
-        assert!(
-            output.contains("(\"media\", rest)) => Self::__dispatch_ns_media(rest)"),
-            "get_native_fn should dispatch media to __dispatch_ns_media:\n{output}"
         );
     }
 
@@ -2469,17 +2698,56 @@ mod tests {
     }
 
     #[test]
-    fn test_array_push_mut_receiver() {
+    fn test_array_push_gc_handle_receiver() {
+        // A `//rust:gc` method that mutates its receiver takes the VM and the
+        // receiver's handle, and mutates through the VM.
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
+        let (output, _) = output.split_once("pub mod builtins").unwrap();
 
         assert!(
-            output.contains("fn push(array: &mut Vec<Value>, item: &Value)"),
-            "Array.push should have &mut Vec<Value> receiver:\n{output}"
+            output.contains(
+                "fn push(vm: &mut BexVm, array: &Value, item: &Value) -> Result<i64, VmRustFnError>;"
+            ),
+            "Array.push should take the VM and the array's handle:\n{output}"
         );
+    }
+
+    /// Each builtin's entry point is a plain function at its BAML path, under
+    /// the path `NativeEntry` gives the Rust emitter, calling the builtin's glue.
+    #[test]
+    fn entry_points_live_at_their_baml_path() {
+        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
+        let output = generate_native_trait(&builtins, &class_defs);
+        let (_, entries) = output.split_once("pub mod builtins").unwrap();
         assert!(
-            !output.contains("fn push(vm: &mut BexVm,"),
-            "Array.push should NOT have vm as first param:\n{output}"
+            entries.contains(
+                "pub mod Array {\n        #[allow(unused_imports)]\n        use super::*;"
+            )
+        );
+        assert!(entries.contains(
+            "pub fn push(vm: &mut BexVm, array: Value, item: Value) -> NativeFunctionResult {\n            \
+             <PackageBamlImpl as BamlClassArray>::__body_push(vm, [array, item])"
+        ));
+        let push = builtins
+            .iter()
+            .find(|b| b.path == "baml.Array.push")
+            .unwrap();
+        let entry = NativeEntry::of(push, "baml");
+        assert_eq!(entry.path, "bex_vm::package_baml::builtins::Array::push");
+        assert_eq!(entry.arity, 2);
+        assert!(!entry.may_yield);
+        assert!(
+            entry.reads_type_args,
+            "push's body takes the vm, through which it can read its call's type args"
+        );
+        let length = builtins
+            .iter()
+            .find(|b| b.path == "baml.String.length")
+            .unwrap();
+        assert!(
+            !NativeEntry::of(length, "baml").reads_type_args,
+            "length's body takes no vm and its glue reads no type args"
         );
     }
 
@@ -2496,11 +2764,6 @@ mod tests {
             // such as `Builder.type` are escaped with a trailing underscore so
             // they can also be embedded in `__glue_{name}`.
             let name = rust_method_name(baml_name);
-            let has_mut_receiver = b
-                .receiver
-                .as_ref()
-                .is_some_and(|r| r.receiver_type.is_mut());
-
             // Build the expected full signature — params AND return type —
             // to avoid false matches when multiple classes have a method
             // with the same name but different VmUsage (e.g.
@@ -2515,70 +2778,13 @@ mod tests {
             };
             let has_mut_vm =
                 output.contains(&format!("fn {name}(vm: &mut BexVm, {params}) -> {ret};"));
-            let has_ref_vm = output.contains(&format!("fn {name}(vm: &BexVm, {params}) -> {ret};"));
-
-            if has_mut_receiver && b.may_yield {
-                assert!(
-                    has_mut_vm && !has_ref_vm,
-                    "yielding mutable method {name} should have vm: &mut BexVm"
-                );
-            } else if has_mut_receiver {
-                assert!(
-                    !has_mut_vm && !has_ref_vm,
-                    "method {name} should NOT have vm param (mutable receiver)"
-                );
-            } else {
-                match b.vm_usage {
-                    VmUsage::MutRef => {
-                        assert!(has_mut_vm, "method {name} should have vm: &mut BexVm");
-                    }
-                    VmUsage::Ref => assert!(has_ref_vm, "method {name} should have vm: &BexVm"),
-                    VmUsage::None => assert!(
-                        !has_mut_vm && !has_ref_vm,
-                        "method {name} should NOT have vm param"
-                    ),
+            match b.vm_usage {
+                VmUsage::MutRef => {
+                    assert!(has_mut_vm, "method {name} should have vm: &mut BexVm");
                 }
+                VmUsage::None => assert!(!has_mut_vm, "method {name} should NOT have vm param"),
             }
         }
-    }
-
-    #[test]
-    fn test_namespace_media_aggregates_classes() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains(
-                "pub trait BamlNamespaceMedia: BamlClassMediaAudio + BamlClassMediaImage + BamlClassMediaPdf + BamlClassMediaVideo"
-            ),
-            "BamlNamespaceMedia should have child class supertraits:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_media_dispatch_routes_to_class_dispatchers() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("(\"Pdf\", method)) => Self::__dispatch_media_pdf(method)"),
-            "__dispatch_ns_media should route Pdf to __dispatch_media_pdf:\n{output}"
-        );
-        assert!(
-            output.contains("(\"Audio\", method)) => Self::__dispatch_media_audio(method)"),
-            "__dispatch_ns_media should route Audio to __dispatch_media_audio:\n{output}"
-        );
-    }
-
-    #[test]
-    fn test_static_constructors_on_class_trait() {
-        let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
-        let output = generate_native_trait(&builtins, &class_defs);
-
-        assert!(
-            output.contains("fn from_url(url: &bex_str::BexStr, mime_type: Option<&bex_str::BexStr>) -> copy::media::Pdf;"),
-            "BamlClassMediaPdf should have from_url static constructor returning copy::media::Pdf:\n{output}"
-        );
     }
 
     #[test]
@@ -2591,34 +2797,34 @@ mod tests {
     }
 
     #[test]
-    fn test_view_media_pdf_struct() {
+    fn test_view_tagged_class_struct() {
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
 
         assert!(
-            output.contains("pub struct Pdf<'a>"),
-            "missing Pdf view struct:\n{output}"
+            output.contains("pub struct Regex<'a>"),
+            "missing Regex view struct:\n{output}"
+        );
+        // A tagged class's view holds its instance and reads its own payload.
+        assert!(
+            output.contains("pub instance: &'a bex_vm_types::RustInstance"),
+            "Regex view should hold &RustInstance:\n{output}"
         );
         assert!(
-            output.contains("pub instance: &'a Instance"),
-            "Pdf view should hold &Instance:\n{output}"
-        );
-        // _data accessor downcasts to any payload type.
-        assert!(
-            output.contains("fn _data<'v, T: bex_vm_types::BexRustData>"),
-            "Pdf._data should be generic downcast accessor:\n{output}"
+            output.contains("pub fn payload(&self) -> &'a bex_vm_types::payload::Regex"),
+            "Regex view should read its Regex payload:\n{output}"
         );
     }
 
     #[test]
-    fn test_copy_media_pdf_struct() {
+    fn test_copy_tagged_class_struct() {
         let (builtins, _io_builtins, class_defs) = extract_native_builtins().unwrap();
         let output = generate_native_trait(&builtins, &class_defs);
 
-        // copy::media::Pdf should have _data: Arc<dyn bex_vm_types::BexRustData>
+        // A tagged class's copy holds its payload.
         assert!(
-            output.contains("Arc<dyn bex_vm_types::BexRustData>"),
-            "copy struct should have Arc<dyn Any> field:\n{output}"
+            output.contains("pub payload: bex_vm_types::payload::Regex"),
+            "copy struct should hold the Regex payload:\n{output}"
         );
         // to_value method
         assert!(

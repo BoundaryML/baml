@@ -5,7 +5,7 @@
 // host-boundary test (an uncatchable `baml.errors.RenderPrompt` escaping
 // `output_format`, which declares `throws never`) remains in Rust.
 
-client IdentityClient = openai.ResponsesClient.new(
+const IdentityClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",
@@ -109,7 +109,7 @@ test "colliding non-hoisted generic aliases render inline" {
 }
 
 class Step<A, B> {
-    next: Step<B[], int>,
+    next: Step<B[], int>?,
 }
 
 test "finite transformed recursion reaches an exact cycle" {

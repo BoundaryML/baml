@@ -1,45 +1,36 @@
 //! Native implementations for the root `reflect` package: `reflect.signature`,
-//! `reflect.call_any`, runtime package compilation, and sessions.
+//! `reflect.call_any`, and runtime package compilation.
 //!
 //! Dispatch and the class constructors are generated from
 //! `baml_std/reflect/reflect.baml` by `baml_builtins2_codegen`: declaring a
-//! `$rust_function` there adds a required [`BamlPackageReflect`] method here,
+//! `rust function` there adds a required [`BamlPackageReflect`] method here,
 //! and each class gets a `copy::` struct whose fields are compiler-checked.
 //! `reflect.Type.of` is a compiler intrinsic; `reflect.Type.of_value` lives in
 //! [`crate::package_reflect::type_class`].
-
-use std::{
-    collections::HashMap,
-    sync::{Arc, atomic::AtomicBool},
-};
 
 use baml_compiler_diagnostics::{
     DiagnosticId, DiagnosticPhase,
     runtime_type::{self, InvalidIdentifierKind},
 };
 use baml_type::{normalize, normalize::TypeContext};
-use bex_heap::TlabHolder;
+use bex_heap::{TlabHolder, WeakHeapRef as _};
 use bex_vm_types::{
-    DeclPath, FnPath, HeapPtr, Interface, Object, RealizedTy, SessionEvalLease, Ty, TyTemplate,
+    DeclPath, FnPath, HeapPtr, Interface, Object, RealizedTy, RootHaver, RootVisitor, Ty,
+    TyTemplate,
     types::{
-        Edge, EdgeKind, ExportSurface, LocalName, Objects, Package, PackageKind, SessionState,
-        Slots, TypeAliasDef, TypeValue, Value,
+        Edge, EdgeKind, ExportSurface, LocalName, Objects, Package, PackageKind, Slots,
+        TypeAliasDef, TypeValue, Value,
     },
 };
 use indexmap::IndexMap;
 
 use super::{
-    BamlClassPackage, BamlClassSession, BamlPackageReflect, Continuation, ImplResolver,
-    NativeCallResult, PackageReflectImpl, copy,
-    graft::{Commit, LoadTarget, load_package},
-    type_kinds::invalid_argument,
+    BamlClassPackage, BamlPackageReflect, Continuation, ImplResolver, NativeCallResult,
+    PackageReflectImpl, copy, graft::load_package, type_kinds::invalid_argument,
 };
 use crate::{
     BexVm,
-    compile_artifact::{
-        ArtifactKind, PinnedArtifact, RuntimeCompileArtifact, RuntimeCompileArtifactSlot,
-        RuntimeSessionCompileArtifact, RuntimeSessionStepKind,
-    },
+    compile_artifact::{PinnedArtifact, RuntimeCompileArtifactSlot},
     errors::VmRustFnError,
     vm::CallableSignature,
 };
@@ -97,7 +88,7 @@ impl BamlPackageReflect for PackageReflectImpl {
 /// image's root reaches them — the runtime mirror of the compiler's edge
 /// table for a package without a manifest, so the package can name exactly
 /// what its compile could.
-fn runtime_edges(
+pub(crate) fn runtime_edges(
     vm: &BexVm,
     declared: &IndexMap<String, HeapPtr>,
 ) -> IndexMap<baml_type::Name, Edge> {
@@ -168,16 +159,20 @@ fn view_edges(
 /// The edge name a view reaches its base under.
 const REEXPORTED_BASE_EDGE: &str = "$base";
 
-/// The `Object::Package` a `reflect.Package` (or `reflect.Session`) value
-/// holds, or why it holds none.
+/// The `Object::Package` a `reflect.Package` value holds, or why it holds
+/// none.
+// BUG: the infallible readers (`find_*`, `classes`, `enums`, `interfaces`,
+// `functions`, `diagnostics`) answer a forged payload with "nothing", where
+// the fallible ones report `VmInternalError::MalformedArgument`; they need the
+// fallible builtin signature so the invariant violation is loud everywhere.
 fn package_object(vm: &BexVm, value: Value) -> Result<HeapPtr, &'static str> {
     let Some(wrapper_ptr) = value.as_object_ptr() else {
         return Err("reflect.Package receiver is not an instance");
     };
-    let Object::Instance(wrapper) = vm.get_object(wrapper_ptr) else {
+    let Some(wrapper) = vm.get_instance(wrapper_ptr) else {
         return Err("reflect.Package receiver is not an instance");
     };
-    let Some(ptr) = wrapper.load_field(0).as_object_ptr() else {
+    let Some(ptr) = wrapper.load_value(0).as_object_ptr() else {
         return Err("reflect.Package is not initialized");
     };
     if !matches!(vm.get_object(ptr), Object::Package(_)) {
@@ -186,32 +181,32 @@ fn package_object(vm: &BexVm, value: Value) -> Result<HeapPtr, &'static str> {
     Ok(ptr)
 }
 
-/// [`package_object`], throwing `reflect.errors.InvalidArgument` for a value
-/// that holds no package.
-fn package_ptr(vm: &mut BexVm, value: Value) -> Result<HeapPtr, VmRustFnError> {
-    package_object(vm, value).map_err(|message| invalid_argument(vm, message))
+/// [`package_object`], failing for a value that holds no package. The
+/// compiler admitted the call against `reflect.Package`, so a payload that is
+/// not the runtime's was forged or corrupted: an internal error.
+fn package_ptr(vm: &BexVm, value: Value) -> Result<HeapPtr, VmRustFnError> {
+    package_object(vm, value).map_err(malformed_argument)
+}
+
+/// An argument whose object is not what its declared type guarantees.
+fn malformed_argument(message: impl Into<String>) -> VmRustFnError {
+    bex_vm_types::errors::VmInternalError::MalformedArgument {
+        message: message.into(),
+    }
+    .into()
 }
 
 /// Take the compiled artifact out of its `reflect.CompileArtifact` wrapper,
-/// or say why it cannot be taken; the caller throws the message as
-/// `reflect.errors.InvalidArgument`.
+/// or say why it cannot be taken; the caller reports the message as a
+/// malformed argument, since only the runtime builds and consumes artifacts.
 fn take_compile_artifact(
     vm: &BexVm,
     value: Value,
     invalid_message: &str,
     consumed_message: &str,
 ) -> Result<PinnedArtifact, String> {
-    let Some(inner) = value
-        .as_object_ptr()
-        .and_then(|pointer| match vm.get_object(pointer) {
-            Object::Instance(instance) => Some(instance.load_field(0)),
-            _ => None,
-        })
-    else {
-        return Err(invalid_message.to_string());
-    };
     let slot = vm
-        .as_rust_data::<RuntimeCompileArtifactSlot>(&inner)
+        .foreign_payload::<RuntimeCompileArtifactSlot>(&value)
         .map_err(|_| invalid_message.to_string())?;
     let taken = slot
         .take()
@@ -576,20 +571,6 @@ fn package_interface_type(vm: &mut BexVm, interface_ptr: HeapPtr) -> Value {
     super::type_kinds::alloc_kind_view(vm, baml_type::type_kind::TypeKind::Interface, ty_value)
 }
 
-/// `testing.TestCollector.new`: the class by identity in the `testing`
-/// language package, the constructor through the class's method table.
-fn test_collector_constructor(vm: &BexVm) -> Option<HeapPtr> {
-    let class_ptr = vm.lang_declaration(crate::lang_items::TESTING_TEST_COLLECTOR)?;
-    let Object::Class(class) = vm.get_object(class_ptr) else {
-        return None;
-    };
-    let constructor = class
-        .methods
-        .get(&baml_type::Name::new("new"))?
-        .function_ptr;
-    (!constructor.is_null()).then_some(constructor)
-}
-
 fn package_function_value(vm: &mut BexVm, package_ptr: HeapPtr, name: &LocalName) -> Option<Value> {
     // The slot map is the one road for both kinds of package; `slots` says
     // which table its ordinal addresses.
@@ -756,6 +737,82 @@ fn find_function(
     }
     check_function_contract(vm, package_ptr, name.as_str(), &signature)?;
     Ok(Some(function_value))
+}
+
+/// A global's cell, read for reflection.
+enum GlobalCell {
+    Value(Value),
+    /// A program global `$init` has not initialized yet.
+    Pending(bex_vm_types::GlobalIndex),
+}
+
+/// The cell at `ordinal` of `package`, read as a global: its value, or the
+/// slot `$init` has not reached yet (only a program's own slots are tracked).
+fn global_cell(vm: &BexVm, package: &Package, ordinal: u32) -> Option<GlobalCell> {
+    if let Slots::Program { base } = &package.slots {
+        let slot = bex_vm_types::GlobalIndex::from_raw(base.raw() + ordinal as usize);
+        if vm.global_is_pending(slot) {
+            return Some(GlobalCell::Pending(slot));
+        }
+    }
+    super::graft::cell_value(vm, package, ordinal).map(GlobalCell::Value)
+}
+
+/// The value `Package.find_global<T>` answers with, or `None` for a miss.
+/// Reading a global whose initializer has not run yet is the error a direct
+/// read is; a value that is not a `T` is a `reflect.errors.TypeMismatch`.
+fn find_global(
+    vm: &mut BexVm,
+    package: Value,
+    name: &bex_str::BexStr,
+) -> Result<Option<Value>, VmRustFnError> {
+    let package_ptr = package_ptr(vm, package)?;
+    let Some(local) = local_name(name.as_str()) else {
+        return Ok(None);
+    };
+    let path = DeclPath::Let(local);
+    let cell = find_export(vm, package_ptr, |vm, _, package| {
+        global_cell(vm, package, *package.globals.get(&path)?)
+    });
+    let value = match cell {
+        None => return Ok(None),
+        Some(GlobalCell::Pending(slot)) => {
+            return Err(VmRustFnError::InternalError(
+                bex_vm_types::errors::VmInternalError::GlobalReadBeforeInit { slot },
+            ));
+        }
+        Some(GlobalCell::Value(value)) => value,
+    };
+    // The caller's `T`. Erasing a missing one to `unknown` would admit any
+    // value; an absent type argument is a frame-seeding bug.
+    let Some(expected) = vm.current_call_type_args().first().cloned() else {
+        return Err(VmRustFnError::InternalError(
+            bex_vm_types::errors::VmInternalError::MissingNativeFunction {
+                name: "reflect.Package.find_global: missing type argument".to_string(),
+            },
+        ));
+    };
+    let matches = crate::type_match::value_matches_template(
+        vm,
+        value,
+        &TyTemplate::from(expected.clone()),
+        &[],
+    )
+    .map_err(VmRustFnError::InternalError)?;
+    if !matches {
+        let got = vm.value_concrete_ty(value).map_or_else(
+            || "unknown".to_string(),
+            |ty| RealizedTy::from(ty).to_string(),
+        );
+        let message = Value::object(vm.alloc_string(format!(
+            "global `{}` has type `{got}`, expected `{expected}`",
+            name.as_str()
+        )));
+        return Err(VmRustFnError::thrown_fresh(
+            copy::errors::TypeMismatch { message }.to_value(vm),
+        ));
+    }
+    Ok(Some(value))
 }
 
 /// The `reflect.errors.NotFound` a `get_*` lookup throws where its `find_*`
@@ -946,9 +1003,22 @@ struct FinishPackage {
     package: HeapPtr,
 }
 
+impl RootHaver for FinishPackage {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self { wrapper, package } = self;
+        wrapper.visit_roots(visitor);
+        package.visit_roots(visitor);
+    }
+}
+
 impl Continuation for FinishPackage {
     fn call(self: Box<Self>, vm: &mut BexVm, _value: Value) -> NativeCallResult {
-        let mut metered = vm.get_object_mut(self.package);
+        // SAFETY: this only marks the package initialized, but through a `&mut`
+        // over the whole package while anything its `$init` spawned may be
+        // reading it, which the contract forbids: see the `BUG:` on
+        // `BexVm::get_object_mut`.
+        #[expect(unsafe_code, reason = "mark a package initialized after its `$init`")]
+        let mut metered = unsafe { vm.get_object_mut(self.package) };
         let Object::Package(package) = &mut *metered else {
             unreachable!("finish continuation retained a Package")
         };
@@ -958,113 +1028,6 @@ impl Continuation for FinishPackage {
         *initialized = true;
         NativeCallResult::Done(Value::object(self.wrapper))
     }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        vec![self.wrapper, self.package]
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &std::collections::HashMap<HeapPtr, HeapPtr>) {
-        if let Some(&ptr) = forwarding.get(&self.wrapper) {
-            self.wrapper = ptr;
-        }
-        if let Some(&ptr) = forwarding.get(&self.package) {
-            self.package = ptr;
-        }
-    }
-}
-
-fn test_function_ty() -> RealizedTy {
-    RealizedTy::Function {
-        params: Box::new([]),
-        ret: Box::new(RealizedTy::null()),
-        throws: Box::new(RealizedTy::unknown()),
-    }
-}
-
-fn empty_tests(vm: &mut BexVm) -> Value {
-    Value::object(
-        vm.tlab
-            .alloc_map(RealizedTy::string(), test_function_ty(), IndexMap::new()),
-    )
-}
-
-struct RegisterPackageTests {
-    test_init: HeapPtr,
-}
-
-impl Continuation for RegisterPackageTests {
-    fn call(self: Box<Self>, vm: &mut BexVm, collector: Value) -> NativeCallResult {
-        let Some(collector_ptr) = collector.as_object_ptr() else {
-            return invalid_argument(vm, "testing.TestCollector.new returned a non-instance")
-                .into();
-        };
-        NativeCallResult::YieldToCall {
-            callee: self.test_init,
-            args: vec![collector],
-            type_args: Vec::new(),
-            continuation: Box::new(FinishPackageTests { collector_ptr }),
-        }
-    }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        vec![self.test_init]
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &std::collections::HashMap<HeapPtr, HeapPtr>) {
-        if let Some(&ptr) = forwarding.get(&self.test_init) {
-            self.test_init = ptr;
-        }
-    }
-}
-
-struct FinishPackageTests {
-    collector_ptr: HeapPtr,
-}
-
-impl Continuation for FinishPackageTests {
-    fn call(self: Box<Self>, vm: &mut BexVm, _value: Value) -> NativeCallResult {
-        let tests_value = match vm.get_object(self.collector_ptr) {
-            Object::Instance(collector) => collector.load_field(1),
-            _ => {
-                return invalid_argument(vm, "test collector changed kind during registration")
-                    .into();
-            }
-        };
-        let registrations = match vm.as_array(&tests_value) {
-            Ok(tests) => tests.to_vec(),
-            Err(error) => return error.into(),
-        };
-        let mut tests = IndexMap::new();
-        for registration in registrations {
-            let Some(ptr) = registration.as_object_ptr() else {
-                continue;
-            };
-            let Object::Instance(registration) = vm.get_object(ptr) else {
-                continue;
-            };
-            let name_value = registration.load_field(0);
-            let body = registration.load_field(1);
-            let Ok(name) = vm.as_string(&name_value) else {
-                continue;
-            };
-            tests.insert(name.clone(), body);
-        }
-        NativeCallResult::Done(Value::object(vm.tlab.alloc_map(
-            RealizedTy::string(),
-            test_function_ty(),
-            tests,
-        )))
-    }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        vec![self.collector_ptr]
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &std::collections::HashMap<HeapPtr, HeapPtr>) {
-        if let Some(&ptr) = forwarding.get(&self.collector_ptr) {
-            self.collector_ptr = ptr;
-        }
-    }
 }
 
 impl BamlClassPackage for PackageReflectImpl {
@@ -1073,30 +1036,43 @@ impl BamlClassPackage for PackageReflectImpl {
         artifact: &Value,
         packages: &IndexMap<bex_str::BexStr, Value>,
     ) -> NativeCallResult {
-        let PinnedArtifact { artifact, pins } = match take_compile_artifact(
+        let PinnedArtifact {
+            artifact,
+            pins,
+            mount_pins,
+        } = match take_compile_artifact(
             vm,
             *artifact,
             "reflect.Package._finish received an invalid artifact",
             "Package compile artifact has already been consumed",
         ) {
             Ok(artifact) => artifact,
+            // A consumed or foreign artifact is a well-typed value misused: a
+            // program can write it, so it is the program's catchable error
+            // (`_finish` declares `throws unknown`), not a runtime fault.
             Err(message) => return invalid_argument(vm, message).into(),
         };
-        if !matches!(&artifact.kind, ArtifactKind::Package) {
-            return invalid_argument(
-                vm,
-                "reflect.Package._finish received a Session.eval artifact",
-            )
-            .into();
-        }
         let dependencies = match pinned_dependencies(vm, &pins, packages) {
             Ok(dependencies) => dependencies,
             Err(message) => return invalid_argument(vm, message).into(),
         };
+        let mount_digests: Vec<_> = mount_pins
+            .iter()
+            .filter_map(|(digest, handle)| {
+                vm.heap
+                    .resolve_handle_ptr(handle.slab_key())
+                    .map(|ptr| (*digest, ptr))
+            })
+            .collect();
         let package = Package {
             name: baml_type::Name::new(baml_type::RESERVED_USER_PACKAGE),
             kind: PackageKind::Ordinary,
             edges: runtime_edges(vm, &dependencies),
+            metadata: artifact.emitted.record.metadata.clone(),
+            build_id: artifact
+                .build
+                .as_ref()
+                .map(|registration| registration.build.build_id),
             classes: IndexMap::new(),
             enums: IndexMap::new(),
             interfaces: IndexMap::new(),
@@ -1110,16 +1086,20 @@ impl BamlClassPackage for PackageReflectImpl {
             objects: Objects::Own(Box::new([])),
             surface: ExportSurface::Compiled(artifact.interface_blob),
             init: None,
-            test_init: None,
             diagnostics: artifact.diagnostics,
-            session: None,
         };
         let package_ptr = vm.alloc(Object::Package(Box::new(package)));
-        let loaded =
-            match load_package(vm, package_ptr, LoadTarget::Package, &artifact.emitted, &[]) {
-                Ok(loaded) => loaded,
-                Err(error) => return error.into_native_error(vm).into(),
-            };
+        let loaded = match load_package(
+            vm,
+            package_ptr,
+            super::graft::LoadTarget::Package,
+            &artifact.emitted,
+            &mount_digests,
+            &[],
+        ) {
+            Ok(loaded) => loaded,
+            Err(error) => return error.into_native_error(vm).into(),
+        };
 
         // Linking is complete. First telemetry observation may now register
         // owned definitions; imported functions keep their IDs and registration.
@@ -1141,7 +1121,11 @@ impl BamlClassPackage for PackageReflectImpl {
                 }),
             }
         } else {
-            let mut metered = vm.get_object_mut(package_ptr);
+            // SAFETY: the package was allocated above and has no `$init`, and
+            // the wrapper that would make it reachable has not been returned,
+            // so nothing else can reach it.
+            #[expect(unsafe_code, reason = "write a package nothing else can reach yet")]
+            let mut metered = unsafe { vm.get_object_mut(package_ptr) };
             let Object::Package(package) = &mut *metered else {
                 unreachable!()
             };
@@ -1153,46 +1137,31 @@ impl BamlClassPackage for PackageReflectImpl {
         }
     }
 
-    fn get_class(
+    fn find_class(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_class(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "class", name))
+        Ok(find_class(vm, ptr, name.as_str()))
     }
 
-    fn find_class(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_class(vm, ptr, name.as_str())
-    }
-
-    fn get_enum(
+    fn find_enum(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_enum(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "enum", name))
+        Ok(find_enum(vm, ptr, name.as_str()))
     }
 
-    fn find_enum(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_enum(vm, ptr, name.as_str())
-    }
-
-    fn get_interface(
+    fn find_interface(
         vm: &mut BexVm,
         package: &Value,
         name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
+    ) -> Result<Option<Value>, VmRustFnError> {
         let ptr = package_ptr(vm, *package)?;
-        find_interface(vm, ptr, name.as_str()).ok_or_else(|| not_found(vm, "interface", name))
-    }
-
-    fn find_interface(vm: &mut BexVm, package: &Value, name: &bex_str::BexStr) -> Option<Value> {
-        let ptr = package_object(vm, *package).ok()?;
-        find_interface(vm, ptr, name.as_str())
+        Ok(find_interface(vm, ptr, name.as_str()))
     }
 
     fn _with_types(
@@ -1270,17 +1239,36 @@ impl BamlClassPackage for PackageReflectImpl {
                 }
             }
         }
-        let Object::Package(base) = vm.get_object(base_ptr) else {
-            unreachable!("package_ptr validates Object::Package")
+        let name = {
+            let Object::Package(base) = vm.get_object(base_ptr) else {
+                unreachable!("package_ptr validates Object::Package")
+            };
+            base.name.clone()
         };
+        // The view's own aliases name it as their owner, so its address is
+        // reserved first and the package published complete.
+        let reservation = vm.tlab.reserve();
+        let view_ptr = reservation.ptr();
+        let mut type_aliases = additions.type_aliases;
+        for (local, definition) in additions.aliases {
+            let alias = vm.alloc(Object::TypeAlias(Box::new(TypeAliasDef {
+                path: LocalName::new(Vec::new(), local.name.clone()),
+                type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
+                definition,
+                owner: view_ptr,
+            })));
+            type_aliases.insert(local, alias);
+        }
         let view = Package {
-            name: base.name.clone(),
+            name,
             kind: PackageKind::Ordinary,
             edges: view_edges(vm, base_ptr, &reached),
+            metadata: None,
+            build_id: None,
             classes: additions.classes,
             enums: additions.enums,
             interfaces: additions.interfaces,
-            type_aliases: additions.type_aliases,
+            type_aliases,
             impl_rules: IndexMap::new(),
             globals: IndexMap::new(),
             // A view runs nothing: its base's functions and `let`s run in
@@ -1290,39 +1278,21 @@ impl BamlClassPackage for PackageReflectImpl {
                 initialized: true,
             },
             objects: Objects::Own(Box::new([])),
-            surface: ExportSurface::Projected,
+            surface: ExportSurface::projected(),
             init: None,
-            test_init: None,
             diagnostics: Vec::new(),
-            session: None,
         };
-        let view_ptr = vm.alloc(Object::Package(Box::new(view)));
-        for (local, definition) in additions.aliases {
-            let alias = vm.alloc(Object::TypeAlias(Box::new(TypeAliasDef {
-                path: LocalName::new(Vec::new(), local.name.clone()),
-                type_tag: baml_type::typetag::TypeTag::fresh_dynamic(),
-                definition,
-                owner: view_ptr,
-            })));
-            vm.tlab.heap().write_barrier(view_ptr, Value::object(alias));
-            let mut metered = vm.get_object_mut(view_ptr);
-            let Object::Package(view) = &mut *metered else {
-                unreachable!("the view was just allocated")
-            };
-            view.type_aliases.insert(local, alias);
+        // SAFETY: building the view ran no code and reached no safepoint, so
+        // no collection has run since its slot was reserved.
+        #[expect(unsafe_code, reason = "publish a reserved view package")]
+        unsafe {
+            vm.tlab
+                .publish(reservation, Object::Package(Box::new(view)));
         }
         Ok(copy::Package {
             _inner: Value::object(view_ptr),
         }
         .to_value(vm))
-    }
-
-    fn get_function(
-        vm: &mut BexVm,
-        package: &Value,
-        name: &bex_str::BexStr,
-    ) -> Result<Value, VmRustFnError> {
-        find_function(vm, *package, name)?.ok_or_else(|| not_found(vm, "function", name))
     }
 
     fn find_function(
@@ -1333,11 +1303,14 @@ impl BamlClassPackage for PackageReflectImpl {
         find_function(vm, *package, name)
     }
 
-    fn classes(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn classes(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.classes)
+        Ok(exported_declarations(vm, ptr, |package| &package.classes)
             .into_iter()
             .map(|(name, class)| {
                 (
@@ -1345,37 +1318,48 @@ impl BamlClassPackage for PackageReflectImpl {
                     package_class_type(vm, class),
                 )
             })
-            .collect()
+            .collect())
     }
 
-    fn enums(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn enums(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.enums)
+        Ok(exported_declarations(vm, ptr, |package| &package.enums)
             .into_iter()
             .map(|(name, enm)| (display_local_name(&name).into(), package_enum_type(vm, enm)))
-            .collect()
+            .collect())
     }
 
-    fn interfaces(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn interfaces(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
-        exported_declarations(vm, ptr, |package| &package.interfaces)
-            .into_iter()
-            .map(|(name, interface)| {
-                (
-                    display_local_name(&name).into(),
-                    package_interface_type(vm, interface),
-                )
-            })
-            .collect()
+        Ok(
+            exported_declarations(vm, ptr, |package| &package.interfaces)
+                .into_iter()
+                .map(|(name, interface)| {
+                    (
+                        display_local_name(&name).into(),
+                        package_interface_type(vm, interface),
+                    )
+                })
+                .collect(),
+        )
     }
 
-    fn functions(vm: &mut BexVm, package: &Value) -> IndexMap<bex_str::BexStr, Value> {
+    fn functions(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return IndexMap::new();
+            return Ok(IndexMap::new());
         };
         // Every free function along the export chain, each under the first
         // package that exports its name, with the package it lives in.
@@ -1406,48 +1390,81 @@ impl BamlClassPackage for PackageReflectImpl {
                 functions.insert(name.clone(), package_ptr);
             }
         }
-        functions
+        Ok(functions
             .into_iter()
             .filter_map(|(name, owner)| {
                 function_type(vm, owner, &name).map(|ty| (display_local_name(&name).into(), ty))
             })
-            .collect()
+            .collect())
     }
 
-    fn tests(vm: &mut BexVm, package: &Value) -> NativeCallResult {
-        let package_ptr = match package_ptr(vm, *package) {
-            Ok(package) => package,
-            Err(error) => return error.into(),
-        };
-        // A view's tests are its base's.
-        let test_init = find_export(vm, package_ptr, |_, _, package| package.test_init);
-        let Some(test_init) = test_init else {
-            return NativeCallResult::Done(empty_tests(vm));
-        };
-        let Some(constructor) = test_collector_constructor(vm) else {
-            return NativeCallResult::Done(empty_tests(vm));
-        };
-        let prefix = Value::object(vm.alloc_string(""));
-        NativeCallResult::YieldToCall {
-            callee: constructor,
-            args: vec![prefix],
-            type_args: Vec::new(),
-            continuation: Box::new(RegisterPackageTests { test_init }),
-        }
-    }
-
-    fn diagnostics(vm: &mut BexVm, package: &Value) -> Vec<Value> {
+    fn globals(
+        vm: &mut BexVm,
+        package: &Value,
+    ) -> Result<IndexMap<bex_str::BexStr, Value>, VmRustFnError> {
         let Ok(ptr) = package_object(vm, *package) else {
-            return Vec::new();
+            return Ok(IndexMap::new());
+        };
+        // Every top-level binding along the export chain, each under the
+        // first package that exports its name. One `$init` has not reached
+        // yet has no value to list.
+        let mut globals: IndexMap<bex_str::BexStr, Value> = IndexMap::new();
+        for package_ptr in export_chain(vm, ptr) {
+            let Object::Package(package) = vm.get_object(package_ptr) else {
+                continue;
+            };
+            for (path, &ordinal) in &package.globals {
+                let DeclPath::Let(name) = path else {
+                    continue;
+                };
+                let key: bex_str::BexStr = display_local_name(name).into();
+                if globals.contains_key(&key) {
+                    continue;
+                }
+                if let Some(GlobalCell::Value(value)) = global_cell(vm, package, ordinal) {
+                    globals.insert(key, value);
+                }
+            }
+        }
+        Ok(globals)
+    }
+
+    fn get_global(
+        vm: &mut BexVm,
+        package: &Value,
+        name: &bex_str::BexStr,
+    ) -> Result<Value, VmRustFnError> {
+        find_global(vm, *package, name)?.ok_or_else(|| not_found(vm, "global", name))
+    }
+
+    fn find_global(
+        vm: &mut BexVm,
+        package: &Value,
+        name: &bex_str::BexStr,
+    ) -> Result<Option<Value>, VmRustFnError> {
+        find_global(vm, *package, name)
+    }
+
+    fn root(vm: &mut BexVm) -> Result<Value, VmRustFnError> {
+        let package = vm.packages.root();
+        Ok(copy::Package {
+            _inner: Value::object(package),
+        }
+        .to_value(vm))
+    }
+
+    fn diagnostics(vm: &mut BexVm, package: &Value) -> Result<Vec<Value>, VmRustFnError> {
+        let Ok(ptr) = package_object(vm, *package) else {
+            return Ok(Vec::new());
         };
         let diagnostics = match vm.get_object(ptr) {
             Object::Package(package) => package.diagnostics.clone(),
             _ => Vec::new(),
         };
-        diagnostics
+        Ok(diagnostics
             .iter()
             .map(|diagnostic| diagnostic_value(vm, diagnostic))
-            .collect()
+            .collect())
     }
 }
 
@@ -1491,303 +1508,6 @@ fn pinned_dependencies(
         )));
     }
     Ok(dependencies)
-}
-
-#[derive(Clone, Copy)]
-struct SessionAction {
-    helper: HeapPtr,
-    target: usize,
-    step: Option<usize>,
-}
-
-struct SessionExecution {
-    package: HeapPtr,
-    actions: Vec<SessionAction>,
-    current: usize,
-    metadata: RuntimeSessionCompileArtifact,
-    result: Value,
-    lease: SessionEvalLease,
-}
-
-impl Drop for SessionExecution {
-    fn drop(&mut self) {
-        // A callback throw unwinds and drops the native continuation without
-        // calling it again. Release here as well as on normal completion so
-        // the RustData artifact's cloned lease cannot leave the Session busy.
-        self.lease.release();
-    }
-}
-
-impl SessionExecution {
-    fn next(self: Box<Self>) -> NativeCallResult {
-        let action = self.actions[self.current];
-        NativeCallResult::YieldToCall {
-            callee: action.helper,
-            args: Vec::new(),
-            type_args: Vec::new(),
-            continuation: self,
-        }
-    }
-}
-
-impl Continuation for SessionExecution {
-    fn call(mut self: Box<Self>, vm: &mut BexVm, value: Value) -> NativeCallResult {
-        let action = self.actions[self.current];
-        {
-            let mut metered = vm.get_object_mut(self.package);
-            let Object::Package(package) = &mut *metered else {
-                unreachable!("Session continuation retained its package")
-            };
-            let bex_vm_types::types::Slots::Own { cells, .. } = &package.slots else {
-                unreachable!("a Session owns its cells")
-            };
-            cells[action.target].store(value);
-            let Some(state) = package.session.as_deref_mut() else {
-                unreachable!("Session continuation retained a Session package")
-            };
-
-            if let Some(step_index) = action.step {
-                let step = &self.metadata.steps[step_index];
-                if let RuntimeSessionStepKind::Binding {
-                    name,
-                    symbol,
-                    replay_source,
-                } = &step.kind
-                {
-                    state
-                        .history
-                        .entry(self.metadata.submission_name.clone())
-                        .or_default()
-                        .push_str(replay_source);
-                    state.visible.insert(name.clone(), symbol.clone());
-                }
-                if self.metadata.result_step == Some(step_index) {
-                    self.result = value;
-                }
-            }
-        }
-        vm.heap.write_barrier(self.package, value);
-
-        self.current += 1;
-        if self.current < self.actions.len() {
-            return self.next();
-        }
-        self.lease.release();
-        NativeCallResult::Done(self.result)
-    }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        std::iter::once(self.package)
-            .chain(self.actions.iter().map(|action| action.helper))
-            .chain(self.result.as_object_ptr())
-            .collect()
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &HashMap<HeapPtr, HeapPtr>) {
-        if let Some(&pointer) = forwarding.get(&self.package) {
-            self.package = pointer;
-        }
-        for action in &mut self.actions {
-            if let Some(&pointer) = forwarding.get(&action.helper) {
-                action.helper = pointer;
-            }
-        }
-        if let Some(pointer) = self.result.as_object_ptr()
-            && let Some(&forwarded) = forwarding.get(&pointer)
-        {
-            self.result = Value::object(forwarded);
-        }
-    }
-}
-
-/// Graft one submission onto the session package: load it (earlier
-/// submissions bind as `SELF` imports, each recorded initializer to the cell
-/// it commits into), then pair each commit with the step it belongs to.
-fn graft_session_submission(
-    vm: &mut BexVm,
-    package_ptr: HeapPtr,
-    artifact: &RuntimeCompileArtifact,
-    metadata: &RuntimeSessionCompileArtifact,
-) -> Result<Vec<SessionAction>, VmRustFnError> {
-    let step_by_global: HashMap<&LocalName, usize> = metadata
-        .steps
-        .iter()
-        .enumerate()
-        .map(|(index, step)| (&step.global, index))
-        .collect();
-    // An assignment step commits into the visible binding it names, not the
-    // generated `let` receiving its value; the loader binds each commit to
-    // a cell the session owns, or refuses the submission.
-    let steps: Vec<Option<usize>> = metadata
-        .initializers
-        .iter()
-        .map(|initializer| step_by_global.get(&initializer.target).copied())
-        .collect();
-    let commits: Vec<Commit<'_>> = metadata
-        .initializers
-        .iter()
-        .zip(&steps)
-        .map(|(initializer, step)| Commit {
-            helper: initializer.helper,
-            target: step
-                .and_then(|index| metadata.steps[index].commit_global.as_ref())
-                .unwrap_or(&initializer.target),
-        })
-        .collect();
-    let loaded = load_package(
-        vm,
-        package_ptr,
-        LoadTarget::Session,
-        &artifact.emitted,
-        &commits,
-    )
-    .map_err(|error| error.into_native_error(vm))?;
-    let actions = loaded
-        .commits
-        .iter()
-        .zip(&steps)
-        .map(|(&(helper, target), &step)| SessionAction {
-            helper,
-            target,
-            step,
-        })
-        .collect();
-    // The load published the image; what follows holds no heap pointers.
-    let mut metered = vm.get_object_mut(package_ptr);
-    let Object::Package(package) = &mut *metered else {
-        unreachable!("Session payload is a Package")
-    };
-    package.surface = ExportSurface::Compiled(artifact.interface_blob.clone());
-    let Some(state) = package.session.as_deref_mut() else {
-        unreachable!("Session graft target is a Session package")
-    };
-    if !metadata.declaration_source.trim().is_empty() {
-        state.history.insert(
-            metadata.submission_name.clone(),
-            metadata.declaration_source.clone(),
-        );
-    }
-    state.visible.extend(metadata.declarations.clone());
-    package.diagnostics.clone_from(&artifact.diagnostics);
-    Ok(actions)
-}
-
-impl BamlClassSession for PackageReflectImpl {
-    fn _new(
-        vm: &mut BexVm,
-        packages: &IndexMap<bex_str::BexStr, Value>,
-    ) -> Result<Value, VmRustFnError> {
-        let mut dependencies = IndexMap::new();
-        for (alias, value) in packages {
-            // Keep runtime rejection single-sourced with compiler mount filtering.
-            if baml_builtins2::reserved_edge_names().contains(&alias.as_str()) {
-                let diagnostic = super::type_kinds::compiler_diagnostic(
-                    DiagnosticId::InvalidSyntax,
-                    format!("package alias `{alias}` is reserved"),
-                );
-                return Err(VmRustFnError::thrown_fresh(
-                    super::type_kinds::alloc_compilation_error(vm, &[diagnostic]),
-                ));
-            }
-            dependencies.insert(alias.to_string(), package_ptr(vm, *value)?);
-        }
-        let package = Package {
-            name: baml_type::Name::new(baml_type::RESERVED_USER_PACKAGE),
-            kind: PackageKind::Ordinary,
-            edges: runtime_edges(vm, &dependencies),
-            classes: IndexMap::new(),
-            enums: IndexMap::new(),
-            interfaces: IndexMap::new(),
-            impl_rules: IndexMap::new(),
-            type_aliases: IndexMap::new(),
-            globals: IndexMap::new(),
-            slots: Slots::Own {
-                cells: Box::new([]),
-                // Session cells intentionally stay mutable between evals.
-                initialized: false,
-            },
-            objects: Objects::Own(Box::new([])),
-            // Every submission's compile exports the whole session; the first
-            // replaces this before any code of the session can observe it.
-            surface: ExportSurface::Compiled(Vec::new()),
-            init: None,
-            test_init: None,
-            diagnostics: Vec::new(),
-            session: Some(Box::new(SessionState {
-                history: IndexMap::new(),
-                visible: IndexMap::new(),
-                busy: Arc::new(AtomicBool::new(false)),
-                submission_counter: 0,
-            })),
-        };
-        let package = vm.alloc(Object::Package(Box::new(package)));
-        Ok(copy::Session {
-            _inner: Value::object(package),
-        }
-        .to_value(vm))
-    }
-
-    fn _finish(vm: &mut BexVm, session: &Value, artifact: &Value) -> NativeCallResult {
-        let package = match package_ptr(vm, *session) {
-            Ok(package) => package,
-            Err(error) => return error.into(),
-        };
-        let PinnedArtifact { mut artifact, pins } = match take_compile_artifact(
-            vm,
-            *artifact,
-            "Session._finish received an invalid artifact",
-            "Session artifact has already been consumed",
-        ) {
-            Ok(artifact) => artifact,
-            Err(message) => return invalid_argument(vm, message).into(),
-        };
-        debug_assert!(
-            pins.is_empty(),
-            "a session artifact binds its dependencies through the session package, not pins"
-        );
-        let kind = std::mem::replace(&mut artifact.kind, ArtifactKind::Package);
-        let (metadata, lease) = match kind {
-            ArtifactKind::Session { meta, lease } => (meta, lease),
-            ArtifactKind::Package => {
-                return invalid_argument(vm, "Session._finish received a Package.compile artifact")
-                    .into();
-            }
-        };
-        let actions = match graft_session_submission(vm, package, &artifact, &metadata) {
-            Ok(actions) => actions,
-            Err(error) => {
-                lease.release();
-                return error.into();
-            }
-        };
-        if actions.is_empty() {
-            lease.release();
-            return NativeCallResult::Done(Value::NULL);
-        }
-        Box::new(SessionExecution {
-            package,
-            actions,
-            current: 0,
-            metadata,
-            result: Value::NULL,
-            lease,
-        })
-        .next()
-    }
-
-    fn diagnostics(vm: &mut BexVm, session: &Value) -> Vec<Value> {
-        let Ok(package) = package_object(vm, *session) else {
-            return Vec::new();
-        };
-        let diagnostics = match vm.get_object(package) {
-            Object::Package(package) => package.diagnostics.clone(),
-            _ => Vec::new(),
-        };
-        diagnostics
-            .iter()
-            .map(|diagnostic| diagnostic_value(vm, diagnostic))
-            .collect()
-    }
 }
 
 fn ty_never() -> RealizedTy {
@@ -1921,6 +1641,28 @@ fn callee_fn_ty(sig: &CallableSignature) -> RealizedTy {
     }
 }
 
+/// Why `replacement`'s type is not exactly `target`'s, or `None` when it is:
+/// each must be a subtype of the other, `throws` included.
+pub(crate) fn replacement_type_problem(
+    vm: &BexVm,
+    target: &bex_vm_types::Function,
+    replacement: &bex_vm_types::Function,
+) -> Option<String> {
+    let (Ok(target), Ok(replacement)) = (
+        crate::vm::function_callable_signature(vm, target, &[], false),
+        crate::vm::function_callable_signature(vm, replacement, &[], false),
+    ) else {
+        return Some("the signatures could not be read".to_string());
+    };
+    let expected = callee_fn_ty(&target);
+    let actual = callee_fn_ty(&replacement);
+    let actual_ty = Ty::from(actual.clone());
+    let expected_ty = Ty::from(expected.clone());
+    let same = normalize::is_subtype(&actual_ty, &expected_ty, vm)
+        && normalize::is_subtype(&expected_ty, &actual_ty, vm);
+    (!same).then(|| format!("the replacement has type `{actual}`, not `{expected}`"))
+}
+
 /// A value's reconstructed type, `unknown` when it has none (a bound method, an
 /// opaque handle). A future reconstructs to the `Future<T, E>` it was spawned at.
 fn value_realized_ty(vm: &BexVm, value: Value) -> RealizedTy {
@@ -1931,10 +1673,12 @@ fn value_realized_ty(vm: &BexVm, value: Value) -> RealizedTy {
 /// Whether `value` fits the parameter type `expected`: the membership test
 /// `is` asks ([`crate::type_match::value_is_member`]), so the string `"auto"`
 /// fits a parameter typed `"auto" | "manual"`. Fails OPEN when the value has
-/// no BAML type to compare — an opaque native handle (see
+/// no BAML type to compare — a compile-time definition object (see
 /// `value_concrete_ty`) — because refusing what we cannot check would reject
 /// working calls; the callee remains dynamically safe either way (values stay
-/// tagged).
+/// tagged). `reflect.Class.instantiate` uses the same test but fails closed:
+/// the instance it builds outlives the call, so nothing would catch the bad
+/// value later.
 fn value_fits(vm: &BexVm, value: Value, expected: &RealizedTy) -> bool {
     // No convention patching is needed on the way in: a reconstructed
     // signature spells "cannot throw" as `never`, exactly as the static
@@ -1945,7 +1689,7 @@ fn value_fits(vm: &BexVm, value: Value, expected: &RealizedTy) -> bool {
 
 /// `reflect.call_any` mirrors the ordinary call boundary's one numeric
 /// conversion: an exactly representable `int` may enter a `float` (or
-/// `float?`) slot. Materialize the boxed float before dispatch so the callee
+/// `float?`) slot. Materialize the float before dispatch so the callee
 /// receives the runtime representation its signature promises.
 #[expect(
     clippy::cast_precision_loss,
@@ -1966,14 +1710,16 @@ fn prepare_call_any_argument(vm: &mut BexVm, value: Value, expected: &RealizedTy
         }
     }
 
-    if let bex_vm_types::ValueKind::Int(number) = value.kind()
+    if let Some(number) = value.as_int()
         && is_float_slot(expected)
     {
         let widened = number as f64;
-        if widened as i64 != number {
+        // Compared in a wider type: `i64::MAX` rounds up to 2^63, which a
+        // cast back to `i64` would saturate to `i64::MAX` again.
+        if widened as i128 != i128::from(number) {
             return None;
         }
-        return Some(Value::object(vm.tlab.alloc(Object::Float(widened))));
+        return Some(vm.float_value(widened));
     }
     value_fits(vm, value, expected).then_some(value)
 }
@@ -1984,6 +1730,13 @@ fn prepare_call_any_argument(vm: &mut BexVm, value: Value, expected: &RealizedTy
 /// returned value are available together.
 struct CallAnyContinuation {
     expected: RealizedTy,
+}
+
+impl RootHaver for CallAnyContinuation {
+    fn visit_roots(&mut self, visitor: &mut dyn RootVisitor) {
+        let Self { expected } = self;
+        expected.visit_roots(visitor);
+    }
 }
 
 impl Continuation for CallAnyContinuation {
@@ -2008,26 +1761,6 @@ impl Continuation for CallAnyContinuation {
             ),
             Err(error) => error.into(),
         }
-    }
-
-    fn gc_roots(&self) -> Vec<HeapPtr> {
-        let mut roots = Vec::new();
-        self.expected.visit_heads(&mut |head| {
-            if head.is_resolved() {
-                roots.push(head.ptr());
-            }
-        });
-        roots
-    }
-
-    fn apply_forwarding(&mut self, forwarding: &HashMap<HeapPtr, HeapPtr>) {
-        self.expected.visit_heads_mut(&mut |head| {
-            if head.is_resolved()
-                && let Some(&moved) = forwarding.get(&head.ptr())
-            {
-                head.forward_to(moved);
-            }
-        });
     }
 }
 

@@ -1,15 +1,14 @@
 use std::{
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use btel_bcs::{
-    delivery::{BcsDelivery, DeliveryConfig, DeliveryError},
-    proto::CloudUploadEnvelope,
-    wire::{Disposition, PrepareUploadsRequest, ProposedUploadTarget, UploadKind},
+use btel_bcs::delivery::{BcsDelivery, DeliveryConfig, DeliveryError, InitialAuthorization};
+use btel_core::upload::{
+    Disposition, PrepareUploadsRequest, ProposedUploadTarget, UploadKind, envelope::UploadEnvelope,
 };
 use btel_processor::{AggregateDelta, Publisher};
 use btel_recorder::{RecordingConfig, RecordingId, RecordingPublisher, SealedFile};
@@ -237,7 +236,7 @@ async fn failed_physical_target_does_not_cancel_either_lane() {
             .unwrap(),
         );
         let handle = delivery.handle();
-        let pool = SnapshotPool::new(2, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         handle
             .try_submit(
                 files(1).pop().unwrap(),
@@ -279,7 +278,7 @@ async fn expired_target_drops_only_itself_and_later_work_is_accepted() {
             .await;
         let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
         let handle = delivery.handle();
-        let pool = SnapshotPool::new(2, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         let mut files = files(2).into_iter();
         handle
             .try_submit(
@@ -352,7 +351,7 @@ async fn advisory_heartbeat_failure_does_not_interrupt_draining_uploads() {
         .and(wiremock::matchers::path_regex("uploads:prepare$"))
         .respond_with(move |request: &Request| {
             let mut plan = response(request, &base, &[]);
-            plan.heartbeat = Some(btel_bcs::wire::HeartbeatPolicy {
+            plan.heartbeat = Some(btel_core::upload::HeartbeatPolicy {
                 interval_ms: 10,
                 staleness_threshold_ms: 100,
             });
@@ -454,7 +453,7 @@ async fn serialized_snapshots_release_admission_slots_before_put_completion() {
     settings.retry_delay = Duration::from_millis(10);
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let mut files = files(2).into_iter();
     handle
         .try_submit(
@@ -494,7 +493,7 @@ async fn mixed_plan_prunes_without_serializing_and_uploads_canonical_envelopes()
         .expect(3)
         .mount(&server)
         .await;
-    let pool = SnapshotPool::new(8, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let snapshots = vec![
         scalar(&pool, 10),
         scalar(&pool, 11),
@@ -556,18 +555,15 @@ async fn mixed_plan_prunes_without_serializing_and_uploads_canonical_envelopes()
         assert!(!request.headers.contains_key("authorization"));
         assert!(!request.headers.contains_key("cookie"));
         assert_eq!(request.headers["x-required"], "signed-value");
-        let body = CloudUploadEnvelope::decode(request.body.as_slice()).unwrap();
+        let body = UploadEnvelope::decode(request.body.as_slice()).unwrap();
         assert_eq!(body.format_version, 1);
         assert_eq!(body.plan_id, "plan-1");
         assert_eq!(
             body.recording_file.as_ref(),
             (body.upload_id == "1-0").then_some(&recording_bytes)
         );
-        for object in body.cas_objects {
-            assert_eq!(
-                object.snapshot_format_version,
-                btel_settings::snapshot::BLOB_VERSION
-            );
+        for object in body.blobs {
+            assert_eq!(object.snapshot_format_version, btel_core::cas::VERSION);
             assert_eq!(object.blob_sha256, Sha256::digest(&object.blob).to_vec());
             uploaded.push((object.snapshot_id, object.blob));
         }
@@ -614,7 +610,7 @@ async fn prepare_retries_preserve_identity_and_put_retries_preserve_exact_bytes(
         .expect(2)
         .mount(&server)
         .await;
-    let pool = SnapshotPool::new(2, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
     delivery
         .handle()
@@ -716,7 +712,7 @@ async fn rejects_malformed_plans_before_any_put_and_releases_every_owner() {
             .unwrap(),
         );
         let handle = delivery.handle();
-        let pool = SnapshotPool::new(3, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         handle
             .try_submit(
                 files(1).pop().unwrap(),
@@ -943,7 +939,7 @@ async fn snapshot_owner_saturation_waits_until_planning_releases_owners() {
     settings.request_timeout = Duration::from_secs(2);
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(2, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let mut files = files(2).into_iter();
     handle
         .try_submit(
@@ -1025,7 +1021,7 @@ async fn drain_finishes_multiple_plans_without_cas_blocking_the_recording_lane()
     let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
     let handle = delivery.handle();
     let mut files = files(2).into_iter();
-    let pool = SnapshotPool::new(2, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     handle
         .try_submit(
             files.next().unwrap(),
@@ -1076,7 +1072,7 @@ async fn response_and_recording_body_byte_limits_drop_only_affected_work() {
             .mount(&server)
             .await;
         let delivery = Arc::new(BcsDelivery::new(config(&server), |_| {}).unwrap());
-        let pool = SnapshotPool::new(2, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         // A recording body has a limit, and a blob placed in it counts.
         delivery
             .handle()
@@ -1096,8 +1092,8 @@ async fn uploaded_blobs(server: &MockServer) -> Vec<(String, Vec<u8>)> {
     let mut blobs = Vec::new();
     for request in server.received_requests().await.unwrap() {
         if request.method == "PUT" {
-            let envelope = CloudUploadEnvelope::decode(request.body.as_slice()).unwrap();
-            for object in envelope.cas_objects {
+            let envelope = UploadEnvelope::decode(request.body.as_slice()).unwrap();
+            for object in envelope.blobs {
                 assert_eq!(object.blob_sha256, Sha256::digest(&object.blob).to_vec());
                 blobs.push((request.url.path().to_owned(), object.blob));
             }
@@ -1126,7 +1122,7 @@ async fn a_blob_larger_than_every_byte_limit_uploads_whole() {
     // Less than the blob, let alone its capture and both sides of its body.
     settings.cas_reserved_bytes = 4096;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let snapshot = large(&pool);
     let mut expected = Vec::new();
     snapshot
@@ -1218,10 +1214,10 @@ async fn a_plan_over_the_cas_reservation_holds_up_only_another_such_plan() {
     settings.cas_reserved_bytes = 32 * 1024;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(2, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     // A storage that held a large capture keeps its capacity, and is
     // charged for it: the small capture takes a storage of its own.
-    let small = SnapshotPool::new(1, Limits::default());
+    let small = SnapshotPool::unbounded(Limits::default());
     let mut files = files(4).into_iter();
     // Nothing else is held: the large plan goes at once, beside the budget.
     let (snapshots, targets) = object(&pool, true);
@@ -1244,19 +1240,21 @@ async fn a_plan_over_the_cas_reservation_holds_up_only_another_such_plan() {
             vec![proposed(0, UploadKind::Recording, &[])],
         )
         .unwrap();
+    // Both plans are prepared at once, so either upload can come first.
     tokio::time::timeout(Duration::from_secs(2), async {
-        while !upload_paths(&server)
-            .await
-            .iter()
-            .any(|path| path == "/put/3-0")
-        {
+        loop {
+            let paths = upload_paths(&server).await;
+            if ["/put/2-1", "/put/3-0"]
+                .iter()
+                .all(|expected| paths.iter().any(|path| path == expected))
+            {
+                break;
+            }
             tokio::task::yield_now().await;
         }
     })
     .await
     .unwrap();
-    let paths = upload_paths(&server).await;
-    assert!(paths.iter().any(|path| path == "/put/2-1"));
     // A second large plan waits for the first.
     let (snapshots, targets) = object(&pool, true);
     let last = files.next().unwrap();
@@ -1295,7 +1293,7 @@ async fn a_long_cas_upload_does_not_keep_its_plan_pending() {
     settings.max_pending_plans = 1;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let mut files = files(2).into_iter();
     let (snapshots, targets) = object(&pool, false);
     handle
@@ -1336,7 +1334,7 @@ async fn cas_bodies_upload_side_by_side_up_to_the_slot_count() {
         settings.retry_delay = Duration::from_millis(10);
         settings.max_cas_uploads = slots;
         let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
-        let pool = SnapshotPool::new(2, Limits::default());
+        let pool = SnapshotPool::unbounded(Limits::default());
         delivery
             .handle()
             .try_submit(
@@ -1393,7 +1391,7 @@ async fn permanent_put_failure_is_not_retried_and_draining_releases_queued_owner
         })
         .unwrap(),
     );
-    let pool = SnapshotPool::new(4, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     for (index, file) in files(3).into_iter().enumerate() {
         let result = delivery.handle().try_submit(
             file,
@@ -1423,14 +1421,16 @@ async fn disabling_cancels_a_blocked_prepare_and_releases_queued_owners_promptly
             observed.store(true, Ordering::SeqCst);
             ResponseTemplate::new(200).set_delay(Duration::from_secs(30))
         })
-        .expect(1)
+        // Prepares run together: every admitted plan's goes out and blocks,
+        // unless the disable below lands before a later one is sent.
+        .expect(1..=3)
         .mount(&server)
         .await;
     let mut settings = config(&server);
     settings.request_timeout = Duration::from_secs(10);
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(4, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     for (index, file) in files(3).into_iter().enumerate() {
         handle
             .try_submit(
@@ -1452,6 +1452,91 @@ async fn disabling_cancels_a_blocked_prepare_and_releases_queued_owners_promptly
         .await
         .unwrap();
     assert_eq!(result, Err(DeliveryError::Capacity));
+    assert_eq!(pool.stats().in_use, 0);
+}
+
+#[tokio::test]
+async fn shutdown_gives_a_stalled_first_connection_only_the_shutdown_timeout() {
+    // Accepts connections and never answers them.
+    let stalled = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failed = failures.clone();
+    let delivery = Arc::new(
+        BcsDelivery::new(
+            DeliveryConfig {
+                initial_recording_id: Some(btel_types::new_recording_id()),
+                terminal_initial_connection: true,
+                shutdown_timeout: Duration::from_millis(200),
+                ..DeliveryConfig::new(
+                    format!("http://{}", stalled.local_addr().unwrap())
+                        .parse()
+                        .unwrap(),
+                )
+            },
+            move |error| failed.lock().unwrap().push(error),
+        )
+        .unwrap(),
+    );
+    // Its retry window is 40.6 s.
+    let result = tokio::time::timeout(Duration::from_secs(5), finish(delivery.clone()))
+        .await
+        .unwrap();
+    // The initial-failure policy applies, as at the end of the window.
+    let expected = DeliveryError::InitialConnection(Box::new(DeliveryError::ShutdownTimeout));
+    assert_eq!(result, Err(expected.clone()));
+    assert_eq!(*failures.lock().unwrap(), [expected]);
+    assert_eq!(
+        delivery.initial_authorization(),
+        InitialAuthorization::Failed(DeliveryError::ShutdownTimeout)
+    );
+}
+
+#[tokio::test]
+async fn the_shutdown_timeout_bounds_waiting_admission_and_drops_what_is_left() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(30)))
+        .mount(&server)
+        .await;
+    let mut settings = config(&server);
+    settings.request_timeout = Duration::from_secs(10);
+    settings.max_pending_plans = 1;
+    settings.shutdown_timeout = Duration::from_millis(200);
+    let failures = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let failed = failures.clone();
+    let delivery = Arc::new(
+        BcsDelivery::new(settings, move |error| failed.lock().unwrap().push(error)).unwrap(),
+    );
+    let handle = delivery.handle();
+    let pool = SnapshotPool::unbounded(Limits::default());
+    let mut files = files(2).into_iter();
+    handle
+        .try_submit(
+            files.next().unwrap(),
+            vec![scalar(&pool, 0)],
+            vec![proposed(0, UploadKind::Recording, &[0])],
+        )
+        .unwrap();
+    // The stalled plan holds the only slot: the last file waits for it, as
+    // when the processor seals at shutdown.
+    let (producer, last, capture) = (handle.clone(), files.next().unwrap(), scalar(&pool, 1));
+    let waiting = tokio::task::spawn_blocking(move || {
+        producer.try_submit(
+            last,
+            vec![capture],
+            vec![proposed(0, UploadKind::Recording, &[0])],
+        )
+    });
+    delivery.start_draining();
+    assert_eq!(
+        tokio::time::timeout(Duration::from_secs(5), waiting)
+            .await
+            .unwrap()
+            .unwrap(),
+        Err(DeliveryError::ShutdownTimeout)
+    );
+    assert_eq!(finish(delivery).await, Err(DeliveryError::ShutdownTimeout));
+    assert_eq!(*failures.lock().unwrap(), [DeliveryError::ShutdownTimeout]);
     assert_eq!(pool.stats().in_use, 0);
 }
 
@@ -1512,9 +1597,16 @@ async fn required_content_type_is_sent_once_and_short_recording_url_uses_actual_
     assert_eq!(put.headers["x-amz-content-sha256"], "UNSIGNED-PAYLOAD");
 }
 
+/// Long enough for a loaded CI runner to get a request to the mock server
+/// before the client gives up on it. The server records a request only once
+/// it has read the whole body, so at 100 ms a retry could time out before it
+/// was recorded, and the test that counts attempts saw one where two were
+/// sent.
+const LARGE_UPLOAD_TIMEOUT: Duration = Duration::from_secs(1);
+
 /// A plan with one file and one 64 KiB blob uploaded on its own, against a
 /// server that takes `delay` to accept the blob and lets its URL live for
-/// `lifetime`.
+/// `lifetime`. Each request is given [`LARGE_UPLOAD_TIMEOUT`].
 async fn large_upload(
     delay: Duration,
     lifetime: Duration,
@@ -1547,10 +1639,10 @@ async fn large_upload(
         .mount(&server)
         .await;
     let mut settings = config(&server);
-    settings.request_timeout = Duration::from_millis(100);
+    settings.request_timeout = LARGE_UPLOAD_TIMEOUT;
     settings.min_upload_bytes_per_second = min_upload_bytes_per_second;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     delivery
         .handle()
         .try_submit(
@@ -1578,9 +1670,12 @@ async fn large_upload(
 #[tokio::test]
 async fn a_slow_upload_is_given_time_for_its_body_and_no_more() {
     let hour = Duration::from_secs(3600);
-    let slow = Duration::from_millis(500);
-    // 64 KiB at 64 KiB a second: a second on top of the request timeout.
-    let (result, puts) = large_upload(slow, hour, 64 * 1024).await;
+    // Twice the request timeout: an attempt with no time for its body times
+    // out first.
+    let slow = 2 * LARGE_UPLOAD_TIMEOUT;
+    // 64 KiB at 16 KiB a second: four seconds on top of the request timeout,
+    // so the attempt outlasts the server's delay.
+    let (result, puts) = large_upload(slow, hour, 16 * 1024).await;
     assert_eq!(result, Ok(()));
     assert_eq!(puts.len(), 2);
     // At a rate that gives the body no time of its own, each attempt at the
@@ -1639,7 +1734,7 @@ async fn a_long_string_is_held_until_its_upload_ends_and_the_capture_only_until_
     settings.max_attempts = 1000;
     settings.retry_delay = Duration::from_millis(10);
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let texts = ["a", "b"].map(|letter| btel_snapshot::BexStr::from(letter.repeat(10_000)));
     let backing = texts.each_ref().map(|text| match text {
         btel_snapshot::BexStr::Flat(flat) => Arc::downgrade(flat),
@@ -1718,7 +1813,7 @@ async fn a_short_part_of_a_long_string_goes_with_its_recording() {
     settings.recording_reserved_bytes = 5 * 1024 * 1024;
     let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
     let handle = delivery.handle();
-    let pool = SnapshotPool::new(1, Limits::default());
+    let pool = SnapshotPool::unbounded(Limits::default());
     let document = btel_snapshot::BexStr::from("d".repeat(8 * 1024 * 1024));
     // One part short enough to be copied into the body, one sent from the
     // document's own memory: each holds all of it.
@@ -1750,4 +1845,155 @@ async fn a_short_part_of_a_long_string_goes_with_its_recording() {
         .map(|(_, blob)| blob)
         .collect();
     assert_eq!(uploaded, sent);
+}
+
+#[tokio::test]
+async fn prepares_run_together_and_recordings_upload_together() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    // The first file's prepare is the slowest, so serial prepares would take
+    // the sum of the delays.
+    Mock::given(method("POST"))
+        .respond_with(move |request: &Request| {
+            let sequence = support::prepare(request).recording.recording_file_sequence;
+            let delay = Duration::from_millis(if sequence == 1 { 400 } else { 150 });
+            ResponseTemplate::new(200)
+                .set_body_json(response(request, &base, &[]))
+                .set_delay(delay)
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let order = stored.clone();
+    Mock::given(method("PUT"))
+        .respond_with(move |request: &Request| {
+            order
+                .lock()
+                .unwrap()
+                .push((Instant::now(), request.url.path().to_owned()));
+            ResponseTemplate::new(200).set_delay(Duration::from_millis(150))
+        })
+        .expect(4)
+        .mount(&server)
+        .await;
+    let mut settings = config(&server);
+    settings.request_timeout = Duration::from_secs(2);
+    let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
+    let handle = delivery.handle();
+    let pool = SnapshotPool::unbounded(Limits::default());
+    let started = Instant::now();
+    for (index, file) in files(4).into_iter().enumerate() {
+        handle
+            .try_submit(
+                file,
+                vec![scalar(&pool, i64::try_from(index).unwrap())],
+                vec![proposed(0, UploadKind::Recording, &[0])],
+            )
+            .unwrap();
+    }
+    assert_eq!(finish(delivery).await, Ok(()));
+    // The slowest prepare and one PUT, at least.
+    assert!(started.elapsed() >= Duration::from_millis(550));
+    let stored = stored.lock().unwrap();
+    // Files 2, 3 and 4 were prepared together, so their PUTs began together:
+    // one at a time they would begin a PUT's length apart.
+    let mut arrivals: Vec<Instant> = stored.iter().map(|(at, _)| *at).collect();
+    arrivals.sort_unstable();
+    let closest = arrivals
+        .windows(2)
+        .map(|pair| pair[1].duration_since(pair[0]))
+        .min()
+        .unwrap();
+    assert!(
+        closest < Duration::from_millis(100),
+        "recording uploads did not overlap: {closest:?} apart"
+    );
+    // Upload IDs are `{sequence}-{target}`: every recording was stored, in
+    // whatever order the uploads ended.
+    let mut sequences: Vec<u64> = stored
+        .iter()
+        .map(|(_, path)| {
+            path.rsplit('/')
+                .next()
+                .and_then(|id| id.split('-').next())
+                .and_then(|sequence| sequence.parse().ok())
+                .expect("a recording upload path")
+        })
+        .collect();
+    sequences.sort_unstable();
+    assert_eq!(sequences, [1, 2, 3, 4]);
+    assert_eq!(handle.loss_count(), 0);
+    assert_eq!(handle.recording_acked_through(), 4);
+    #[cfg(feature = "diagnostics")]
+    {
+        let diagnostics = handle.diagnostics();
+        assert_eq!(
+            (diagnostics.pending_plans, diagnostics.pending_captures),
+            (0, 0)
+        );
+        assert_eq!((diagnostics.prepares.count, diagnostics.puts.count), (4, 4));
+        // The slowest prepare was answered after 400 ms; a prepare is not
+        // answered until its plan is read.
+        assert!(diagnostics.prepares.max_nanos >= 400_000_000);
+        assert!(diagnostics.prepares.total_nanos >= diagnostics.prepares.max_nanos);
+        assert!(diagnostics.puts.max_nanos >= 150_000_000);
+        assert!(diagnostics.prepares.bytes > 0 && diagnostics.puts.bytes > 0);
+    }
+}
+
+#[tokio::test]
+async fn a_stored_file_is_acknowledged_while_an_earlier_one_is_still_uploading() {
+    let server = MockServer::start().await;
+    let base = server.uri();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &Request| {
+            ResponseTemplate::new(200).set_body_json(response(request, &base, &[]))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    // File 1's upload is the slowest; files 2 and 3 are stored while it is
+    // still on its way.
+    Mock::given(method("PUT"))
+        .respond_with(move |request: &Request| {
+            let first = request.url.path().ends_with("/1-0");
+            ResponseTemplate::new(200).set_delay(Duration::from_millis(if first {
+                2000
+            } else {
+                0
+            }))
+        })
+        .expect(3)
+        .mount(&server)
+        .await;
+    let mut settings = config(&server);
+    settings.request_timeout = Duration::from_secs(5);
+    let delivery = Arc::new(BcsDelivery::new(settings, |_| {}).unwrap());
+    let handle = delivery.handle();
+    let pool = SnapshotPool::unbounded(Limits::default());
+    let started = Instant::now();
+    for (index, file) in files(3).into_iter().enumerate() {
+        handle
+            .try_submit(
+                file,
+                vec![scalar(&pool, i64::try_from(index).unwrap())],
+                vec![proposed(0, UploadKind::Recording, &[0])],
+            )
+            .unwrap();
+    }
+    // Each staged file carried the metadata retained when it was sealed, so
+    // file 3 being stored acknowledges everything through it: nothing waits
+    // for file 1.
+    tokio::time::timeout(Duration::from_secs(1), async {
+        while handle.recording_acked_through() < 3 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("files 2 and 3 are acknowledged while file 1 uploads");
+    assert!(started.elapsed() < Duration::from_millis(2000));
+    assert_eq!(finish(delivery).await, Ok(()));
+    assert_eq!(handle.recording_acked_through(), 3);
+    assert_eq!(handle.loss_count(), 0);
 }

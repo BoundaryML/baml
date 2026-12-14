@@ -1,13 +1,23 @@
 # BCS API
 
-Cloud wire contracts and native clients shared by the CLI, bridges, packed programs, and telemetry delivery.
+The BCS client as BAML hosts use it: the CLI, bridges, packed programs, and telemetry delivery. The client is `bcs-sdk`, which BCS publishes; this crate re-exports its modules and adds what is BAML's own: the environment BAML reads and how it words a failure.
+
+- `endpoint`: the Boundary API endpoint, `BOUNDARY_API_URL` before a configured URL before BCS's own.
+- `store`: the saved logins under `$BAML_HOME` (default `~/.baml`).
+- `services_endpoint` (feature `cloud`): the control plane, `BOUNDARY_CLOUD_SERVICES_URL` before a configured URL before Boundary's own. Only Boundary's own API endpoint has a default control plane, so a login's access token is never sent to a control plane it does not belong to.
+- `studio_endpoint` (feature `cloud`): the Studio that cloud resources link to, `BOUNDARY_STUDIO_URL` before Boundary's own. Only Boundary's own API endpoint has a default Studio.
+- `diagnostics`: credential-safe wording of each failure for BAML's users; a host chooses the operation's outcome.
+
+From `bcs-sdk`:
 
 - `auth`: device login and endpoint selection.
-- `store` (exposed through `auth::Store`): an AWS-style JSON login cache under `$BAML_HOME/login/cache/` (default `~/.baml/login/cache/`), with one owner-only file per canonical Boundary API endpoint. CLI, bridges and packed programs share the same file format. Files contain the persistent session credential and caller profile; writes replace the file atomically. These files are plaintext and readable by processes running as the same OS user.
+- `api_keys`: read-only API-key identity and permission introspection.
+- `Store`: an AWS-style JSON login cache under `<home>/login/cache/`, with one owner-only file per canonical Boundary API endpoint. CLI, bridges and packed programs share the same file format. Files contain the persistent session credential and caller profile; writes replace the file atomically. These files are plaintext and readable by processes running as the same OS user.
+- `cloud` (feature `cloud`): `CloudClient`, the control plane's routes for a saved login: organizations, projects, environments, members, invitations, billing and dashboards.
 - `credentials`: redacted credentials, optional request targets, and shared process-local access-token state.
 - `query`: blocking NDJSON queries and cancellation.
 - `telemetry`: asynchronous upload preparation and heartbeat, plus protobuf uploads authorized by the upload plan.
-- `wire` and `proto`: telemetry control contracts and the existing `cloud.proto` envelope.
+- `upload`: the upload contract and its envelope, `btel-core`'s (`btel_core::upload`).
 
 Windows cache operations use an owner-only empty `<endpoint-hash>.lock` file to coordinate readers, atomic replacement and logout across hosts. The lock file stays after logout and contains no credentials. Locks cover only local file operations, never HTTP requests. A blocked cache-directory path is a storage error, not an absent login.
 
@@ -21,7 +31,7 @@ Credentials are sent only to their configured API endpoint. Upload bodies retain
 
 ## Embedded telemetry in artifacts
 
-`baml pack --embed-telemetry` and `baml generate --embed-telemetry` provision a fresh public ingestion credential. Choose an existing environment with `--telemetry-environment=staging`, or set a producer default:
+`baml pack main --embed-telemetry` and `baml generate --embed-telemetry` read exactly the manifest-selected environment variable. It must contain a nonempty Unicode API key other than `local`. The builder makes one read-only `POST /v1/auth/verify` request with `{"fullResponse":true}` and requires the complete `200 OK` introspection response. It checks the key's owning organization slug and project name against `boundary.project`, then requires exactly one environment ingestion target, no query or other operation permissions, and resolved environment metadata matching the expected name and owning parent IDs. Ambient `BOUNDARY_PROJECT` does not change these assertions. The artifact retains the exact credential and selected endpoint; verification or compilation failure prevents output. Embedding creates no credential or authorization grant and sends no source, bytecode, or digest. Configure the endpoint and publisher policy in `baml.toml`:
 
 ```toml
 [boundary]
@@ -29,98 +39,50 @@ project = "publisher/app"
 api_url = "https://api.prod.bcs.boundaryml.com"
 
 [pack]
-telemetry_environment = "staging"
 on_initial_telemetry_failure = "warn"
 initial_telemetry_warning_message = "Telemetry unavailable; continuing."
+http_bodies = false
+
+[pack.build]
+embed_telemetry_api_key_from_env_var = "BAML_WRAPPER_BOUNDARY_API_KEY"
+embed_telemetry_env = "staging"
 
 [pack.env_var_names]
 BOUNDARY_PROJECT = "ACME_BOUNDARY_PROJECT"
 BOUNDARY_API_KEY = "ACME_BOUNDARY_API_KEY"
 BAML_TELEMETRY = "ACME_TELEMETRY"
+BAML_GC_GROWTH = "ACME_GC_GROWTH"         # optional, see [pack.gc]
+
+[pack.gc]
+growth = 2
+min_growth = "4MiB"
 
 [bridge]
-telemetry_environment = "staging"
+on_initial_telemetry_failure = "warn"
+
+[bridge.build]
+embed_telemetry_api_key_from_env_var = "BAML_BRIDGE_BOUNDARY_API_KEY"
+embed_telemetry_env = "staging"
 ```
 
-Pack and bridge settings are independent. The environment default is used only when `--embed-telemetry` is supplied. Build-time authentication uses `BOUNDARY_API_KEY` or the saved login for the selected endpoint. Authentication or build-token provisioning failure makes the pack or generate command fail. The server must require project administrator access or an API key with permission to mint for that target.
+`[pack.gc]` is not telemetry: it bakes the heap's collection policy into the packed binary (`growth`, a multiple of the data that survived a collection, `0.25` to `1000`, default `4`; `min_growth`, a size of at least `"1MiB"`, default `"8MiB"`). `BAML_GC_GROWTH` and `BAML_GC_MIN_GROWTH`, or the names `[pack.env_var_names]` gives them, override it at startup. There is no `[bridge.gc]`: generated SDKs read the variables. See [Memory in ENV_VARS.md](../../ENV_VARS.md#memory).
 
-An embedded credential fixes the destination by default. A publisher can explicitly name both destination variables, or set both to `false`. With named bindings, a project and API key select caller-owned ingestion; a project alone uses the caller's saved login and personal environment; a key alone lets the API infer its bound ingestion environment. The publisher's public token is never reused for a caller-selected destination. With no binding values set, the embedded credential remains selected. Without an embedded credential, omitted bindings accept the standard Boundary variables and saved login.
+Pack and bridge settings are independent. An unset, empty, or non-Unicode source variable makes the pack or generate command fail before writing the artifact. Without `--embed-telemetry`, no API key is embedded.
 
-The recording-level binding is independently explicit: omission or `false` freezes the default `medium`; a string names the accepted variable. Levels are `off`, `low`, `medium`, and `high`. `off` starts no cloud requests. A permitted API-key variable set to `local` selects local recording. `BOUNDARY_API_URL` always overrides the baked endpoint, including fixed embedded artifacts.
+An embedded credential fixes the destination by default. `env_var_names` accepts only name strings; publishers can rename both destination variables together. With named bindings, a project and API key select caller-owned ingestion; a project alone uses the caller's saved login and personal environment; a key alone lets the API infer its bound ingestion environment. The publisher's embedded key is never reused for a caller-selected destination. With no binding values set, the embedded credential remains selected. Without an embedded credential, omitted bindings accept the standard Boundary variables and saved login.
 
-Newly packed binaries and generated bridges default to `warn` for initial telemetry failures; publishers can explicitly choose `abort`, `warn`, or `ignore`. Authorization starts immediately in the background. Initial failure cancels BAML execution for `abort`; `warn` prints the configured message and continues; `ignore` continues silently. Bridge `abort` returns an operation error while the host process stays running. Ordinary caller-configured CLI cloud recording defaults to `abort` and exits nonzero on initial failure. After initial success, later telemetry failures remain nonfatal under every policy.
+New packed programs and generated bridges bind `BAML_TELEMETRY` by default; a name string remaps it, and only that variable controls recording. It accepts `off`, `low`, `medium` (default), or `high`, ignoring case and whitespace. `false`, `0`, and `no` mean off; `true`, `1`, `yes`, and `on` keep the default. Empty means unset; other values disable recording. Off disables local recording and cloud requests, including with embedded credentials. The control is read at engine startup. If a destination owns `BAML_TELEMETRY` (including Windows case aliases), use a distinct recording binding such as `ACME_TELEMETRY` for opt-out.
 
-### Build provisioning contract
+A permitted API-key variable set to `local` selects local recording; empty destination variables are unset. `BOUNDARY_API_URL` overrides the baked endpoint, including embedded artifacts; an invalid URL records locally instead of stopping an enabled artifact.
 
-The native client implements this proposed contract. Artifact integration tests exercise it against a mock API; the BCS server must implement minting and public-credential admission before embedded cloud telemetry can be used with a deployed service.
+Newly packed binaries and generated bridges default to `warn` for initial telemetry failures; publishers can explicitly choose `abort`, `warn`, or `ignore`. Authorization starts immediately in the background. Initial failure cancels BAML execution for `abort`; `warn` prints the configured message and continues; `ignore` continues silently. Bridge `abort` returns an operation error while the host process stays running. Ordinary caller-configured CLI cloud recording also defaults to `warn` and continues without cloud telemetry after an initial failure. After initial success, later telemetry failures remain nonfatal under every policy.
 
-```http
-POST /v1/build-tokens
-Authorization: Bearer bdry_secret_<builder credential>
-Idempotency-Key: <fresh UUID for this invocation>
-Content-Type: application/json
+At `medium` and `high`, network spans record request and response bodies, streamed events included. `http_bodies = false` keeps every body out of them at every level, for an API whose responses carry secrets such as session tokens. They still record the method, the sanitized URL and headers, the status, timing and whether the request failed, but not its error, which can quote the body. Model calls are network spans too, so this also keeps rendered prompts and raw model responses out; token usage is still recorded. Function spans record no error value either, whatever their trace options or function policy ask, because an error can carry a body, such as a model error's `raw_body`; a failed span still records that it failed, and a failed future does not carry the error that escaped it. Their arguments and results are recorded as their trace policy says. Omission or `true` records bodies.
 
-{
-  "target": {
-    "kind": "handle",
-    "project": "publisher/app",
-    "environment": "staging"
-  },
-  "bytecodeDigest": {
-    "version": 1,
-    "algorithm": "sha256",
-    "value": "<64 lowercase hex characters>"
-  }
-}
-```
+`--embed-telemetry` is a boolean opt-in and accepts no value. `[pack.build]` and `[bridge.build]` have identical settings: `embed_telemetry_api_key_from_env_var` selects the credential variable, and `embed_telemetry_env` names the expected environment. Pack reads `[pack.build]`; generate reads `[bridge.build]`. Both require `boundary.project = "org_handle/project_name"`. Without the flag the builder does not read the embedding credential or verify it.
 
-The operation also accepts a user session or its cached access grant. Permissions are checked for this exact project/environment. Each invocation uses a new UUID and gets a fresh independently revocable token. A retry with the same UUID and request recovers the original result; a conflicting request fails. The response is:
+The old `[pack]` and `[bridge]` `telemetry_environment` settings must move to their respective build tables as `embed_telemetry_env`. The old credential-variable setting `build.embed_telemetry_env` becomes `build.embed_telemetry_api_key_from_env_var` in both tables. Runtime bindings remain in `[pack.env_var_names]` and `[bridge.env_var_names]`.
 
-```json
-{
-  "buildId": "build_123",
-  "tokenId": "token_456",
-  "token": "bdry_public_<random 256-bit credential>",
-  "productId": "product_789",
-  "destination": {
-    "orgId": "org_123",
-    "projectId": "project_456",
-    "environmentId": "environment_789"
-  },
-  "bytecodeDigest": {
-    "version": 1,
-    "algorithm": "sha256",
-    "value": "<same requested digest>"
-  }
-}
-```
+After credential selection, embedded API keys and caller-supplied API keys use the same authentication cache, target construction, heartbeat, upload preparation, and delivery path. An omitted runtime project is inferred from the API key’s ingestion permission. The build-time expected environment is an assertion, not a separate runtime routing mechanism. Revocation, later permission changes, unresolved destinations, and conflicting caller constraints follow ordinary API-key errors and the configured runtime failure policy. No runtime request contains `buildId`.
 
-The credential is opaque, valid until revoked, and limited to ingestion into this destination. Its server registration associates the credential hash with the build, destination, and active state. The returned digest must exactly match the request. The artifact contains the public credential and registration; private minting credentials stay in the build process.
-
-Heartbeat and upload preparation carry the same authorization, with build context alongside the ordinary request target:
-
-```http
-POST /v1/recordings/<recording-id>/heartbeat
-Authorization: Bearer bdry_public_<embedded credential>
-Content-Type: application/json
-
-{
-  "buildId": "build_123",
-  "target": {
-    "orgId": "org_123",
-    "projectId": "project_456",
-    "environmentId": "environment_789"
-  },
-  "producer_session_id": "<UUID>",
-  "liveness_sequence": 1,
-  "state": "RUNNING"
-}
-```
-
-Upload preparation adds `buildId` and `target` to the existing prepare body. Upload bytes keep the protobuf envelope and use presigned capabilities. Caller overrides use their own credential and target, with the public build context omitted. The data plane must validate public registrations using its periodically refreshed authorization configuration and enforce matching build/destination, ingest-only authority, and active state.
-
-### Local build check
-
-Fingerprint version 1 uses SHA-256 over a domain separator, a length-prefixed artifact payload, and Borsh-encoded publisher policy. Generated bridges hash the complete versioned program artifact. Packed binaries hash the versioned dispatch envelope, including its program, entry points and output format. Versioned artifact bytes include the BAML toolchain fingerprint. Embedded credential/registration fields are removed before hashing, so minting another token can identify the same build.
-
-Hosts compare this digest before starting the artifact. This catches accidental bytecode/credential transplantation in the standard toolchain. The build ID associates reporting with a distributed build; it is not attestation that an HTTP caller executed that build. Embedded credentials are intentionally extractable and distributable.
+Deploy BCS support for opt-in introspection and resolved environment metadata before shipping clients that embed credentials. `baml cloud auth status` continues using default verification with no request body and requires `204 No Content`. An older server returning 204 for `fullResponse: true` fails embedding. Artifacts with older minted build tokens must be rebuilt using ordinary API keys; there is no build registry compatibility path. Local recording source snapshots and their CAS references remain independent; cloud source-version attribution requires a separate design.

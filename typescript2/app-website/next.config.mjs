@@ -30,7 +30,7 @@ const nextConfig = {
   // every serverless function with MODULE_NOT_FOUND on next/dist/compiled/
   // source-map. Force-include it in every function bundle.
   outputFileTracingIncludes: {
-    // /api/og reads brand fonts + the lamb mark from components/og via fs.
+    // /api/og reads brand fonts + images from components/og via fs.
     '/api/og': ['./components/og/**'],
     // /api/markdown-page serves the checked-in alternate representations.
     '/api/markdown-page': ['./content/*.md'],
@@ -49,20 +49,26 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: '/docs',
+        destination: 'https://developer.boundaryml.com/',
+        permanent: true,
+      },
+      {
         source: '/changelog',
-        destination: '/blog?tags=release',
+        destination: '/blog?tags=release#blog-all',
         permanent: true,
       },
       {
         source: '/changelog.md',
-        destination: '/blog?tags=release',
+        destination: '/blog?tags=release#blog-all',
         permanent: true,
       },
       {
-        source: '/what-is-baml',
-        destination: '/',
-        permanent: false,
+        source: '/blog/teaching-agents-to-write-beautiful-baml',
+        destination: '/blog/teaching-agents-to-write-maintainable-code',
+        permanent: true,
       },
+      // `/` is the Boundary homepage, and the old BAML landing links fold into it.
       {
         source: '/explore',
         destination: '/',
@@ -93,6 +99,13 @@ const nextConfig = {
         destination: 'https://dashboard.boundaryml.com/chat',
         permanent: true,
       },
+      // The short link for the AI Engineer Sydney 2026 question board. Temporary, so /ask can be
+      // pointed at the next event's board.
+      {
+        source: '/ask',
+        destination: '/aiesyd26/ask',
+        permanent: false,
+      },
       {
         source: '/discord',
         destination: 'https://discord.gg/yzaTpQ3tdT',
@@ -114,16 +127,32 @@ const nextConfig = {
       // Retired pages fold into their live successors.
       {
         source: '/thesis',
-        destination: '/explore',
-        permanent: true,
-      },
-      {
-        source: '/baml',
         destination: '/',
         permanent: true,
       },
       {
+        source: '/what-is-baml',
+        destination: '/',
+        permanent: true,
+      },
+      // /baml is written but not published yet (app/(home)/baml). Until it is, it goes to the
+      // homepage, as it did before the page existed. `next dev` leaves the redirect out, so the
+      // page can still be opened and worked on locally. The redirect is temporary so that no
+      // browser remembers it once the page is live.
+      //
+      // To publish the page, remove this entry and add `/baml.md` back to middleware.ts,
+      // lib/markdown-pages.ts and app/api/markdown-page/route.ts.
+      ...(process.env.NODE_ENV === 'development'
+        ? []
+        : [{ source: '/baml', destination: '/', permanent: false }]),
+      {
         source: '/baml-intro',
+        destination: '/',
+        permanent: true,
+      },
+      // /bamlcode and its problem pages, removed.
+      {
+        source: '/bamlcode/:path*',
         destination: '/',
         permanent: true,
       },
@@ -132,10 +161,33 @@ const nextConfig = {
         destination: '/',
         permanent: true,
       },
+      {
+        source: '/atb',
+        destination: '/',
+        permanent: true,
+      },
+      {
+        source: '/explore-legacy',
+        destination: '/',
+        permanent: true,
+      },
     ];
   },
   async rewrites() {
     return [
+      // The AI Engineer Sydney 2026 workshop guide. It is the self-contained build of
+      // BoundaryML/agent-workshop's page/ (`npm run build` there, then copy
+      // dist/workshop.html over public/aiesyd26.html), served outside the site layout.
+      {
+        source: '/aiesyd26',
+        destination: '/aiesyd26.html',
+      },
+      // The workshop's slide deck: plain HTML and JS in public/aiesyd26/. Its relative paths
+      // (slides/, assets/, screenshots/) resolve against /aiesyd26/.
+      {
+        source: '/aiesyd26/deck',
+        destination: '/aiesyd26/deck.html',
+      },
       {
         source: '/relay-JkOu/static/:path*',
         destination: 'https://us-assets.i.posthog.com/static/:path*',
@@ -181,6 +233,7 @@ const nextConfig = {
     ],
   },
   experimental: {
+    webpackMemoryOptimizations: true,
     optimizeCss: false,
     mdxRs: false,
     // Forward browser logs to the terminal for easier debugging

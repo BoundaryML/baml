@@ -30,13 +30,14 @@
 //! absorb, or equate, so a missing fact can only yield "not *necessarily*
 //! equivalent / subtype", never a false claim of equivalence or membership.
 
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-};
+use std::{cell::RefCell, collections::HashSet};
 
+use rustc_hash::FxHashMap;
+
+#[cfg(feature = "salsa")]
+use crate::DeclName;
 use crate::{
-    DeclName, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, MediaKind, Name,
+    DefaultCompilerHead, FunctionParamMode, FunctionParamTy, Head, Interface, Literal, Name,
     ParamTy, Ty, TypeName,
 };
 
@@ -66,11 +67,6 @@ impl WellKnownHead {
             Self::AnyClass => baml_base::lang_item!(Reflect: AnyClass),
         }
     }
-
-    /// The declaration's short name at the root namespace of `reflect`.
-    pub fn name(self) -> &'static str {
-        self.item().name().as_str()
-    }
 }
 
 /// A head that recovers a well-known declaration from its language-fixed
@@ -93,10 +89,12 @@ impl SpelledHead for TypeName {
 /// compiler cannot use `NoFacts` itself (a [`DeclName`] recovers nothing from
 /// its spelling). Deprecated for the same reason `NoFacts` is: each use marks
 /// a boundary awaiting a real fact context.
+#[cfg(feature = "salsa")]
 #[deprecated = "every LangFacts site is a boundary awaiting a real fact context — supply one (compiler: the scope's Facts) instead of comparing fact-free"]
 #[derive(Debug, Clone, Copy)]
 pub struct LangFacts(pub baml_base::LangRoots);
 
+#[cfg(feature = "salsa")]
 #[expect(
     deprecated,
     reason = "naming `LangFacts` to define its own trait impl fires the lint; this is \
@@ -146,6 +144,7 @@ impl TypeContext<DeclName> for LangFacts {
 /// namespace of the installed `reflect` package, or `None` when it is not
 /// installed. Every compiler-side [`TypeContext`] answers
 /// [`well_known`](TypeContext::well_known) through here.
+#[cfg(feature = "salsa")]
 pub fn well_known_decl(lang: baml_base::LangRoots, head: WellKnownHead) -> Option<DeclName> {
     DeclName::of_lang_item(lang, head.item())
 }
@@ -184,7 +183,7 @@ pub(crate) const PROJECTION_REDUCTION_FUEL: u32 = 256;
 
 /// The result of reducing an associated-type projection `(base as I).member`
 /// through [`TypeContext::project`].
-pub enum ProjectionStep<H: Head = DeclName> {
+pub enum ProjectionStep<H: Head = DefaultCompilerHead> {
     /// The projection *is* this type — the impl's binding or the qualifier's pin.
     /// `(int as Foo).Assoc` with `impl Foo for int { type Assoc = string }` reduces
     /// to `string`; the projection is a pure, side-effect-free type-level operator,
@@ -203,7 +202,7 @@ pub enum ProjectionStep<H: Head = DeclName> {
 /// not" or merely "cannot determine") makes the algebra conservative — it will
 /// not collapse, absorb, or equate what it cannot confirm. A missing fact
 /// therefore degrades only to "not necessarily equivalent / subtype".
-pub trait TypeContext<H: Head = DeclName> {
+pub trait TypeContext<H: Head = DefaultCompilerHead> {
     /// The head this context represents the well-known declaration `head` with.
     ///
     /// The algebra never inspects a head's spelling — heads are opaque values it
@@ -382,9 +381,9 @@ pub trait TypeContext<H: Head = DeclName> {
     /// Recursive Types): equality holds across alias renaming
     /// (`type A = int | A[]` ≡ `type B = int | B[]`), finite unfolding depth,
     /// and mutually recursive definitions. The residual divergences from mutual
-    /// subtyping are deliberate: the error-recovery sentinels (`Unknown`/`Error`
-    /// are bidirectionally *compatible* with everything but equivalent only to
-    /// themselves), and fact sets with a mutual `requires` cycle (mutual
+    /// subtyping are deliberate: the error-recovery sentinel (`Error` is
+    /// bidirectionally *compatible* with everything but equivalent only to
+    /// itself), and fact sets with a mutual `requires` cycle (mutual
     /// subtypes as existentials, nominally distinct — rejected in well-formed
     /// programs by the interface `requires`-cycle check).
     fn equivalent(&self, a: &Ty<H>, b: &Ty<H>) -> bool
@@ -752,7 +751,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.contains_mu() || value.contains_mu()
             }
-            NormalTy::Union(members) => members.iter().any(NormalTy::contains_mu),
+            NormalTy::Union(members) | NormalTy::Tuple(members) => {
+                members.iter().any(NormalTy::contains_mu)
+            }
             NormalTy::Class(_, args) => args.iter().any(NormalTy::contains_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::contains_mu)
@@ -777,8 +778,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
-            | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
             | NormalTy::PromptAst
@@ -812,14 +811,13 @@ enum Category {
     Bool,
     Null,
     Uint8Array,
-    Media(MediaKind),
-    RustType,
     Type,
     Resource,
     PromptAst,
     Class,
     List,
     Map,
+    Tuple,
     Enum,
     Function,
     Future,
@@ -838,14 +836,13 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Bool | NormalTy::Literal(Literal::Bool(_)) => Category::Bool,
             NormalTy::Null => Category::Null,
             NormalTy::Uint8Array => Category::Uint8Array,
-            NormalTy::Media(kind) => Category::Media(*kind),
-            NormalTy::RustType => Category::RustType,
             NormalTy::Type => Category::Type,
             NormalTy::Resource => Category::Resource,
             NormalTy::PromptAst => Category::PromptAst,
             NormalTy::Class(..) => Category::Class,
             NormalTy::List(_) => Category::List,
             NormalTy::Map { .. } => Category::Map,
+            NormalTy::Tuple(_) => Category::Tuple,
             NormalTy::Enum(_) | NormalTy::EnumVariant(..) => Category::Enum,
             NormalTy::Function { .. } => Category::Function,
             NormalTy::Future(..) => Category::Future,
@@ -873,8 +870,8 @@ impl<H: Head> NormalTy<H> {
     /// than a placeholder that could still resolve to something else. Only ground
     /// arguments make two generic instantiations *provably* distinct.
     ///
-    /// The non-ground cases are the error-recovery sentinels (`Unknown`, `Error`)
-    /// and the not-yet-resolved variables (a generic `TypeVar`, an unresolved
+    /// The non-ground cases are the error-recovery sentinel (`Error`) and the
+    /// not-yet-resolved variables (a generic `TypeVar`, an unresolved
     /// `AssociatedTypeProjection`, an `OpaqueAlias`) — each could later stand for
     /// the same type as the other side. The `unknown` top type (`Unknown`)
     /// is *not* one of these: it is user-written and fully determined, so
@@ -892,8 +889,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
-            | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
             | NormalTy::PromptAst
@@ -910,7 +905,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.is_ground() && value.is_ground()
             }
-            NormalTy::Union(members) => members.iter().all(NormalTy::is_ground),
+            NormalTy::Union(members) | NormalTy::Tuple(members) => {
+                members.iter().all(NormalTy::is_ground)
+            }
             NormalTy::Class(_, args) | NormalTy::Interface(_, args, _) => {
                 args.iter().all(NormalTy::is_ground)
             }
@@ -990,6 +987,10 @@ impl<H: Head> NormalTy<H> {
                 v1.arg_forces_disjoint(v2) || e1.arg_forces_disjoint(e2)
             }
 
+            (NormalTy::Tuple(xa), NormalTy::Tuple(xb)) => {
+                xa.len() != xb.len() || xa.iter().zip(xb).any(|(x, y)| x.is_disjoint_from(y))
+            }
+
             // Functions are *not* invariant (contravariant args, covariant
             // return/throws), so they are not provably disjoint here.
             (NormalTy::Function { .. }, NormalTy::Function { .. }) => false,
@@ -1056,8 +1057,6 @@ macro_rules! family_head_category {
             $($member)::+::Literal(lit, _) => Category::of_literal(lit),
             $($member)::+::Null => Category::Null,
             $($member)::+::Uint8Array => Category::Uint8Array,
-            $($member)::+::Media(kind) => Category::Media(*kind),
-            $($member)::+::RustType => Category::RustType,
             $($member)::+::Type => Category::Type,
             $($member)::+::Resource => Category::Resource,
             $($member)::+::PromptAst => Category::PromptAst,
@@ -1068,6 +1067,7 @@ macro_rules! family_head_category {
             $($member)::+::Function { .. } => Category::Function,
             $($member)::+::Future(..) => Category::Future,
             $($member)::+::Interface(..)
+            | $($member)::+::Tuple(_)
             | $($member)::+::Union(_)
             | $($member)::+::TypeAlias(_)
             | $($member)::+::TypeVar(_)
@@ -1163,7 +1163,7 @@ impl<H: Head> MuPhase<H> for Canonical {
 /// Ordering (`PartialOrd`/`Ord`) is the canonical sort key for union members; it
 /// has no semantic meaning beyond producing a deterministic canonical form.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-enum NormalTy<H: Head = DeclName, P: MuPhase<H> = Canonical> {
+enum NormalTy<H: Head = DefaultCompilerHead, P: MuPhase<H> = Canonical> {
     // Primitive leaves
     Int,
     Bigint,
@@ -1172,9 +1172,7 @@ enum NormalTy<H: Head = DeclName, P: MuPhase<H> = Canonical> {
     Bool,
     Null,
     Uint8Array,
-    Media(MediaKind),
     // Nominal opaque leaves — each compatible only with itself.
-    RustType,
     Type,
     Resource,
     PromptAst,
@@ -1192,6 +1190,7 @@ enum NormalTy<H: Head = DeclName, P: MuPhase<H> = Canonical> {
         value: Box<NormalTy<H, P>>,
     },
     Union(Vec<NormalTy<H, P>>),
+    Tuple(Vec<NormalTy<H, P>>),
     Function {
         params: Vec<NormalParam<H, P>>,
         ret: Box<NormalTy<H, P>>,
@@ -1316,8 +1315,6 @@ impl<H: Head> NormalTy<H, Named> {
             Ty::Bool => NormalTy::Bool,
             Ty::Null => NormalTy::Null,
             Ty::Uint8Array => NormalTy::Uint8Array,
-            Ty::Media(kind) => NormalTy::Media(*kind),
-            Ty::RustType => NormalTy::RustType,
             Ty::Type => NormalTy::Type,
             Ty::Resource => NormalTy::Resource,
             Ty::PromptAst => NormalTy::PromptAst,
@@ -1356,6 +1353,7 @@ impl<H: Head> NormalTy<H, Named> {
                 value: Box::new(Self::from_ty(value, ctx, expanding, fuel)),
             },
             Ty::Union(members) => NormalTy::Union(Self::from_tys(members, ctx, expanding, fuel)),
+            Ty::Tuple(elements) => NormalTy::Tuple(Self::from_tys(elements, ctx, expanding, fuel)),
             Ty::Function {
                 params,
                 ret,
@@ -1457,7 +1455,9 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Map { key, value } => {
                 key.mentions_rec_var(var) || value.mentions_rec_var(var)
             }
-            NormalTy::Union(members) => members.iter().any(|m| m.mentions_rec_var(var)),
+            NormalTy::Union(members) | NormalTy::Tuple(members) => {
+                members.iter().any(|m| m.mentions_rec_var(var))
+            }
             NormalTy::Function {
                 params,
                 ret,
@@ -1480,8 +1480,6 @@ impl<H: Head> NormalTy<H, Named> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
-            | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
             | NormalTy::PromptAst
@@ -1513,8 +1511,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Bool => Ty::Bool,
             NormalTy::Null => Ty::Null,
             NormalTy::Uint8Array => Ty::Uint8Array,
-            NormalTy::Media(kind) => Ty::Media(*kind),
-            NormalTy::RustType => Ty::RustType,
             NormalTy::Type => Ty::Type,
             NormalTy::Resource => Ty::Resource,
             NormalTy::PromptAst => Ty::PromptAst,
@@ -1543,6 +1539,9 @@ impl<H: Head> NormalTy<H, Named> {
             },
             NormalTy::Union(members) => {
                 Ty::Union(members.iter().map(NormalTy::legacy_render).collect())
+            }
+            NormalTy::Tuple(elements) => {
+                Ty::Tuple(elements.iter().map(NormalTy::legacy_render).collect())
             }
             NormalTy::Function {
                 params,
@@ -1668,6 +1667,12 @@ impl<H: Head> NormalTy<H, Named> {
                     .map(|m| m.resolve_binders(stack, saw_mu))
                     .collect(),
             ),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(
+                elements
+                    .into_iter()
+                    .map(|e| e.resolve_binders(stack, saw_mu))
+                    .collect(),
+            ),
             NormalTy::Function {
                 params,
                 ret,
@@ -1704,8 +1709,6 @@ impl<H: Head> NormalTy<H, Named> {
             NormalTy::Bool => NormalTy::Bool,
             NormalTy::Null => NormalTy::Null,
             NormalTy::Uint8Array => NormalTy::Uint8Array,
-            NormalTy::Media(kind) => NormalTy::Media(kind),
-            NormalTy::RustType => NormalTy::RustType,
             NormalTy::Type => NormalTy::Type,
             NormalTy::Resource => NormalTy::Resource,
             NormalTy::PromptAst => NormalTy::PromptAst,
@@ -1824,7 +1827,36 @@ impl<H: Head> NormalTy<H> {
                     .collect();
                 Self::canonicalize_union(members, ctx, saw_mu, assumptions)
             }
-            leaf => leaf,
+            NormalTy::Tuple(elements) => {
+                let elements: Vec<_> = elements
+                    .into_iter()
+                    .map(|e| e.canonicalize(ctx, saw_mu, assumptions))
+                    .collect();
+                if elements.iter().any(|e| matches!(e, NormalTy::Never)) {
+                    NormalTy::Never
+                } else {
+                    NormalTy::Tuple(elements)
+                }
+            }
+            leaf @ (NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(..)
+            | NormalTy::RecVar(_)
+            | NormalTy::TypeVar(_)
+            | NormalTy::OpaqueAlias(_)
+            | NormalTy::Never
+            | NormalTy::Unknown
+            | NormalTy::Error) => leaf,
         }
     }
 
@@ -1836,9 +1868,9 @@ impl<H: Head> NormalTy<H> {
     /// BAML (type arguments are real instance data), so `T<A>` relates to `T<B>`
     /// only when every `A`/`B` pair is compatible here.
     ///
-    /// Error-recovery sentinels (`Unknown`, `Error`) satisfy this either way via
-    /// [`Self::is_subtype_of`]'s bidirectional escape, so a hole argument still
-    /// matches anything. The `unknown` top type does *not* — it is a real,
+    /// The error-recovery sentinel (`Error`) satisfies this either way via
+    /// [`Self::is_subtype_of`]'s bidirectional escape, so an erroneous argument
+    /// still matches anything. The `unknown` top type does *not* — it is a real,
     /// distinct argument (`Box<unknown>` is not `Box<int>`).
     fn invariant_compatible<C: TypeContext<H>>(
         &self,
@@ -2145,6 +2177,13 @@ impl<H: Head> NormalTy<H> {
                     && v1.invariant_compatible(v2, ctx, assumptions)
             }
 
+            (NormalTy::Tuple(a), NormalTy::Tuple(b)) => {
+                a.len() == b.len()
+                    && a.iter()
+                        .zip(b.iter())
+                        .all(|(x, y)| x.invariant_compatible(y, ctx, assumptions))
+            }
+
             // Future is an invariant container.
             (NormalTy::Future(v1, e1), NormalTy::Future(v2, e2)) => {
                 v1.invariant_compatible(v2, ctx, assumptions)
@@ -2198,8 +2237,6 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Bool => Ty::Bool,
             NormalTy::Null => Ty::Null,
             NormalTy::Uint8Array => Ty::Uint8Array,
-            NormalTy::Media(kind) => Ty::Media(kind),
-            NormalTy::RustType => Ty::RustType,
             NormalTy::Type => Ty::Type,
             NormalTy::Resource => Ty::Resource,
             NormalTy::PromptAst => Ty::PromptAst,
@@ -2224,6 +2261,7 @@ impl<H: Head> NormalTy<H> {
                 value: Box::new(value.into_ty()),
             },
             NormalTy::Union(members) => Ty::Union(Self::into_tys(members)),
+            NormalTy::Tuple(elements) => Ty::Tuple(Self::into_tys(elements)),
             NormalTy::Function {
                 params,
                 ret,
@@ -2456,7 +2494,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.has_unguarded_mu() || value.has_unguarded_mu()
             }
-            NormalTy::Union(members) => members.iter().any(NormalTy::has_unguarded_mu),
+            NormalTy::Union(members) | NormalTy::Tuple(members) => {
+                members.iter().any(NormalTy::has_unguarded_mu)
+            }
             NormalTy::Class(_, args) => args.iter().any(NormalTy::has_unguarded_mu),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(NormalTy::has_unguarded_mu)
@@ -2481,8 +2521,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
-            | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
             | NormalTy::PromptAst
@@ -2617,7 +2655,9 @@ impl<H: Head> NormalTy<H> {
             NormalTy::Map { key, value } | NormalTy::Future(key, value) => {
                 key.has_free_rec_var(depth) || value.has_free_rec_var(depth)
             }
-            NormalTy::Union(members) => members.iter().any(|m| m.has_free_rec_var(depth)),
+            NormalTy::Union(members) | NormalTy::Tuple(members) => {
+                members.iter().any(|m| m.has_free_rec_var(depth))
+            }
             NormalTy::Class(_, args) => args.iter().any(|a| a.has_free_rec_var(depth)),
             NormalTy::Interface(_, args, bindings) => {
                 args.iter().any(|a| a.has_free_rec_var(depth))
@@ -2642,8 +2682,6 @@ impl<H: Head> NormalTy<H> {
             | NormalTy::Bool
             | NormalTy::Null
             | NormalTy::Uint8Array
-            | NormalTy::Media(_)
-            | NormalTy::RustType
             | NormalTy::Type
             | NormalTy::Resource
             | NormalTy::PromptAst
@@ -2696,6 +2734,12 @@ impl<H: Head> NormalTy<H> {
                     .map(|m| m.replace_rec_var(depth, replacement))
                     .collect(),
             ),
+            NormalTy::Tuple(elements) => NormalTy::Tuple(
+                elements
+                    .iter()
+                    .map(|e| e.replace_rec_var(depth, replacement))
+                    .collect(),
+            ),
             NormalTy::Function {
                 params,
                 ret,
@@ -2726,7 +2770,25 @@ impl<H: Head> NormalTy<H> {
                 member: member.clone(),
             },
             // Leaves and non-matching indices are untouched.
-            _ => self.clone(),
+            NormalTy::RecVar(_)
+            | NormalTy::Int
+            | NormalTy::Bigint
+            | NormalTy::Float
+            | NormalTy::String
+            | NormalTy::Bool
+            | NormalTy::Null
+            | NormalTy::Uint8Array
+            | NormalTy::Type
+            | NormalTy::Resource
+            | NormalTy::PromptAst
+            | NormalTy::Literal(_)
+            | NormalTy::Enum(_)
+            | NormalTy::EnumVariant(..)
+            | NormalTy::TypeVar(_)
+            | NormalTy::OpaqueAlias(_)
+            | NormalTy::Never
+            | NormalTy::Unknown
+            | NormalTy::Error => self.clone(),
         }
     }
 }
@@ -2776,7 +2838,7 @@ impl<H: Head> NormalParam<H> {
 
 mod mu;
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests;
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -2794,7 +2856,7 @@ mod tests;
 
 use crate::interned;
 
-/// Memoizes canonical forms for a sequence of interned relations evaluated
+/// Memoizes canonical forms and normalized spellings for interned types evaluated
 /// under one immutable [`TypeContext`]. The cache deliberately takes the
 /// context at each call rather than owning it; callers are responsible for
 /// keeping one cache scoped to one fact set (compiler inference uses one per
@@ -2802,18 +2864,61 @@ use crate::interned;
 /// their meaning is table-relative rather than a property of the handle alone.
 #[derive(Default)]
 pub struct InternedCanonicalCache {
-    canonical: RefCell<HashMap<interned::ClosedTy, NormalTy>>,
+    resolved: RefCell<FxHashMap<interned::ClosedTy, ResolvedTy>>,
+}
+
+#[derive(Default)]
+struct ResolvedTy {
+    canonical: Option<NormalTy>,
+    normalized: Option<interned::ClosedTy>,
 }
 
 impl InternedCanonicalCache {
+    fn get_canonical(&self, ty: &interned::ClosedTy) -> Option<NormalTy> {
+        self.resolved.borrow().get(ty)?.canonical.clone()
+    }
+
+    fn set_canonical(&self, ty: &interned::ClosedTy, canonical: NormalTy) {
+        self.resolved
+            .borrow_mut()
+            .entry(ty.clone())
+            .or_default()
+            .canonical = Some(canonical);
+    }
+
+    fn get_normalized(&self, ty: &interned::ClosedTy) -> Option<interned::ClosedTy> {
+        self.resolved.borrow().get(ty)?.normalized.clone()
+    }
+
+    fn set_normalized(&self, ty: &interned::ClosedTy, normalized: interned::ClosedTy) {
+        self.resolved
+            .borrow_mut()
+            .entry(ty.clone())
+            .or_default()
+            .normalized = Some(normalized);
+    }
+
+    /// The cached structural spelling of [`normalize_interned`], including
+    /// its root-unfold-once rendering of recursive aliases.
+    pub fn normalize<C: TypeContext>(
+        &self,
+        ty: &interned::ClosedTy,
+        ctx: &C,
+    ) -> interned::ClosedTy {
+        if let Some(normalized) = self.get_normalized(ty) {
+            return normalized;
+        }
+        let normalized = normalize_interned(ty, ctx);
+        self.set_normalized(ty, normalized.clone());
+        normalized
+    }
+
     fn canonical<C: TypeContext>(&self, ty: &interned::ClosedTy, ctx: &C) -> NormalTy {
-        if let Some(canonical) = self.canonical.borrow().get(ty) {
-            return canonical.clone();
+        if let Some(canonical) = self.get_canonical(ty) {
+            return canonical;
         }
         let canonical = NormalTy::canonical_interned(ty, ctx);
-        self.canonical
-            .borrow_mut()
-            .insert(ty.clone(), canonical.clone());
+        self.set_canonical(ty, canonical.clone());
         canonical
     }
 
@@ -2903,8 +3008,6 @@ impl NormalTy {
             NormalTy::Bool => K::Bool,
             NormalTy::Null => K::Null,
             NormalTy::Uint8Array => K::Uint8Array,
-            NormalTy::Media(kind) => K::Media(kind),
-            NormalTy::RustType => K::RustType,
             NormalTy::Type => K::Type,
             NormalTy::Resource => K::Resource,
             NormalTy::PromptAst => K::PromptAst,
@@ -2929,6 +3032,7 @@ impl NormalTy {
                 value: value.into_interned(),
             },
             NormalTy::Union(members) => K::Union(Self::into_interned_all(members)),
+            NormalTy::Tuple(elements) => K::Tuple(Self::into_interned_all(elements)),
             NormalTy::Function {
                 params,
                 ret,
@@ -3009,17 +3113,15 @@ impl NormalTy {
 /// The interned representation is headed by the compiler's head by construction
 /// (`interned::InferTy::Class(DeclName, ..)`), so this whole ingestion path is
 /// fixed at `H = DeclName`; only the μ-phase varies.
-impl NormalTy<DeclName, Named> {
-    /// [`NormalTy::from_ty`], mirrored over `interned::InferTy`. The one
-    /// naming trap: the interned `Unknown` is the TOP type (the plain enum's
-    /// `Unknown`); TIR's `Unknown` recovery sentinel is
-    /// unrepresentable in the interned form by design.
+impl NormalTy<DefaultCompilerHead, Named> {
+    /// [`NormalTy::from_ty`], mirrored over `interned::InferTy`; the interned
+    /// `Unknown` is the top type, as the plain enum's is.
     fn from_interned<C: TypeContext>(
         ty: &interned::Ty,
         ctx: &C,
-        expanding: &mut HashSet<DeclName>,
+        expanding: &mut HashSet<DefaultCompilerHead>,
         fuel: u32,
-    ) -> NormalTy<DeclName, Named> {
+    ) -> NormalTy<DefaultCompilerHead, Named> {
         use interned::InferTy as K;
         match ty.kind() {
             K::Int => NormalTy::Int,
@@ -3029,8 +3131,6 @@ impl NormalTy<DeclName, Named> {
             K::Bool => NormalTy::Bool,
             K::Null => NormalTy::Null,
             K::Uint8Array => NormalTy::Uint8Array,
-            K::Media(kind) => NormalTy::Media(*kind),
-            K::RustType => NormalTy::RustType,
             K::Type => NormalTy::Type,
             K::Resource => NormalTy::Resource,
             K::PromptAst => NormalTy::PromptAst,
@@ -3072,6 +3172,9 @@ impl NormalTy<DeclName, Named> {
             },
             K::Union(members) => {
                 NormalTy::Union(Self::from_interned_all(members, ctx, expanding, fuel))
+            }
+            K::Tuple(elements) => {
+                NormalTy::Tuple(Self::from_interned_all(elements, ctx, expanding, fuel))
             }
             K::Function {
                 params,
@@ -3175,9 +3278,9 @@ impl NormalTy<DeclName, Named> {
     fn from_interned_all<C: TypeContext>(
         tys: &[interned::Ty],
         ctx: &C,
-        expanding: &mut HashSet<DeclName>,
+        expanding: &mut HashSet<DefaultCompilerHead>,
         fuel: u32,
-    ) -> Vec<NormalTy<DeclName, Named>> {
+    ) -> Vec<NormalTy<DefaultCompilerHead, Named>> {
         tys.iter()
             .map(|ty| Self::from_interned(ty, ctx, expanding, fuel))
             .collect()

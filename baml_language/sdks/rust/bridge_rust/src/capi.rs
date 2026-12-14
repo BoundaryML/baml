@@ -11,7 +11,7 @@ use std::ffi::{c_char, c_void};
 
 use crate::{
     SdkError,
-    loader::{self, LoaderError, log},
+    loader::{self, LoaderError},
 };
 
 /// The engine's result-delivery callback. `content` is borrowed only for
@@ -25,9 +25,9 @@ pub(crate) type CallbackFn = extern "C" fn(call_id: u32, content: *const c_char,
 pub(crate) type HostDispatchFn =
     extern "C" fn(host_value_key: u64, call_id: u32, args: *const u8, length: usize);
 
-/// The engine's host-value release callback: the engine dropped its last
-/// reference to a host-owned value.
-pub(crate) type HostReleaseFn = extern "C" fn(host_value_key: u64);
+/// The engine's host-value release callback: the engine gives back `count`
+/// of the references it holds to the host value `host_value_key`.
+pub(crate) type HostReleaseFn = extern "C" fn(host_value_key: u64, count: u64);
 pub(crate) type HostDispatchV2 = extern "C" fn(*const u8, usize);
 pub(crate) type HostCancelFn = extern "C" fn(u32);
 
@@ -57,6 +57,12 @@ pub(crate) struct Api {
     pub(crate) handle_clone: unsafe extern "C" fn(u64, *mut u64) -> u32,
     pub(crate) handle_release: unsafe extern "C" fn(u64) -> u32,
     pub(crate) free_buffer: unsafe extern "C" fn(Buffer),
+    /// Finalize the host's BAML lifetime: waits for in-flight calls and
+    /// spawned work, finishes telemetry delivery and releases the
+    /// process-wide runtime. Blocks the calling thread (the engine runs the
+    /// work on a fresh thread). Returns a status buffer like
+    /// `initialize_runtime_from_blob`.
+    pub(crate) shutdown_runtime: unsafe extern "C" fn() -> Buffer,
     pub(crate) register_host_dispatch_v2: unsafe extern "C" fn(HostDispatchV2),
     pub(crate) register_host_cancel_callback: unsafe extern "C" fn(HostCancelFn),
     pub(crate) trace_selection: unsafe extern "C" fn(u64, u64, *mut Buffer, *mut u64) -> u32,
@@ -64,11 +70,11 @@ pub(crate) struct Api {
     pub(crate) invocation_clock_ns: unsafe extern "C" fn(u64, *mut u64) -> u32,
     pub(crate) release_function_call: unsafe extern "C" fn(u64) -> i32,
     pub(crate) register_host_release_callback: unsafe extern "C" fn(HostReleaseFn),
-    /// Complete one outstanding BAML→host call. `is_error` is 0 or 1;
-    /// `content` is a protobuf `InboundValue`, borrowed only for the call.
-    /// An empty (`length == 0`) error payload is the bridge-failure signal:
-    /// the engine surfaces it as an SDK panic instead of a catchable throw.
-    pub(crate) complete_host_call: unsafe extern "C" fn(u32, i32, *const c_char, usize),
+    /// Complete one outstanding BAML→host call. `content` is a protobuf
+    /// `HostCallCompletion`, borrowed only for the call: the callable's result
+    /// or thrown value encoded against its declared types, an exception of the
+    /// host's own, a broken contract, or a bridge failure.
+    pub(crate) complete_host_call: unsafe extern "C" fn(u32, *const c_char, usize),
 }
 
 impl Api {
@@ -111,10 +117,23 @@ pub(crate) fn engine_loaded() -> bool {
     LOADED.get().is_some()
 }
 
-/// The process-wide API table, loading the engine on first use.
+/// The process-wide API table if the engine is already loaded; never loads
+/// it.
+pub(crate) fn loaded_api() -> Option<&'static Api> {
+    LOADED.get().and_then(|loaded| loaded.as_ref().ok())
+}
+
+/// The process-wide API table, loading the engine on first use (which also
+/// registers the runtime's shutdown for process exit).
 pub(crate) fn api() -> Result<&'static Api, SdkError> {
     LOADED
-        .get_or_init(load)
+        .get_or_init(|| {
+            let loaded = load();
+            if loaded.is_ok() {
+                crate::runtime::shutdown_at_exit();
+            }
+            loaded
+        })
         .as_ref()
         .map_err(|e| SdkError::new(e.to_string()))
 }
@@ -157,7 +176,7 @@ struct BamlApiV1 {
     cancel_function_call: Option<unsafe extern "C" fn(u64) -> i32>,
     register_host_dispatch_callback: Option<unsafe extern "C" fn(HostDispatchFn)>,
     register_host_release_callback: Option<unsafe extern "C" fn(HostReleaseFn)>,
-    complete_host_call: Option<unsafe extern "C" fn(u32, i32, *const c_char, usize)>,
+    complete_host_call: Option<unsafe extern "C" fn(u32, *const c_char, usize)>,
     handle_clone: Option<unsafe extern "C" fn(u64, *mut u64) -> u32>,
     handle_release: Option<unsafe extern "C" fn(u64) -> u32>,
     media_from_url:
@@ -210,7 +229,7 @@ struct BamlBridgeInfoV1 {
 
 fn load_inner(env: &loader::LoaderEnv) -> Result<Api, LoaderError> {
     let path = loader::resolve_library_path(env)?;
-    log::debug(&format!("Loading BAML library from {}", path.display()));
+    log::debug!("Loading BAML library from {}", path.display());
 
     // SAFETY: loading a shared library runs its initializers; the
     // resolved file is the engine artifact this loader exists to load.
@@ -255,10 +274,10 @@ fn load_inner(env: &loader::LoaderEnv) -> Result<Api, LoaderError> {
     // contract returns a process-lifetime table.
     #[expect(unsafe_code)]
     let table = unsafe { &*table_ptr };
-    if table.abi_version != 4 || table.struct_size < std::mem::size_of::<BamlApiV1>() {
+    if table.abi_version != 6 || table.struct_size < std::mem::size_of::<BamlApiV1>() {
         return Err(LoaderError::LoadLibrary(format!(
             "{} exposes an incompatible BAML C API (abi_version {}, {} bytes; \
-             baml_bridge needs ABI revision 4 with at least {} bytes)",
+             baml_bridge needs ABI revision 6 with at least {} bytes)",
             path.display(),
             table.abi_version,
             table.struct_size,
@@ -315,7 +334,7 @@ fn load_inner(env: &loader::LoaderEnv) -> Result<Api, LoaderError> {
         "register_unhandled_spawn_error_callback",
         &path,
     )?;
-    required_slot(table.shutdown_runtime, "shutdown_runtime", &path)?;
+    let shutdown_runtime = required_slot(table.shutdown_runtime, "shutdown_runtime", &path)?;
 
     required_slot(
         table.invocation_protocol_version,
@@ -352,6 +371,7 @@ fn load_inner(env: &loader::LoaderEnv) -> Result<Api, LoaderError> {
         handle_clone,
         handle_release,
         free_buffer,
+        shutdown_runtime,
         register_host_dispatch_v2,
         register_host_cancel_callback,
         trace_selection,
@@ -398,8 +418,7 @@ fn load_inner(env: &loader::LoaderEnv) -> Result<Api, LoaderError> {
     api.take_status(registration)
         .map_err(LoaderError::VersionMismatch)?;
 
-    log::info(&format!("BAML (v{loaded_version}) loaded"));
-    log::debug(&format!("Library path: {}", path.display()));
+    log::debug!("Loaded BAML v{loaded_version} from {}", path.display());
 
     // The Api table's fn pointers point into the mapped library; keep it
     // mapped for the process lifetime.

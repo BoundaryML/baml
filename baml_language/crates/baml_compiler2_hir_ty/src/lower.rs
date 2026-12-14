@@ -15,12 +15,9 @@
 //! for `T | null`; enum variants read as literal types via the
 //! path-resolution fallback; generic arity is enforced by truncate/pad-with-
 //! `Error`; `baml.future.Future<V, E>` lowers to the dedicated `Future`
-//! kind. Diagnostics are not emitted yet (S17); every failure lowers to the
-//! `Error` sentinel.
-//!
-//! Not yet mirrored (later slices): free-impl method frames (their
-//! bodies as inference roots), map-key validation and other diagnostics
-//! (S17).
+//! kind. Every failure lowers to the `Error` sentinel and records its
+//! diagnostic in the context's sink; a sink-less lowering re-reads only
+//! what a checked world already reported on.
 
 use baml_base::LangRoots;
 use baml_compiler2_hir::{
@@ -96,6 +93,10 @@ pub enum NoInferReason {
     /// An `extends` bound of a `let type T extends I = …` binding: the
     /// statement checks it at run time, from the written type alone.
     TypeBinding,
+    /// The subject of an associated-type projection (`(Box<_> as I).Item`):
+    /// which interface declares the member is decided from the subject, so
+    /// the subject cannot be left for inference.
+    ProjectionBase,
 }
 
 /// Whether the types a [`LowerCtx`] lowers may contain an inference hole.
@@ -352,29 +353,8 @@ impl<'db> LowerCtx<'db> {
         ty
     }
 
-    /// Lower one body-owned type through a lexical rigid-parameter overlay.
-    /// The declaration frame on this context remains immutable and reusable;
-    /// diagnostics produced by the short-lived fork are merged back into this
-    /// context's sink.
-    pub fn lower_type_ref_with_overlay(
-        &self,
-        store: &TypeRefStore,
-        id: TypeRefId,
-        position: TypePosition,
-        overlay: &[ParamTy],
-    ) -> LoweringTy {
-        if overlay.is_empty() {
-            return self.lower_type_ref_at(store, id, position);
-        }
-        let fork = self.fork_with_overlay(overlay);
-        let ty = fork.lower_type_ref_at(store, id, position);
-        self.merge_fork_diagnostics(&fork);
-        ty
-    }
-
-    /// Diagnostic-producing counterpart to
-    /// [`Self::lower_type_ref_with_overlay`]. The returned diagnostics are
-    /// scoped to `store` and this call only.
+    /// Lower a type ref through the overlay and report its diagnostics. The
+    /// returned diagnostics are scoped to `store` and this call only.
     pub fn lower_type_ref_with_overlay_and_diagnostics(
         &self,
         store: &TypeRefStore,
@@ -458,22 +438,26 @@ impl<'db> LowerCtx<'db> {
             TypeRefKind::Null => LoweringTy::null(),
             TypeRefKind::Never => LoweringTy::never(),
             TypeRefKind::Uint8Array => LoweringTy::Uint8Array,
-            TypeRefKind::Media { kind } => LoweringTy::Media(*kind),
             TypeRefKind::Unknown => LoweringTy::Unknown,
             TypeRefKind::Type => LoweringTy::Type,
-            TypeRefKind::Rust => LoweringTy::RustType,
             TypeRefKind::Optional { inner } => {
                 LoweringTy::optional(self.lower_type_ref(store, *inner))
             }
             TypeRefKind::List { inner } => LoweringTy::list(self.lower_type_ref(store, *inner)),
             TypeRefKind::Map { key, value } => LoweringTy::Map {
-                key: Box::new(self.checked_map_key(self.lower_type_ref(store, *key))),
+                key: Box::new(self.lower_type_ref(store, *key)),
                 value: Box::new(self.lower_type_ref(store, *value)),
             },
             TypeRefKind::Union { variants } => LoweringTy::union(
                 variants
                     .iter()
                     .map(|variant| self.lower_type_ref(store, *variant)),
+            ),
+            TypeRefKind::Tuple { elements } => LoweringTy::Tuple(
+                elements
+                    .iter()
+                    .map(|element| self.lower_type_ref(store, *element))
+                    .collect(),
             ),
             TypeRefKind::Literal { value } => {
                 LoweringTy::Literal(value.clone(), Freshness::Regular)
@@ -584,14 +568,10 @@ impl<'db> LowerCtx<'db> {
                         self.record_type_errors(lowered.diagnostics);
                         lowered.ty.as_lowering_ty().clone()
                     }
-                    // BUG: a hole-based projection (`(Box<_> as I).Item` in a
-                    // `let` annotation) errors silently — matching the
-                    // pre-split `Determination::InvalidBase` path, which also
-                    // pushed no diagnostic. The unsolved-inference diagnostics
-                    // thread owes this case a real error; today the only
-                    // hole-position diagnostics are the signature/expression
-                    // rejections.
-                    _ => LoweringTy::error(),
+                    _ => {
+                        self.record_no_infer(NoInferReason::ProjectionBase);
+                        LoweringTy::error()
+                    }
                 }
             }
             // `_` lowers to the hole node WHERE THE POSITION CAN FILL IT
@@ -609,9 +589,8 @@ impl<'db> LowerCtx<'db> {
                     LoweringTy::error()
                 }
             },
-            // `Missing` is an omitted annotation (a signature must be
-            // explicit; the diagnostic arrives with S17), `Error` was
-            // already diagnosed at parse time.
+            // `Missing` is an omitted annotation and `Error` an unparsable
+            // one: the parse reported both.
             TypeRefKind::Error | TypeRefKind::Missing => LoweringTy::error(),
         }
     }
@@ -680,7 +659,7 @@ impl<'db> LowerCtx<'db> {
 
     /// The interface a bare projection (`T.Output`) resolves through: for
     /// a type-var base, the UNIQUE bound in its conjunction whose
-    /// interface declares `member` (0 or ambiguity is Error - S17's
+    /// interface declares `member` (none, or several, is `Error` with its
     /// diagnostic); for an interface-existential base, itself.
     fn projection_interface_for(
         &self,
@@ -772,26 +751,6 @@ impl<'db> LowerCtx<'db> {
         }
     }
 
-    /// Inference holes are checked after solving; written keys must prove
-    /// `Hash` through their structural implementation or the enclosing bounds.
-    fn checked_map_key(&self, key: LoweringTy) -> LoweringTy {
-        if self.diags.is_none() || key.contains_hole() || key.contains_error() {
-            return key;
-        }
-        let facts = crate::facts::Facts::with_bounds(self.db, self.plain_bounds_env());
-        if !crate::interfaces::map_key_is_hashable(self.db, &facts, &reject_holes(&key)) {
-            if let (Some(diags), Some(type_ref)) = (&self.diags, self.current_ref.get()) {
-                diags.borrow_mut().push(LoweringDiag {
-                    type_ref,
-                    kind: LoweringDiagKind::InvalidMapKey {
-                        key: reject_holes(&key),
-                    },
-                });
-            }
-        }
-        key
-    }
-
     // -- Path resolution -------------------------------------------------------
 
     /// Lowers a resolved (or fallback-resolved) type path. Mirrors TIR's
@@ -850,9 +809,9 @@ impl<'db> LowerCtx<'db> {
                     continue;
                 }
                 // A chained projection over a hole-carrying prefix cannot
-                // determine; poison silently (same contract as the inner
-                // projection arm).
+                // determine (same contract as the inner projection arm).
                 let Ok(ty_plain) = baml_type::Ty::try_from(&ty) else {
+                    self.record_no_infer(NoInferReason::ProjectionBase);
                     return LoweringTy::error();
                 };
                 let lowered = crate::interfaces::lower_projection(
@@ -965,6 +924,7 @@ impl<'db> LowerCtx<'db> {
                         continue;
                     }
                     let Ok(ty_plain) = baml_type::Ty::try_from(&ty) else {
+                        self.record_no_infer(NoInferReason::ProjectionBase);
                         return LoweringTy::error();
                     };
                     let lowered = crate::interfaces::lower_projection(
@@ -1151,18 +1111,7 @@ impl<'db> LowerCtx<'db> {
                 self.record_arity(short, args.len(), data.generic_params.len());
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
-                let ty =
-                    class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args);
-                // The `baml.Map<K, V>` spelling bridges to the structural
-                // map (B-1080), so it gets the same key validation as the
-                // `map<k, v>` syntax.
-                if let LoweringTy::Map { key, value } = ty {
-                    return LoweringTy::Map {
-                        key: Box::new(self.checked_map_key(*key)),
-                        value,
-                    };
-                }
-                ty
+                class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
             Definition::Interface(interface_loc) => {
                 let data = baml_compiler2_hir::item_data::interface_data(self.db, interface_loc);
@@ -1307,18 +1256,7 @@ impl<'db> LowerCtx<'db> {
                 // `baml.future.Future`) are a property of the SPELLING, so a
                 // mounted `baml` must lower it identically to a source-visible
                 // one.
-                let ty =
-                    class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args);
-                // The `baml.Map<K, V>` spelling bridges to the structural
-                // map, so it gets the same key validation as the
-                // `map<k, v>` syntax.
-                if let LoweringTy::Map { key, value } = ty {
-                    return LoweringTy::Map {
-                        key: Box::new(self.checked_map_key(*key)),
-                        value,
-                    };
-                }
-                ty
+                class_lowering_ty(baml_compiler2_hir::package::lang_roots(self.db), qtn, args)
             }
             ExportedType::Enum { qtn, .. } => {
                 self.record_arity(short, args.len(), 0);
@@ -1560,10 +1498,8 @@ impl<'db> LowerCtx<'db> {
     /// in the current namespace, or a fully qualified path read from `head`.
     /// TIR's value-path ladder, mirrored, with ONE answer per lane: a
     /// source-served package's definition, or a served package's exported
-    /// function by its identity. A served dependency answers from its
-    /// interface ONLY — it has no files (`definition_of`) — which is also
-    /// why a served package's non-function value resolves to nothing: the
-    /// interface exports functions and types.
+    /// function or top-level binding by its identity. A served dependency
+    /// answers from its interface ONLY — it has no files (`definition_of`).
     pub fn resolve_value(
         &self,
         head: PathHead,
@@ -1578,6 +1514,11 @@ impl<'db> LowerCtx<'db> {
                     crate::extern_loc::mounted_function_named(self.db, package, namespace, item)
                 {
                     return Some(ResolvedValue::External(function));
+                }
+                if let Some(binding) =
+                    crate::extern_loc::mounted_let_named(self.db, package, namespace, item)
+                {
+                    return Some(ResolvedValue::ExternalLet(binding));
                 }
             } else if let Some(def) = self.source_items(package).lookup_value(namespace, item) {
                 return Some(ResolvedValue::Source(def));
@@ -1661,8 +1602,35 @@ pub fn substitute_params(ty: &baml_type::interned::Ty, args: &[baml_type::intern
     )
 }
 
-/// Generic-arity recovery without diagnostics (S17): extras truncated,
-/// missing padded with `Error`.
+/// [`substitute_params`] for one arm of a union `Self`. `args` binds `Self`
+/// (slot 0) to the union and `arm_args` binds it to the arm. A bare `Self`
+/// is the union, but an associated-type projection is taken over the arm:
+/// the value's own impl binds it, and the arms of one union can bind it
+/// differently.
+pub(crate) fn substitute_params_through_arm(
+    ty: &baml_type::interned::Ty,
+    args: &[baml_type::interned::Ty],
+    arm_args: &[baml_type::interned::Ty],
+) -> Ty {
+    use baml_type::interned::TypeFlags;
+    if !ty.flags().contains(TypeFlags::HAS_TYPEVAR) {
+        return ty.clone();
+    }
+    match ty.kind() {
+        InferTy::AssociatedTypeProjection { .. } => substitute_params(ty, arm_args),
+        InferTy::TypeVar(param) if args.get(param.index() as usize).is_some() => {
+            args[param.index() as usize].clone()
+        }
+        kind => Ty::intern(
+            kind.map_children(|child| substitute_params_through_arm(child, args, arm_args)),
+        ),
+    }
+}
+
+/// Generic-arity recovery: extras truncated, missing padded with
+/// `Error`. The arity report is `record_arity`'s, made before this runs;
+/// a sink-less re-lowering (MIR, emit) only sees signatures the checked
+/// world already reported on.
 fn enforce_arity(args: &mut Vec<LoweringTy>, expected: usize) {
     args.truncate(expected);
     while args.len() < expected {
@@ -1759,8 +1727,15 @@ pub fn class_lowering_ty(lang: LangRoots, qtn: DeclName, mut args: Vec<LoweringT
             LoweringTy::from(&baml_type::Ty::from_primitive(primitive))
         }
         Some(AliasTarget::Type) => LoweringTy::Type,
-        // Json expands through the alias resolver; intrinsics have no class.
-        Some(AliasTarget::Json | AliasTarget::Void | AliasTarget::Never | AliasTarget::Unknown)
+        // Json expands through the alias resolver; intrinsics have no class;
+        // a media class is a class.
+        Some(
+            AliasTarget::Media(_)
+            | AliasTarget::Json
+            | AliasTarget::Void
+            | AliasTarget::Never
+            | AliasTarget::Unknown,
+        )
         | None => LoweringTy::Class(qtn, args.into()),
     }
 }
@@ -1884,92 +1859,72 @@ pub fn interface_declared_params<'db>(
     interface_frame(db, interface)[1..=data.generic_params.len()].to_vec()
 }
 
-/// The root generic frame for an impl block: the enclosing class's frame
-/// for an in-class `implements`, the block's own declared generics for a
-/// free `implements ... for T`.
+/// The root generic frame for an impl block: its declared generics (an
+/// in-body block carries its class's).
 pub fn impl_frame<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> Vec<ParamTy> {
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
-    match &data.subject {
-        baml_compiler2_hir::item_data::ImplSubjectData::InClass { class, .. } => {
-            class_generic_frame(db, *class)
-        }
-        baml_compiler2_hir::item_data::ImplSubjectData::Free { generics, .. } => {
-            let mut frame = Vec::new();
-            ParamTy::extend_frame(
-                &mut frame,
-                &generics
-                    .iter()
-                    .map(|param| param.name.clone())
-                    .collect::<Vec<_>>(),
-            );
-            frame
-        }
-    }
+    let mut frame = Vec::new();
+    ParamTy::extend_frame(
+        &mut frame,
+        &data
+            .generics
+            .iter()
+            .map(|param| param.name.clone())
+            .collect::<Vec<_>>(),
+    );
+    frame
 }
 
-/// The type an impl block is FOR — what `Self` denotes inside it: the
-/// enclosing class's self type for an in-body block, the lowered for-target
-/// for a free one. Together with [`impl_frame`] and [`impl_generic_bounds`]
-/// this is the UNIFORM impl surface: the in-body-vs-free distinction is
-/// HIR's business, and downstream consumers (emit's rule baking, MIR's
-/// display names) see only the type.
+/// The type an impl block is FOR — what `Self` denotes inside it: the lowered
+/// for-target (an in-body block's is its class applied to the class's
+/// generics). Together with [`impl_frame`] and [`impl_generic_bounds`] this
+/// is the UNIFORM impl surface downstream consumers (emit's rule baking,
+/// MIR's display names) see.
 pub fn impl_self_ty<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> baml_type::Ty {
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
-    match &data.subject {
-        baml_compiler2_hir::item_data::ImplSubjectData::InClass { class, .. } => {
-            class_self_ty(db, *class)
-        }
-        baml_compiler2_hir::item_data::ImplSubjectData::Free { for_target, .. } => reject_holes(
-            &lower_ctx_for_file(db, block.file(db))
-                .with_frame(impl_frame(db, block))
-                .with_bounds(impl_generic_bounds(db, block))
-                .lower_type_ref(&data.type_refs, *for_target),
-        ),
-    }
+    reject_holes(
+        &lower_ctx_for_file(db, block.file(db))
+            .with_frame(impl_frame(db, block))
+            .with_bounds(impl_generic_bounds(db, block))
+            .lower_type_ref(&data.type_refs, data.for_target),
+    )
 }
 
-/// A free impl block's declared generic bounds (`implements<T extends I>
-/// ... for T`), conjunctive per param - the impl-scope param env. In-class
-/// impls carry the CLASS's bounds instead (`class_generic_bounds`).
+/// An impl block's declared generic bounds (`implements<T extends I> ... for
+/// T`), conjunctive per param — the impl-scope param env.
 pub fn impl_generic_bounds<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: baml_compiler2_hir::loc::ImplLoc<'db>,
 ) -> FxHashMap<ParamTy, Vec<baml_type::Interface>> {
     let data = baml_compiler2_hir::item_data::impl_block_data(db, block);
-    match &data.subject {
-        baml_compiler2_hir::item_data::ImplSubjectData::InClass { class, .. } => {
-            class_generic_bounds(db, *class)
-        }
-        baml_compiler2_hir::item_data::ImplSubjectData::Free { generics, .. } => {
-            let frame = impl_frame(db, block);
-            let ctx = lower_ctx_for_file(db, block.file(db)).with_frame(frame.clone());
-            let mut out = FxHashMap::default();
-            for (param, param_data) in frame.iter().zip(generics.iter()) {
-                let bounds: Vec<_> = param_data
-                    .bounds
-                    .iter()
-                    .filter_map(|&type_ref| {
-                        reject_holes(&ctx.lower_type_ref_at(
-                            &data.type_refs,
-                            type_ref,
-                            TypePosition::ConstraintHead,
-                        ))
-                        .as_interface()
-                    })
-                    .collect();
-                if !bounds.is_empty() {
-                    out.insert(param.clone(), bounds);
-                }
-            }
-            out
+    let generics = &data.generics;
+    let frame = impl_frame(db, block);
+    let ctx = lower_ctx_for_file(db, block.file(db)).with_frame(frame.clone());
+    let mut out = FxHashMap::default();
+    for (param, param_data) in frame.iter().zip(generics.iter()) {
+        let bounds: Vec<_> = param_data
+            .bounds
+            .iter()
+            .filter_map(|&type_ref| {
+                reject_holes(&ctx.lower_type_ref_at(
+                    &data.type_refs,
+                    type_ref,
+                    TypePosition::ConstraintHead,
+                ))
+                .as_interface()
+            })
+            .collect();
+        if !bounds.is_empty() {
+            out.insert(param.clone(), bounds);
         }
     }
+    out
 }
 
 /// The qualified name of a definition as its own file's package and
@@ -2064,7 +2019,7 @@ pub struct SignatureParam {
 /// hole node uniformly; this is the signature-side policy fold that rejects
 /// survivors, producing the FINALIZED type (the inference side instead
 /// instantiates holes as fresh vars). Every hole becomes the `Error`
-/// sentinel — its rejection diagnostic is the position's own (S17 / E0147),
+/// sentinel — its rejection diagnostic is the position's own (E0147),
 /// not this fold's — with the closed spine around it preserved.
 pub fn reject_holes(ty: &LoweringTy) -> baml_type::Ty {
     baml_type::Ty::try_from(ty).unwrap_or_else(|_| fill_holes_as_errors(ty))
@@ -2086,6 +2041,7 @@ fn fill_holes_as_errors(ty: &LoweringTy) -> baml_type::Ty {
             value: Box::new(fill_holes_as_errors(value)),
         },
         LoweringTy::Union(members) => baml_type::Ty::Union(fill_all(members)),
+        LoweringTy::Tuple(elements) => baml_type::Ty::Tuple(fill_all(elements)),
         LoweringTy::Class(name, args) => baml_type::Ty::Class(name.clone(), fill_all(args)),
         LoweringTy::Interface(name, args, assoc) => baml_type::Ty::Interface(
             name.clone(),
@@ -2208,39 +2164,26 @@ pub fn function_generic_bounds<'db>(
         Some(MethodOwner::Impl(impl_loc)) => {
             // The owner prefix's declared bounds, conjunctive per param,
             // keyed by the frame-prefix identities this function's frame
-            // starts with: the block's own generics for a free impl
-            // (`implements<T extends I> ...`), the enclosing CLASS's
-            // generics for an in-class block (`impl_frame` is the class
-            // frame there, so the identities coincide).
+            // starts with: the block's declared generics (an in-body block
+            // carries its class's).
             let impl_data = baml_compiler2_hir::item_data::impl_block_data(db, impl_loc);
-            match &impl_data.subject {
-                baml_compiler2_hir::item_data::ImplSubjectData::InClass { class, .. } => {
-                    let class_data = baml_compiler2_hir::item_data::class_data(db, *class);
-                    out.extend(class_generic_bounds(db, *class));
-                    for _ in 0..class_data.generic_params.len() {
-                        frame_iter.next();
-                    }
-                }
-                baml_compiler2_hir::item_data::ImplSubjectData::Free { generics, .. } => {
-                    for param_data in generics {
-                        let Some(param) = frame_iter.next() else {
-                            break;
-                        };
-                        let bounds: Vec<_> = param_data
-                            .bounds
-                            .iter()
-                            .filter_map(|&type_ref| {
-                                as_ref(&ctx.lower_type_ref_at(
-                                    &impl_data.type_refs,
-                                    type_ref,
-                                    TypePosition::ConstraintHead,
-                                ))
-                            })
-                            .collect();
-                        if !bounds.is_empty() {
-                            out.insert(param.clone(), bounds);
-                        }
-                    }
+            for param_data in &impl_data.generics {
+                let Some(param) = frame_iter.next() else {
+                    break;
+                };
+                let bounds: Vec<_> = param_data
+                    .bounds
+                    .iter()
+                    .filter_map(|&type_ref| {
+                        as_ref(&ctx.lower_type_ref_at(
+                            &impl_data.type_refs,
+                            type_ref,
+                            TypePosition::ConstraintHead,
+                        ))
+                    })
+                    .collect();
+                if !bounds.is_empty() {
+                    out.insert(param.clone(), bounds);
                 }
             }
         }
@@ -2370,23 +2313,25 @@ pub(crate) fn signature_is_interface_contract<'db>(
 }
 
 fn function_signature_cycle_initial<'db>(
-    _db: &'db dyn baml_compiler2_hir::Db,
+    db: &'db dyn baml_compiler2_hir::Db,
     _id: salsa::Id,
-    _function: FunctionLoc<'db>,
+    function: FunctionLoc<'db>,
 ) -> FunctionSignatureResult {
     // The fixpoint seed for the signature/throws/inference cycle (an
     // omitted or partial throws clause reads `callable_throws`, which
-    // runs `infer_body`, which reads the signature): a degenerate empty
-    // signature; iteration converges to the real one.
-    FunctionSignatureResult {
-        signature: FunctionSignature {
-            generic_params: Vec::new(),
-            params: Vec::new(),
-            ret: baml_type::Ty::error(),
-            throws: baml_type::Ty::never(),
-        },
-        diagnostics: Box::new([]),
-    }
+    // runs `infer_body`, which reads the signature). Only the throws type
+    // depends on the body, so only it is seeded - at the throw set's
+    // bottom, `never` - and the first iteration infers the body against
+    // the real parameters and return type.
+    lower_function_signature(db, function, ThrowsSource::Seed)
+}
+
+/// Where a signature's throws type comes from: the written clause and,
+/// for an open one, the body fixpoint - or the fixpoint's seed.
+#[derive(Clone, Copy)]
+enum ThrowsSource {
+    Lowered,
+    Seed,
 }
 
 /// The concrete `Self` a method's OWNER provides - the class's self
@@ -2520,6 +2465,9 @@ pub fn lowering_diag_error(kind: &LoweringDiagKind) -> crate::diagnostics::TirTy
         LoweringDiagKind::HoleNotAllowed {
             reason: NoInferReason::InterfaceSignature | NoInferReason::TypeBinding,
         } => TirTypeError::CannotInferType,
+        LoweringDiagKind::HoleNotAllowed {
+            reason: NoInferReason::ProjectionBase,
+        } => TirTypeError::WildcardInProjectionSubject,
     }
 }
 
@@ -2596,12 +2544,22 @@ pub fn signature_lowering_diagnostics<'db>(
             out.push((elaborated_map.type_refs.span(type_ref), error));
         }
     };
-    for param in &data.params {
+    let mut receiver_errors = Vec::new();
+    for (index, param) in data.params.iter().enumerate() {
         // The unannotated-`self` slot lowers as `Missing` by elaboration;
         // it is not a written reference.
         if param.name.as_str() == "self"
             && matches!(data.type_refs[param.type_ref].kind, TypeRefKind::Missing)
         {
+            // Only a method has a receiver type for the slot to take.
+            if baml_compiler2_hir::item_data::method_owner(db, function).is_none() {
+                // Elaboration keeps the written parameters one for one.
+                let written = baml_compiler2_hir::item_data::function_source_map(db, function);
+                receiver_errors.push((
+                    written.param_spans[index],
+                    TirTypeError::SelfParamOutsideMethod,
+                ));
+            }
             continue;
         }
         lower_and_judge(param.type_ref);
@@ -2609,8 +2567,41 @@ pub fn signature_lowering_diagnostics<'db>(
     if let Some(ret) = data.return_type {
         lower_and_judge(ret);
     }
+    out.extend(receiver_errors);
     if let Some(throws) = data.throws {
-        lower_and_judge(throws);
+        let (lowered, diagnostics) = ctx.lower_type_ref_with_diagnostics(&data.type_refs, throws);
+        extend_lowering_diagnostics(&mut out, &elaborated_map.type_refs, diagnostics);
+        for error in crate::interfaces::type_generic_bound_errors(db, &scope_env, &lowered) {
+            out.push((elaborated_map.type_refs.span(throws), error));
+        }
+        // Panics are orthogonal to `throws` contracts. Body-bearing functions
+        // already trigger E0097 when `throws` lists a panic type; bodyless
+        // declarations (interface required methods, `rust function` and `builtin function`)
+        // reject panic types in `throws` explicitly here.
+        if matches!(
+            baml_compiler2_hir::body::function_body(db, function).as_ref(),
+            baml_compiler2_hir::body::FunctionBody::Missing
+                | baml_compiler2_hir::body::FunctionBody::Builtin(_)
+        ) || baml_compiler2_hir::item_data::function_data(db, function)
+            .trust_me_bro
+            .is_some()
+        {
+            let plain_throws = reject_holes(&lowered);
+            let panic_members = crate::layout::collect_panic_members(db, &scope_env, &plain_throws);
+            if !panic_members.is_empty() {
+                let vp = crate::render::Viewpoint::for_file(db, function.file(db));
+                let mut extra_types: Vec<String> = panic_members
+                    .iter()
+                    .map(|ty| crate::render::Spell::spell(ty, &vp))
+                    .collect();
+                extra_types.sort();
+                extra_types.dedup();
+                out.push((
+                    elaborated_map.type_refs.span(throws),
+                    TirTypeError::ExtraneousThrowsDeclaration { extra_types },
+                ));
+            }
+        }
     }
     // A bound must name an interface DIRECTLY (E0145): an alias denotes
     // a type, never the interface itself. `function_generic_bounds`
@@ -2668,7 +2659,77 @@ pub fn signature_lowering_diagnostics<'db>(
             }
         }
     }
+    for error in method_generic_shadowing(db, function, &func_data.generic_params) {
+        out.push((source_map.name_span, error));
+    }
     out
+}
+
+/// A method's own generic parameter may not reuse the name of a generic
+/// parameter of its owner - the enclosing class, interface, or `implements`
+/// block. Shadowing would make one spelling name two frame slots, so it is
+/// rejected (as rustc's E0403 does) rather than resolved. An associated type
+/// is not a frame slot and has no bare spelling (it is always `Self.X`), so
+/// an own generic sharing its name shadows nothing.
+fn method_generic_shadowing<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+    own: &[baml_compiler2_hir::item_data::GenericParamData],
+) -> Vec<crate::diagnostics::TirTypeError> {
+    use crate::diagnostics::{ShadowedParamOwner, TirTypeError};
+    let Some(owner) = baml_compiler2_hir::item_data::method_owner(db, function) else {
+        return Vec::new();
+    };
+    let shadowed = |names: &[&Name], param: &Name| names.contains(&param);
+    match owner {
+        MethodOwner::Class(class_loc) => {
+            let data = baml_compiler2_hir::item_data::class_data(db, class_loc);
+            let names: Vec<&Name> = data.generic_params.iter().map(|g| &g.name).collect();
+            own.iter()
+                .filter(|param| shadowed(&names, &param.name))
+                .map(|param| TirTypeError::TypeParamShadowed {
+                    param_name: param.name.clone(),
+                    type_name: data.name.clone(),
+                    owner: ShadowedParamOwner::Class,
+                })
+                .collect()
+        }
+        MethodOwner::Interface(interface_loc) => {
+            let data = baml_compiler2_hir::item_data::interface_data(db, interface_loc);
+            let names: Vec<&Name> = data.generic_params.iter().map(|g| &g.name).collect();
+            own.iter()
+                .filter(|param| shadowed(&names, &param.name))
+                .map(|param| TirTypeError::TypeParamShadowed {
+                    param_name: param.name.clone(),
+                    type_name: data.name.clone(),
+                    owner: ShadowedParamOwner::Interface,
+                })
+                .collect()
+        }
+        MethodOwner::Impl(impl_loc) => {
+            // An in-class `implements` block's frame IS the class's, so the
+            // shadowed parameter is the class's own and is named as such;
+            // a free block's frame is the block's.
+            let in_class = baml_compiler2_hir::item_data::impl_enclosing_class(db, impl_loc);
+            let frame = impl_frame(db, impl_loc);
+            let names: Vec<&Name> = frame.iter().map(ParamTy::name).collect();
+            own.iter()
+                .filter(|param| shadowed(&names, &param.name))
+                .map(|param| match in_class {
+                    Some(class) => TirTypeError::TypeParamShadowed {
+                        param_name: param.name.clone(),
+                        type_name: baml_compiler2_hir::item_data::class_data(db, class)
+                            .name
+                            .clone(),
+                        owner: ShadowedParamOwner::Class,
+                    },
+                    None => TirTypeError::TypeParamShadowedImplParam {
+                        param_name: param.name.clone(),
+                    },
+                })
+                .collect()
+        }
+    }
 }
 
 /// An explicit associated binding written on a generic bound (`P extends
@@ -2802,7 +2863,7 @@ pub fn class_lowering_diagnostics<'db>(
         .with_bounds(class_generic_bounds(db, class));
     let mut out = Vec::new();
     // Field annotations: every written field type re-lowers with the sink
-    // (unresolved names, wrong arg counts - the pre-S17 structural walk)
+    // (unresolved names, wrong arg counts)
     // and is judged for generic-argument well-formedness.
     let scope_env = class_generic_bounds(db, class);
     for field in &data.fields {
@@ -2824,6 +2885,61 @@ pub fn class_lowering_diagnostics<'db>(
         );
     }
     out
+}
+
+fn file_root(
+    db: &dyn baml_compiler2_hir::Db,
+    file: baml_base::SourceFile,
+) -> baml_base::SourceRoot {
+    baml_compiler2_hir::file_package::file_package(db, file).root
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DeclCycles {
+    pub invalid_aliases: Vec<DeclName>,
+    pub class_cycles: Vec<Vec<DeclName>>,
+}
+
+#[salsa::tracked(returns(ref))]
+pub fn package_decl_cycles(
+    db: &dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+) -> DeclCycles {
+    let mut aliases = std::collections::HashMap::new();
+    let mut class_fields = std::collections::HashMap::new();
+    for ns in baml_compiler2_hir::package::package_items(db, root)
+        .namespaces
+        .values()
+    {
+        for (name, def) in &ns.types {
+            match def {
+                Definition::TypeAlias(loc) => {
+                    aliases.insert(qualify_def(db, *def, name), type_alias_value(db, *loc));
+                }
+                Definition::Class(loc) => {
+                    let fields = resolve_class_fields(db, *loc)
+                        .iter()
+                        .map(|(n, ty, _)| (n.clone(), ty.clone()))
+                        .collect::<Vec<_>>();
+                    class_fields.insert(qualify_def(db, *def, name), fields);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut invalid_aliases: Vec<DeclName> =
+        baml_type::decl_cycles::find_invalid_alias_cycles(&aliases)
+            .into_iter()
+            .collect();
+    invalid_aliases.sort();
+    let class_cycles = baml_type::decl_cycles::find_invalid_class_cycles(&class_fields, &aliases)
+        .into_iter()
+        .map(|cycle| cycle.members)
+        .collect();
+    DeclCycles {
+        invalid_aliases,
+        class_cycles,
+    }
 }
 
 /// The check layer's INTERFACE-declaration diagnostic walk: requires
@@ -3083,6 +3199,49 @@ pub fn resolve_class_fields<'db>(
         .collect()
 }
 
+/// The declared type of a top-level `let`: its written `: T`, or `None` for
+/// an unannotated binding, whose type is its initializer's.
+///
+/// Lowered in the file's namespace with an empty generic frame — a global is
+/// not generic — so every reader (the initializer's own check, each use site,
+/// the package interface) agrees on one type without inferring the
+/// initializer. That independence is what lets an annotated global break a
+/// cycle through its own initializer. Holes were refused at AST lowering.
+#[salsa::tracked(returns(ref))]
+pub fn let_declared_type<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: baml_compiler2_hir::loc::LetLoc<'db>,
+) -> Option<baml_type::Ty> {
+    let data = baml_compiler2_hir::item_data::let_data(db, binding);
+    let annotation = data.annotation?;
+    let ctx = lower_ctx_for_file(db, binding.file(db));
+    Some(reject_holes(
+        &ctx.lower_type_ref(&data.type_refs, annotation),
+    ))
+}
+
+/// The check layer's walk over a global's annotation: the written type
+/// re-lowered with the sink (unresolved names, wrong arg counts) and judged
+/// for generic-argument well-formedness, exactly as a type alias's body is.
+pub fn let_lowering_diagnostics<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: baml_compiler2_hir::loc::LetLoc<'db>,
+) -> Vec<(text_size::TextRange, crate::diagnostics::TirTypeError)> {
+    let data = baml_compiler2_hir::item_data::let_data(db, binding);
+    let Some(annotation) = data.annotation else {
+        return Vec::new();
+    };
+    let ctx = lower_ctx_for_file(db, binding.file(db));
+    let (lowered, diagnostics) = ctx.lower_type_ref_with_diagnostics(&data.type_refs, annotation);
+    let source_map = baml_compiler2_hir::item_data::let_source_map(db, binding);
+    let mut out = Vec::new();
+    extend_lowering_diagnostics(&mut out, &source_map.type_refs, diagnostics);
+    for error in crate::interfaces::type_generic_bound_errors(db, &FxHashMap::default(), &lowered) {
+        out.push((source_map.type_refs.span(annotation), error));
+    }
+    out
+}
+
 /// The check layer's TYPE-ALIAS diagnostic walk: the alias body re-lowered
 /// with the sink (unresolved names, wrong arg counts).
 pub fn type_alias_lowering_diagnostics<'db>(
@@ -3105,6 +3264,19 @@ pub fn type_alias_lowering_diagnostics<'db>(
     for error in crate::interfaces::type_generic_bound_errors(db, &FxHashMap::default(), &lowered) {
         out.push((source_map.type_refs.span(value), error));
     }
+    let head = qualify_def(db, Definition::TypeAlias(alias), &data.name);
+    if package_decl_cycles(db, file_root(db, alias.file(db)))
+        .invalid_aliases
+        .binary_search(&head)
+        .is_ok()
+    {
+        out.push((
+            source_map.name_span,
+            crate::diagnostics::TirTypeError::AliasCycle {
+                name: data.name.clone(),
+            },
+        ));
+    }
     out
 }
 
@@ -3123,28 +3295,81 @@ pub fn function_signature_with_diagnostics<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     function: FunctionLoc<'db>,
 ) -> FunctionSignatureResult {
+    lower_function_signature(db, function, ThrowsSource::Lowered)
+}
+
+/// A function's written `throws` clause, read in its signature's
+/// environment.
+#[derive(Debug, Clone, PartialEq)]
+pub enum DeclaredThrows {
+    /// No clause: `throws _`, the body's inferred effect alone.
+    Omitted,
+    /// A clause with a `_` member (spec Functions rule 3): the members it
+    /// names, and beside them the body's inferred remainder.
+    Partial { named: baml_type::Ty },
+    /// A clause with no `_` member: exactly what it names.
+    Closed(baml_type::Ty),
+}
+
+/// The written `throws` clause, lowered once in the signature's environment
+/// (frame, bounds, `Self`, impl target): the one reading the signature, the
+/// effect query, and the body's own throw-site check share. It reads no
+/// body, so it stands outside their fixpoint. An interface contract's clause
+/// is the signature's own, lowered under the contract's hole policy.
+#[salsa::tracked(returns(ref))]
+pub fn declared_throws<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> DeclaredThrows {
+    let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
+    let Some(throws) = data.throws else {
+        return DeclaredThrows::Omitted;
+    };
+    let lowered = signature_lower_ctx(db, function).lower_type_ref(&data.type_refs, throws);
+    let (named, open) = throws_clause_parts(&lowered);
+    if open {
+        DeclaredThrows::Partial { named }
+    } else {
+        DeclaredThrows::Closed(reject_holes(&lowered))
+    }
+}
+
+/// The context a function's signature lowers in: its frame and bounds, the
+/// owner's concrete `Self` (r-a's resolver-provided self type) and impl
+/// target. Interface owners provide no `Self` - theirs is the frame's
+/// universal slot 0, resolved as a param.
+fn signature_lower_ctx<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+) -> LowerCtx<'db> {
+    let frame = function_generic_frame(db, function);
+    let impl_target = owner_impl_target(db, function, &frame);
+    lower_ctx_for_file(db, function.file(db))
+        .with_frame(frame)
+        .with_bounds(function_generic_bounds(db, function))
+        .with_self_ty(owner_self_ty(db, function))
+        .with_impl_target(impl_target)
+}
+
+fn lower_function_signature<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    function: FunctionLoc<'db>,
+    throws_source: ThrowsSource,
+) -> FunctionSignatureResult {
     let data = baml_compiler2_hir::item_data::elaborated_function_data(db, function);
     let frame = function_generic_frame(db, function);
-    let bounds = function_generic_bounds(db, function);
-    // The owner's concrete `Self` (r-a's resolver-provided self type)
-    // serves BOTH jobs at once: written `Self` in any signature
-    // position resolves through the ctx, and an unannotated `self`
-    // receiver (elaboration leaves its slot `Missing`) takes it
-    // directly. Interface owners provide none - their `Self` is the
-    // frame's universal slot 0, resolved as a param.
+    // The owner's concrete `Self` serves BOTH jobs at once: written `Self`
+    // in any signature position resolves through the ctx, and an
+    // unannotated `self` receiver (elaboration leaves its slot `Missing`)
+    // takes it directly.
     let concrete_self = owner_self_ty(db, function);
-    let impl_target = owner_impl_target(db, function, &frame);
     let owner = baml_compiler2_hir::item_data::method_owner(db, function);
     // An interface method's signature is a dispatch contract, so NO part of
     // it may be inferred - there is no body to infer from that binds any
     // implementor. The context enforces that at each hole; generated
     // declarations are exempt, as they are from the diagnostic.
     let interface_owner = signature_is_interface_contract(db, function);
-    let ctx = lower_ctx_for_file(db, function.file(db))
-        .with_frame(frame.clone())
-        .with_bounds(bounds)
-        .with_self_ty(concrete_self.clone())
-        .with_impl_target(impl_target);
+    let ctx = signature_lower_ctx(db, function);
     let ctx = if interface_owner {
         ctx.with_holes_forbidden(NoInferReason::InterfaceSignature)
     } else {
@@ -3191,6 +3416,10 @@ pub fn function_signature_with_diagnostics<'db>(
     // or wholly omitted = one bare hole) fills from the body's inferred
     // effect; a closed clause is taken verbatim.
     let mut diagnostics = Vec::new();
+    let body_throws = |db: &'db dyn baml_compiler2_hir::Db| match throws_source {
+        ThrowsSource::Lowered => crate::callable::callable_throws(db, function).0,
+        ThrowsSource::Seed => baml_type::Ty::never(),
+    };
     let throws = match (data.throws, interface_owner) {
         (Some(throws), true) => {
             let (lowered, diags) = ctx.lower_type_ref_with_diagnostics(&data.type_refs, throws);
@@ -3206,19 +3435,14 @@ pub fn function_signature_with_diagnostics<'db>(
             diagnostics.push(SignatureDiag::MissingThrows);
             baml_type::Ty::error()
         }
-        (Some(throws), false) => {
-            let lowered = ctx.lower_type_ref(&data.type_refs, throws);
-            if throws_clause_parts(&lowered).1 {
-                // Open: the named members join the body-inferred remainder
-                // (what `callable_throws` computes through the body run).
-                crate::callable::callable_throws(db, function).0
-            } else {
-                reject_holes(&lowered)
-            }
-        }
-        // Omitted = `throws _`: entirely body-inferred, fixpoint over
-        // mutual recursion (S12's callable_throws).
-        (None, false) => crate::callable::callable_throws(db, function).0,
+        // A closed clause is taken verbatim; a partial or omitted one
+        // (`throws _`) fills from the body's inferred effect - what
+        // `callable_throws` computes through the body run, a fixpoint over
+        // mutual recursion.
+        (_, false) => match declared_throws(db, function) {
+            DeclaredThrows::Closed(declared) => declared.clone(),
+            DeclaredThrows::Partial { .. } | DeclaredThrows::Omitted => body_throws(db),
+        },
     };
     FunctionSignatureResult {
         signature: FunctionSignature {
@@ -3231,21 +3455,17 @@ pub fn function_signature_with_diagnostics<'db>(
     }
 }
 
-/// A class's field types, lowered in the class's own generic frame.
+/// A class's field types: [`resolve_class_fields`] without the attributes.
+/// One lowering - in the class's frame AND its bounds, so a field typed by
+/// a projection on a class parameter (`v T.Out` under `T extends HasOut`)
+/// resolves its declaring interface here exactly as it does for emit.
 pub fn class_field_types<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     class: ClassLoc<'db>,
 ) -> Vec<(Name, baml_type::Ty)> {
-    let data = baml_compiler2_hir::item_data::class_data(db, class);
-    let ctx = lower_ctx_for_file(db, class.file(db)).with_frame(class_generic_frame(db, class));
-    data.fields
+    resolve_class_fields(db, class)
         .iter()
-        .map(|field| {
-            (
-                field.name.clone(),
-                reject_holes(&ctx.lower_type_ref(&data.type_refs, field.type_ref)),
-            )
-        })
+        .map(|(name, ty, _)| (name.clone(), ty.clone()))
         .collect()
 }
 
@@ -3339,7 +3559,7 @@ fn lower_assoc_type_ref<'db>(
 /// declares the named types AND opens the remainder to inference. The
 /// hole is only meaningful as a top-level member; nested holes stay
 /// ruling-4 rejections through `reject_holes` on the named part.
-pub fn throws_clause_parts(ty: &LoweringTy) -> (baml_type::Ty, bool) {
+fn throws_clause_parts(ty: &LoweringTy) -> (baml_type::Ty, bool) {
     let members: Vec<&LoweringTy> = match ty {
         LoweringTy::Union(members) => members.iter().collect(),
         _ => vec![ty],
@@ -3412,15 +3632,64 @@ mod compiler_alias_tests {
     fn compiler_aliases_stay_nominal_without_the_language_root() {
         // A carrier spelled in a package that is not the installed `baml`
         // root is an ordinary class: identity is the root, not the name.
-        let name =
-            compiler_aliases::by_target(AliasTarget::Primitive(baml_type::PrimitiveType::Image))
-                .definition
-                .unwrap()
-                .decl_name(test_heads::lang())
-                .unwrap();
+        let name = compiler_aliases::by_target(AliasTarget::Media(baml_type::MediaKind::Image))
+            .definition
+            .unwrap()
+            .decl_name(test_heads::lang())
+            .unwrap();
         assert!(matches!(
             class_ty(LangRoots::default(), name.clone(), vec![]).kind(),
             InferTy::Class(actual, _) if actual == &name
         ));
+    }
+
+    /// Inference mints a class type only through [`class_ty`], so a builtin's
+    /// carrier class (`baml.Float`) always becomes the builtin (`float`). A
+    /// textual check, so it sees the two spellings a construction takes, an
+    /// interned class head and a match arm producing one; a match arm that
+    /// rebuilds a class it was given keeps that class's head and is listed.
+    #[test]
+    fn class_types_are_minted_only_through_class_ty() {
+        // (file, constructions), sorted: the ingestion of a lowered class
+        // whose head `class_lowering_ty` has decided, and `class_ty` itself.
+        const ALLOWED: &[(&str, usize)] = &[("infer.rs", 1), ("lower.rs", 1)];
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut found = Vec::new();
+        let mut pending = vec![src.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in std::fs::read_dir(&dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") || path.ends_with("test_heads.rs")
+                {
+                    continue;
+                }
+                let text = std::fs::read_to_string(&path).unwrap();
+                // Test modules sit at the end of a file and build fixtures.
+                let code = text.split("#[cfg(test)]").next().unwrap_or_default();
+                let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+                let count = ["intern(InferTy::Class(", "=>InferTy::Class("]
+                    .iter()
+                    .map(|spelling| code.matches(spelling).count())
+                    .sum::<usize>();
+                if count > 0 {
+                    let file = path.strip_prefix(&src).unwrap().display().to_string();
+                    found.push((file, count));
+                }
+            }
+        }
+        found.sort();
+        let allowed: Vec<(String, usize)> = ALLOWED
+            .iter()
+            .map(|(file, count)| ((*file).to_string(), *count))
+            .collect();
+        assert_eq!(
+            found, allowed,
+            "a class type is minted outside `class_ty`; build it with `class_ty` so the \
+             compiler alias table decides whether it is a builtin"
+        );
     }
 }

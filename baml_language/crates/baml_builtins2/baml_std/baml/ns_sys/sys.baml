@@ -1,52 +1,46 @@
-/// Options for `exec`, `start_process`, and `shell`.
-class ProcessOptions {
-    /// Working directory for the child process.
+/// Text (UTF-8 encoded) or raw bytes to send to a process.
+type ProcessInput = string | uint8array;
+
+/// How a standard stream is connected to its parent.
+type Stdio = "inherit" | "pipe" | "ignore";
+
+/// (internal) Resolved arguments for the native process operations.
+class _ProcessOptions {
     cwd: string?,
-    /// Environment variables to set for the child process.
-    env: map<string, string>?,
-    /// Maximum time in milliseconds to wait for the process to complete.
-    timeout_ms: int?,
-    /// The child process's complete stdin. `start_process` writes it and then
-    /// closes the pipe. Leave it unset to drive `Process.stdin` incrementally.
-    stdin: string?,
-    /// Where the child's stderr goes. `null` means `StderrMode.Inherit`, and
-    /// only `StderrMode.Pipe` populates `Process.stderr`.
-    stderr: StderrMode?,
+    /// Set environment overrides; null removes a variable.
+    env: map<string, string?>?,
+    /// Start with the parent environment before applying overrides.
+    inherit_env: bool,
+    timeout: root.time.Duration?,
+    input: ProcessInput?,
+    stdin: Stdio,
+    stdout: Stdio,
+    stderr: Stdio,
+    detached: bool,
+    forward_signals: bool,
 }
 
-/// Where a child process's standard error goes.
-enum StderrMode {
-    /// The child writes to this process's stderr. This is the default.
-    Inherit,
-    /// The child's stderr becomes `Process.stderr`. The caller must drain it
-    /// concurrently with stdout to prevent the child from blocking.
-    Pipe,
-    /// The child's stderr is discarded.
-    Discard,
-}
-
-/// The result of running an external process with `exec` or `shell`.
-class ShellOutput {
+/// A completed command. Uncaptured output streams contain empty bytes.
+class ProcessOutput {
     stdout: uint8array,
     stderr: uint8array,
     exit_code: int,
+    /// Unix signal number, when terminated by a signal.
+    signal: int?,
 
-    /// Returns `true` if the process exited with code `0`.
-    function ok(self) -> bool {
-        self.exit_code == 0
+    function ok(self) -> bool throws never {
+        self.exit_code == 0 && self.signal == null
     }
 }
 
-/// The terminal status of a process created with `start_process`.
+/// The exit status of a subprocess.
 class ProcessExit {
-    /// The exit code of the process.
+    /// Exit code, or 128 + signal number on Unix when terminated by a signal.
     exit_code: int,
-    /// The signal that caused the process to exit, if any.
-    signal: string?,
+    signal: int?,
 
-    /// Returns `true` if the process exited normally with code `0`.
     function ok(self) -> bool throws never {
-        self.exit_code == 0
+        self.exit_code == 0 && self.signal == null
     }
 }
 
@@ -63,9 +57,9 @@ class ReadPipeLines {
         type Item = string;
         type Error = root.errors.Io;
 
-        function iter(
-            self,
-        ) -> root.iter.Iterator<Item = string, Error = root.errors.Io> throws never {
+        function iter(self) -> root.iter.Iterator<Item = string, Error = root.errors.Io>
+            throws never
+        {
             self
         }
     }
@@ -115,105 +109,270 @@ function _strip_carriage_return(line: uint8array) -> uint8array throws never {
     }
 }
 
-/// A live child process created with `start_process`.
-///
-/// `stdin` and `stdout` are always caller-owned pipes. `stderr` is populated
-/// only when `ProcessOptions.stderr` is `StderrMode.Pipe`.
-class Process {
-    _handle: $rust_type,
-    stdin: WritePipe,
-    stdout: ReadPipe,
+/// A handle to an OS process. Releasing or collecting this handle does not
+/// terminate the process and does not wait for it. Use `defer { child.kill() }`
+/// when termination should follow a BAML scope's lifetime.
+class Subprocess {
+    _state: _SubprocessState,
+    _pid: int,
+    /// A stream is present only when its configuration is "pipe".
+    stdin: WritePipe?,
+    stdout: ReadPipe?,
     stderr: ReadPipe?,
 
-    /// Wait for the child to exit.
-    function wait(self) -> ProcessExit throws root.errors.Io | root.errors.Timeout {
-        $rust_io_function
+    /// The child's OS process ID.
+    function pid(self) -> int throws never {
+        self._pid
     }
 
-    /// Request that the child terminate.
+    /// Wait for the child's exit status. The timeout applies to this call,
+    /// without killing the child. A later call can wait again; completed
+    /// processes return their status immediately, including repeated waits.
+    function wait(self, timeout: root.time.Duration? = null) -> ProcessExit
+        throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
+    {
+        self._state.wait(timeout?.to_nanoseconds())
+    }
+
+    /// Request termination. Safe to call repeatedly or after the child exits.
     function kill(self) -> void throws root.errors.Io {
-        $rust_io_function
+        self._state.kill()
     }
 
-    /// Terminate an un-waited child and close its stdin, stdout, and stderr pipes.
-    ///
-    /// Safe to use with `defer { process.close() }`.
+    /// Release the process handle without terminating or waiting for the child.
+    /// Stream handles have independent lifetimes; close those explicitly if needed.
     function close(self) -> null throws never {
-        $rust_io_function
+        self._state.close()
+    }
+
+    implements root.Cleanup {
+        /// Release the process handle; also invoked by GC. Termination stays explicit.
+        function cleanup(self) -> void throws never {
+            self.close();
+        }
     }
 }
 
-/// A system pipe for reading data, typically from another process.
-class ReadPipe {
-    _pipe: $rust_type,
+/// (internal) The OS process behind a `Subprocess`.
+rust "std_process" class _SubprocessState {
+    /// `timeout_nanos` is `null` to wait without a limit.
+    //baml:effects Process
+    //rust:async
+    rust function wait(self, timeout_nanos: bigint?) -> ProcessExit
+        throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
+    //baml:effects Process
+    //rust:async
+    rust function kill(self) -> void throws root.errors.Io
+
+    //baml:effects Process
+    //rust:async
+    rust function close(self) -> null throws never
+}
+
+/// A system pipe for reading data, typically from another process.
+rust "std_process" class ReadPipe {
     /// Close the read pipe, releasing any resources.
-    function close(self) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    //baml:effects Process
+    //rust:async
+    rust function close(self) -> void throws root.errors.Io
 
     /// Return a line-oriented view over this pipe.
     function lines(self) -> ReadPipeLines throws never {
-        ReadPipeLines { pipe: self, _pending: b"" }
+        ReadPipeLines {
+            pipe: self,
+            _pending: b"",
+        }
     }
+
+    /// (internal) The Rust implementation of `read`.
+    //baml:effects Process
+    //rust:async
+    rust function _read(self, limit: int) -> uint8array? throws root.errors.Io
 
     implements root.io.Read {
         function read(self, limit: int) -> uint8array? throws root.errors.Io {
-            $rust_io_function
+            self._read(limit)
         }
     }
 }
 
 /// A system pipe for writing data, typically to another process.
-class WritePipe {
-    _pipe: $rust_type,
+rust "std_process" class WritePipe {
+    /// Close the write pipe, delivering EOF. Call flush() first if needed.
+    //baml:effects Process
+    //rust:async
+    rust function close(self) -> void throws root.errors.Io
 
-    /// Close the write pipe, flushing pending data and delivering EOF.
-    function close(self) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    /// (internal) The Rust implementation of `write_some`.
+    //baml:effects Process
+    //rust:async
+    rust function _write_some(self, data: uint8array) -> int throws root.errors.Io
+
+    /// (internal) The Rust implementation of `flush`.
+    //baml:effects Process
+    //rust:async
+    rust function _flush(self) -> void throws root.errors.Io
 
     implements root.io.Write {
         function write_some(self, data: uint8array) -> int throws root.errors.Io {
-            $rust_io_function
+            self._write_some(data)
         }
 
         function flush(self) -> void throws root.errors.Io {
-            $rust_io_function
+            self._flush()
         }
     }
 }
 
-/// Runs `program` with the given `args` and returns its output. Throws on I/O failure or timeout.
-function exec(
+/// Execute a program directly and wait for its result. Arguments are passed
+/// literally. Standard streams inherit by default; `capture_output = true`
+/// collects both stdout and stderr. Nonzero exit codes are returned normally.
+/// A timeout terminates this command; cancelling the call releases the child
+/// handle without killing the process. Explicit `input` is written to a pipe.
+/// The parent environment is inherited by default. `env` overrides variables;
+/// null values remove them. `inherit_env = false` starts with an empty environment.
+/// With `forward_signals = true`, Unix SIGINT, SIGTERM and SIGHUP are forwarded
+/// to this direct child until it exits. The CLI/pack host keeps waiting instead
+/// of cancelling the root call. Terminal SIGINT already reaches children in
+/// the same foreground process group and is not duplicated. A SIGINT sent
+/// directly to the host is forwarded even when stdin is a terminal.
+/// On Windows, console Ctrl-C/Break handling is left to the attached child.
+/// Signal handling is process-wide: multiple opted-in children all receive it.
+/// SIGKILL, abrupt host death and descendant termination are not covered.
+/// Requires the `baml run`/pack host or an embedder with a signal dispatcher;
+/// otherwise an `InvalidArgument` error is raised before spawning the child.
+function run(
     program: string,
-    args: string[]?,
-    options: ProcessOptions?,
-) -> ShellOutput throws root.errors.Io | root.errors.Timeout {
-    $rust_io_function
+    args: string[] = [],
+    cwd: string? = null,
+    env: map<string, string?>? = null,
+    inherit_env: bool = true,
+    timeout: root.time.Duration? = null,
+    input: ProcessInput? = null,
+    stdin: Stdio = "inherit",
+    stdout: Stdio = "inherit",
+    stderr: Stdio = "inherit",
+    capture_output: bool = false,
+    forward_signals: bool = false,
+) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
+    let options = _ProcessOptions {
+        cwd: cwd,
+        env: env,
+        inherit_env: inherit_env,
+        timeout: timeout,
+        input: input,
+        stdin: stdin,
+        stdout: stdout,
+        stderr: stderr,
+        detached: false,
+        forward_signals: forward_signals,
+    };
+    if (capture_output) {
+        options.stdout = "pipe";
+        options.stderr = "pipe";
+    }
+    _run(program, args, options)
 }
 
-/// Starts `program` and returns a live process with caller-owned pipes.
-///
-/// Unlike `exec`, output is not buffered until process exit. Reading
-/// `process.stdout` suspends only the current BAML green thread. If
-/// `ProcessOptions.stdin` is set, this call writes that input and waits for the
-/// child to consume it, bounded by `ProcessOptions.timeout_ms`.
-function start_process(
+/// (internal) Direct command execution with resolved defaults.
+//baml:effects Process
+//rust:async
+rust "std_process" function _run(
     program: string,
-    args: string[]?,
-    options: ProcessOptions?,
-) -> Process throws root.errors.Io {
-    $rust_io_function
-}
+    args: string[],
+    options: _ProcessOptions,
+) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
 
-/// Runs a shell `command` string (passed to `/bin/sh -c`) and returns its output.
+/// Interpret a command string in the host's shell and wait for its result.
+/// Supports pipes, redirection and other shell syntax. Output and timeout
+/// behavior and environment options are the same as `run`; this function
+/// always uses a shell. `forward_signals` has the same behavior as `run`;
+/// signals target the shell, which is responsible for handling its children.
 function shell(
     command: string,
-    options: ProcessOptions?,
-) -> ShellOutput throws root.errors.Io | root.errors.Timeout {
-    $rust_io_function
+    cwd: string? = null,
+    env: map<string, string?>? = null,
+    inherit_env: bool = true,
+    timeout: root.time.Duration? = null,
+    input: ProcessInput? = null,
+    stdin: Stdio = "inherit",
+    stdout: Stdio = "inherit",
+    stderr: Stdio = "inherit",
+    capture_output: bool = false,
+    forward_signals: bool = false,
+) -> ProcessOutput throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument {
+    let options = _ProcessOptions {
+        cwd: cwd,
+        env: env,
+        inherit_env: inherit_env,
+        timeout: timeout,
+        input: input,
+        stdin: stdin,
+        stdout: stdout,
+        stderr: stderr,
+        detached: false,
+        forward_signals: forward_signals,
+    };
+    if (capture_output) {
+        options.stdout = "pipe";
+        options.stderr = "pipe";
+    }
+    _shell(command, options)
 }
+
+/// (internal) Shell execution with resolved defaults.
+//baml:effects Process
+//rust:async
+rust "std_process" function _shell(command: string, options: _ProcessOptions) -> ProcessOutput
+    throws root.errors.Io | root.errors.Timeout | root.errors.InvalidArgument
+
+/// Start a process and return its handle immediately. Only "pipe" streams
+/// are exposed on the handle; callers must drain piped outputs concurrently.
+/// Dropping, closing or collecting the handle never kills or waits for the
+/// process. Use `child.wait(timeout = ...)` to limit a wait without terminating it.
+/// `detached = true` creates a new session on Unix or detaches from the
+/// Windows console. It does not change GC behavior or stream configuration.
+/// Environment options are the same as `run`: inheritance is enabled by
+/// default, then `env` overrides are applied.
+/// `forward_signals` has the same behavior as `run` and remains active until
+/// the child exits, including after closing or collecting its BAML handle.
+/// On Windows it cannot be combined with `detached = true`.
+function subprocess(
+    program: string,
+    args: string[] = [],
+    cwd: string? = null,
+    env: map<string, string?>? = null,
+    inherit_env: bool = true,
+    input: ProcessInput? = null,
+    stdin: Stdio = "inherit",
+    stdout: Stdio = "inherit",
+    stderr: Stdio = "inherit",
+    detached: bool = false,
+    forward_signals: bool = false,
+) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument {
+    _subprocess(program, args, _ProcessOptions {
+        cwd: cwd,
+        env: env,
+        inherit_env: inherit_env,
+        timeout: null,
+        input: input,
+        stdin: stdin,
+        stdout: stdout,
+        stderr: stderr,
+        detached: detached,
+        forward_signals: forward_signals,
+    })
+}
+
+/// (internal) Subprocess creation with resolved defaults.
+//baml:effects Process
+//rust:async
+rust "std_process" function _subprocess(
+    program: string,
+    args: string[],
+    options: _ProcessOptions,
+) -> Subprocess throws root.errors.Io | root.errors.InvalidArgument
 
 /// Suspends the current thread for `delay`. A zero or negative `delay` does
 /// not wait.
@@ -222,15 +381,33 @@ function sleep(delay: root.time.Duration) -> null throws never {
 }
 
 /// (internal)
+//baml:effects Suspend
+//baml:trust_me_bro(suspend)
 function _sleep(delay_nanos: bigint) -> null throws never {
-    $rust_io_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call sys_sleep(copy _1) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
 /// Forces a full garbage collection and runs queued `cleanup()` finalizers before returning.
 /// Intended for deterministic tests and runtime diagnostics; production code should normally
 /// let the runtime schedule collections automatically.
+//baml:effects none
+//baml:trust_me_bro(suspend)
 function collect_garbage() -> null throws never {
-    $rust_io_function
+    `
+        bb0: {
+            _0 = do_not_use_heap_call sys_collect_garbage() -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }
 
 /// Panics with `message`.
@@ -238,7 +415,6 @@ function collect_garbage() -> null throws never {
 /// # Panics
 ///
 /// - Always panics with `baml.panics.UserPanic`.
-//baml:fallible
 function panic(message: string) -> never throws never {
     throw root.panics.UserPanic { message };
 }
@@ -248,22 +424,56 @@ function panic(message: string) -> never throws never {
 /// # Panics
 ///
 /// - Always panics with `baml.panics.Exit` which, if unhandled, exits the process.
-//baml:fallible
 function exit(code: int) -> never throws never {
     throw root.panics.Exit { code };
 }
 
-//baml:mut_vm
 /// Returns the command-line arguments passed to the BAML program, as an array of strings.
-function argv() -> string[] throws never {
-    $rust_function
-}
+//rust:gc
+rust "std_sys" function argv() -> string[] throws never
 
 /// Returns the process ID of the current process.
 ///
 /// # Panics
 ///
 /// - `baml.panics.HostUnavailable` if the environment does not support process IDs (e.g. in a browser).
-function pid() -> int throws never {
-    $rust_io_function
+//baml:effects Env
+//rust:async
+rust "std_sys" function pid() -> int throws never
+
+/// The program's working directory (the project directory for an embedded host).
+//baml:effects Env
+//rust:async
+rust "std_sys" function current_dir() -> string throws root.errors.Io
+
+/// The running host executable's absolute path.
+//baml:effects Env
+//rust:async
+rust "std_sys" function current_exe() -> string throws root.errors.Io
+
+/// The current user's home directory, when available.
+//baml:effects Env
+//rust:async
+rust "std_sys" function home_dir() -> string? throws root.errors.Io
+
+/// Host operating system: linux, macos, windows, or the platform's Rust OS name.
+//baml:effects Env
+//rust:async
+rust "std_sys" function platform() -> string throws never
+
+/// Target triple for this native host, including its libc.
+//baml:effects Env
+//rust:async
+rust "std_sys" function host_target() -> string throws root.errors.Io
+
+/// Coarse host information for telemetry without spawning a program.
+class HostInfo {
+    platform: string,
+    architecture: string,
+    cpu_count: int,
+    stderr_is_terminal: bool,
 }
+
+//baml:effects Env
+//rust:async
+rust "std_sys" function host_info() -> HostInfo throws root.errors.Io

@@ -18,13 +18,26 @@ final class MediaTests: XCTestCase {
         XCTAssertEqual(decoded.fileContent.base64, "aGk=")
     }
 
-    func testNamedContentOfTheGenericKindIsBuilt() throws {
-        let handle = try BamlMedia.fromFileContent(
-            .generic, file: "/nowhere/notes.bin", base64: "aGk=", mimeType: nil)
-        let media = try XCTUnwrap(handle.portableMedia)
-        XCTAssertEqual(media.media, .other)
-        XCTAssertEqual(media.fileContent.name, "notes.bin")
-        XCTAssertEqual(media.mimeType, "application/octet-stream")
+    /// A media value always has a kind; the wire's reserved or unknown
+    /// kinds name none.
+    func testPortableMediaWithoutAKindIsRefused() {
+        for raw in [0, 5, 42] {
+            var media = BamlBridge_Cffi_V1_BamlValueMedia()
+            media.media = BamlBridge_Cffi_V1_MediaTypeEnum(rawValue: raw)!
+            media.base64 = "aGk="
+            XCTAssertThrowsError(try BamlMedia.decodePortable(media), "kind \(raw)")
+        }
+    }
+
+    /// The runtime gives a PDF built from a URL its MIME type when none is
+    /// given; the portable payload says the same, and an image gets none.
+    func testThePortablePayloadCarriesTheMimeTypeTheRuntimeChose() throws {
+        let pdf = try BamlMedia.fromUrl(.pdf, "https://example.com/doc", mimeType: nil)
+        XCTAssertEqual(try BamlMedia.mimeType(of: pdf), "application/pdf")
+        XCTAssertEqual(try XCTUnwrap(pdf.portableMedia).mimeType, "application/pdf")
+        let image = try BamlMedia.fromUrl(.image, "https://example.com/pic", mimeType: nil)
+        XCTAssertNil(try BamlMedia.mimeType(of: image))
+        XCTAssertFalse(try XCTUnwrap(image.portableMedia).hasMimeType)
     }
 
     func testOnlyContentReadFromAFileHasAName() throws {

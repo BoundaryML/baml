@@ -79,12 +79,16 @@ fn from_boundary_env() {
     assert_eq!(recording.is_some(), enabled);
     if let Some(recording) = recording {
         if key == Some("local") {
-            assert!(matches!(recording.destination, Destination::UserFiles));
+            assert!(matches!(
+                recording.destination,
+                Destination::UserFiles { .. }
+            ));
             assert!(TelemetryRecording::from_boundary_defaults(None, url).is_none());
             return;
         }
         if matches!(recording.destination, Destination::InvalidConfiguration(_)) {
-            let Err(error) = recording.start(None, Arc::default(), &Context::default()) else {
+            let Err(error) = recording.start(None, None, None, Arc::default(), &Context::default())
+            else {
                 panic!("invalid Boundary configuration must stop execution");
             };
             let crate::EngineError::CloudAuthorization(diagnostic) = error else {

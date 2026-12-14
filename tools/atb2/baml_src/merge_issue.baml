@@ -45,11 +45,11 @@ function merge_issue(
     pr: string,
     mode: HandleMode = HandleMode.Live,
     max_rounds: int = 3,
-    /// The store's issue the PR belongs to, for the merge_rounds rows.
+    // The store's issue the PR belongs to, for the merge_rounds rows.
     issue_id: string? = null,
-    /// A Slack thread that hears the start, every round and the result.
+    // A Slack thread that hears the start, every round and the result.
     thread: SlackRef? = null,
-    /// A Slack user id to @mention on the result line (the requester).
+    // A Slack user id to @mention on the result line (the requester).
     mention: string? = null,
 ) -> MergeResult {
     let started = baml.time.Instant.now();
@@ -460,7 +460,7 @@ function parse_checks(s: string) -> CheckRow[] {
     if (s.trim().length() == 0) {
         return [];
     };
-    baml.json.from_string<CheckRow[]>(s) catch (_) {
+    baml.json.decode<CheckRow[]>(s) catch (_) {
         _ => [],
     }
 }
@@ -469,7 +469,7 @@ function parse_comments(s: string) -> ReviewComment[] {
     if (s.trim().length() == 0) {
         return [];
     };
-    baml.json.from_string<ReviewComment[]>(s) catch (_) {
+    baml.json.decode<ReviewComment[]>(s) catch (_) {
         _ => [],
     }
 }
@@ -568,14 +568,14 @@ function read_merge_state(branch: string) -> MergeState {
     if (!baml.fs.exists(path)) {
         return MergeState { rounds: 0, handled_ids: [] };
     };
-    baml.json.from_string<MergeState>(baml.fs.read(path)) catch (_) {
+    baml.json.decode<MergeState>(baml.fs.read(path)) catch (_) {
         _ => MergeState { rounds: 0, handled_ids: [] },
     }
 }
 
 function write_merge_state(branch: string, s: MergeState) -> null {
     baml.fs.mkdir(merge_dir(branch), baml.fs.MkdirOptions { recursive: true });
-    baml.fs.write(merge_state_path(branch), baml.json.stringify_pretty(s.to_json()));
+    baml.fs.write(merge_state_path(branch), baml.json.stringify(s.to_json(), indent = 2));
     null
 }
 
@@ -815,7 +815,7 @@ function reclaim_stale_requests(after_s: int) -> int {
 
 /// `now - s` as an ISO instant, for a PostgREST timestamp filter.
 function iso_seconds_ago(s: int) -> string {
-    baml.time.Instant.now().as<baml.ops.Subtract<baml.time.Duration, Output = baml.time.Instant>>
+    baml.time.Instant.now().upcast<baml.ops.Subtract<baml.time.Duration, Output = baml.time.Instant>>()
         .sub(baml.time.Duration.from_seconds(s))
         .to_string()
 }

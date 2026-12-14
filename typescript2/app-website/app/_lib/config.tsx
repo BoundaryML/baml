@@ -1,6 +1,7 @@
 import { Globe } from 'lucide-react';
 import { FirstBentoAnimation } from '@/components/first-bento-animation';
 import { FourthBentoAnimation } from '@/components/fourth-bento-animation';
+import { SIGNUP } from '@/components/home/links';
 import { DeploymentStatus } from '@/components/magicui/deployment-status';
 import { SyntaxTypingAnimation } from '@/components/magicui/syntax-typing-animation';
 import { WordRotate } from '@/components/magicui/word-rotate';
@@ -185,8 +186,8 @@ export const siteConfig = {
   ctaSection: {
     backgroundImage: '/agent-cta-background.png',
     button: {
-      href: 'https://calendly.com/boundaryml/meeting-with-founders?back=1&month=2023-12&utm_source=marketing-site&utm_medium=cta-button',
-      text: 'Book a meeting with us',
+      href: SIGNUP,
+      text: 'Get early access',
     },
     id: 'cta',
     subtext:
@@ -426,14 +427,14 @@ export const siteConfig = {
     //     {
     //       id: 14,
     //       title: 'BAML CLI',
-    //       url: '/docs/cli',
+    //       url: 'https://developer.boundaryml.com/cli',
     //     },
     //   ],
     //   title: 'Products',
     // },
     {
       links: [
-        { id: 18, title: 'Docs', url: '/quickstart' },
+        { id: 18, title: 'Docs', url: '/docs' },
         { id: 19, title: 'Jobs', url: '/jobs' },
         { id: 24, title: 'Blog', url: '/blog' },
         { id: 25, title: 'Pricing', url: '/pricing' },
@@ -502,7 +503,7 @@ export const siteConfig = {
     badge: 'Free During Beta',
     badgeIcon: <span>🔥</span>,
     badgeUrl:
-      'https://boundaryml.com/docs/getting-started?utm_source=marketing-site&utm_medium=hero-cta',
+      'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=hero-cta',
     cta: {
       primary: {
         href: '/playground',
@@ -558,7 +559,7 @@ export const siteConfig = {
           'Open source',
           'Community support',
         ],
-        href: '/docs/getting-started?utm_source=marketing-site&utm_medium=pricing-cta-free',
+        href: 'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=pricing-cta-free',
         isPopular: false,
         name: 'Free',
         period: 'month',
@@ -583,7 +584,7 @@ export const siteConfig = {
           'Custom integrations',
           'Enterprise features',
         ],
-        href: '/docs/getting-started?utm_source=marketing-site&utm_medium=pricing-cta-team',
+        href: 'https://developer.boundaryml.com/baml/get-started?utm_source=marketing-site&utm_medium=pricing-cta-team',
         isPopular: true,
         name: 'Team',
         period: 'month',

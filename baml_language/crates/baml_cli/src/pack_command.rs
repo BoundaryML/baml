@@ -13,7 +13,7 @@
 // binary's only entry point (no subcommand layer).
 //
 // Standalone single-file sources are loaded via `--file <PATH>`, which
-// is mutually exclusive with `--from <DIR>`. Without either, the project
+// is mutually exclusive with `--project-dir <DIR>`. Without either, the project
 // at the current directory is loaded.
 //
 // The output is the host binary (baml-pack-host) with a `PackEnvelope`
@@ -21,27 +21,178 @@
 // host extracts the envelope, initializes the engine, and invokes the
 // baked-in target with an auto-CLI parser driven by its signature.
 
-#![allow(clippy::print_stdout, clippy::print_stderr)]
+#![allow(clippy::print_stderr)]
 
 use std::{
     collections::HashMap,
+    io::{self, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use anyhow::{Context, Result, anyhow};
-use baml_db::{ProjectDatabase, baml_compiler_diagnostics::Severity};
-use baml_exec::{OutputFormat, PACK_SECTION_NAME, PackEnvelope, validate_help_param};
+use baml_bcu::{FuncId, FuncKey, mir::MirFunctionKind};
+use baml_db::{ProjectDatabase, ProjectDiagnostics, SourceRoot};
+use baml_exec::{PACK_SECTION_NAME, PackEnvelope, validate_help_param, validate_help_param_names};
+use baml_mir_linker::{LinkedMirProgram, PackageKind};
 use bex_engine::BexEngine;
-use bex_vm_types::types::Program;
 use clap::Args;
+use serde::Serialize;
 use sys_native::SysOpsExt;
 
 use crate::{
+    ExitCode,
     commands::release_version,
-    project_load::{resolve_standalone_file, validate_file_project_flags, workspace_db},
+    native_build::{NativeBuildConfig, NativeBuildOutcome, NativeBuildProfile},
+    output::{Command, CommandContext, Outcome, Report, Style},
+    project_load::validate_file_project_flags,
     reporter::Reporter,
 };
+
+/// Shared `--native` build/linking flags flattened into `pack`, `run`, and `test`.
+///
+/// `--native` stays on each command struct so each command preserves its own
+/// help wording and `Build options` ordering.
+#[derive(Args, Clone, Debug, Default)]
+pub struct NativeBuildFlags {
+    /// Continue building native Rust extensions even when fresh `todo!()`
+    /// scaffolds were just written (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    pub allow_todo: bool,
+
+    /// Path to prebuilt `libbex2_runtime.a` (or `bex2_runtime.lib`) for
+    /// `--native` linking.
+    #[arg(long, value_name = "PATH", hide = true)]
+    pub runtime_lib: Option<PathBuf>,
+
+    /// Directory containing prebuilt native stdlib static archives
+    /// (`libstd_*.a` / `std_*.lib`) for `--native` linking.
+    #[arg(long, value_name = "DIR", hide = true)]
+    pub std_lib_dir: Option<PathBuf>,
+}
+
+impl NativeBuildFlags {
+    /// Reject native-only flags when `--native` is not enabled.
+    pub(crate) fn validate(&self, native: bool) -> Result<()> {
+        if !native {
+            if self.allow_todo {
+                crate::usage_bail!("`--allow-todo` can only be used with `--native`.");
+            }
+            if self.runtime_lib.is_some() {
+                crate::usage_bail!("`--runtime-lib` can only be used with `--native`.");
+            }
+            if self.std_lib_dir.is_some() {
+                crate::usage_bail!("`--std-lib-dir` can only be used with `--native`.");
+            }
+        }
+        Ok(())
+    }
+
+    pub(crate) fn build_config<'a>(
+        &'a self,
+        target_triple: &'a str,
+        profile: NativeBuildProfile,
+        reporter: &'a Reporter,
+    ) -> NativeBuildConfig<'a> {
+        NativeBuildConfig {
+            target_triple,
+            profile,
+            runtime_lib: self.runtime_lib.as_deref(),
+            std_lib_dir: self.std_lib_dir.as_deref(),
+            allow_todo: self.allow_todo,
+            reporter,
+        }
+    }
+}
+
+/// A freshly compiled temporary native executable cleaned up on drop.
+pub(crate) struct TempNativeExe {
+    _temp_dir: tempfile::TempDir,
+    pub(crate) path: PathBuf,
+}
+
+/// Load either a standalone `--file` or a project at `project_dir`, exclude
+/// tests, run diagnostic checks, and invoke `compile` with the checked world.
+pub(crate) fn load_checked_world<T>(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    error_context: &str,
+    compile: impl FnOnce(&baml_db::CheckedWorld<'_>) -> Result<T>,
+) -> Result<(ProjectDatabase, SourceRoot, T, bool)> {
+    let (mut db, package, needs_format_hint) = if let Some(file) = file {
+        let standalone = crate::run_command::load_standalone_source(file)?;
+        (
+            standalone.db,
+            standalone.package,
+            standalone.needs_format_hint,
+        )
+    } else {
+        let session = crate::project_session::ProjectSession::open(project_dir)?;
+        if session.is_empty() {
+            anyhow::bail!("no `.baml` files found in {}", session.root().display());
+        }
+        let needs_format_hint = session.needs_format_hint();
+        (session.db, session.package, needs_format_hint)
+    };
+    db.exclude_tests(package);
+    let output = {
+        let diagnostics = ProjectDiagnostics::collect(&db);
+        let world = crate::check_command::checked_world(&diagnostics, package, error_context)?;
+        compile(&world)?
+    };
+    Ok((db, package, output, needs_format_hint))
+}
+
+/// Load and lower a standalone `--file` or project to [`LinkedMirProgram`].
+pub(crate) fn load_linked_mir(
+    file: Option<&Path>,
+    project_dir: Option<&Path>,
+    error_context: &str,
+) -> Result<(ProjectDatabase, SourceRoot, LinkedMirProgram, bool)> {
+    load_checked_world(file, project_dir, error_context, |world| {
+        world
+            .compile_linked_mir(crate::project_session::CLI_OPT_LEVEL)
+            .map_err(|e| anyhow!("compilation failed: {e}"))
+    })
+}
+
+/// Compile a temporary host-native executable (`Dev` profile) for `run --native`
+/// or `test --native`. Returns `Ok(None)` when fresh scaffolds were written
+/// without `--allow-todo` (the caller should exit with [`ExitCode::Usage`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_temp_native_exe(
+    prefix: &str,
+    bin_stem: &str,
+    db: &ProjectDatabase,
+    package: SourceRoot,
+    linked: &LinkedMirProgram,
+    roots: &baml_cranelift::CompileRoots,
+    pack_mode: &baml_cranelift::PackMode,
+    native_flags: &NativeBuildFlags,
+    reporter: &Reporter,
+) -> Result<Option<TempNativeExe>> {
+    let temp_dir = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir()
+        .context("failed to create temporary directory for native build")?;
+    let target_triple = crate::native_link::host_target_triple();
+    let bin_name = if crate::native_link::is_windows_msvc(&target_triple) {
+        format!("{bin_stem}.exe")
+    } else {
+        bin_stem.to_string()
+    };
+    let exe_path = temp_dir.path().join(bin_name);
+    let config = native_flags.build_config(&target_triple, NativeBuildProfile::Dev, reporter);
+    match crate::native_build::build_native_executable(
+        db, package, linked, roots, pack_mode, &exe_path, &config,
+    )? {
+        NativeBuildOutcome::Built { output_path, .. } => Ok(Some(TempNativeExe {
+            _temp_dir: temp_dir,
+            path: output_path,
+        })),
+        NativeBuildOutcome::Scaffolded { .. } => Ok(None),
+    }
+}
 
 /// Package one or more BAML targets as a standalone executable.
 ///
@@ -70,7 +221,8 @@ pub struct PackArgs {
 
     /// Function to package as the executable's only entry point.
     ///
-    /// Mutually exclusive with `--function`.
+    /// Defaults to `main` when the project or file has one. Mutually exclusive
+    /// with `--function`.
     #[arg(value_name = "FUNCTION")]
     pub target: Option<String>,
 
@@ -88,7 +240,7 @@ pub struct PackArgs {
 
     /// Load one standalone source file instead of discovering a project.
     ///
-    /// Mutually exclusive with `--project`.
+    /// Mutually exclusive with `--project-dir`.
     #[arg(long, value_name = "PATH", help_heading = "Project options")]
     pub file: Option<PathBuf>,
 
@@ -106,24 +258,66 @@ pub struct PackArgs {
     #[arg(long = "target", value_name = "TRIPLE", help_heading = "Build options")]
     pub target_triple: Option<String>,
 
-    #[arg(
-        long,
-        value_enum,
-        value_name = "FORMAT",
-        help = "Format returned values [default: json] [possible values: debug, json]",
-        hide_default_value = true,
-        hide_possible_values = true,
-        default_value_t = OutputFormat::Json,
-        help_heading = "Runtime options"
-    )]
-    pub output_format: OutputFormat,
+    /// Use this explicitly built pack host instead of downloading one. The
+    /// caller must supply a host built from the same source for `--target`.
+    #[arg(long, value_name = "PATH", help_heading = "Build options")]
+    pub host_binary: Option<PathBuf>,
 
-    /// Deprecated alias for `--project`.
-    #[arg(long, value_name = "PATH", hide = true)]
-    pub from: Option<PathBuf>,
+    /// Compile directly to a standalone native executable via Cranelift (AOT)
+    /// instead of embedding the VM host.
+    #[arg(long, help_heading = "Build options")]
+    pub native: bool,
+
+    /// Build a shared library (`.so`, `.dylib`, or `.dll`) instead of an
+    /// executable (requires `--native`, needs no `main` entrypoint).
+    #[arg(long, help_heading = "Build options")]
+    pub shared: bool,
+
+    /// Materialize `baml_native/generated/` Rust bindings and scaffolds without
+    /// invoking Cargo or linking (requires `--native`).
+    #[arg(long, help_heading = "Build options")]
+    pub codegen_only: bool,
+
+    #[command(flatten)]
+    pub native_flags: NativeBuildFlags,
+
+    /// The global `--project-dir`, set by [`Command::run`].
+    #[arg(skip)]
+    pub project_dir: Option<PathBuf>,
 
     #[arg(short = 'e', long = "expression", value_name = "EXPR", hide = true)]
     pub expression: Option<String>,
+}
+
+/// Structured output emitted by `baml pack` under `--output-format json`.
+///
+/// In `text` mode, `pack` reports status solely via `stderr` (`Reporter`), so
+/// [`Report::text`] is a no-op.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+pub(crate) enum PackReport {
+    Silent,
+    Artifact {
+        artifact_path: PathBuf,
+        kind: &'static str,
+        target: String,
+        backend: &'static str,
+        size_bytes: u64,
+    },
+    CodegenOnly {
+        generated_dir: PathBuf,
+        scaffolded_crates: Vec<String>,
+    },
+}
+
+impl Report for PackReport {
+    fn is_silent(&self) -> bool {
+        matches!(self, Self::Silent)
+    }
+
+    fn text(&self, _out: &mut dyn Write, _style: &Style) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 /// One resolved entry point baked into a packed binary.
@@ -136,35 +330,66 @@ struct ResolvedPackTarget {
     subcommand_name: String,
 }
 
-impl PackArgs {
-    pub fn run(&self) -> Result<crate::ExitCode> {
-        let reporter = Reporter::new();
-        self.run_with_reporter(&reporter)
-    }
+/// One resolved entry point for `baml pack --native` / `baml run --native`,
+/// resolved directly from [`LinkedMirProgram`] without instantiating [`BexEngine`].
+#[derive(Debug, Clone)]
+pub(crate) struct ResolvedNativeTarget {
+    pub(crate) func_id: FuncId,
+    pub(crate) qualified_name: String,
+    pub(crate) display_name: String,
+    pub(crate) subcommand_name: String,
+    pub(crate) is_root_pkg: bool,
+}
 
-    fn run_with_reporter(&self, reporter: &Reporter) -> Result<crate::ExitCode> {
+impl Command for PackArgs {
+    type Output = PackReport;
+
+    fn run(&self, cx: &CommandContext) -> Result<Outcome<PackReport>> {
+        let mut args = self.clone();
+        args.project_dir.clone_from(&cx.project_dir);
+        args.run_with_reporter(&Reporter::new())
+    }
+}
+
+impl PackArgs {
+    fn run_with_reporter(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
         self.validate_flags()?;
+        if self.native {
+            return self.run_native(reporter);
+        }
         let manifest = self.artifact_manifest()?;
         let mut telemetry = btel_settings::artifact::ArtifactTelemetry::from_manifest(
             &manifest,
             btel_settings::artifact::ArtifactKind::Pack,
         )?;
-        let default_environment = manifest
-            .get("pack")
-            .and_then(|table| table.get("telemetry_environment"));
-        let default_environment = default_environment
-            .map(|value| {
-                value
-                    .as_str()
-                    .context("pack.telemetry_environment must be a string.")
-            })
-            .transpose()?;
-        let provisioning = self
-            .telemetry
-            .prepare(&mut telemetry, default_environment, "pack")?;
+        self.telemetry.apply(
+            &mut telemetry,
+            &manifest,
+            btel_settings::artifact::ArtifactKind::Pack,
+        )?;
+        let gc = baml_exec::PackGc::from_manifest(&manifest)?;
+        let log = baml_exec::PackLog::from_manifest(&manifest)?;
 
-        let (db, program, needs_format_hint) = self.load_and_compile(reporter)?;
-        let _ = db;
+        let (db, root, mut program, needs_format_hint) = load_checked_world(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+            |world| {
+                world
+                    .compile(crate::project_session::CLI_OPT_LEVEL)
+                    .map_err(|e| anyhow!("compilation failed: {e}"))
+            },
+        )?;
+        // The build registers before the artifact is written, so the
+        // artifact carries the build to every process that runs it.
+        crate::build_record::register(
+            &db,
+            root,
+            &mut program,
+            btel_types::BuildOrigin::Pack,
+            &telemetry,
+            root.path(&db),
+        );
         // Mirror `baml run`'s format advisory: if any source file
         // round-trips through `baml fmt` differently, surface a
         // non-fatal warning so users learn to keep packaged
@@ -174,11 +399,17 @@ impl PackArgs {
             reporter.warning(crate::run_command::FORMAT_HINT);
         }
 
-        // Signature info for target resolution / reserved `help` check.
-        let engine = BexEngine::new(
+        // Signature info for target resolution / reserved `help` check. This
+        // engine never runs a target, so the packer's own `BAML_GC_*` must
+        // neither fail the pack nor matter: it uses the default policy.
+        let engine = BexEngine::new_with_config(
             program.clone(),
             Arc::new(sys_native::SysOps::native()),
             vec![],
+            bex_engine::EngineConfig {
+                gc: bex_engine::GcConfig::fixed(bex_engine::gc_settings::GcSettings::default()),
+                ..Default::default()
+            },
         )
         .map_err(|e| anyhow!("failed to initialize engine for resolution: {e:?}"))?;
 
@@ -186,10 +417,8 @@ impl PackArgs {
         for t in &targets {
             validate_help_param(&engine, &t.qualified_name)?;
         }
-        let label = label_for(&targets);
-        reporter.spin("Packaging", &label);
 
-        let mut envelope = PackEnvelope {
+        let envelope = PackEnvelope {
             program,
             mode: mode.clone(),
             targets: targets
@@ -200,26 +429,26 @@ impl PackArgs {
                     subcommand_name: t.subcommand_name.clone(),
                 })
                 .collect(),
-            output_format: self.output_format,
             telemetry,
+            gc,
+            log,
         };
-        let target_triple = self.resolved_target_triple()?;
-        let host_bytes = read_host_binary(target_triple, reporter)?;
-        if let Some(provisioning) = provisioning {
-            reporter.spin("Provisioning", "embedded telemetry");
-            envelope.telemetry.embedded =
-                Some(Box::new(provisioning.mint(envelope.telemetry_digest()?)?));
-        }
+
         let serialized =
             baml_artifact::encode(baml_artifact::ArtifactKind::PackedProgram, &envelope)
                 .map_err(|e| anyhow!("failed to serialize pack envelope: {e}"))?;
 
+        drop(db);
+        let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+        reporter.spin("Packaging", &label);
+        let target_triple = self.resolved_target_triple()?;
         let basename = self.resolve_output_basename()?;
         let output_path = self
             .output
             .clone()
             .unwrap_or_else(|| default_output_path(&basename, target_triple));
 
+        let host_bytes = read_host_binary(target_triple, self.host_binary.as_deref(), reporter)?;
         let mut output_file = std::fs::File::create(&output_path)
             .with_context(|| format!("failed to create {}", output_path.display()))?;
         write_executable(&host_bytes, &serialized, &mut output_file, target_triple)?;
@@ -242,24 +471,179 @@ impl PackArgs {
             "Finished",
             format!("{} [{label}, {}]", output_path.display(), target_triple),
         );
-        Ok(crate::ExitCode::Success)
+        let size_bytes = std::fs::metadata(&output_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        Ok(Outcome::ok(PackReport::Artifact {
+            artifact_path: output_path,
+            kind: "executable",
+            target: target_triple.to_string(),
+            backend: "vm",
+            size_bytes,
+        }))
+    }
+
+    /// Native AOT packaging pipeline: `LinkedMirProgram` -> `baml_cranelift` ->
+    /// link `.o` + optional BEP-092 umbrella archive + `libbex2_runtime.a` ->
+    /// standalone executable.
+    fn run_native(&self, reporter: &Reporter) -> Result<Outcome<PackReport>> {
+        if self.codegen_only {
+            let (db, package, (), needs_format_hint) = load_checked_world(
+                self.file.as_deref(),
+                self.project_dir.as_deref(),
+                "cannot generate native bindings: compilation errors found",
+                |_| Ok(()),
+            )?;
+            if needs_format_hint {
+                reporter.warning(crate::run_command::FORMAT_HINT);
+            }
+            reporter.spin("Generating", "native Rust bindings");
+            let result = crate::native_build::sync_codegen_only(&db, package)?;
+            reporter.finish("Finished", result.generated_dir.display().to_string());
+            return Ok(Outcome::ok(PackReport::CodegenOnly {
+                generated_dir: result.generated_dir,
+                scaffolded_crates: result.scaffolded_crates,
+            }));
+        }
+
+        let (db, package, linked, needs_format_hint) = load_linked_mir(
+            self.file.as_deref(),
+            self.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+        )?;
+        if needs_format_hint {
+            reporter.warning(crate::run_command::FORMAT_HINT);
+        }
+
+        let target_triple_owned = self.resolved_native_target_triple()?;
+        let target_triple = target_triple_owned.as_str();
+        let basename = self.resolve_output_basename()?;
+
+        let (output_kind, pack_mode, roots, label, output_path) = if self.shared {
+            let root_all = baml_cranelift::CompileRoots::root_package(&linked);
+            let (roots, label) = if self.target.is_none() && self.functions.is_empty() {
+                (root_all, basename.clone())
+            } else {
+                let (_, targets) = self.resolve_native_targets(&linked)?;
+                let label = format_target_label(&targets, |t| (&t.display_name, &t.display_name));
+                let roots = baml_cranelift::CompileRoots {
+                    funcs: targets.iter().map(|t| t.func_id).collect(),
+                    types: root_all.types,
+                    globals: root_all.globals,
+                };
+                (roots, label)
+            };
+            let output_path = self
+                .output
+                .clone()
+                .unwrap_or_else(|| default_shared_output_path(&basename, target_triple));
+            (
+                crate::native_link::NativeOutputKind::SharedLibrary,
+                None,
+                roots,
+                label,
+                output_path,
+            )
+        } else {
+            let (pack_mode, targets) = self.resolve_native_targets(&linked)?;
+            validate_native_help_params(&linked, &targets)?;
+            let label = format_target_label(&targets, |t| (&t.display_name, &t.subcommand_name));
+            let output_path = self
+                .output
+                .clone()
+                .unwrap_or_else(|| default_output_path(&basename, target_triple));
+            let roots = baml_cranelift::CompileRoots {
+                funcs: targets.iter().map(|t| t.func_id).collect(),
+                types: Vec::new(),
+                globals: Vec::new(),
+            };
+            (
+                crate::native_link::NativeOutputKind::Executable,
+                Some(pack_mode),
+                roots,
+                label,
+                output_path,
+            )
+        };
+
+        reporter.spin("Packaging", &label);
+
+        let config =
+            self.native_flags
+                .build_config(target_triple, NativeBuildProfile::Release, reporter);
+        match crate::native_build::build_native_artifact(
+            &db,
+            package,
+            &linked,
+            &roots,
+            pack_mode.as_ref(),
+            &output_path,
+            output_kind,
+            &config,
+        )? {
+            NativeBuildOutcome::Built {
+                output_path,
+                size_bytes,
+            } => {
+                let (kind, mode_tag) = if self.shared {
+                    ("shared-library", "native, shared")
+                } else {
+                    ("executable", "native")
+                };
+                reporter.finish(
+                    "Finished",
+                    format!(
+                        "{} [{label}, {}, {mode_tag}]",
+                        output_path.display(),
+                        target_triple
+                    ),
+                );
+                Ok(Outcome::ok(PackReport::Artifact {
+                    artifact_path: output_path,
+                    kind,
+                    target: target_triple.to_string(),
+                    backend: "native",
+                    size_bytes,
+                }))
+            }
+            NativeBuildOutcome::Scaffolded { .. } => {
+                Ok(Outcome::new(PackReport::Silent, ExitCode::Usage))
+            }
+        }
     }
 
     /// Validate flag combinations the clap-side `Args` derive can't catch.
     fn validate_flags(&self) -> Result<()> {
         if self.expression.is_some() {
-            anyhow::bail!(
+            crate::usage_bail!(
                 "expression mode (`-e` / `--expression`) is not packageable; \
                  pass a positional `<TARGET>` or `-f <NAME>` instead."
             );
         }
-        // `--file` and `--project` both name a source location. Reject the
+        if self.native && self.host_binary.is_some() {
+            crate::usage_bail!(
+                "`--native` and `--host-binary` are mutually exclusive — \
+                 `--native` compiles and links a standalone executable directly \
+                 without embedding a pack host binary."
+            );
+        }
+        if self.shared && !self.native {
+            crate::usage_bail!("`--shared` can only be used with `--native`.");
+        }
+        if self.codegen_only && !self.native {
+            crate::usage_bail!("`--codegen-only` can only be used with `--native`.");
+        }
+        self.native_flags.validate(self.native)?;
+        if self.native && self.telemetry.embed_telemetry {
+            crate::usage_bail!("`--embed-telemetry` is not supported with `--native` yet.");
+        }
+        // `--file` and `--project-dir` both name a source location. Reject the
         // combination up front instead of silently preferring one. Same rule
         // as `baml run`.
-        validate_file_project_flags(self.file.as_deref(), self.from.as_deref())?;
+        validate_file_project_flags(self.file.as_deref(), self.project_dir.as_deref())?;
         if let Some(target) = self.target.as_deref() {
             if looks_like_path(target) {
-                anyhow::bail!(
+                crate::usage_bail!(
                     "positional `<TARGET>` is a function name, not a file path. \
                      For a single-file source, use `--file {target}` and pass the \
                      function via `-f <NAME>`. For example:\n\
@@ -267,19 +651,12 @@ impl PackArgs {
                 );
             }
             if !self.functions.is_empty() {
-                anyhow::bail!(
+                crate::usage_bail!(
                     "positional `<TARGET>` and `-f/--function` are mutually exclusive — \
                      use one or the other (positional packs a single-entry binary; \
                      `-f` produces a subcommand binary)."
                 );
             }
-        }
-        if self.target.is_none() && self.functions.is_empty() {
-            anyhow::bail!(
-                "no target specified. Pass a positional `<TARGET>` to pack one \
-                 function as the binary's only entry point, or one or more \
-                 `-f <NAME>` flags to pack a subcommand binary."
-            );
         }
         Ok(())
     }
@@ -291,24 +668,19 @@ impl PackArgs {
         }
     }
 
-    fn load_and_compile(&self, reporter: &Reporter) -> Result<(ProjectDatabase, Program, bool)> {
-        if let Some(file) = self.file.as_deref() {
-            // Standalone `--file` mode has no project root, so there is no
-            // cache seam — always a cold compile, same as `baml run --file`.
-            let (db, package, needs_format_hint) = self.load_standalone(file)?;
-            check_diagnostics(&db, "cannot pack: compilation errors found", reporter)?;
-            let program = crate::bytecode_cache::compile_program(&db, package, None)
-                .map_err(|e| anyhow!("compilation failed: {e:?}"))?;
-            return Ok((db, program, needs_format_hint));
+    fn resolved_native_target_triple(&self) -> Result<String> {
+        match self.target_triple.as_deref() {
+            Some(target) => Ok(validate_release_target_triple(target)?.to_string()),
+            None => Ok(crate::native_link::host_target_triple()),
         }
-        self.load_and_compile_project(reporter)
     }
 
     fn artifact_manifest(&self) -> Result<toml::Value> {
         if self.file.is_some() {
             return Ok(toml::Value::Table(toml::Table::new()));
         }
-        let Some(root) = crate::project_load::find_project_root_from(self.from.as_deref())? else {
+        let Some(root) = crate::project_load::find_project_root_from(self.project_dir.as_deref())?
+        else {
             return Ok(toml::Value::Table(toml::Table::new()));
         };
         let path = root.join("baml.toml");
@@ -324,97 +696,22 @@ impl PackArgs {
         }
     }
 
-    /// Project-mode load + compile through the bytecode cache — the same warm
-    /// flow as `baml run` (`run_command::load_and_compile`): whole-program hit
-    /// when nothing changed, served packages plus a fresh user package on an
-    /// edit. Pack shares run/check's exact cache key space, so a pack
-    /// right after a run (or a
-    /// re-pack) serves the identical `Program`. The packaged bytecode is
-    /// target-independent (the `--target` triple only selects the host binary
-    /// bytes), and emit determinism guarantees a reused image is byte-identical
-    /// to a fresh compile, so serving from cache never changes the artifact.
-    fn load_and_compile_project(
+    /// Resolve native targets directly against [`LinkedMirProgram`], matching
+    /// [`Self::resolve_targets`] without constructing a [`BexEngine`].
+    fn resolve_native_targets(
         &self,
-        reporter: &Reporter,
-    ) -> Result<(ProjectDatabase, Program, bool)> {
-        let mut session = crate::project_session::ProjectSession::open(
-            self.from.as_deref(),
-            crate::project_session::CacheUse::ReadWrite,
-        )?;
-        if session.is_empty() {
-            anyhow::bail!("no `.baml` files found in {}", session.root().display());
-        }
-        // Mirror `baml run`'s per-file format check: probe each source through
-        // the formatter and emit a single advisory if any file would change.
-        let needs_format_hint = session.needs_format_hint();
-
-        if let Some(program) = session.try_cached_program() {
-            return Ok((session.db, program, needs_format_hint));
-        }
-
-        // Seed the stdlib typed interface and install the served check rows —
-        // the same warm-database setup run/check/test use.
-        let warmth = session.warm_prep();
-        let (served, stdlib_interface_hit) = (warmth.served, warmth.stdlib_interface_hit);
-        let db = &session.db;
-        let package = session.package;
-        let cache = &session.cache;
-
-        // Keep `baml pack` quiet during compilation. Its visible progress is
-        // packaging/downloading/output-oriented; compile/count status belongs
-        // to `check` and `generate`.
-        //
-        // With a cache, gate diagnostics through the incremental collector: it
-        // serves the check rows of an unchanged project and checks every file
-        // otherwise, returning the fresh per-file blobs to persist. Without a
-        // cache, run the honest full check (no blobs to store).
-        let fresh_diagnostics = if let Some(ctx) = cache {
-            let incremental = ctx.collect_diagnostics_incremental(db, package, served.as_ref());
-            bail_on_error_diagnostics(
-                db,
-                &incremental.merged,
-                "cannot pack: compilation errors found",
-                reporter,
-            )?;
-            Some(incremental.fresh_by_file)
-        } else {
-            check_diagnostics(db, "cannot pack: compilation errors found", reporter)?;
-            None
-        };
-
-        let program = crate::bytecode_cache::compile_program(db, package, cache.as_ref())
-            .map_err(|e| anyhow!("compilation failed: {e:?}"))?;
-        if let Some(ctx) = cache {
-            let fresh = fresh_diagnostics
-                .as_ref()
-                .expect("a cache is present, so fresh diagnostics were computed");
-            ctx.verify_and_store(
-                &session,
-                &program,
-                fresh,
-                served.as_ref(),
-                stdlib_interface_hit,
-            )?;
-        }
-        Ok((session.db, program, needs_format_hint))
+        linked: &LinkedMirProgram,
+    ) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+        resolve_native_targets_with_options(
+            linked,
+            self.target.as_deref(),
+            &self.functions,
+            !self.shared,
+        )
     }
 
-    fn load_standalone(
-        &self,
-        file_path: &Path,
-    ) -> Result<(ProjectDatabase, baml_db::SourceRoot, bool)> {
-        let canonical = resolve_standalone_file(file_path)?;
-        let content = std::fs::read_to_string(&canonical)
-            .with_context(|| format!("failed to read {}", canonical.display()))?;
-        let needs_format_hint = crate::run_command::source_needs_format_hint(&content);
-        let parent = canonical.parent().unwrap_or_else(|| Path::new("."));
-        let (mut db, workspace) = workspace_db(parent);
-        db.add_or_update_file_in(workspace, &canonical, &content);
-        Ok((db, workspace, needs_format_hint))
-    }
-
-    /// Resolve into `(mode, targets)`. Positional `<TARGET>` →
-    /// [`PackMode::Single`] with one entry; one-or-more `-f` →
+    /// Resolve into `(mode, targets)`. Positional `<TARGET>`, or `main` when
+    /// nothing is named → [`PackMode::Single`] with one entry; one-or-more `-f` →
     /// [`PackMode::Subcommand`] (a single `-f` still gets the subcommand
     /// layer per the spec).
     fn resolve_targets(
@@ -425,25 +722,27 @@ impl PackArgs {
             let resolved = resolve_one(engine, target)?;
             return Ok((baml_exec::PackMode::Single, vec![resolved]));
         }
+        if self.functions.is_empty() {
+            use crate::run_command::ENTRY_POINT;
+            if !engine.function_exists(ENTRY_POINT) {
+                crate::usage_bail!(
+                    "no target specified and there is no `{ENTRY_POINT}` to default to. Pass a \
+                     positional `<TARGET>` to pack one function as the binary's only entry \
+                     point, or one or more `-f <NAME>` flags to pack a subcommand binary."
+                );
+            }
+            let resolved = resolve_one(engine, ENTRY_POINT)?;
+            return Ok((baml_exec::PackMode::Single, vec![resolved]));
+        }
 
         // Subcommand mode. Resolve each `-f` and reject duplicate subcommand names.
         let mut resolved: Vec<ResolvedPackTarget> = Vec::with_capacity(self.functions.len());
         for func in &self.functions {
             resolved.push(resolve_one(engine, func)?);
         }
-        let mut seen: HashMap<&str, &str> = HashMap::new();
-        for r in &resolved {
-            if let Some(prev) = seen.insert(r.subcommand_name.as_str(), r.display_name.as_str()) {
-                anyhow::bail!(
-                    "two targets share subcommand name `{}` (`{}` and `{}`). \
-                     Subcommand names come from the last `.`-segment of the function name; \
-                     rename one of them so the binary's subcommands stay unambiguous.",
-                    r.subcommand_name,
-                    prev,
-                    r.display_name,
-                );
-            }
-        }
+        check_unique_subcommand_names(&resolved, |r| {
+            (r.subcommand_name.as_str(), r.display_name.as_str())
+        })?;
         Ok((baml_exec::PackMode::Subcommand, resolved))
     }
 
@@ -459,7 +758,7 @@ impl PackArgs {
     fn resolve_output_basename(&self) -> Result<String> {
         if let Some(file) = self.file.as_deref() {
             // Keep `--file` hermetic: derive the name from the file path
-            // alone, never from `--from`/project markers. A path with no
+            // alone, never from `--project-dir`/project markers. A path with no
             // usable file-name component (no stem, e.g. `..`, or a non-UTF-8
             // name) can't be named automatically — bail rather than leak the
             // cwd's project context into a single-file pack.
@@ -474,7 +773,123 @@ impl PackArgs {
                     )
                 });
         }
-        crate::project_load::resolve_project_name(self.from.as_deref())
+        crate::project_load::resolve_project_name(self.project_dir.as_deref())
+    }
+}
+
+/// Resolve native targets directly against [`LinkedMirProgram`], matching
+/// [`PackArgs::resolve_targets`] without constructing a [`BexEngine`].
+pub(crate) fn resolve_native_targets(
+    linked: &LinkedMirProgram,
+    target: Option<&str>,
+    functions: &[String],
+) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+    resolve_native_targets_with_options(linked, target, functions, true)
+}
+
+fn resolve_native_targets_with_options(
+    linked: &LinkedMirProgram,
+    target: Option<&str>,
+    functions: &[String],
+    require_unique_subcommands: bool,
+) -> Result<(baml_cranelift::PackMode, Vec<ResolvedNativeTarget>)> {
+    let callables = collect_native_callables(linked);
+
+    if let Some(target) = target {
+        let resolved = resolve_one_native(&callables, target)?;
+        let mode = baml_cranelift::PackMode::Single {
+            func: resolved.func_id,
+            display_name: resolved.display_name.clone(),
+        };
+        return Ok((mode, vec![resolved]));
+    }
+
+    if functions.is_empty() {
+        use crate::run_command::ENTRY_POINT;
+        let Some(resolved) = find_native_callable(&callables, ENTRY_POINT)? else {
+            crate::usage_bail!(
+                "no target specified and there is no `{ENTRY_POINT}` to default to. Pass a \
+                 positional `<TARGET>` to pack one function as the binary's only entry \
+                 point, or one or more `-f <NAME>` flags to pack a subcommand binary."
+            );
+        };
+        let mode = baml_cranelift::PackMode::Single {
+            func: resolved.func_id,
+            display_name: resolved.display_name.clone(),
+        };
+        return Ok((mode, vec![resolved]));
+    }
+
+    let mut resolved: Vec<ResolvedNativeTarget> = Vec::with_capacity(functions.len());
+    for func in functions {
+        resolved.push(resolve_one_native(&callables, func)?);
+    }
+    if require_unique_subcommands {
+        check_unique_subcommand_names(&resolved, |r| {
+            (r.subcommand_name.as_str(), r.display_name.as_str())
+        })?;
+    }
+    let specs = resolved
+        .iter()
+        .map(|r| baml_cranelift::PackTargetSpec {
+            func: r.func_id,
+            display_name: r.display_name.clone(),
+            subcommand_name: r.subcommand_name.clone(),
+        })
+        .collect();
+    Ok((baml_cranelift::PackMode::Subcommands(specs), resolved))
+}
+
+/// Reject any native target whose parameter list declares the reserved `help` name.
+pub(crate) fn validate_native_help_params(
+    linked: &LinkedMirProgram,
+    targets: &[ResolvedNativeTarget],
+) -> Result<()> {
+    for target in targets {
+        let (_, lf) = linked.func(target.func_id);
+        if let Some(sig) = &lf.body.signature {
+            validate_help_param_names(
+                &target.qualified_name,
+                sig.param_names.iter().map(String::as_str),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn check_unique_subcommand_names<'a, T>(
+    targets: &'a [T],
+    names: impl Fn(&'a T) -> (&'a str, &'a str),
+) -> Result<()> {
+    let mut seen: HashMap<&'a str, &'a str> = HashMap::new();
+    for target in targets {
+        let (subcommand, display) = names(target);
+        if let Some(prev) = seen.insert(subcommand, display) {
+            anyhow::bail!(
+                "two targets share subcommand name `{subcommand}` (`{prev}` and `{display}`). \
+                 Subcommand names come from the last `.`-segment of the function name; \
+                 rename one of them so the binary's subcommands stay unambiguous.",
+            );
+        }
+    }
+    Ok(())
+}
+
+fn function_not_found_error(func: &str, suggestions: &[String]) -> anyhow::Error {
+    if suggestions.is_empty() {
+        anyhow!(
+            "function `{func}` not found. Use `baml run --list` to see \
+             available targets."
+        )
+    } else {
+        anyhow!(
+            "function `{func}` not found. Did you mean one of:\n{}",
+            suggestions
+                .iter()
+                .map(|s| format!("  - {s}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        )
     }
 }
 
@@ -482,21 +897,10 @@ impl PackArgs {
 /// canonical qualified/display/subcommand-name triple.
 fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
     if !engine.function_exists(func) {
-        let suggestions = function_suggestions(engine, func);
-        if suggestions.is_empty() {
-            anyhow::bail!(
-                "function `{func}` not found. Use `baml run --list` to see \
-                 available targets."
-            );
-        }
-        anyhow::bail!(
-            "function `{func}` not found. Did you mean one of:\n{}",
-            suggestions
-                .iter()
-                .map(|s| format!("  - {s}"))
-                .collect::<Vec<_>>()
-                .join("\n")
-        );
+        return Err(function_not_found_error(
+            func,
+            &function_suggestions(engine, func),
+        ));
     }
     let qualified_name = canonicalize_function_name(engine, func);
     let display_name = qualified_name
@@ -517,61 +921,134 @@ fn resolve_one(engine: &BexEngine, func: &str) -> Result<ResolvedPackTarget> {
 
 /// Label for status output: `display_name` for single targets,
 /// `a,b,c` for subcommand packs.
-fn label_for(targets: &[ResolvedPackTarget]) -> String {
+fn format_target_label<'a, T>(
+    targets: &'a [T],
+    names: impl Fn(&'a T) -> (&'a str, &'a str),
+) -> String {
     match targets {
-        [single] => single.display_name.clone(),
+        [single] => names(single).0.to_string(),
         _ => targets
             .iter()
-            .map(|t| t.subcommand_name.as_str())
+            .map(|t| names(t).1)
             .collect::<Vec<_>>()
             .join(","),
     }
 }
 
-/// Collect diagnostics; render errors to stderr and bail with `ctx`.
-fn check_diagnostics(db: &ProjectDatabase, ctx: &str, reporter: &Reporter) -> Result<()> {
-    let diagnostics = baml_db::collect_diagnostics(db);
-    bail_on_error_diagnostics(db, &diagnostics, ctx, reporter)
-}
-
-/// Render any `Error`-severity entries in an already-collected diagnostics
-/// list and bail with `ctx`; no-op when the list is error-free.
-///
-/// When `reporter` has an active spinner, abandon it before printing so
-/// the multi-line diagnostic block lands cleanly instead of getting
-/// interleaved with the tick character.
-fn bail_on_error_diagnostics(
-    db: &ProjectDatabase,
-    diagnostics: &[baml_db::baml_compiler_diagnostics::Diagnostic],
-    ctx: &str,
-    reporter: &Reporter,
-) -> Result<()> {
-    let errors: Vec<_> = diagnostics
-        .iter()
-        .filter(|d| d.severity == Severity::Error)
-        .collect();
-    if errors.is_empty() {
-        return Ok(());
+pub(crate) fn collect_native_callables(linked: &LinkedMirProgram) -> Vec<ResolvedNativeTarget> {
+    let root = linked.package(linked.root_package);
+    let mut packages = Vec::with_capacity(1 + root.edges.len());
+    packages.push((root.display_name.as_str(), linked.root_package, true));
+    for edge in &root.edges {
+        if edge.target == linked.root_package {
+            continue;
+        }
+        if !matches!(linked.package(edge.target).kind, PackageKind::Ordinary) {
+            continue;
+        }
+        packages.push((edge.name.as_str(), edge.target, false));
     }
-    let rendered = crate::check_command::render_project_diagnostics(
-        db,
-        &errors.iter().copied().cloned().collect::<Vec<_>>(),
-    );
-    reporter.abandon();
-    eprintln!("{rendered}");
-    anyhow::bail!("{ctx}");
+
+    let mut out = Vec::new();
+    for (spelling, pkg_idx, is_root_pkg) in packages {
+        let pkg = linked.package(pkg_idx);
+        for raw in pkg.func_range.clone() {
+            let func_id = FuncId::new(raw);
+            let (_, lf) = linked.func(func_id);
+            let FuncKey::Free(wire) = &lf.key else {
+                continue;
+            };
+            if !lf.body.origin.is_user_callable()
+                || !matches!(lf.body.kind, MirFunctionKind::Bytecode(_))
+            {
+                continue;
+            }
+            let local_path = if wire.namespace().is_empty() {
+                wire.name().to_string()
+            } else {
+                let ns: Vec<&str> = wire.namespace().iter().map(baml_db::Name::as_str).collect();
+                format!("{}.{}", ns.join("."), wire.name())
+            };
+            let qualified_name = format!("{spelling}.{local_path}");
+            let display_name = if is_root_pkg {
+                local_path
+            } else {
+                qualified_name.clone()
+            };
+            let subcommand_name = display_name
+                .rsplit('.')
+                .next()
+                .unwrap_or(&display_name)
+                .to_string();
+            out.push(ResolvedNativeTarget {
+                func_id,
+                qualified_name,
+                display_name,
+                subcommand_name,
+                is_root_pkg,
+            });
+        }
+    }
+    out
 }
 
-/// Return the qualified name the engine prefers when both `foo` and
-/// `user.foo` resolve to the same function.
-/// Suggest user functions whose name is similar to `query`. Ranked by
-/// substring containment first, then jaro-winkler similarity. Returns up
-/// to 5 display names, sorted.
-fn function_suggestions(engine: &BexEngine, query: &str) -> Vec<String> {
-    let mut hits: Vec<String> = engine
-        .user_functions()
-        .into_iter()
-        .map(|f| f.display_name)
+pub(crate) fn find_native_callable(
+    callables: &[ResolvedNativeTarget],
+    query: &str,
+) -> Result<Option<ResolvedNativeTarget>> {
+    // 1. Exact qualified match (`pkg.foo`, `user.main`, `dep.bar`).
+    if let Some(found) = callables.iter().find(|c| c.qualified_name == query) {
+        return Ok(Some(found.clone()));
+    }
+    // 2. Unqualified root-package display name (`main`, `llm.Summarize`).
+    if let Some(found) = callables
+        .iter()
+        .find(|c| c.is_root_pkg && c.display_name == query)
+    {
+        return Ok(Some(found.clone()));
+    }
+    // 3. Explicit `user.` prefix referring to the root package even when
+    //    `baml.toml` gives the root package a custom `[package].name`.
+    if let Some(stripped) = query.strip_prefix("user.")
+        && let Some(found) = callables
+            .iter()
+            .find(|c| c.is_root_pkg && c.display_name == stripped)
+    {
+        return Ok(Some(found.clone()));
+    }
+    // 4. Unambiguous suffix match (`.Summarize` -> `llm.Summarize`).
+    let suffix = format!(".{query}");
+    let suffix_matches: Vec<&ResolvedNativeTarget> = callables
+        .iter()
+        .filter(|c| c.qualified_name.ends_with(&suffix))
+        .collect();
+    match suffix_matches.as_slice() {
+        [single] => Ok(Some((*single).clone())),
+        [] => Ok(None),
+        many => anyhow::bail!(
+            "function `{query}` is ambiguous. Specify one of:\n{}",
+            many.iter()
+                .map(|m| format!("  - {}", m.display_name))
+                .collect::<Vec<_>>()
+                .join("\n")
+        ),
+    }
+}
+
+pub(crate) fn resolve_one_native(
+    callables: &[ResolvedNativeTarget],
+    func: &str,
+) -> Result<ResolvedNativeTarget> {
+    if let Some(found) = find_native_callable(callables, func)? {
+        return Ok(found);
+    }
+    let suggestions =
+        rank_function_suggestions(callables.iter().map(|c| c.display_name.clone()), func);
+    Err(function_not_found_error(func, &suggestions))
+}
+
+fn rank_function_suggestions(names: impl Iterator<Item = String>, query: &str) -> Vec<String> {
+    let mut hits: Vec<String> = names
         .filter(|name| {
             name.contains(query)
                 || query.contains(name.as_str())
@@ -584,6 +1061,16 @@ fn function_suggestions(engine: &BexEngine, query: &str) -> Vec<String> {
     hits
 }
 
+/// Suggest user functions whose name is similar to `query`. Ranked by
+/// substring containment first, then jaro-winkler similarity. Returns up
+/// to 5 display names, sorted.
+fn function_suggestions(engine: &BexEngine, query: &str) -> Vec<String> {
+    rank_function_suggestions(
+        engine.user_functions().into_iter().map(|f| f.display_name),
+        query,
+    )
+}
+
 fn canonicalize_function_name(engine: &BexEngine, name: &str) -> String {
     engine
         .find_user_function(name)
@@ -591,7 +1078,15 @@ fn canonicalize_function_name(engine: &BexEngine, name: &str) -> String {
         .unwrap_or_else(|| name.to_string())
 }
 
-fn read_host_binary(target_triple: &str, reporter: &Reporter) -> Result<Vec<u8>> {
+fn read_host_binary(
+    target_triple: &str,
+    explicit_host: Option<&Path>,
+    reporter: &Reporter,
+) -> Result<Vec<u8>> {
+    if let Some(path) = explicit_host {
+        return std::fs::read(path)
+            .with_context(|| format!("failed to read pack host {}", path.display()));
+    }
     let exe = std::env::current_exe().context("failed to locate current executable")?;
     let dir = exe
         .parent()
@@ -628,7 +1123,7 @@ fn read_host_binary(target_triple: &str, reporter: &Reporter) -> Result<Vec<u8>>
 }
 
 fn host_binary_name(target_triple: &str) -> String {
-    if target_triple.ends_with("windows-msvc") {
+    if crate::native_link::is_windows_msvc(target_triple) {
         "baml-pack-host.exe".to_string()
     } else {
         "baml-pack-host".to_string()
@@ -667,12 +1162,32 @@ fn looks_like_path(target: &str) -> bool {
 
 fn default_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
     let mut path = PathBuf::from(default_basename);
-    if target_triple.ends_with("windows-msvc")
+    if crate::native_link::is_windows_msvc(target_triple)
         && path.extension().and_then(|ext| ext.to_str()) != Some("exe")
     {
         path.set_extension("exe");
     }
     path
+}
+
+fn default_shared_output_path(default_basename: &str, target_triple: &str) -> PathBuf {
+    if crate::native_link::is_windows_msvc(target_triple) {
+        let mut path = PathBuf::from(default_basename);
+        if path.extension().and_then(|ext| ext.to_str()) != Some("dll") {
+            path.set_extension("dll");
+        }
+        return path;
+    }
+    let ext = if target_triple.contains("apple-darwin") {
+        "dylib"
+    } else {
+        "so"
+    };
+    let stem = default_basename
+        .strip_prefix("lib")
+        .unwrap_or(default_basename);
+    let stem = stem.strip_suffix(&format!(".{ext}")).unwrap_or(stem);
+    PathBuf::from(format!("lib{stem}.{ext}"))
 }
 
 fn write_executable(
@@ -735,8 +1250,12 @@ mod tests {
             file: None,
             output: None,
             target_triple: None,
-            output_format: OutputFormat::Json,
-            from: None,
+            host_binary: None,
+            native: false,
+            shared: false,
+            codegen_only: false,
+            native_flags: NativeBuildFlags::default(),
+            project_dir: None,
             expression: None,
         }
     }
@@ -758,13 +1277,13 @@ mod tests {
         assert_eq!(targets[0].subcommand_name, "main");
     }
 
-    /// `--file` + `--from` rejected (both name a source).
+    /// `--file` + `--project-dir` rejected (both name a source).
     #[test]
     fn test_pack_rejects_file_plus_explicit_from() {
         let mut args = pack_args();
         args.functions = vec!["main".into()];
         args.file = Some(PathBuf::from("a.baml"));
-        args.from = Some(PathBuf::from("./project"));
+        args.project_dir = Some(PathBuf::from("./project"));
         let err = args.validate_flags().unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("mutually exclusive"), "got: {msg}");
@@ -776,7 +1295,7 @@ mod tests {
     fn test_pack_rejects_expression_mode() {
         let mut args = pack_args();
         args.expression = Some("2 + 2".to_string());
-        let err = args.run().unwrap_err();
+        let err = args.run_with_reporter(&Reporter::new()).unwrap_err();
         let msg = format!("{err}");
         assert!(
             msg.contains("not packageable"),
@@ -788,11 +1307,24 @@ mod tests {
         );
     }
 
-    /// No positional and no `-f` → user gets a clean "no target" error.
+    /// No positional and no `-f` packs `main` as the only entry point.
     #[test]
-    fn test_pack_no_target_errors() {
+    fn test_pack_no_target_defaults_to_main() {
+        let engine = engine_from_source("function main() -> int { 42 }");
         let args = pack_args();
-        let err = args.validate_flags().unwrap_err();
+        args.validate_flags().unwrap();
+        let (mode, targets) = args.resolve_targets(&engine).unwrap();
+        assert!(matches!(mode, baml_exec::PackMode::Single));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].display_name, "main");
+    }
+
+    /// With no `main` to default to, the user gets a clean "no target" error.
+    #[test]
+    fn test_pack_no_target_without_main_errors() {
+        let engine = engine_from_source("function other() -> int { 42 }");
+        let err = pack_args().resolve_targets(&engine).unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "{err}");
         let msg = format!("{err}");
         assert!(msg.contains("no target"), "got: {msg}");
         assert!(msg.contains("-f"), "got: {msg}");
@@ -1027,23 +1559,6 @@ mod tests {
         validate_help_param(&engine, "user.main").unwrap();
     }
 
-    // ── Default flag values — BEP-027 §"What `baml pack` changes" ─────
-
-    /// Per BEP: "Default output format is `json`. `baml run` defaults to
-    /// `debug` because its primary reader is a human. Packaged binaries
-    /// default to `json` because they are production tools."
-    #[test]
-    fn test_pack_default_output_format_is_json() {
-        use clap::Parser;
-        #[derive(Parser)]
-        struct Wrapper {
-            #[command(flatten)]
-            args: PackArgs,
-        }
-        let parsed = Wrapper::try_parse_from(["baml-pack"]).unwrap();
-        assert!(matches!(parsed.args.output_format, OutputFormat::Json));
-    }
-
     #[test]
     fn test_pack_target_triple_flag_parses() {
         use clap::Parser;
@@ -1106,7 +1621,7 @@ mod tests {
         )
         .unwrap();
         let mut args = pack_args();
-        args.from = Some(tmp.path().to_path_buf());
+        args.project_dir = Some(tmp.path().to_path_buf());
         assert_eq!(args.resolve_output_basename().unwrap(), "my-app");
     }
 
@@ -1133,7 +1648,7 @@ mod tests {
 
         let mut args = pack_args();
         args.file = Some(baml_file);
-        // `--from` is omitted, and file mode short-circuits project lookup.
+        // `--project-dir` is omitted, and file mode short-circuits project lookup.
         // Stem wins.
         assert_eq!(args.resolve_output_basename().unwrap(), "hello");
     }
@@ -1141,7 +1656,7 @@ mod tests {
     /// A `--file` path with no usable file-name component (here `..`, which
     /// has no `file_stem`) must error rather than fall back to the project
     /// name — `--file` stays hermetic. Even with a valid `baml.toml` in
-    /// `--from`, the result is an error, not the package name.
+    /// `--project-dir`, the result is an error, not the package name.
     #[test]
     fn test_pack_file_mode_nameless_errors_instead_of_consulting_project() {
         let tmp = tempfile::tempdir().unwrap();
@@ -1152,7 +1667,7 @@ mod tests {
         .unwrap();
 
         let mut args = pack_args();
-        args.from = Some(tmp.path().to_path_buf());
+        args.project_dir = Some(tmp.path().to_path_buf());
         args.file = Some(PathBuf::from("..")); // no file_stem
 
         let err = args.resolve_output_basename().unwrap_err();
@@ -1223,8 +1738,17 @@ mod tests {
                 display_name: "main".to_string(),
                 subcommand_name: "main".to_string(),
             }],
-            output_format: OutputFormat::Json,
             telemetry: Default::default(),
+            gc: baml_exec::PackGc::from_manifest(
+                &"[pack.gc]\ngrowth = 1.5\nmin_growth = \"8MiB\"\n[pack.env_var_names]\nBAML_GC_GROWTH = \"ACME_GC_GROWTH\""
+                    .parse()
+                    .unwrap(),
+            )
+            .unwrap(),
+            log: baml_exec::PackLog::from_manifest(
+                &"[pack.env_var_names]\nBAML_LOG = \"ACME_LOG\"".parse().unwrap(),
+            )
+            .unwrap(),
         };
         let bytes =
             baml_artifact::encode(baml_artifact::ArtifactKind::PackedProgram, &envelope).unwrap();
@@ -1234,7 +1758,13 @@ mod tests {
         assert_eq!(decoded.targets.len(), 1);
         assert_eq!(decoded.targets[0].qualified_name, "user.main");
         assert_eq!(decoded.targets[0].subcommand_name, "main");
-        assert!(matches!(decoded.output_format, OutputFormat::Json));
+        assert_eq!(decoded.gc, envelope.gc);
+        assert_eq!(decoded.gc.growth_hundredths, Some(150));
+        assert_eq!(decoded.gc.min_growth_bytes, Some(8 << 20));
+        assert_eq!(decoded.gc.growth_env_var, "ACME_GC_GROWTH");
+        assert_eq!(decoded.gc.min_growth_env_var, "BAML_GC_MIN_GROWTH");
+        assert_eq!(decoded.log, envelope.log);
+        assert_eq!(decoded.log.env_var(), Ok("ACME_LOG"));
     }
 
     // ── canonicalize_function_name ────────────────────────────────────
@@ -1279,9 +1809,13 @@ mod tests {
         std::fs::create_dir(tmp.path().join("baml_src")).unwrap();
 
         let mut args = pack_args();
-        args.from = Some(tmp.path().to_path_buf());
-        let reporter = Reporter::new();
-        let err = args.load_and_compile_project(&reporter).unwrap_err();
+        args.project_dir = Some(tmp.path().to_path_buf());
+        let err = load_linked_mir(
+            args.file.as_deref(),
+            args.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+        )
+        .unwrap_err();
         assert!(
             format!("{err}").contains("no `.baml` files"),
             "expected no-files error; got: {err}",
@@ -1292,10 +1826,12 @@ mod tests {
     /// than silently returning an empty project.
     #[test]
     fn test_load_standalone_missing_file_errors() {
-        let args = pack_args();
-        let err = args
-            .load_standalone(Path::new("/nonexistent/ghost/path.baml"))
-            .unwrap_err();
+        let err = load_linked_mir(
+            Some(Path::new("/nonexistent/ghost/path.baml")),
+            None,
+            "cannot pack: compilation errors found",
+        )
+        .unwrap_err();
         let msg = format!("{err:?}"); // use debug to capture the full context chain
         assert!(
             msg.contains("file not found") || msg.contains("nonexistent"),
@@ -1363,6 +1899,186 @@ mod tests {
         assert!(
             hits.iter().any(|n| n == "ParseSummary"),
             "expected ParseSummary (contains query); got: {hits:?}"
+        );
+    }
+
+    // ── `--native` flag validation & LinkedMirProgram target resolution ──
+
+    #[test]
+    fn test_pack_native_rejects_host_binary() {
+        let mut args = pack_args();
+        args.native = true;
+        args.host_binary = Some(PathBuf::from("/tmp/baml-pack-host"));
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--native"), "got: {msg}");
+        assert!(msg.contains("--host-binary"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_pack_runtime_lib_requires_native() {
+        let mut args = pack_args();
+        args.native_flags.runtime_lib = Some(PathBuf::from("/tmp/libbex2_runtime.a"));
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--runtime-lib"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_pack_native_rejects_embed_telemetry() {
+        let mut args = pack_args();
+        args.native = true;
+        args.telemetry.embed_telemetry = true;
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--embed-telemetry"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+    }
+
+    #[test]
+    fn test_pack_native_and_runtime_lib_flags_parse() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: PackArgs,
+        }
+        let parsed = Wrapper::try_parse_from([
+            "baml-pack",
+            "main",
+            "--native",
+            "--runtime-lib",
+            "/opt/libbex2_runtime.a",
+        ])
+        .unwrap();
+        assert!(parsed.args.native);
+        assert_eq!(
+            parsed.args.native_flags.runtime_lib.as_deref(),
+            Some(Path::new("/opt/libbex2_runtime.a"))
+        );
+        parsed.args.validate_flags().unwrap();
+    }
+
+    #[test]
+    fn test_pack_native_resolves_targets_from_linked_mir() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("script.baml");
+        std::fs::write(
+            &file,
+            r#"
+function add(a: int, b: int) -> int { a + b }
+function mul(a: int, b: int) -> int { a * b }
+function main() -> int { add(1, 2) }
+"#,
+        )
+        .unwrap();
+
+        let mut args = pack_args();
+        args.native = true;
+        args.file = Some(file);
+        let (_, _, linked, _) = load_linked_mir(
+            args.file.as_deref(),
+            args.project_dir.as_deref(),
+            "cannot pack: compilation errors found",
+        )
+        .unwrap();
+
+        // Default to `main`.
+        let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
+        assert!(matches!(
+            mode,
+            baml_cranelift::PackMode::Single { func, .. } if func == targets[0].func_id
+        ));
+        assert_eq!(targets.len(), 1);
+        assert_eq!(targets[0].display_name, "main");
+
+        // Subcommand mode.
+        args.functions = vec!["add".into(), "mul".into()];
+        let (mode, targets) = args.resolve_native_targets(&linked).unwrap();
+        let baml_cranelift::PackMode::Subcommands(specs) = mode else {
+            panic!("expected PackMode::Subcommands");
+        };
+        assert_eq!(specs.len(), 2);
+        assert_eq!(specs[0].func, targets[0].func_id);
+        assert_eq!(specs[0].subcommand_name, "add");
+        assert_eq!(specs[1].func, targets[1].func_id);
+        assert_eq!(specs[1].subcommand_name, "mul");
+        assert_eq!(targets.len(), 2);
+
+        // Duplicate subcommand rejected for executables...
+        args.functions = vec!["add".into(), "user.add".into()];
+        let err = args.resolve_native_targets(&linked).unwrap_err();
+        assert!(format!("{err}").contains("share subcommand name"), "{err}");
+
+        // ...but allowed for `--shared` libraries (no CLI subcommand dispatch).
+        args.shared = true;
+        let (_, shared_targets) = args.resolve_native_targets(&linked).unwrap();
+        assert_eq!(shared_targets.len(), 2);
+        args.shared = false;
+
+        // Unknown function suggests similar names.
+        args.functions = vec!["mull".into()];
+        let err = args.resolve_native_targets(&linked).unwrap_err();
+        let msg = format!("{err}");
+        assert!(msg.contains("Did you mean"), "{msg}");
+        assert!(msg.contains("mul"), "{msg}");
+    }
+
+    #[test]
+    fn test_pack_shared_requires_native_and_parses_with_target() {
+        use clap::Parser;
+        #[derive(Parser)]
+        struct Wrapper {
+            #[command(flatten)]
+            args: PackArgs,
+        }
+
+        let mut args = pack_args();
+        args.shared = true;
+        let err = args.validate_flags().unwrap_err();
+        assert!(err.is::<crate::UsageError>(), "expected UsageError: {err}");
+        let msg = format!("{err}");
+        assert!(msg.contains("--shared"), "got: {msg}");
+        assert!(msg.contains("--native"), "got: {msg}");
+
+        let parsed = Wrapper::try_parse_from([
+            "baml-pack",
+            "--native",
+            "--shared",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ])
+        .unwrap();
+        assert!(parsed.args.native);
+        assert!(parsed.args.shared);
+        assert_eq!(
+            parsed.args.target_triple.as_deref(),
+            Some("x86_64-unknown-linux-gnu")
+        );
+        parsed.args.validate_flags().unwrap();
+    }
+
+    #[test]
+    fn test_default_shared_output_path_matches_target() {
+        assert_eq!(
+            default_shared_output_path("my_pkg", "x86_64-unknown-linux-gnu"),
+            PathBuf::from("libmy_pkg.so")
+        );
+        assert_eq!(
+            default_shared_output_path("libmy_pkg", "aarch64-unknown-linux-musl"),
+            PathBuf::from("libmy_pkg.so")
+        );
+        assert_eq!(
+            default_shared_output_path("my_pkg", "aarch64-apple-darwin"),
+            PathBuf::from("libmy_pkg.dylib")
+        );
+        assert_eq!(
+            default_shared_output_path("my_pkg", "x86_64-pc-windows-msvc"),
+            PathBuf::from("my_pkg.dll")
         );
     }
 }

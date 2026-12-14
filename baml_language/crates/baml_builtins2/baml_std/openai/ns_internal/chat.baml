@@ -153,9 +153,18 @@ class ChatCompat {
     // Fetch remote image URLs and inline them as base64 data URLs instead of
     // passing the URL through. Ollama's OpenAI-compatible endpoint documents
     // "Base64 encoded image ✓ / Image URL ✗", so an `Image.from_url` prompt is
-    // unusable there unless the client resolves it first. Audio and PDFs are
-    // always inlined (neither wire part has a URL form).
+    // unusable there unless the client resolves it first. Audio is always
+    // inlined (`input_audio` has no URL form); PDFs follow `inline_pdf_urls`.
     inline_image_urls: bool,
+    // Fetch remote PDF URLs and inline them as base64 `file_data` instead of
+    // passing the URL through. First-party Chat Completions has no
+    // document-by-URL part, so this is true on every wrapper by default. When
+    // false, a PDF URL is sent as
+    // `{"type":"file","file":{"type":"input_file","file_url":…,"filename":…}}`,
+    // the part the legacy BAML DSL sent under `media_url_handler { pdf
+    // "send_url" }`, which many OpenAI-compatible servers accept. Inline PDFs
+    // (base64, file-built, `data:`) go out as `file_data` either way.
+    inline_pdf_urls: bool,
     // Send `stream_options: {"include_usage": true}` on streaming requests.
     // Only first-party OpenAI documents it; other servers 400 on it.
     send_stream_options: bool,
@@ -193,6 +202,7 @@ class ChatCompat {
         api_key_required: bool = false,
         collapse_text_content: bool = false,
         inline_image_urls: bool = false,
+        inline_pdf_urls: bool = true,
         send_stream_options: bool = false,
         max_tokens_key: string = "max_tokens",
         default_max_tokens: int? = null,
@@ -211,6 +221,7 @@ class ChatCompat {
             api_key_required: api_key_required,
             collapse_text_content: collapse_text_content,
             inline_image_urls: inline_image_urls,
+            inline_pdf_urls: inline_pdf_urls,
             send_stream_options: send_stream_options,
             max_tokens_key: max_tokens_key,
             default_max_tokens: default_max_tokens,
@@ -238,6 +249,10 @@ class ChatParams {
     headers: map<string, string>?,
     query_params: map<string, string>?,
     request_body: baml.json.json?,
+    // Send OpenAI Structured Outputs (`response_format` with a strict JSON
+    // Schema of the output type) and read the answer strictly instead of with
+    // SAP. See `openai/ns_internal/structured.baml`.
+    structured_output: bool,
 
     function new(
         model: string,
@@ -251,6 +266,7 @@ class ChatParams {
         headers: map<string, string>? = null,
         query_params: map<string, string>? = null,
         request_body: baml.json.json? = null,
+        structured_output: bool = false,
     ) -> ChatParams {
         ChatParams {
             model: model,
@@ -264,6 +280,7 @@ class ChatParams {
             headers: headers,
             query_params: query_params,
             request_body: request_body,
+            structured_output: structured_output,
         }
     }
 }
@@ -295,10 +312,17 @@ class ChatAudioPart {
     input_audio: ChatInputAudio,
 }
 
-/// Inline document: base64 data URL plus a filename (the API requires one).
+/// A document part's `file` object. Inline: `{filename, file_data}`, a base64
+/// data URL plus a filename (the API requires one). By URL, only when the
+/// compat disables `inline_pdf_urls`:
+/// `{type: "input_file", file_url, filename}`. The unset members are null and
+/// `_chat_prune_nulls` keeps them off the wire, so each form carries exactly
+/// its own keys.
 class ChatFileData {
+    type: string?,
+    file_url: string?,
     filename: string,
-    file_data: string,
+    file_data: string?,
 }
 
 class ChatFilePart {
@@ -326,15 +350,15 @@ class ChatExtraPart {
 
     implements baml.ToJson {
         function to_json(self) -> baml.json.json {
-            let base = baml.json.to_json(self.part);
+            let base = baml.json.from(self.part);
             match (base) {
                 let object: map<string, baml.json.json> => {
                     let out: map<string, baml.json.json> = {};
-                    for (let key in object.keys()) {
-                        let _ = out.set(key, object.get(key));
+                    for (let (let key, let entry_value) in object.entries()) {
+                        let _ = out.set(key, entry_value);
                     }
-                    if (self.extra.keys().length() > 0) {
-                        let _ = out.set(_chat_directives_key(), baml.json.to_json(self.extra));
+                    if (self.extra.length() > 0) {
+                        let _ = out.set(_chat_directives_key(), baml.json.from(self.extra));
                     }
                     out
                 },
@@ -372,7 +396,7 @@ class ChatToolCall {
             let out: map<string, baml.json.json> = {};
             let _ = out.set("id", self.id);
             let _ = out.set("type", self.type);
-            let _ = out.set("function", baml.json.to_json(self.fn));
+            let _ = out.set("function", baml.json.from(self.fn));
             out
         }
     }
@@ -401,7 +425,7 @@ class ChatTool {
         function to_json(self) -> baml.json.json {
             let out: map<string, baml.json.json> = {};
             let _ = out.set("type", self.type);
-            let _ = out.set("function", baml.json.to_json(self.fn));
+            let _ = out.set("function", baml.json.from(self.fn));
             out
         }
     }
@@ -409,6 +433,20 @@ class ChatTool {
 
 class ChatStreamOptions {
     include_usage: bool,
+}
+
+/// `response_format.json_schema`.
+class ChatJsonSchema {
+    name: string,
+    strict: bool,
+    // The strict JSON Schema of the output type (`StructuredOutput.schema`).
+    schema: baml.json.json,
+}
+
+/// `{"type": "json_schema", "json_schema": {…}}`.
+class ChatResponseFormat {
+    type: string,
+    json_schema: ChatJsonSchema,
 }
 
 /// The complete request body. Null-valued fields are pruned before the body is
@@ -426,6 +464,7 @@ class ChatRequest {
     tool_choice: string?,
     stream: bool?,
     stream_options: ChatStreamOptions?,
+    response_format: ChatResponseFormat?,
 }
 
 // ---------------------------------------------------------------------------
@@ -614,8 +653,9 @@ function _chat_media_part(
     compat: ChatCompat,
     preview: bool = false,
 ) -> ChatContentPart {
-    match (media) {
-        let image: baml.media.Image => {
+    match (ai.internal.modality(media)) {
+        "image" => {
+            let image = media;
             let resolved = if (preview) {
                 ai.wire.resolve_media_preview(image)
             } else {
@@ -625,14 +665,17 @@ function _chat_media_part(
                 throw ai.errors.PreviewUnsupported {
                     provider: compat.provider,
                     detail: "this chat endpoint requires downloaded image bytes during request preview",
-                }
+                };
             }
             ChatImagePart {
                 type: "image_url",
-                image_url: ChatImageUrl { url: _chat_media_url(resolved) },
+                image_url: ChatImageUrl {
+                    url: _chat_media_url(resolved),
+                },
             }
         },
-        let audio: baml.media.Audio => {
+        "audio" => {
+            let audio = media;
             // `input_audio` has no URL form, so remote audio is fetched and
             // inlined. The engine put the URL in `data`, which the API rejects.
             let resolved = if (preview) {
@@ -644,7 +687,7 @@ function _chat_media_part(
                 throw ai.errors.PreviewUnsupported {
                     provider: compat.provider,
                     detail: "chat audio input requires downloaded bytes during request preview",
-                }
+                };
             }
             ChatAudioPart {
                 type: "input_audio",
@@ -654,14 +697,43 @@ function _chat_media_part(
                 },
             }
         },
-        let pdf: baml.media.Pdf => {
-            // Chat completions has NO document-by-URL part: the API's `file`
-            // object is `{filename, file_data, file_id}` and nothing else —
-            // `file_url` + a nested `type: "input_file"` belongs to the
-            // Responses API, and sending it here is silently ignored or 400s.
-            // So a remote PDF is fetched and inlined, exactly like audio. A
-            // scheme the HTTP client cannot fetch (`gs://…`) surfaces as a
-            // media-resolution failure rather than a malformed request.
+        "pdf" => {
+            let pdf = media;
+            // The API requires a filename; the basename of the source is more
+            // useful than a constant, and this is the same derivation the
+            // Responses client uses (query stripped, `document.pdf` when there
+            // is nothing to derive).
+            let filename = _file_name(pdf.name() ?? pdf.url());
+            if (!compat.inline_pdf_urls) {
+                // The client opted into URL passthrough: nothing is fetched, so
+                // a preview needs no special case, and a `gs://` URL passes
+                // through like any other. Inline content still goes as
+                // `file_data` below.
+                let passthrough = if (preview) {
+                    ai.wire.resolve_media_preview(pdf)
+                } else {
+                    ai.wire.resolve_media(pdf, false)
+                };
+                if let url: string = passthrough.url {
+                    return ChatFilePart {
+                        type: "file",
+                        file: ChatFileData {
+                            type: "input_file",
+                            file_url: url,
+                            filename: filename,
+                            file_data: null,
+                        },
+                    };
+                }
+            }
+            // First-party Chat Completions has NO document-by-URL part: the
+            // API's `file` object is `{filename, file_data, file_id}` and
+            // nothing else — `file_url` + a nested `type: "input_file"` belongs
+            // to the Responses API, and OpenAI's chat endpoint silently ignores
+            // it or 400s. So by default (`inline_pdf_urls`) a remote PDF is fetched
+            // and inlined, exactly like audio. A scheme the HTTP client cannot
+            // fetch (`gs://…`) surfaces as a media-resolution failure rather
+            // than a malformed request.
             let resolved = if (preview) {
                 ai.wire.resolve_media_preview(pdf)
             } else {
@@ -671,7 +743,7 @@ function _chat_media_part(
                 throw ai.errors.PreviewUnsupported {
                     provider: compat.provider,
                     detail: "chat PDF input requires downloaded bytes during request preview",
-                }
+                };
             }
             // `resolve_media` hands back a bare URL for a scheme it will not
             // fetch (`gs://`). There is nowhere to put it, and an empty
@@ -680,28 +752,27 @@ function _chat_media_part(
                 let inline: string => inline,
                 null => {
                     throw _reject(
-                    compat.provider,
-                    `OpenAI Chat Completions has no document-by-URL content part, so a PDF must be inlined, and ${resolved.url ?? "this document"} is not a URL this client can fetch (gs:// and other non-HTTP schemes are not supported here). Pass the PDF as base64 or a local file.`,
-                )
+                        compat.provider,
+                        `OpenAI Chat Completions has no document-by-URL content part, so a PDF must be inlined, and ${resolved.url ?? "this document"} is not a URL this client can fetch (gs:// and other non-HTTP schemes are not supported here). Pass the PDF as base64 or a local file.`,
+                    );
                 },
             };
             ChatFilePart {
                 type: "file",
                 file: ChatFileData {
-                    // The API requires a filename; the basename of the source
-                    // is more useful than a constant, and this is the same
-                    // derivation the Responses client uses (query stripped,
-                    // `document.pdf` when there is nothing to derive).
-                    filename: _file_name(pdf.name() ?? pdf.url()),
+                    type: null,
+                    file_url: null,
+                    filename: filename,
                     file_data: `data:${resolved.mime_type};base64,${data}`,
                 },
             }
         },
-        let video: baml.media.Video => {
+        _ => {
+            let video = media;
             throw _reject(
                 compat.provider,
                 "OpenAI Chat Completions has no video input part; extract frames as images, or use the Realtime API",
-            )
+            );
         },
     }
 }
@@ -723,7 +794,10 @@ function _chat_lower_block(
     preview: bool = false,
 ) -> ChatContentPart {
     match (block) {
-        let text: ai.content.Text => ChatTextPart { type: "text", text: text.text },
+        let text: ai.content.Text => ChatTextPart {
+            type: "text",
+            text: text.text,
+        },
         let media: ai.content.Media => _chat_media_part(media.media, compat, preview = preview),
     }
 }
@@ -759,7 +833,10 @@ function _chat_apply_cache_delimiter(
             let marked: ChatExtraPart => marked.part,
             _ => last,
         };
-        parts.push(ChatExtraPart { part: inner, extra: extra });
+        parts.push(ChatExtraPart {
+            part: inner,
+            extra: extra,
+        });
     }
 }
 
@@ -779,10 +856,15 @@ function _chat_prompt_parts(
         return _chat_lower_blocks(ai.wire.prompt_blocks(message), compat, preview = preview);
     }
     let parts: ChatContentPart[] = [];
-    for (let part in ai.wire.prompt_parts(message, default_cache_args = compat.default_cache_args)) {
+    for (
+        let part in ai.wire.prompt_parts(message, default_cache_args = compat.default_cache_args)
+    ) {
         match (part) {
             let text: string => {
-                parts.push(ChatTextPart { type: "text", text: text });
+                parts.push(ChatTextPart {
+                    type: "text",
+                    text: text,
+                });
                 null
             },
             let delimiter: ai.CacheDelimiter => {
@@ -866,19 +948,20 @@ function chat_lower_prompt(
             }
         }
         if (!merged) {
-            lowered.push(ChatPromptMessage { role: role, parts: parts });
+            lowered.push(ChatPromptMessage {
+                role: role,
+                parts: parts,
+            });
         }
     }
     let out: ChatMessage[] = [];
     for (let message in lowered) {
-        out.push(
-            ChatMessage {
-                role: message.role,
-                content: _chat_content(message.parts, compat.collapse_text_content),
-                tool_calls: null,
-                tool_call_id: null,
-            },
-        );
+        out.push(ChatMessage {
+            role: message.role,
+            content: _chat_content(message.parts, compat.collapse_text_content),
+            tool_calls: null,
+            tool_call_id: null,
+        });
     }
     out
 }
@@ -909,14 +992,12 @@ function chat_lower_journal(
         match (event) {
             let user: ai.events.UserMessage => {
                 let parts = _chat_lower_blocks(user.content, compat, preview = preview);
-                out.push(
-                    ChatMessage {
-                        role: "user",
-                        content: _chat_content(parts, true),
-                        tool_calls: null,
-                        tool_call_id: null,
-                    },
-                );
+                out.push(ChatMessage {
+                    role: "user",
+                    content: _chat_content(parts, true),
+                    tool_calls: null,
+                    tool_call_id: null,
+                });
                 null
             },
             let assistant: ai.events.AssistantMessage => {
@@ -929,16 +1010,14 @@ function chat_lower_journal(
                             null
                         },
                         let use: ai.content.ToolUse => {
-                            calls.push(
-                                ChatToolCall {
-                                    id: use.id,
-                                    type: "function",
-                                    fn: ChatToolCallFunction {
-                                        name: use.name,
-                                        arguments: baml.json.stringify(baml.json.to_json(use.args)),
-                                    },
+                            calls.push(ChatToolCall {
+                                id: use.id,
+                                type: "function",
+                                fn: ChatToolCallFunction {
+                                    name: use.name,
+                                    arguments: baml.json.stringify(use.args),
                                 },
-                            );
+                            });
                             null
                         },
                         // Reasoning has no replayable wire form here.
@@ -950,46 +1029,39 @@ function chat_lower_journal(
                 } else {
                     _chat_content(parts, true)
                 };
-                let tool_calls: ChatToolCall[]? = if (calls.length() == 0) {
-                    null
-                } else {
-                    calls
-                };
+                let tool_calls: ChatToolCall[]? = if (calls.length() == 0) { null } else { calls };
                 if (content != null || tool_calls != null) {
-                    out.push(
-                        ChatMessage {
-                            role: "assistant",
-                            content: content,
-                            tool_calls: tool_calls,
-                            tool_call_id: null,
-                        },
-                    );
+                    out.push(ChatMessage {
+                        role: "assistant",
+                        content: content,
+                        tool_calls: tool_calls,
+                        tool_call_id: null,
+                    });
                 }
                 null
             },
             let completed: ai.events.ToolCompleted => {
                 // A `tool` message is text only: `ai.wire.degrade_tool_media`
                 // has already moved every media block out of the result.
-                out.push(
-                    ChatMessage {
-                        role: "tool",
-                        content: _chat_content(_chat_lower_blocks(completed.content, compat, preview = preview), true),
-                        tool_calls: null,
-                        tool_call_id: completed.id,
-                    },
-                );
+                out.push(ChatMessage {
+                    role: "tool",
+                    content: _chat_content(
+                        _chat_lower_blocks(completed.content, compat, preview = preview),
+                        true,
+                    ),
+                    tool_calls: null,
+                    tool_call_id: completed.id,
+                });
                 null
             },
             let failed: ai.events.ToolFailed => {
                 let err: map<string, string> = { "error": failed.message };
-                out.push(
-                    ChatMessage {
-                        role: "tool",
-                        content: baml.json.stringify(baml.json.to_json(err)),
-                        tool_calls: null,
-                        tool_call_id: failed.id,
-                    },
-                );
+                out.push(ChatMessage {
+                    role: "tool",
+                    content: baml.json.stringify(err),
+                    tool_calls: null,
+                    tool_call_id: failed.id,
+                });
                 null
             },
             _ => null,
@@ -1006,14 +1078,16 @@ function chat_lower_journal(
 ///   * `parameters` — a tool's JSON Schema, where `{"default": null}` and
 ///     `{"type": ["string", "null"]}` sibling nulls are meaningful, and where a
 ///     strict-schema server validates what it was given.
+///   * `schema` — the output type's JSON Schema under
+///     `response_format.json_schema`, for the same reasons.
 ///
 /// The `request_body` passthrough needs no entry here: it is merged AFTER the
 /// prune (`chat_render_body`), so it is never walked.
 function _chat_is_opaque_key(key: string) -> bool {
-    // `parameters` is a caller-authored tool schema; the directives subtree is
-    // caller-authored too, and both mean exactly what they say — including a
-    // deliberate `null`.
-    key == "parameters" || key == _chat_directives_key()
+    // `parameters` is a caller-authored tool schema and `schema` the output
+    // type's; the directives subtree is caller-authored too, and all of them
+    // mean exactly what they say — including a deliberate `null`.
+    key == "parameters" || key == "schema" || key == _chat_directives_key()
 }
 
 /// (internal) Splice each parked directives object back onto the content part that carries
@@ -1024,15 +1098,15 @@ function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
     match (j) {
         let object: map<string, baml.json.json> => {
             let out: map<string, baml.json.json> = {};
-            for (let key in object.keys()) {
+            for (let (let key, let entry_value) in object.entries()) {
                 if (key != _chat_directives_key()) {
-                    let _ = out.set(key, _chat_apply_directives(object.get(key)));
+                    let _ = out.set(key, _chat_apply_directives(entry_value));
                 }
             }
             match (object.get(_chat_directives_key())) {
                 let directives: map<string, baml.json.json> => {
-                    for (let key in directives.keys()) {
-                        let _ = out.set(key, directives.get(key));
+                    for (let (let key, let entry_value) in directives.entries()) {
+                        let _ = out.set(key, entry_value);
                     }
                     null
                 },
@@ -1040,11 +1114,7 @@ function _chat_apply_directives(j: baml.json.json) -> baml.json.json {
             };
             out
         },
-        let items: baml.json.json[] => {
-            items.map((item) -> {
-                _chat_apply_directives(item)
-            })
-        },
+        let items: baml.json.json[] => { items.map((item) -> { _chat_apply_directives(item) }) },
         _ => j,
     }
 }
@@ -1058,8 +1128,7 @@ function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
     match (j) {
         let object: map<string, baml.json.json> => {
             let out: map<string, baml.json.json> = {};
-            for (let key in object.keys()) {
-                let value = object.get(key);
+            for (let (let key, let value) in object.entries()) {
                 match (value) {
                     null => null,
                     _ => {
@@ -1075,11 +1144,7 @@ function _chat_prune_nulls(j: baml.json.json) -> baml.json.json {
             }
             out
         },
-        let items: baml.json.json[] => {
-            items.map((item) -> {
-                _chat_prune_nulls(item)
-            })
-        },
+        let items: baml.json.json[] => { items.map((item) -> { _chat_prune_nulls(item) }) },
         _ => j,
     }
 }
@@ -1119,21 +1184,23 @@ function _chat_percent_encode(value: string) -> string {
 /// (internal) Endpoint-required query params first, user params merged over them.
 function _chat_url(compat: ChatCompat, params: ChatParams) -> string {
     let query: map<string, string> = {};
-    for (let key in compat.compat_query.keys()) {
-        let _ = query.set(key, compat.compat_query.get(key) ?? "");
+    for (let (let key, let entry_value) in compat.compat_query.entries()) {
+        let _ = query.set(key, entry_value);
     }
     if let user_query: map<string, string> = params.query_params {
-        for (let key in user_query.keys()) {
-            let _ = query.set(key, user_query.get(key) ?? "");
+        for (let (let key, let entry_value) in user_query.entries()) {
+            let _ = query.set(key, entry_value);
         }
     }
     let url = `${compat.base_url}${compat.path}`;
-    if (query.keys().length() == 0) {
+    if (query.length() == 0) {
         return url;
     }
     let pairs: string[] = [];
-    for (let key in query.keys()) {
-        pairs.push(`${_chat_percent_encode(key)}=${_chat_percent_encode(query.get(key) ?? "")}`);
+    for (let (let key, let entry_value) in query.entries()) {
+        pairs.push(
+            `${_chat_percent_encode(key)}=${_chat_percent_encode(entry_value)}`,
+        );
     }
     `${url}?${pairs.join("&")}`
 }
@@ -1147,8 +1214,8 @@ function _chat_headers(
 ) -> map<string, string> {
     let headers: map<string, string> = { "content-type": "application/json" };
     if let user_headers: map<string, string> = params.headers {
-        for (let name in user_headers.keys()) {
-            let _ = headers.set(name.to_lower_case(), user_headers.get(name) ?? "");
+        for (let (let name, let entry_value) in user_headers.entries()) {
+            let _ = headers.set(name.to_lower_case(), entry_value);
         }
     }
     if (!preview) {
@@ -1157,7 +1224,7 @@ function _chat_headers(
             throw _reject(
                 compat.provider,
                 `${compat.provider} needs an API key: pass api_key, or set ${compat.api_key_env ?? "the provider's environment variable"}`,
-            )
+            );
         }
         if let credential: string = key {
             match (compat.auth) {
@@ -1183,16 +1250,14 @@ function _chat_tools(toolbox: ai.tools.Toolbox) -> ChatTool[]? {
     }
     let tools: ChatTool[] = [];
     for (let tool in toolbox.list()) {
-        tools.push(
-            ChatTool {
-                type: "function",
-                fn: ChatToolFunction {
-                    name: tool.name,
-                    description: tool.description,
-                    parameters: baml.json.to_json(tool.input_schema),
-                },
+        tools.push(ChatTool {
+            type: "function",
+            fn: ChatToolFunction {
+                name: tool.name,
+                description: tool.description,
+                parameters: baml.json.from(tool.input_schema),
             },
-        );
+        });
     }
     tools
 }
@@ -1203,10 +1268,11 @@ function chat_build_request(
     compat: ChatCompat,
     params: ChatParams,
     input: ai.ModelTurnInput,
+    structured: StructuredOutput?,
     stream: bool,
     preview: bool = false,
 ) -> ChatRequest {
-    let prompt = input.prompt(ai.internal.build_output_format(input.output_type));
+    let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
     let messages = chat_lower_prompt(prompt, compat, preview = preview);
     let journal = ai.wire.degrade_tool_media(
         ai.wire.sanitize_for_client(input.journal, compat.provider, params.model),
@@ -1249,18 +1315,12 @@ function chat_build_request(
     }
 
     let tools = _chat_tools(input.toolbox);
-    let tool_choice: string? = if (tools == null) {
-        null
-    } else {
-        "auto"
-    };
-    let stream_flag: bool? = if (stream) {
-        true
-    } else {
-        null
-    };
+    let tool_choice: string? = if (tools == null) { null } else { "auto" };
+    let stream_flag: bool? = if (stream) { true } else { null };
     let stream_options: ChatStreamOptions? = if (stream && compat.send_stream_options) {
-        ChatStreamOptions { include_usage: true }
+        ChatStreamOptions {
+            include_usage: true,
+        }
     } else {
         null
     };
@@ -1278,13 +1338,40 @@ function chat_build_request(
         tool_choice: tool_choice,
         stream: stream_flag,
         stream_options: stream_options,
+        response_format: match (structured) {
+            let plan: StructuredOutput => {
+                ChatResponseFormat {
+                    type: "json_schema",
+                    json_schema: ChatJsonSchema {
+                        name: plan.name(),
+                        strict: true,
+                        schema: plan.schema,
+                    },
+                }
+            },
+            null => null,
+        },
+    }
+}
+
+/// (internal) The structured output a chat request carries: null unless the client
+/// turned structured outputs on.
+function chat_structured_output(
+    compat: ChatCompat,
+    params: ChatParams,
+    input: ai.ModelTurnInput,
+) -> StructuredOutput? {
+    if (params.structured_output) {
+        structured_output(input.output_type, compat.provider)
+    } else {
+        null
     }
 }
 
 /// The serialized body: typed request -> json -> drop unset options -> apply the
 /// caller's `request_body` passthrough LAST (PLAN P0.3 / `ai.wire`).
 function chat_render_body(compat: ChatCompat, params: ChatParams, request: ChatRequest) -> string {
-    let body = _chat_apply_directives(_chat_prune_nulls(baml.json.from<ChatRequest>(request)));
+    let body = _chat_apply_directives(_chat_prune_nulls(baml.json.from(request)));
     baml.json.stringify(ai.wire.merge_request_body(body, params.request_body))
 }
 
@@ -1293,9 +1380,10 @@ function chat_render(
     compat: ChatCompat,
     params: ChatParams,
     input: ai.ModelTurnInput,
+    structured: StructuredOutput?,
     stream: bool,
 ) -> baml.http.Request {
-    let request = chat_build_request(compat, params, input, stream, preview = false);
+    let request = chat_build_request(compat, params, input, structured, stream, preview = false);
     baml.http.Request {
         method: "POST",
         url: _chat_url(compat, params),
@@ -1311,7 +1399,14 @@ function chat_preview(
     params: ChatParams,
     input: ai.ModelTurnInput,
 ) -> baml.http.Request {
-    let request = chat_build_request(compat, params, input, false, preview = true);
+    let request = chat_build_request(
+        compat,
+        params,
+        input,
+        chat_structured_output(compat, params, input),
+        false,
+        preview = true,
+    );
     baml.http.Request {
         method: "POST",
         url: _chat_url(compat, params),
@@ -1338,12 +1433,10 @@ function chat_stop_reason(reason: string) -> ai.content.StopReason {
 function _chat_media_block(url: string) -> ai.content.Media {
     if (url.starts_with("data:")) {
         if let separator: int = url.index_of(";base64,") {
-            return ai.content.Media.new(
-                value = baml.media.Image.from_base64(
-                    url.slice(separator + 8, url.length()),
-                    url.slice(5, separator),
-                ),
-            );
+            return ai.content.Media.new(value = baml.media.Image.from_base64(
+                url.slice(separator + 8, url.length()),
+                url.slice(5, separator),
+            ));
         }
     }
     ai.content.Media.new(value = baml.media.Image.from_url(url, null))
@@ -1355,8 +1448,11 @@ function _chat_media_block(url: string) -> ai.content.Media {
 /// nobody the arguments were discarded, so an undecodable payload is a
 /// `ParseFailed` carrying the raw string.
 function _chat_tool_args(raw: string, provider: string) -> map<string, unknown> {
-    baml.json.from_string<map<string, unknown>>(raw) catch_all (e) {
-        _ => throw ai.errors.ParseFailed { provider: provider, raw_output: raw },
+    baml.json.decode<map<string, unknown>>(raw) catch_all (e) {
+        _ => throw ai.errors.ParseFailed {
+            provider: provider,
+            raw_output: raw,
+        },
     }
 }
 
@@ -1377,9 +1473,11 @@ function _chat_push_tool_uses(
             },
             null => empty,
         };
-        content.push(
-            ai.content.ToolUse { id: call.id ?? "", name: call.fn?.name ?? "", args: args },
-        );
+        content.push(ai.content.ToolUse {
+            id: call.id ?? "",
+            name: call.fn?.name ?? "",
+            args: args,
+        });
     }
 }
 
@@ -1399,7 +1497,7 @@ function chat_parse(
     audio_mime: string = "audio/wav",
 ) -> ai.ModelTurn {
     if let reported: CcError = response.error {
-        throw _chat_provider_error(reported, provider, raw)
+        throw _chat_provider_error(reported, provider, raw);
     }
     let choices: CcChoice[] = response.choices ?? [];
     let choice: CcChoice = match (choices.at(0)) {
@@ -1410,7 +1508,7 @@ function chat_parse(
                 message: "the chat response is missing a choice or its message",
                 raw_body: raw,
                 status_code: null,
-            }
+            };
         },
     };
     let message: CcMessage = match (choice.message) {
@@ -1421,7 +1519,7 @@ function chat_parse(
                 message: "the chat response is missing a choice or its message",
                 raw_body: raw,
                 status_code: null,
-            }
+            };
         },
     };
 
@@ -1472,12 +1570,10 @@ function chat_parse(
         }
         if let data: string = audio.data {
             if (data != "") {
-                content.push(
-                    ai.content.Media.new(
-                        value = baml.media.Audio.from_base64(data, audio_mime),
-                        provider_id = audio.id,
-                    ),
-                );
+                content.push(ai.content.Media.new(
+                    value = baml.media.Audio.from_base64(data, audio_mime),
+                    provider_id = audio.id,
+                ));
             }
         }
     }
@@ -1498,7 +1594,12 @@ function chat_parse(
         }
     };
 
-    ai.ModelTurn { calls: [], child_turns: [], content: content, stop_reason: stop }
+    ai.ModelTurn {
+        calls: [],
+        child_turns: [],
+        content: content,
+        stop_reason: stop,
+    }
 }
 
 /// A chat response's or stream chunk's usage, null when it reported none.
@@ -1538,22 +1639,18 @@ function _chat_send(
     let started = baml.time.Instant.now();
     let response = baml.http.send(request) catch_all (e) {
         let timeout: baml.errors.Timeout => throw timeout,
-        _ => {
-            throw ai.errors.NetworkFailure { status_code: null,
-                provider: provider,
-                detail: `transport failed before a response arrived: ${e.to_string()}`,
-                raw_body: null,
-            }
-        },
+        let io: baml.errors.Io => throw ai.wire.transport_failure(provider, io),
+        _ => throw e,
     };
     let text = response.text() catch_all (e) {
         let timeout: baml.errors.Timeout => throw timeout,
         _ => {
-            throw ai.errors.NetworkFailure { status_code: null,
+            throw ai.errors.NetworkFailure {
+                status_code: null,
                 provider: provider,
                 detail: "the response body could not be read completely",
                 raw_body: null,
-            }
+            };
         },
     };
     if (!response.ok()) {
@@ -1565,7 +1662,7 @@ function _chat_send(
             response.status_code,
             text,
             headers = response.headers,
-        )
+        );
     }
     let decoded = baml.json.to<CcResponse>(baml.json.parse(text)) catch_all (e) {
         let parse => {
@@ -1574,14 +1671,21 @@ function _chat_send(
                 message: parse.to_string(),
                 raw_body: text,
                 status_code: response.status_code,
-            }
+            };
         },
     };
     let turn = chat_parse(decoded, provider, text, audio_mime = audio_mime);
     let call = ai.events.ModelCall {
-        resolved_model: ai.events.ModelKey { provider: provider, model: requested_model },
+        resolved_model: ai.events.ModelKey {
+            provider: provider,
+            model: requested_model,
+        },
         usage: null,
-        timing: ai.events.Timing { start_time: started, duration: started.elapsed(), ttft: null },
+        timing: ai.events.Timing {
+            start_time: started,
+            duration: started.elapsed(),
+            ttft: null,
+        },
         http_request: if (capture_wire) {
             baml.http.Request {
                 method: request.method,
@@ -1595,15 +1699,17 @@ function _chat_send(
         http_response: ai.events.HttpResponse {
             status: response.status_code,
             headers: response.headers,
-            body: if (capture_wire) {
-                ai.wire.redact_url_secrets(text)
-            } else {
-                null
-            },
+            body: if (capture_wire) { text } else { null },
         },
         sse_responses: null,
     };
-    ai.internal.with_own_call(turn, call, chat_usage(decoded.usage), requested_model, decoded.model)
+    ai.internal.with_own_call(
+        turn,
+        call,
+        chat_usage(decoded.usage),
+        requested_model,
+        decoded.model,
+    )
 }
 
 /// The one internal entry point: render, send, normalize — one model turn.
@@ -1615,14 +1721,19 @@ function chat_invoke(
     timeout_options: ai.LlmTimeoutOptions? = null,
 ) -> ai.ModelTurn {
     let limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
-    let request = limits._apply(chat_render(compat, params, input, false));
-    _chat_send(
+    let structured = chat_structured_output(compat, params, input);
+    let request = limits._apply(chat_render(compat, params, input, structured, false));
+    let turn = _chat_send(
         request,
         compat.provider,
         params.model,
         capture_wire = capture_wire,
         audio_mime = _chat_audio_output_mime(params.request_body),
-    )
+    );
+    match (structured) {
+        let plan: StructuredOutput => with_structured_output(turn, plan, compat.provider),
+        null => turn,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1681,19 +1792,25 @@ class ChatStreamDecoder {
     calls: ChatToolCallBuffer[],
 
     function new(provider: string) -> ChatStreamDecoder {
-        ChatStreamDecoder { provider: provider, calls: [] }
+        ChatStreamDecoder {
+            provider: provider,
+            calls: [],
+        }
     }
 
     /// (internal) Extend (or open) the buffer for one tool-call delta.
     function _absorb_call(self, delta: CcToolCall, position: int) -> void {
         let index = delta.index ?? position;
-        let existing: ChatToolCallBuffer? = self.calls.find((call) -> {
-            call.index == index
-        });
+        let existing: ChatToolCallBuffer? = self.calls.find((call) -> { call.index == index });
         let buffer = match (existing) {
             let found: ChatToolCallBuffer => found,
             null => {
-                let fresh = ChatToolCallBuffer { index: index, id: "", name: "", arguments: "" };
+                let fresh = ChatToolCallBuffer {
+                    index: index,
+                    id: "",
+                    name: "",
+                    arguments: "",
+                };
                 self.calls.push(fresh);
                 fresh
             },
@@ -1717,7 +1834,9 @@ class ChatStreamDecoder {
                 if (data.trim() == "[DONE]") {
                     out.push(ai.stream.TurnDone {});
                 } else {
-                    let parsed: CcStreamChunk? = baml.json.to<CcStreamChunk>(baml.json.parse(data)) catch_all (e) {
+                    let parsed: CcStreamChunk? = baml.json.to<CcStreamChunk>(
+                        baml.json.parse(data),
+                    ) catch_all (e) {
                         _ => null,
                     };
                     // A payload that claims to be a chunk (`{…}`) but does not
@@ -1731,11 +1850,11 @@ class ChatStreamDecoder {
                             message: "the chat stream event could not be decoded",
                             raw_body: data,
                             status_code: null,
-                        }
+                        };
                     }
                     if let chunk: CcStreamChunk = parsed {
                         if let reported: CcError = chunk.error {
-                            throw _chat_provider_error(reported, self.provider, data)
+                            throw _chat_provider_error(reported, self.provider, data);
                         }
                         let choices: CcStreamChoice[] = chunk.choices ?? [];
                         if let choice: CcStreamChoice = choices.at(0) {
@@ -1753,35 +1872,29 @@ class ChatStreamDecoder {
                             // Reasoning and tool-input fragments are content
                             // with no TextDelta of their own.
                             let other_content = (choice.delta?.reasoning_content ?? "") != "";
-                            let position = 0;
-                            for (let call in deltas) {
+                            for (let (let position, let call) in deltas.enumerate()) {
                                 if ((call.fn?.arguments ?? "") != "") {
                                     other_content = true;
                                 }
                                 self._absorb_call(call, position);
-                                position += 1;
                             }
                             if (other_content) {
                                 out.push(ai.stream.ContentSeen {});
                             }
                             if let reason: string = choice.finish_reason {
-                                out.push(
-                                    ai.stream.TurnMeta {
-                                        stop_reason: chat_stop_reason(reason),
-                                        usage: null,
-                                        resolved_model: chunk.model,
-                                    },
-                                );
+                                out.push(ai.stream.TurnMeta {
+                                    stop_reason: chat_stop_reason(reason),
+                                    usage: null,
+                                    resolved_model: chunk.model,
+                                });
                             }
                         }
                         if let usage: CcUsage = chunk.usage {
-                            out.push(
-                                ai.stream.TurnMeta {
-                                    stop_reason: null,
-                                    usage: chat_usage(usage),
-                                    resolved_model: chunk.model,
-                                },
-                            );
+                            out.push(ai.stream.TurnMeta {
+                                stop_reason: null,
+                                usage: chat_usage(usage),
+                                resolved_model: chunk.model,
+                            });
                         }
                     }
                 }
@@ -1800,43 +1913,31 @@ class ChatStreamDecoder {
             } else {
                 _chat_tool_args(buffer.arguments, self.provider)
             };
-            out.push(ai.content.ToolUse { id: buffer.id, name: buffer.name, args: args });
+            out.push(ai.content.ToolUse {
+                id: buffer.id,
+                name: buffer.name,
+                args: args,
+            });
         }
         out
     }
 }
 
-/// (internal) `baml.http.send_sse` reports a non-2xx as `baml.errors.Io` whose message
-/// embeds the status and body: "SSE request failed with status 400: {…}". The
-/// status is the only thing standing between a 400 and a retry-safe
-/// NetworkFailure that a Retry wrapper would happily replay, so it is recovered
-/// here and run through the same classifier the non-streaming path uses.
-function _chat_stream_failure(provider: string, detail: string) -> ai.errors.Failure {
-    let marker = "SSE request failed with status ";
-    if let start: int = detail.index_of(marker) {
-        let rest = detail.slice(start + marker.length(), detail.length());
-        if let colon: int = rest.index_of(":") {
-            let code = int.parse(rest.slice(0, colon)) catch_all (e) {
-                _ => 0,
-            };
-            if (code > 0) {
-                return ai.errors.classify_http(provider, code, rest.slice(colon + 1, rest.length()).trim());
-            }
-        }
-    }
-    ai.errors.NetworkFailure {
-        status_code: null,
-        provider: provider,
-        detail: `transport failed before a response arrived: ${detail}`,
-        raw_body: null,
-    }
-}
-
-function _chat_stream_open_failure(provider: string, error: unknown) -> never {
+/// (internal) The failure for a `baml.http.send_sse` that could not open the
+/// stream: timeouts, cancellation and a rejected argument keep their type, and
+/// only transport errors enter the provider failure taxonomy.
+function _chat_stream_open_failure(
+    provider: string,
+    error: baml.errors.Io
+        | baml.errors.Timeout
+        | baml.errors.InvalidArgument
+        | baml.panics.Cancelled,
+) -> never {
     match (error) {
         let timeout: baml.errors.Timeout => throw timeout,
         let cancelled: baml.panics.Cancelled => throw cancelled,
-        _ => throw _chat_stream_failure(provider, error.to_string()),
+        let io: baml.errors.Io => throw ai.wire.sse_failure(provider, io),
+        let invalid: baml.errors.InvalidArgument => throw invalid,
     }
 }
 
@@ -1849,8 +1950,14 @@ function chat_invoke_stream(
     capture_wire: bool = true,
     timeout_options: ai.LlmTimeoutOptions? = null,
 ) -> ai.stream.TurnStream {
+    if (params.structured_output) {
+        throw _reject(
+            compat.provider,
+            "structured outputs do not stream yet; call the function without streaming, or use a client without structured_output",
+        );
+    }
     let limits = timeout_options ?? ai.LlmTimeoutOptions._resolve(null);
-    let request = limits._apply(chat_render(compat, params, input, true));
+    let request = limits._apply(chat_render(compat, params, input, null, true));
     let decoder = ChatStreamDecoder.new(provider = compat.provider);
     let started = baml.time.Instant.now();
     let sse = baml.http.send_sse(request) catch_all (e) {
@@ -1873,9 +1980,16 @@ function chat_invoke_stream(
         dispatched = started,
     );
     let call = ai.events.ModelCall {
-        resolved_model: ai.events.ModelKey { provider: compat.provider, model: params.model },
+        resolved_model: ai.events.ModelKey {
+            provider: compat.provider,
+            model: params.model,
+        },
         usage: null,
-        timing: ai.events.Timing { start_time: started, duration: null, ttft: null },
+        timing: ai.events.Timing {
+            start_time: started,
+            duration: null,
+            ttft: null,
+        },
         http_request: if (capture_wire) {
             baml.http.Request {
                 method: request.method,
@@ -1886,12 +2000,12 @@ function chat_invoke_stream(
         } else {
             null
         },
-        http_response: ai.events.HttpResponse { status: sse.status_code, headers: sse.headers, body: null },
-        sse_responses: if (capture_wire) {
-            []
-        } else {
-            null
+        http_response: ai.events.HttpResponse {
+            status: sse.status_code,
+            headers: sse.headers,
+            body: null,
         },
+        sse_responses: if (capture_wire) { [] } else { null },
     };
     stream._wire_call = call;
     stream._requested_model = params.model;

@@ -11,7 +11,7 @@ highlight.js third-party language definition for BAML.
 Single source of truth: typescript2/pkg-grammar-hljs/src/baml.js in the BAML
 monorepo (https://github.com/BoundaryML/baml). The keyword lists and literal
 forms below are derived from the real lexer
-(baml_language/crates/baml_compiler_lexer/src/tokens.rs) and the TextMate
+(baml_language/crates/baml_syntax/src/token.rs) and the TextMate
 grammar (typescript2/pkg-grammar/src/baml.ts).
 
 Notable BAML shapes this definition covers:
@@ -34,7 +34,7 @@ false for this language.
 /** @type {import('highlight.js').LanguageFn} */
 export default function baml(hljs) {
   // Identifier as the BAML lexer defines its `Word` token
-  // (baml_compiler_lexer/src/tokens.rs): first char is a letter or underscore,
+  // (baml_syntax/src/token.rs): first char is a letter or underscore,
   // continuation chars add digits and hyphens (`gpt-4o` is one identifier).
   // Names may be joined by `$` into segments (`ExtractResume$render_prompt`),
   // and a leading `$` marks the special $-prefixed form (`$stream`).
@@ -90,8 +90,10 @@ export default function baml(hljs) {
       'instanceof',
       'is',
       'dynamic',
-      // contextual keywords (`x.as<T>`, `spawn ... with`, `test ... with`)
+      // contextual keywords (`x.upcast<T>()`, `field as class_field`,
+      // `spawn ... with`, `test ... with`)
       'as',
+      'upcast',
       'with',
     ],
     literal: ['true', 'false', 'null'],
@@ -293,6 +295,13 @@ export default function baml(hljs) {
     ],
   };
 
+  // Tuple slots (`t.0`, `t?.1`) are member names, left unscoped like fields.
+  // `t.0.1` is two slots; the lookbehind keeps a range's `..2` a number.
+  const TUPLE_SLOT = {
+    match: /(?<!\.)\.\d+\b/,
+    relevance: 0,
+  };
+
   // --- Attributes ----------------------------------------------------------------
 
   // Field attributes @alias(...) / @assert / @stream.done and block attributes
@@ -380,6 +389,7 @@ export default function baml(hljs) {
     BYTE_STRING,
     RAW_QUOTED_STRING,
     QUOTED_STRING,
+    TUPLE_SLOT,
     NUMBER,
     ENV_VAR,
     NESTED_BRACES,
@@ -407,6 +417,7 @@ export default function baml(hljs) {
       NAMED_BLOCK_DECL,
       ATTRIBUTE,
       ENV_VAR,
+      TUPLE_SLOT,
       NUMBER,
       ARROW,
     ],

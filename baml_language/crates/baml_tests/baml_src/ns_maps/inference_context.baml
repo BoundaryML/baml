@@ -4,7 +4,7 @@ test "map key checks retain implementation header bounds" {
             interface ReadKey<K> {
                 function read(self, key: K) -> int throws never;
             }
-            implement<K extends baml.Hash> ReadKey<K> for map<K, int> {
+            implement<K> ReadKey<K> for map<K, int> {
                 function read(self, key: K) -> int throws never { self[key] }
             }
         `,

@@ -29,10 +29,10 @@ use ffi::callbacks::send_outbound_result_to_callback;
 pub use ffi::{
     callbacks::{CallbackFn, register_callback},
     handle::{
-        __testonly_seed_function_ref, __testonly_seed_generic_media, __testonly_seed_heap_handle,
-        BamlCffiStatus, baml_handle_clone, baml_handle_release, baml_media_base64, baml_media_file,
-        baml_media_from_base64, baml_media_from_file, baml_media_from_file_content,
-        baml_media_from_url, baml_media_mime_type, baml_media_name, baml_media_url,
+        __testonly_seed_heap_handle, __testonly_seed_media, BamlCffiStatus, baml_handle_clone,
+        baml_handle_release, baml_media_base64, baml_media_file, baml_media_from_base64,
+        baml_media_from_file, baml_media_from_file_content, baml_media_from_url,
+        baml_media_mime_type, baml_media_name, baml_media_url,
     },
     host_value::{
         HostDispatchFn, complete_host_call, register_host_cancel_callback,
@@ -55,12 +55,21 @@ static TOKIO_RUNTIME: OnceCell<Arc<Runtime>> = OnceCell::new();
 
 /// Initialize the global Tokio runtime.
 pub fn get_tokio_runtime() -> Result<Arc<Runtime>, BridgeError> {
-    let result = TOKIO_RUNTIME.get_or_try_init(|| {
-        Runtime::new()
+    shared_tokio_runtime().map(Arc::clone)
+}
+
+/// The global Tokio runtime, borrowed for the life of the process. A host
+/// binding hands it to libraries that want `&'static` (pyo3-async-runtimes),
+/// so the process runs one worker pool instead of one per library.
+pub fn shared_tokio_runtime() -> Result<&'static Arc<Runtime>, BridgeError> {
+    TOKIO_RUNTIME.get_or_try_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("baml-worker")
+            .build()
             .map_err(|e| BridgeError::Internal(format!("Failed to create Tokio runtime: {e}")))
             .map(Arc::new)
-    });
-    result.cloned()
+    })
 }
 
 pub(crate) fn get_runtime() -> Result<Arc<dyn Bex>, BridgeError> {

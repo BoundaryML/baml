@@ -1,5 +1,5 @@
 // docs:start ask-image
-client Vision = openai.ResponsesClient.new(
+const Vision = openai.ResponsesClient.new(
     model = "gpt-4.1-mini",
     api_key = env.OPENAI_API_KEY,
 );
@@ -235,7 +235,7 @@ function compare_models() -> ModelReceipt[] {
 // docs:end compare-models
 
 // docs:start custom-provider
-client CustomVision = openai.GenericClient.new(
+const CustomVision = openai.GenericClient.new(
     model = "your-vision-model-id",
     base_url = env.VISION_BASE_URL,
     api_key = env.VISION_API_KEY,
@@ -327,7 +327,7 @@ class CloudflareVisionClient {
         if (!input.toolbox.is_empty() || has_history) {
             throw self.invalid_request("This example supports single-turn prompts without tools.");
         }
-        let prompt = input.prompt(ai.internal.build_output_format(input.output_type));
+        let prompt = (input.prompt)(ai.internal.build_output_format(input.output_type));
         let messages: CloudflareMessage[] = [];
         let image_data: string? = null;
         for (let message in prompt.messages()) {
@@ -374,7 +374,7 @@ class CloudflareVisionClient {
             method: "POST",
             url: `https://api.cloudflare.com/client/v4/accounts/${self.account_id}/ai/run/@cf/meta/llama-3.2-11b-vision-instruct`,
             headers: { "Authorization": `Bearer ${token}`, "Content-Type": "application/json" },
-            body: baml.json.to_string(
+            body: baml.json.stringify(
                 CloudflareVisionInput { messages, image: photo, stream: false, max_tokens: 2048 },
             ),
         }
@@ -382,11 +382,11 @@ class CloudflareVisionClient {
 
     function to_turn(self, response: CloudflareResponse) -> ai.ModelTurn {
         if (!response.success) {
-            throw self.invalid_request(baml.json.to_string(response.errors));
+            throw self.invalid_request(baml.json.stringify(response.errors));
         }
         let result = response.result
             ?? throw ai.errors.ParseFailed {
-            provider: "cloudflare", raw_output: baml.json.to_string(response),
+            provider: "cloudflare", raw_output: baml.json.stringify(response),
         };
         ai.ModelTurn {
             child_turns: [],

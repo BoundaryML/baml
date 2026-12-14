@@ -14,10 +14,10 @@ use baml_compiler2_hir_ty::{
     },
     impls::{ResolvedImplFacts, impl_facts, package_impl_locs},
     package_interface::{
-        ExportedFunction, ExportedImpl, ExportedImplOrigin, ExportedType, PackageInterface,
-        ReExport, ResolvedValue, WireInterface, export_interface, exported_takes_self,
-        import_interface, interface_digest, package_interface, package_resolution_context,
-        reduce_ground_projections,
+        BcuMeta, ExportedClassBody, ExportedFunction, ExportedImpl, ExportedImplOrigin,
+        ExportedType, PackageInterface, ReExport, ResolvedValue, export_interface,
+        exported_takes_self, import_interface, interface_digest, package_interface,
+        package_resolution_context, reduce_ground_projections,
     },
 };
 use baml_db::{
@@ -189,14 +189,14 @@ fn forged_library_blob(forge: impl FnOnce(&mut PackageInterface<TypeName>)) -> V
     encode_wire(&slotted("app", wire.dependencies, interface))
 }
 
-fn encode_wire(wire: &WireInterface) -> Vec<u8> {
+fn encode_wire(wire: &BcuMeta) -> Vec<u8> {
     baml_artifact::encode(baml_artifact::ArtifactKind::PackageInterface, wire)
         .expect("package interface serializes")
 }
 
 /// A blob's rows spelled by the edge name of each head's slot (`Local` for
 /// the exporting package itself): the legible form the forges below edit.
-fn named(wire: &WireInterface) -> PackageInterface<TypeName> {
+fn named(wire: &BcuMeta) -> PackageInterface<TypeName> {
     wire.rows
         .try_map_heads::<_, std::convert::Infallible>(&mut |name: &WireName| {
             Ok(match name.slot().dependency_index() {
@@ -216,18 +216,20 @@ fn named(wire: &WireInterface) -> PackageInterface<TypeName> {
 }
 
 /// The name a dependency-table entry is spelled by in these forges: its
-/// edge, or a language package's fixed name.
+/// direct edge, a language package's fixed name, or a digest-based spelling
+/// for transitive dependencies.
 fn locator_spelling(locator: &Locator) -> Name {
     match locator {
         Locator::Prelude(language) => Name::new(language.manifest_name()),
-        Locator::Direct { edge, .. } | Locator::Transitive { edge, .. } => edge.clone(),
+        Locator::Direct { edge, .. } => edge.clone(),
+        Locator::Transitive { digest } => Name::new(baml_bcu::mangle_package_id(None, digest)),
     }
 }
 
 /// Rows spelled by edge name, back onto a dependency table: `own` (and
 /// `Local`) spells the exporting package itself; an edge the table lacks
 /// joins it as a prelude entry — the forges name language packages only.
-fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>) -> WireInterface {
+fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>) -> BcuMeta {
     let rows = rows
         .try_map_heads::<_, std::convert::Infallible>(&mut |name: &TypeName| {
             if name.is_local() || name.package().as_str() == own {
@@ -235,7 +237,7 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
             }
             let index = table
                 .iter()
-                .position(|locator| locator_spelling(locator) == *name.package())
+                .position(|locator| &locator_spelling(locator) == name.package())
                 .unwrap_or_else(|| {
                     let language =
                         baml_base::LangPackage::from_manifest_name(name.package().as_str())
@@ -255,7 +257,9 @@ fn slotted(own: &str, mut table: Vec<Locator>, rows: PackageInterface<TypeName>)
             ))
         })
         .unwrap_or_else(|never| match never {});
-    WireInterface {
+    BcuMeta {
+        claimed: baml_base::ClaimedIdentity::default(),
+        compiler_version: baml_compiler2_hir_ty::package_interface::COMPILER_VERSION.to_owned(),
         dependencies: table,
         rows,
     }
@@ -478,8 +482,12 @@ fn a_callable_row_with_unpaired_bounds_is_refused() {
 #[test]
 fn a_row_repeating_a_member_name_is_refused() {
     let field = forged_library_blob(|interface| {
-        let ExportedType::Class { fields, .. } = type_row_mut(interface, "Entry") else {
-            unreachable!("Entry is a class")
+        let ExportedType::Class {
+            body: ExportedClassBody::Fields(fields),
+            ..
+        } = type_row_mut(interface, "Entry")
+        else {
+            unreachable!("Entry is a class with fields")
         };
         let repeated = fields[0].clone();
         fields.push(repeated);
@@ -907,7 +915,8 @@ fn enriched_interface_is_symbolic_loc_free_and_borsh_stable() {
 
     // A class field's lowered attributes export as they were written.
     let ExportedType::Class {
-        fields: box_fields, ..
+        body: ExportedClassBody::Fields(box_fields),
+        ..
     } = interface
         .rows
         .lookup_type(&[], &Name::new("Box"))
@@ -1184,7 +1193,7 @@ fn reflect_package_resolution_uses_ordinary_builtin_items() {
     // Joins the stdlib `reflect` root: reflect is its own root package.
     db.file(
         "<builtin>/reflect/raw_only.baml",
-        "interface RawOnly {}\nclient raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
+        "interface RawOnly {}\nconst raw_only = openai.ResponsesClient.new(model = \"gpt-4\");\n",
     );
     db.file(
         "main.baml",
@@ -1319,9 +1328,7 @@ fn mounted_reserved_builtin_reports_normal_and_optional_calls() {
     library.file(
         "<builtin>/native/native.baml",
         r#"
-function value() -> int throws never {
-    $rust_function
-}
+rust function value() -> int throws never
 "#,
     );
     assert_no_diagnostic_errors(&library);
@@ -1878,6 +1885,7 @@ fn view_world(reexports: &[(&str, ReExport<TypeName>)]) -> Result<ProjectDatabas
     let mut interface = PackageInterface::<TypeName> {
         types: Default::default(),
         functions: Default::default(),
+        values: Default::default(),
         throw_sets: Default::default(),
         namespaces: [Vec::new()].into_iter().collect(),
         impls: Vec::new(),
@@ -1997,28 +2005,28 @@ fn a_re_export_resolves_to_the_defining_declaration() {
     );
     assert_no_diagnostic_errors(&db);
 
-    // On the wire the consumer LOCATES the declaration's package by the edge
-    // path through the view — a transitive slot via the view's own `app`
-    // edge — never by a spelling of its own or of the program's.
+    // On the wire the consumer identifies the transitive declaration's package
+    // purely by its content digest (`Locator::Transitive { digest }`), never by
+    // a spelling or intermediate route.
     let wire = export_interface(&db, workspace);
-    let view_slot = DepSlot::of_dependency_index(
-        wire.dependencies
-            .iter()
-            .position(|locator| {
-                matches!(locator, Locator::Direct { edge, .. } if edge.as_str() == "view")
-            })
-            .expect("the view is a direct entry"),
+    let lib_digest = baml_artifact::payload_digest(
+        baml_artifact::ArtifactKind::PackageInterface,
+        &library_blob(),
+    )
+    .expect("library blob digest");
+    assert!(
+        wire.dependencies.iter().any(
+            |locator| matches!(locator, Locator::Direct { edge, .. } if edge.as_str() == "view")
+        ),
+        "the view is a direct entry"
     );
     let lib_slot = DepSlot::of_dependency_index(
         wire.dependencies
             .iter()
             .position(|locator| {
-                matches!(
-                    locator,
-                    Locator::Transitive { via, edge } if *via == view_slot && edge.as_str() == "app"
-                )
+                matches!(locator, Locator::Transitive { digest } if *digest == lib_digest)
             })
-            .expect("the library is located through the view's `app` edge"),
+            .expect("the library is identified by its transitive content digest"),
     );
     let entry_head = WireName::qualified(lib_slot, Vec::new(), Name::new("Entry"));
     for function in ["f", "g"] {
@@ -2064,6 +2072,7 @@ fn a_blob_compiled_against_another_interface_is_refused_at_the_mount() {
         let mut rows = PackageInterface::<TypeName> {
             types: Default::default(),
             functions: Default::default(),
+            values: Default::default(),
             throw_sets: Default::default(),
             namespaces: [Vec::new()].into_iter().collect(),
             impls: Vec::new(),
@@ -2138,4 +2147,61 @@ fn a_dangling_re_export_is_refused() {
         wrong_kind,
         "the re-export `view.choose` names `app.choose`, which its package does not export as that kind"
     );
+}
+
+#[test]
+fn generic_throws_type_var_is_preserved_in_bmeta_and_runtime_signature() {
+    let mut db = ProjectDatabase::new();
+    db.workspace(std::path::Path::new("/generic-throws-bmeta"));
+    let source = r#"
+function fail<T>(x: T) -> int throws T { throw x }
+function fail_or_int<T>(x: T, flag: bool) -> int throws int | T {
+    if (flag) { throw 1 }
+    throw x
+}
+function apply(f: () -> int) -> int { f() }
+"#;
+    db.file("main.baml", source);
+    assert_no_diagnostic_errors(&db);
+
+    let root = db.workspace_root().expect("workspace root");
+    let iface = package_interface(&db, root);
+    let t_var = baml_type::Ty::TypeVar(ParamTy::new(0, Name::new("T")));
+
+    let fail_facts = iface.throw_sets.transitive_for(&Name::new("fail")).unwrap();
+    assert_eq!(
+        fail_facts.iter().cloned().collect::<Vec<_>>(),
+        vec![t_var.clone()]
+    );
+
+    let union_facts = iface
+        .throw_sets
+        .transitive_for(&Name::new("fail_or_int"))
+        .unwrap();
+    assert!(union_facts.contains(&baml_type::Ty::Int) && union_facts.contains(&t_var));
+
+    // Synthetic callback effect params still drop from `runtime_throw_facts`.
+    assert!(
+        iface
+            .throw_sets
+            .transitive_for(&Name::new("apply"))
+            .unwrap()
+            .is_empty()
+    );
+
+    // Round-trip through `.bmeta` (`BcuMeta`).
+    let bytes = export_interface(&db, root).encode_artifact().unwrap();
+    let imported = import_interface(&db, root, &BcuMeta::decode_artifact(&bytes).unwrap()).unwrap();
+    assert_eq!(
+        imported.throw_sets.transitive_for(&Name::new("fail")),
+        Some(fail_facts)
+    );
+
+    // MIR / VM emission preserves `TyTemplate::TypeArgRef(0)`.
+    let program = baml_tests::engine::compile_source(source);
+    let fail_idx = baml_tests::engine::function_index(&program, "user.fail").unwrap();
+    let Some(bex_vm_types::Object::Function(fail_fn)) = program.objects.get(fail_idx) else {
+        panic!("expected Function object for user.fail");
+    };
+    assert_eq!(fail_fn.throws_type, baml_type::TyTemplate::TypeArgRef(0));
 }

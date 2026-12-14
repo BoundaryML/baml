@@ -2,14 +2,19 @@
 //! snapshot-local indexes. Locks sample containers independently, not atomically.
 use std::borrow::Cow;
 
-use bex_vm_types::{HeapPtr, MediaContent, MediaValue, Object, Value, ValueKind};
+use bex_vm_types::{
+    Field, HeapPtr, InstanceRef, MediaContent, MediaValue, Object, TypeHead, Value, ValueKind,
+};
 use btel_snapshot::{
-    Builder, Description, Leaves, Limit, MediaSource, ObjectId, OwnedType, Reserved, Shaper,
-    Snapshot, SnapshotObject, SnapshotRoot, SnapshotValue,
+    Builder, Carried, Description, Leaves, Limit, MediaSource, ObjectId, OwnedType,
+    RedactionReason, Reserved, Shaper, Snapshot, SnapshotObject, SnapshotRoot, SnapshotValue,
+    TypeIdentity,
 };
 use rustc_hash::FxHashMap;
+use smallvec::SmallVec;
 
-use super::network::NetworkPayload;
+use super::{definitions, network::NetworkPayload};
+use crate::package_baml::media::OverLimit;
 
 #[derive(Clone, Copy)]
 pub(super) enum Input<'a> {
@@ -29,6 +34,12 @@ pub(super) struct Scratch {
     /// Objects named already, whose content is still to be captured.
     work: Vec<(Reserved, HeapPtr, usize)>,
     shaper: Shaper,
+    /// The definition groups this VM thread's captures have carried. Its
+    /// records reach the processor in the order it writes them, across OS
+    /// threads too (a producer seals before the thread suspends), so a group
+    /// it carried is stored before any later capture of its names it. A
+    /// writer that loses a capture makes it carry its groups again.
+    carried: Carried,
     /// Text replaced wherever a captured string, map key or media URL quotes
     /// it, longest first. Empty except while a network span's error is
     /// captured: it must not quote the request's raw URL. The heap value is
@@ -42,6 +53,18 @@ impl Scratch {
     pub(super) fn shaper(&mut self) -> &mut Shaper {
         &mut self.shaper
     }
+
+    /// [`Self::add`] for an instance field, which may be a raw float.
+    fn add_field(&mut self, leaves: &mut Leaves<'_>, field: Field, depth: usize) -> SnapshotValue {
+        match field {
+            Field::Value(value) => self.add(leaves, value, depth),
+            Field::Float(_) if past_depth(leaves, depth) => SnapshotValue::Truncated(Limit::Depth),
+            Field::Float(float) => SnapshotValue::Float(float),
+            Field::Int(_) if past_depth(leaves, depth) => SnapshotValue::Truncated(Limit::Depth),
+            Field::Int(int) => SnapshotValue::Int(int),
+        }
+    }
+
     /// The value as the capture holds it. An object gets its identity here
     /// and its content later, so that what it holds can name it.
     fn add(&mut self, leaves: &mut Leaves<'_>, value: Value, depth: usize) -> SnapshotValue {
@@ -50,7 +73,7 @@ impl Scratch {
                 return *value;
             }
         }
-        if leaves.limits().max_depth.is_some_and(|max| depth > max) {
+        if past_depth(leaves, depth) {
             return SnapshotValue::Truncated(Limit::Depth);
         }
         let ptr = match value.kind() {
@@ -58,6 +81,7 @@ impl Scratch {
             ValueKind::OmittedArg => return SnapshotValue::OmittedArg,
             ValueKind::Int(v) => return SnapshotValue::Int(v),
             ValueKind::Bool(v) => return SnapshotValue::Bool(v),
+            ValueKind::Float(v) => return SnapshotValue::Float(v),
             ValueKind::Object(ptr) => ptr,
         };
         // SAFETY: capture holds the heap permit and never allocates in the VM heap.
@@ -65,9 +89,12 @@ impl Scratch {
             // Boxes are an execution detail, not snapshot identity. No work item
             // or memo-table entry for floats, even when every source box differs.
             Object::Float(v) => return SnapshotValue::Float(*v),
+            Object::Int(v) => return SnapshotValue::Int(*v),
             Object::String(s) => leaves.string_value(&rewritten(&self.rewrites, s)),
             Object::Bigint(n) => leaves.bigint(n),
-            Object::Type(value) => SnapshotValue::Type(leaves.ty(owned_type(&value.ty))),
+            Object::Type(value) => {
+                SnapshotValue::Type(described(leaves, &mut self.carried, &value.ty))
+            }
             Object::Variant(v) => {
                 let declaration = match self.add(leaves, Value::object(v.enm), depth + 1) {
                     SnapshotValue::Object(id) => id,
@@ -87,33 +114,42 @@ impl Scratch {
                     None => SnapshotValue::Truncated(Limit::Bytes),
                 }
             }
-            Object::RustData(data) => {
-                let identity = std::sync::Arc::as_ptr(data).cast::<()>() as usize;
-                let id = if let Some(id) = self.rust_seen.get(&identity) {
-                    *id
-                } else {
-                    // Media is the one host value captured by content. Others
-                    // hold keys and cipher state, and stay opaque.
-                    let object = match data.downcast_ref::<MediaValue>() {
-                        Some(value) => media(leaves, &self.rewrites, value),
-                        None => SnapshotObject::NonSnapshotableValue {},
+            // A class declared redacted is withheld whole, whether its
+            // instance holds fields or runtime state: nothing of the instance
+            // enters the capture, which records only that it was.
+            Object::Instance | Object::RustInstance(_)
+                // SAFETY: the instance and its class live under the same heap
+                // permit.
+                if unsafe { Object::class_instance_at(ptr) }.is_some_and(|(class, _)| {
+                    matches!(unsafe { class.get() }, Object::Class(class) if class.redact)
+                }) =>
+            {
+                SnapshotValue::Redacted(RedactionReason::Declared)
+            }
+            // Media is captured by content, as one object: not as the
+            // instance whose fields hold it. It is read once: another thread
+            // may write the fields that decide whether it is media.
+            // SAFETY: the instance lives under the same heap permit.
+            _ => match unsafe { captured_media(ptr, leaves.limits().max_leaf_bytes) } {
+                Some(value) => {
+                    let object = match value {
+                        Ok(value) => media(leaves, &self.rewrites, &value),
+                        Err(OverLimit) => SnapshotObject::Truncated(Limit::Bytes),
                     };
-                    let Some(id) = leaves.object(object) else {
+                    match leaves.object(object) {
+                        Some(id) => SnapshotValue::Object(id),
+                        None => return SnapshotValue::Truncated(Limit::Objects),
+                    }
+                }
+                None => {
+                    let Some(slot) = leaves.reserve() else {
                         return SnapshotValue::Truncated(Limit::Objects);
                     };
-                    self.rust_seen.insert(identity, id);
-                    id
-                };
-                SnapshotValue::Object(id)
-            }
-            _ => {
-                let Some(slot) = leaves.reserve() else {
-                    return SnapshotValue::Truncated(Limit::Objects);
-                };
-                let value = SnapshotValue::Object(slot.id());
-                self.work.push((slot, ptr, depth));
-                value
-            }
+                    let value = SnapshotValue::Object(slot.id());
+                    self.work.push((slot, ptr, depth));
+                    value
+                }
+            },
         };
         self.seen.insert(ptr, result);
         result
@@ -124,6 +160,7 @@ impl Scratch {
         self.seen.clear();
         self.rust_seen.clear();
         self.work.clear();
+        self.carried.begin();
         let root = match input {
             Input::FunctionArgs(args) => {
                 b.arguments(args.iter(), |leaves, value| self.add(leaves, *value, 0))
@@ -131,22 +168,38 @@ impl Scratch {
             Input::Value(value) => SnapshotRoot::Value(self.add(&mut b.leaves(), value, 0)),
             // Built from Rust values: nothing is queued.
             Input::Network(payload) => SnapshotRoot::Value(network(&mut b, payload)),
-            Input::TypeArgs(args) => SnapshotRoot::Value(type_args(&mut b, args)),
+            Input::TypeArgs(args) => {
+                SnapshotRoot::Value(type_args(&mut b, &mut self.carried, args))
+            }
         };
         while let Some((slot, ptr, depth)) = self.work.pop() {
             // SAFETY: inherited heap permit, never relinquished during traversal.
             let object = match unsafe { ptr.get() } {
                 Object::Uint8Array(data) => b.bytes(&data.lock()),
                 Object::Array(data) => {
-                    let element_type = b.leaves().ty(owned_type(&data.element_ty));
+                    let element_type =
+                        described(&mut b.leaves(), &mut self.carried, &data.element_ty);
                     let data = data.lock();
                     b.list(element_type, data.iter(), |leaves, value| {
                         self.add(leaves, *value, depth + 1)
                     })
                 }
+                Object::Tuple(tuple) => {
+                    let element_types: SmallVec<[(OwnedType, bool); 4]> = {
+                        let mut leaves = b.leaves();
+                        tuple
+                            .element_tys
+                            .iter()
+                            .map(|ty| owned_type(&mut leaves, &mut self.carried, ty))
+                            .collect()
+                    };
+                    b.described_tuple(element_types, tuple.slot_values(), |leaves, value| {
+                        self.add(leaves, value, depth + 1)
+                    })
+                }
                 Object::Map(data) => {
-                    let key_type = b.leaves().ty(owned_type(&data.key_ty));
-                    let value_type = b.leaves().ty(owned_type(&data.value_ty));
+                    let key_type = described(&mut b.leaves(), &mut self.carried, &data.key_ty);
+                    let value_type = described(&mut b.leaves(), &mut self.carried, &data.value_ty);
                     let data = data.lock();
                     b.map(key_type, value_type, data.iter(), |leaves, (key, value)| {
                         (
@@ -155,21 +208,37 @@ impl Scratch {
                         )
                     })
                 }
-                Object::Instance(instance) => {
-                    let class = Value::object(instance.class);
+                Object::Instance => {
+                    // SAFETY: the instance lives under the same heap permit.
+                    let instance = unsafe { InstanceRef::of(ptr) }.expect("an instance pointer");
+                    let class = Value::object(instance.class());
                     match self.add(&mut b.leaves(), class, depth + 1) {
                         SnapshotValue::Object(declaration) => {
-                            // SAFETY: class lives under the same heap permit.
-                            let Object::Class(class) = (unsafe { instance.class.get() }) else {
-                                unreachable!("instance class")
-                            };
-                            b.instance(
+                            let class = instance.class_object();
+                            // A generic instance's type arguments; most have none.
+                            let type_arguments: SmallVec<[(OwnedType, bool); 2]> =
+                                if instance.type_args().is_empty() {
+                                    SmallVec::new()
+                                } else {
+                                    let mut leaves = b.leaves();
+                                    instance
+                                        .type_args()
+                                        .iter()
+                                        .map(|ty| owned_type(&mut leaves, &mut self.carried, ty))
+                                        .collect()
+                                };
+                            b.described_instance(
                                 declaration,
-                                instance.class_type_args.iter().map(owned_type),
-                                (0..instance.field_len()).zip(&class.fields),
+                                type_arguments,
+                                (0..instance.field_len()).zip(class.instance_fields()),
                                 |leaves, (at, field)| {
-                                    let value =
-                                        self.add(leaves, instance.load_field(at), depth + 1);
+                                    // A field declared redacted is withheld,
+                                    // its value never visited.
+                                    let value = if field.redact {
+                                        SnapshotValue::Redacted(RedactionReason::Declared)
+                                    } else {
+                                        self.add_field(leaves, instance.load(at), depth + 1)
+                                    };
                                     (field.name.as_str().into(), value)
                                 },
                             )
@@ -178,8 +247,89 @@ impl Scratch {
                         _ => unreachable!("class declaration is an object"),
                     }
                 }
-                Object::Class(class) => b.declaration(&class.name(), class.type_tag, false),
-                Object::Enum(enm) => b.declaration(&enm.name(), enm.type_tag, true),
+                // Its declaration and type arguments, with no fields; the
+                // payload records nothing a reader could use.
+                Object::RustInstance(instance) => {
+                    let class = Value::object(instance.class);
+                    match self.add(&mut b.leaves(), class, depth + 1) {
+                        SnapshotValue::Object(declaration) => {
+                            match &instance.payload {
+                                bex_vm_types::RustPayload::Foreign(_)
+                                | bex_vm_types::RustPayload::DefaultHasher(_)
+                                | bex_vm_types::RustPayload::Sha256(_)
+                                | bex_vm_types::RustPayload::Aes256GcmSiv(_)
+                                | bex_vm_types::RustPayload::Aes128GcmSiv(_)
+                                | bex_vm_types::RustPayload::ChaCha20Poly1305(_)
+                                | bex_vm_types::RustPayload::XChaCha20Poly1305(_)
+                                | bex_vm_types::RustPayload::Regex(_)
+                                | bex_vm_types::RustPayload::CsvRecord(_)
+                                | bex_vm_types::RustPayload::Semaphore(_)
+                                | bex_vm_types::RustPayload::Permit(_)
+                                | bex_vm_types::RustPayload::Ticket(_)
+                                | bex_vm_types::RustPayload::CancelToken(_)
+                                | bex_vm_types::RustPayload::SpanId(_)
+                                | bex_vm_types::RustPayload::TraceOptions(_)
+                                | bex_vm_types::RustPayload::ReservedSpan(_)
+                                | bex_vm_types::RustPayload::File(_)
+                                | bex_vm_types::RustPayload::Glob(_)
+                                | bex_vm_types::RustPayload::OutputFormat(_)
+                                | bex_vm_types::RustPayload::Lock(_)
+                                | bex_vm_types::RustPayload::TcpStream(_)
+                                | bex_vm_types::RustPayload::TcpListener(_)
+                                | bex_vm_types::RustPayload::UdpSocket(_)
+                                | bex_vm_types::RustPayload::Xoshiro256PlusPlus(_)
+                                | bex_vm_types::RustPayload::ChaCha20(_)
+                                | bex_vm_types::RustPayload::InterfaceWitness(_)
+                                | bex_vm_types::RustPayload::CsvReader(_)
+                                | bex_vm_types::RustPayload::CsvWriter(_)
+                                | bex_vm_types::RustPayload::ClassBuilder(_)
+                                | bex_vm_types::RustPayload::ChildProcess(_)
+                                | bex_vm_types::RustPayload::ReadPipe(_)
+                                | bex_vm_types::RustPayload::WritePipe(_)
+                                | bex_vm_types::RustPayload::WebSocket(_)
+                                | bex_vm_types::RustPayload::HttpBody(_)
+                                | bex_vm_types::RustPayload::SseStream(_)
+                                | bex_vm_types::RustPayload::HttpServer(_)
+                                | bex_vm_types::RustPayload::TlsKeys(_)
+                                | bex_vm_types::RustPayload::HostValue(_)
+                                | bex_vm_types::RustPayload::Prompt(_) => {}
+                            }
+                            let type_arguments: SmallVec<[(OwnedType, bool); 2]> =
+                                if instance.class_type_args.is_empty() {
+                                    SmallVec::new()
+                                } else {
+                                    let mut leaves = b.leaves();
+                                    instance
+                                        .class_type_args
+                                        .iter()
+                                        .map(|ty| owned_type(&mut leaves, &mut self.carried, ty))
+                                        .collect()
+                                };
+                            b.described_instance(
+                                declaration,
+                                type_arguments,
+                                std::iter::empty(),
+                                |_, never: std::convert::Infallible| match never {},
+                            )
+                        }
+                        SnapshotValue::Truncated(reason) => SnapshotObject::Truncated(reason),
+                        _ => unreachable!("class declaration is an object"),
+                    }
+                }
+                Object::Class(class) => {
+                    // SAFETY: inherited heap permit; the cell is the class's.
+                    let definition =
+                        unsafe { definitions::in_cell(ptr, &class.telemetry_definition) };
+                    let definition = b.define(definition, &mut self.carried);
+                    b.declaration(&class.name(), class.type_tag, false, Some(definition))
+                }
+                Object::Enum(enm) => {
+                    // SAFETY: inherited heap permit; the cell is the enum's.
+                    let definition =
+                        unsafe { definitions::in_cell(ptr, &enm.telemetry_definition) };
+                    let definition = b.define(definition, &mut self.carried);
+                    b.declaration(&enm.name(), enm.type_tag, true, Some(definition))
+                }
                 Object::Cell(cell) => {
                     SnapshotObject::Cell(self.add(&mut b.leaves(), cell.load(), depth + 1))
                 }
@@ -200,11 +350,11 @@ impl Scratch {
                 #[cfg(feature = "heap_debug")]
                 Object::Sentinel(_) => describe(Description::Sentinel),
                 Object::Float(_)
+                | Object::Int(_)
                 | Object::String(_)
                 | Object::Bigint(_)
                 | Object::Type(_)
-                | Object::Variant(_)
-                | Object::RustData(_) => unreachable!("inline value queued as object"),
+                | Object::Variant(_) => unreachable!("inline value queued as object"),
             };
             b.fill(slot, object);
         }
@@ -259,6 +409,23 @@ fn network(b: &mut Builder, payload: &NetworkPayload<'_>) -> SnapshotValue {
                 &[("status", status), ("headers", headers)],
             )
         }
+        NetworkPayload::Error { message, timeout } => {
+            let message = text(&mut b.leaves(), message);
+            let kind = text(
+                &mut b.leaves(),
+                if timeout {
+                    "baml.errors.Timeout"
+                } else {
+                    "baml.errors.Io"
+                },
+            );
+            let error = map(
+                b,
+                OwnedType::Unknown,
+                &[("message", message), ("type", kind)],
+            );
+            map(b, OwnedType::Unknown, &[("error", error)])
+        }
         NetworkPayload::Body(bytes) => body(b, bytes),
         NetworkPayload::SseEvent { event, data, id } => {
             let mut leaves = b.leaves();
@@ -277,11 +444,20 @@ fn network(b: &mut Builder, payload: &NetworkPayload<'_>) -> SnapshotValue {
         }
     }
 }
-fn type_args(b: &mut Builder, args: &[(&str, &bex_vm_types::RealizedTy)]) -> SnapshotValue {
+fn type_args(
+    b: &mut Builder,
+    carried: &mut Carried,
+    args: &[(&str, &bex_vm_types::RealizedTy)],
+) -> SnapshotValue {
     let fields = args
         .iter()
-        .map(|(name, ty)| (*name, SnapshotValue::Type(b.leaves().ty(owned_type(ty)))))
-        .collect::<Vec<_>>();
+        .map(|(name, ty)| {
+            (
+                *name,
+                SnapshotValue::Type(described(&mut b.leaves(), carried, ty)),
+            )
+        })
+        .collect::<SmallVec<[_; 4]>>();
     map(b, OwnedType::Type, &fields)
 }
 fn text(leaves: &mut Leaves<'_>, text: &str) -> SnapshotValue {
@@ -329,13 +505,74 @@ fn object(b: &mut Builder, object: SnapshotObject) -> SnapshotValue {
         SnapshotValue::Object,
     )
 }
-// Preserve immutable type metadata; replace every VM type head with owned identity.
-fn owned_type(ty: &bex_vm_types::RealizedTy) -> btel_snapshot::OwnedType {
-    ty.map_heads(&mut |head| match head.tagged_name() {
-        Some(name) => btel_snapshot::TypeIdentity::Resolved(name),
-        None => btel_snapshot::TypeIdentity::Unresolved(head.tag()),
-    })
+/// Preserve immutable type metadata; replace every VM type head with owned
+/// identity. Must run under the capture's heap permit. Also whether a head
+/// names a recorded definition.
+fn owned_type(
+    leaves: &mut Leaves<'_>,
+    carried: &mut Carried,
+    ty: &bex_vm_types::RealizedTy,
+) -> (OwnedType, bool) {
+    let mut defined = false;
+    // SAFETY: the capture holds the heap permit.
+    let ty = unsafe { definitions::recorded_realized(ty) };
+    let ty = ty.map_heads(&mut |head| {
+        let identity = identity(leaves, carried, head);
+        defined |= matches!(identity, TypeIdentity::Defined(_));
+        identity
+    });
+    (ty, defined)
 }
+/// A type of the capture, as [`owned_type`] owns it.
+fn described(
+    leaves: &mut Leaves<'_>,
+    carried: &mut Carried,
+    ty: &bex_vm_types::RealizedTy,
+) -> btel_snapshot::TypeId {
+    let (ty, defined) = owned_type(leaves, carried, ty);
+    leaves.described(ty, defined)
+}
+/// A class or enum head is its recorded definition, by group and position
+/// alone: the definition holds its name. Any other head is its tag and name.
+fn identity(leaves: &mut Leaves<'_>, carried: &mut Carried, head: &TypeHead) -> TypeIdentity {
+    if head.is_resolved() {
+        // SAFETY: capture holds the heap permit, and a resolved head points
+        // at its live declaration.
+        if let Some(definition) = unsafe { definitions::of(head.ptr()) } {
+            return TypeIdentity::Defined(leaves.define(definition, carried));
+        }
+    }
+    match head.tagged_name() {
+        Some(name) => TypeIdentity::Resolved(name),
+        None => TypeIdentity::Unresolved(head.tag()),
+    }
+}
+/// The media the object at `ptr` is captured as, or `None` when it is
+/// captured as what it is: anything that is not media, and media whose class
+/// declares a field redacted, which is captured field by field so that the
+/// redacted ones are never read. Content past the leaf limit `max_leaf_bytes`
+/// truncates the media, and is not encoded to find that out.
+///
+/// # Safety
+///
+/// `ptr` is live under the caller's heap permit.
+unsafe fn captured_media(
+    ptr: HeapPtr,
+    max_leaf_bytes: usize,
+) -> Option<Result<std::sync::Arc<MediaValue>, OverLimit>> {
+    // SAFETY: the caller's.
+    let instance = unsafe { InstanceRef::of(ptr) }?;
+    if instance
+        .class_object()
+        .instance_fields()
+        .iter()
+        .any(|field| field.redact)
+    {
+        return None;
+    }
+    crate::package_baml::media::read_media_within(instance, max_leaf_bytes)
+}
+
 /// A media value as the runtime holds it: its kind, MIME type and source, and
 /// loaded content as base64 text shared by handle. Fetches nothing. A part
 /// past the byte limit truncates the whole object.
@@ -389,6 +626,11 @@ fn media(
 fn describe(kind: Description) -> SnapshotObject {
     SnapshotObject::Descriptive { kind, name: None }
 }
+/// Whether a value at `depth` lies past the capture's depth limit.
+fn past_depth(leaves: &Leaves<'_>, depth: usize) -> bool {
+    leaves.limits().max_depth.is_some_and(|max| depth > max)
+}
+
 /// A network or type-argument snapshot as JSON, to compare shapes in tests:
 /// bytes become an array of numbers, a truncated value names its limit, a
 /// type is `"type: <type>"`.
@@ -435,8 +677,96 @@ mod tests {
     fn ty() -> RealizedTy {
         RealizedTy::Null
     }
+
+    /// An instance of a bare `rust class` around `payload`.
+    fn foreign_instance(
+        vm: &mut crate::BexVm,
+        payload: Arc<dyn bex_vm_types::BexRustData>,
+    ) -> Value {
+        let class = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            media: None,
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Opaque,
+            path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Opaque")),
+            body: bex_vm_types::ClassBody::RustType(baml_base::RustPayloadKind::Foreign),
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::default(),
+            type_tag: baml_type::typetag::TypeTag::from_i64(301),
+            stream_done: false,
+            cleanup: None,
+            methods: indexmap::IndexMap::new(),
+            generic_param_count: 0,
+            owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
+        })));
+        vm.alloc_rust_instance(
+            class,
+            bex_vm_types::ThinVec::new(),
+            bex_vm_types::RustPayload::Foreign(payload),
+        )
+    }
+
+    /// A media value as the VM holds one: an instance of a class whose
+    /// fields hold its content.
+    fn media_instance(vm: &mut crate::BexVm, media: &MediaValue) -> Value {
+        media_instance_of_class(vm, media, false)
+    }
+
+    /// A media instance whose class is declared redacted as `redact` says.
+    fn media_instance_of_class(vm: &mut crate::BexVm, media: &MediaValue, redact: bool) -> Value {
+        let field = |name: &str| bex_vm_types::ClassField {
+            name: name.into(),
+            field_type: baml_type::RuntimeTy::Null,
+            field_template: baml_type::TyTemplate::Null,
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::new(),
+            skip: false,
+            stream_done: false,
+            must_exist: false,
+            runtime_type: None,
+            json_fallback: false,
+            json_flatten: false,
+            json_rename: None,
+            json_omit_null: false,
+            redact: false,
+        };
+        let class = bex_vm_types::Class {
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Media(media.kind),
+            media: Some(media.kind.into()),
+            path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new("Media")),
+            body: bex_vm_types::ClassBody::Fields(
+                ["_url", "_bytes", "_base64", "_mime_type", "_name"]
+                    .into_iter()
+                    .map(field)
+                    .collect(),
+            ),
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::default(),
+            type_tag: baml_type::typetag::TypeTag::from_i64(300),
+            stream_done: false,
+            cleanup: None,
+            methods: indexmap::IndexMap::new(),
+            generic_param_count: 0,
+            owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact,
+        };
+        let names = crate::package_baml::media::field_names(&class);
+        let class = vm.tlab.alloc(Object::Class(Box::new(class)));
+        let fields = crate::package_baml::media::media_fields(&names, media, vm);
+        Value::object(vm.tlab.alloc_instance(class, fields))
+    }
+
     fn capture(values: &[Value]) -> Snapshot {
-        let pool = btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default());
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         // SAFETY: all test values remain live; fixtures do not collect during capture.
         unsafe {
             Scratch::default().capture(pool.try_acquire().unwrap(), Input::FunctionArgs(values))
@@ -462,10 +792,7 @@ mod tests {
         };
         data.lock_mut(&scratch).fill(7);
         // Captures are independent: the graph does not contribute any GC roots.
-        unsafe {
-            vm.heap
-                .collect_garbage_generational(&[], bex_heap::CollectionLevel::Major)
-        };
+        unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
         let root = snapshot.roots()[0];
         let Obj::List {
@@ -486,19 +813,15 @@ mod tests {
         assert_eq!(snapshot.bytes(*data), [1, 2, 3]);
     }
     #[test]
-    fn scalar_kinds_strings_bigints_and_non_snapshotable_rust_objects() {
+    fn scalar_kinds_strings_and_bigints() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let string = vm.tlab.alloc_string(bex_str::BexStr::concat(
             "a".repeat(1024).into(),
             "b".repeat(1024).into(),
         ));
         let big = vm.tlab.alloc_bigint(num_bigint::BigInt::from(123));
-        let float = vm.tlab.alloc_float(2.5);
-        let opaque: Arc<dyn bex_vm_types::BexRustData> = Arc::new(bex_vm_types::TestRustData(7));
-        let weak = Arc::downgrade(&opaque);
-        let first = vm.tlab.alloc_rust_data(opaque.clone());
-        let second = vm.tlab.alloc_rust_data(opaque.clone());
-        drop(opaque);
+        let float = vm.tlab.float_value(2.5);
+        let boxed_float = vm.tlab.float_value(f64::INFINITY);
         let snapshot = capture(&[
             Value::NULL,
             Value::OMITTED_ARG,
@@ -506,19 +829,11 @@ mod tests {
             Value::int(-3),
             Value::object(string),
             Value::object(big),
-            Value::object(float),
-            Value::object(first),
-            Value::object(second),
+            float,
+            boxed_float,
         ]);
-        unsafe {
-            vm.heap
-                .collect_garbage_generational(&[], bex_heap::CollectionLevel::Major)
-        };
+        unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
-        assert!(
-            weak.upgrade().is_none(),
-            "opaque source must not be retained"
-        );
         let roots = snapshot.roots();
         assert!(matches!(roots[0], Val::Null));
         assert!(matches!(roots[1], Val::OmittedArg));
@@ -533,11 +848,8 @@ mod tests {
         );
         assert!(matches!(roots[5], Val::Bigint(_)));
         assert!(matches!(roots[6], Val::Float(2.5)));
-        assert_eq!(roots[7], roots[8]);
-        assert!(matches!(
-            captured_object(&snapshot, roots[8]),
-            Obj::NonSnapshotableValue {}
-        ));
+        // Inline and boxed floats capture alike.
+        assert!(matches!(roots[7], Val::Float(f) if f == f64::INFINITY));
     }
     #[test]
     fn media_is_captured_by_content_without_retaining_sources() {
@@ -548,42 +860,37 @@ mod tests {
             panic!("expected a heap-backed payload, got {payload:?}")
         };
         let stored = Arc::clone(stored);
-        let sources: [Arc<dyn bex_vm_types::BexRustData>; 3] = [
+        let sources: [Arc<MediaValue>; 3] = [
             // Content that was read from a file: only its name is kept.
             MediaValue::from_file_content(
-                baml_type::MediaKind::Image,
+                baml_type::ConcreteMediaKind::Image,
                 "/photos/2026/cat.png",
                 payload.clone(),
                 None,
             ),
             MediaValue::from_url(
-                baml_type::MediaKind::Pdf,
+                baml_type::ConcreteMediaKind::Pdf,
                 "https://example.test/report.pdf",
                 Some("application/pdf"),
             ),
             MediaValue::from_base64(
-                baml_type::MediaKind::Audio,
+                baml_type::ConcreteMediaKind::Audio,
                 payload.clone(),
                 Some("audio/wav"),
             ),
         ];
-        let weak: Vec<_> = sources.iter().map(Arc::downgrade).collect();
-        // Two host wrappers of one media value are one captured object.
-        let values: Vec<_> = [&sources[0], &sources[1], &sources[2], &sources[2]]
-            .into_iter()
-            .map(|source| Value::object(vm.tlab.alloc_rust_data(Arc::clone(source))))
+        let instances: Vec<_> = sources
+            .iter()
+            .map(|source| media_instance(&mut vm, source))
             .collect();
         drop(sources);
+        // One media instance named twice is one captured object.
+        let values = [instances[0], instances[1], instances[2], instances[2]];
         let snapshot = capture(&values);
-        unsafe {
-            vm.heap
-                .collect_garbage_generational(&[], bex_heap::CollectionLevel::Major)
-        };
+        unsafe { vm.heap.collect_garbage(&[]) };
         drop(vm);
-        assert!(weak.iter().all(|weak| weak.upgrade().is_none()));
         let roots = snapshot.roots();
         assert_eq!(roots[2], roots[3]);
-        assert_eq!(snapshot.object_count(), 3);
         let media = |value| match captured_object(&snapshot, value) {
             Obj::Media {
                 kind,
@@ -609,7 +916,7 @@ mod tests {
         };
         assert_eq!(
             (kind, mime_type),
-            (baml_type::MediaKind::Image, Some("image/png"))
+            (baml_type::ConcreteMediaKind::Image, Some("image/png"))
         );
         assert_eq!(snapshot.label(path).as_str(), "cat.png");
         assert_eq!(snapshot.string(content).as_str(), payload.as_str());
@@ -618,7 +925,7 @@ mod tests {
         };
         assert_eq!(
             (kind, mime_type),
-            (baml_type::MediaKind::Pdf, Some("application/pdf"))
+            (baml_type::ConcreteMediaKind::Pdf, Some("application/pdf"))
         );
         assert_eq!(
             snapshot.label(url).as_str(),
@@ -629,7 +936,7 @@ mod tests {
         };
         assert_eq!(
             (kind, mime_type),
-            (baml_type::MediaKind::Audio, Some("audio/wav"))
+            (baml_type::ConcreteMediaKind::Audio, Some("audio/wav"))
         );
         let bex_str::BexStr::Flat(captured) = snapshot.string(data) else {
             panic!("expected the payload's own handle")
@@ -662,13 +969,10 @@ mod tests {
             }
             writer.join().unwrap();
         });
-        let pool = btel_snapshot::SnapshotPool::new(
-            1,
-            btel_snapshot::Limits {
-                max_depth: Some(0),
-                ..Default::default()
-            },
-        );
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits {
+            max_depth: Some(0),
+            ..Default::default()
+        });
         let snapshot = unsafe {
             Scratch::default().capture(
                 pool.try_acquire().unwrap(),
@@ -687,6 +991,21 @@ mod tests {
                 .all(|item| *item == Val::Truncated(Limit::Depth))
         );
     }
+    /// A raw float field is cut at the depth limit like any value there.
+    #[test]
+    fn a_raw_float_field_past_the_depth_limit_is_truncated() {
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits {
+            max_depth: Some(1),
+            ..Default::default()
+        });
+        let mut builder = pool.try_acquire().unwrap();
+        let mut leaves = builder.leaves();
+        let mut scratch = Scratch::default();
+        let float = Field::Float(0.5);
+        assert_eq!(scratch.add_field(&mut leaves, float, 1), Val::Float(0.5));
+        let past = scratch.add_field(&mut leaves, float, 2);
+        assert_eq!(past, Val::Truncated(Limit::Depth));
+    }
     #[test]
     fn a_value_too_large_to_hold_whole_is_captured_as_truncated() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
@@ -702,12 +1021,12 @@ mod tests {
             Value::object(vm.tlab.alloc_uint8array(vec![7; length]))
         };
         let image = |vm: &mut crate::BexVm, length: usize| {
-            let media: Arc<dyn bex_vm_types::BexRustData> = MediaValue::from_base64(
-                baml_type::MediaKind::Image,
+            let media = MediaValue::from_base64(
+                baml_type::ConcreteMediaKind::Image,
                 bex_str::BexStr::from("A".repeat(length)),
                 None,
             );
-            Value::object(vm.tlab.alloc_rust_data(media))
+            media_instance(vm, &media)
         };
         // Each kind at the limit, then just over it.
         let values = [
@@ -720,13 +1039,10 @@ mod tests {
             image(&mut vm, 64),
             image(&mut vm, 65),
         ];
-        let pool = btel_snapshot::SnapshotPool::new(
-            1,
-            btel_snapshot::Limits {
-                max_leaf_bytes: 64,
-                ..Default::default()
-            },
-        );
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits {
+            max_leaf_bytes: 64,
+            ..Default::default()
+        });
         // SAFETY: the values stay live and nothing collects during capture.
         let snapshot = unsafe {
             Scratch::default().capture(pool.try_acquire().unwrap(), Input::FunctionArgs(&values))
@@ -759,11 +1075,14 @@ mod tests {
     fn maps_instances_and_variants_keep_identity_and_fields_after_gc() {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let class_ptr = vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
             path: bex_vm_types::types::LocalName::new(
                 Vec::new(),
                 baml_type::Name::new("TestClass"),
             ),
-            fields: vec![
+            body: bex_vm_types::ClassBody::Fields(vec![
                 bex_vm_types::ClassField {
                     name: "x".to_string(),
                     field_type: baml_type::RuntimeTy::Int,
@@ -776,6 +1095,11 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     runtime_type: None,
+                    json_fallback: false,
+                    json_flatten: false,
+                    json_rename: None,
+                    json_omit_null: false,
+                    redact: false,
                 },
                 bex_vm_types::ClassField {
                     name: "y".to_string(),
@@ -789,8 +1113,13 @@ mod tests {
                     other: indexmap::IndexMap::default(),
                     skip: false,
                     runtime_type: None,
+                    json_fallback: false,
+                    json_flatten: false,
+                    json_rename: None,
+                    json_omit_null: false,
+                    redact: false,
                 },
-            ],
+            ]),
             description: None,
             alias: None,
             docstring: None,
@@ -801,6 +1130,8 @@ mod tests {
             methods: indexmap::IndexMap::new(),
             generic_param_count: 1,
             owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact: false,
         })));
         let enum_ptr = vm.tlab.alloc(Object::Enum(Box::new(bex_vm_types::Enum {
             type_tag: baml_type::typetag::TypeTag::from_i64(200),
@@ -813,6 +1144,7 @@ mod tests {
                     docstring: None,
                     other: indexmap::IndexMap::default(),
                     skip: false,
+                    json_rename: None,
                 },
                 bex_vm_types::EnumVariant {
                     name: "Green".to_string(),
@@ -821,6 +1153,7 @@ mod tests {
                     docstring: None,
                     other: indexmap::IndexMap::default(),
                     skip: false,
+                    json_rename: None,
                 },
                 bex_vm_types::EnumVariant {
                     name: "Blue".to_string(),
@@ -829,6 +1162,7 @@ mod tests {
                     docstring: None,
                     other: indexmap::IndexMap::default(),
                     skip: false,
+                    json_rename: None,
                 },
             ],
             description: None,
@@ -836,6 +1170,8 @@ mod tests {
             docstring: None,
             other: indexmap::IndexMap::default(),
             owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            shared_variants: Box::default(),
         })));
         let instance = vm.tlab.alloc_instance_with_type_args(
             class_ptr,
@@ -856,16 +1192,13 @@ mod tests {
         );
         let snapshot = capture(&[Value::object(map)]);
         unsafe {
-            let Object::Instance(instance) = instance.get() else {
-                unreachable!()
-            };
-            instance.store_field(0, Value::int(99));
+            let instance = InstanceRef::of(instance).unwrap();
+            instance.store(0, Value::int(99)).unwrap();
             let Object::Map(map) = map.get() else {
                 unreachable!()
             };
             map.lock_mut(&bex_vm_types::AllocDebt::new()).clear();
-            vm.heap
-                .collect_garbage_generational(&[], bex_heap::CollectionLevel::Major);
+            vm.heap.collect_garbage(&[]);
         }
         drop(vm);
         let Obj::Map { entries, .. } = captured_object(&snapshot, snapshot.roots()[0]) else {
@@ -883,12 +1216,16 @@ mod tests {
         else {
             panic!()
         };
-        let Some(baml_type::RealizedTy::Class(head, ..)) =
+        let Some(baml_type::RecordedTy::Class(head, ..)) =
             snapshot.type_arguments(*type_arguments).next()
         else {
             panic!("lost class type argument");
         };
-        assert!(matches!(head, btel_snapshot::TypeIdentity::Resolved(_)));
+        // A class names its recorded definition, which the capture carries:
+        // collecting the class loses neither.
+        let btel_snapshot::TypeIdentity::Defined(definition) = head else {
+            panic!("a class type argument names its definition: {head:?}");
+        };
         let Obj::Declaration {
             name,
             tag,
@@ -899,6 +1236,10 @@ mod tests {
         };
         assert_eq!(snapshot.name(*name).item_name().as_str(), "TestClass");
         assert_eq!(*tag, baml_type::typetag::TypeTag::from_i64(100));
+        assert_eq!(snapshot.definition(*name), Some(*definition));
+        // The capture is its thread's first to name the class: it carries
+        // the group.
+        assert!(snapshot.blobs().any(|blob| blob.id() == definition.group));
         let fields = snapshot.fields(*fields);
         assert_eq!(fields[0].key.as_str(), "x");
         assert!(matches!(fields[0].value, Val::Int(10)));
@@ -916,6 +1257,171 @@ mod tests {
             snapshot.object(declaration),
             Obj::Declaration { is_enum: true, .. }
         ));
+    }
+    /// A class whose fields are each a string, redacted as `fields` says,
+    /// and the class as `redact` says.
+    fn class(vm: &mut crate::BexVm, name: &str, fields: &[(&str, bool)], redact: bool) -> HeapPtr {
+        let fields = fields
+            .iter()
+            .map(|&(name, redact)| bex_vm_types::ClassField {
+                name: name.to_string(),
+                field_type: baml_type::RuntimeTy::String,
+                field_template: baml_type::TyTemplate::from(baml_type::RealizedTy::String),
+                must_exist: false,
+                stream_done: false,
+                description: None,
+                alias: None,
+                docstring: None,
+                other: indexmap::IndexMap::default(),
+                skip: false,
+                json_rename: None,
+                json_flatten: false,
+                json_fallback: false,
+                json_omit_null: false,
+                runtime_type: None,
+                redact,
+            })
+            .collect();
+        vm.tlab.alloc(Object::Class(Box::new(bex_vm_types::Class {
+            is_panic: false,
+            declared_crossing: baml_type::ClassCrossing::Fields,
+            media: None,
+            path: bex_vm_types::types::LocalName::new(Vec::new(), baml_type::Name::new(name)),
+            body: bex_vm_types::ClassBody::Fields(fields),
+            description: None,
+            alias: None,
+            docstring: None,
+            other: indexmap::IndexMap::default(),
+            type_tag: baml_type::typetag::TypeTag::from_i64(300),
+            stream_done: false,
+            cleanup: None,
+            methods: indexmap::IndexMap::new(),
+            generic_param_count: 0,
+            owner: bex_vm_types::types::Owner::anonymous(),
+            telemetry_definition: bex_vm_types::DefinitionCell::default(),
+            redact,
+        })))
+    }
+    #[test]
+    fn declared_redactions_withhold_the_value_and_everything_it_holds() {
+        let mut vm = crate::vm::tests::test_vm(Vec::new());
+        let text = |vm: &mut crate::BexVm, text: &str| {
+            Value::object(vm.tlab.alloc_string(text.to_string()))
+        };
+        // `@@trace.redact class Credentials { key }`, and
+        // `class Client { name, token @trace.redact, credentials, again }`
+        // whose `credentials` and `again` hold one `Credentials`.
+        let credentials_class = class(&mut vm, "Credentials", &[("key", false)], true);
+        let client_class = class(
+            &mut vm,
+            "Client",
+            &[
+                ("name", false),
+                ("token", true),
+                ("credentials", false),
+                ("again", false),
+            ],
+            false,
+        );
+        let key = text(&mut vm, "secret-in-a-redacted-class");
+        let credentials =
+            vm.tlab
+                .alloc_instance_with_type_args(credentials_class, Box::new([]), vec![key]);
+        let name = text(&mut vm, "visible-name");
+        let token = text(&mut vm, "secret-in-a-redacted-field");
+        let client = vm.tlab.alloc_instance_with_type_args(
+            client_class,
+            Box::new([]),
+            vec![
+                name,
+                token,
+                Value::object(credentials),
+                Value::object(credentials),
+            ],
+        );
+        let snapshot = capture(&[Value::object(client), Value::object(credentials)]);
+        let declared = Val::Redacted(btel_snapshot::RedactionReason::Declared);
+
+        // The redacted class's instance is the marker wherever it is held,
+        // as an argument or a field, shared or not.
+        assert_eq!(snapshot.roots()[1], declared);
+        let Obj::Instance { fields, .. } = captured_object(&snapshot, snapshot.roots()[0]) else {
+            panic!("the client is an instance")
+        };
+        let fields = snapshot.fields(*fields);
+        let field = |name: &str| {
+            fields
+                .iter()
+                .find(|field| field.key.as_str() == name)
+                .unwrap_or_else(|| panic!("no field {name}"))
+                .value
+        };
+        assert!(
+            matches!(field("name"), Val::String(id) if snapshot.string(id).as_str() == "visible-name")
+        );
+        assert_eq!(field("token"), declared);
+        assert_eq!(field("credentials"), declared);
+        assert_eq!(field("again"), declared);
+
+        // A capture's identity is of what it kept: another secret, of
+        // another length, captures to the same blobs under the same IDs.
+        let other_token = text(&mut vm, &"other-secret".repeat(64));
+        let other_key = text(&mut vm, "a different key");
+        let other_credentials =
+            vm.tlab
+                .alloc_instance_with_type_args(credentials_class, Box::new([]), vec![other_key]);
+        let other_client = vm.tlab.alloc_instance_with_type_args(
+            client_class,
+            Box::new([]),
+            vec![
+                name,
+                other_token,
+                Value::object(other_credentials),
+                Value::object(other_credentials),
+            ],
+        );
+        let other = capture(&[
+            Value::object(other_client),
+            Value::object(other_credentials),
+        ]);
+        let ids = |snapshot: &Snapshot| snapshot.blobs().map(|blob| blob.id()).collect::<Vec<_>>();
+        assert_eq!(ids(&snapshot), ids(&other));
+
+        // Nothing a redaction withholds reaches any blob of the capture.
+        for blob in snapshot.blobs() {
+            let mut bytes = Vec::new();
+            blob.write(&mut btel_snapshot::BlobScratch::default(), &mut bytes)
+                .unwrap();
+            for secret in ["secret-in-a-redacted-class", "secret-in-a-redacted-field"] {
+                assert!(
+                    !bytes
+                        .windows(secret.len())
+                        .any(|window| window == secret.as_bytes()),
+                    "{secret} reached a blob"
+                );
+            }
+        }
+    }
+    /// A redacted class is withheld whole whatever holds its state: an
+    /// instance of runtime state, media included, is the marker too.
+    #[test]
+    fn a_declared_redaction_withholds_runtime_state() {
+        let mut vm = crate::vm::tests::test_vm(Vec::new());
+        let media = || {
+            MediaValue::from_base64(
+                baml_type::ConcreteMediaKind::Image,
+                "c2VjcmV0LWltYWdl".into(),
+                Some("image/png"),
+            )
+        };
+        let redacted = media_instance_of_class(&mut vm, &media(), true);
+        let plain = media_instance_of_class(&mut vm, &media(), false);
+        let snapshot = capture(&[redacted, plain]);
+        assert_eq!(
+            snapshot.roots()[0],
+            Val::Redacted(btel_snapshot::RedactionReason::Declared)
+        );
+        assert!(matches!(snapshot.roots()[1], Val::Object(_)));
     }
     #[test]
     fn function_args_preserve_omission_null_and_aliases_separately_from_value_roots() {
@@ -936,7 +1442,7 @@ mod tests {
         assert_eq!(slots[0], slots[3]);
         assert!(matches!(slots[1], Val::OmittedArg));
         assert!(matches!(slots[2], Val::Null));
-        let pool = btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default());
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let result = unsafe {
             Scratch::default().capture(pool.try_acquire().unwrap(), Input::Value(Value::NULL))
         };
@@ -1034,7 +1540,7 @@ mod tests {
             .tlab
             .alloc_array(RealizedTy::int(), (0..10_000).map(Value::int).collect());
         let float_values = (0..10_000)
-            .map(|i| Value::object(vm.tlab.alloc_float(f64::from(i))))
+            .map(|i| vm.tlab.float_value(f64::from(i)))
             .collect();
         let floats = vm.tlab.alloc_array(ty(), float_values);
         let map = vm.tlab.alloc_map(
@@ -1044,7 +1550,7 @@ mod tests {
                 .map(|i| (bex_str::BexStr::from(i.to_string()), Value::int(i)))
                 .collect(),
         );
-        let pool = btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default());
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let mut scratch = Scratch::default();
         for source in [ints, floats, map] {
             let snapshot = unsafe {
@@ -1114,14 +1620,13 @@ mod tests {
         let mut vm = crate::vm::tests::test_vm(Vec::new());
         let raw = "https://example.test/report.pdf?key=secret";
         let clean = "https://example.test/report.pdf?key=sha256:0123";
-        let media: Arc<dyn bex_vm_types::BexRustData> =
-            MediaValue::from_url(baml_type::MediaKind::Pdf, raw, None);
+        let media = MediaValue::from_url(baml_type::ConcreteMediaKind::Pdf, raw, None);
         let message = format!("GET {raw} failed");
         let values = [
             Value::object(vm.tlab.alloc_string(message.as_str())),
-            Value::object(vm.tlab.alloc_rust_data(media)),
+            media_instance(&mut vm, &media),
         ];
-        let pool = btel_snapshot::SnapshotPool::new(1, btel_snapshot::Limits::default());
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let mut scratch = Scratch {
             rewrites: vec![(raw.to_owned(), clean.to_owned())],
             ..Scratch::default()
@@ -1152,7 +1657,7 @@ mod tests {
 
         use crate::telemetry::network::NetworkPayload;
 
-        let pool = btel_snapshot::SnapshotPool::new(4, btel_snapshot::Limits::default());
+        let pool = btel_snapshot::SnapshotPool::unbounded(btel_snapshot::Limits::default());
         let capture = |payload: &NetworkPayload<'_>| {
             let mut b = pool.try_acquire().unwrap();
             let root = network(&mut b, payload);
@@ -1247,13 +1752,11 @@ mod tests {
             panic!()
         };
         source.store(Value::object(cell));
-        let a = vm
-            .tlab
-            .alloc_rust_data(Arc::new(bex_vm_types::TestRustData(1)));
-        let b = vm
-            .tlab
-            .alloc_rust_data(Arc::new(bex_vm_types::TestRustData(1)));
-        let snapshot = capture(&[Value::object(cell), Value::object(a), Value::object(b)]);
+        let opaque: Arc<dyn bex_vm_types::BexRustData> = Arc::new(bex_vm_types::TestRustData(1));
+        let weak = Arc::downgrade(&opaque);
+        let a = foreign_instance(&mut vm, Arc::clone(&opaque));
+        let b = foreign_instance(&mut vm, opaque);
+        let snapshot = capture(&[Value::object(cell), a, b]);
         source.store(Value::int(5));
         drop(vm);
         let roots = snapshot.roots();
@@ -1261,11 +1764,15 @@ mod tests {
         assert!(matches!(captured_object(&snapshot,roots[0]),Obj::Cell(value) if *value==roots[0]));
         assert!(matches!(
             captured_object(&snapshot, roots[1]),
-            Obj::NonSnapshotableValue {}
+            Obj::Instance { .. }
         ));
         assert!(matches!(
             captured_object(&snapshot, roots[2]),
-            Obj::NonSnapshotableValue {}
+            Obj::Instance { .. }
         ));
+        assert!(
+            weak.upgrade().is_none(),
+            "an opaque payload must not be retained"
+        );
     }
 }

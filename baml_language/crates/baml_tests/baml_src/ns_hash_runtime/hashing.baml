@@ -14,13 +14,13 @@ class RecordingHasher {
     }
 }
 
-function feed<T extends baml.Hash>(value: T) -> int[] throws never {
+function feed<T extends baml.ops.Equals>(value: T) -> int[] throws never {
     let state = RecordingHasher { bytes: [], writes: 0 };
     value.hash(state);
     state.bytes
 }
 
-function digest<T extends baml.Hash>(value: T) -> int throws never {
+function digest<T extends baml.ops.Equals>(value: T) -> int throws never {
     let state = baml.hash.DefaultHasher.new();
     value.hash(state);
     state.finish()
@@ -82,9 +82,7 @@ class Key {
 
     implements baml.ops.Equals {
         function eq(self, other: Self) -> bool throws never { self.id == other.id }
-    }
 
-    implements baml.Hash {
         function hash(self, state: baml.hash.Hasher) -> void throws never {
             self.id.hash(state);
         }
@@ -108,10 +106,9 @@ test "nested custom hash and user hasher suspend and resume" {
 
 class DefaultEq {
     value: int
-    implements baml.ops.Equals {}
 }
 
-test "empty Equals adoption retains structural hash" {
+test "implicit Equals retains structural hash" {
     assert.equal(feed(DefaultEq { value: 3 }), feed(DefaultEq { value: 3 }))
 }
 
@@ -140,27 +137,43 @@ test "cyclic structural values panic" {
     assert.is_true(caught)
 }
 
-function membership(value: unknown) -> bool { value is baml.Hash }
-
-class EqOnly {
-    value: int
-    implements baml.ops.Equals {
-        function eq(self, other: Self) -> bool throws never { true }
-    }
-}
+function membership(value: unknown) -> bool { value is baml.ops.Equals }
 
 class OpaqueField {
     value: unknown
 }
 
-test "runtime Hash membership respects component eligibility and custom Equals" {
+test "runtime Equals membership covers every value universally" {
     assert.is_true(membership(1))
     assert.is_true(membership([1, 2]))
     assert.is_true(membership(Node { value: 1, next: null }))
     assert.is_true(membership(DefaultEq { value: 3 }))
     assert.is_true(membership(Key { id: 1, ignored: "x" }))
-    assert.is_true(!membership(EqOnly { value: 1 }))
-    assert.is_true(!membership([EqOnly { value: 1 }]))
-    assert.is_true(!membership(OpaqueField { value: 1 }))
-    assert.is_true(!membership((x: int) -> int throws never { x }))
+    assert.is_true(membership(OpaqueField { value: 1 }))
+    assert.is_true(membership((x: int) -> int throws never { x }))
+    assert.is_true(membership(reflect.Type.of<int>()))
+    assert.is_true(membership((1, "a")))
+}
+
+test "universal default hashing works for types tuples closures and rust instances" {
+    // Equivalent types hash identically.
+    assert.equal(digest(reflect.Type.of<int | string>()), digest(reflect.Type.of<string | int>()))
+    assert.is_true(digest(reflect.Type.of<int>()) != digest(reflect.Type.of<string>()))
+    // Tuples hash structurally.
+    assert.equal(digest((1, "a")), digest((1, "a")))
+    assert.is_true(digest((1, "a")) != digest((2, "a")))
+    // Closures have stable identity-based hashes across GC.
+    let f = (x: int) -> int throws never { x + 1 };
+    let g = (x: int) -> int throws never { x + 1 };
+    let hf1 = digest(f);
+    baml.sys.collect_garbage();
+    assert.equal(digest(f), hf1)
+    assert.is_true(hf1 != digest(g))
+    // Rust instances (DefaultHasher) have stable identity hashes across GC.
+    let h1 = baml.hash.DefaultHasher.new();
+    let h2 = baml.hash.DefaultHasher.new();
+    let hh1 = digest(h1);
+    baml.sys.collect_garbage();
+    assert.equal(digest(h1), hh1)
+    assert.is_true(hh1 != digest(h2))
 }

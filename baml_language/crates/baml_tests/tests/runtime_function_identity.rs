@@ -4,7 +4,7 @@
 use std::{collections::HashSet, sync::Arc};
 
 use bex_engine::{BexEngine, BexExternalValue, FunctionCallContextBuilder, FunctionId};
-use bex_heap::{CollectionLevel, HeapPermit};
+use bex_heap::HeapPermit;
 use bex_vm_types::{Function, Object};
 use sys_native::SysOpsExt;
 
@@ -51,11 +51,9 @@ async fn package_functions(
     let active = inactive.acquire().await;
     let pointer = engine.resolve_handle(active.proof(), handle).unwrap();
     // SAFETY: the active permit prevents collection; the handle roots the wrapper.
-    let Object::Instance(wrapper) = (unsafe { pointer.get() }) else {
-        panic!("not a package wrapper")
-    };
+    let wrapper = unsafe { bex_vm_types::InstanceRef::of(pointer) }.expect("not a package wrapper");
     let pointer = wrapper
-        .load_field(0)
+        .load_value(0)
         .as_object_ptr()
         .expect("package payload");
     // SAFETY: the wrapper roots its package payload under the same permit.
@@ -142,7 +140,7 @@ function invoke(pkg: reflect.Package) -> int {
         "same source is two runtime objects"
     );
     // Unregistered definitions can move before their first observation too.
-    engine.collect_garbage(CollectionLevel::Major).await;
+    engine.collect_garbage().await;
     assert_eq!(package_functions(&engine, &first).await, first_functions);
     let dependent = call(&engine, "user.dependent", vec![first.clone()]).await;
     let dependent_functions = package_functions(&engine, &dependent).await;
@@ -208,15 +206,9 @@ function invoke(pkg: reflect.Package) -> int {
         1,
         "only the observed definition registers; imports reuse it"
     );
-    // Two minors promote live dynamic definitions to Gen2. The third minor
-    // must preserve them even when old-generation tracing does not visit them.
-    for level in [
-        CollectionLevel::Minor,
-        CollectionLevel::Minor,
-        CollectionLevel::Minor,
-        CollectionLevel::Major,
-    ] {
-        engine.collect_garbage(level).await;
+    // Live dynamic definitions survive every collection.
+    for _ in 0..4 {
+        engine.collect_garbage().await;
         assert_eq!(package_functions(&engine, &first).await, first_functions);
         assert_eq!(
             package_functions(&engine, &dependent).await,
@@ -249,7 +241,7 @@ function invoke(pkg: reflect.Package) -> int {
         }
     });
     for _ in 0..4 {
-        engine.collect_garbage(CollectionLevel::Major).await;
+        engine.collect_garbage().await;
     }
     reader.await.unwrap();
     let retained = engine
@@ -258,13 +250,7 @@ function invoke(pkg: reflect.Package) -> int {
         .unwrap();
     let retained_name = retained.fqn.clone();
     drop((first, second, dependent));
-    // Old-generation weak entries survive a minor cycle, even without roots.
-    engine.collect_garbage(CollectionLevel::Minor).await;
-    assert_eq!(
-        engine.function_metadata(retained.function_id).await,
-        Some(retained.clone())
-    );
-    engine.collect_garbage(CollectionLevel::Major).await;
+    engine.collect_garbage().await;
     for (id, _) in first_functions
         .iter()
         .chain(&second_functions)
@@ -296,55 +282,6 @@ function invoke(pkg: reflect.Package) -> int {
 }
 
 #[tokio::test]
-async fn session_shadowing_registers_distinct_functions_and_copies_metadata() {
-    let engine = engine(
-        r#"
-function run() -> int {
-  let s = reflect.Session.new()
-  s.eval(`function IdentityCurrent() -> int { 1 }`)
-  let first = s.eval<int>(`IdentityCurrent()`)
-  s.eval(`function IdentityCurrent() -> int { 2 }`)
-  first + s.eval<int>(`IdentityCurrent()`)
-}
-"#,
-    );
-    let before = engine.program_metadata().await;
-    assert_eq!(
-        call(&engine, "user.run", vec![]).await,
-        BexExternalValue::Int(3)
-    );
-    let after = engine.program_metadata().await;
-    let rows: Vec<_> = after
-        .function_table
-        .functions
-        .iter()
-        .filter(|row| row.fqn.ends_with("_IdentityCurrent"))
-        .collect();
-    assert_eq!(
-        rows.len(),
-        2,
-        "new functions: {:?}",
-        after.function_table.functions[before.function_table.functions.len()..]
-            .iter()
-            .map(|row| &row.fqn)
-            .collect::<Vec<_>>()
-    );
-    assert_ne!(rows[0].function_id, rows[1].function_id);
-    assert_eq!(
-        &after.function_table.functions[..before.function_table.functions.len()],
-        &before.function_table.functions
-    );
-    engine.collect_garbage(CollectionLevel::Major).await;
-    for row in rows {
-        assert!(engine.function_metadata(row.function_id).await.is_none());
-        assert!(
-            row.fqn.ends_with("_IdentityCurrent"),
-            "snapshot survives collection"
-        );
-    }
-}
-
-#[tokio::test]
 async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
     let source = "function leaf() -> int { 1 } function main() -> int { leaf() }";
     let program = baml_tests::stdlib_prefix::compile_source(source);
@@ -358,13 +295,16 @@ async fn initial_ids_match_metadata_and_runtime_identity_is_not_serialized() {
     let serialized = borsh::to_vec(&program).unwrap();
     let reloaded = borsh::from_slice(&serialized).unwrap();
     let second = from_program(reloaded);
-    assert_ne!(
+    // The program's identity is its content, which serialization carries;
+    // the engine and its function ids are not part of it.
+    assert_eq!(
         first.program_metadata().await.program_id,
         second.program_metadata().await.program_id
     );
+    assert_ne!(first.engine_id(), second.engine_id());
     for engine in [&first, &second] {
         let table = engine.program_metadata().await.function_table;
-        engine.collect_garbage(CollectionLevel::Major).await;
+        engine.collect_garbage().await;
         assert_eq!(engine.program_metadata().await.function_table, table);
         let inactive = engine.heap_permit_manager().new_permit(()).await;
         let _active = inactive.acquire().await;
@@ -420,6 +360,6 @@ async fn synthetic_entries_never_register_telemetry_functions() {
         .collect();
     assert!(entries.is_empty());
     assert_eq!(before_gc, initial);
-    engine.collect_garbage(CollectionLevel::Minor).await;
+    engine.collect_garbage().await;
     assert_eq!(engine.program_metadata().await.function_table, initial);
 }

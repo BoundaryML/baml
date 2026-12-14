@@ -63,11 +63,7 @@ pub trait Db: salsa::Database {
     /// Per-file throw-analysis facts seeded from a previous compile.
     ///
     /// When present, `throw_inference::file_throw_facts` returns the seeded
-    /// facts for a file instead of re-walking its body — the bytecode
-    /// cache's per-file reuse sets this for files whose content is
-    /// unchanged (facts are a pure function of file content + name
-    /// resolution, and the cache's dirty-set analysis re-walks any file
-    /// whose resolution-relevant surroundings changed). Defaults to `None`:
+    /// facts for a file instead of re-walking its body. Defaults to `None`:
     /// every other database compiles honestly.
     fn seeded_throw_facts(&self) -> Option<inputs::SeededThrowFacts> {
         None
@@ -81,9 +77,9 @@ pub trait Db: salsa::Database {
     /// removing the cold-typecheck floor a fresh process otherwise pays to
     /// re-normalize every stdlib signature/class/alias before it can typecheck
     /// user code. The stdlib is a compiler-build constant (no user file can
-    /// contribute to a stdlib package), so the CLI caches this once per compiler
-    /// build under `bex_cache::stdlib_interface_key` and seeds it back on every
-    /// compile. Defaults to `None`: every other database compiles honestly.
+    /// contribute to a stdlib package), so harnesses with a precomputed stdlib
+    /// prefix can seed it once per database. Defaults to `None`: every other
+    /// database compiles honestly.
     fn seeded_stdlib_interface(&self) -> Option<inputs::SeededStdlibInterface> {
         None
     }
@@ -92,12 +88,10 @@ pub trait Db: salsa::Database {
     /// (source path, item-tree `LocalItemId`).
     ///
     /// When present, `callable::callable_throws` returns the seeded `Ty` for a
-    /// clean function instead of inferring its body — the bytecode cache sets
-    /// this for functions the per-file reuse plan proved unchanged (both their
-    /// own body and their transitive throw contributors are stable, per the
-    /// throws-taint closure). Cutting `callable_throws` removes the last cold
-    /// `infer_scope_types` pull a dirty file otherwise forces on its clean
-    /// callees. Defaults to `None`: every other database infers honestly.
+    /// clean function instead of inferring its body. Cutting `callable_throws`
+    /// removes the last cold `infer_scope_types` pull a dirty file otherwise
+    /// forces on its clean callees. Defaults to `None`: every other database
+    /// infers honestly.
     fn seeded_callable_throws(&self) -> Option<inputs::SeededCallableThrows> {
         None
     }
@@ -141,8 +135,8 @@ pub fn compiler2_all_files(db: &dyn Db) -> Vec<baml_base::SourceFile> {
 
 // ── file_ast ──────────────────────────────────────────────────────────────────
 
-/// The CST → AST lowering output for one file: top-level items plus the
-/// lowering diagnostics and `env.*` references produced along the way.
+/// The syntax-tree → AST lowering output for one file: top-level items plus
+/// the lowering diagnostics and `env.*` references produced along the way.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileAst {
     pub items: Vec<baml_compiler2_ast::Item>,
@@ -150,16 +144,16 @@ pub struct FileAst {
     pub env_var_refs: Vec<baml_compiler2_ast::EnvVarRef>,
 }
 
-/// CST → AST lowering for one file, computed once and shared.
+/// Syntax-tree → AST lowering for one file, computed once and shared.
 ///
 /// Salsa-tracked because several different consumers need a file's AST items:
 /// `file_semantic_index` and the LSP check pass.
 /// Before this query existed each of them re-lowered the syntax tree from
-/// scratch; the repeated CST traversal was ~31% of cold-compile CPU on the
+/// scratch; the repeated tree traversal was ~31% of cold-compile CPU on the
 /// test corpus (see `crates/tools_compile_profile/README.md`, July 2026 audit).
 #[salsa::tracked(returns(ref))]
 pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
-    let tree = baml_compiler_parser::syntax_tree(db, file);
+    let tree = baml_parser::typed_tree(db, file);
     // Root-relative: the path names the file's `$init_test_…` function, which
     // is part of the package's unit and must not carry the checkout's location.
     let path = file_package::root_relative_path(db, file);
@@ -177,27 +171,78 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 .join(".")
         )
     };
-    let lower = if file.is_session_submission(db) {
-        baml_compiler2_ast::lower_session_file_with_path_and_test_owner
-    } else {
-        baml_compiler2_ast::lower_file_with_path_and_test_owner
-    };
+    let is_stdlib = package.root.kind(db) == baml_base::SourceRootKind::Stdlib;
     let (mut items, diagnostics, env_var_refs) =
-        lower(&tree, Some(path.as_path()), Some(&test_owner));
+        baml_compiler2_ast::lower_tree::lower_file_with_stdlib(
+            &tree,
+            Some(path.as_path()),
+            Some(&test_owner),
+            is_stdlib,
+        );
     if package.root.exclude_tests(db) {
-        // Both test forms lower into per-file registrars. Remove them before
+        // Both test forms lower into a per-file registrar and the global that
+        // holds it. Remove them before
         // building HIR so their entire subtree (including nested/catch
         // lambdas) is absent from code, constants, and package interfaces.
-        items.retain(|item| {
-            !matches!(item, baml_compiler2_ast::Item::Function(function)
-                if function.metadata.origin == baml_compiler2_ast::FunctionOrigin::TestInitializer)
+        items.retain(|item| match item {
+            baml_compiler2_ast::Item::Function(function) => {
+                function.metadata.origin != baml_compiler2_ast::FunctionOrigin::TestInitializer
+            }
+            baml_compiler2_ast::Item::Let(binding) => !matches!(
+                binding.origin,
+                baml_compiler2_ast::LetOrigin::TestFile | baml_compiler2_ast::LetOrigin::TestList
+            ),
+            _ => true,
         });
+    } else if baml_compiler2_ast::lower_tree::items::has_top_level_tests(&tree)
+        && package_test_files(db, package.root).first() == Some(&file)
+    {
+        // The package's first test file also declares the package's list of
+        // them. Only a file with tests asks, so a file without depends on
+        // nothing package-wide here.
+        let listed = package_test_files(db, package.root)
+            .iter()
+            .map(|&listed| {
+                let segments = std::iter::once(baml_base::Name::new("root"))
+                    .chain(file_package::file_package(db, listed).namespace_path)
+                    .chain(std::iter::once(baml_base::Name::new(
+                        baml_compiler2_ast::test_file_global_name(
+                            &file_package::root_relative_path(db, listed),
+                        ),
+                    )))
+                    .collect();
+                baml_base::Path::new(segments)
+            })
+            .collect::<Vec<_>>();
+        items.push(baml_compiler2_ast::Item::Let(
+            baml_compiler2_ast::synthesize_test_list_let(&listed),
+        ));
     }
     FileAst {
         items,
         diagnostics,
         env_var_refs,
     }
+}
+
+/// The files of package `root` that declare top-level tests, ordered by
+/// root-relative path: the order the package's `$tests` lists them in, and so
+/// the order their tests are discovered in.
+#[salsa::tracked(returns(ref))]
+pub fn package_test_files(db: &dyn Db, root: baml_base::SourceRoot) -> Vec<SourceFile> {
+    let mut files: Vec<(std::path::PathBuf, SourceFile)> = root
+        .files(db)
+        .iter()
+        .copied()
+        .filter(|&file| {
+            baml_compiler2_ast::lower_tree::items::has_top_level_tests(&baml_parser::typed_tree(
+                db, file,
+            ))
+        })
+        .map(|file| (file_package::root_relative_path(db, file), file))
+        .collect();
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    files.into_iter().map(|(_, file)| file).collect()
 }
 
 // ── file_semantic_index ───────────────────────────────────────────────────────
@@ -208,15 +253,13 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
 /// `scope_bindings`) provide Salsa early-cutoff via `Arc` equality.
 #[salsa::tracked(returns(ref), no_eq)]
 pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'_> {
-    let tree = baml_compiler_parser::syntax_tree(db, file);
-    let file_range = tree.text_range();
-    // CST → AST lowering is shared via `file_ast` instead of being redone here.
+    let file_range = text_size::TextRange::up_to(text_size::TextSize::of(file.text(db)));
+    // Syntax-tree → AST lowering is shared via `file_ast` instead of being redone here.
     let ast = file_ast(db, file);
 
     let builder = SemanticIndexBuilder::new(db, file);
     builder
         .with_lowering_diagnostics(ast.diagnostics.clone())
-        .with_env_var_refs(ast.env_var_refs.clone())
         .build(&ast.items, file_range)
 }
 
@@ -278,5 +321,5 @@ pub fn scope_bindings_query<'db>(
 
 /// Returns the env var references found in a file's expression bodies.
 pub fn file_env_var_refs(db: &dyn Db, file: SourceFile) -> &[baml_compiler2_ast::EnvVarRef] {
-    &file_semantic_index(db, file).env_var_refs
+    &file_ast(db, file).env_var_refs
 }

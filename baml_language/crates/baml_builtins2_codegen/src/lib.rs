@@ -7,11 +7,11 @@ mod lang_item;
 mod rust_ident;
 mod types;
 
-pub use codegen::{generate_native_trait, generate_native_trait_for};
+pub use codegen::{NativeEntry, generate_native_trait, generate_native_trait_for};
 pub use codegen_errors::generate_error_enums;
 pub use codegen_io::{
-    generate_io_adapter, generate_io_structs, generate_io_traits, generate_runtime_io,
-    generate_sys_op_enum,
+    generate_io_adapter, generate_io_structs, generate_io_traits, generate_resource_traits,
+    generate_runtime_io, generate_sys_op_enum,
 };
 pub use codegen_panics::generate_panic_enums;
 pub use extract::{

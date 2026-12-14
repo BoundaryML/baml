@@ -1507,9 +1507,6 @@ fn kind_corpus() -> (Ctx, Vec<Ty>) {
         Ty::bool(),
         Ty::null(),
         Ty::Uint8Array,
-        Ty::Media(MediaKind::Image),
-        Ty::Media(MediaKind::Generic),
-        Ty::RustType,
         Ty::Type,
         Ty::Resource,
         Ty::PromptAst,
@@ -1791,6 +1788,75 @@ mod interned_entry {
         }
     }
 
+    #[test]
+    fn cached_normalization_expands_nested_aliases_and_reuses_the_result() {
+        let mut ctx = Ctx::default();
+        ctx.aliases
+            .insert(qtn("MaybeInt"), union(vec![Ty::int(), Ty::null()]));
+        ctx.aliases
+            .insert(qtn("Nested"), union(vec![alias("MaybeInt"), Ty::null()]));
+        json_alias(&mut ctx, "Json");
+        let cache = InternedCanonicalCache::default();
+        for input in [
+            alias("Nested"),
+            union(vec![alias("Nested"), Ty::null()]),
+            alias("Json"),
+        ] {
+            let input = it(&input);
+            let expected = normalize_interned(&input, &ctx);
+            let actual = cache.normalize(&input, &ctx);
+            assert_eq!(actual, expected);
+            if input == it(&alias("Json")) {
+                assert!(
+                    matches!(actual.kind(), interned::InferTy::Union(_)),
+                    "recursive root must unfold"
+                );
+            } else {
+                assert_eq!(actual, it(&union(vec![Ty::int(), Ty::null()])));
+            }
+            let lookups = ctx.alias_lookups.get();
+            assert_eq!(cache.normalize(&input, &ctx), actual);
+            assert_eq!(
+                ctx.alias_lookups.get(),
+                lookups,
+                "warm normalization re-expanded aliases"
+            );
+        }
+    }
+
+    #[test]
+    fn resolved_cache_keeps_both_forms_lazy_in_either_access_order() {
+        let mut ctx = Ctx::default();
+        ctx.aliases.insert(qtn("MaybeInt"), Ty::optional(Ty::int()));
+        json_alias(&mut ctx, "Json");
+        for input in [it(&alias("MaybeInt")), it(&alias("Json"))] {
+            let expected_canonical = NormalTy::canonical_interned(&input, &ctx);
+            let expected_normalized = normalize_interned(&input, &ctx);
+            for normalized_first in [false, true] {
+                let cache = InternedCanonicalCache::default();
+                if normalized_first {
+                    assert_eq!(cache.normalize(&input, &ctx), expected_normalized);
+                    assert!(cache.get_canonical(&input).is_none());
+                } else {
+                    assert_eq!(cache.canonical(&input, &ctx), expected_canonical);
+                    assert!(cache.get_normalized(&input).is_none());
+                }
+
+                assert_eq!(cache.canonical(&input, &ctx), expected_canonical);
+                assert_eq!(cache.normalize(&input, &ctx), expected_normalized);
+
+                let lookups = ctx.alias_lookups.get();
+                assert_eq!(cache.canonical(&input, &ctx), expected_canonical);
+                assert_eq!(cache.normalize(&input, &ctx), expected_normalized);
+                assert_eq!(
+                    ctx.alias_lookups.get(),
+                    lookups,
+                    "warm reads recomputed a form"
+                );
+            }
+        }
+    }
+
     /// The plain entry gets the same spec rule (TYPE_SYSTEM.md:
     /// `(true | false) == bool`); the collapse lives in the shared algebra,
     /// not in an engine.
@@ -2027,4 +2093,191 @@ fn single_variant_enum_union_is_idempotent() {
         &enum_ty("F"),
         &ctx
     ));
+}
+
+// ── heads carrying a lifetime ──────────────────────────────────────────────
+
+mod branded_head {
+    use super::*;
+
+    /// The shape of the runtime's head once it is branded by the heap epoch it
+    /// was read in: an identity plus a lifetime, nothing `'static` about it.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+    struct Branded<'p>(u32, std::marker::PhantomData<&'p u8>);
+
+    fn brand<'p>(_epoch: &'p u8, id: u32) -> Branded<'p> {
+        Branded(id, std::marker::PhantomData)
+    }
+
+    /// One recursive alias, `Tree = int | Box<Tree>`, so canonicalization has
+    /// to run the μ-automaton: the one place the algebra used to ask for a
+    /// `'static` head.
+    struct TreeCtx<'p> {
+        tree: Branded<'p>,
+        boxed: Branded<'p>,
+    }
+
+    impl<'p> TypeContext<Branded<'p>> for TreeCtx<'p> {
+        fn well_known(&self, _head: WellKnownHead) -> Option<Branded<'p>> {
+            None
+        }
+
+        fn alias_def(&self, name: &Branded<'p>) -> Option<Ty<Branded<'p>>> {
+            (*name == self.tree).then(|| {
+                Ty::Union(Box::new([
+                    Ty::Int,
+                    Ty::Class(self.boxed, Box::new([Ty::TypeAlias(self.tree)])),
+                ]))
+            })
+        }
+
+        fn implements_interface(
+            &self,
+            _concrete: &Ty<Branded<'p>>,
+            _interface: &Interface<Branded<'p>>,
+        ) -> bool {
+            false
+        }
+
+        fn type_var_bound(&self, _param: &ParamTy) -> Vec<Interface<Branded<'p>>> {
+            Vec::new()
+        }
+
+        fn interface_requires(
+            &self,
+            _sub: &Interface<Branded<'p>>,
+            _sup: &Interface<Branded<'p>>,
+        ) -> bool {
+            false
+        }
+
+        fn enum_variants(&self, _name: &Branded<'p>) -> Option<Vec<Name>> {
+            None
+        }
+
+        fn associated_type_bound(
+            &self,
+            _interface: &Interface<Branded<'p>>,
+            _assoc: Name,
+        ) -> Vec<Interface<Branded<'p>>> {
+            Vec::new()
+        }
+
+        fn project(
+            &self,
+            _base: &Ty<Branded<'p>>,
+            _interface: &Interface<Branded<'p>>,
+            _member: &Name,
+            _fuel: u32,
+        ) -> ProjectionStep<Branded<'p>> {
+            ProjectionStep::Opaque
+        }
+    }
+
+    #[test]
+    fn recursive_alias_canonicalizes_over_a_head_carrying_a_lifetime() {
+        // A real, non-`'static` lifetime: every head borrows `epoch`.
+        let epoch = 0u8;
+        let ctx = TreeCtx {
+            tree: brand(&epoch, 1),
+            boxed: brand(&epoch, 2),
+        };
+        let alias = Ty::TypeAlias(ctx.tree);
+
+        assert!(equivalent(&alias, &alias, &ctx));
+        assert!(is_subtype(&Ty::Int, &alias, &ctx));
+        assert!(!equivalent(&alias, &Ty::Int, &ctx));
+        // The alias and its one-step unfolding denote the same type.
+        let unfolded = Ty::Union(Box::new([
+            Ty::Int,
+            Ty::Class(ctx.boxed, Box::new([alias.clone()])),
+        ]));
+        assert!(equivalent(&alias, &unfolded, &ctx));
+    }
+}
+
+#[test]
+fn tuples_are_invariant_elementwise() {
+    let ctx = Ctx::default();
+    let tuple = |elements: Vec<Ty>| Ty::Tuple(elements.into());
+    let narrow = tuple(vec![Ty::int(), Ty::string()]);
+    let wide = tuple(vec![Ty::optional(Ty::int()), Ty::string()]);
+    assert!(!is_subtype(&narrow, &wide, &ctx));
+    assert!(!is_subtype(&wide, &narrow, &ctx));
+    let literal = tuple(vec![lit_int(1), Ty::string()]);
+    assert!(!is_subtype(&literal, &narrow, &ctx));
+    let spelled = tuple(vec![union(vec![lit_int(5), Ty::int()]), Ty::string()]);
+    assert!(equivalent(&spelled, &narrow, &ctx));
+    assert!(is_subtype(&spelled, &narrow, &ctx));
+    assert!(is_subtype(
+        &narrow,
+        &union(vec![narrow.clone(), Ty::int()]),
+        &ctx
+    ));
+    assert!(!is_subtype(
+        &narrow,
+        &union(vec![wide.clone(), Ty::int()]),
+        &ctx
+    ));
+}
+
+#[test]
+fn distinct_tuple_arms_do_not_absorb() {
+    let ctx = Ctx::default();
+    let tuple = |elements: Vec<Ty>| Ty::Tuple(elements.into());
+    let narrow = tuple(vec![Ty::int()]);
+    let wide = tuple(vec![Ty::optional(Ty::int())]);
+    let both = union(vec![narrow.clone(), wide.clone()]);
+    match normalize(&both, &ctx) {
+        Ty::Union(members) => assert_eq!(members.len(), 2, "{members:?}"),
+        other => panic!("`(int,) | (int?,)` collapsed to {other:?}"),
+    }
+    assert!(!equivalent(&both, &wide, &ctx));
+    assert!(!equivalent(&both, &narrow, &ctx));
+    let spelled = tuple(vec![union(vec![lit_int(5), Ty::int()])]);
+    assert!(equivalent(
+        &union(vec![narrow.clone(), spelled]),
+        &narrow,
+        &ctx
+    ));
+}
+
+#[test]
+fn products_of_unions_and_unions_of_products_are_unrelated() {
+    let ctx = Ctx::default();
+    let tuple = |elements: Vec<Ty>| Ty::Tuple(elements.into());
+    let product = tuple(vec![union(vec![Ty::int(), Ty::string()]), Ty::bool()]);
+    let distributed = union(vec![
+        tuple(vec![Ty::int(), Ty::bool()]),
+        tuple(vec![Ty::string(), Ty::bool()]),
+    ]);
+    assert!(!is_subtype(&product, &distributed, &ctx));
+    assert!(!is_subtype(&distributed, &product, &ctx));
+    assert!(!equivalent(&product, &distributed, &ctx));
+    assert!(!is_subtype(
+        &class1("Box", product.clone()),
+        &class1("Box", distributed.clone()),
+        &ctx
+    ));
+    let correlated = union(vec![
+        tuple(vec![Ty::int(), Ty::string()]),
+        tuple(vec![Ty::string(), Ty::int()]),
+    ]);
+    let joined = tuple(vec![
+        union(vec![Ty::int(), Ty::string()]),
+        union(vec![Ty::int(), Ty::string()]),
+    ]);
+    assert!(!is_subtype(&correlated, &joined, &ctx));
+    assert!(!is_subtype(&joined, &correlated, &ctx));
+    let nested = tuple(vec![
+        tuple(vec![union(vec![Ty::int(), Ty::string()])]),
+        Ty::bool(),
+    ]);
+    let nested_distributed = union(vec![
+        tuple(vec![tuple(vec![Ty::int()]), Ty::bool()]),
+        tuple(vec![tuple(vec![Ty::string()]), Ty::bool()]),
+    ]);
+    assert!(!is_subtype(&nested, &nested_distributed, &ctx));
+    assert!(!is_subtype(&nested_distributed, &nested, &ctx));
+    assert!(!is_subtype(&Ty::int(), &tuple(vec![Ty::int()]), &ctx));
 }

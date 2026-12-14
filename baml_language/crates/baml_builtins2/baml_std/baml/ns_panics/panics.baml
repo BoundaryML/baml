@@ -1,3 +1,12 @@
+/// Marker interface for panic classes.
+///
+/// Any class declaring `implements baml.panics.Panic {}` in its body is a
+/// panic: excluded from `throws` inference, skipped by ordinary `catch` /
+/// `catch_all` wildcards, catchable by concrete class or via `baml.panics.Panic`
+/// / `catch_all_panics`, and surfaced as a panic in telemetry and host SDKs.
+//baml:in_class_only
+interface Panic {}
+
 /// Raised when an `int` or `bigint` is divided by zero, by either `/` or `%`.
 ///
 /// `float` division does not raise this: IEEE-754 has values for the result,
@@ -11,6 +20,7 @@
 class DivisionByZero {
     /// The left operand, in whichever integer type the division used.
     dividend: int | bigint,
+    implements Panic {}
 }
 
 /// Raised when an array or string is accessed with an out-of-bounds index.
@@ -24,6 +34,7 @@ class DivisionByZero {
 class IndexOutOfBounds {
     index: int,
     length: int,
+    implements Panic {}
 }
 
 /// Raised when VM field access targets a stale or invalid field slot.
@@ -31,6 +42,7 @@ class IndexOutOfBounds {
 class InvalidFieldAccess {
     field_index: int,
     field_count: int,
+    implements Panic {}
 }
 
 /// Raised when a map is accessed with a key that does not exist.
@@ -43,6 +55,7 @@ class InvalidFieldAccess {
 /// ```
 class MapKeyNotFound {
     key: string,
+    implements Panic {}
 }
 
 /// Raised when the call stack depth limit is exceeded.
@@ -56,6 +69,7 @@ class MapKeyNotFound {
 /// ```
 class StackOverflow {
     message: string,
+    implements Panic {}
 }
 
 /// Raised when an `assert` statement fails.
@@ -67,6 +81,7 @@ class StackOverflow {
 /// ```
 class AssertionFailed {
     message: string,
+    implements Panic {}
 }
 
 /// Used to mark a branch that should be impossible to reach,
@@ -77,6 +92,7 @@ class AssertionFailed {
 /// TODO: `unreachable()` needs to be added back as an alternative to `panic` and `exit`
 class Unreachable {
     message: string,
+    implements Panic {}
 }
 
 /// A cancellation was requested.
@@ -92,6 +108,7 @@ class Unreachable {
 /// ```
 class Cancelled {
     message: string,
+    implements Panic {}
 }
 
 /// A user-caused panic from `baml.sys.panic`.
@@ -103,6 +120,7 @@ class Cancelled {
 /// ```
 class UserPanic {
     message: string,
+    implements Panic {}
 }
 
 /// A clean process-termination request from `baml.sys.exit(code)`.
@@ -118,6 +136,7 @@ class UserPanic {
 /// ```
 class Exit {
     code: int,
+    implements Panic {}
 }
 
 /// Memory allocation failure. This happens when an operation would have caused an unrecoverable
@@ -131,6 +150,7 @@ class Exit {
 /// ```
 class AllocFailure {
     message: string,
+    implements Panic {}
 }
 
 /// A required host resource is unavailable — e.g. the system entropy source
@@ -145,6 +165,7 @@ class AllocFailure {
 class HostUnavailable {
     resource: string,
     message: string,
+    implements Panic {}
 }
 
 /// The right operand of a shift (`<<` / `>>`) was negative.
@@ -157,6 +178,7 @@ class HostUnavailable {
 /// ```
 class NegativeBitShift {
     message: string,
+    implements Panic {}
 }
 
 /// An internal BAML engine failure surfaced to the host. Opaque: the specific
@@ -165,6 +187,7 @@ class NegativeBitShift {
 /// branch on. Synthesized host-side from any `EngineError`.
 class SdkPanic {
     message: string,
+    implements Panic {}
 }
 
 /// A host callable violated its typed contract: it returned a value of the
@@ -174,35 +197,5 @@ class HostContractViolation {
     message: string,
     class_name: string?,
     language: string?,
+    implements Panic {}
 }
-
-/// Raised when an `int` arithmetic operation (`+`, `-`, `*`, `/`, unary `-`)
-/// overflows the representable range. `int` is a 63-bit signed integer
-/// (`[-2^62, 2^62 - 1]`); operations that would fall outside it throw this
-/// rather than silently wrapping. Use `bigint` for unbounded integers.
-///
-/// # Examples
-///
-/// ```baml
-/// let result = int.max_value() + 1; // panics
-/// ```
-class IntegerOverflow {
-    message: string,
-}
-
-type Panic = DivisionByZero
-    | IndexOutOfBounds
-    | InvalidFieldAccess
-    | MapKeyNotFound
-    | StackOverflow
-    | AssertionFailed
-    | Unreachable
-    | Cancelled
-    | UserPanic
-    | Exit
-    | AllocFailure
-    | HostUnavailable
-    | NegativeBitShift
-    | SdkPanic
-    | HostContractViolation
-    | IntegerOverflow;

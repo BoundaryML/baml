@@ -1,22 +1,21 @@
-//! Extract `$rust_function` and `$rust_io_function` builtins from the compiler2 `.baml` stdlib files.
+//! Extract the `rust function`s of the compiler2 `.baml` stdlib files.
 //!
 //! Iterates `baml_builtins2::ALL`, parses each file through the compiler2
 //! front-end (lex → parse → lower), and collects every function whose body is
 //! `FunctionBodyDef::Builtin(BuiltinKind::Vm)` or `BuiltinKind::Io` into a
-//! `NativeBuiltin` record. The CST is also retained per file for
-//! `//baml:mut_self`, `//baml:vm`, and `//baml:mut_vm` directive scanning.
+//! `NativeBuiltin` record. The `//rust:` directives a rust function declares
+//! travel on the lowered function as [`baml_compiler2_ast::ast::RustDirectives`].
 
-use baml_base::{FileId, native_key_spelling};
-use baml_compiler_diagnostics::ToDiagnostic;
-use baml_compiler_syntax::{NodeOrToken, SyntaxKind, SyntaxNode};
+use baml_base::FileId;
+use baml_compiler_diagnostics::typed_parse_error_diagnostic;
 use baml_compiler2_ast::ast::{
-    BuiltinKind, ClassDef, FunctionBodyDef, FunctionDef, ImplementsForDef, Item, TypeExpr,
+    BuiltinKind, ClassDef, FunctionBodyDef, FunctionDef, Item, RustDirective, TypeExpr,
     TypeExprKind,
 };
 
 use crate::types::{
-    BamlType, BuiltinPipeline, NativeBuiltin, NativeClassDef, NativeClassField, Param, Receiver,
-    ReceiverType, VmUsage,
+    BamlType, BuiltinPipeline, NativeBuiltin, NativeClassBody, NativeClassDef, NativeClassField,
+    NativeEnum, Param, Receiver, ReceiverType, VmUsage,
 };
 
 /// Convert a byte offset in source text to a 1-based `(line, column)` pair.
@@ -47,30 +46,36 @@ impl std::fmt::Display for ExtractNativeBuiltinsError {
 
 impl std::error::Error for ExtractNativeBuiltinsError {}
 
-/// Stdlib packages outside `baml` that also declare `$rust_io_function`
+/// Stdlib packages outside `baml` that also declare IO `rust function`
 /// sys-ops, and so contribute to the generated IO dispatch surface (`SysOp`,
 /// the `IoNamespace*` traits, `RuntimeIo`).
 ///
-/// Scanning is deliberately narrow: only the files that actually contain a
-/// `$rust_io_function` are parsed, and only their IO builtins and class defs
-/// are kept — a package's `$rust_function` (VM) builtins keep coming from its
-/// own per-package extraction (`extract_native_builtins_for`, used by
-/// `bex_vm`'s build script), so nothing else about these packages is dragged
-/// into the IO codegen.
+/// Scanning is deliberately narrow: only the files that declare an IO rust
+/// function ([`declares_io_builtin`]) are kept, and only their IO builtins
+/// and class defs. A package's VM rust functions keep coming from its own
+/// per-package extraction (`extract_native_builtins_for`, used by `bex_vm`'s
+/// build script), so nothing else about these packages is dragged into the
+/// IO codegen.
 const EXTRA_IO_PACKAGES: &[&str] = &["ai", "reflect"];
 
-/// Marker whose presence in a file's source selects it for the extra-package
-/// IO scan (see `EXTRA_IO_PACKAGES`).
-const IO_BUILTIN_MARKER: &str = "$rust_io_function";
+/// Whether `items` declare a rust function that lowers to an IO builtin
+/// (`//rust:async` without `//rust:gc`), at the top level or in a class.
+fn declares_io_builtin(items: &[Item]) -> bool {
+    let is_io = |f: &FunctionDef| matches!(f.body, Some(FunctionBodyDef::Builtin(BuiltinKind::Io)));
+    items.iter().any(|item| match item {
+        Item::Function(f) => is_io(f),
+        Item::Class(c) => c.methods.iter().any(is_io),
+        _ => false,
+    })
+}
 
-/// Parse, lower, and extract all `$rust_function` and `$rust_io_function` builtins
-/// from the `.baml` stdlib.
+/// Parse, lower, and extract every `rust function` from the `.baml` stdlib.
 ///
 /// Returns `(vm_builtins, io_builtins, class_defs)`:
-/// - `vm_builtins`: `$rust_function` builtins of the `baml` package
-///   (synchronous, run inline in VM)
-/// - `io_builtins`: `$rust_io_function` builtins (async, dispatched via engine)
-///   of the `baml` package plus `EXTRA_IO_PACKAGES`
+/// - `vm_builtins`: VM rust functions of the `baml` package (run inline in
+///   the VM)
+/// - `io_builtins`: IO rust functions (async, dispatched via engine) of the
+///   `baml` package plus `EXTRA_IO_PACKAGES`
 /// - `class_defs`: `baml`-package class definitions with fields (for view/owned
 ///   struct generation)
 ///
@@ -84,7 +89,7 @@ pub fn extract_native_builtins()
         extract_native_builtins_for(baml_builtins2::PACKAGE_BAML)?;
     for package in EXTRA_IO_PACKAGES {
         let (_vm, extra_io, extra_classes) =
-            extract_scoped(package, |f| f.contents.contains(IO_BUILTIN_MARKER))?;
+            extract_scoped(package, |_, items| declares_io_builtin(items))?;
         io_builtins.extend(extra_io);
         // Classes declared alongside extra-package IO builtins (e.g. the
         // `ai.Context` render-context surface) participate in owned/view
@@ -105,7 +110,7 @@ pub fn extract_native_builtins_for(
     package: &str,
 ) -> Result<(Vec<NativeBuiltin>, Vec<NativeBuiltin>, Vec<NativeClassDef>), ExtractNativeBuiltinsError>
 {
-    extract_scoped(package, |_| true)
+    extract_scoped(package, |_, _| true)
 }
 
 /// [`extract_native_builtins_for`] restricted to the package's files matching
@@ -113,18 +118,19 @@ pub fn extract_native_builtins_for(
 #[allow(clippy::type_complexity)]
 fn extract_scoped(
     package: &str,
-    keep_file: impl Fn(&baml_builtins2::BuiltinFile) -> bool,
+    keep_file: impl Fn(&baml_builtins2::BuiltinFile, &[Item]) -> bool,
 ) -> Result<(Vec<NativeBuiltin>, Vec<NativeBuiltin>, Vec<NativeClassDef>), ExtractNativeBuiltinsError>
 {
     let mut vm_builtins = Vec::new();
     let mut io_builtins = Vec::new();
     let mut class_defs = Vec::new();
+    let mut enums = PackageEnums::new();
     let mut diagnostic_lines: Vec<String> = Vec::new();
 
-    for builtin_file in baml_builtins2::ALL
-        .iter()
-        .filter(|f| f.package == package && keep_file(f))
-    {
+    // Every file of the package is read for the enums it declares, which a
+    // kept file's signatures may name; only a kept file's builtins and
+    // classes are extracted.
+    for builtin_file in baml_builtins2::ALL.iter().filter(|f| f.package == package) {
         let path = builtin_file.virtual_path();
         // Real filesystem path for diagnostic messages (clickable in editors).
         let diag_path = format!(
@@ -133,11 +139,9 @@ fn extract_scoped(
             builtin_file.package,
             builtin_file.relative_path
         );
-        // Lex and parse into a lossless CST.
-        let tokens = baml_compiler_lexer::lex_lossless(builtin_file.contents, FileId::new(0));
-        let (green, errors) = baml_compiler_parser::parse_file(&tokens);
-        for e in &errors {
-            let d = e.to_diagnostic();
+        let parsed = baml_parser::parse(builtin_file.contents);
+        for e in &parsed.errors {
+            let d = typed_parse_error_diagnostic(e, FileId::new(0));
             let location = d
                 .primary_span()
                 .map(|span| {
@@ -148,13 +152,13 @@ fn extract_scoped(
                 .unwrap_or_else(|| diag_path.clone());
             diagnostic_lines.push(format!("  {location}: [{}] {}", d.id.code(), d.message));
         }
-        if !errors.is_empty() {
+        if !parsed.errors.is_empty() {
             continue;
         }
-        let cst_root = SyntaxNode::new_root(green);
 
-        // Lower CST → AST items.
-        let (items, diags, _) = baml_compiler2_ast::lower_file(&cst_root);
+        // Lower the tree to AST items.
+        let (items, diags, _) =
+            baml_compiler2_ast::lower_tree::lower_file(&parsed.tree, None, None);
         for ld in &diags {
             let d = ld.to_diagnostic(FileId::new(0));
             let location = d
@@ -182,12 +186,25 @@ fn extract_scoped(
         };
 
         for item in &items {
+            if let Item::Enum(enum_def) = item {
+                let path = format!("{namespace_prefix}.{}", enum_def.name);
+                let variants = enum_def
+                    .variants
+                    .iter()
+                    .map(|variant| variant.name.to_string())
+                    .collect();
+                enums.insert(path.clone(), NativeEnum { path, variants });
+            }
+        }
+        if !keep_file(builtin_file, &items) {
+            continue;
+        }
+        for item in &items {
             match item {
                 Item::Class(class_def) => {
                     extract_from_class(
                         class_def,
                         &namespace_prefix,
-                        &cst_root,
                         &path,
                         &mut vm_builtins,
                         &mut io_builtins,
@@ -202,18 +219,6 @@ fn extract_scoped(
                     extract_from_free_function(
                         func_def,
                         &namespace_prefix,
-                        &cst_root,
-                        &path,
-                        &mut vm_builtins,
-                        &mut io_builtins,
-                    );
-                }
-                Item::ImplementsFor(impl_def) => {
-                    extract_from_implements_for(
-                        impl_def,
-                        &items,
-                        &namespace_prefix,
-                        &cst_root,
                         &path,
                         &mut vm_builtins,
                         &mut io_builtins,
@@ -221,19 +226,6 @@ fn extract_scoped(
                 }
                 _ => {}
             }
-        }
-    }
-
-    // Every host-bound builtin must declare a `throws` clause (use `throws never`
-    // if it cannot fail). A missing clause is a contract gap, not a silent
-    // "infallible" default — reject it so fallibility is always explicit.
-    for b in vm_builtins.iter().chain(io_builtins.iter()) {
-        if b.throws.is_none() {
-            diagnostic_lines.push(format!(
-                "  {}: builtin `{}` is missing a `throws` clause \
-                 (declare `throws never` if it cannot fail)",
-                b.source_file, b.path
-            ));
         }
     }
 
@@ -246,14 +238,86 @@ fn extract_scoped(
         });
     }
 
+    for builtin in vm_builtins.iter_mut().chain(io_builtins.iter_mut()) {
+        let scope = if builtin.namespace.is_empty() {
+            package.to_string()
+        } else {
+            format!("{package}.{}", builtin.namespace)
+        };
+        for param in &mut builtin.params {
+            resolve_enums(&mut param.ty, package, &scope, &enums);
+        }
+        resolve_enums(&mut builtin.return_type, package, &scope, &enums);
+    }
+    for class_def in &mut class_defs {
+        if let NativeClassBody::Fields(fields) = &mut class_def.body {
+            for field in fields {
+                resolve_enums(
+                    &mut field.field_type,
+                    package,
+                    &class_def.namespace_prefix,
+                    &enums,
+                );
+            }
+        }
+    }
+
     Ok((vm_builtins, io_builtins, class_defs))
 }
 
-/// Extract `$rust_function` and `$rust_io_function` methods from a class definition.
+/// Every enum a package declares, by its dotted path.
+type PackageEnums = std::collections::BTreeMap<String, NativeEnum>;
+
+/// Turn each path in `ty` that names one of the package's `enums` into that
+/// enum. `scope` is the dotted namespace the type is written in.
+fn resolve_enums(ty: &mut BamlType, package: &str, scope: &str, enums: &PackageEnums) {
+    match ty {
+        BamlType::Named(written) => {
+            if let Some(enm) = enums.get(&written_path(written, package, scope)) {
+                *ty = BamlType::Enum(enm.clone());
+            }
+        }
+        BamlType::Optional(inner) | BamlType::List(inner) => {
+            resolve_enums(inner, package, scope, enums);
+        }
+        BamlType::Map(key, value) => {
+            resolve_enums(key, package, scope, enums);
+            resolve_enums(value, package, scope, enums);
+        }
+        BamlType::Union(members) | BamlType::Tuple(members) => {
+            for member in members {
+                resolve_enums(member, package, scope, enums);
+            }
+        }
+        BamlType::String
+        | BamlType::Int
+        | BamlType::Bigint
+        | BamlType::Float
+        | BamlType::Bool
+        | BamlType::Null
+        | BamlType::Generic(_)
+        | BamlType::Uint8Array
+        | BamlType::Enum(_)
+        | BamlType::StringLiteral(_) => {}
+    }
+}
+
+/// The dotted path a type path written in `scope` names: a written `root.`
+/// is the package, and a bare name is in `scope`.
+pub(crate) fn written_path(written: &str, package: &str, scope: &str) -> String {
+    if let Some(rest) = written.strip_prefix("root.") {
+        format!("{package}.{rest}")
+    } else if written.contains('.') {
+        written.to_string()
+    } else {
+        format!("{scope}.{written}")
+    }
+}
+
+/// Extract the `rust function` methods of a class definition.
 fn extract_from_class(
     class_def: &ClassDef,
     namespace_prefix: &str,
-    cst_root: &SyntaxNode,
     source_file: &str,
     vm_builtins: &mut Vec<NativeBuiltin>,
     io_builtins: &mut Vec<NativeBuiltin>,
@@ -265,24 +329,13 @@ fn extract_from_class(
         .map(|param| param.name.as_str().to_string())
         .collect();
 
-    // Builtin methods may be declared directly on the class or inside an
-    // `implements I { ... }` block (BEP-044) — e.g. the `random.Rng`
-    // implementors put their `$rust_function` / `$rust_io_function` methods in
-    // an `implements Rng { ... }` block. A method inside `implements I` is an
-    // impl-block method like any other and is keyed `{ns}.{I}$for${Class}.{method}`
-    // (matching MIR's `native_key_for` — the KEY partner; `definition_display_name`
-    // renders the separate `<(target as iface)>` DISPLAY spelling); a direct
-    // method is just `{ns}.{Class}.{method}`.
-    let direct = class_def.methods.iter().map(|m| (m, None));
-    let in_impl = class_def.implements.iter().flat_map(|b| {
-        // The interface `TypeExpr`'s `Display` is the exact form MIR keys
-        // on, with a written `root.` spelled as the package — through the
-        // same function MIR uses, so the two cannot drift.
-        let iface = native_key_spelling(package_of(namespace_prefix), &b.target.to_string());
-        b.methods.iter().map(move |m| (m, Some(iface.clone())))
-    });
-    for (method, iface_qualifier) in direct.chain(in_impl) {
-        let Some(pipeline) = extract_builtin_pipeline(method) else {
+    for method in &class_def.methods {
+        let class_segment = class_name.to_string();
+        let path = format!(
+            "{namespace_prefix}.{class_segment}.{}",
+            method.name.as_str()
+        );
+        let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(method, &path) else {
             continue;
         };
 
@@ -299,16 +352,6 @@ fn extract_from_class(
             }
         }
 
-        // ONE construction for the class segment; the path derives from it
-        // so the two can never drift.
-        let class_segment = match &iface_qualifier {
-            Some(iface) => format!("{iface}$for${class_name}"),
-            None => class_name.to_string(),
-        };
-        let path = format!(
-            "{namespace_prefix}.{class_segment}.{}",
-            method.name.as_str()
-        );
         let fn_name = path_to_fn_name(&path);
 
         let has_self = method
@@ -317,49 +360,15 @@ fn extract_from_class(
             .map(|p| p.name.as_str() == "self")
             .unwrap_or(false);
 
-        let method_name = method.name.as_str();
-        let is_mut =
-            has_self && has_method_directive(cst_root, class_name, method_name, "//baml:mut_self");
-        let has_vm = has_method_directive(cst_root, class_name, method_name, "//baml:vm");
-        let has_mut_vm = has_method_directive(cst_root, class_name, method_name, "//baml:mut_vm");
-        let may_yield = has_method_directive(cst_root, class_name, method_name, "//baml:may_yield");
-        let fallible = has_method_directive(cst_root, class_name, method_name, "//baml:fallible");
-
-        assert!(
-            !(has_vm && has_mut_vm),
-            "baml codegen error: {path} has both //baml:vm and //baml:mut_vm \
-             -- these are mutually exclusive"
-        );
-        assert!(
-            !(is_mut && has_vm || is_mut && has_mut_vm && !may_yield),
-            "baml codegen error: {path} has //baml:mut_self with //baml:vm, or non-yielding //baml:mut_vm \
-             -- mutable receiver and VM access are only supported for //baml:may_yield glue"
-        );
-        assert!(
-            !may_yield || has_mut_vm,
-            "baml codegen error: {path} has //baml:may_yield without //baml:mut_vm \
-             -- yielding methods require mutable VM access"
-        );
-
-        let vm_usage = if has_mut_vm {
-            VmUsage::MutRef
-        } else if has_vm {
-            VmUsage::Ref
-        } else {
-            VmUsage::None
-        };
-
         let throws = extract_throws(method);
 
         // Always set receiver for class methods — even static methods (no `self`)
         // need it for dispatch routing. The runtime path is
         // "baml.sap._ParseCache._new" which dispatches via class name.
-        let receiver_type = if !has_self {
-            ReceiverType::Static
-        } else if is_mut {
-            ReceiverType::MutSelf
-        } else {
+        let receiver_type = if has_self {
             ReceiverType::RefSelf
+        } else {
+            ReceiverType::Static
         };
         let receiver = Some(Receiver {
             class_name: class_name.to_string(),
@@ -370,6 +379,7 @@ fn extract_from_class(
                 .map_or("", |(_, namespaces)| namespaces)
                 .to_string(),
             instance_backed: class_is_instance_backed(class_def, namespace_prefix),
+            rust_type: rust_type_of(class_def, namespace_prefix),
             class_generics: class_generics.clone(),
             receiver_type,
             builtin: package_of(namespace_prefix) == baml_builtins2::PACKAGE_BAML,
@@ -382,7 +392,6 @@ fn extract_from_class(
                 .iter()
                 .map(|p| Param {
                     name: p.name.as_str().to_string(),
-                    empty_map_default: is_empty_map_default(method, p),
                     ty: p
                         .type_expr
                         .as_ref()
@@ -409,7 +418,6 @@ fn extract_from_class(
             receiver,
             vm_usage,
             may_yield,
-            fallible,
             pipeline,
             throws,
             source_file: source_file.to_string(),
@@ -422,19 +430,35 @@ fn extract_from_class(
     }
 }
 
-/// Whether `class_def`'s values are `Object::Instance`s with a generated `view::`
-/// struct. The `baml` package's classes that keep dedicated `Object` variants
-/// (Array, Map, String, `Uint8Array`) are not, and neither are field-less
-/// classes (pure namespace markers, method-only and opaque classes). The ONE
-/// rule behind [`extract_class_fields`] and every receiver built for the class,
-/// so a receiver can never promise a view struct that was not generated.
+/// Whether `class_def`'s values are instances with a generated `view::` struct:
+/// an `Object::Instance` of its fields, or the `Object::RustInstance` of a
+/// `rust class`. The `baml` package's classes that keep dedicated
+/// `Object` variants (Array, Map, String, `Uint8Array`) are not, and neither
+/// are field-less untagged classes (pure namespace markers, method-only
+/// classes). The ONE rule behind [`extract_class_fields`] and every receiver
+/// built for the class, so a receiver can never promise a view struct that was
+/// not generated.
 fn class_is_instance_backed(class_def: &ClassDef, namespace_prefix: &str) -> bool {
     let dedicated_variant = package_of(namespace_prefix) == baml_builtins2::PACKAGE_BAML
         && matches!(
             class_def.name.as_str(),
             "Array" | "Map" | "String" | "Uint8Array"
         );
-    !dedicated_variant && !class_def.fields.is_empty()
+    !dedicated_variant && (!class_def.fields.is_empty() || class_def.is_rust)
+}
+
+/// The kind of Rust state of `class_def` if it is a `rust class`, looked up
+/// by its path.
+fn rust_type_of(
+    class_def: &ClassDef,
+    namespace_prefix: &str,
+) -> Option<baml_base::RustPayloadKind> {
+    class_def.is_rust.then(|| {
+        baml_base::RustPayloadKind::of_class(&format!(
+            "{namespace_prefix}.{}",
+            class_def.name.as_str()
+        ))
+    })
 }
 
 /// Extract field definitions from a class, producing a `NativeClassDef`.
@@ -458,39 +482,50 @@ fn extract_class_fields(
         .map(|param| param.name.as_str().to_string())
         .collect();
 
-    let fields: Vec<NativeClassField> = class_def
-        .fields
-        .iter()
-        .enumerate()
-        .map(|(index, field)| {
-            let field_type = type_expr_to_baml_type(&field.type_expr, &generic_params);
-            NativeClassField {
-                name: field.name.as_str().to_string(),
-                field_type,
-                index,
-            }
-        })
-        .collect();
+    let body = match rust_type_of(class_def, namespace_prefix) {
+        Some(kind) => {
+            assert!(
+                class_def.fields.is_empty(),
+                "`rust class` `{class_name}` declares fields"
+            );
+            NativeClassBody::RustType(kind)
+        }
+        None => NativeClassBody::Fields(
+            class_def
+                .fields
+                .iter()
+                .enumerate()
+                .map(|(index, field)| {
+                    let field_type = type_expr_to_baml_type(&field.type_expr, &generic_params);
+                    NativeClassField {
+                        name: field.name.as_str().to_string(),
+                        field_type,
+                        index,
+                    }
+                })
+                .collect(),
+        ),
+    };
 
     Some(NativeClassDef {
         name: class_name.to_string(),
         namespace_prefix: namespace_prefix.to_string(),
         generic_params,
-        fields,
+        body,
         source_file: source_file.to_string(),
     })
 }
 
-/// Extract a `$rust_function` or `$rust_io_function` free function (not inside a class).
+/// Extract a `rust function` or IO `rust function` free function (not inside a class).
 fn extract_from_free_function(
     func_def: &FunctionDef,
     namespace_prefix: &str,
-    cst_root: &SyntaxNode,
     source_file: &str,
     vm_builtins: &mut Vec<NativeBuiltin>,
     io_builtins: &mut Vec<NativeBuiltin>,
 ) {
-    let Some(pipeline) = extract_builtin_pipeline(func_def) else {
+    let path = format!("{namespace_prefix}.{}", func_def.name.as_str());
+    let Some((pipeline, vm_usage, may_yield)) = extract_builtin_binding(func_def, &path) else {
         return;
     };
 
@@ -500,31 +535,7 @@ fn extract_from_free_function(
         .map(|param| param.name.as_str().to_string())
         .collect();
 
-    let path = format!("{namespace_prefix}.{}", func_def.name.as_str());
     let fn_name = path_to_fn_name(&path);
-    let has_vm = has_free_fn_directive(cst_root, func_def.name.as_str(), "//baml:vm");
-    let has_mut_vm = has_free_fn_directive(cst_root, func_def.name.as_str(), "//baml:mut_vm");
-    let may_yield = has_free_fn_directive(cst_root, func_def.name.as_str(), "//baml:may_yield");
-    let fallible = has_free_fn_directive(cst_root, func_def.name.as_str(), "//baml:fallible");
-
-    assert!(
-        !(has_vm && has_mut_vm),
-        "baml codegen error: {path} has both //baml:vm and //baml:mut_vm \
-         -- these are mutually exclusive"
-    );
-    assert!(
-        !may_yield || has_mut_vm,
-        "baml codegen error: {path} has //baml:may_yield without //baml:mut_vm \
-         -- yielding functions require mutable VM access"
-    );
-
-    let vm_usage = if has_mut_vm {
-        VmUsage::MutRef
-    } else if has_vm {
-        VmUsage::Ref
-    } else {
-        VmUsage::None
-    };
 
     let throws = extract_throws(func_def);
 
@@ -533,7 +544,6 @@ fn extract_from_free_function(
         .iter()
         .map(|p| Param {
             name: p.name.as_str().to_string(),
-            empty_map_default: is_empty_map_default(func_def, p),
             ty: p
                 .type_expr
                 .as_ref()
@@ -559,7 +569,6 @@ fn extract_from_free_function(
         receiver: None,
         vm_usage,
         may_yield,
-        fallible,
         pipeline,
         throws,
         source_file: source_file.to_string(),
@@ -571,301 +580,131 @@ fn extract_from_free_function(
     }
 }
 
-/// Extract `$rust_function` methods from a top-level `implement Interface for Type`
-/// block (e.g. `implement Equals for int { function eq(...) { $rust_function } }`).
+/// The pipeline, VM usage, and yield capability of a native stdlib function.
 ///
-/// These are dispatched at runtime under the synthetic class segment
-/// `<Interface>$for$<for_target>`, which MUST match the native KEY the MIR
-/// lowering mints for such methods (`baml_compiler2_mir::native_key_for` —
-/// the `{iface}$for${for}` scheme; display spelling is separate) so that
-/// `get_native_fn` resolves the function the VM looks up.
-///
-/// The receiver (`self`) and any `Self`-typed parameters are mapped to the
-/// `for` target's receiver class so the existing receiver/argument extraction
-/// machinery applies (`int` → `i64`, `bigint` → `Arc<BigInt>`, a class → its
-/// instance, etc.). A native method's block must be implemented for a built-in
-/// primitive or container, or for a class declared in the same file
-/// ([`ImplReceiver`]); a block whose methods are all ordinary bytecode needs no
-/// receiver and is skipped whatever its target.
-fn extract_from_implements_for(
-    impl_def: &ImplementsForDef,
-    items: &[Item],
-    namespace_prefix: &str,
-    cst_root: &SyntaxNode,
-    source_file: &str,
-    vm_builtins: &mut Vec<NativeBuiltin>,
-    io_builtins: &mut Vec<NativeBuiltin>,
-) {
-    if impl_def
-        .methods
-        .iter()
-        .all(|method| extract_builtin_pipeline(method).is_none())
-    {
-        return;
-    }
-    // A native method with no receiver the codegen can extract would register
-    // nothing, and the VM would fail to resolve it at the first call. Reject
-    // it here instead.
-    let impl_receiver =
-        ImplReceiver::for_target(&impl_def.for_target, items).unwrap_or_else(|| {
-            panic!(
-                "baml codegen error: {source_file}: `implement {} for {}` has a native method, \
-             but its `for` target is neither a built-in primitive/container nor a class \
-             declared in the same file",
-                impl_def.interface_target, impl_def.for_target
-            )
-        });
-
-    // The synthetic class segment must match MIR's `{iface}$for${for}`
-    // exactly: both spell a written `root.` as the package.
-    let package = package_of(namespace_prefix);
-    let synthetic_class = format!(
-        "{}$for${}",
-        native_key_spelling(package, &impl_def.interface_target.to_string()),
-        native_key_spelling(package, &impl_def.for_target.to_string()),
-    );
-
-    let impl_generics: Vec<String> = impl_def
-        .generic_params
-        .iter()
-        .map(|param| param.name.as_str().to_string())
-        .collect();
-
-    // `Self` inside method signatures resolves to the `for` target.
-    let self_baml = type_expr_to_baml_type(&impl_def.for_target, &impl_generics);
-
-    // Container element comparison reads heap values, so it needs a `&BexVm`;
-    // scalar comparisons operate on `Copy`/`Arc` receivers and need no VM, and a
-    // class method says what it needs. A method-level `//baml:vm` /
-    // `//baml:mut_vm` directive overrides this default.
-    let default_vm_usage = match impl_receiver {
-        ImplReceiver::Builtin("Array" | "Map") => VmUsage::Ref,
-        ImplReceiver::Builtin(_) | ImplReceiver::Class(_) => VmUsage::None,
-    };
-
-    for method in &impl_def.methods {
-        let Some(pipeline) = extract_builtin_pipeline(method) else {
-            continue;
-        };
-
-        // Merge the `implement` block's generics with method-level generics so a
-        // method type parameter resolves to `BamlType::Generic`, not a `Named`.
-        let method_generics: Vec<String> = method
-            .generic_params
-            .iter()
-            .map(|param| param.name.as_str().to_string())
-            .collect();
-        let mut all_generics = impl_generics.clone();
-        for g in &method_generics {
-            if !all_generics.contains(g) {
-                all_generics.push(g.clone());
-            }
-        }
-
-        let path = format!(
-            "{namespace_prefix}.{synthetic_class}.{}",
-            method.name.as_str()
-        );
-        let fn_name = path_to_fn_name(&path);
-
-        // Scan the method's `//baml:` directives, scoped to this exact method by
-        // its `name_span` (the method names `add` / `div` / … collide across
-        // `implement` blocks, so a name-keyed lookup would be ambiguous). The
-        // `implement` blocks have no `//baml:mut_self` (the receiver is always
-        // `&self`), so only VM-access, yielding, and fallibility are scanned.
-        let has_vm = impl_method_has_directive(cst_root, method, "//baml:vm");
-        let has_mut_vm = impl_method_has_directive(cst_root, method, "//baml:mut_vm");
-        let may_yield = impl_method_has_directive(cst_root, method, "//baml:may_yield");
-        let fallible = impl_method_has_directive(cst_root, method, "//baml:fallible");
-
-        assert!(
-            !(has_vm && has_mut_vm),
-            "baml codegen error: {path} has both //baml:vm and //baml:mut_vm \
-             -- these are mutually exclusive"
-        );
-        assert!(
-            !may_yield || has_mut_vm,
-            "baml codegen error: {path} has //baml:may_yield without //baml:mut_vm \
-             -- yielding methods require mutable VM access"
-        );
-
-        let vm_usage = if has_mut_vm {
-            VmUsage::MutRef
-        } else if has_vm {
-            VmUsage::Ref
-        } else {
-            default_vm_usage
-        };
-
-        let receiver = Some(Receiver {
-            class_name: impl_receiver.class_name().to_string(),
-            // The prefix's first segment is the PACKAGE (`baml.media`,
-            // `reflect.array`); the receiver namespace is everything after it.
-            namespace: namespace_prefix
-                .split_once('.')
-                .map_or("", |(_, namespaces)| namespaces)
-                .to_string(),
-            instance_backed: impl_receiver.is_instance_backed(namespace_prefix),
-            class_generics: impl_generics.clone(),
-            receiver_type: ReceiverType::RefSelf,
-            builtin: match impl_receiver {
-                ImplReceiver::Builtin(_) => true,
-                ImplReceiver::Class(_) => {
-                    package_of(namespace_prefix) == baml_builtins2::PACKAGE_BAML
-                }
-            },
-        });
-
-        let params: Vec<Param> = method
-            .params
-            .iter()
-            .skip(1) // skip `self`
-            .map(|p| Param {
-                name: p.name.as_str().to_string(),
-                empty_map_default: is_empty_map_default(method, p),
-                ty: p
-                    .type_expr
-                    .as_ref()
-                    .map(|te| type_expr_to_baml_type_with_self(te, &all_generics, &self_baml))
-                    .unwrap_or(BamlType::Named("unknown".to_string())),
-            })
-            .collect();
-
-        let return_type = method
-            .return_type
-            .as_ref()
-            .map(|te| type_expr_to_baml_type_with_self(te, &all_generics, &self_baml))
-            .unwrap_or(BamlType::Null);
-
-        let builtin = NativeBuiltin {
-            path,
-            namespace: namespace_only(namespace_prefix),
-            class_segment: Some(synthetic_class.clone()),
-            fn_name,
-            params,
-            return_type,
-            generics: all_generics,
-            receiver,
-            vm_usage,
-            may_yield,
-            fallible,
-            pipeline,
-            throws: extract_throws(method),
-            source_file: source_file.to_string(),
-        };
-
-        match pipeline {
-            BuiltinPipeline::Vm => vm_builtins.push(builtin),
-            BuiltinPipeline::Io => io_builtins.push(builtin),
-        }
-    }
-}
-
-/// What `self` is in an `implement ... for <target>` block's native methods:
-/// the receiver the codegen generates extraction for.
-#[derive(Clone, Copy)]
-enum ImplReceiver<'a> {
-    /// A built-in primitive or container, by the receiver class name whose
-    /// extraction logic the codegen already knows.
-    Builtin(&'static str),
-    /// A class declared in the same file as the block, so its receiver is the
-    /// one [`extract_from_class`] builds for the class's own methods.
-    Class(&'a ClassDef),
-}
-
-impl<'a> ImplReceiver<'a> {
-    /// The receiver for a `for` target type expression, or `None` when the
-    /// target is neither a primitive/container nor a class among `items` (the
-    /// items of the block's own file).
-    fn for_target(ty: &TypeExpr, items: &'a [Item]) -> Option<Self> {
-        Some(match &ty.kind {
-            TypeExprKind::Int => Self::Builtin("Int"),
-            TypeExprKind::Bigint => Self::Builtin("Bigint"),
-            TypeExprKind::Float => Self::Builtin("Float"),
-            TypeExprKind::Bool => Self::Builtin("Bool"),
-            TypeExprKind::Null => Self::Builtin("Null"),
-            TypeExprKind::String => Self::Builtin("String"),
-            TypeExprKind::Uint8Array => Self::Builtin("Uint8Array"),
-            TypeExprKind::List { .. } => Self::Builtin("Array"),
-            TypeExprKind::Map { .. } => Self::Builtin("Map"),
-            TypeExprKind::Path { path, .. } => {
-                let [name] = path.segments() else {
-                    return None;
-                };
-                return items.iter().find_map(|item| match item {
-                    Item::Class(class_def) if class_def.name == *name => {
-                        Some(Self::Class(class_def))
-                    }
-                    _ => None,
-                });
-            }
-            _ => return None,
-        })
-    }
-
-    fn class_name(self) -> &'a str {
-        match self {
-            Self::Builtin(name) => name,
-            Self::Class(class_def) => class_def.name.as_str(),
-        }
-    }
-
-    fn is_instance_backed(self, namespace_prefix: &str) -> bool {
-        match self {
-            Self::Builtin(_) => false,
-            Self::Class(class_def) => class_is_instance_backed(class_def, namespace_prefix),
-        }
-    }
-}
-
-/// Like [`type_expr_to_baml_type`] but resolves a `Self` path to `self_baml`
-/// (the `for` target of the enclosing `implement` block) at any nesting depth,
-/// e.g. `Self[]`, `Self?`, or `map<K, Self>`.
-///
-/// Container shapes are reconstructed here rather than deferring to
-/// [`type_expr_to_baml_type`], which has no notion of `Self` and would emit
-/// `BamlType::Named("Self")` for a nested occurrence. The container arms mirror
-/// `type_expr_to_baml_type` exactly so the only behavioural difference is the
-/// `Self` substitution. `Self?` parses as `Union(Self, null)`, so the `Union`
-/// arm replicates the single-non-null-variant → `Optional` collapse while
-/// recursing into the variant to catch a nested `Self`.
-fn type_expr_to_baml_type_with_self(
-    ty: &TypeExpr,
-    generics: &[String],
-    self_baml: &BamlType,
-) -> BamlType {
-    let recurse = |inner: &TypeExpr| type_expr_to_baml_type_with_self(inner, generics, self_baml);
-    match &ty.kind {
-        TypeExprKind::Path { path, .. } if path.len() == 1 && path[0].as_str() == "Self" => {
-            self_baml.clone()
-        }
-        TypeExprKind::Optional { inner, .. } => BamlType::Optional(Box::new(recurse(inner))),
-        TypeExprKind::List { inner, .. } => BamlType::List(Box::new(recurse(inner))),
-        TypeExprKind::Map { key, value, .. } => {
-            BamlType::Map(Box::new(recurse(key)), Box::new(recurse(value)))
-        }
-        TypeExprKind::Union { variants, .. } => {
-            let non_null: Vec<_> = variants
-                .iter()
-                .filter(|v| !matches!(v.kind, TypeExprKind::Null))
-                .collect();
-            if non_null.len() == 1 && non_null.len() < variants.len() {
-                BamlType::Optional(Box::new(recurse(non_null[0])))
-            } else {
-                BamlType::Named("union".to_string())
-            }
-        }
-        _ => type_expr_to_baml_type(ty, generics),
-    }
-}
-
-/// Returns the pipeline kind if the function body is a Rust builtin, or None otherwise.
-fn extract_builtin_pipeline(func: &FunctionDef) -> Option<BuiltinPipeline> {
+/// Covers both `rust function` declarations and `//baml:trust_me_bro` stdlib
+/// functions that lower via `HeapOp` on Cranelift while keeping legacy
+/// `bex_vm` / `sys_ops` trait generation byte-for-byte identical.
+fn extract_builtin_binding(
+    func: &FunctionDef,
+    path: &str,
+) -> Option<(BuiltinPipeline, VmUsage, bool)> {
     match &func.body {
-        Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => Some(BuiltinPipeline::Vm),
-        Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => Some(BuiltinPipeline::Io),
+        Some(FunctionBodyDef::Builtin(BuiltinKind::Vm)) => {
+            let (vm_usage, may_yield) = rust_binding(func);
+            Some((BuiltinPipeline::Vm, vm_usage, may_yield))
+        }
+        Some(FunctionBodyDef::Builtin(BuiltinKind::Io)) => {
+            let (vm_usage, may_yield) = rust_binding(func);
+            Some((BuiltinPipeline::Io, vm_usage, may_yield))
+        }
+        _ if func.trust_me_bro.is_some() => legacy_trust_me_bro_binding(path),
         _ => None,
     }
+}
+
+/// DELETE WHEN `bex_vm` IS REMOVED (along with the rest of `baml_builtins2_codegen`).
+///
+/// Legacy `bex_vm` / `sys_ops` binding metadata for stdlib functions migrated
+/// from `rust function` to `//baml:trust_me_bro` inline MIR heap ops.
+fn legacy_trust_me_bro_binding(path: &str) -> Option<(BuiltinPipeline, VmUsage, bool)> {
+    match path {
+        // Legacy IO sys-ops (`//rust:async` without `//rust:gc`).
+        "baml.future._task_report"
+        | "baml.future._task_stack"
+        | "baml.host._call_host_value"
+        | "baml.sync._wait"
+        | "baml.sync._wait_permit"
+        | "baml.sys._sleep"
+        | "baml.sys.collect_garbage" => Some((BuiltinPipeline::Io, VmUsage::None, false)),
+
+        // Legacy VM natives with `//rust:gc` + `//rust:async` (`may_yield = true`).
+        "baml.Array.join"
+        | "baml.Map.has"
+        | "baml.Map.set"
+        | "baml.Map.get"
+        | "baml.Map.index"
+        | "baml.Map.delete"
+        | "baml.Map.get_or_insert"
+        | "baml._to_string_default"
+        | "baml._to_json_default"
+        | "baml._from_json_structural_default"
+        | "baml._equals_structural_default"
+        | "baml._compare_structural_default"
+        | "baml._hash_structural_default"
+        | "baml._rust_sort"
+        | "baml.future.__await_any"
+        | "baml.json._decode"
+        | "baml.json._stringify"
+        | "baml.json._from"
+        | "baml.json._to"
+        | "baml.ops.equals_equals"
+        | "baml.ops.__dispatch_binary" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, true)),
+
+        // Legacy VM natives with `//rust:gc` (`may_yield = false`).
+        "baml.Array.push"
+        | "baml.Array.pop"
+        | "baml.Array.remove_at"
+        | "baml.Array.clear"
+        | "baml.Array.insert"
+        | "baml.Array.splice"
+        | "baml.Map.clear"
+        | "baml.Uint8Array.sort"
+        | "baml._to_string_primitive"
+        | "baml._cleanup_begin"
+        | "baml.deep_copy"
+        | "baml._is_primitive_array"
+        | "baml.errors.Context._to_string_impl"
+        | "baml.errors.StackTrace._to_string_impl"
+        | "baml.errors.UnknownError._preserve_context"
+        | "baml.future.Future.state"
+        | "baml.spawn.CancelToken.new"
+        | "baml.spawn.CancelToken.any"
+        | "baml.spawn.CancelToken.cancel"
+        | "baml.spawn.CancelToken.is_cancelled"
+        | "baml.sync._held"
+        | "baml.sync._enter"
+        | "baml.sync._exit"
+        | "baml.sync.Semaphore.new"
+        | "baml.sync.Semaphore.capacity"
+        | "baml.sync.Semaphore.active_count"
+        | "baml.sync.Semaphore.queued_count"
+        | "baml.sync.Semaphore._admit"
+        | "baml.sync.Permit.release"
+        | "baml.sync._admitted"
+        | "baml.Map._entries" => Some((BuiltinPipeline::Vm, VmUsage::MutRef, false)),
+
+        // Legacy VM natives without directives (`VmUsage::None`, `may_yield = false`).
+        "baml.Array.at"
+        | "baml.Array.filled"
+        | "baml.Array.concat"
+        | "baml.Array.reverse"
+        | "baml.Array.slice"
+        | "baml.Map._entry_at"
+        | "baml.future.Future.cancel"
+        | "baml.future.Future._id"
+        | "baml.String.length"
+        | "baml.String.byte_length"
+        | "baml.String.chars"
+        | "baml.String.slice"
+        | "baml.String.to_utf8"
+        | "baml.String.from_utf8"
+        | "baml.Uint8Array.concat"
+        | "baml.Uint8Array.slice"
+        | "baml.Uint8Array.zeroes"
+        | "baml.Uint8Array._to_string_impl" => Some((BuiltinPipeline::Vm, VmUsage::None, false)),
+
+        _ => None,
+    }
+}
+
+/// How a `rust function`'s glue reaches the VM, from its `//rust:`
+/// directives: `//rust:gc` takes the VM mutably, and `//rust:gc` with
+/// `//rust:async` may yield to it.
+fn rust_binding(func: &FunctionDef) -> (VmUsage, bool) {
+    let gc = func.directives.has(RustDirective::Gc);
+    let vm_usage = if gc { VmUsage::MutRef } else { VmUsage::None };
+    (vm_usage, gc && func.directives.has(RustDirective::Async))
 }
 
 /// Extract error categories from the `throws` clause of an IO function.
@@ -874,14 +713,13 @@ fn extract_builtin_pipeline(func: &FunctionDef) -> Option<BuiltinPipeline> {
 /// `throws root.errors.Io`, it's `TypeExprKind::Path(["root", "errors", "Io"])`.
 /// For multiple errors like `throws root.errors.Io | root.errors.Timeout`,
 /// it's `TypeExprKind::Union([Path(...), Path(...)])`.
-/// Extract the `throws` clause of a builtin.
-///
-/// - `None` — no `throws` clause (rejected by the missing-throws check).
-/// - `Some([])` — `throws never` (the `Never` type yields no categories).
-/// - `Some([cats])` — one or more error categories; the builtin is fallible.
-fn extract_throws(func: &FunctionDef) -> Option<Vec<String>> {
-    let throws_expr = func.throws.as_ref()?;
-    Some(extract_throw_categories(throws_expr))
+/// The error categories of a builtin's `throws` clause: none for
+/// `throws never` (the `Never` type yields no categories) or for an omitted
+/// clause, which on a rust function means `throws never`.
+fn extract_throws(func: &FunctionDef) -> Vec<String> {
+    func.throws
+        .as_ref()
+        .map_or_else(Vec::new, extract_throw_categories)
 }
 
 #[allow(clippy::redundant_closure_for_method_calls)]
@@ -948,22 +786,12 @@ fn path_to_fn_name(path: &str) -> String {
 }
 
 /// Extract parameters from a method, skipping the first `self` parameter.
-fn is_empty_map_default(func: &FunctionDef, param: &baml_compiler2_ast::Param) -> bool {
-    param.default.is_some_and(|default| {
-        matches!(
-            &func.defaults.exprs.exprs[default.expr()],
-            baml_compiler2_ast::Expr::Map { entries } if entries.is_empty()
-        )
-    })
-}
-
 fn extract_params_skip_self(func: &FunctionDef, generics: &[String]) -> Vec<Param> {
     func.params
         .iter()
         .skip(1) // skip `self`
         .map(|p| Param {
             name: p.name.as_str().to_string(),
-            empty_map_default: is_empty_map_default(func, p),
             ty: p
                 .type_expr
                 .as_ref()
@@ -971,6 +799,21 @@ fn extract_params_skip_self(func: &FunctionDef, generics: &[String]) -> Vec<Para
                 .unwrap_or(BamlType::Named("unknown".to_string())),
         })
         .collect()
+}
+
+/// A union that is not `T?`: its members, a string literal member as itself.
+fn union_type(variants: &[TypeExpr], member: &dyn Fn(&TypeExpr) -> BamlType) -> BamlType {
+    BamlType::Union(
+        variants
+            .iter()
+            .map(|variant| match &variant.kind {
+                TypeExprKind::Literal {
+                    value: baml_base::Literal::String(choice),
+                } => BamlType::StringLiteral(choice.clone()),
+                _ => member(variant),
+            })
+            .collect(),
+    )
 }
 
 /// Convert a `TypeExpr` from the AST to a `BamlType`.
@@ -986,18 +829,6 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
         TypeExprKind::Bool => BamlType::Bool,
         TypeExprKind::Null => BamlType::Null,
         TypeExprKind::Never => BamlType::Null,
-
-        TypeExprKind::Media { kind, .. } => {
-            // Map MediaKind to the class name string.
-            let name = match kind {
-                baml_base::MediaKind::Image => "Image",
-                baml_base::MediaKind::Audio => "Audio",
-                baml_base::MediaKind::Video => "Video",
-                baml_base::MediaKind::Pdf => "Pdf",
-                baml_base::MediaKind::Generic => "Media",
-            };
-            BamlType::Media(name.to_string())
-        }
 
         TypeExprKind::Uint8Array => BamlType::Uint8Array,
 
@@ -1027,7 +858,7 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
                 // Multi-segment path (e.g. `baml.errors.Io`) — treat as Named.
                 let name = path
                     .iter()
-                    .map(|s| s.as_str())
+                    .map(baml_base::Name::as_str)
                     .collect::<Vec<_>>()
                     .join(".");
                 BamlType::Named(name)
@@ -1042,191 +873,34 @@ fn type_expr_to_baml_type(ty: &TypeExpr, generics: &[String]) -> BamlType {
             if non_null.len() == 1 && non_null.len() < variants.len() {
                 BamlType::Optional(Box::new(type_expr_to_baml_type(non_null[0], generics)))
             } else {
-                BamlType::Named("union".to_string())
+                union_type(variants, &|member| type_expr_to_baml_type(member, generics))
             }
         }
         TypeExprKind::Literal { .. } => BamlType::Named("literal".to_string()),
         TypeExprKind::Function { .. } => BamlType::Named("function".to_string()),
+        TypeExprKind::Tuple { elements, .. } => BamlType::Tuple(
+            elements
+                .iter()
+                .map(|ty| type_expr_to_baml_type(ty, generics))
+                .collect(),
+        ),
         TypeExprKind::AssociatedTypeProjection { .. }
         | TypeExprKind::Unknown
         | TypeExprKind::Missing
         | TypeExprKind::Error
         | TypeExprKind::Infer => BamlType::Named("unknown".to_string()),
         TypeExprKind::Type => BamlType::Named("type".to_string()),
-        TypeExprKind::Rust => BamlType::RustType,
     }
-}
-
-/// Check if a method inside a class has the given `directive` comment (e.g. `"//baml:mut_self"`)
-/// before its `function` keyword in the CST.
-///
-/// In the Rowan CST, the parser's `bump()` emits leading trivia tokens (whitespace,
-/// comments) immediately before the `function` keyword inside the `FUNCTION_DEF` node
-/// itself. So the directive appears as a `LINE_COMMENT` token child of the
-/// `FUNCTION_DEF` node, before the `KW_FUNCTION` token.
-fn has_method_directive(
-    cst_root: &SyntaxNode,
-    class_name: &str,
-    method_name: &str,
-    directive: &str,
-) -> bool {
-    for class_node in cst_root.descendants() {
-        if class_node.kind() != SyntaxKind::CLASS_DEF {
-            continue;
-        }
-        if !class_node_has_name(&class_node, class_name) {
-            continue;
-        }
-        for func_node in class_node.descendants() {
-            if func_node.kind() != SyntaxKind::FUNCTION_DEF {
-                continue;
-            }
-            if !func_node_has_name(&func_node, method_name) {
-                continue;
-            }
-            if function_node_has_leading_directive(&func_node, directive) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-/// Check if an `implement`-block method has the given `directive` comment before
-/// its `function` keyword in the CST.
-///
-/// Unlike [`has_method_directive`], the lookup is scoped to a single method by
-/// its `name_span` rather than by `(class_name, method_name)`: the method names
-/// in `implement` blocks (`add`, `div`, `eq`, …) repeat across every block, so a
-/// name-keyed search would match the wrong block. Exactly one `FUNCTION_DEF`
-/// node contains the method's name token, so containment uniquely identifies it.
-/// Offsets are compared as raw `u32`s so the match does not depend on the
-/// `text_size` version the AST and CST crates each resolve.
-fn impl_method_has_directive(cst_root: &SyntaxNode, method: &FunctionDef, directive: &str) -> bool {
-    let name_start = u32::from(method.name_span.start());
-    for node in cst_root.descendants() {
-        if node.kind() != SyntaxKind::FUNCTION_DEF {
-            continue;
-        }
-        let range = node.text_range();
-        if u32::from(range.start()) <= name_start && name_start < u32::from(range.end()) {
-            return function_node_has_leading_directive(&node, directive);
-        }
-    }
-    false
-}
-
-/// Check if a top-level (non-class) function has the given `directive` comment
-/// before its `function` keyword in the CST.
-fn has_free_fn_directive(cst_root: &SyntaxNode, fn_name: &str, directive: &str) -> bool {
-    for node in cst_root.children() {
-        if node.kind() != SyntaxKind::FUNCTION_DEF {
-            continue;
-        }
-        if !func_node_has_name(&node, fn_name) {
-            continue;
-        }
-        if function_node_has_leading_directive(&node, directive) {
-            return true;
-        }
-    }
-    false
-}
-
-/// Returns true if the `CLASS_DEF` node has a name token matching `class_name`.
-fn class_node_has_name(class_node: &SyntaxNode, class_name: &str) -> bool {
-    // The class name is the first WORD token that is a direct meaningful child.
-    // In the CST: `class WORD<...> { ... }`
-    // Scan children_with_tokens: skip the `class` keyword and trivia,
-    // then the next WORD should be the class name.
-    for element in class_node.children_with_tokens() {
-        if let NodeOrToken::Token(tok) = element {
-            if tok.kind().is_trivia() || tok.kind() == SyntaxKind::KW_CLASS {
-                continue;
-            }
-            // First non-trivia, non-keyword token should be the class name.
-            return tok.kind() == SyntaxKind::WORD && tok.text() == class_name;
-        }
-        // Encountered a child node before finding the name token — not a match.
-        // (Shouldn't happen for CLASS_DEF in practice.)
-    }
-    false
-}
-
-/// Returns true if the `FUNCTION_DEF` node has a name matching `method_name`.
-fn func_node_has_name(func_node: &SyntaxNode, method_name: &str) -> bool {
-    for element in func_node.children_with_tokens() {
-        if let NodeOrToken::Token(tok) = element {
-            if tok.kind().is_trivia() || tok.kind() == SyntaxKind::KW_FUNCTION {
-                continue;
-            }
-            // First non-trivia, non-`function` token is the function name.
-            // BEP-044 introduced `implements`, `extends`, and `interface` as
-            // top-level keywords; the parser still accepts them as method
-            // names so reflection methods like `TypeValue.implements(...)`
-            // can keep their natural spelling.
-            let kind = tok.kind();
-            let is_name_token = matches!(
-                kind,
-                SyntaxKind::WORD
-                    | SyntaxKind::KW_IMPLEMENTS
-                    | SyntaxKind::KW_IMPLEMENT
-                    | SyntaxKind::KW_EXTENDS
-                    | SyntaxKind::KW_REQUIRES
-                    | SyntaxKind::KW_INTERFACE
-            );
-            return is_name_token && tok.text() == method_name;
-        }
-        // Encountered a child node — past the name.
-        break;
-    }
-    false
-}
-
-/// Check whether a `FUNCTION_DEF` node contains a specific directive `LINE_COMMENT`
-/// (e.g. `"//baml:mut_self"` or `"//baml:mut_vm"`) before its `KW_FUNCTION` token.
-///
-/// The parser emits trivia (whitespace, comments) as tokens within the containing
-/// syntactic node before the first real token. So any directive comment that
-/// appears immediately before `function foo(...)` in source is stored as a
-/// `LINE_COMMENT` child of that `FUNCTION_DEF` node.
-fn function_node_has_leading_directive(func_node: &SyntaxNode, directive: &str) -> bool {
-    for element in func_node.children_with_tokens() {
-        match element {
-            NodeOrToken::Token(tok) => match tok.kind() {
-                SyntaxKind::LINE_COMMENT => {
-                    let text = tok.text().trim();
-                    if text == directive {
-                        return true;
-                    }
-                }
-                k if k.is_whitespace() => {}
-                SyntaxKind::KW_FUNCTION => {
-                    return false;
-                }
-                SyntaxKind::AT_AT | SyntaxKind::BLOCK_COMMENT => {}
-                _ => {
-                    return false;
-                }
-            },
-            NodeOrToken::Node(_) => {}
-        }
-    }
-    false
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Build the expected `throws` value (`Some([cats])`) for assertions.
-    /// `throws(&[])` is `throws never`.
-    #[expect(
-        clippy::unnecessary_wraps,
-        reason = "mirrors the Option<Vec<String>> `throws` field so assertions read naturally"
-    )]
-    fn throws(cats: &[&str]) -> Option<Vec<String>> {
-        Some(cats.iter().map(|s| (*s).to_string()).collect())
+    /// Build the expected `throws` categories for assertions. `throws(&[])`
+    /// is `throws never`.
+    fn throws(cats: &[&str]) -> Vec<String> {
+        cats.iter().map(|s| (*s).to_string()).collect()
     }
 
     #[test]
@@ -1238,10 +912,11 @@ mod tests {
             .find(|c| c.name == "Pdf")
             .expect("missing Pdf");
         assert_eq!(pdf.namespace_prefix, "baml.media");
-        assert_eq!(pdf.fields.len(), 1);
-        assert_eq!(pdf.fields[0].name, "_data");
-        assert_eq!(pdf.fields[0].index, 0);
-        assert!(matches!(pdf.fields[0].field_type, BamlType::RustType));
+        let fields = pdf.fields();
+        assert_eq!(fields.len(), 5);
+        assert_eq!(fields[0].name, "_url");
+        assert_eq!(fields[0].index, 0);
+        assert!(matches!(fields[0].field_type, BamlType::Optional(_)));
 
         assert!(
             class_defs.iter().any(|c| c.name == "Audio"),
@@ -1275,18 +950,20 @@ mod tests {
             .find(|c| c.name == "File")
             .expect("missing File");
         assert_eq!(file.namespace_prefix, "baml.fs");
-        assert_eq!(file.fields.len(), 1);
-        assert_eq!(file.fields[0].name, "_handle");
-        assert!(matches!(file.fields[0].field_type, BamlType::RustType));
+        assert!(matches!(
+            file.body,
+            NativeClassBody::RustType(baml_base::RustPayloadKind::File)
+        ));
 
         let socket = class_defs
             .iter()
             .find(|c| c.name == "TcpStream")
             .expect("missing TcpStream");
         assert_eq!(socket.namespace_prefix, "baml.net");
-        assert_eq!(socket.fields.len(), 1);
-        assert_eq!(socket.fields[0].name, "_handle");
-        assert!(matches!(socket.fields[0].field_type, BamlType::RustType));
+        assert!(matches!(
+            socket.body,
+            NativeClassBody::RustType(baml_base::RustPayloadKind::TcpStream)
+        ));
 
         // UDP datagram is a plain data class (payload + sender address).
         let datagram = class_defs
@@ -1294,29 +971,35 @@ mod tests {
             .find(|c| c.name == "Datagram")
             .expect("missing Datagram");
         assert_eq!(datagram.namespace_prefix, "baml.net");
-        assert_eq!(datagram.fields.len(), 2);
-        assert_eq!(datagram.fields[0].name, "data");
+        assert_eq!(datagram.fields().len(), 2);
+        assert_eq!(datagram.fields()[0].name, "data");
         assert!(matches!(
-            datagram.fields[0].field_type,
+            datagram.fields()[0].field_type,
             BamlType::Uint8Array
         ));
-        assert_eq!(datagram.fields[1].name, "addr");
-        assert!(matches!(datagram.fields[1].field_type, BamlType::String));
+        assert_eq!(datagram.fields()[1].name, "addr");
+        assert!(matches!(datagram.fields()[1].field_type, BamlType::String));
 
         let response = class_defs
             .iter()
             .find(|c| c.name == "Response")
             .expect("missing Response");
         assert_eq!(response.namespace_prefix, "baml.http");
-        assert_eq!(response.fields.len(), 4);
-        assert_eq!(response.fields[0].name, "status_code");
-        assert!(matches!(response.fields[0].field_type, BamlType::Int));
-        assert_eq!(response.fields[1].name, "headers");
-        assert!(matches!(response.fields[1].field_type, BamlType::Map(_, _)));
-        assert_eq!(response.fields[2].name, "url");
-        assert!(matches!(response.fields[2].field_type, BamlType::String));
-        assert_eq!(response.fields[3].name, "_body");
-        assert!(matches!(response.fields[3].field_type, BamlType::RustType));
+        assert_eq!(response.fields().len(), 4);
+        assert_eq!(response.fields()[0].name, "status_code");
+        assert!(matches!(response.fields()[0].field_type, BamlType::Int));
+        assert_eq!(response.fields()[1].name, "headers");
+        assert!(matches!(
+            response.fields()[1].field_type,
+            BamlType::Map(_, _)
+        ));
+        assert_eq!(response.fields()[2].name, "url");
+        assert!(matches!(response.fields()[2].field_type, BamlType::String));
+        assert_eq!(response.fields()[3].name, "_body");
+        assert!(matches!(
+            &response.fields()[3].field_type,
+            BamlType::Named(name) if name == "_ResponseBody"
+        ));
 
         let request = class_defs
             .iter()
@@ -1324,7 +1007,7 @@ mod tests {
             .expect("missing Request");
         assert_eq!(request.namespace_prefix, "baml.http");
         // method, url, headers, body, timeout, connect_timeout
-        assert_eq!(request.fields.len(), 6);
+        assert_eq!(request.fields().len(), 6);
 
         // The structural prompt lives in the ai package.
         let (_ai_vm, _ai_io, ai_class_defs) = extract_native_builtins_for("ai").unwrap();
@@ -1333,8 +1016,11 @@ mod tests {
             .find(|c| c.name == "Prompt")
             .expect("missing ai.Prompt");
         assert_eq!(prompt.namespace_prefix, "ai");
-        assert_eq!(prompt.fields.len(), 1);
-        assert!(matches!(prompt.fields[0].field_type, BamlType::RustType));
+        assert!(prompt.fields().is_empty());
+        assert!(matches!(
+            prompt.body,
+            crate::types::NativeClassBody::RustType(baml_base::RustPayloadKind::Prompt)
+        ));
     }
 
     #[test]
@@ -1359,9 +1045,8 @@ mod tests {
             receiver: None,
             vm_usage: VmUsage::None,
             may_yield: false,
-            fallible: false,
             pipeline: BuiltinPipeline::Io,
-            throws: Some(vec![]),
+            throws: Vec::new(),
             source_file: String::new(),
         };
         assert_eq!(make("baml.fs.open").sys_op_variant_name(), "BamlFsOpen");
@@ -1383,19 +1068,6 @@ mod tests {
     }
 
     #[test]
-    fn context_controls_resolve_empty_map_defaults_without_a_wrapper_frame() {
-        let (builtins, _, _) = extract_native_builtins_for("trace").unwrap();
-        for path in ["trace.context", "trace.Options.context"] {
-            let builtin = builtins
-                .iter()
-                .find(|builtin| builtin.path == path)
-                .unwrap();
-            assert!(builtin.params[0].empty_map_default, "{path}");
-            assert!(!builtin.params[1].empty_map_default, "{path}");
-        }
-    }
-
-    #[test]
     fn test_extract_vm_builtins_unchanged() {
         let (vm_builtins, _io, _class_defs) = extract_native_builtins().unwrap();
         assert!(
@@ -1412,16 +1084,16 @@ mod tests {
             assert_eq!(b.pipeline, BuiltinPipeline::Vm, "{} should be Vm", b.path);
         }
 
-        let array_length = vm_builtins
+        let array_reverse = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.Array.length")
-            .expect("missing Array.length");
-        assert_eq!(array_length.fn_name, "baml_array_length");
-        assert!(array_length.receiver.is_some());
-        assert_eq!(array_length.params.len(), 0);
+            .find(|b| b.path == "baml.Array.reverse")
+            .expect("missing Array.reverse");
+        assert_eq!(array_reverse.fn_name, "baml_array_reverse");
+        assert!(array_reverse.receiver.is_some());
+        assert_eq!(array_reverse.params.len(), 0);
         // Infallible builtin declares `throws never` -> `Some([])` (otherwise
         // codegen would wrap it in a spurious `Result`).
-        assert_eq!(array_length.throws, throws(&[]));
+        assert_eq!(array_reverse.throws, throws(&[]));
 
         // Concrete-error throws: `Uint8Array.from_hex` rejects malformed input
         // with `InvalidArgument`. Pin this so a regression in throws extraction
@@ -1432,14 +1104,6 @@ mod tests {
             .find(|b| b.path == "baml.Uint8Array.from_hex")
             .expect("missing Uint8Array.from_hex");
         assert_eq!(from_hex.throws, throws(&["InvalidArgument"]));
-
-        // Generic-throws: `Array.map<U, E>(... throws E)` carries the callback's
-        // error type through. The extractor records the generic name verbatim.
-        let array_map = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.Array.map")
-            .expect("missing Array.map");
-        assert_eq!(array_map.throws, throws(&["E"]));
 
         let deep_copy = vm_builtins
             .iter()
@@ -1452,131 +1116,41 @@ mod tests {
             .iter()
             .find(|b| b.path == "baml.Array.push")
             .expect("missing Array.push");
-        assert!(array_push.receiver.as_ref().unwrap().receiver_type.is_mut());
+        assert_eq!(array_push.vm_usage, VmUsage::MutRef);
 
-        // `String.length` is a BAML-bodied alias for `char_count`; the native
-        // builtin behind both is `char_count`.
-        let string_char_count = vm_builtins
+        // `String.char_count` is a BAML-bodied alias for `length`; the native
+        // builtin behind both is `length`.
+        let string_length = vm_builtins
             .iter()
-            .find(|b| b.path == "baml.String.char_count")
-            .expect("missing String.char_count");
-        assert_eq!(string_char_count.fn_name, "baml_string_char_count");
+            .find(|b| b.path == "baml.String.length")
+            .expect("missing String.length");
+        assert_eq!(string_length.fn_name, "baml_string_length");
 
-        let trunc_to_int = vm_builtins
+        let regex_escape = vm_builtins
             .iter()
-            .find(|b| b.path == "baml._trunc_to_int")
-            .expect("missing _trunc_to_int");
-        assert!(trunc_to_int.receiver.is_none());
-        assert_eq!(trunc_to_int.params.len(), 1);
-        assert!(matches!(trunc_to_int.params[0].ty, BamlType::Float));
-
-        let pdf_url = vm_builtins
-            .iter()
-            .find(|b| b.path == "baml.media.Pdf.url")
-            .expect("missing media.Pdf.url");
-        assert!(pdf_url.receiver.is_some());
-        assert_eq!(pdf_url.receiver.as_ref().unwrap().class_name, "Pdf");
+            .find(|b| b.path == "baml.regex.escape")
+            .expect("missing baml.regex.escape");
+        assert!(regex_escape.receiver.is_none());
+        assert_eq!(regex_escape.params.len(), 1);
+        assert!(matches!(regex_escape.params[0].ty, BamlType::String));
 
         assert_eq!(deep_copy.vm_usage, VmUsage::MutRef);
 
-        // `//baml:vm` on a non-container receiver: `Array`/`Map` methods default to
-        // `Ref` without the directive, so a media method is what actually pins the
-        // directive being read.
-        assert_eq!(pdf_url.vm_usage, VmUsage::Ref);
+        // A free function pins `//rust:gc` being read.
+        let to_string_primitive = vm_builtins
+            .iter()
+            .find(|b| b.path == "baml._to_string_primitive")
+            .expect("missing baml._to_string_primitive");
+        assert_eq!(to_string_primitive.vm_usage, VmUsage::MutRef);
 
-        assert_eq!(array_length.vm_usage, VmUsage::None);
-        assert_eq!(array_push.vm_usage, VmUsage::None);
-        assert_eq!(trunc_to_int.vm_usage, VmUsage::None);
+        assert_eq!(array_reverse.vm_usage, VmUsage::None);
+        assert_eq!(regex_escape.vm_usage, VmUsage::None);
 
         let string_split = vm_builtins
             .iter()
             .find(|b| b.path == "baml.String.split")
             .expect("missing String.split");
         assert_eq!(string_split.vm_usage, VmUsage::None);
-    }
-
-    /// A native method in an `implements ... for <Class>` block is extracted
-    /// under the `{iface}$for${Class}` key MIR mints for it, with the class as
-    /// its receiver — instance-backed exactly when the class's own methods are.
-    /// (No stdlib file has one today, so the block is written here.)
-    #[test]
-    fn impl_block_natives_extract_for_a_class_target() {
-        let source = r#"
-interface Modifier<T, E> {
-    function apply(self, value: T) -> T throws E;
-}
-
-class Limit {
-    _handle: $rust_type,
-}
-
-class Root {}
-
-implements<T, E> Modifier<T, E> for Limit {
-    //baml:mut_vm
-    //baml:fallible
-    function apply(self, value: T) -> T throws E {
-        $rust_function
-    }
-}
-
-implements<T, E> Modifier<T, E> for Root {
-    function apply(self, value: T) -> T throws E {
-        $rust_function
-    }
-}
-"#;
-        let tokens = baml_compiler_lexer::lex_lossless(source, FileId::new(0));
-        let (green, errors) = baml_compiler_parser::parse_file(&tokens);
-        assert!(errors.is_empty(), "the source parses");
-        let cst_root = SyntaxNode::new_root(green);
-        let (items, diags, _) = baml_compiler2_ast::lower_file(&cst_root);
-        assert!(diags.is_empty(), "the source lowers");
-
-        let mut vm_builtins = Vec::new();
-        let mut io_builtins = Vec::new();
-        for item in &items {
-            if let Item::ImplementsFor(impl_def) = item {
-                extract_from_implements_for(
-                    impl_def,
-                    &items,
-                    "test",
-                    &cst_root,
-                    "test.baml",
-                    &mut vm_builtins,
-                    &mut io_builtins,
-                );
-            }
-        }
-        assert!(io_builtins.is_empty());
-        let apply_for = |class: &str| {
-            let path = format!("test.Modifier<T, E>$for${class}.apply");
-            vm_builtins
-                .iter()
-                .find(|b| b.path == path)
-                .unwrap_or_else(|| panic!("missing {path}"))
-        };
-
-        let limit = apply_for("Limit");
-        assert_eq!(
-            limit.class_segment.as_deref(),
-            Some("Modifier<T, E>$for$Limit")
-        );
-        assert_eq!(limit.generics, vec!["T", "E"]);
-        assert_eq!(limit.vm_usage, VmUsage::MutRef);
-        assert!(limit.fallible);
-        let receiver = limit
-            .receiver
-            .as_ref()
-            .expect("impl methods have a receiver");
-        assert_eq!(receiver.class_name, "Limit");
-        assert!(receiver.instance_backed, "`Limit` has a `_handle` field");
-
-        // `Root` declares no fields, so it gets no `view::` struct — from an
-        // impl block just as from the class's own methods.
-        let root = apply_for("Root").receiver.as_ref().unwrap();
-        assert_eq!(root.class_name, "Root");
-        assert!(!root.instance_backed);
     }
 
     #[test]

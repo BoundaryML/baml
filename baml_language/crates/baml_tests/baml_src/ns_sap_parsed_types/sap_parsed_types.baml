@@ -95,3 +95,74 @@ test "nothing parses as an interface, so its list drops every element" {
     assert.equal(baml.sap.parse<Speaker[]>(`[{"name": "x"}]`).length(), 0);
     assert.is_true(list_inhabits<Speaker>(`[{"name": "x"}]`))
 }
+
+// A union member with no JSON form parses as nothing, and keeps its place in
+// the container's type: a `(uint8array | string)[]` is still one.
+
+test "a list keeps a union member that parses as nothing" {
+    assert.is_true(list_inhabits<uint8array | string>(`["a"]`));
+    assert.is_true(map_inhabits<uint8array | string>(`{"a": "b"}`));
+    assert.is_true(fields_inhabit<uint8array | string>(`{"xs": ["a"], "m": {}}`));
+    assert.is_true(list_inhabits<never>(`[]`))
+}
+
+function parse_unmodelled<T>() -> string {
+    let _ = baml.sap.parse<T>(`"text"`) catch (e) {
+        baml.errors.ParseError => {
+            return "ParseError";
+        },
+    };
+    "parsed"
+}
+
+test "parse throws for a type it cannot model" {
+    assert.equal(
+        [parse_unmodelled<uint8array>(), parse_unmodelled<never>(), parse_unmodelled<unknown>()]
+            .join(","),
+        "ParseError,ParseError,ParseError",
+    )
+}
+
+
+class AnyX {
+    x: int,
+}
+
+class OneX {
+    x: 1,
+}
+
+class MaybeX {
+    x: int?,
+}
+
+function is_one_list(value: unknown) -> bool {
+    match (value) {
+        let _list: 1[] => true,
+        _ => false,
+    }
+}
+
+function x_class(value: unknown) -> string {
+    match (value) {
+        let _c: OneX => "OneX",
+        let _c: AnyX => "AnyX",
+        let _c: MaybeX => "MaybeX",
+        _ => "other",
+    }
+}
+
+test "a literal list member beats an int list member in either order" {
+    assert.is_true(is_one_list(baml.sap.parse<int[] | 1[]>(`[1, 1]`)));
+    assert.is_true(is_one_list(baml.sap.parse<1[] | int[]>(`[1, 1]`)))
+}
+
+test "a literal class field beats an int field in either order" {
+    assert.equal(x_class(baml.sap.parse<AnyX | OneX>(`{"x": 1}`)), "OneX");
+    assert.equal(x_class(baml.sap.parse<OneX | AnyX>(`{"x": 1}`)), "OneX")
+}
+
+test "nullability is not ranked, so the leftmost member wins" {
+    assert.equal(x_class(baml.sap.parse<AnyX | MaybeX>(`{"x": 1}`)), "AnyX");
+    assert.equal(x_class(baml.sap.parse<MaybeX | AnyX>(`{"x": 1}`)), "MaybeX")
+}

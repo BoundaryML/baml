@@ -36,7 +36,9 @@
 
 use std::fmt;
 
-use baml_base::{LangItem, LangPackage, LangRoots, Name, SourceRoot};
+use baml_base::{LangItem, Name};
+#[cfg(feature = "salsa")]
+use baml_base::{LangPackage, LangRoots, SourceRoot};
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use crate::{BuiltinTypeName, PrimitiveType};
@@ -134,19 +136,34 @@ pub struct QualifiedTypeName<P = Package> {
 
 /// The compiler's qualified name: the declaring package IS its source root.
 /// Session-local — never rendered without a viewpoint, never serialized.
+#[cfg(feature = "salsa")]
 pub type DeclName = QualifiedTypeName<SourceRoot>;
+
+/// Default head type parameter for compiler-facing type families (`Ty`,
+/// `LoweringTy`, `InferTy`, `TypeContext`, `ResolvedAliases`).
+///
+/// With the default `salsa` feature enabled, this is [`DeclName`]
+/// (`QualifiedTypeName<SourceRoot>`). Without `salsa` (e.g. pure wire
+/// consumers like `baml_bcu`), it falls back to [`TypeName`](crate::TypeName).
+#[cfg(feature = "salsa")]
+pub type DefaultCompilerHead = DeclName;
+
+/// Default head type parameter for compiler-facing type families when built
+/// without the `salsa` feature.
+#[cfg(not(feature = "salsa"))]
+pub type DefaultCompilerHead = crate::TypeName;
 
 /// A package interface blob's qualified name: the declaring package is a slot
 /// in the blob's own dependency table ([`Locator`](crate::wire::Locator)), and
 /// [`DepSlot::SELF`](crate::wire::DepSlot::SELF) is the exporting package
-/// itself. Resolved back to a [`DeclName`] by walking the importing root's
+/// itself. Resolved back to a `DeclName` by walking the importing root's
 /// edges, never by a spelling.
 pub type WireName = QualifiedTypeName<crate::wire::DepSlot>;
 
 /// A qualified name whose declaring package is an
 /// [`EdgePath`](crate::wire::EdgePath) from the package that owns it: the
 /// table-free form an identity component and a cached seed carry. Resolved
-/// back to a [`DeclName`] by following the path through the owning root's
+/// back to a `DeclName` by following the path through the owning root's
 /// edges, never by a spelling.
 pub type PathName = QualifiedTypeName<crate::wire::EdgePath>;
 
@@ -223,11 +240,13 @@ impl<P> QualifiedTypeName<P> {
 
     /// Whether this names `name` at the root namespace of `pkg`'s declaring
     /// package — the shape every builtin-recognition predicate shares.
+    #[cfg(feature = "salsa")]
     fn is_root_item(&self, name: &str) -> bool {
         self.namespace.is_empty() && self.name.as_str() == name
     }
 }
 
+#[cfg(feature = "salsa")]
 impl DeclName {
     /// A declaration in `root`'s package.
     pub fn in_root(root: SourceRoot, namespace: Vec<Name>, name: Name) -> Self {
@@ -257,12 +276,9 @@ impl DeclName {
         lang.is(package, self.pkg) && self.is_root_item(name)
     }
 
-    /// Whether this lives in the `baml.panics` namespace (a panic class or the
-    /// `Panic` alias).
-    pub fn is_panic_type(&self, lang: LangRoots) -> bool {
-        lang.is(LangPackage::Baml, self.pkg)
-            && self.namespace.len() == 1
-            && self.namespace[0].as_str() == baml_base::PANICS_NAMESPACE
+    /// Whether this is the `baml.panics.Panic` marker interface.
+    pub fn is_panic_interface(&self, lang: LangRoots) -> bool {
+        Self::of_lang_item(lang, baml_base::PANIC_INTERFACE).as_ref() == Some(self)
     }
 
     /// The primitive a builtin companion class stands for
@@ -325,30 +341,15 @@ impl QualifiedTypeName<Package> {
         matches!(self.pkg, Package::Local)
     }
 
-    pub fn is_builtin_root_type(&self, name: &str) -> bool {
-        self.package().as_str() == "baml" && self.is_root_item(name)
-    }
-
-    /// [`Self::is_builtin_root_type`] for the `reflect` package's root
-    /// namespace (`reflect.AnyFunction`, `reflect.AnyClass`, …).
-    pub fn is_reflect_root_type(&self, name: &str) -> bool {
-        self.package().as_str() == "reflect" && self.is_root_item(name)
-    }
-
-    /// The flat `[package, ...namespace]` path, matching the legacy
-    /// `TypeName::module_path` representation that fused package and namespace
-    /// into one `Vec`. Allocates — prefer [`package`](Self::package) /
-    /// [`namespace`](Self::namespace) on hot paths; kept for call sites that
-    /// build a fully-qualified dotted string.
-    pub fn module_path(&self) -> Vec<Name> {
-        std::iter::once(self.pkg.as_name().clone())
-            .chain(self.namespace.iter().cloned())
-            .collect()
-    }
-
     /// The user-facing display name (legacy `TypeName::display_name`): the
-    /// artifact's own package is elided, dependency packages are kept.
+    /// artifact's own package is elided, dependency packages are kept. A
+    /// `baml.media` class shows as the keyword that names it (`image`).
     pub fn display_name(&self) -> Name {
+        if let Some(alias) = crate::compiler_aliases::by_type_name(self)
+            && matches!(alias.target, crate::compiler_aliases::AliasTarget::Media(_))
+        {
+            return Name::new(alias.display_name());
+        }
         if self.is_local() {
             let parts: Vec<String> = self
                 .namespace
@@ -401,13 +402,6 @@ impl QualifiedTypeName<Package> {
             (false, true) => format!("{}.{}", pkg, self.name),
             (false, false) => format!("{}.{namespace}.{}", pkg, self.name),
         }
-    }
-
-    /// User-facing rendering of the qualified name: identical to the canonical
-    /// [`fmt::Display`] except the artifact's own package is elided. Call this
-    /// instead of post-processing the canonical string.
-    pub fn render_user_facing(&self) -> String {
-        self.render_dotted(true)
     }
 
     /// Return the primitive represented by a builtin companion class.
@@ -519,10 +513,7 @@ mod alias_tests {
             baml_qtn(&[], "String").builtin_primitive(),
             Some(PrimitiveType::String)
         );
-        assert_eq!(
-            baml_qtn(&["media"], "Image").builtin_primitive(),
-            Some(PrimitiveType::Image)
-        );
+        assert_eq!(baml_qtn(&["media"], "Image").builtin_primitive(), None);
         assert_eq!(baml_qtn(&["json"], "json").builtin_primitive(), None);
     }
 

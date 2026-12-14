@@ -1,8 +1,7 @@
-use ::bex_heap::HeapPermit as _;
 use ::std::sync::Arc;
 use async_trait::async_trait;
 use bex_engine::{BexCallArg, BexEngine, FunctionCallContext, UnhandledSpawnErrorHandler};
-use bex_heap::{BexExternalValue, BexValue};
+use bex_heap::BexExternalValue;
 use sys_types::CallId;
 
 use crate::{BexArgs, RuntimeError};
@@ -104,6 +103,9 @@ pub trait Bex: Send + Sync {
     /// wait (`None` waits for as long as the work takes); see
     /// `BexEngine::shutdown_with_deadline` for what happens at the deadline.
     async fn shutdown(self: Arc<Self>, grace: Option<std::time::Duration>);
+
+    /// Whether `handle` was issued by this runtime. Reads no heap.
+    fn owns_handle(&self, handle: &crate::Handle) -> bool;
 
     /// Run-vocabulary alias for host-call cancellation. The parameter is still
     /// the adapter-owned `HostCallId` backing value, not a `RunId`.
@@ -230,20 +232,9 @@ impl Bex for BexEngine {
         )
         .await?;
 
-        let value = match result.value {
-            Ok(result) => {
-                let permit = self
-                    .heap_permit_manager()
-                    .new_permit(())
-                    .await
-                    .acquire()
-                    .await;
-                let owned_result = BexValue::from(&result)
-                    .as_owned_with_package_handles(self.heap(), permit.proof())?;
-                Ok(owned_result)
-            }
-            Err(err) => Err(RuntimeError::from(err)),
-        };
+        // The engine copied the result out through its converter: it is the
+        // value a host receives.
+        let value = result.value.map_err(RuntimeError::from);
 
         Ok(BexRunResult { value })
     }
@@ -268,5 +259,9 @@ impl Bex for BexEngine {
     async fn shutdown(self: Arc<Self>, grace: Option<std::time::Duration>) {
         BexEngine::shutdown_with_deadline(&self, grace, BexEngine::report_shutdown_wait, |_| {})
             .await;
+    }
+
+    fn owns_handle(&self, handle: &crate::Handle) -> bool {
+        BexEngine::owns_handle(self, handle)
     }
 }

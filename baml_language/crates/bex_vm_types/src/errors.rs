@@ -25,13 +25,6 @@ pub enum VmPanic {
     #[error("division by zero: {left:?} / {right:?}")]
     DivisionByZero { left: Value, right: Value },
 
-    /// An `int` (i63) arithmetic operation overflowed the representable
-    /// range `[INT_MIN, INT_MAX]`. Carries a human-readable description of
-    /// the operation (e.g. `"4611686018427387903 + 1"`); built only on the
-    /// cold overflow path, so the `String` alloc never touches hot code.
-    #[error("integer overflow: {message}")]
-    IntegerOverflow { message: String },
-
     // Raised by array and byte-array subscripting, so the message stays generic
     // ("index", not "array index").
     #[error("index out of bounds: {index} of {length}")]
@@ -231,6 +224,15 @@ pub enum VmInternalError {
         got: ::core::any::TypeId,
     },
 
+    /// A `rust class` instance holds a payload of another kind than its
+    /// class declares, which [`crate::RustInstance::fits`] rules out.
+    #[error("a `{class}` instance holds a {got:?} payload, not a {expected:?} one")]
+    RustPayloadMismatch {
+        class: &'static str,
+        expected: baml_base::RustPayloadKind,
+        got: baml_base::RustPayloadKind,
+    },
+
     #[error("cannot apply binary operation: {left} {op} {right}")]
     CannotApplyBinOp { left: Type, right: Type, op: BinOp },
 
@@ -262,13 +264,12 @@ pub enum VmInternalError {
     #[error("StoreGlobal executed outside of $init (globals are frozen post-init)")]
     StoreGlobalAfterInit,
 
-    /// A native resource handle (SSE stream, WebSocket stream, …) did not
-    /// resolve in the registry that owns it. The sysop holds a live
-    /// `ResourceHandle` for the whole call and the registry entry is removed
-    /// only when the last handle drops, so a missing entry is a registry
-    /// invariant violation rather than anything user code can provoke.
-    #[error("resource handle {key} of kind `{kind}` did not resolve in its registry")]
-    UnresolvedResourceHandle { kind: &'static str, key: usize },
+    /// `$init` read a global whose initializer has not run yet. The compiler
+    /// orders initializers by their dependencies; a read it could not see (a
+    /// global reached through a virtual call or a function value) can still
+    /// run first. The engine names the global from `slot`.
+    #[error("global slot {} was read before its initializer ran", slot.raw())]
+    GlobalReadBeforeInit { slot: crate::GlobalIndex },
 
     /// A bridge-layer fault that prevented a host operation from
     /// proceeding — e.g. `external_to_outbound` could not serialize a
@@ -281,6 +282,30 @@ pub enum VmInternalError {
     #[error("bridge failure: {message}")]
     BridgeFailure { message: String },
 
+    /// A runtime operation threw a value outside the throws type its stdlib
+    /// declaration states. The program's `throws` clauses are a contract the
+    /// runtime keeps (a caller that sees `throws never` catches nothing), so
+    /// an operation whose error escapes its own declaration is the
+    /// operation's bug, never a catchable throw of an undeclared class.
+    /// `detail` is the membership refusal, which names the value's class.
+    #[error(
+        "operation `{operation}` threw a value outside its declared throws type `{declared}`: {detail}"
+    )]
+    UndeclaredThrow {
+        operation: String,
+        declared: String,
+        detail: String,
+    },
+
+    /// A runtime operation received an argument whose object is not what
+    /// its declared type guarantees: a wrong receiver kind, a `_inner`
+    /// payload that is not the runtime's, an artifact already consumed. The
+    /// compiler admitted the call against the declaration, so the value was
+    /// forged or corrupted; the operation's fault to report, never a
+    /// catchable `InvalidArgument` for the program to handle.
+    #[error("malformed argument: {message}")]
+    MalformedArgument { message: String },
+
     /// A `VirtualCall` found no `implements` rule for the receiver's runtime
     /// concrete type and the call's interface. The type checker only emits a
     /// virtual call once it has proved the receiver implements the interface,
@@ -290,6 +315,9 @@ pub enum VmInternalError {
     /// failure kinds.)
     #[error("virtual call could not resolve interface method `{method}`")]
     UnresolvedVirtualCall { method: String },
+
+    #[error("tuple of {arity} elements allocated at the type `{ty}`")]
+    TupleTypeMismatch { arity: usize, ty: String },
 
     /// An impl rule's `interface_head` does not point at an `Object::Interface`.
     /// The head is bound to the rule's interface declaration at load/graft, so
@@ -426,6 +454,12 @@ pub enum VmError {
     },
 }
 
+impl From<VmInternalError> for Box<VmError> {
+    fn from(error: VmInternalError) -> Self {
+        Box::new(VmError::from(error))
+    }
+}
+
 impl VmError {
     #[must_use]
     pub const fn thrown_fresh(value: Value) -> Self {
@@ -459,14 +493,6 @@ impl VmRustFnError {
         Self::Thrown {
             value,
             throw_kind: ThrowKind::Fresh,
-        }
-    }
-
-    #[must_use]
-    pub const fn thrown_rethrow(value: Value) -> Self {
-        Self::Thrown {
-            value,
-            throw_kind: ThrowKind::Rethrow,
         }
     }
 }

@@ -4,7 +4,7 @@
 // `mock_sse_serve`.
 //
 // The ephemeral mock port is only known at runtime, and BAML has no `env.set`,
-// so a `client Foo = …` *declaration* (evaluated during `$init`) can never point
+// so a `const Foo = …` *declaration* (evaluated during `$init`) can never point
 // at it. Construct the client inside the test function instead and hand it to
 // the runner explicitly:
 //

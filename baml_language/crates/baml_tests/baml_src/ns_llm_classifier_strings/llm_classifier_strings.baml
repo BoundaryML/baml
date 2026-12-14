@@ -1,7 +1,7 @@
 // The parser decides "expression body or LLM body?" with a raw-token pre-scan
 // of the function body (`looks_like_llm_function_body_from`). The lexer emits
 // no string token — `"the client sent nothing"` arrives as `Quote Word …`, and
-// `client` lexes as the KW_CLIENT keyword even inside quotes — so that scan
+// `client` is a contextual token in the LLM body — so that scan
 // must step over string literals. When it did not, every function below
 // classified as an LLM function and produced a cascade of
 // `E0010: Only 'client', 'tools' and 'prompt' allowed in LLM function`.

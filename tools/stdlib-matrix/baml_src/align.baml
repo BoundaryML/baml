@@ -28,7 +28,7 @@
 //
 // No `api_key_env` either: `OPENAI_API_KEY` is what `ResponsesClient` falls
 // back to, so naming it would restate the default and invite the two to drift.
-client AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
+const AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
 
 // `max_attempts` counts attempts, where the old `max_retries: 3` counted
 // retries after the first, so four keeps the previous budget. The backoff
@@ -39,7 +39,7 @@ client AlignerBase = openai.ResponsesClient.new(model = "gpt-5.5");
 // declines to retry — a request the provider rejected does not become valid by
 // resending — so `check_client` gets the provider's own message on the first
 // attempt rather than after four rounds of backoff.
-client Aligner = ai.clients.Retry.new(
+const Aligner = ai.clients.Retry.new(
     AlignerBase,
     max_attempts = 4,
     backoff = ai.clients.Backoff.new(initial_ms = 1000, multiplier = 2),
@@ -219,7 +219,7 @@ function session_rules() -> string {
         that matters here, because it is indistinguishable from an answer.
 
         Tools, one JSON object each:
-          describe  a BAML symbol or namespace by name — \`baml.sys.exec\`, \`baml.time\`
+          describe  a BAML symbol or namespace by name — \`baml.sys.run\`, \`baml.time\`
           search    what something does, in words — "run a subprocess", "parse a date"
           examples  real call sites for a symbol, from the BAML repository
           docs      one section of the BAML type system reference
@@ -1040,7 +1040,7 @@ function run_sessions(
     limit: int,
     baml_names: map<string, string>,
 ) -> SessionResult[] {
-    let session_limit = baml.spawn.Limit.new(limit) catch (e) {
+    let session_limit = baml.sync.Semaphore.new(limit) catch (e) {
         baml.errors.InvalidArgument => baml.sys.panic(`session limit must be positive, got ${limit}`),
     };
     let pending = requests.map((request) -> {

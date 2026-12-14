@@ -1,29 +1,32 @@
-# BAML Pricing
+# BAML is free and open source.
 
-> BAML is free and open source.
+Build, test, and ship with the BAML toolchain. Use production data in Boundary Cloud to guide your next change.
 
 Web page: https://boundaryml.com/pricing
 
-## Local BAML
+## BAML toolchain
 
-The BAML language and local toolchain are free and open source. BAML runs on your machine and does not call Boundary's servers.
+Install the language, compiler, and developer tools. Run tests, generate typed SDKs, and inspect traces locally without an account. [Install BAML](https://boundaryml.com/quickstart.md).
 
-You can install the toolchain, write and run BAML programs, generate SDKs, use the local playground, and integrate BAML into an existing application without purchasing a hosted service.
+## Boundary Cloud
 
-[Install BAML](https://boundaryml.com/quickstart.md).
+Hyperobservability for BAML. Explore production traces and profiles with SQL or `baml query`, and use dashboards and alerts to track what matters to your team.
 
-## BAML Cloud
+### Hosted Cloud free tier
 
-BAML Cloud is coming later this year, adding hosted capabilities for:
+- 1 GB of captured data per month included in the free tier
+- Unlimited spans and profiles
+- SQL queries, dashboards, and alerts
+- Unlimited members, projects, and environments
 
-- Observability
-- Team controls
-- Governance
+No credit card required. [Get started with the free tier](https://boundaryml.com/eap).
 
-Cloud is not required to run BAML locally. Cloud pricing has not yet been published on this page.
+### Bring Your Own Cloud (BYOC)
 
-For current availability or early access, [contact the team through Discord](https://boundaryml.com/discord).
+Deploy Boundary Cloud in your own AWS, Google Cloud, or Microsoft Azure environment. [Request early access](https://boundaryml.com/eap).
 
-## Source and license
+## What counts toward the data allowance?
 
-The BAML source code and repository license are available on [GitHub](https://github.com/boundaryml/baml).
+Captured function inputs and outputs, log messages and captured process context, and captured network request and response data count toward the allowance. Spans, their timings, and profiles are included separately.
+
+Boundary Cloud fingerprints values and images so it can reuse a stored copy. The allowance measures captured data each time it’s recorded, including repeated values. [See the interactive examples](https://boundaryml.com/pricing#billing).

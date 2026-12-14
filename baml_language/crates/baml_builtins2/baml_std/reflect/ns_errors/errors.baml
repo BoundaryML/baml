@@ -4,12 +4,6 @@ class CompilationError {
     diagnostics: root.Diagnostic[],
 }
 
-/// Runtime evaluation failed after successful construction/compilation.
-class EvaluationError {
-    message: string,
-    cause: unknown,
-}
-
 /// A lookup by name found nothing: a `get_*` lookup on a `reflect.Package`
 /// (`get_class`, `get_enum`, `get_interface`, `get_function`) or on a value
 /// (`AnyClass.get`, `AnyClass.get_field`). `message` names what was missing
@@ -32,16 +26,11 @@ class TypeMismatch {
 }
 
 /// A reflection call got an argument it cannot accept: `Enum.get_value` given
-/// a value that is not an enum value, or a `reflect.Package` or
-/// `reflect.Session` that holds no package.
+/// a value that is not an enum value, or a `reflect.Package` that holds no
+/// package.
 ///
 /// The `reflect` counterpart of `baml.errors.InvalidArgument`, with the same
 /// shape: `reflect` does not depend on `baml`, so it cannot name that class.
 class InvalidArgument {
-    message: string,
-}
-
-/// A session rejected concurrent use.
-class SessionBusy {
     message: string,
 }

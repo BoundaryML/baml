@@ -2,7 +2,7 @@ use baml_base::Name;
 use borsh::{BorshDeserialize, BorshSerialize};
 
 use super::{BodyKey, FnPath, ImplBodyKey, InterfaceBound, ItemPath};
-use crate::{Bytecode, HeapPtr, SysOp, TyTemplate, Value};
+use crate::{AtomicValueSlot, Bytecode, HeapPtr, SysOp, TyTemplate, Value};
 
 /// Function type.
 ///
@@ -49,8 +49,10 @@ pub enum FunctionKind {
     /// # Safety
     ///
     /// The pointer must be cast from a valid `NativeFunction` and only
-    /// cast back to that same type when calling.
-    Native(*const ()),
+    /// cast back to that same type when calling. The second is the
+    /// builtin's thread-local twin, if it has one: the same glue reading its
+    /// receiver without the container lock, which `CallLocal` selects.
+    Native(*const (), Option<*const ()>),
 }
 
 // SAFETY: FunctionKind contains a raw pointer (*const ()) that points to
@@ -75,7 +77,7 @@ impl BorshSerialize for FunctionKind {
         let wire = match self {
             Self::Bytecode => FunctionKindWire::Bytecode,
             Self::SysOp(op) => FunctionKindWire::SysOp(*op),
-            Self::NativeUnresolved | Self::Native(_) => FunctionKindWire::NativeUnresolved,
+            Self::NativeUnresolved | Self::Native(..) => FunctionKindWire::NativeUnresolved,
         };
         wire.serialize(writer)
     }
@@ -132,7 +134,7 @@ impl FunctionOrigin {
 /// body its parent and ordinal, an initializer its role — and the package it
 /// belongs to is [`Function::owner`], so a name is always rendered from a
 /// viewpoint (today, lossily, the owner's display label), never stored.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum FunctionIdentity {
     /// A declared free function or class-inherent method.
     Declared(FnPath),
@@ -155,11 +157,11 @@ pub enum FunctionIdentity {
     /// A package's `$init`: runs its top-level `let` initializers in
     /// dependency order.
     Init,
-    /// The helper that evaluates a package's `ordinal`-th top-level `let`
-    /// initializer, which `$init` calls before storing the result.
-    InitLet(u32),
-    /// A package's `$init_test` chainer.
-    InitTest,
+    /// The helper that evaluates the initializer of the package's top-level
+    /// `let` at this path (a global variable, a client, ...), which `$init`
+    /// calls before storing the result. It is identified by its binding, so a
+    /// trace through a failing initializer names the global.
+    InitLet(ItemPath),
     /// A trampoline the VM synthesizes at run time to enter a callee from the
     /// host; `callee` is the callee's rendered name, display only. Never in
     /// an executable: `Program::validate` refuses one.
@@ -167,7 +169,7 @@ pub enum FunctionIdentity {
 }
 
 /// What a synthetic function was lowered from.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum SyntheticKind {
     /// A lambda expression.
     Lambda,
@@ -178,7 +180,7 @@ pub enum SyntheticKind {
 /// Where a synthetic function was lowered: a function (declared, body, or
 /// itself synthetic), or a top-level `let` initializer, which is lowered as a
 /// body and only ever OWNS synthetic functions.
-#[derive(Clone, Debug, PartialEq, Eq, BorshSerialize, BorshDeserialize)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash, BorshSerialize, BorshDeserialize)]
 pub enum SyntheticParent {
     Function(FunctionIdentity),
     Let(ItemPath),
@@ -205,11 +207,7 @@ impl FunctionIdentity {
             Self::Declared(FnPath::Method { name, .. }) => Some(name),
             Self::InterfaceBody(BodyKey::Default { method, .. }) => Some(method),
             Self::InterfaceBody(BodyKey::ImplMethod(body)) => Some(&body.method),
-            Self::Synthetic { .. }
-            | Self::Init
-            | Self::InitLet(_)
-            | Self::InitTest
-            | Self::Entry(_) => None,
+            Self::Synthetic { .. } | Self::Init | Self::InitLet(_) | Self::Entry(_) => None,
         }
     }
 
@@ -234,7 +232,6 @@ impl FunctionIdentity {
             | Self::Synthetic { .. }
             | Self::Init
             | Self::InitLet(_)
-            | Self::InitTest
             | Self::Entry(_) => &[],
         }
     }
@@ -243,7 +240,10 @@ impl FunctionIdentity {
     /// package and namespace segments: `f` for a free function, `Class.m` for
     /// a method, `Interface.m` for a default body, `<(target as iface)>.m`
     /// for a provided one, `<lambda(parent, i)>` for a closure body (its
-    /// parent by ITS tail), and the role name of an initializer or entry.
+    /// parent by ITS tail). An initializer or entry has no package or
+    /// namespace segments, so its tail is its whole name: its role, which for
+    /// a `let` initializer's helper includes the global it initializes, in
+    /// full (`$init_let.user.ns.X`).
     /// The ONE spelling of a function's tail: [`Function::name`] prefixes it,
     /// and a nested synthetic names its parent by it, so the two cannot drift.
     /// `label` is the owning package's display label; an impl-provided body
@@ -275,8 +275,7 @@ impl FunctionIdentity {
                 format!("<{kind}({parent}, {ordinal})>")
             }
             Self::Init => "$init".to_string(),
-            Self::InitLet(ordinal) => format!("$init_let_{ordinal}"),
-            Self::InitTest => "$init_test".to_string(),
+            Self::InitLet(path) => crate::init_let_helper_name(&path.render_under(label)),
             Self::Entry(callee) => format!("$entry::{callee}"),
         }
     }
@@ -300,7 +299,7 @@ impl FunctionIdentity {
                 segments.join(".")
             }
             Self::Synthetic { .. } => format!(".{}", self.tail(label)),
-            Self::Init | Self::InitLet(_) | Self::InitTest | Self::Entry(_) => self.tail(label),
+            Self::Init | Self::InitLet(_) | Self::Entry(_) => self.tail(label),
         }
     }
 }
@@ -359,6 +358,50 @@ fn impl_body_tail(body: &ImplBodyKey, label: Option<&Name>) -> String {
     )
 }
 
+/// The implementation a hot swap installed for a function: the callable a call
+/// of the function enters instead of its own body, if any (BEP-087).
+///
+/// Interior mutability because functions are reached through `&'static`
+/// references. Written only while every VM is parked, by an install or by the
+/// collector forwarding the replacement, so the heap permit hand-off orders
+/// each write before any later read and a relaxed load is enough. `BexHeap`
+/// keeps the matching table that makes an occupied redirect a GC root.
+pub struct HotswapRedirect(AtomicValueSlot);
+
+impl HotswapRedirect {
+    /// The installed replacement, or `None` for the function's own body.
+    #[inline]
+    #[must_use]
+    pub fn get(&self) -> Option<HeapPtr> {
+        self.0.load_relaxed().as_object_ptr()
+    }
+
+    /// Install `replacement`. The caller must hold every heap permit.
+    pub fn set(&self, replacement: Option<HeapPtr>) {
+        self.0
+            .store_relaxed(replacement.map_or(Value::NULL, Value::object));
+    }
+}
+
+impl Default for HotswapRedirect {
+    fn default() -> Self {
+        Self(AtomicValueSlot::new(Value::NULL))
+    }
+}
+
+/// A copy of a function is not the function a swap targeted, so it starts empty.
+impl Clone for HotswapRedirect {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl std::fmt::Debug for HotswapRedirect {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "HotswapRedirect({:?})", self.get())
+    }
+}
+
 /// Represents any Baml function.
 #[derive(Clone, Debug, BorshSerialize, BorshDeserialize)]
 pub struct Function {
@@ -410,6 +453,10 @@ pub struct Function {
     /// may publish a newer policy while calls are in flight.
     #[borsh(skip)]
     pub telemetry_policy_id: btel_types::TelemetryPolicyId,
+
+    /// The hot swap installed for this function, if any. Runtime-only.
+    #[borsh(skip)]
+    pub hotswap_redirect: HotswapRedirect,
 
     /// Local variable names indexed by slot number.
     ///
@@ -486,7 +533,7 @@ pub struct Function {
     /// Provenance of this function in the compiler/runtime pipeline.
     pub origin: FunctionOrigin,
 
-    /// Native-dispatch key for `$rust_function` bodies (stdlib-only): the key
+    /// Native-dispatch key for `rust function` bodies (stdlib-only): the key
     /// `attach_builtins` resolves through each package's generated
     /// `get_native_fn` table. `None` for every bytecode/sys-op function.
     ///
@@ -514,6 +561,22 @@ pub struct Function {
 }
 
 impl Function {
+    /// The stack slots entering a bytecode frame of this function reserves
+    /// past its arguments: its locals, then its operand bound
+    /// ([`crate::bytecode::CompactCode::max_stack`]), so the dispatch loop's
+    /// pushes inside the frame need no capacity check. Code whose operand
+    /// stack was never verified, or never lowered, carries a bound no stack
+    /// can hold, so entering it fails with a stack overflow.
+    #[must_use]
+    pub fn frame_reserve(&self) -> usize {
+        self.bytecode
+            .compact
+            .as_ref()
+            .map_or(crate::stack_effect::UNVERIFIED_MAX_STACK, |code| {
+                code.frame_slots
+            })
+    }
+
     /// The function's rendered name: [`FunctionIdentity::render`] under its
     /// owner package's display label (lossy display, as a class's
     /// [`name`](super::Class::name) is), or the identity alone when it has no
@@ -522,6 +585,18 @@ impl Function {
     pub fn name(&self) -> String {
         self.identity
             .render(super::owner::package_label(self.owner).as_ref())
+    }
+
+    /// The name a function inlined into this one displays as: what its own
+    /// [`Self::name`] renders.
+    #[must_use]
+    pub fn inlined_name(&self, inlined: &crate::bytecode::InlineFrame) -> String {
+        match &inlined.package {
+            Some(label) => inlined.function.render(Some(label)),
+            None => inlined
+                .function
+                .render(super::owner::package_label(self.owner).as_ref()),
+        }
     }
 
     /// The name the function was declared with; see
@@ -561,6 +636,9 @@ pub struct Closure {
     /// closure is invoked, so that `LoadType(TypeArgRef(N))` inside the
     /// closure body resolves correctly.
     pub captured_type_args: Box<[crate::RealizedTy]>,
+    /// Lazy GC-stable 64-bit identity ID used for universal closure hashing.
+    #[borsh(skip)]
+    pub identity_id: crate::IdentityId,
 }
 
 /// A method bound to a specific receiver instance.
@@ -639,14 +717,13 @@ pub struct HostClosure {
     /// can validate the host's returned value against the BAML signature.
     pub ret_ty: Box<crate::RealizedTy>,
     /// The declared error/throws contract of the host-callable (`E` in
-    /// `call_host_value<T, E>`), threaded through
+    /// `_call_host_value<T, E>`), threaded through
     /// `SysOp::BamlHostCallHostValue` as `type_arg_1`. A host throw is
-    /// checked against this contract. The FFI entry boundary (see
-    /// `bex_engine::conversion`'s `HostValue` arm) normalizes an
-    /// unbounded/undeclared generic throws to `RuntimeTy::Unknown`, which
-    /// accepts any thrown value — the "unknown" fallback. Concrete throws
-    /// (e.g. `throws ParseError`) pass through unchanged so the contract
-    /// check can reject off-type throws as `HostContractViolation`.
+    /// checked against this contract. The host states the callable's function
+    /// type when it passes it; a callback whose declared type leaves the error
+    /// open is stated with `throws unknown`, which accepts any thrown value.
+    /// Concrete throws (e.g. `throws ParseError`) are checked, so an off-type
+    /// throw is a `HostContractViolation`.
     pub throws_ty: Box<crate::RealizedTy>,
     /// Number of value arguments the host callable expects.
     ///
@@ -779,7 +856,6 @@ impl Function {
             | FunctionIdentity::Synthetic { .. }
             | FunctionIdentity::Init
             | FunctionIdentity::InitLet(_)
-            | FunctionIdentity::InitTest
             | FunctionIdentity::Entry(_) => None,
         };
         let (parent_function, lambda_path) = match &self.identity {
@@ -814,6 +890,9 @@ impl Function {
             lambda_path,
             definition_key: Some(btel_types::DefinitionKey(format!("function:{fqn}"))),
             package_name,
+            compilation_unit_hash: super::owner::package_compilation_unit_hash(self.owner)
+                .map(|hash| hash.0),
+            build_id: super::owner::package_build_id(self.owner),
             namespace,
             argument_layout: self.telemetry_argument_layout(),
             source_map: self.telemetry_source_map(),
@@ -854,7 +933,7 @@ impl From<crate::FunctionKind> for btel_types::RuntimeFunctionKind {
             crate::FunctionKind::Bytecode => Self::Bytecode,
             crate::FunctionKind::SysOp(op) => Self::SysOp(format!("{op:?}")),
             crate::FunctionKind::NativeUnresolved => Self::NativeUnresolved,
-            crate::FunctionKind::Native(_) => Self::Native,
+            crate::FunctionKind::Native(..) => Self::Native,
         }
     }
 }

@@ -1,55 +1,55 @@
-/// A 63-bit signed integer, from `-2^62` (`-4_611_686_018_427_387_904`) to
-/// `2^62 - 1` (`4_611_686_018_427_387_903`).
+/// A 64-bit signed integer, from `-2^63` (`-9_223_372_036_854_775_808`) to
+/// `2^63 - 1` (`9_223_372_036_854_775_807`).
 ///
-/// The runtime reserves one bit of a 64-bit machine word for its pointer/value
-/// tag, so the usable width is 63 bits rather than 64. Unlike Python's `int`,
-/// an `int` does not grow to fit; use `bigint` for arbitrary precision.
+/// Unlike Python's `int`, an `int` does not grow to fit; use `bigint` for
+/// arbitrary precision.
 ///
 /// Literals may be decimal (`42`), hex (`0xFF`), octal (`0o755`), or binary
 /// (`0b1010`), with `_` digit separators allowed (`1_000_000`).
 ///
 /// Bit operations such as `leading_zeros` and `count_ones` read `self` as a
-/// 64-bit two's-complement word. The value is stored sign-extended, so those
-/// counts include the high sign/tag bits: `(1).leading_zeros()` is `63`, not
-/// `62`.
+/// 64-bit two's-complement word: `(1).leading_zeros()` is `63`.
+///
+/// Arithmetic wraps (two's complement), as 64-bit integers do in most
+/// languages: `int.max_value() + 1` is `int.min_value()`, and both
+/// `-int.min_value()` and `int.min_value() / -1` are `int.min_value()`.
+/// `int.min_value() % -1` is `0`.
+///
+/// `<<` discards whatever is shifted past the 64-bit width: `1 << 63` is
+/// `int.min_value()` (bit 63 is the sign bit) and `1 << 64` is `0`. A `>>`
+/// count of 64 or more saturates to the sign, giving `0` for a non-negative
+/// `self` and `-1` for a negative one.
 ///
 /// # Panics
 ///
-/// Arithmetic panics rather than wrapping. These panics are catchable, but are
-/// not declared in `throws` clauses.
+/// These panics are catchable, but are not declared in `throws` clauses.
 ///
-/// - `baml.panics.IntegerOverflow` if `+`, `-`, `*`, `/`, or unary `-` leaves
-///   the `int` range.
 /// - `baml.panics.DivisionByZero` if the right operand of `/` or `%` is zero.
 /// - `baml.panics.NegativeBitShift` if the count given to `<<` or `>>` is
 ///   negative.
-///
-/// `<<` is the exception to the overflow rule: it truncates, discarding
-/// whatever is shifted past the 63-bit width. `1 << 62` is `int.min_value()`
-/// (bit 62 is the sign bit) and `1 << 63` is `0`. `>>` cannot overflow either;
-/// a count of 63 or more saturates to the sign, giving `0` for a non-negative
-/// `self` and `-1` for a negative one.
 
 class Int {
     // ─── Magnitude ────────────────────────────────────────────────────────────
 
     /// Returns the absolute value of `self`.
     ///
-    /// # Panics
-    ///
-    /// - `baml.panics.IntegerOverflow` for `int.min_value()`, whose absolute
-    ///   value `2^62` is one past `int.max_value()`.
+    /// The absolute value of `int.min_value()`, `2^63`, is one past
+    /// `int.max_value()`, so it wraps to `int.min_value()` itself, as in most
+    /// languages with 64-bit integers.
     ///
     /// # Examples
     ///
     /// ```baml
     /// (-7).abs()             // 7
     /// (3).abs()              // 3
-    /// int.min_value().abs()  // panics
+    /// int.min_value().abs()  // int.min_value()
     /// ```
-    //baml:fallible
     function abs(self) -> int throws never {
-        $rust_function
+        if (self < 0) {
+            -self
+        } else {
+            self
+        }
     }
 
     // `min` / `max` / `clamp` are NOT declared here. They come from
@@ -80,10 +80,28 @@ class Int {
     /// (-1).isqrt()   // throws
     /// ```
     function isqrt(self) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        if (self < 0) {
+            throw root.errors.InvalidArgument {
+                message: `int.isqrt: negative input (${self}) has no integer square root`,
+            };
+        }
+        if (self == 0) {
+            return 0;
+        }
+        // Start from a power of two strictly >= sqrt(self), so Newton's
+        // iteration descends monotonically and never overflows `i64`.
+        let shift = (65 - self.leading_zeros()) / 2;
+        let x = 1 << shift;
+        while (true) {
+            let y = (x + self / x) / 2;
+            if (y >= x) {
+                return x;
+            }
+            x = y;
+        }
     }
 
-    /// Returns `self ** exp`, saturating instead of panicking on overflow:
+    /// Returns `self ** exp`, saturating instead of wrapping on overflow:
     /// `int.max_value()` for positive overflow, `int.min_value()` for negative.
     ///
     /// `0 ** 0` is `1`, by convention. A negative `exp` gives `0`, because the
@@ -102,7 +120,47 @@ class Int {
     /// (10).pow(100)    // saturates to int.max_value()
     /// ```
     function pow(self, exp: int) -> int throws never {
-        $rust_function
+        if (exp < 0) {
+            return 0;
+        }
+        if (exp == 0 || self == 1) {
+            return 1;
+        }
+        if (self == 0) {
+            return 0;
+        }
+        if (self == -1) {
+            return if ((exp & 1) == 0) { 1 } else { -1 };
+        }
+        let saturated = if (self > 0 || (exp & 1) == 0) {
+            int.max_value()
+        } else {
+            int.min_value()
+        };
+        if (exp >= 64) {
+            return saturated;
+        }
+        let acc = 1;
+        let base = self;
+        let e = exp;
+        while (e > 0) {
+            if ((e & 1) == 1) {
+                let next = acc * base;
+                if ((acc == -1 && base == int.min_value()) || next / acc != base) {
+                    return saturated;
+                }
+                acc = next;
+            }
+            e = e >> 1;
+            if (e > 0) {
+                let next_base = base * base;
+                if (next_base / base != base) {
+                    return saturated;
+                }
+                base = next_base;
+            }
+        }
+        acc
     }
 
     /// Returns the largest `n` such that `base ** n <= self`: the logarithm of
@@ -122,16 +180,33 @@ class Int {
     /// (10).ilog(1)      // throws
     /// ```
     function ilog(self, base: int) -> int throws root.errors.InvalidArgument {
-        $rust_function
+        if (self <= 0) {
+            throw root.errors.InvalidArgument {
+                message: `int.ilog: undefined for non-positive input (self = ${self})`,
+            };
+        }
+        if (base < 2) {
+            throw root.errors.InvalidArgument {
+                message: `int.ilog: base must be >= 2, got ${base}`,
+            };
+        }
+        if (base == 2) {
+            return 63 - self.leading_zeros();
+        }
+        let n = self;
+        let count = 0;
+        while (n >= base) {
+            n = n / base;
+            count += 1;
+        }
+        count
     }
 
     // ─── Bit operations ───────────────────────────────────────────────────────
     //
-    // All bit operations interpret `int` as a 64-bit two's-complement value:
-    // although `int`'s value range is 63-bit, it is stored sign-extended in a
-    // 64-bit machine word, and these operations expose all 64 bits of that word
-    // (e.g. `count_zeros` of a small positive value counts the high tag/sign
-    // bits too).
+    // All bit operations interpret `int` as a 64-bit two's-complement value
+    // (e.g. `count_zeros` of a small positive value counts the high sign bits
+    // too).
 
     /// Returns the number of leading zero bits.
     ///
@@ -142,8 +217,14 @@ class Int {
     /// (1).leading_zeros()  // 63
     /// (-1).leading_zeros() // 0   (all ones)
     /// ```
+    //baml:trust_me_bro
     function leading_zeros(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = int_clz copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns the number of leading one bits.
@@ -155,7 +236,7 @@ class Int {
     /// (-1).leading_ones()  // 64
     /// ```
     function leading_ones(self) -> int throws never {
-        $rust_function
+        (-1 ^ self).leading_zeros()
     }
 
     /// Returns the number of trailing zero bits.
@@ -167,8 +248,14 @@ class Int {
     /// (8).trailing_zeros()  // 3   (binary 1000)
     /// (1).trailing_zeros()  // 0
     /// ```
+    //baml:trust_me_bro
     function trailing_zeros(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = int_ctz copy _1;
+                return;
+            }
+        `
     }
 
     /// Returns the number of trailing one bits.
@@ -181,7 +268,7 @@ class Int {
     /// (-1).trailing_ones()  // 64
     /// ```
     function trailing_ones(self) -> int throws never {
-        $rust_function
+        (-1 ^ self).trailing_zeros()
     }
 
     /// Returns the total number of zero bits.
@@ -193,7 +280,7 @@ class Int {
     /// (-1).count_zeros()  // 0
     /// ```
     function count_zeros(self) -> int throws never {
-        $rust_function
+        64 - self.count_ones()
     }
 
     /// Returns the total number of one bits, also known as the population
@@ -206,8 +293,14 @@ class Int {
     /// (7).count_ones()   // 3
     /// (-1).count_ones()  // 64
     /// ```
+    //baml:trust_me_bro
     function count_ones(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = int_popcnt copy _1;
+                return;
+            }
+        `
     }
 
     // ─── Parsing ──────────────────────────────────────────────────────────────
@@ -216,7 +309,7 @@ class Int {
     ///
     /// Accepts an optional leading `+` or `-` followed by one or more ASCII
     /// digits, and nothing else: no surrounding whitespace, no underscores, no
-    /// other numeric formats. The value must fit the 63-bit `int` range.
+    /// other numeric formats. The value must fit the 64-bit `int` range.
     ///
     /// # Throws
     ///
@@ -234,9 +327,7 @@ class Int {
     /// int.parse(" 5 ")      // throws — whitespace; trim first
     /// int.parse("99999999999999999999")  // throws — out of range
     /// ```
-    function parse(text: string) -> int throws root.errors.ParseError {
-        $rust_function
-    }
+    rust "std_core" function parse(text: string) -> int throws root.errors.ParseError
 
     /// Returns a uniformly distributed random integer in the half-open range
     /// `[lower, upper)`, drawn from `rng`.
@@ -271,36 +362,39 @@ class Int {
     ) -> int throws root.errors.InvalidArgument {
         if (lower >= upper) {
             throw root.errors.InvalidArgument {
-                message: `int.random: lower (${lower}) must be less than upper (${upper})`
+                message: `int.random: lower (${lower}) must be less than upper (${upper})`,
             };
         }
-        // Rust maps each draw; BAML owns retries because it can call `rng` again.
-        let r = int._random_in_range(rng.random_int(), lower, upper);
-        while (r == upper) {
-            r = int._random_in_range(rng.random_int(), lower, upper);
+        // Draws span all 2^64 ints; reject the remainder above the largest
+        // multiple of `range` so every value in `[lower, upper)` is uniform.
+        let span = 1n << 64n;
+        let lower_big = 0n + lower;
+        let range = 0n + upper - lower_big;
+        let zone = span / range * range;
+        let min_big = 0n + int.min_value();
+        while (true) {
+            let u = 0n + rng.random_int() - min_big;
+            if (u < zone) {
+                let value = lower_big + (u % range);
+                return value.to_int() catch (_) {
+                    root.errors.InvalidArgument => lower,
+                };
+            }
         }
-        r
-    }
-
-    /// (internal) Maps one full-range draw onto `[lower, upper)`, returning
-    /// `upper` when the draw must be rejected.
-    function _random_in_range(draw: int, lower: int, upper: int) -> int throws never {
-        $rust_function
     }
 
     // ─── Constants (as zero-arg static methods) ───────────────────────────────
 
-    /// Returns the largest representable `int`, `2^62 - 1`
-    /// (`4_611_686_018_427_387_903`).
+    /// Returns the largest representable `int`, `2^63 - 1`
+    /// (`9_223_372_036_854_775_807`).
     function max_value() -> int throws never {
-        4611686018427387903
+        9223372036854775807
     }
 
-    /// Returns the smallest representable `int`, `-2^62`
-    /// (`-4_611_686_018_427_387_904`). `int.min_value().abs()` panics.
+    /// Returns the smallest representable `int`, `-2^63`
+    /// (`-9_223_372_036_854_775_808`). `int.min_value().abs()` wraps to
+    /// `int.min_value()`.
     function min_value() -> int throws never {
-        // Written as `-MAX - 1` to avoid the literal parser; same trick as the
-        // old i64::MIN definition.
-        -4611686018427387903 - 1
+        -9223372036854775808
     }
 }

@@ -37,7 +37,10 @@ use std::{
 
 use baml_base::SourceFile;
 use baml_compiler2_hir::item_data::{file_functions, function_source_map};
-use baml_compiler2_mir::{OptLevel, lower_function, pretty::display_function};
+use baml_compiler2_mir::{
+    BcuResolver, InlineCallee, OptLevel, func_id_for_function, lower_package,
+    pretty::display_function,
+};
 use baml_db::ProjectDatabase;
 use bex_vm::debug::{BytecodeFormat, display_program};
 use bex_vm_types::Function;
@@ -172,6 +175,11 @@ fn validate_snapshot_policy(files: &[(String, String)]) {
 /// MIR for selected functions in source order. Everything else is still
 /// lowered by full-corpus bytecode emission, but does not get a textual dump.
 fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], out: &mut String) {
+    let root = file.source_root(db);
+    let module = lower_package(db, root, OptLevel::Two)
+        .as_ref()
+        .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
+    let resolver = BcuResolver::new(db, root, module).expect("resolver binds");
     let mut functions = file_functions(db, file).to_vec();
     functions.sort_by_key(|loc| function_source_map(db, *loc).span.start());
     let mut found = std::collections::BTreeSet::new();
@@ -180,10 +188,19 @@ fn render_selected_mir(db: &ProjectDatabase, file: SourceFile, names: &[&str], o
         let name = &file.text(db)[name_span];
         if names.contains(&name) {
             found.insert(name.to_owned());
-            let mir = lower_function(db, func_loc, OptLevel::Two)
-                .as_ref()
-                .unwrap_or_else(|error| panic!("MIR lowering failed: {error}"));
-            writeln!(out, "{}", display_function(db, mir)).unwrap();
+            let func_id = func_id_for_function(db, root, func_loc)
+                .unwrap_or_else(|| panic!("MIR snapshot function {name} has no FuncId"));
+            let mir = &module
+                .funcs
+                .get_local(func_id)
+                .expect("local function exists")
+                .body;
+            writeln!(
+                out,
+                "{}",
+                display_function(&resolver, &InlineCallee::Func(func_id), mir)
+            )
+            .unwrap();
         }
     }
     for name in names {
@@ -391,7 +408,9 @@ fn corpus_snapshots() {
     // `OptLevel::Two` matches what the deleted per-project codegen tests used
     // (the CLI's level), and O2 lets emit reuse the MIR memos the snapshots
     // above populated.
-    let program = baml_db::compile_program(&db, package, baml_compiler2_emit::OptLevel::Two)
+    let program = baml_db::CheckedWorld::collect(&db, package)
+        .expect("the world checks")
+        .compile(baml_compiler2_emit::OptLevel::Two)
         .expect("bytecode emit should succeed for an error-free corpus");
 
     // Emit mints tag-only type heads (the pointer half exists only once a heap
@@ -428,23 +447,6 @@ fn corpus_snapshots() {
     }
 }
 
-/// Corpus files the formatter is known to reject today. Every entry MUST keep
-/// failing: a file that starts formatting makes the test fail until its entry
-/// is deleted, so this list cannot rot into a silent skip.
-///
-/// All of these are formatter strong-AST gaps for constructs the compiler
-/// accepts and compiles fine:
-// BUG: the formatter's strong-AST builder rejects array rest-binding patterns
-// (`if let [let a, ..let r] = xs`): "An element ... was a node when it should
-// have been a token".
-// BUG: the formatter's strong-AST builder rejects the `~` bitwise-not operator
-// ("Expected token/node unary operator, but found TILDE").
-const KNOWN_FORMATTER_REJECTS: &[&str] = &[
-    "ns_array_rest_binding/array_rest_binding.baml",
-    "ns_operators/operators.baml",
-    "ns_truthiness/truthiness.baml",
-];
-
 /// Formatter coverage for the corpus: selected files get an output snapshot;
 /// every corpus file must format successfully and idempotently.
 #[test]
@@ -457,25 +459,18 @@ fn corpus_formatter() {
     let mut violations: Vec<String> = Vec::new();
 
     for (rel, content) in &files {
-        let known_reject = KNOWN_FORMATTER_REJECTS.contains(&rel.as_str());
         let first = match baml_fmt::format(content, &options) {
-            Ok(_) if known_reject => {
-                violations.push(format!(
-                    "formatter unexpectedly succeeded on {rel}; \
-                     remove it from KNOWN_FORMATTER_REJECTS"
-                ));
-                continue;
-            }
             Ok(formatted) => formatted,
-            Err(_) if known_reject => continue,
             Err(e) => {
                 let rendered = match e {
                     baml_fmt::FormatterError::ParseErrors(e) => {
                         format!("=== PARSER ERROR ===\n{e:?}")
                     }
-                    baml_fmt::FormatterError::StrongAstError(e) => {
-                        let e = e.print_with_file_context(rel, content);
-                        format!("=== STRONG AST ERROR ===\n{e}")
+                    baml_fmt::FormatterError::Incomplete(e) => {
+                        format!("=== PARSER BUG ===\n{e:?}")
+                    }
+                    baml_fmt::FormatterError::Violation(e) => {
+                        format!("=== FORMATTER BUG ===\n{e}")
                     }
                 };
                 violations.push(format!("formatter rejected corpus file {rel}:\n{rendered}"));

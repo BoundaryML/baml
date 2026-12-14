@@ -7,8 +7,8 @@
 //! empty is still a `Speaker[]`, never a `never[]` or an `unknown[]`.
 
 use crate::sap_model::{
-    ArrayTy, ClassTy, EnumTy, EnumVariantTy, MapTy, MediaTy, NamedTy, ParseTy, StreamStateTy, Ty,
-    TyResolvedRef, UnionTy,
+    ArrayTy, ClassTy, EnumTy, EnumVariantTy, MapTy, NamedTy, ParseTy, ShapedTy, StreamStateTy,
+    TupleTy, Ty, TyResolvedRef, UnionTy,
 };
 
 // ============================================================================
@@ -35,7 +35,8 @@ impl ToBamlTy for TyResolvedRef<'_, NamedTy> {
             TyResolvedRef::String(_) => ParseTy::String,
             TyResolvedRef::Bool(_) => ParseTy::Bool,
             TyResolvedRef::Null(_) => ParseTy::Null,
-            TyResolvedRef::Media(media) => ParseTy::Media(media.to_baml_media_kind()),
+            // A media target is refused: no parse builds a value of it.
+            TyResolvedRef::Media(_) => ParseTy::Never,
             TyResolvedRef::LiteralInt(v) => {
                 ParseTy::Literal(baml_type::Literal::Int(v.0), baml_type::Freshness::Regular)
             }
@@ -51,12 +52,14 @@ impl ToBamlTy for TyResolvedRef<'_, NamedTy> {
                 ParseTy::Literal(baml_type::Literal::Bool(v.0), baml_type::Freshness::Regular)
             }
             TyResolvedRef::Array(a) => a.to_baml_ty(),
+            TyResolvedRef::Tuple(t) => t.to_baml_ty(),
             TyResolvedRef::Map(m) => m.to_baml_ty(),
             TyResolvedRef::Class(c) => c.to_baml_ty(),
             TyResolvedRef::Enum(e) => e.to_baml_ty(),
             TyResolvedRef::EnumVariant(ev) => ev.to_baml_ty(),
             TyResolvedRef::Union(u) => u.to_baml_ty(),
             TyResolvedRef::StreamState(s) => s.to_baml_ty(),
+            TyResolvedRef::Shaped(s) => s.to_baml_ty(),
         }
     }
 }
@@ -77,6 +80,12 @@ impl ToBamlTy for Ty<'_, NamedTy> {
 impl ToBamlTy for ArrayTy<'_, NamedTy> {
     fn to_baml_ty(&self) -> ParseTy {
         ParseTy::List(Box::new(self.ty.to_baml_ty()))
+    }
+}
+
+impl ToBamlTy for TupleTy<'_, NamedTy> {
+    fn to_baml_ty(&self) -> ParseTy {
+        ParseTy::Tuple(self.items.iter().map(ToBamlTy::to_baml_ty).collect())
     }
 }
 
@@ -101,11 +110,21 @@ impl ToBamlTy for EnumTy<'_, NamedTy> {
     }
 }
 
+impl ToBamlTy for ShapedTy<'_, NamedTy> {
+    /// The declared type, not its shape: the value built is the declared type.
+    fn to_baml_ty(&self) -> ParseTy {
+        self.name.to_ty()
+    }
+}
+
 impl ToBamlTy for EnumVariantTy<'_, NamedTy> {
     /// The variant's own type, `Color.Red`: a narrower type than its enum.
     fn to_baml_ty(&self) -> ParseTy {
         ParseTy::EnumVariant(
-            self.name.decl().clone(),
+            self.name
+                .decl()
+                .unwrap_or_else(|| unreachable!("an enum variant's enum is named"))
+                .clone(),
             baml_type::Name::new(self.value.name.as_ref()),
         )
     }
@@ -121,16 +140,5 @@ impl ToBamlTy for StreamStateTy<'_, NamedTy> {
     /// `StreamState` is a value-level concept; at the type level we return the inner type.
     fn to_baml_ty(&self) -> ParseTy {
         self.value.to_baml_ty()
-    }
-}
-
-impl MediaTy {
-    fn to_baml_media_kind(self) -> baml_type::MediaKind {
-        match self {
-            MediaTy::Image => baml_type::MediaKind::Image,
-            MediaTy::Audio => baml_type::MediaKind::Audio,
-            MediaTy::Pdf => baml_type::MediaKind::Pdf,
-            MediaTy::Video => baml_type::MediaKind::Video,
-        }
     }
 }

@@ -621,8 +621,10 @@ struct BuildInput {
     /// `None` when the check found errors: emit is not attempted, and the
     /// diagnostics are the explanation the UI shows.
     program: Option<Box<bex_vm_types::Program>>,
-    /// Emit failed on a clean check — a compiler defect worth surfacing as a
-    /// project-level failure rather than silently leaving a stale engine.
+    /// The root's own files checked clean but no program was built: a
+    /// dependency's error refused the world, or emit failed (a compiler
+    /// defect). Either is surfaced as a project-level failure rather than
+    /// silently leaving a stale engine.
     emit_error: Option<String>,
 }
 
@@ -805,12 +807,13 @@ impl PlaygroundSeam {
             if check.has_errors {
                 return Some(input);
             }
-            // The check above is a full sweep of the root, so
-            // `get_bytecode`'s own error gate would re-derive exactly what
-            // `has_errors` just proved — skip it.
-            match snap.db().get_bytecode_unchecked(check.package) {
+            // The check above swept the root's own files; `get_bytecode`
+            // checks the whole world (the root and its dependencies) before
+            // it emits, so a dependency's error comes back as a refusal here
+            // rather than a panic at the runtime boundary.
+            match snap.db().get_bytecode(check.package) {
                 Ok(program) => input.program = Some(Box::new(program)),
-                Err(error) => input.emit_error = Some(error.to_string()),
+                Err(error) => input.emit_error = Some(error.describe(snap.db())),
             }
             Some(input)
         })
@@ -866,7 +869,17 @@ impl PlaygroundSeam {
         let engine = Arc::clone(&ticket.engine);
         let cancel = ticket.cancel.clone();
 
-        let registry = match engine.collect_tests(call_id, cancel.clone()).await {
+        let registry = match engine
+            .call_function_bound_args(
+                "testing.registry",
+                vec![bex_engine::BexCallArg::OmittedDefault],
+                bex_project::FunctionCallContextBuilder::new(call_id)
+                    .with_cancel_token(cancel.clone())
+                    .build(),
+                false, // a handle to the live registry, not a deep copy
+            )
+            .await
+        {
             Ok(registry) => registry,
             Err(error) => {
                 // A stale or cancelled collection emits nothing; a failure for
@@ -880,8 +893,8 @@ impl PlaygroundSeam {
             }
         };
 
-        // Null means the project has no tests (`$init_test` absent), which is
-        // a different state from "not collected yet".
+        // `testing.registry` always answers with a handle; a project with no
+        // tests gets an empty registry.
         let handle = match &registry {
             bex_project::BexExternalValue::Handle(handle) => Some(handle.clone()),
             bex_project::BexExternalValue::Null => None,

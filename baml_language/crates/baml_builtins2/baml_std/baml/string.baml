@@ -48,14 +48,19 @@ class String {
     /// "😀".length()     // 1
     /// "".length()       // 0
     /// ```
-    /// baml:$trace=trace.hidden
+    //baml:trust_me_bro
     function length(self) -> int throws never {
-        self.char_count()
+        `
+            bb0: {
+                _0 = heap.string_len(copy _1);
+                return;
+            }
+        `
     }
 
     /// Alias for `length()`.
     function char_count(self) -> int throws never {
-        $rust_function
+        self.length()
     }
 
     /// Returns true if the string has no characters.
@@ -84,8 +89,14 @@ class String {
     /// "héllo".byte_length()  // 6
     /// "😀".byte_length()     // 4
     /// ```
+    //baml:trust_me_bro
     function byte_length(self) -> int throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.string_byte_len(copy _1);
+                return;
+            }
+        `
     }
 
     /// Returns the lowercase equivalent of this string.
@@ -103,9 +114,7 @@ class String {
     /// "HELLO WORLD".to_lower_case()  // "hello world"
     /// "ὈΔΥΣΣΕΎΣ".to_lower_case()     // "ὀδυσσεύς" (final Σ lowercases to ς, not σ)
     /// ```
-    function to_lower_case(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function to_lower_case(self) -> string throws never
 
     /// Returns the uppercase equivalent of this string.
     ///
@@ -122,9 +131,7 @@ class String {
     /// "hello".to_upper_case()   // "HELLO"
     /// "tschüß".to_upper_case()  // "TSCHÜSS" (ß expands to SS)
     /// ```
-    function to_upper_case(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function to_upper_case(self) -> string throws never
 
     /// Returns the string with leading and trailing whitespace removed.
     ///
@@ -141,9 +148,7 @@ class String {
     /// "\n\thi\n".trim()  // "hi"
     /// "hi".trim()        // "hi"
     /// ```
-    function trim(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function trim(self) -> string throws never
 
     /// Returns the string with leading whitespace removed; trailing whitespace is
     /// kept. Whitespace is defined as in `trim`.
@@ -157,9 +162,7 @@ class String {
     /// "  hi  ".trim_start()  // "hi  "
     /// "\nhi".trim_start()    // "hi"
     /// ```
-    function trim_start(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function trim_start(self) -> string throws never
 
     /// Returns the string with trailing whitespace removed; leading whitespace is
     /// kept. Whitespace is defined as in `trim`.
@@ -173,9 +176,7 @@ class String {
     /// "  hi  ".trim_end()  // "  hi"
     /// "hi\n".trim_end()    // "hi"
     /// ```
-    function trim_end(self) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function trim_end(self) -> string throws never
 
     /// Returns true if `search` occurs anywhere in the string.
     ///
@@ -188,9 +189,7 @@ class String {
     /// "hello".includes("ll")  // true
     /// "hello".includes("world")  // false
     /// ```
-    function includes(self, search: string) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function includes(self, search: string) -> bool throws never
 
     /// Returns true if the string starts with `prefix`.
     ///
@@ -203,9 +202,7 @@ class String {
     /// "hello".starts_with("h")  // true
     /// "hello".starts_with("world")  // false
     /// ```
-    function starts_with(self, prefix: string) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function starts_with(self, prefix: string) -> bool throws never
 
     /// Returns true if the string ends with `suffix`.
     ///
@@ -218,9 +215,7 @@ class String {
     /// "hello".ends_with("o")  // true
     /// "hello".ends_with("world")  // false
     /// ```
-    function ends_with(self, suffix: string) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function ends_with(self, suffix: string) -> bool throws never
 
     /// Splits the string on `delimiter`.
     ///
@@ -238,9 +233,7 @@ class String {
     /// "hello".split("")      // ["h", "e", "l", "l", "o"]
     /// "no match".split(",")  // ["no match"]
     /// ```
-    function split(self, delimiter: string) -> string[] throws never {
-        $rust_function
-    }
+    rust "std_core" function split(self, delimiter: string) -> string[] throws never
 
     /// Returns each Unicode code point as a one-character string.
     ///
@@ -253,8 +246,14 @@ class String {
     /// "é😀".chars()    // ["é", "😀"]
     /// "".chars()       // []
     /// ```
+    //baml:trust_me_bro
     function chars(self) -> string[] throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.string_chars(copy _1);
+                return;
+            }
+        `
     }
 
     /// Splits the string into lines, on either `\n` or `\r\n`.
@@ -275,9 +274,7 @@ class String {
     /// "".lines()           // []
     /// "\n".lines()         // [""]
     /// ```
-    function lines(self) -> string[] throws never {
-        $rust_function
-    }
+    rust "std_core" function lines(self) -> string[] throws never
 
     /// Returns the characters in `[start, end)`.
     ///
@@ -298,8 +295,14 @@ class String {
     /// "😀hello".slice(0, 1)       // "😀"
     /// "😀hello".slice(1, 4)       // "hel"
     /// ```
+    //baml:trust_me_bro
     function slice(self, start: int, end: int) -> string throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.string_slice(copy _1, copy _2, copy _3);
+                return;
+            }
+        `
     }
 
     /// Replaces the first occurrence of `search`.
@@ -322,11 +325,9 @@ class String {
     /// "a.b".replace(baml.regex.new("."), "-")              // "-.b"
     /// "5 cm".replace(baml.regex.new("(\\d+) cm"), "${1}mm") // "5mm"
     /// ```
-    function replace(
-        self,
-        search: string | root.regex.Regex,
-        replacement: string,
-    ) -> string throws never {
+    function replace(self, search: string | root.regex.Regex, replacement: string) -> string
+        throws never
+    {
         root.regex._replace(self._as_string(), search, replacement, false)
     }
 
@@ -347,9 +348,7 @@ class String {
     /// "😀hello".index_of("h")          // 1
     /// "abc".index_of("z")              // null
     /// ```
-    function index_of(self, search: string) -> int? throws never {
-        $rust_function
-    }
+    rust "std_core" function index_of(self, search: string) -> int? throws never
 
     /// Returns the character index at which the last occurrence of `search` starts,
     /// or `null` if it does not occur.
@@ -366,9 +365,7 @@ class String {
     /// "😀hello".last_index_of("h")          // 1
     /// "abc".last_index_of("z")              // null
     /// ```
-    function last_index_of(self, search: string) -> int? throws never {
-        $rust_function
-    }
+    rust "std_core" function last_index_of(self, search: string) -> int? throws never
 
     /// Returns the character at `index` as a one-character string, or `null` if
     /// `index` is out of range.
@@ -390,7 +387,13 @@ class String {
     /// "hi".at(99)     // null
     /// ```
     function at(self, index: int) -> string? throws never {
-        $rust_function
+        let len = self.length();
+        let i = if (index < 0) { len + index } else { index };
+        if (i < 0 || i >= len) {
+            null
+        } else {
+            self.slice(i, i + 1)
+        }
     }
 
     /// Returns the Unicode code point of the character at `index`, as an `int`.
@@ -415,9 +418,7 @@ class String {
     /// "😀hello".code_point_at(1)  // 104 ("h", not a UTF-16 unit)
     /// "hi".code_point_at(99)      // null
     /// ```
-    function code_point_at(self, index: int) -> int? throws never {
-        $rust_function
-    }
+    rust "std_core" function code_point_at(self, index: int) -> int? throws never
 
     /// Returns `self` repeated `count` times. A negative `count` counts as 0.
     ///
@@ -433,7 +434,22 @@ class String {
     /// "hi".repeat(-1)  // ""
     /// ```
     function repeat(self, count: int) -> string throws never {
-        $rust_function
+        if (count <= 0 || self.byte_length() == 0) {
+            return "";
+        }
+        let result = "";
+        let chunk = self._as_string();
+        let remaining = count;
+        while (remaining > 0) {
+            if (remaining % 2 == 1) {
+                result = result + chunk;
+            }
+            remaining = remaining / 2;
+            if (remaining > 0) {
+                chunk = chunk + chunk;
+            }
+        }
+        result
     }
 
     /// Replaces every occurrence of `search`.
@@ -448,11 +464,9 @@ class String {
     /// "a.b.c".replace_all(".", "-")                       // "a-b-c"
     /// "a1b2".replace_all(baml.regex.new("\\d"), "#") // "a#b#"
     /// ```
-    function replace_all(
-        self,
-        search: string | root.regex.Regex,
-        replacement: string,
-    ) -> string throws never {
+    function replace_all(self, search: string | root.regex.Regex, replacement: string) -> string
+        throws never
+    {
         root.regex._replace(self._as_string(), search, replacement, true)
     }
 
@@ -469,19 +483,16 @@ class String {
 
     /// (internal) `replace` restricted to a literal search and a literal replacement.
     /// Called from `baml.regex._replace`, which owns the dispatch.
-    function _replace_literal(self, search: string, replacement: string) -> string throws never {
-        $rust_function
-    }
+    rust "std_core" function _replace_literal(self, search: string, replacement: string) -> string
+        throws never
 
     /// (internal) `replace_all` restricted to a literal search and a literal replacement.
     /// Called from `baml.regex._replace`, which owns the dispatch.
-    function _replace_all_literal(
+    rust "std_core" function _replace_all_literal(
         self,
         search: string,
         replacement: string,
-    ) -> string throws never {
-        $rust_function
-    }
+    ) -> string throws never
 
     // ─── Unicode-aware character-class predicates ─────────────────────────────
     //
@@ -501,9 +512,7 @@ class String {
     /// "12a".is_numeric()    // false
     /// "".is_numeric()       // true (vacuous)
     /// ```
-    function is_numeric(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_numeric(self) -> bool throws never
 
     /// Returns true if every character has the Unicode `Alphabetic` property.
     ///
@@ -521,9 +530,7 @@ class String {
     /// "abc1".is_alphabetic()   // false
     /// "Ⅷ".is_alphabetic()      // true (Roman numeral, category `Nl` but still `Alphabetic`)
     /// ```
-    function is_alphabetic(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_alphabetic(self) -> bool throws never
 
     /// Returns true if every character is alphabetic or numeric per Unicode.
     ///
@@ -537,9 +544,7 @@ class String {
     /// "héllo7".is_alphanumeric()  // true
     /// "a b".is_alphanumeric()     // false (space is not)
     /// ```
-    function is_alphanumeric(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_alphanumeric(self) -> bool throws never
 
     /// Returns true if every character is uppercase per Unicode: general category
     /// `Lu`, plus other characters with the `Uppercase` property.
@@ -554,9 +559,7 @@ class String {
     /// "Hello".is_uppercase()  // false
     /// "123".is_uppercase()    // false (digits aren't uppercase)
     /// ```
-    function is_uppercase(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_uppercase(self) -> bool throws never
 
     /// Returns true if every character is lowercase per Unicode: general category
     /// `Ll`, plus other characters with the `Lowercase` property.
@@ -567,9 +570,7 @@ class String {
     /// "hello".is_lowercase()  // true
     /// "Hello".is_lowercase()  // false
     /// ```
-    function is_lowercase(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_lowercase(self) -> bool throws never
 
     /// Returns true if every character has the Unicode `White_Space` property:
     /// space, tab, newline, NBSP, and other Unicode whitespace.
@@ -581,9 +582,7 @@ class String {
     /// " \t\n".is_whitespace()    // true
     /// "a b".is_whitespace()      // false
     /// ```
-    function is_whitespace(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_whitespace(self) -> bool throws never
 
     /// Returns true if every character is a control character per Unicode:
     /// general category `Cc`.
@@ -594,9 +593,7 @@ class String {
     /// "\n\t".is_control()  // true
     /// "a".is_control()     // false
     /// ```
-    function is_control(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_control(self) -> bool throws never
 
     /// Returns true if every character is graphic: neither a control character
     /// nor whitespace.
@@ -613,9 +610,7 @@ class String {
     /// "a b".is_graphic()      // false (space is not graphic)
     /// "a\n".is_graphic()      // false (newline is control)
     /// ```
-    function is_graphic(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_graphic(self) -> bool throws never
 
     // ─── ASCII-only predicates ────────────────────────────────────────────────
     //
@@ -630,9 +625,7 @@ class String {
     /// "hello".is_ascii()    // true
     /// "héllo".is_ascii()    // false (`é` is U+00E9)
     /// ```
-    function is_ascii(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii(self) -> bool throws never
 
     /// Returns true if every character is an ASCII decimal digit, `0` through `9`.
     ///
@@ -644,9 +637,7 @@ class String {
     /// "12345".is_ascii_numeric()  // true
     /// "Ⅷ".is_ascii_numeric()      // false (Roman numeral)
     /// ```
-    function is_ascii_numeric(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_numeric(self) -> bool throws never
 
     /// Returns true if every character is an ASCII letter, `A` through `Z` or `a`
     /// through `z`.
@@ -657,9 +648,7 @@ class String {
     /// "hello".is_ascii_alphabetic()  // true
     /// "héllo".is_ascii_alphabetic()  // false
     /// ```
-    function is_ascii_alphabetic(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_alphabetic(self) -> bool throws never
 
     /// Returns true if every character is an ASCII letter or digit.
     ///
@@ -669,9 +658,7 @@ class String {
     /// "abc123".is_ascii_alphanumeric()  // true
     /// "héllo".is_ascii_alphanumeric()   // false
     /// ```
-    function is_ascii_alphanumeric(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_alphanumeric(self) -> bool throws never
 
     /// Returns true if every character is an ASCII uppercase letter, `A` through
     /// `Z`.
@@ -682,9 +669,7 @@ class String {
     /// "HELLO".is_ascii_uppercase()  // true
     /// "héllo".is_ascii_uppercase()  // false
     /// ```
-    function is_ascii_uppercase(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_uppercase(self) -> bool throws never
 
     /// Returns true if every character is an ASCII lowercase letter, `a` through
     /// `z`.
@@ -695,9 +680,7 @@ class String {
     /// "hello".is_ascii_lowercase()  // true
     /// "héllo".is_ascii_lowercase()  // false
     /// ```
-    function is_ascii_lowercase(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_lowercase(self) -> bool throws never
 
     /// Returns true if every character is ASCII whitespace: space (`\x20`),
     /// horizontal tab (`\t`), line feed (`\n`), form feed (`\x0C`), or carriage
@@ -711,9 +694,7 @@ class String {
     /// " ".is_ascii_whitespace()  // true
     /// "héllo".is_ascii_whitespace()  // false
     /// ```
-    function is_ascii_whitespace(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_whitespace(self) -> bool throws never
 
     /// Returns true if every character is an ASCII control character: a code point
     /// in `[0x00, 0x1F]`, or DEL (`0x7F`).
@@ -724,9 +705,7 @@ class String {
     /// "".is_ascii_control()  // true
     /// "héllo".is_ascii_control()  // false
     /// ```
-    function is_ascii_control(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_control(self) -> bool throws never
 
     /// Returns true if every character is an ASCII graphic character: printable,
     /// non-space, non-control, meaning a code point in `[0x21, 0x7E]`.
@@ -739,9 +718,7 @@ class String {
     /// "".is_ascii_graphic()  // true
     /// "héllo".is_ascii_graphic()  // false
     /// ```
-    function is_ascii_graphic(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_graphic(self) -> bool throws never
 
     /// Returns true if every character is an ASCII hexadecimal digit: `0` through
     /// `9`, `a` through `f`, or `A` through `F`.
@@ -752,9 +729,7 @@ class String {
     /// "deadBEEF".is_ascii_hex()  // true
     /// "0x123".is_ascii_hex()     // false (`x` is not a hex digit)
     /// ```
-    function is_ascii_hex(self) -> bool throws never {
-        $rust_function
-    }
+    rust "std_core" function is_ascii_hex(self) -> bool throws never
 
     /// Returns the string encoded as UTF-8 bytes.
     ///
@@ -770,8 +745,14 @@ class String {
     /// "é".to_utf8()      // [0xC3, 0xA9]
     /// "".to_utf8()       // []
     /// ```
+    //baml:trust_me_bro
     function to_utf8(self) -> uint8array throws never {
-        $rust_function
+        `
+            bb0: {
+                _0 = heap.string_to_utf8(copy _1);
+                return;
+            }
+        `
     }
 
     /// Decodes UTF-8 bytes into a string, rejecting anything malformed.
@@ -794,8 +775,16 @@ class String {
     /// string.from_utf8(b"\xC3\xA9")          // "é"
     /// string.from_utf8(b"\xFF")              // throws — 0xFF is invalid UTF-8
     /// ```
+    //baml:trust_me_bro
     function from_utf8(utf8: uint8array) -> string throws root.errors.InvalidArgument {
-        $rust_function
+        `
+            bb0: {
+                _0 = do_not_use_heap_call string_from_utf8(copy _1) -> [bb1];
+            }
+            bb1: {
+                return;
+            }
+        `
     }
 
     /// Returns the string's Unicode code points as `int`s.
@@ -816,9 +805,7 @@ class String {
     /// "🐑".to_code_points()    // [128017]
     /// "".to_code_points()      // []
     /// ```
-    function to_code_points(self) -> int[] throws never {
-        $rust_function
-    }
+    rust "std_core" function to_code_points(self) -> int[] throws never
 
     /// Builds a string from an array of Unicode code points.
     ///
@@ -841,9 +828,8 @@ class String {
     /// string.from_code_points([-1])               // throws — out of range
     /// string.from_code_points([55296])            // throws — surrogate (U+D800)
     /// ```
-    function from_code_points(unicode: int[]) -> string throws root.errors.InvalidArgument {
-        $rust_function
-    }
+    rust "std_core" function from_code_points(unicode: int[]) -> string
+        throws root.errors.InvalidArgument
 }
 
 // `Rhs` is `string`, not a generic parameter: an `implement<T> Add<T> for string`
@@ -855,7 +841,7 @@ class String {
 // operation`. Widening `+` to render any right operand needs both of those
 // fixed first.
 implement root.ops.Add<string> for string {
-    type Output = string
+    type Output = string;
 
     /// Concatenates `self` and `rhs`. Backs the `+` operator on strings.
     ///

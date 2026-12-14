@@ -3,7 +3,10 @@ import initWasm, {
   callFunctionSync as callWasmFunctionSync,
   cancelFunctionCall as cancelWasmFunctionCall,
   cloneHandle as cloneWasmHandle,
-  completeWebHostCall,
+  completeWebHostCallBridgeFailure,
+  completeWebHostCallRaised,
+  completeWebHostCallThrow,
+  completeWebHostCallValue,
   configureWebSysops,
   getBridgeRuntimeVersion as getWasmBridgeRuntimeVersion,
   getToolchainVersion as getWasmToolchainVersion,
@@ -26,12 +29,17 @@ import initWasm, {
   cloneOutboundValue as wasmCloneOutboundValue,
   watchInvocationCancellation as wasmWatchInvocationCancellation,
   isInvocationCancelled as wasmIsInvocationCancelled,
+  registerHostAdapter as registerWasmHostAdapter,
+  registerProgramDescriptor as registerWasmProgramDescriptor,
   registerWebHostCallable,
   registerWebHostValueReleaseCallback,
   releaseHandle as releaseWasmHandle,
-  releaseWebHostCallable,
-  seedFunctionRefHandle as seedWasmFunctionRefHandle,
-  seedGenericMediaHandle as seedWasmGenericMediaHandle,
+  releaseWebHostValue,
+  sendWebHostValueAgain,
+  _testWebHostValueCount,
+  _testWebHostValueRegistered,
+  seedMediaHandle as seedWasmMediaHandle,
+  shutdownRuntime as shutdownWasmRuntime,
   stageRuntimeBytecode,
   stageRuntimeSources,
 } from "./wasm/bridge_web_core.js";
@@ -204,7 +212,6 @@ const HANDLE_MEDIA_IMAGE = 6;
 const HANDLE_MEDIA_AUDIO = 7;
 const HANDLE_MEDIA_VIDEO = 8;
 const HANDLE_MEDIA_PDF = 9;
-const HANDLE_MEDIA_GENERIC = 10;
 const HANDLE_HOST_VALUE_CALLABLE = 15;
 const HANDLE_HOST_VALUE_OPAQUE = 16;
 const MEDIA_IMAGE = 1;
@@ -264,9 +271,18 @@ export class BamlHandle {
     return new BamlHandle(keyFromBigint(cloneWasmHandle(this.rawKey)), this.handleType);
   }
 
+  /**
+   * The key one more wire occurrence of this handle carries: a fresh engine
+   * reference for an engine object. A host value's key goes as it is, taking
+   * one more of the host's references to it; refused once the key is no
+   * longer registered.
+   */
   _cloneKeyForWire(): HandleKey {
     this.assertLive();
-    if (isHostValueHandleType(this.handleType)) return keyFromBigint(this.rawKey);
+    if (isHostValueHandleType(this.handleType)) {
+      sendWebHostValueAgain(this.rawKey);
+      return keyFromBigint(this.rawKey);
+    }
     return keyFromBigint(cloneWasmHandle(this.rawKey));
   }
 
@@ -410,20 +426,39 @@ export class BamlRuntime {
     runtime = new BamlRuntime();
     return runtime;
   }
-  callFunctionSync(encodedArgs: Uint8Array): Uint8Array {
+  /**
+   * `encodedArgs` is the call's control part; `kwargs` (by declared parameter
+   * name) and the `$baml.cancel` token are JavaScript values the bridge
+   * encodes against the target's declared types before the call goes out.
+   */
+  callFunctionSync(encodedArgs: Uint8Array, kwargs: Record<string, unknown> | null = null, cancel: unknown = null): Uint8Array {
     try {
-      return callWasmFunctionSync(encodedArgs);
+      return callWasmFunctionSync(encodedArgs, kwargs, cancel);
     } catch (error) {
       throw wrapNativeError(error);
     }
   }
-  async callFunction(encodedArgs: Uint8Array): Promise<Uint8Array> {
+  async callFunction(encodedArgs: Uint8Array, kwargs: Record<string, unknown> | null = null, cancel: unknown = null): Promise<Uint8Array> {
     try {
-      return await callWasmFunction(encodedArgs);
+      return await callWasmFunction(encodedArgs, kwargs, cancel);
     } catch (error) {
       throw wrapNativeError(error);
     }
   }
+}
+
+/** Install the declared types a generated SDK's typemap carries, or clear them with `null`. */
+export function registerProgramDescriptor(descriptor: string | null): void {
+  try {
+    registerWasmProgramDescriptor(descriptor ?? undefined);
+  } catch (error) {
+    throw wrapNativeError(error);
+  }
+}
+
+/** Install the runtime's answers to the bridge's walker (see `hostAdapter`). */
+export function registerHostAdapter(adapter: object): void {
+  registerWasmHostAdapter(adapter);
 }
 
 let runtime: BamlRuntime | undefined;
@@ -432,6 +467,19 @@ let hostRelease: ((key: HandleKey) => void) | undefined;
 export function getRuntime(): BamlRuntime {
   if (!runtime) throw new BamlClientError("BAML runtime has not been initialized");
   return runtime;
+}
+/**
+ * Finalize the SDK lifetime: drain in-flight calls and spawned work, then
+ * release the runtime. Repeated calls are harmless; BAML calls made
+ * afterwards fail.
+ */
+export async function shutdownRuntime(): Promise<void> {
+  try {
+    await shutdownWasmRuntime();
+  } catch (error) {
+    throw wrapNativeError(error);
+  }
+  runtime = undefined;
 }
 export function newFunctionCall(): bigint { return newWasmFunctionCall(); }
 export function releaseFunctionCall(callId: string): boolean { return releaseWasmFunctionCall(parseCallId(callId)); }
@@ -453,8 +501,14 @@ export function _isInvocationCancelled(handle: BamlHandle): boolean { return was
 export function _startHostCallExecution(execution: object): string | null { return (execution as WebHostExecution).cancelled ? null : ""; }
 export function _finishHostCallExecution(_execution: object): void { }
 function releaseControlValue(value: baml_bridge.cffi.v1.IBamlOutboundValue): void {
-    if (value.handleValue && !isHostValueHandleType(value.handleValue.handleType ?? 0)) releaseWasmHandle(BigInt(value.handleValue.key!.toString()));
+    if (value.handleValue) {
+        // A host value's key is the host's own; the engine's pin on it is a row to release.
+        const owned = isHostValueHandleType(value.handleValue.handleType ?? 0) ? value.handleValue.pin : value.handleValue.key;
+        const key = owned == null ? 0n : BigInt(owned.toString());
+        if (key !== 0n) releaseWasmHandle(key);
+    }
     for (const item of value.listValue?.items ?? []) releaseControlValue(item);
+    for (const item of value.tupleValue?.items ?? []) releaseControlValue(item);
     for (const item of value.mapValue?.entries ?? value.classValue?.fields ?? []) if (item.value) releaseControlValue(item.value);
     if (value.unionVariantValue?.value) releaseControlValue(value.unionVariantValue.value);
 }
@@ -473,11 +527,19 @@ export function getVersion(): string { return getWasmVersion(); }
 export function getToolchainVersion(): string { return getWasmToolchainVersion(); }
 export function getBridgeRuntimeVersion(): string { return getWasmBridgeRuntimeVersion(); }
 export function mintHostValueKey(): HandleKey { return keyFromBigint(mintWebHostValueKey()); }
+/** Give back one reference to a host value whose send never reached the engine. */
+export function releaseHostValueKey(key: HandleKey): void { releaseWebHostValue(keyToBigint(key)); }
+/** Test-only: how many host-value keys (callable and opaque) are registered. */
+export function _hostValueCount(): number { return _testWebHostValueCount(); }
+/** Test-only: whether `key` is registered. */
+export function _hostValueRegistered(key: HandleKey): boolean { return _testWebHostValueRegistered(keyToBigint(key)); }
 export function registerHostValueReleaseCallback(callback: (key: HandleKey) => void): void {
   hostRelease = callback;
   registerWebHostValueReleaseCallback((key: bigint) => hostRelease?.(keyFromBigint(key)));
 }
-export function registerHostCallable(callback: (callId: number, args: Uint8Array, execution?: object) => void, marker?: BamlHandle): HandleKey {
+/** A host function's instrumentation marker: the Web has no host instrumentation, so none exists. */
+export type _HostMarker = never;
+export function registerHostCallable(callback: (callId: number, args: Uint8Array, execution?: object) => void, marker?: object): HandleKey {
     if (marker) throw new TypeError("host instrumentation is not supported in Web");
     return keyFromBigint(registerWebHostCallable((bytes: Uint8Array) => {
         const wire = baml_bridge.cffi.v1.HostInvocation.decode(bytes);
@@ -489,23 +551,46 @@ export function registerHostCallable(callback: (callId: number, args: Uint8Array
     }));
 }
 const hostControls = new Map<number, baml_bridge.cffi.v1.IBamlOutboundValue | undefined>();
-export function releaseHostCallable(key: HandleKey): void {
-  const value = BigInt.asUintN(64, BigInt(key.high) << 32n | BigInt.asUintN(32, BigInt(key.low)));
-  releaseWebHostCallable(value);
-  hostRelease?.(key);
+function finishHostCall(callId: number): void {
+    const controls = hostControls.get(callId);
+    hostControls.delete(callId);
+    if (controls) releaseControlValue(controls);
+    hostExecutions.delete(callId);
 }
-export function completeHostCall(callId: number, isError: number, content: Uint8Array): void {
-    try { completeWebHostCall(callId, isError, content); }
-    finally {
-        const controls = hostControls.get(callId);
-        hostControls.delete(callId);
-        if (controls) releaseControlValue(controls);
-        hostExecutions.delete(callId);
-    }
+/** Complete a host call as the host's own exception; the engine builds the `baml.errors.HostCallable`. */
+export function completeHostCallRaised(callId: number, className: string, message: string, stack: string | undefined, handle: HandleKey): void {
+  try { completeWebHostCallRaised(callId, className, message, stack, keyToBigint(handle).toString()); }
+  finally { finishHostCall(callId); }
 }
-export function _seedFunctionRefHandle(globalIndex: number): [HandleKey, number] {
-  return [keyFromBigint(seedWasmFunctionRefHandle(globalIndex)), HANDLE_FUNCTION_REF];
+/** Complete a host call as a failure of the bridge's own (`baml.panics.SdkPanic`). */
+export function completeHostCallBridgeFailure(callId: number, message: string): void {
+  try { completeWebHostCallBridgeFailure(callId, message); }
+  finally { finishHostCall(callId); }
 }
-export function _seedGenericMediaHandle(): [HandleKey, number] {
-  return [keyFromBigint(seedWasmGenericMediaHandle()), HANDLE_MEDIA_GENERIC];
+/**
+ * Complete a host call with its result, encoded by the bridge against the
+ * return type the callable was bound to. A result that does not fit completes
+ * the call as a `HostContractViolation` panic; an error raised while the value
+ * was read throws and leaves the call open for the caller to complete as an
+ * error. Returns the outcome the engine sees, `'ok'` or `'error'`.
+ */
+export function completeHostCallValue(callId: number, value: unknown): string {
+    let completed = false;
+    try { const outcome = completeWebHostCallValue(callId, value); completed = true; return outcome; }
+    catch (error) { throw wrapNativeError(error); }
+    finally { if (completed) finishHostCall(callId); }
+}
+/**
+ * Complete a host call with a thrown BAML value, encoded by the bridge against
+ * the callable's declared throws type; a panic value (`isPanic`) against
+ * `unknown`, since a panic is a panic whatever the callable declares.
+ */
+export function completeHostCallThrow(callId: number, value: unknown, isPanic: boolean): void {
+    let completed = false;
+    try { completeWebHostCallThrow(callId, value, isPanic); completed = true; }
+    catch (error) { throw wrapNativeError(error); }
+    finally { if (completed) finishHostCall(callId); }
+}
+export function _seedMediaHandle(): [HandleKey, number] {
+  return [keyFromBigint(seedWasmMediaHandle()), HANDLE_MEDIA_IMAGE];
 }

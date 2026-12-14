@@ -123,6 +123,13 @@ impl<N: Clone + PartialEq> TyTemplateOrigins<N> {
         })
     }
 
+    pub fn tuple_element(&self, index: usize) -> Self {
+        self.project(|origin| match origin {
+            TyTemplate::Tuple(elements) => elements.get(index).cloned(),
+            _ => None,
+        })
+    }
+
     /// Project these origins through a future's value type.
     pub fn future_value(&self) -> Self {
         self.project(|origin| match origin {
@@ -220,7 +227,7 @@ fn walk_template<N: Clone>(
                 visit(member, nested);
             }
         }
-        TyTemplate::Class(_, members) => {
+        TyTemplate::Tuple(members) | TyTemplate::Class(_, members) => {
             members.iter_mut().for_each(&mut child);
         }
         TyTemplate::Interface(_, args, associated_bindings) => {
@@ -261,11 +268,9 @@ fn walk_template<N: Clone>(
         | TyTemplate::Bool
         | TyTemplate::Null
         | TyTemplate::Uint8Array
-        | TyTemplate::Media(..)
         | TyTemplate::Literal(..)
         | TyTemplate::Enum(..)
         | TyTemplate::EnumVariant(..)
-        | TyTemplate::RustType
         | TyTemplate::Type
         | TyTemplate::Resource
         | TyTemplate::PromptAst
@@ -287,7 +292,7 @@ fn visit_template<N: Clone>(template: &TyTemplate<N>, visitor: &mut impl FnMut(&
             child(key);
             child(value);
         }
-        TyTemplate::Union(members) | TyTemplate::Class(_, members) => {
+        TyTemplate::Union(members) | TyTemplate::Tuple(members) | TyTemplate::Class(_, members) => {
             members.iter().for_each(&mut child);
         }
         TyTemplate::Interface(_, args, associated_bindings) => {
@@ -328,11 +333,9 @@ fn visit_template<N: Clone>(template: &TyTemplate<N>, visitor: &mut impl FnMut(&
         | TyTemplate::Bool
         | TyTemplate::Null
         | TyTemplate::Uint8Array
-        | TyTemplate::Media(..)
         | TyTemplate::Literal(..)
         | TyTemplate::Enum(..)
         | TyTemplate::EnumVariant(..)
-        | TyTemplate::RustType
         | TyTemplate::Type
         | TyTemplate::Resource
         | TyTemplate::PromptAst
@@ -593,6 +596,12 @@ impl<N: crate::Head> TyTemplate<N> {
                     .map(|p| p.substitute_with_fuel(type_args, ctx, fuel))
                     .collect::<Result<_, _>>()?,
             )),
+            Self::Tuple(parts) => Ok(RealizedTy::Tuple(
+                parts
+                    .iter()
+                    .map(|p| p.substitute_with_fuel(type_args, ctx, fuel))
+                    .collect::<Result<_, _>>()?,
+            )),
             Self::Class(name, args) => Ok(RealizedTy::Class(
                 name.clone(),
                 args.iter()
@@ -701,17 +710,6 @@ impl<N: Clone> TyTemplateInterface<N> {
         )
     }
 
-    /// [`TyTemplate::for_each_type_arg_ref`] over every template position of
-    /// the constraint: the generic arguments, then the associated-type bindings.
-    pub fn for_each_type_arg_ref(&self, f: &mut impl FnMut(u32)) {
-        for generic in &self.generics {
-            generic.for_each_type_arg_ref(f);
-        }
-        for (_, binding) in &self.associated_types {
-            binding.for_each_type_arg_ref(f);
-        }
-    }
-
     /// Compile-time counterpart to [`Self::substitute`] (see
     /// [`TyTemplate::substitute_symbolic`]): resolve frame refs but leave
     /// unresolved positions symbolic, producing a `RuntimeInterface`.
@@ -803,6 +801,12 @@ impl<N: Clone> TyTemplate<N> {
                     .map(|p| p.substitute_symbolic(type_args))
                     .collect(),
             ),
+            Self::Tuple(parts) => RuntimeTy::Tuple(
+                parts
+                    .iter()
+                    .map(|p| p.substitute_symbolic(type_args))
+                    .collect(),
+            ),
             Self::Class(name, args) => RuntimeTy::Class(
                 name.clone(),
                 args.iter()
@@ -865,6 +869,18 @@ impl<N: Clone> TyTemplate<N> {
         <&RealizedTy<N>>::try_from(self).is_ok()
     }
 
+    /// Returns `true` when the template contains an associated-type
+    /// projection at any depth. A projection is the one node whose
+    /// [`Self::substitute`] consults the type context; without one, the
+    /// result is a function of the frame's type arguments alone.
+    pub fn has_projection(&self) -> bool {
+        let mut found = false;
+        visit_template(self, &mut |template| {
+            found |= matches!(template, TyTemplate::AssociatedTypeProjection { .. });
+        });
+        found
+    }
+
     /// Calls `f` with the frame slot of every [`TyTemplate::TypeArgRef`] leaf,
     /// in traversal order. A slot referenced more than once is reported once
     /// per reference.
@@ -875,6 +891,21 @@ impl<N: Clone> TyTemplate<N> {
         visit_template(self, &mut |template| {
             if let TyTemplate::TypeArgRef(index) = template {
                 f(*index);
+            }
+        });
+    }
+
+    /// Replaces every [`TyTemplate::TypeArgRef`] leaf with the template `f`
+    /// gives for its frame slot: the template as it reads in a frame whose
+    /// slots hold those types. What `f` returns is placed as it is, not
+    /// rewritten again.
+    pub fn replace_type_arg_refs(&mut self, f: &mut impl FnMut(u32) -> TyTemplate<N>) {
+        walk_template(self, false, &mut |template, _| {
+            if let TyTemplate::TypeArgRef(index) = template {
+                *template = f(*index);
+                false
+            } else {
+                true
             }
         });
     }
@@ -892,6 +923,7 @@ impl<N: Clone> TyTemplate<N> {
                 value: Box::new(value.to_display_ty()),
             },
             Self::Union(parts) => Ty::Union(parts.iter().map(Self::to_display_ty).collect()),
+            Self::Tuple(parts) => Ty::Tuple(parts.iter().map(Self::to_display_ty).collect()),
             Self::Class(name, args) => {
                 Ty::Class(name.clone(), args.iter().map(Self::to_display_ty).collect())
             }

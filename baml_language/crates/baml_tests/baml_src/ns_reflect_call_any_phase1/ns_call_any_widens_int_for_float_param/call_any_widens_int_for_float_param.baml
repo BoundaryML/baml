@@ -45,7 +45,23 @@ function main() -> int throws never {
         reflect.InvalidArgumentError => -3.0,
         reflect.errors.CompilationError => -100.0,
     };
+    // The largest int rounds up to 2^63, which is not an int at all, and
+    // the smallest is -2^63 exactly.
+    let largest = reflect.call_any(g, { "budget": baml.Int.max_value() }) catch (e) {
+        reflect.InvalidArgumentError => -3.0,
+        reflect.errors.CompilationError => -100.0,
+    };
+    let smallest = reflect.call_any(g, { "budget": baml.Int.min_value() }) catch (e) {
+        reflect.InvalidArgumentError => -3.0,
+        reflect.errors.CompilationError => -100.0,
+    };
     let ok = 0;
+    if (largest == -3.0) {
+        ok = ok + 1
+    }
+    if (smallest == -9223372036854775808.0) {
+        ok = ok + 1
+    }
     if (widened == 150.0) {
         ok = ok + 1
     }
@@ -68,5 +84,5 @@ function main() -> int throws never {
 }
 
 test "call_any_widens_int_for_float_param" {
-    assert.equal(main(), 6)
+    assert.equal(main(), 8)
 }

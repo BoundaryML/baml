@@ -38,10 +38,10 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     callable::{ExternalCallTarget, FunctionSignatureTy},
-    impls::{MountedImplFacts, ResolvedImplFacts},
+    impls::ImplHeader,
     package_interface::{
-        ExportedAssociatedType, ExportedFieldAttrs, ExportedFunction, ExportedImpl, ExportedType,
-        package_interface,
+        ExportedAssociatedType, ExportedClassBody, ExportedFieldAttrs, ExportedFunction,
+        ExportedImpl, ExportedType, package_interface,
     },
     render::{Spell, Viewpoint},
 };
@@ -58,6 +58,9 @@ pub type InterfaceRef<'db> = DeclRef<InterfaceLoc<'db>, ExternInterfaceLoc<'db>>
 /// name is a spelling device, never an identity — `TYPE_SYSTEM.md`), so the
 /// ref identifies the DECLARATION for enumeration and value reads only.
 pub type AliasRef<'db> = DeclRef<TypeAliasLoc<'db>, ExternTypeAliasLoc<'db>>;
+/// A global variable, wherever it is
+/// declared: in a package checked here, or in one served from its interface.
+pub type GlobalRef<'db> = DeclRef<baml_compiler2_hir::loc::LetLoc<'db>, ExternLetLoc<'db>>;
 /// An `implements` block, wherever it is declared.
 pub type ImplRef<'db> = DeclRef<ImplLoc<'db>, ExternImplLoc<'db>>;
 
@@ -182,6 +185,55 @@ pub struct ExternTypeAliasLoc<'db> {
     pub head: DeclName,
 }
 
+/// The identity of an exported top-level binding row: a global variable or a
+/// client of a package served from its interface.
+#[salsa::interned]
+pub struct ExternLetLoc<'db> {
+    #[returns(ref)]
+    pub head: DeclName,
+}
+
+impl std::fmt::Debug for ExternLetLoc<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "ExternLetLoc(..)")
+    }
+}
+
+/// The top-level binding `namespace.name` of a package served from its
+/// interface, if the package exports one there.
+pub fn mounted_let_named<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    root: SourceRoot,
+    namespace: &[Name],
+    name: &Name,
+) -> Option<ExternLetLoc<'db>> {
+    if !served(db, root) {
+        return None;
+    }
+    package_interface(db, root).lookup_value(namespace, name)?;
+    Some(ExternLetLoc::new(
+        db,
+        DeclName::in_root(root, namespace.to_vec(), name.clone()),
+    ))
+}
+
+/// The exported row an [`ExternLetLoc`] was minted from.
+pub fn extern_let_row<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    binding: ExternLetLoc<'db>,
+) -> &'db crate::package_interface::ExportedValue {
+    let head = binding.head(db);
+    package_interface(db, head.root())
+        .lookup_value(head.namespace(), head.name())
+        .unwrap_or_else(|| {
+            panic!(
+                "internal error: no exported value row for `{}`; an `ExternLetLoc` is minted \
+                 only from a row in the current revision's package interface",
+                head.name()
+            )
+        })
+}
+
 impl std::fmt::Debug for ExternClassLoc<'_> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "ExternClassLoc(..)")
@@ -211,10 +263,29 @@ impl std::fmt::Debug for ExternTypeAliasLoc<'_> {
 /// the blob controls.
 #[derive(Clone, Copy)]
 pub struct ClassRow<'db> {
-    pub fields: &'db [(Name, baml_type::Ty, ExportedFieldAttrs)],
+    pub body: ClassRowBody<'db>,
     pub methods: &'db [ExportedFunction],
     pub generic_params: &'db [ParamTy],
     pub generic_param_bounds: &'db [Vec<baml_type::Interface>],
+    pub is_panic: bool,
+}
+
+/// What an extern class holds: its fields, or the `rust class` kind of the
+/// Rust-owned state in their place.
+#[derive(Clone, Copy)]
+pub enum ClassRowBody<'db> {
+    Fields(&'db [(Name, baml_type::Ty, ExportedFieldAttrs)]),
+    RustType(baml_base::RustPayloadKind),
+}
+
+impl<'db> ClassRowBody<'db> {
+    /// The fields, of which a `rust class` has none.
+    pub fn fields(self) -> &'db [(Name, baml_type::Ty, ExportedFieldAttrs)] {
+        match self {
+            Self::Fields(fields) => fields,
+            Self::RustType(_) => &[],
+        }
+    }
 }
 
 /// An exported enum row, borrowed whole from the package interface. Data
@@ -236,6 +307,7 @@ pub struct InterfaceRow<'db> {
     pub fields: &'db [(Name, baml_type::Ty, ExportedFieldAttrs)],
     pub required_methods: &'db [ExportedFunction],
     pub default_methods: &'db [ExportedFunction],
+    pub in_class_only: bool,
 }
 
 fn no_type_row(db: &dyn baml_compiler2_hir::Db, kind: &str, head: &DeclName) -> ! {
@@ -255,15 +327,20 @@ pub fn extern_class_row<'db>(
     match type_row_at(db, head) {
         Some(ExportedType::Class {
             qtn: _,
-            fields,
+            body,
             methods,
             generic_params,
             generic_param_bounds,
+            is_panic,
         }) => ClassRow {
-            fields,
+            body: match body {
+                ExportedClassBody::Fields(fields) => ClassRowBody::Fields(fields),
+                ExportedClassBody::RustType(kind) => ClassRowBody::RustType(*kind),
+            },
             methods,
             generic_params,
             generic_param_bounds,
+            is_panic: *is_panic,
         },
         Some(
             ExportedType::Enum { .. }
@@ -308,6 +385,7 @@ pub fn extern_interface_row<'db>(
             fields,
             required_methods,
             default_methods,
+            in_class_only,
         }) => InterfaceRow {
             self_param,
             generic_params,
@@ -317,6 +395,7 @@ pub fn extern_interface_row<'db>(
             fields,
             required_methods,
             default_methods,
+            in_class_only: *in_class_only,
         },
         Some(
             ExportedType::Class { .. } | ExportedType::Enum { .. } | ExportedType::TypeAlias { .. },
@@ -454,30 +533,56 @@ pub struct ImplIdentity {
     pub bounds: Vec<Vec<ClosedInterface>>,
 }
 
-/// The identity of a resolved impl, from whichever lane its facts came.
-pub fn impl_identity(facts: &ResolvedImplFacts<'_>) -> ImplIdentity {
-    impl_identity_of(
-        facts.interface(),
-        facts.for_ty_pattern(),
-        facts.generic_params(),
-    )
+impl ImplIdentity {
+    /// The impl frame the identity's types are written over: one parameter
+    /// per frame slot, spelled as the canonicalization spells it, so a
+    /// consumer lowering those types maps each type variable to its slot.
+    pub fn frame(&self) -> Vec<ParamTy> {
+        // An impl frame's parameters are its declared generics, numbered
+        // `0..n` (`ParamTy::extend_frame`); every type variable the identity
+        // carries is one of them.
+        if cfg!(debug_assertions) {
+            let arity = self.bounds.len();
+            let check = |ty: &baml_type::Ty| {
+                baml_type::unify::rewrite_ty(ty, &mut |ty| {
+                    if let baml_type::Ty::TypeVar(param) = ty {
+                        debug_assert!(
+                            (param.index() as usize) < arity,
+                            "impl frame parameter {param} has index {} outside 0..{arity}",
+                            param.index()
+                        );
+                    }
+                    None
+                });
+            };
+            check(&self.for_ty_pattern.to_plain());
+            for ty in &self.interface_args {
+                check(&ty.to_plain());
+            }
+            for bound in self.bounds.iter().flatten() {
+                check(&bound.to_plain().to_ty());
+            }
+        }
+        (0..self.bounds.len())
+            .map(|index| canonical_param(u32::try_from(index).expect("impl frames fit u32")))
+            .collect()
+    }
 }
 
 /// The identity of an exported impl row: the same canonicalization as
 /// [`impl_identity`], over the row's facts.
 pub fn exported_impl_identity(row: &ExportedImpl) -> ImplIdentity {
-    let facts = crate::impls::exported_impl_facts(row);
-    impl_identity_of(
-        &facts.interface,
-        &facts.for_ty_pattern,
-        &facts.generic_params,
-    )
+    impl_identity(&crate::impls::exported_impl_facts(row))
 }
 
-fn impl_identity_of(
-    interface: &ClosedInterface,
-    for_ty_pattern: &ClosedTy,
-    generic_params: &[(ParamTy, Vec<ClosedInterface>)],
+/// The identity of a resolved impl header, from whichever lane it came.
+pub fn impl_identity(
+    ImplHeader {
+        interface,
+        for_ty_pattern,
+        generic_params,
+        ..
+    }: &ImplHeader,
 ) -> ImplIdentity {
     debug_assert!(
         interface.associated_types.is_empty(),
@@ -510,13 +615,15 @@ fn impl_identity_of(
 
 /// A frame parameter spelled by its slot alone (`#N`, the display
 /// convention for frame indices), so identity never sees the written name.
-fn canonical_param(param: &ParamTy) -> ParamTy {
-    ParamTy::new(param.index(), Name::new(format!("#{}", param.index())))
+fn canonical_param(index: u32) -> ParamTy {
+    ParamTy::new(index, Name::new(format!("#{index}")))
 }
 
 fn canonical_plain(ty: &baml_type::Ty) -> baml_type::Ty {
     baml_type::unify::rewrite_ty(ty, &mut |ty| match ty {
-        baml_type::Ty::TypeVar(param) => Some(baml_type::Ty::TypeVar(canonical_param(param))),
+        baml_type::Ty::TypeVar(param) => {
+            Some(baml_type::Ty::TypeVar(canonical_param(param.index())))
+        }
         _ => None,
     })
 }
@@ -822,7 +929,7 @@ pub fn extern_impl_row<'db>(
 pub fn extern_impl_facts<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     block: ExternImplLoc<'db>,
-) -> MountedImplFacts {
+) -> ImplHeader {
     crate::impls::exported_impl_facts(extern_impl_row(db, block))
 }
 
@@ -922,8 +1029,21 @@ pub fn extern_owner_generics<'db>(
                 ),
             }
         }
-        ExternRowAddr::Declared(ExternalCallTarget::Free { .. })
-        | ExternRowAddr::ImplProvided { .. } => (Cow::Borrowed(&[]), Cow::Borrowed(&[])),
+        // A provided method's owner frame is its impl's generics, the
+        // identity's canonical frame, as for a source impl's body.
+        ExternRowAddr::ImplProvided { identity, .. } => (
+            Cow::Owned(identity.frame()),
+            Cow::Owned(
+                identity
+                    .bounds
+                    .iter()
+                    .map(|bounds| bounds.iter().map(ClosedInterface::to_plain).collect())
+                    .collect(),
+            ),
+        ),
+        ExternRowAddr::Declared(ExternalCallTarget::Free { .. }) => {
+            (Cow::Borrowed(&[]), Cow::Borrowed(&[]))
+        }
     }
 }
 
@@ -1028,6 +1148,33 @@ pub fn extern_interface_method<'db>(
             method: method.clone(),
         },
     )
+}
+
+/// The default body served interface `interface` gives its method `method`,
+/// if it declares one with a body.
+pub fn extern_interface_default<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    interface: &DeclName,
+    method: &Name,
+) -> Option<ExternFunctionLoc<'db>> {
+    let ExportedType::Interface {
+        default_methods, ..
+    } = type_row_at(db, interface)?
+    else {
+        return None;
+    };
+    default_methods
+        .iter()
+        .any(|row| row.name == *method)
+        .then(|| {
+            ExternFunctionLoc::new(
+                db,
+                ExternRowAddr::Declared(ExternalCallTarget::Interface {
+                    interface: interface.clone(),
+                    method: method.clone(),
+                }),
+            )
+        })
 }
 
 /// The method `method` the exported impl `block` provides, if any.

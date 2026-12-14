@@ -1,0 +1,58 @@
+//! Native BEP-092 implementation for `baml.env`.
+
+#![allow(non_snake_case, non_camel_case_types, clippy::unused_async_trait_impl)]
+
+pub mod bindings;
+#[cfg(not(test))]
+mod glue;
+
+pub struct Natives;
+
+impl crate::bindings::env::Rust for Natives {
+    async fn get(key: String) -> Result<Option<String>, crate::bindings::env::GetError> {
+        match std::env::var(&key) {
+            Ok(v) => Ok(Some(v)),
+            Err(std::env::VarError::NotPresent) => Ok(None),
+            Err(std::env::VarError::NotUnicode(_)) => {
+                Err(crate::bindings::errors::ParseError::Owned {
+                    message: format!("environment variable '{key}' is not valid UTF-8"),
+                }
+                .into())
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        future::Future,
+        pin::pin,
+        task::{Context, Poll, Waker},
+    };
+
+    use crate::{Natives, bindings::env::Rust as _};
+
+    fn block_on_ready<F: Future>(fut: F) -> F::Output {
+        let mut fut = pin!(fut);
+        let waker = Waker::noop();
+        let mut cx = Context::from_waker(waker);
+        match fut.as_mut().poll(&mut cx) {
+            Poll::Ready(out) => out,
+            Poll::Pending => panic!("expected immediately ready future"),
+        }
+    }
+
+    #[test]
+    fn env_get_reads_present_and_missing_vars() {
+        let pkg = block_on_ready(Natives::get("CARGO_PKG_NAME".to_string()))
+            .expect("CARGO_PKG_NAME should be valid UTF-8");
+        assert_eq!(pkg.as_deref(), Some("std_env"));
+
+        let missing = block_on_ready(Natives::get(
+            "__BAML_STD_ENV_DEFINITELY_MISSING_VAR_9F3A__".to_string(),
+        ))
+        .expect("missing var should return Ok(None)");
+        assert_eq!(missing, None);
+    }
+}

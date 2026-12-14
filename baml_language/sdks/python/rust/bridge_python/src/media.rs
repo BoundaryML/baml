@@ -2,7 +2,7 @@
 //!
 //! Per 15b: each Python media class is a re-export of a Rust PyO3 type
 //! that wraps a `BamlPyHandle` whose backing `HANDLE_TABLE` row is a
-//! `CffiHandleTableEntry::Adt(BexExternalAdt::Media(arc))`. Static and
+//! `CffiHandleTableEntry::Adt(bridge_ctypes::TableAdt::Media(arc))`. Static and
 //! instance methods dispatch natively here instead of round-tripping
 //! through the BAML engine.
 //!
@@ -11,7 +11,7 @@
 //! across four `#[pymethods]` blocks is intentional and gives the
 //! generator a concrete target to lower into.
 
-use bex_project::MediaKind;
+use bex_project::ConcreteMediaKind;
 use bridge_cffi::handle_cffi::{self, HandleError, HandleParts};
 use bridge_ctypes::baml_bridge::cffi::BamlHandleType;
 use pyo3::{
@@ -27,8 +27,8 @@ use crate::py_handle::{BamlPyHandle, handle_clone, status_to_pyerr};
 type MediaAccessor<T> = fn(u64, i32) -> Result<T, HandleError>;
 
 fn create_media(
-    constructor: impl FnOnce(MediaKind, &str, Option<&str>) -> Result<HandleParts, HandleError>,
-    media_kind: MediaKind,
+    constructor: impl FnOnce(ConcreteMediaKind, &str, Option<&str>) -> Result<HandleParts, HandleError>,
+    media_kind: ConcreteMediaKind,
     value: String,
     mime_type: Option<String>,
     context: &str,
@@ -185,10 +185,6 @@ macro_rules! define_media_pyclass {
                 self.access_optional_string(py, handle_cffi::media_name, "name")
             }
 
-            fn base64(&self, py: Python<'_>) -> PyResult<String> {
-                self.access_string(py, handle_cffi::media_base64, "base64")
-            }
-
             fn mime_type(&self, py: Python<'_>) -> PyResult<Option<String>> {
                 self.access_optional_string(py, handle_cffi::media_mime_type, "mime_type")
             }
@@ -236,6 +232,41 @@ macro_rules! define_media_pyclass {
         }
 
         impl $name {
+            /// The media's canonical payload as the inbound wire carries it:
+            /// kind, mime type, and exactly one of url / base64 / named
+            /// content (base64 read from a file, with that file's base name).
+            pub(crate) fn wire_payload(
+                &self,
+                py: Python<'_>,
+            ) -> PyResult<bridge_ctypes::baml_bridge::cffi::BamlValueMedia> {
+                use bridge_ctypes::baml_bridge::cffi::{
+                    BamlValueMedia, BamlValueMediaFileContent, MediaTypeEnum,
+                    baml_value_media::Value,
+                };
+                let media = match $media_kind {
+                    ConcreteMediaKind::Image => MediaTypeEnum::Image,
+                    ConcreteMediaKind::Audio => MediaTypeEnum::Audio,
+                    ConcreteMediaKind::Video => MediaTypeEnum::Video,
+                    ConcreteMediaKind::Pdf => MediaTypeEnum::Pdf,
+                };
+                let value = if let Some(url) = self.url(py)? {
+                    Value::Url(url)
+                } else {
+                    let base64 = self.access_string(py, handle_cffi::media_base64, "base64")?;
+                    match self.name(py)? {
+                        Some(name) => {
+                            Value::FileContent(BamlValueMediaFileContent { name, base64 })
+                        }
+                        None => Value::Base64(base64),
+                    }
+                };
+                Ok(BamlValueMedia {
+                    media: media as i32,
+                    mime_type: self.mime_type(py)?,
+                    value: Some(value),
+                })
+            }
+
             fn access_optional_string(
                 &self,
                 py: Python<'_>,
@@ -262,25 +293,25 @@ macro_rules! define_media_pyclass {
 define_media_pyclass!(
     BamlImage,
     "baml.media.Image",
-    MediaKind::Image,
+    ConcreteMediaKind::Image,
     BamlHandleType::AdtMediaImage as u64
 );
 define_media_pyclass!(
     BamlAudio,
     "baml.media.Audio",
-    MediaKind::Audio,
+    ConcreteMediaKind::Audio,
     BamlHandleType::AdtMediaAudio as u64
 );
 define_media_pyclass!(
     BamlVideo,
     "baml.media.Video",
-    MediaKind::Video,
+    ConcreteMediaKind::Video,
     BamlHandleType::AdtMediaVideo as u64
 );
 define_media_pyclass!(
     BamlPdf,
     "baml.media.Pdf",
-    MediaKind::Pdf,
+    ConcreteMediaKind::Pdf,
     BamlHandleType::AdtMediaPdf as u64
 );
 

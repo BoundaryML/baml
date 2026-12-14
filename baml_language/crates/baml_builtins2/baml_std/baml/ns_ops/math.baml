@@ -19,9 +19,9 @@
 //!
 //! Behaviour the `throws never` signatures do not capture — panics are orthogonal
 //! to the `throws` contract (see `bigint.baml`), so these stay `throws never`:
-//!   - `int` arithmetic is checked, never wrapping: a result outside the `int`
-//!     range raises the catchable `baml.panics.IntegerOverflow`, including
-//!     `int.min_value() / -1` and `-int.min_value()`.
+//!   - `int` arithmetic wraps (two's complement, like a 64-bit integer in most
+//!     languages): `int.max_value() + 1` is `int.min_value()`, and both
+//!     `int.min_value() / -1` and `-int.min_value()` are `int.min_value()`.
 //!   - integer (`int` / `bigint`) `/` and `%` by zero raise
 //!     `baml.panics.DivisionByZero`.
 //!   - a `bigint` result beyond the workspace size cap raises
@@ -38,8 +38,8 @@
 /// `Add<bigint>`. This is the shape of Rust's
 /// [`ops::Add`](https://doc.rust-lang.org/std/ops/trait.Add.html).
 ///
-/// An implementation may panic for reasons of its own — the `int` impl panics
-/// on overflow, for instance. Panics are orthogonal to the `throws` contract,
+/// An implementation may panic for reasons of its own — a `bigint` impl panics
+/// past the allocation cap, for instance. Panics are orthogonal to the `throws` contract,
 /// which is why `add` is `throws never`: a caller reaching the operator through
 /// a bound like `T extends baml.ops.Add<int>` cannot enumerate what the
 /// implementation it gets might raise, and must be ready for a panic it cannot
@@ -155,49 +155,43 @@ interface Negate requires root.Concrete {
 // ==== int ====
 implement Add<int> for int {
     type Output = int;
-    //baml:fallible
     function add(self, rhs: int) -> int throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for int {
     type Output = int;
-    //baml:fallible
     function sub(self, rhs: int) -> int throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for int {
     type Output = int;
-    //baml:fallible
     function mul(self, rhs: int) -> int throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for int {
     type Output = int;
-    //baml:fallible
     function div(self, rhs: int) -> int throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for int {
     type Output = int;
-    //baml:fallible
     function rem(self, rhs: int) -> int throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for int {
     type Output = int;
-    //baml:fallible
     function neg(self) -> int throws never {
-        $rust_function
+        -self
     }
 }
 
@@ -205,118 +199,112 @@ implement Negate for int {
 implement Add<float> for float {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<float> for float {
     type Output = float;
     function sub(self, rhs: float) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<float> for float {
     type Output = float;
     function mul(self, rhs: float) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<float> for float {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: float) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<float> for float {
     type Output = float;
     function rem(self, rhs: float) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for float {
     type Output = float;
     function neg(self) -> float throws never {
-        $rust_function
+        -self
     }
 }
 
 implement Add<int> for float {
     type Output = float;
     function add(self, rhs: int) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for float {
     type Output = float;
     function sub(self, rhs: int) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for float {
     type Output = float;
     function mul(self, rhs: int) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for float {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: int) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for float {
     type Output = float;
     function rem(self, rhs: int) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Add<float> for int {
     type Output = float;
     function add(self, rhs: float) -> float throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<float> for int {
     type Output = float;
     function sub(self, rhs: float) -> float throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<float> for int {
     type Output = float;
     function mul(self, rhs: float) -> float throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<float> for int {
     type Output = float;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: float) -> float throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<float> for int {
     type Output = float;
     function rem(self, rhs: float) -> float throws never {
-        $rust_function
+        self % rhs
     }
 }
 
@@ -324,204 +312,134 @@ implement Remainder<float> for int {
 implement Add<bigint> for bigint {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<bigint> for bigint {
     type Output = bigint;
     function sub(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<bigint> for bigint {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<bigint> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<bigint> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Negate for bigint {
     type Output = bigint;
     function neg(self) -> bigint throws never {
-        $rust_function
+        -self
     }
 }
 
 implement Add<int> for bigint {
     type Output = bigint;
     function add(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<int> for bigint {
     type Output = bigint;
     function sub(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<int> for bigint {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<int> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<int> for bigint {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: int) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 implement Add<bigint> for int {
     type Output = bigint;
     function add(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self + rhs
     }
 }
 
 implement Subtract<bigint> for int {
     type Output = bigint;
     function sub(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self - rhs
     }
 }
 
 implement Multiply<bigint> for int {
     type Output = bigint;
-    //baml:fallible
     function mul(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self * rhs
     }
 }
 
 implement Divide<bigint> for int {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function div(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self / rhs
     }
 }
 
 implement Remainder<bigint> for int {
     type Output = bigint;
-    //baml:mut_vm
-    //baml:fallible
     function rem(self, rhs: bigint) -> bigint throws never {
-        $rust_function
+        self % rhs
     }
 }
 
 // ==== operator dispatch drivers ====
 
-/// (internal) Runtime double dispatch for `a + b`: picks the `baml.ops.Add`
-/// impl from *both* operands' runtime types — `a`'s selects the implementing
-/// type, `b`'s the `Rhs` — and tail-calls its `add`.
+/// (internal) Open-world runtime double dispatch for binary operators
+/// (`+ - * / % & | ^ << >>`) when the right-hand operand's concrete type
+/// is not statically known as a closed union (e.g. dynamic codegen or
+/// open interface/type-variable pairs).
 ///
-/// The compiler emits a `__union_<op>` call for a binary operator whose
-/// operands' static types are erased to an abstract form (a union, an
-/// interface-existential, or a type variable), where the `implement` rule can
-/// only be chosen from the operands' *runtime* types — double dispatch a static
-/// call cannot express. Primitive operands keep their fast path and a
-/// statically-pinned pair calls the impl directly; only the abstract case lands
-/// here.
-///
-/// `unknown` in and out costs nothing: the type checker has already proved
-/// every runtime operand pair is implemented — an unresolved dispatch is an
-/// internal error, not a user one — and supplies the real operand types, while
-/// the caller re-applies the statically-computed result type to what comes
-/// back.
-///
-/// The four drivers below (`__union_sub`, `__union_mul`, `__union_div`,
-/// `__union_rem`) and the unary `__union_neg` work exactly the same way, each
-/// against its own interface.
-///
-/// # Panics
-///
-/// - Whatever the resolved `add` raises — for an `int` pair, for instance,
-///   `baml.panics.IntegerOverflow`.
-//baml:mut_vm
-//baml:may_yield
-function __union_add(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
-
-/// (internal) Runtime double dispatch for `a - b` through `baml.ops.Subtract`.
-/// See `baml.ops.__union_add` for why these drivers exist and what the
-/// `unknown` parameters and result mean.
-//baml:mut_vm
-//baml:may_yield
-function __union_sub(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
-
-/// (internal) Runtime double dispatch for `a * b` through `baml.ops.Multiply`.
-/// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_mul(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
-
-/// (internal) Runtime double dispatch for `a / b` through `baml.ops.Divide`.
-/// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_div(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
-
-/// (internal) Runtime double dispatch for `a % b` through `baml.ops.Remainder`.
-/// See `baml.ops.__union_add`.
-//baml:mut_vm
-//baml:may_yield
-function __union_rem(a: unknown, b: unknown) -> unknown throws never {
-    $rust_function
-}
-
-/// (internal) Unary `-a`: single dispatch on `a`'s runtime type through
-/// `baml.ops.Negate`.
-///
-/// `Negate` takes no `Rhs`, so unlike the binary drivers this resolves from one
-/// operand only. See `baml.ops.__union_add` for the rest of the contract.
-//baml:mut_vm
-//baml:may_yield
-function __union_neg(a: unknown) -> unknown throws never {
-    $rust_function
+/// `op_tag` identifies the operator:
+/// 0=Add, 1=Subtract, 2=Multiply, 3=Divide, 4=Remainder,
+/// 5=BitAnd, 6=BitOr, 7=BitXor, 8=ShiftLeft, 9=ShiftRight.
+//baml:dispatches add sub mul div rem bit_and bit_or bit_xor shl shr
+//baml:trust_me_bro
+function __dispatch_binary(op_tag: int, a: unknown, b: unknown) -> unknown throws never {
+    `
+        bb0: {
+            _0 = do_not_use_heap_call dispatch_binary_op(copy _1, copy _2, copy _3) -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
 }

@@ -1,9 +1,7 @@
 // Minimal WebSocket client surface for realtime providers.
 
 /// A WebSocket connection.
-class WebSocket {
-    _handle: $rust_type,
-
+rust "std_ws" class WebSocket {
     /// Send one frame: a `string` becomes a text frame, a `uint8array` a
     /// binary one.
     ///
@@ -11,9 +9,9 @@ class WebSocket {
     ///
     /// - `baml.errors.Io` if the connection is already closed, or the send
     ///   fails.
-    function send(self, data: string | uint8array) -> void throws root.errors.Io {
-        $rust_io_function
-    }
+    //baml:effects Net
+    //rust:async
+    rust function send(self, data: string | uint8array) -> void throws root.errors.Io
 
     /// Block until the next frame arrives.
     ///
@@ -26,9 +24,9 @@ class WebSocket {
     /// # Throws
     ///
     /// - `baml.errors.Io` if the connection fails while receiving.
-    function next(self) -> string | uint8array | CloseEvent throws root.errors.Io {
-        $rust_io_function
-    }
+    //baml:effects Net
+    //rust:async
+    rust function next(self) -> string | uint8array | CloseEvent throws root.errors.Io
 
     /// Begin the closing handshake, sending `code` and `reason` to the peer.
     ///
@@ -41,9 +39,9 @@ class WebSocket {
     ///   send (RFC 6455: 1000-1003, 1007-1013, 3000-3999, 4000-4999; not the
     ///   undefined codes or the inferred-only 1004/1005/1006/1015), or if
     ///   `reason` exceeds 123 bytes, the most a close frame can carry.
-    function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument {
-        $rust_io_function
-    }
+    //baml:effects Net
+    //rust:async
+    rust function close(self, code: int, reason: string) -> void throws root.errors.InvalidArgument
 }
 
 /// How a connection ended, as reported by `WebSocket.next`. Mirrors the
@@ -71,10 +69,10 @@ function connect(
     _connect(url, headers, timeout.to_nanoseconds())
 }
 
-function _connect(
+//baml:effects Net
+//rust:async
+rust "std_ws" function _connect(
     url: string,
     headers: map<string, string>,
     timeout_nanos: bigint,
-) -> WebSocket throws root.errors.Io | root.errors.Timeout {
-    $rust_io_function
-}
+) -> WebSocket throws root.errors.Io | root.errors.Timeout

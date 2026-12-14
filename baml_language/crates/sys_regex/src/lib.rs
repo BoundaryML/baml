@@ -131,6 +131,23 @@ pub struct Program {
     backtracking: bool,
 }
 
+/// Two programs are the same regex when they compile the same pattern in the
+/// same dialect; the compiled engines are a function of those two.
+impl PartialEq for Program {
+    fn eq(&self, other: &Self) -> bool {
+        self.pattern == other.pattern && self.backtracking == other.backtracking
+    }
+}
+
+impl Eq for Program {}
+
+impl std::hash::Hash for Program {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.pattern.hash(state);
+        self.backtracking.hash(state);
+    }
+}
+
 #[expect(
     clippy::missing_fields_in_debug,
     reason = "neither engine's compiled program has a readable representation"

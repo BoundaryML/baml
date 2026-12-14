@@ -20,9 +20,11 @@ brew install baml
 curl -fsSL https://pkg.boundaryml.com/install.sh | sh -s
 ```
 
-### Arch Linux
+### Arch Linux (AUR)
 
 ```sh
+paru -S baml-bin
+# or
 yay -S baml-bin
 ```
 
@@ -132,6 +134,38 @@ If you do not want editor integration, launch the playground:
 baml playground
 ```
 
+## What to write in BAML first
+
+We recommend your AI workflows or agents. Write the prompts, the tools, and the steps between them as BAML functions, and leave the rest of your app in the language it is in.
+
+BAML generates a typed SDK for most languages, so your existing code calls those functions like its own. See the incremental adoption guide at https://boundaryml.com/adopt#incremental.
+
+## 6. Install the BAML code quality action
+
+`BoundaryML/baml-action` checks, format-checks, and tests the project on each pull request, then comments with how its code quality (cognitive complexity, cyclomatic complexity, NPath, nesting, and exits) compares to the base branch.
+
+Add this workflow as `.github/workflows/baml.yml`:
+
+```yaml
+name: BAML
+on: [pull_request]
+permissions:
+  contents: read
+  pull-requests: write # for the code health comment
+jobs:
+  baml:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: BoundaryML/baml-action@v1
+```
+
+Inputs, outputs, and multi-project setups are documented at https://github.com/BoundaryML/baml-action.
+
+## Running BAML in production
+
+Boundary Cloud traces every BAML call and adds dashboards, alerts, and experiments. [Request early access](https://boundaryml.com/eap) or join an optional live walkthrough.
+
 ## Keeping BAML updated
 
 The top-level `baml` wrapper is a version manager, so it rarely needs updating.
@@ -145,17 +179,14 @@ brew upgrade baml
 Or use the built-in updater:
 
 ```sh
-baml self-update
+baml self update
 ```
 
 After changing project toolchain versions, run `baml agent install` again if the CLI tells you the installed agent guidance needs refreshing.
 
 ## Getting help
 
-- [Explore the language](https://boundaryml.com/explore.md)
-- [See how `baml describe` works](https://boundaryml.com/explore.md#baml-describe-ast-aware-discovery)
 - [Open the demo repository](https://github.com/boundaryml/baml-demos)
 - [Join the BAML Discord](https://boundaryml.com/discord)
-- [Book a free 45-minute onboarding session](https://boundaryml.com/eap)
 
 When asking for help, include the output of `baml --version` and the command or file that produced the problem.

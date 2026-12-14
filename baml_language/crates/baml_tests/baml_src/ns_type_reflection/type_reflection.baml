@@ -3,12 +3,12 @@
 // Converted from crates/baml_tests/tests/type_reflection.rs.
 //
 // `ai.internal.get_return_type(name)` is a pure static lookup — it does NOT
-// make an actual LLM network call. The client declaration is required by the
+// make an actual LLM network call. The client value is used by the
 // compiler (LLM functions must declare a client) but no request is sent.
 //
 // The direct test-block comparisons below also guard the local-boxing fix.
 
-client TestClient = openai.ResponsesClient.new(
+const TestClient = openai.ResponsesClient.new(
     model = "gpt-4o-mini",
     api_key = "test-key",
     base_url = "http://localhost:1234",

@@ -548,7 +548,7 @@ async fn each_invoke_is_a_span_with_its_own_usage() {
                 body: `{"id":"m","type":"message","role":"assistant","model":"claude-opus-5-5","content":[{"type":"text","text":"short"}],"stop_reason":"end_turn","usage":{"input_tokens":900,"output_tokens":30,"cache_read_input_tokens":200,"cache_creation_input_tokens":100}}`,
             };
             let task = spawn { server.server.serve(server.handle) };
-            let url = "http://" + server.server.addr;
+            let url = "http://" + server.server.addr();
             let facts = Group(url);
             let draft = Draft(url);
             task.cancel();
@@ -638,7 +638,7 @@ async fn streamed_usage_keeps_the_cache_split() {
                 ],
             };
             let task = spawn { server.server.serve(server.handle) };
-            let text = Stream("http://" + server.server.addr, $trace = trace.span());
+            let text = Stream("http://" + server.server.addr(), $trace = trace.span());
             task.cancel();
             text.length()
         }
@@ -750,7 +750,7 @@ async fn a_streamed_llm_function_is_its_own_span() {
             let cl = anthropic.Client.new(
                 model = "claude-opus-5-5",
                 api_key = "test-key",
-                base_url = "http://" + server.server.addr,
+                base_url = "http://" + server.server.addr(),
             );
             let text = Summarize@stream("hi", client = cl).final();
             task.cancel();
@@ -866,7 +866,7 @@ async fn openai_usage_reaches_its_invoke_and_settle_spans() {
                 ],
             };
             let task = spawn { server.server.serve(server.handle) };
-            let url = "http://" + server.server.addr + "/v1";
+            let url = "http://" + server.server.addr() + "/v1";
             let chat = Chat(url);
             let streamed = ChatStream(url);
             let responses = ResponsesStream(url);
@@ -1050,7 +1050,7 @@ async fn a_hidden_invokes_usage_reaches_its_owned_operation() {
 async fn panics_names_and_sysop_time_reach_the_tables() {
     let project = tempfile::tempdir().unwrap();
     let source = r#"
-        client DefaultClient = openai.ResponsesClient.new(
+        const DefaultClient = openai.ResponsesClient.new(
             model = "gpt-4o-mini",
             api_key = "test-key",
             base_url = "http://localhost:1234",
@@ -1189,7 +1189,7 @@ async fn futures_record_when_they_were_scheduled_and_started() {
         }
 
         function main(n: int) -> int {
-            let one = baml.spawn.Limit.new(1);
+            let one = baml.sync.Semaphore.new(1);
             let first = spawn with one { work(200) };
             // Waits for `first` to finish.
             let second = spawn with one { work(100) };
@@ -1418,6 +1418,26 @@ function main(n: int) -> int {
 }
 "#;
 
+/// `value` without the definitions its classes and enums carry
+/// (`type_definitions.rs` covers those).
+fn without_definitions(value: &Json) -> Json {
+    match value {
+        Json::Object(map) => Json::Object(
+            map.iter()
+                .filter(|(key, _)| {
+                    !matches!(
+                        key.as_str(),
+                        "def_id" | "definition" | "$def_id" | "$definition"
+                    )
+                })
+                .map(|(key, item)| (key.clone(), without_definitions(item)))
+                .collect(),
+        ),
+        Json::Array(items) => Json::Array(items.iter().map(without_definitions).collect()),
+        other => other.clone(),
+    }
+}
+
 /// Each generic call's span records its type arguments by type-parameter
 /// name, as each kind of frame holds them. Non-generic calls and futures
 /// record none, and a query that doesn't read the column loads no blob.
@@ -1498,7 +1518,17 @@ async fn generic_calls_record_their_type_args_by_name() {
                  WHERE span_type = 'function' ORDER BY span_name, start_time"
             ),
         );
-        assert_eq!(calls.rows, expected, "{relation}");
+        let rows: Vec<Vec<Json>> = calls
+            .rows
+            .iter()
+            .map(|row| row.iter().map(without_definitions).collect())
+            .collect();
+        assert_eq!(rows, expected, "{relation}");
+        // A class argument names its definition.
+        assert!(
+            calls.rows[5][1]["T"]["$type"]["def_id"].is_string(),
+            "{relation}"
+        );
         assert_eq!(calls.columns[1].column_type, "baml_value");
         let futures = sql(
             &mut index,
@@ -1523,10 +1553,12 @@ async fn generic_calls_record_their_type_args_by_name() {
     let inputs = loads(&mut index, "SELECT input_args FROM spans");
     let types = loads(&mut index, "SELECT type_args FROM spans");
     assert!(types > 0);
+    // The columns share only the definition groups both name: Resume's and
+    // IntHolder's, loaded once.
     assert_eq!(
         loads(&mut index, "SELECT input_args, type_args FROM spans"),
-        inputs + types,
-        "reading the inputs loads none of the type arguments' blobs"
+        inputs + types - 2,
+        "reading the inputs loads none of the type arguments' own blobs"
     );
 }
 
@@ -1654,13 +1686,21 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         }
         function child() -> int { 77 }
         function resume(span: trace.Span) -> int {
+            let initial_metadata = trace.current_context().metadata;
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
+            assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let value = span.run(() -> {
                 assert.equal(trace.current_context().metadata["phase"], "owner");
                 baml.sys.sleep(baml.time.Duration.from_milliseconds(5));
                 child($trace = trace.span())
             });
             span.run(() -> { throw "expected"; }) catch_all (e) { _ => {} };
-            assert.equal(trace.current_context().metadata, {});
+            assert.equal(trace.current_context().metadata, initial_metadata);
             span.finish(value);
             value
         }
@@ -1697,12 +1737,8 @@ async fn manual_span_can_resume_in_another_root_call_and_close_during_gc() {
         .await
         .unwrap();
     drop(dropped);
-    engine
-        .collect_garbage(bex_heap::CollectionLevel::Major)
-        .await;
-    engine
-        .collect_garbage(bex_heap::CollectionLevel::Major)
-        .await;
+    engine.collect_garbage().await;
+    engine.collect_garbage().await;
     engine
         .call_function("after_gc", vec![], context(), true)
         .await
@@ -1797,6 +1833,14 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
         function Leaf() -> int { 1 }
         function Boom() -> int { throw "expected"; }
         function main(n: int) -> int {
+            let initial_metadata = trace.current_context().metadata;
+            for (let key in initial_metadata.keys()) {
+                assert.is_true(key.starts_with("baml.ctx."));
+            }
+            assert.is_true(initial_metadata.has("baml.ctx.baml_version"));
+            assert.is_true(initial_metadata.has("baml.ctx.os"));
+            assert.is_true(initial_metadata.has("baml.ctx.architecture"));
+            assert.is_true(initial_metadata.has("baml.ctx.is_ci"));
             let outer = trace.start_span("outer", metadata = { "scope": "outer" });
             let inner = trace.start_span("inner", parent = outer, metadata = { "scope": "inner" });
             outer.run(() -> {
@@ -1818,7 +1862,7 @@ async fn manual_scopes_preserve_execution_spawn_and_unwind_ancestry() {
                 assert.equal(await task, 1);
                 assert.equal(trace.current_context().metadata["scope"], "outer");
             });
-            assert.equal(trace.current_context().metadata, {});
+            assert.equal(trace.current_context().metadata, initial_metadata);
             inner.close();
             outer.close();
             Leaf($trace = trace.span())
@@ -2255,12 +2299,12 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
         }
         if target == "user.Generic" {
             assert_eq!(
-                result.rows[0][0],
+                without_definitions(&result.rows[0][0]),
                 json!({"T": {"$type": {"type": "class", "name": "user.Answer"}}})
             );
         } else {
             assert_eq!(
-                result.rows[0][0],
+                without_definitions(&result.rows[0][0]),
                 json!({
                     "T": {"$type": {"type": "string"}},
                     "U": {"$type": {"type": "class", "name": "user.Answer"}},
@@ -2269,4 +2313,64 @@ async fn generic_and_method_operations_preserve_bindings_across_execution_paths(
         }
         assert!(result.outcome.diagnostics.is_empty());
     }
+}
+
+/// A `for` over an array runs the array's hidden `iter`, which the linker
+/// copies into the function holding the loop, and the iterator's hidden
+/// `next`. Neither has a span, and that function keeps the one its caller gave
+/// it: a hook copied along would act on its frame and hide it. `work` declares
+/// no hook of its own, since nothing is copied into a function that does.
+#[tokio::test]
+async fn a_for_loop_leaves_its_functions_span_alone() {
+    use bex_vm_types::bytecode::Instruction;
+
+    let source = r#"
+        /// baml:$trace=trace.span
+        function step(item: int) -> int { item * 2 }
+        function work(n: int) -> int {
+            let sum = 0;
+            for (let item in [n, n + 1, n + 2]) { sum += step(item); }
+            sum
+        }
+        function main(n: int) -> int { work(n, $trace = trace.span()) }
+    "#;
+    let program = baml_test_support::compile_linked(source, baml_test_support::OptLevel::Two);
+    let work = program.rendered_callables()["user.work"].object;
+    let Some(bex_vm_types::Object::Function(work)) = program.objects.get(work.raw()) else {
+        panic!("expected a function");
+    };
+    assert!(
+        work.bytecode
+            .instructions
+            .iter()
+            .any(|instruction| matches!(instruction, Instruction::InitInstance(_))),
+        "`work` builds the iterator itself, as `iter`'s copied body does: {:?}",
+        work.bytecode.instructions
+    );
+    let project = tempfile::tempdir().unwrap();
+    let n = bex_engine::BexExternalValue::Int(1);
+    let results = record_compiled_calls(
+        project.path(),
+        program,
+        &[],
+        vec![("main", vec![bex_engine::BexCallArg::Provided(Box::new(n))])],
+        RecordingConfig::default(),
+    )
+    .await;
+    assert_eq!(results, vec![Ok(bex_engine::BexExternalValue::Int(12))]);
+    let mut index = index(project.path());
+    assert_eq!(
+        sql(
+            &mut index,
+            "SELECT s.span_name, parent.span_name, count(*)
+             FROM spans s LEFT JOIN spans parent ON parent.span_id = s.parent_span_id
+             WHERE s.span_name != 'baml.gc' GROUP BY 1, 2 ORDER BY 1, 2"
+        )
+        .rows,
+        vec![
+            vec![json!("user.main"), json!(null), json!(1)],
+            vec![json!("user.step"), json!("user.work"), json!(3)],
+            vec![json!("user.work"), json!("user.main"), json!(1)],
+        ]
+    );
 }

@@ -165,36 +165,60 @@ class ContentBlock {
     cachePoint: baml.json.json?,
 
     function of_text(text: string) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), text: text }
+        ContentBlock {
+            ..._empty_content_block(),
+            text: text,
+        }
     }
 
     function of_image(image: ImageBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), image: image }
+        ContentBlock {
+            ..._empty_content_block(),
+            image: image,
+        }
     }
 
     function of_video(video: VideoBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), video: video }
+        ContentBlock {
+            ..._empty_content_block(),
+            video: video,
+        }
     }
 
     function of_document(document: DocumentBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), document: document }
+        ContentBlock {
+            ..._empty_content_block(),
+            document: document,
+        }
     }
 
     function of_audio(audio: AudioBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), audio: audio }
+        ContentBlock {
+            ..._empty_content_block(),
+            audio: audio,
+        }
     }
 
     function of_tool_use(tool_use: ToolUseBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), toolUse: tool_use }
+        ContentBlock {
+            ..._empty_content_block(),
+            toolUse: tool_use,
+        }
     }
 
     function of_tool_result(tool_result: ToolResultBlock) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), toolResult: tool_result }
+        ContentBlock {
+            ..._empty_content_block(),
+            toolResult: tool_result,
+        }
     }
 
     /// A `cachePoint` block carrying `args` exactly as the prompt wrote it.
     function of_cache_delimiter(args: baml.json.json) -> ContentBlock {
-        ContentBlock { ..._empty_content_block(), cachePoint: args }
+        ContentBlock {
+            ..._empty_content_block(),
+            cachePoint: args,
+        }
     }
 }
 
@@ -220,7 +244,10 @@ class SystemContentBlock {
     cachePoint: baml.json.json?,
 
     function of_text(text: string) -> SystemContentBlock {
-        SystemContentBlock { text: text, cachePoint: null }
+        SystemContentBlock {
+            text: text,
+            cachePoint: null,
+        }
     }
 
     function of_cache_point() -> SystemContentBlock {
@@ -229,7 +256,10 @@ class SystemContentBlock {
 
     /// A `cachePoint` block carrying `args` exactly as the prompt wrote it.
     function of_cache_delimiter(args: baml.json.json) -> SystemContentBlock {
-        SystemContentBlock { text: null, cachePoint: args }
+        SystemContentBlock {
+            text: null,
+            cachePoint: args,
+        }
     }
 }
 
@@ -280,11 +310,17 @@ class ToolEntry {
     cachePoint: CachePointBlock?,
 
     function of_spec(spec: ToolSpec) -> ToolEntry {
-        ToolEntry { toolSpec: spec, cachePoint: null }
+        ToolEntry {
+            toolSpec: spec,
+            cachePoint: null,
+        }
     }
 
     function of_cache_point() -> ToolEntry {
-        ToolEntry { toolSpec: null, cachePoint: CachePointBlock { type: "default" } }
+        ToolEntry {
+            toolSpec: null,
+            cachePoint: CachePointBlock { type: "default" },
+        }
     }
 }
 
@@ -324,7 +360,7 @@ class ConverseRequest {
 // ---------------------------------------------------------------------------
 // 3. Null pruning
 //
-// `baml.json.to_json` emits `"field": null` for an unset optional, but the
+// `baml.json.from` emits `"field": null` for an unset optional, but the
 // Converse endpoint expects absent members (the SDK serializer uses
 // `skip_serializing_if = Option::is_none` throughout,
 // `forks/aws-bedrock/src/lib.rs:269-276`), and an externally tagged union with
@@ -360,8 +396,7 @@ function _prune_nulls(value: baml.json.json) -> baml.json.json {
     match (value) {
         let object: map<string, baml.json.json> => {
             let out: map<string, baml.json.json> = {};
-            for (let key in object.keys()) {
-                let member = object.get(key);
+            for (let (let key, let member) in object.entries()) {
                 match (member) {
                     null => null,
                     _ => {
@@ -484,38 +519,45 @@ function _media_source(
     preview: bool = false,
 ) -> MediaSource {
     if let data: string = resolved.base64 {
-        return MediaSource { bytes: data, s3Location: null };
+        return MediaSource {
+            bytes: data,
+            s3Location: null,
+        };
     }
     if let url: string = resolved.url {
         if (url.starts_with("s3://")) {
-            return MediaSource { bytes: null, s3Location: S3Location { uri: url, bucketOwner: null } };
+            return MediaSource {
+                bytes: null,
+                s3Location: S3Location {
+                    uri: url,
+                    bucketOwner: null,
+                },
+            };
         }
         if (preview) {
             throw ai.errors.PreviewUnsupported {
                 provider: "aws-bedrock",
                 detail: `Bedrock request preview only supports s3:// ${kind} URLs; it cannot download ${url}`,
-            }
+            };
         }
-        throw _reject(`Bedrock requires s3:// URIs for ${kind} URLs, got: ${url}`)
+        throw _reject(`Bedrock requires s3:// URIs for ${kind} URLs, got: ${url}`);
     }
-    throw _reject(`Bedrock ${kind} content could not be resolved`)
+    throw _reject(`Bedrock ${kind} content could not be resolved`);
 }
 
-function _image_block(image: baml.media.Image, preview: bool = false) -> ContentBlock {
+function _image_block(image: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(image)
     } else {
         ai.wire.resolve_media(image, !_is_s3_url(image.url()))
     };
-    ContentBlock.of_image(
-        ImageBlock {
-            format: _image_format(resolved.mime_type),
-            source: _media_source(resolved, "image", preview = preview),
-        },
-    )
+    ContentBlock.of_image(ImageBlock {
+        format: _image_format(resolved.mime_type),
+        source: _media_source(resolved, "image", preview = preview),
+    })
 }
 
-function _video_block(video: baml.media.Video, preview: bool = false) -> ContentBlock {
+function _video_block(video: baml.media.Media, preview: bool = false) -> ContentBlock {
     // fetch_url = false: a video is far too large to inline, so Bedrock reads
     // it from S3 and a non-s3 URL is rejected below.
     let resolved = if (preview) {
@@ -523,35 +565,33 @@ function _video_block(video: baml.media.Video, preview: bool = false) -> Content
     } else {
         ai.wire.resolve_media(video, false)
     };
-    ContentBlock.of_video(
-        VideoBlock {
-            format: _video_format(resolved.mime_type),
-            source: _media_source(resolved, "video", preview = preview),
-        },
-    )
+    ContentBlock.of_video(VideoBlock {
+        format: _video_format(resolved.mime_type),
+        source: _media_source(resolved, "video", preview = preview),
+    })
 }
 
-function _document_block(pdf: baml.media.Pdf, preview: bool = false) -> ContentBlock {
+function _document_block(pdf: baml.media.Media, preview: bool = false) -> ContentBlock {
     let resolved = if (preview) {
         ai.wire.resolve_media_preview(pdf)
     } else {
         ai.wire.resolve_media(pdf, !_is_s3_url(pdf.url()))
     };
     if (resolved.mime_type != "application/pdf") {
-        throw _reject(`unsupported document format for Bedrock: ${resolved.mime_type}`)
+        throw _reject(
+            `unsupported document format for Bedrock: ${resolved.mime_type}`,
+        );
     }
-    ContentBlock.of_document(
-        DocumentBlock {
-            format: "pdf",
-            // Bedrock requires a name; the SDK path used this constant too
-            // (`build_request/bedrock.rs:323`).
-            name: "document",
-            source: _media_source(resolved, "document", preview = preview),
-        },
-    )
+    ContentBlock.of_document(DocumentBlock {
+        format: "pdf",
+        // Bedrock requires a name; the SDK path used this constant too
+        // (`build_request/bedrock.rs:323`).
+        name: "document",
+        source: _media_source(resolved, "document", preview = preview),
+    })
 }
 
-function _audio_block(audio: baml.media.Audio, preview: bool = false) -> ContentBlock {
+function _audio_block(audio: baml.media.Media, preview: bool = false) -> ContentBlock {
     // `AudioSource` is `bytes | s3Location` like every other media union, so
     // audio takes exactly the image path: inline an http(s) URL, hand an
     // `s3://` one to Bedrock.
@@ -560,12 +600,10 @@ function _audio_block(audio: baml.media.Audio, preview: bool = false) -> Content
     } else {
         ai.wire.resolve_media(audio, !_is_s3_url(audio.url()))
     };
-    ContentBlock.of_audio(
-        AudioBlock {
-            format: _audio_format(resolved.mime_type),
-            source: _media_source(resolved, "audio", preview = preview),
-        },
-    )
+    ContentBlock.of_audio(AudioBlock {
+        format: _audio_format(resolved.mime_type),
+        source: _media_source(resolved, "audio", preview = preview),
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -603,11 +641,14 @@ function _lower_block(block: ai.content.Block, preview: bool = false) -> Content
             }
         },
         let media: ai.content.Media => {
-            match (media.media) {
-                let image: baml.media.Image => _image_block(image, preview = preview),
-                let audio: baml.media.Audio => _audio_block(audio, preview = preview),
-                let video: baml.media.Video => _video_block(video, preview = preview),
-                let pdf: baml.media.Pdf => _document_block(pdf, preview = preview),
+            match (media.kind()) {
+                "image" => _image_block(media.media, preview = preview),
+                "audio" => _audio_block(media.media, preview = preview),
+                "video" => _video_block(media.media, preview = preview),
+                "pdf" => _document_block(media.media, preview = preview),
+                _ => throw _reject(
+                    `Bedrock does not support media with MIME type ${media.media.effective_mime_type()}`,
+                ),
             }
         },
     }
@@ -642,14 +683,18 @@ function _prompt_system(
             },
             let delimiter: ai.CacheDelimiter => {
                 if (
-                    _takes_cache_point(blocks.at(blocks.length() - 1)?.cachePoint, blocks.length(), delimiter)
+                    _takes_cache_point(
+                        blocks.at(blocks.length() - 1)?.cachePoint,
+                        blocks.length(),
+                        delimiter,
+                    )
                 ) {
                     blocks.push(SystemContentBlock.of_cache_delimiter(delimiter.args));
                 }
                 null
             },
             let media: ai.MediaPart => {
-                throw _reject("Bedrock system messages do not support media content")
+                throw _reject("Bedrock system messages do not support media content");
             },
         };
     }
@@ -701,14 +746,22 @@ function _prompt_content(
             },
             let delimiter: ai.CacheDelimiter => {
                 if (
-                    _takes_cache_point(content.at(content.length() - 1)?.cachePoint, content.length(), delimiter)
+                    _takes_cache_point(
+                        content.at(content.length() - 1)?.cachePoint,
+                        content.length(),
+                        delimiter,
+                    )
                 ) {
                     content.push(ContentBlock.of_cache_delimiter(delimiter.args));
                 }
                 null
             },
             let media: ai.MediaPart => {
-                let block = ai.content.Media { media: media, provider_id: null, revised_prompt: null };
+                let block = ai.content.Media {
+                    media: media,
+                    provider_id: null,
+                    revised_prompt: null,
+                };
                 if let lowered: ContentBlock = _lower_block(block, preview = preview) {
                     content.push(lowered);
                 }
@@ -760,12 +813,18 @@ function _lower_prompt(
             // dropped: `content: []` is a ValidationException, and a lone
             // `cachePoint` with nothing to cache is no better.
             if (content.length() > 0) {
-                messages.push(Message { role: _conversation_role(message.role), content: content });
+                messages.push(Message {
+                    role: _conversation_role(message.role),
+                    content: content,
+                });
             }
             null
         };
     }
-    BedrockPrompt { system: system, messages: messages }
+    BedrockPrompt {
+        system: system,
+        messages: messages,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -777,10 +836,7 @@ function _lower_prompt(
 // ---------------------------------------------------------------------------
 
 /// A lowered message plus whether it is an open tool-result group.
-class PendingMessage {
-    message: Message,
-    tool_results: bool,
-}
+type PendingMessage = (Message, bool);
 
 /// (internal) `ToolResultBlock.status` "is only supported by Amazon Nova and Anthropic
 /// Claude 3 and 4 models" (API_runtime_ToolResultBlock). Sending it to any
@@ -826,16 +882,26 @@ function _push_tool_result(
     } else {
         "success"
     };
-    let block = ContentBlock.of_tool_result(ToolResultBlock { toolUseId: id, content: content, status: status });
+    let block = ContentBlock.of_tool_result(ToolResultBlock {
+        toolUseId: id,
+        content: content,
+        status: status,
+    });
     // `.at` is null on an empty list, which covers the no-messages case.
     if let last: PendingMessage = pending.at(pending.length() - 1) {
-        if (last.tool_results) {
-            last.message.content.push(block);
+        if (last.1) {
+            last.0.content.push(block);
             return;
         }
     }
     pending.push(
-        PendingMessage { message: Message { role: "user", content: [block] }, tool_results: true },
+        (
+            Message {
+                role: "user",
+                content: [block],
+            },
+            true,
+        ),
     );
 }
 
@@ -853,10 +919,13 @@ function _lower_journal(
                 let content = _lower_blocks(user.content, preview = preview);
                 if (content.length() > 0) {
                     pending.push(
-                        PendingMessage {
-                            message: Message { role: "user", content: content },
-                            tool_results: false,
-                        },
+                        (
+                            Message {
+                                role: "user",
+                                content: content,
+                            },
+                            false,
+                        ),
                     );
                 }
                 null
@@ -872,15 +941,11 @@ function _lower_journal(
                             null
                         },
                         let use: ai.content.ToolUse => {
-                            content.push(
-                                ContentBlock.of_tool_use(
-                                    ToolUseBlock {
-                                        toolUseId: use.id,
-                                        name: use.name,
-                                        input: use.args,
-                                    },
-                                ),
-                            );
+                            content.push(ContentBlock.of_tool_use(ToolUseBlock {
+                                toolUseId: use.id,
+                                name: use.name,
+                                input: use.args,
+                            }));
                             null
                         },
                         // Dropped: Converse replays reasoning as
@@ -899,10 +964,13 @@ function _lower_journal(
                 // Anthropic client's guard in `_lower_journal`.
                 if (content.length() > 0) {
                     pending.push(
-                        PendingMessage {
-                            message: Message { role: "assistant", content: content },
-                            tool_results: false,
-                        },
+                        (
+                            Message {
+                                role: "assistant",
+                                content: content,
+                            },
+                            false,
+                        ),
                     );
                 }
                 null
@@ -921,14 +989,20 @@ function _lower_journal(
                 null
             },
             let failed: ai.events.ToolFailed => {
-                _push_tool_result(pending, failed.id, [ContentBlock.of_text(failed.message)], true, with_status);
+                _push_tool_result(
+                    pending,
+                    failed.id,
+                    [ContentBlock.of_text(failed.message)],
+                    true,
+                    with_status,
+                );
             },
             _ => null,
         };
     }
     let out: Message[] = [];
-    for (let entry in pending) {
-        out.push(entry.message);
+    for (let (let message, _) in pending) {
+        out.push(message);
     }
     out
 }
@@ -942,9 +1016,21 @@ function _lower_journal(
 function _tool_choice(choice: string) -> ToolChoice {
     let empty: map<string, unknown> = {};
     match (choice) {
-        "auto" => ToolChoice { auto: empty, any: null, tool: null },
-        "any" | "required" => ToolChoice { auto: null, any: empty, tool: null },
-        _ => ToolChoice { auto: null, any: null, tool: SpecificToolChoice { name: choice } },
+        "auto" => ToolChoice {
+            auto: empty,
+            any: null,
+            tool: null,
+        },
+        "any" | "required" => ToolChoice {
+            auto: null,
+            any: empty,
+            tool: null,
+        },
+        _ => ToolChoice {
+            auto: null,
+            any: null,
+            tool: SpecificToolChoice { name: choice },
+        },
     }
 }
 
@@ -958,15 +1044,13 @@ function _tool_config(
     }
     let entries: ToolEntry[] = [];
     for (let tool in toolbox.list()) {
-        entries.push(
-            ToolEntry.of_spec(
-                ToolSpec {
-                    name: tool.name,
-                    description: tool.description,
-                    inputSchema: ToolInputSchema { json_schema: baml.json.to_json(tool.input_schema) },
-                },
-            ),
-        );
+        entries.push(ToolEntry.of_spec(ToolSpec {
+            name: tool.name,
+            description: tool.description,
+            inputSchema: ToolInputSchema {
+                json_schema: baml.json.from(tool.input_schema),
+            },
+        }));
     }
     if (cache_tools) {
         entries.push(ToolEntry.of_cache_point());
@@ -978,7 +1062,10 @@ function _tool_config(
         null => null,
         let choice: string => _tool_choice(choice),
     };
-    ToolConfig { tools: entries, toolChoice: selection }
+    ToolConfig {
+        tools: entries,
+        toolChoice: selection,
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -993,7 +1080,7 @@ function _inference_config(client: root.BedrockClient) -> InferenceConfig? {
         if (limit > 2147483647 || limit < 0) {
             throw _reject(
                 `max_tokens value ${limit} is out of the supported range (0..=2147483647)`,
-            )
+            );
         }
     }
     let stops: string[]? = match (client.stop_sequences) {
@@ -1035,11 +1122,17 @@ function _system_as_user(system: SystemContentBlock[]) -> Message {
         } else {
             // A system block is `text` or `cachePoint`; the checkpoint moves
             // with the content it followed, value intact.
-            content.push(ContentBlock { ..._empty_content_block(), cachePoint: block.cachePoint });
+            content.push(ContentBlock {
+                ..._empty_content_block(),
+                cachePoint: block.cachePoint,
+            });
             null
         };
     }
-    Message { role: "user", content: content }
+    Message {
+        role: "user",
+        content: content,
+    }
 }
 
 /// (internal) Converse requires strict user/assistant alternation, and several paths here
@@ -1065,7 +1158,10 @@ function _merge_adjacent_roles(messages: Message[]) -> Message[] {
                 continue;
             }
         }
-        out.push(Message { role: message.role, content: message.content.concat([]) });
+        out.push(Message {
+            role: message.role,
+            content: message.content.concat([]),
+        });
     }
     out
 }
@@ -1077,7 +1173,7 @@ function converse_request(
     preview: bool = false,
 ) -> ConverseRequest {
     let prompt = _lower_prompt(
-        input.prompt(ai.internal.build_output_format(input.output_type)),
+        (input.prompt)(ai.internal.build_output_format(input.output_type)),
         client.default_cache_args(),
         preview = preview,
     );
@@ -1110,19 +1206,23 @@ function converse_request(
     //     synthesize the leading user turn the API insists on. Without this
     //     the request is a guaranteed ValidationException.
     let synthesized = messages.length() > 0 && leading_role != "user" && system.length() == 0;
-    let wire_messages = _merge_adjacent_roles(
-        if (folded) {
-            [_system_as_user(system)].concat(messages)
-        } else if (synthesized) {
-            [Message { role: "user", content: [ContentBlock.of_text("(continue)")] }].concat(
-                messages,
-            )
-        } else {
-            messages
-        },
-    );
+    let wire_messages = _merge_adjacent_roles(if (folded) {
+        [_system_as_user(system)].concat(messages)
+    } else if (synthesized) {
+        [
+            Message {
+                role: "user",
+                content: [ContentBlock.of_text("(continue)")],
+            },
+        ]
+        .concat(messages)
+    } else {
+        messages
+    });
     if (wire_messages.length() == 0) {
-        throw _reject("the rendered prompt and journal produced no message content")
+        throw _reject(
+            "the rendered prompt and journal produced no message content",
+        );
     }
     let wire_system: SystemContentBlock[]? = if (folded || system.length() == 0) {
         null
@@ -1159,35 +1259,28 @@ function converse_url(
     }
     // An explicit region wins outright and never touches the resolver — the
     // same short-circuit sys_llm had (`auth_request/bedrock.rs:164-166`), and
-    // it keeps URL construction free of io when the caller was explicit.
-    if let explicit: string = client.region {
-        return `https://bedrock-runtime.${explicit}.amazonaws.com${path}`;
+    // it keeps URL construction free of io when the caller was explicit. A
+    // region is not a secret, so a preview shows a configured one, as it does
+    // `endpoint_url`.
+    if let region: string = ai.wire.resolve_credential(client.region, null) {
+        return `https://bedrock-runtime.${region}.amazonaws.com${path}`;
     }
     if (preview) {
         return `https://bedrock-runtime.preview-region.amazonaws.com${path}`;
     }
-    // Reading the profile can fail on io; that is a configuration problem, not
-    // a transport one, so it stays a typed InvalidRequest rather than becoming
-    // an UnknownError at the `ai.Client` boundary.
-    let region = root.internal.resolve_region(null, client.profile) catch_all (e) {
-        _ => {
-            throw ai.errors.InvalidRequest {
-                provider: "aws-bedrock",
-                status_code: null,
-                detail: `AWS region resolution failed: ${e.to_string()}`,
-                raw_body: null,
-            }
-        },
-    };
+    // Discovery never fails: an unreadable profile is skipped, so a region
+    // that resolves nowhere is the error below.
+    let profile = ai.wire.resolve_credential(client.profile, null);
+    let region = root.internal.resolve_region(null, profile);
     if let resolved: string = region {
         return `https://bedrock-runtime.${resolved}.amazonaws.com${path}`;
     }
     throw ai.errors.InvalidRequest {
         provider: "aws-bedrock",
         status_code: null,
-        detail: "no AWS region: set the client's `region` option, AWS_REGION, AWS_DEFAULT_REGION, or a `region` key on the active profile (or set `endpoint_url` to bypass region resolution)",
+        detail: `no AWS region: set the client's \`region\` option, AWS_REGION, AWS_DEFAULT_REGION, or a \`region\` key on the active profile (or set \`endpoint_url\` to bypass region resolution)${_unset_location_note(client)}`,
         raw_body: null,
-    }
+    };
 }
 
 /// (internal) `base` with `extra` applied over it, header names lowercased so a user
@@ -1198,14 +1291,14 @@ function _merge_headers(
     extra: map<string, string>?,
 ) -> map<string, string> {
     let out: map<string, string> = {};
-    for (let name in base.keys()) {
-        let _ = out.set(name.to_lower_case(), base.get(name) ?? "");
+    for (let (let name, let entry_value) in base.entries()) {
+        let _ = out.set(name.to_lower_case(), entry_value);
     }
     match (extra) {
         null => null,
         let overrides: map<string, string> => {
-            for (let name in overrides.keys()) {
-                let _ = out.set(name.to_lower_case(), overrides.get(name) ?? "");
+            for (let (let name, let entry_value) in overrides.entries()) {
+                let _ = out.set(name.to_lower_case(), entry_value);
             }
             null
         },
@@ -1220,8 +1313,10 @@ function _apply_query(url: string, params: map<string, string>?) -> string {
         null => url,
         let query: map<string, string> => {
             let pairs: string[] = [];
-            for (let name in query.keys()) {
-                pairs.push(`${encode_path_label(name)}=${encode_path_label(query.get(name) ?? "")}`);
+            for (let (let name, let entry_value) in query.entries()) {
+                pairs.push(
+                    `${encode_path_label(name)}=${encode_path_label(entry_value)}`,
+                );
             }
             if (pairs.length() == 0) {
                 url
@@ -1247,7 +1342,9 @@ function build_request(
     preview: bool = false,
     stream: bool = false,
 ) -> baml.http.Request {
-    let body = _prune_nulls(baml.json.to_json(converse_request(client, input, preview = preview)));
+    let body = _prune_nulls(
+        baml.json.from(converse_request(client, input, preview = preview)),
+    );
     let merged = ai.wire.merge_request_body(body, client.request_body);
     let accept = if (stream) {
         "application/vnd.amazon.eventstream"
@@ -1256,37 +1353,108 @@ function build_request(
     };
     baml.http.Request {
         method: "POST",
-        url: _apply_query(converse_url(client, preview = preview, stream = stream), client.query_params),
-        headers: _merge_headers({ "content-type": "application/json", "accept": accept }, client.headers),
+        url: _apply_query(
+            converse_url(client, preview = preview, stream = stream),
+            client.query_params,
+        ),
+        headers: _merge_headers(
+            { "content-type": "application/json", "accept": accept },
+            client.headers,
+        ),
         body: baml.json.stringify(merged),
+    }
+}
+
+/// (internal) A note naming a `region` or `profile` configured as `env.NAME`
+/// that read nothing, so resolution moved on to the environment's own.
+function _unset_location_note(client: root.BedrockClient) -> string {
+    ai.wire.unset_credentials_note({ "region": client.region, "profile": client.profile })
+}
+
+/// (internal) The static credential options, resolved, as the signer takes them.
+class StaticKeys {
+    access_key_id: string?,
+    secret_access_key: string?,
+    session_token: string?,
+}
+
+/// (internal) The static credentials to sign with.
+///
+/// They are one identity, so they are all-or-nothing: when any of
+/// `access_key_id`, `secret_access_key` and `session_token` reads a value, the
+/// key pair must both read one. Otherwise the request fails naming what is
+/// missing; it never falls through to the provider chain, which would sign as
+/// whatever identity the environment holds. When none reads a value (an unset
+/// `env.NAME`, or blank, counts as none), all are null and the provider chain
+/// runs, so `env.AWS_ACCESS_KEY_ID`-style options also work where the chain
+/// supplies credentials.
+function _static_keys(client: root.BedrockClient) -> StaticKeys {
+    let keys = StaticKeys {
+        access_key_id: ai.wire.resolve_credential(client.access_key_id, null),
+        secret_access_key: ai.wire.resolve_credential(client.secret_access_key, null),
+        session_token: ai.wire.resolve_credential(client.session_token, null),
+    };
+    let has_key = keys.access_key_id != null;
+    let has_secret = keys.secret_access_key != null;
+    if (has_key == has_secret && (has_key || keys.session_token == null)) {
+        return keys;
+    }
+    let missing: string[] = [];
+    if (!has_key) {
+        missing.push(_missing_option("access_key_id", client.access_key_id));
+    }
+    if (!has_secret) {
+        missing.push(
+            _missing_option("secret_access_key", client.secret_access_key),
+        );
+    }
+    throw ai.errors.InvalidRequest {
+        provider: "aws-bedrock",
+        status_code: null,
+        detail: `AWS static credentials are incomplete: ${missing.join(", ")}. Set access_key_id and secret_access_key together (and session_token for temporary credentials), or none of them to use the AWS provider chain.`,
+        raw_body: null,
+    };
+}
+
+/// (internal) How a static credential option that read nothing is named in the
+/// error: its variable when it is `env.NAME`, never a value.
+function _missing_option(name: string, option: ai.Credential?) -> string {
+    match (option) {
+        let named: baml.env.Ref => `${name} (env.${named.name} is unset or blank)`,
+        string => `${name} (blank)`,
+        null => `${name} (not set)`,
     }
 }
 
 /// SigV4-sign the request. This is the LAST mutation: the signature covers the
 /// method, URL, headers and body exactly as built above.
 function sign(client: root.BedrockClient, request: baml.http.Request) -> baml.http.Request {
-    root.internal.sign_request(
-        request,
-        root.internal.SignOptions {
-            region: client.region,
-            profile: client.profile,
-            access_key_id: client.access_key_id,
-            secret_access_key: client.secret_access_key,
-            session_token: client.session_token,
-            service: "bedrock",
-        },
-    ) catch_all (e) {
+    let keys = _static_keys(client);
+    root.internal.sign_request(request, root.internal.SignOptions {
+        region: ai.wire.resolve_credential(client.region, null),
+        profile: ai.wire.resolve_credential(client.profile, null),
+        access_key_id: keys.access_key_id,
+        secret_access_key: keys.secret_access_key,
+        session_token: keys.session_token,
+        service: "bedrock",
+    }) catch_all (e) {
         // Signing fails when no credentials resolve, or when the credential
         // chain's own IO fails. Nothing was sent, so the failure is retry-safe
         // — but it is emphatically not a NetworkFailure, and a blanket
         // `UnknownError` would lose that.
         _ => {
+            let message = match (e) {
+                let io: baml.errors.Io => io.message,
+                let access: baml.errors.AccessError => access.message,
+                // An `env.NAME` option whose value is not UTF-8.
+                let parse: baml.errors.ParseError => parse.message,
+            };
             throw ai.errors.InvalidRequest {
                 provider: "aws-bedrock",
                 status_code: null,
-                detail: `AWS SigV4 signing failed: ${e.to_string()}`,
+                detail: `AWS SigV4 signing failed: ${message}${_unset_location_note(client)}`,
                 raw_body: null,
-            }
+            };
         },
     }
 }
@@ -1407,9 +1575,9 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
                 message: `the model could not produce a valid turn: ${raw}`,
                 error_type: raw,
                 error_code: null,
-                raw_body: baml.json.stringify(baml.json.to_json(response)),
+                raw_body: baml.json.stringify(response),
                 status_code: null,
-            }
+            };
         }
     }
     let message = response.output?.message;
@@ -1417,9 +1585,9 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
         throw ai.errors.InvalidResponse {
             provider: "aws-bedrock",
             message: "the Converse response is missing output.message",
-            raw_body: baml.json.stringify(baml.json.to_json(response)),
+            raw_body: baml.json.stringify(response),
             status_code: null,
-        }
+        };
     }
     let content: ai.content.ModelBlock[] = [];
     let blocks: ResponseContentBlock[] = message.content ?? [];
@@ -1429,13 +1597,11 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
             null
         } else if let use: ResponseToolUse = block.toolUse {
             let empty: map<string, unknown> = {};
-            content.push(
-                ai.content.ToolUse {
-                    id: use.toolUseId ?? "",
-                    name: use.name ?? "",
-                    args: use.input ?? empty,
-                },
-            );
+            content.push(ai.content.ToolUse {
+                id: use.toolUseId ?? "",
+                name: use.name ?? "",
+                args: use.input ?? empty,
+            });
             null
         } else if let reasoning: ReasoningContent = block.reasoningContent {
             if let summary: string = reasoning.reasoningText?.text {
@@ -1455,7 +1621,12 @@ function parse_response(response: ConverseResponse) -> ai.ModelTurn {
         let raw: string => stop_reason(raw),
     };
 
-    ai.ModelTurn { calls: [], child_turns: [], content: content, stop_reason: stop }
+    ai.ModelTurn {
+        calls: [],
+        child_turns: [],
+        content: content,
+        stop_reason: stop,
+    }
 }
 
 /// A response's or stream metadata event's usage, null when it reported none.
@@ -1493,7 +1664,10 @@ function invoke(client: root.BedrockClient, input: ai.ModelTurnInput) -> ai.Mode
     );
     let sent = ai.wire.send_as_with_wire<ConverseResponse>(
         request,
-        ai.events.ModelKey { provider: client.provider(), model: client.model },
+        ai.events.ModelKey {
+            provider: client.provider(),
+            model: client.model,
+        },
         capture_wire = client.capture_wire,
     );
     ai.internal.with_own_call(
@@ -1654,12 +1828,12 @@ type ConverseStreamEvent = MessageStartEvent
 /// this model does not know.
 function decode_stream_event(event_type: string, data: string) -> ConverseStreamEvent? {
     match (event_type) {
-        "messageStart" => baml.json.from_string<MessageStartEvent>(data),
-        "contentBlockStart" => baml.json.from_string<ContentBlockStartEvent>(data),
-        "contentBlockDelta" => baml.json.from_string<ContentBlockDeltaEvent>(data),
-        "contentBlockStop" => baml.json.from_string<ContentBlockStopEvent>(data),
-        "messageStop" => baml.json.from_string<MessageStopEvent>(data),
-        "metadata" => baml.json.from_string<ConverseStreamMetadataEvent>(data),
+        "messageStart" => baml.json.decode<MessageStartEvent>(data),
+        "contentBlockStart" => baml.json.decode<ContentBlockStartEvent>(data),
+        "contentBlockDelta" => baml.json.decode<ContentBlockDeltaEvent>(data),
+        "contentBlockStop" => baml.json.decode<ContentBlockStopEvent>(data),
+        "messageStop" => baml.json.decode<MessageStopEvent>(data),
+        "metadata" => baml.json.decode<ConverseStreamMetadataEvent>(data),
         _ => null,
     }
 }
@@ -1739,11 +1913,11 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
         let decoded = decode_stream_event(name, data) catch_all (e) {
             let parse => {
                 throw ai.errors.InvalidResponse {
-                provider: "aws-bedrock",
-                message: parse.to_string(),
-                raw_body: data,
-                status_code: null,
-            }
+                    provider: "aws-bedrock",
+                    message: parse.to_string(),
+                    raw_body: data,
+                    status_code: null,
+                };
             },
         };
         match (decoded) {
@@ -1769,16 +1943,20 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
                             error_code: null,
                             raw_body: data,
                             status_code: null,
-                        }
+                        };
                     }
-                    out.push(ai.stream.TurnMeta { stop_reason: stop_reason(raw_stop), usage: null });
+                    out.push(ai.stream.TurnMeta {
+                        stop_reason: stop_reason(raw_stop),
+                        usage: null,
+                    });
                 }
                 null
             },
             let event: ConverseStreamMetadataEvent => {
-                out.push(
-                    ai.stream.TurnMeta { stop_reason: null, usage: converse_usage(event.usage) },
-                );
+                out.push(ai.stream.TurnMeta {
+                    stop_reason: null,
+                    usage: converse_usage(event.usage),
+                });
                 out.push(ai.stream.TurnDone {});
                 null
             },
@@ -1796,31 +1974,7 @@ function decode_stream_batch(batch: string) -> ai.stream.Event[] {
 function _stream_open_failure(error: baml.errors.Io | baml.errors.Timeout) -> never {
     match (error) {
         let timeout: baml.errors.Timeout => throw timeout,
-        let io: baml.errors.Io => {
-            let prefix = "SSE request failed with status ";
-            let message = io.message;
-            if (message.starts_with(prefix)) {
-                let rest = message.slice(prefix.length(), message.length());
-                if let separator: int = rest.index_of(":") {
-                    let status = baml.Int.parse(rest.slice(0, separator)) catch_all (e) {
-                        _ => 0,
-                    };
-                    if (status > 0) {
-                        throw ai.errors.classify_http(
-                            "aws-bedrock",
-                            status,
-                            rest.slice(separator + 1, rest.length()).trim(),
-                        );
-                    }
-                }
-            }
-            throw ai.errors.NetworkFailure {
-                status_code: null,
-                provider: "aws-bedrock",
-                detail: `transport failed before a response arrived: ${message}`,
-                raw_body: null,
-            }
-        },
+        let io: baml.errors.Io => throw ai.wire.sse_failure("aws-bedrock", io),
     }
 }
 
@@ -1831,7 +1985,10 @@ function invoke_stream(
     input: ai.ModelTurnInput,
 ) -> ai.stream.TurnStream {
     let limits = ai.LlmTimeoutOptions._resolve(client.timeout);
-    let request = limits._apply(sign(client, build_request(client, input, preview = false, stream = true)));
+    let request = limits._apply(sign(
+        client,
+        build_request(client, input, preview = false, stream = true),
+    ));
     let started = baml.time.Instant.now();
     let sse = baml.http.send_sse(request) catch (e) {
         baml.errors.Io => _stream_open_failure(e),
@@ -1852,9 +2009,16 @@ function invoke_stream(
         dispatched = started,
     );
     let call = ai.events.ModelCall {
-        resolved_model: ai.events.ModelKey { provider: client.provider(), model: client.model },
+        resolved_model: ai.events.ModelKey {
+            provider: client.provider(),
+            model: client.model,
+        },
         usage: null,
-        timing: ai.events.Timing { start_time: started, duration: null, ttft: null },
+        timing: ai.events.Timing {
+            start_time: started,
+            duration: null,
+            ttft: null,
+        },
         http_request: if (client.capture_wire) {
             baml.http.Request {
                 method: request.method,
@@ -1865,12 +2029,12 @@ function invoke_stream(
         } else {
             null
         },
-        http_response: ai.events.HttpResponse { status: sse.status_code, headers: sse.headers, body: null },
-        sse_responses: if (client.capture_wire) {
-            []
-        } else {
-            null
+        http_response: ai.events.HttpResponse {
+            status: sse.status_code,
+            headers: sse.headers,
+            body: null,
         },
+        sse_responses: if (client.capture_wire) { [] } else { null },
     };
     stream._wire_call = call;
     stream._requested_model = client.model;

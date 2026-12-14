@@ -42,7 +42,7 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
-use crate::{DeclName, Freshness, FunctionParamMode, Name};
+use crate::{DefaultCompilerHead, Freshness, FunctionParamMode, Name};
 
 // -- Flags --------------------------------------------------------------------
 
@@ -130,7 +130,6 @@ impl Ty {
             InferTy::Bool => primitive!(Bool),
             InferTy::Null => primitive!(Null),
             InferTy::Uint8Array => primitive!(Uint8Array),
-            InferTy::RustType => primitive!(RustType),
             InferTy::Type => primitive!(Type),
             InferTy::Resource => primitive!(Resource),
             InferTy::PromptAst => primitive!(PromptAst),
@@ -280,14 +279,6 @@ impl InferFunctionParamTy {
             mode: FunctionParamMode::Required,
         }
     }
-
-    pub fn optional(name: Option<Name>, ty: Ty) -> InferFunctionParamTy {
-        InferFunctionParamTy {
-            name,
-            ty,
-            mode: FunctionParamMode::Optional,
-        }
-    }
 }
 
 impl InferInterface {
@@ -295,7 +286,7 @@ impl InferInterface {
     /// order-insensitivity invariant (and `Interface::new`'s signature —
     /// slices sort in place, no `Vec` needed).
     pub fn new(
-        name: DeclName,
+        name: DefaultCompilerHead,
         generics: Box<[Ty]>,
         mut associated_types: Box<[(Name, Ty)]>,
     ) -> InferInterface {
@@ -363,11 +354,9 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
         | InferTy::Bool
         | InferTy::Null
         | InferTy::Uint8Array
-        | InferTy::Media(..)
         | InferTy::Literal(..)
         | InferTy::Enum(..)
         | InferTy::EnumVariant(..)
-        | InferTy::RustType
         | InferTy::Type
         | InferTy::Resource
         | InferTy::PromptAst
@@ -387,7 +376,7 @@ pub fn for_each_child(kind: &InferTy, mut visit: impl FnMut(&Ty)) {
             visit(key);
             visit(value);
         }
-        InferTy::Union(members) => members.iter().for_each(visit),
+        InferTy::Union(members) | InferTy::Tuple(members) => members.iter().for_each(visit),
         InferTy::Function {
             params,
             ret,
@@ -430,11 +419,9 @@ impl InferTy {
             | InferTy::Bool
             | InferTy::Null
             | InferTy::Uint8Array
-            | InferTy::Media(..)
             | InferTy::Literal(..)
             | InferTy::Enum(..)
             | InferTy::EnumVariant(..)
-            | InferTy::RustType
             | InferTy::Type
             | InferTy::Resource
             | InferTy::PromptAst
@@ -461,6 +448,7 @@ impl InferTy {
                 value: f(value),
             },
             InferTy::Union(members) => InferTy::Union(members.iter().map(&mut f).collect()),
+            InferTy::Tuple(elements) => InferTy::Tuple(elements.iter().map(&mut f).collect()),
             InferTy::Function {
                 params,
                 ret,
@@ -530,7 +518,6 @@ impl Ty {
             crate::Ty::Bool => InferTy::Bool,
             crate::Ty::Null => InferTy::Null,
             crate::Ty::Uint8Array => InferTy::Uint8Array,
-            crate::Ty::Media(kind) => InferTy::Media(*kind),
             crate::Ty::Literal(lit, freshness) => InferTy::Literal(lit.clone(), *freshness),
             crate::Ty::Class(name, args) => InferTy::Class(name.clone(), interned_all(args)),
             crate::Ty::Interface(name, args, assoc) => InferTy::Interface(
@@ -551,6 +538,7 @@ impl Ty {
                 value: Ty::from_plain(value),
             },
             crate::Ty::Union(members) => InferTy::Union(interned_all(members)),
+            crate::Ty::Tuple(elements) => InferTy::Tuple(interned_all(elements)),
             crate::Ty::Function {
                 params,
                 ret,
@@ -570,7 +558,6 @@ impl Ty {
             crate::Ty::Future(value, error) => {
                 InferTy::Future(Ty::from_plain(value), Ty::from_plain(error))
             }
-            crate::Ty::RustType => InferTy::RustType,
             crate::Ty::Type => InferTy::Type,
             crate::Ty::Resource => InferTy::Resource,
             crate::Ty::PromptAst => InferTy::PromptAst,
@@ -622,7 +609,6 @@ impl Ty {
             InferTy::Bool => crate::Ty::Bool,
             InferTy::Null => crate::Ty::Null,
             InferTy::Uint8Array => crate::Ty::Uint8Array,
-            InferTy::Media(kind) => crate::Ty::Media(*kind),
             InferTy::Literal(lit, freshness) => crate::Ty::Literal(lit.clone(), *freshness),
             InferTy::Class(name, args) => crate::Ty::Class(name.clone(), plain_all(args)),
             InferTy::Interface(name, args, assoc) => crate::Ty::Interface(
@@ -643,6 +629,7 @@ impl Ty {
                 value: Box::new(value.to_plain_closed()),
             },
             InferTy::Union(members) => crate::Ty::Union(plain_all(members)),
+            InferTy::Tuple(elements) => crate::Ty::Tuple(plain_all(elements)),
             InferTy::Function {
                 params,
                 ret,
@@ -663,7 +650,6 @@ impl Ty {
                 Box::new(value.to_plain_closed()),
                 Box::new(error.to_plain_closed()),
             ),
-            InferTy::RustType => crate::Ty::RustType,
             InferTy::Type => crate::Ty::Type,
             InferTy::Resource => crate::Ty::Resource,
             InferTy::PromptAst => crate::Ty::PromptAst,
@@ -809,28 +795,6 @@ impl ClosedInterface {
     /// vocabulary has no inference variants.
     pub fn from_constraint(interface: &crate::Interface) -> ClosedInterface {
         ClosedInterface(InferInterface::from_constraint(interface))
-    }
-
-    /// A reference assembled from closed parts, TOTAL into the closed
-    /// world: a reference whose every carried type is closed is closed.
-    pub fn new(
-        name: DeclName,
-        generics: Box<[ClosedTy]>,
-        associated_types: Box<[(Name, ClosedTy)]>,
-    ) -> ClosedInterface {
-        ClosedInterface(InferInterface::new(
-            name,
-            generics
-                .into_vec()
-                .into_iter()
-                .map(ClosedTy::into_ty)
-                .collect(),
-            associated_types
-                .into_vec()
-                .into_iter()
-                .map(|(name, ty)| (name, ty.into_ty()))
-                .collect(),
-        ))
     }
 
     /// The underlying reference.
@@ -1033,10 +997,6 @@ impl Ty {
         Ty::intern(InferTy::Int)
     }
 
-    pub fn float() -> Ty {
-        Ty::intern(InferTy::Float)
-    }
-
     pub fn string() -> Ty {
         Ty::intern(InferTy::String)
     }
@@ -1069,6 +1029,10 @@ impl Ty {
         Ty::intern(InferTy::Union(members.into_iter().collect()))
     }
 
+    pub fn tuple(elements: impl IntoIterator<Item = Ty>) -> Ty {
+        Ty::intern(InferTy::Tuple(elements.into_iter().collect()))
+    }
+
     /// `T?` is a flat `T | null` union.
     pub fn optional(inner: Ty) -> Ty {
         match inner.kind() {
@@ -1092,7 +1056,7 @@ impl Ty {
 
 // -- Tests --------------------------------------------------------------------
 
-#[cfg(test)]
+#[cfg(all(test, feature = "salsa"))]
 mod tests {
     use super::*;
     use crate::{Literal, ParamTy};
@@ -1133,7 +1097,6 @@ mod tests {
                 throws: Box::new(P::Never),
             },
             P::Future(Box::new(int()), Box::new(P::Never)),
-            P::RustType,
             P::Type,
             P::Resource,
             P::PromptAst,
@@ -1147,6 +1110,7 @@ mod tests {
             P::Unknown,
             P::Never,
             P::Error,
+            P::Tuple(Box::new([int(), P::String])),
         ]
     }
 
@@ -1279,7 +1243,6 @@ mod tests {
             InferTy::Bool,
             InferTy::Null,
             InferTy::Uint8Array,
-            InferTy::RustType,
             InferTy::Type,
             InferTy::Resource,
             InferTy::PromptAst,

@@ -95,17 +95,15 @@ impl<'db> NameConflict<'db> {
         let first = &self.entries[0];
         let rest = &self.entries[1..];
 
-        let first_kind = first.definition.source_kind(db);
-        let kinds_match = rest
-            .iter()
-            .all(|e| e.definition.source_kind(db) == first_kind);
+        let first_kind = first.definition.kind();
+        let kinds_match = rest.iter().all(|e| e.definition.kind() == first_kind);
         let message = if kinds_match {
             format!("duplicate {} `{}`", first_kind, self.name)
         } else {
             let kind_list: Vec<&str> = self
                 .entries
                 .iter()
-                .map(|e| e.definition.source_kind_name(db))
+                .map(|e| e.definition.kind_name())
                 .collect();
             format!(
                 "name `{}` defined {} times as: {}",
@@ -123,10 +121,7 @@ impl<'db> NameConflict<'db> {
                 file_id: first_file_id,
                 range: first.name_span,
             },
-            format!(
-                "first defined as {} here",
-                first.definition.source_kind_name(db)
-            ),
+            format!("first defined as {} here", first.definition.kind_name()),
         );
 
         for entry in rest {
@@ -136,10 +131,7 @@ impl<'db> NameConflict<'db> {
                     file_id,
                     range: entry.name_span,
                 },
-                format!(
-                    "duplicate {} definition",
-                    entry.definition.source_kind_name(db)
-                ),
+                format!("duplicate {} definition", entry.definition.kind_name()),
             );
         }
 
@@ -256,8 +248,8 @@ pub fn namespace_items<'db>(
                 .then_with(|| left.name_span.start().cmp(&right.name_span.start()))
                 .then_with(|| {
                     left.definition
-                        .source_kind_name(db)
-                        .cmp(right.definition.source_kind_name(db))
+                        .kind_name()
+                        .cmp(right.definition.kind_name())
                 })
         });
         conflicts.push(NameConflict {

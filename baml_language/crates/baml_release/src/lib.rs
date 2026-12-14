@@ -2,17 +2,19 @@
 #![allow(clippy::print_stdout, clippy::print_stderr)]
 
 pub mod manifest;
+// The repository contract validates release matrices in tests. Runtime
+// archive consumers also build in containers that mount only the workspace.
+#[cfg(test)]
 pub mod platforms;
 
 use std::{
-    fs::{self, OpenOptions},
     io::{Cursor, Read},
     path::{Path, PathBuf},
     thread,
     time::Duration,
 };
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 pub use manifest::{Artifact, Channel, ToolchainManifest, WrapperManifest};
 use sha2::{Digest, Sha256};
 
@@ -30,29 +32,10 @@ pub fn baml_home() -> PathBuf {
     baml_env::baml_home_from(baml_env::os_var("BAML_HOME"), dirs::home_dir())
 }
 
-/// Downloaded bridge libraries, shared by every language:
-/// `<bridges_dir>/<version>/<target>/<lib>`.
-pub fn bridges_dir() -> PathBuf {
-    baml_home().join("bridges")
-}
-
-/// Content-addressed build cache shared by all projects.
-pub fn build_cache_dir() -> PathBuf {
-    baml_home().join("build").join("cache")
-}
-
-/// Local telemetry recordings.
-pub fn btel_dir() -> PathBuf {
-    baml_home().join("btel")
-}
-
-/// Installed toolchains: `<toolchain_dir>/<version>/bin/baml-cli`.
-pub fn toolchain_dir() -> PathBuf {
-    baml_home().join("toolchains")
-}
-
 pub const MANIFEST_SCHEMA: u32 = 1;
 pub const DEFAULT_MANIFEST_BASE_URL: &str = "https://pkg.boundaryml.com/manifest/v1";
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_mins(10);
+const DOWNLOAD_ATTEMPTS: u32 = 3;
 
 pub const SUPPORTED_RELEASE_TARGETS: &[&str] = &[
     "aarch64-apple-darwin",
@@ -97,7 +80,7 @@ pub enum FetchError {
     },
     #[error("manifest 404 for version {version} (not released yet?)")]
     ManifestNotFound { version: String },
-    #[error("manifest schema {got} not supported (max {max}); run `baml self-update`")]
+    #[error("manifest schema {got} not supported (max {max}); run `baml self update`")]
     ManifestSchemaTooNew { got: u32, max: u32 },
     #[error("target {target} not built for version {version}")]
     TargetNotInManifest { target: String, version: String },
@@ -198,91 +181,16 @@ impl Fetcher {
         Ok(archive)
     }
 
-    pub fn fetch_archive(&self) -> Result<Vec<u8>, FetchError> {
-        let archive = self.download_and_verify()?;
-        validate_archive_layout(
-            self.product,
-            &self.spec.target,
-            &archive,
-            &self.artifact_url(),
-        )?;
-        Ok(archive)
-    }
-
     /// Pull a single binary out of the release archive. Used by `baml pack`
-    /// (to embed `baml-pack-host`) and wrapper self-update (to fetch `baml`).
-    /// Deliberately skips `validate_archive_layout` — requiring the playground
-    /// assets / vsix here would make `baml pack` fail on an archive that has a
-    /// perfectly good host binary. Extraction itself errors with
+    /// (to embed `baml-pack-host`). Deliberately skips archive layout
+    /// validation: requiring the playground assets / vsix here would make
+    /// `baml pack` fail on an archive that has a perfectly good host binary.
+    /// Extraction itself errors with
     /// `BinaryNotInArchive` if the requested binary is absent.
     pub fn fetch_binary(&self, binary_name: &str) -> Result<Vec<u8>, FetchError> {
         let url = self.artifact_url();
         let archive = self.download_and_verify()?;
         extract_binary_from_archive(&archive, &url, binary_name)
-    }
-
-    pub fn install_to_toolchain_root(&self, root: &Path) -> Result<PathBuf, FetchError> {
-        fs::create_dir_all(root)?;
-        let _lock = InstallLock::acquire(root.join(format!(".{}.lock", self.spec.version)))?;
-        let install_dir = root.join(&self.spec.version);
-        if fs::read_to_string(install_dir.join("VERSION"))
-            .map(|version| version.trim() == self.spec.version)
-            .unwrap_or(false)
-        {
-            return Ok(install_dir);
-        }
-
-        let archive = self.fetch_archive()?;
-        let tmp_dir = root.join(format!(".{}.tmp", self.spec.version));
-        if tmp_dir.exists() {
-            fs::remove_dir_all(&tmp_dir)?;
-        }
-        fs::create_dir_all(&tmp_dir)?;
-        extract_archive_to_dir(&archive, &self.artifact_url(), &tmp_dir)?;
-        fs::write(tmp_dir.join("VERSION"), format!("{}\n", self.spec.version))?;
-        fs::write(
-            tmp_dir.join("install.json"),
-            serde_json::json!({
-                "version": self.spec.version,
-                "target": self.spec.target,
-                "archive_url": self.artifact_url(),
-            })
-            .to_string(),
-        )?;
-
-        if install_dir.exists() {
-            fs::remove_dir_all(&install_dir)?;
-        }
-        fs::rename(&tmp_dir, &install_dir)?;
-        Ok(install_dir)
-    }
-}
-
-struct InstallLock {
-    path: PathBuf,
-}
-
-impl InstallLock {
-    fn acquire(path: PathBuf) -> Result<Self, FetchError> {
-        for _ in 0..60 {
-            match OpenOptions::new().write(true).create_new(true).open(&path) {
-                Ok(_) => return Ok(Self { path }),
-                Err(err) if err.kind() == std::io::ErrorKind::AlreadyExists => {
-                    thread::sleep(Duration::from_secs(1));
-                }
-                Err(err) => return Err(FetchError::Io(err)),
-            }
-        }
-        Err(FetchError::Io(std::io::Error::new(
-            std::io::ErrorKind::TimedOut,
-            format!("timed out waiting for install lock {}", path.display()),
-        )))
-    }
-}
-
-impl Drop for InstallLock {
-    fn drop(&mut self) {
-        let _ = fs::remove_file(&self.path);
     }
 }
 
@@ -400,11 +308,49 @@ pub fn parse_release_checksum(checksum_text: &str, archive_name: &str) -> Result
     anyhow::bail!("Checksum file did not contain an entry for {archive_name}")
 }
 
+/// Accept secure downloads and explicit loopback HTTP development servers.
+pub fn validate_download_url(value: &str) -> Result<()> {
+    let url = reqwest::Url::parse(value)?;
+    let loopback = matches!(url.host_str(), Some("127.0.0.1" | "[::1]" | "::1"));
+    if url.scheme() != "https"
+        && !(url.scheme() == "http"
+            && loopback
+            && url.username().is_empty()
+            && url.password().is_none())
+    {
+        anyhow::bail!("URL must use HTTPS (HTTP is allowed only on loopback)");
+    }
+    Ok(())
+}
+
+fn validate_redirect_url(next: &reqwest::Url, previous: &[reqwest::Url]) -> Result<()> {
+    validate_download_url(next.as_str())?;
+    if next.scheme() != "https" && previous.iter().any(|url| url.scheme() == "https") {
+        anyhow::bail!("HTTPS downloads must not redirect to HTTP");
+    }
+    Ok(())
+}
+
+/// Validate every release redirect and preserve HTTPS transport.
+pub fn release_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if attempt.previous().len() > 10 {
+            return attempt.error("too many release download redirects");
+        }
+        match validate_redirect_url(attempt.url(), attempt.previous()) {
+            Ok(()) => attempt.follow(),
+            Err(error) => attempt.error(error.to_string()),
+        }
+    })
+}
+
 fn download_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
+    validate_download_url(url).map_err(|error| FetchError::InvalidManifest(error.to_string()))?;
     let client = reqwest::blocking::Client::builder()
         .connect_timeout(Duration::from_secs(10))
-        .timeout(Duration::from_mins(10))
+        .timeout(DOWNLOAD_TIMEOUT)
         .user_agent("baml-release/1")
+        .redirect(release_redirect_policy())
         .build()
         .map_err(|source| FetchError::Network {
             url: url.to_string(),
@@ -412,7 +358,7 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
         })?;
 
     let mut last_error = None;
-    for attempt in 1..=3 {
+    for attempt in 1..=DOWNLOAD_ATTEMPTS {
         match client.get(url).send() {
             Ok(response) if response.status() == reqwest::StatusCode::NOT_FOUND => {
                 return Err(FetchError::ManifestNotFound {
@@ -452,7 +398,7 @@ fn download_bytes(url: &str) -> Result<Vec<u8>, FetchError> {
                 last_error = Some(source);
             }
         }
-        if attempt < 3 {
+        if attempt < DOWNLOAD_ATTEMPTS {
             thread::sleep(Duration::from_secs(2));
         }
     }
@@ -524,200 +470,10 @@ fn extract_binary_from_zip(archive_bytes: &[u8], binary_name: &str) -> Result<Ve
     })
 }
 
-pub fn extract_archive_to_dir(
-    archive_bytes: &[u8],
-    url: &str,
-    dest: &Path,
-) -> Result<(), FetchError> {
-    if archive_url_is_zip(url) {
-        extract_zip_to_dir(archive_bytes, dest)
-    } else {
-        extract_tar_gz_to_dir(archive_bytes, dest)
-    }
-}
-
-fn safe_join(dest: &Path, entry_path: &Path) -> Result<PathBuf, FetchError> {
-    if entry_path.is_absolute()
-        || entry_path
-            .components()
-            .any(|c| matches!(c, std::path::Component::ParentDir))
-    {
-        return Err(FetchError::UnsafeArchivePath {
-            path: entry_path.display().to_string(),
-        });
-    }
-    Ok(dest.join(entry_path))
-}
-
-fn extract_tar_gz_to_dir(archive_bytes: &[u8], dest: &Path) -> Result<(), FetchError> {
-    let decoder = flate2::read::GzDecoder::new(Cursor::new(archive_bytes));
-    let mut archive = tar::Archive::new(decoder);
-    for entry in archive.entries()? {
-        let mut entry = entry?;
-        let path = entry.path()?.into_owned();
-        let out = safe_join(dest, &path)?;
-        if entry.header().entry_type().is_dir() {
-            fs::create_dir_all(out)?;
-        } else if entry.header().entry_type().is_file() {
-            if let Some(parent) = out.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            entry
-                .unpack(out)
-                .context("extract tar entry")
-                .map_err(|err| FetchError::Io(std::io::Error::other(err)))?;
-        }
-    }
-    Ok(())
-}
-
-fn validate_archive_layout(
-    product: Product,
-    target: &str,
-    archive_bytes: &[u8],
-    url: &str,
-) -> Result<(), FetchError> {
-    let paths = archive_paths(archive_bytes, url)?;
-    let exe_suffix = if target.ends_with("windows-msvc") {
-        ".exe"
-    } else {
-        ""
-    };
-    let required = match product {
-        Product::Toolchain => vec![
-            format!("bin/baml-cli{exe_suffix}"),
-            format!("bin/baml-pack-host{exe_suffix}"),
-            "assets/baml-vscode.vsix".to_string(),
-            "assets/playground/index.html".to_string(),
-            "assets/playground/assets/index.js".to_string(),
-            "assets/playground/assets/index.css".to_string(),
-        ],
-        Product::Wrapper => vec![format!("bin/baml{exe_suffix}")],
-    };
-    for path in &required {
-        if !paths.iter().any(|entry| entry == path) {
-            return Err(FetchError::BinaryNotInArchive { name: path.clone() });
-        }
-    }
-    let forbidden = match product {
-        Product::Toolchain => vec![format!("bin/baml{exe_suffix}")],
-        Product::Wrapper => vec![
-            format!("bin/baml-cli{exe_suffix}"),
-            format!("bin/baml-pack-host{exe_suffix}"),
-            "assets/baml-vscode.vsix".to_string(),
-            "assets/playground/index.html".to_string(),
-            "assets/playground/assets/index.js".to_string(),
-            "assets/playground/assets/index.css".to_string(),
-        ],
-    };
-    for path in &forbidden {
-        if paths.iter().any(|entry| entry == path) {
-            return Err(FetchError::UnsafeArchivePath {
-                path: format!("archive unexpectedly contains {path}"),
-            });
-        }
-    }
-    Ok(())
-}
-
-fn normalize_archive_path(path: &Path) -> Result<String, FetchError> {
-    let mut parts = Vec::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::Normal(part) => parts.push(part.to_string_lossy().to_string()),
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir
-            | std::path::Component::RootDir
-            | std::path::Component::Prefix(_) => {
-                return Err(FetchError::UnsafeArchivePath {
-                    path: path.display().to_string(),
-                });
-            }
-        }
-    }
-    Ok(parts.join("/"))
-}
-
-fn archive_paths(archive_bytes: &[u8], url: &str) -> Result<Vec<String>, FetchError> {
-    if archive_url_is_zip(url) {
-        archive_paths_zip(archive_bytes)
-    } else {
-        archive_paths_tar_gz(archive_bytes)
-    }
-}
-
-fn archive_paths_tar_gz(archive_bytes: &[u8]) -> Result<Vec<String>, FetchError> {
-    let decoder = flate2::read::GzDecoder::new(Cursor::new(archive_bytes));
-    let mut archive = tar::Archive::new(decoder);
-    let mut paths = Vec::new();
-    for entry in archive.entries()? {
-        let entry = entry?;
-        let entry_type = entry.header().entry_type();
-        if entry_type.is_symlink() || entry_type.is_hard_link() {
-            return Err(FetchError::UnsafeArchivePath {
-                path: entry.path()?.display().to_string(),
-            });
-        }
-        if entry_type.is_file() {
-            paths.push(normalize_archive_path(&entry.path()?)?);
-        }
-    }
-    Ok(paths)
-}
-
-fn archive_paths_zip(archive_bytes: &[u8]) -> Result<Vec<String>, FetchError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))?;
-    let mut paths = Vec::new();
-    for i in 0..archive.len() {
-        let file = archive.by_index(i)?;
-        let Some(path) = file.enclosed_name() else {
-            return Err(FetchError::UnsafeArchivePath {
-                path: file.name().to_string(),
-            });
-        };
-        #[cfg(unix)]
-        if file
-            .unix_mode()
-            .is_some_and(|mode| mode & 0o170_000 == 0o120_000)
-        {
-            return Err(FetchError::UnsafeArchivePath {
-                path: file.name().to_string(),
-            });
-        }
-        if file.is_file() {
-            paths.push(normalize_archive_path(&path)?);
-        }
-    }
-    Ok(paths)
-}
-
 fn archive_url_is_zip(url: &str) -> bool {
     Path::new(url)
         .extension()
         .is_some_and(|extension| extension.eq_ignore_ascii_case("zip"))
-}
-
-fn extract_zip_to_dir(archive_bytes: &[u8], dest: &Path) -> Result<(), FetchError> {
-    let mut archive = zip::ZipArchive::new(Cursor::new(archive_bytes))?;
-    for i in 0..archive.len() {
-        let mut file = archive.by_index(i)?;
-        let Some(path) = file.enclosed_name() else {
-            return Err(FetchError::UnsafeArchivePath {
-                path: file.name().to_string(),
-            });
-        };
-        let out = safe_join(dest, &path)?;
-        if file.is_dir() {
-            fs::create_dir_all(out)?;
-        } else {
-            if let Some(parent) = out.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            let mut output = fs::File::create(out)?;
-            std::io::copy(&mut file, &mut output)?;
-        }
-    }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -725,6 +481,37 @@ mod tests {
     use std::ffi::OsString;
 
     use super::*;
+
+    #[test]
+    fn release_redirects_preserve_secure_transport() {
+        let secure = reqwest::Url::parse("https://pkg.boundaryml.com/release").unwrap();
+        let loopback = reqwest::Url::parse("http://127.0.0.1:1234/release").unwrap();
+        let insecure = reqwest::Url::parse("http://example.com/release").unwrap();
+        assert!(validate_redirect_url(&secure, std::slice::from_ref(&secure)).is_ok());
+        assert!(validate_redirect_url(&loopback, std::slice::from_ref(&loopback)).is_ok());
+        assert!(validate_redirect_url(&secure, std::slice::from_ref(&loopback)).is_ok());
+        assert!(validate_redirect_url(&loopback, std::slice::from_ref(&secure)).is_err());
+        assert!(validate_redirect_url(&insecure, &[secure]).is_err());
+    }
+
+    #[test]
+    fn download_urls_require_https_or_loopback() {
+        for url in [
+            "https://example.com",
+            "http://127.0.0.1:8000",
+            "http://[::1]/manifest",
+        ] {
+            validate_download_url(url).unwrap();
+        }
+        for url in [
+            "http://example.com",
+            "http://127.0.0.1.example.com",
+            "http://127.0.0.1@evil.example",
+            "file:///tmp/manifest",
+        ] {
+            assert!(validate_download_url(url).is_err(), "{url}");
+        }
+    }
 
     #[test]
     fn baml_home_uses_non_empty_environment_value() {
@@ -856,157 +643,5 @@ mod tests {
             .unwrap(),
             b"fake windows host"
         );
-    }
-
-    #[test]
-    fn test_validate_toolchain_archive_layout_rejects_wrapper_binary() {
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        {
-            let mut builder = tar::Builder::new(&mut gzip);
-            for path in [
-                "bin/baml-cli",
-                "bin/baml-pack-host",
-                "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.js",
-                "assets/playground/assets/index.css",
-                "bin/baml",
-            ] {
-                let bytes = b"fake";
-                let mut header = tar::Header::new_gnu();
-                header.set_size(bytes.len() as u64);
-                header.set_mode(0o755);
-                header.set_cksum();
-                builder.append_data(&mut header, path, &bytes[..]).unwrap();
-            }
-            builder.finish().unwrap();
-        }
-        let archive = gzip.finish().unwrap();
-        let err = validate_archive_layout(
-            Product::Toolchain,
-            "x86_64-unknown-linux-gnu",
-            &archive,
-            "https://example.com/archive.tar.gz",
-        )
-        .unwrap_err();
-        assert!(format!("{err}").contains("bin/baml"));
-    }
-
-    #[test]
-    fn test_validate_toolchain_archive_layout_accepts_playground_payload() {
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        {
-            let mut builder = tar::Builder::new(&mut gzip);
-            for path in [
-                "bin/baml-cli",
-                "bin/baml-pack-host",
-                "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.js",
-                "assets/playground/assets/index.css",
-            ] {
-                let bytes = b"fake";
-                let mut header = tar::Header::new_gnu();
-                header.set_size(bytes.len() as u64);
-                header.set_mode(0o755);
-                header.set_cksum();
-                builder.append_data(&mut header, path, &bytes[..]).unwrap();
-            }
-            builder.finish().unwrap();
-        }
-        let archive = gzip.finish().unwrap();
-        validate_archive_layout(
-            Product::Toolchain,
-            "x86_64-unknown-linux-gnu",
-            &archive,
-            "https://example.com/archive.tar.gz",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn test_validate_windows_toolchain_archive_layout_accepts_playground_payload() {
-        use std::io::Write;
-
-        let mut archive = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut archive);
-            for path in [
-                "bin/baml-cli.exe",
-                "bin/baml-pack-host.exe",
-                "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.js",
-                "assets/playground/assets/index.css",
-            ] {
-                zip.start_file(path, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                zip.write_all(b"fake").unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        validate_archive_layout(
-            Product::Toolchain,
-            "x86_64-pc-windows-msvc",
-            &archive.into_inner(),
-            "https://example.com/archive.zip",
-        )
-        .unwrap();
-    }
-
-    #[test]
-    fn test_validate_toolchain_archive_layout_rejects_incomplete_playground_payload() {
-        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
-        {
-            let mut builder = tar::Builder::new(&mut gzip);
-            for path in [
-                "bin/baml-cli",
-                "bin/baml-pack-host",
-                "assets/baml-vscode.vsix",
-                "assets/playground/index.html",
-                "assets/playground/assets/index.css",
-            ] {
-                let bytes = b"fake";
-                let mut header = tar::Header::new_gnu();
-                header.set_size(bytes.len() as u64);
-                header.set_mode(0o755);
-                header.set_cksum();
-                builder.append_data(&mut header, path, &bytes[..]).unwrap();
-            }
-            builder.finish().unwrap();
-        }
-        let archive = gzip.finish().unwrap();
-        let err = validate_archive_layout(
-            Product::Toolchain,
-            "x86_64-unknown-linux-gnu",
-            &archive,
-            "https://example.com/archive.tar.gz",
-        )
-        .unwrap_err();
-        assert!(format!("{err}").contains("assets/playground/assets/index.js"));
-    }
-
-    #[test]
-    fn test_validate_wrapper_archive_layout_rejects_toolchain_payload() {
-        use std::io::Write;
-
-        let mut archive = Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut archive);
-            for path in ["bin/baml.exe", "bin/baml-cli.exe"] {
-                zip.start_file(path, zip::write::SimpleFileOptions::default())
-                    .unwrap();
-                zip.write_all(b"fake").unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        let err = validate_archive_layout(
-            Product::Wrapper,
-            "x86_64-pc-windows-msvc",
-            &archive.into_inner(),
-            "https://example.com/archive.zip",
-        )
-        .unwrap_err();
-        assert!(format!("{err}").contains("baml-cli"));
     }
 }
