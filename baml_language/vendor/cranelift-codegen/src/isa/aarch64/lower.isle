@@ -2627,6 +2627,11 @@
 (rule (lower (fence))
       (side_effect (aarch64_fence)))
 
+;;;; Rules for `prefetch_store` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
+
+(rule (lower (prefetch_store p))
+      (side_effect (aarch64_prfm_pstl1keep (put_in_reg p))))
+
 ;;;; Rules for `Debugtrap` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (rule (lower (debugtrap))

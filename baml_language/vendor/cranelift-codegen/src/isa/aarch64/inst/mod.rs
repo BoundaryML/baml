@@ -653,6 +653,9 @@ fn aarch64_get_operands(inst: &mut Inst, collector: &mut impl OperandVisitor) {
             collector.reg_use(rt2);
         }
         Inst::Fence {} | Inst::Csdb {} => {}
+        Inst::PrfmPstl1Keep { rn } => {
+            collector.reg_use(rn);
+        }
         Inst::FpuMove32 { rd, rn } => {
             collector.reg_def(rd);
             collector.reg_use(rn);
@@ -1721,18 +1724,28 @@ impl Inst {
                 format!("ccmp {rn}, {imm}, {nzcv}, {cond}")
             }
             &Inst::AtomicRMW {
-                rs, rt, rn, ty, op, ..
+                rs,
+                rt,
+                rn,
+                ty,
+                op,
+                flags,
             } => {
                 let op = match op {
-                    AtomicRMWOp::Add => "ldaddal",
-                    AtomicRMWOp::Clr => "ldclral",
-                    AtomicRMWOp::Eor => "ldeoral",
-                    AtomicRMWOp::Set => "ldsetal",
-                    AtomicRMWOp::Smax => "ldsmaxal",
-                    AtomicRMWOp::Umax => "ldumaxal",
-                    AtomicRMWOp::Smin => "ldsminal",
-                    AtomicRMWOp::Umin => "lduminal",
-                    AtomicRMWOp::Swp => "swpal",
+                    AtomicRMWOp::Add => "ldadd",
+                    AtomicRMWOp::Clr => "ldclr",
+                    AtomicRMWOp::Eor => "ldeor",
+                    AtomicRMWOp::Set => "ldset",
+                    AtomicRMWOp::Smax => "ldsmax",
+                    AtomicRMWOp::Umax => "ldumax",
+                    AtomicRMWOp::Smin => "ldsmin",
+                    AtomicRMWOp::Umin => "ldumin",
+                    AtomicRMWOp::Swp => "swp",
+                };
+                let ordering = match (flags.acquire(), flags.release()) {
+                    (true, false) => "a",
+                    (false, true) => "l",
+                    _ => "al",
                 };
 
                 let size = OperandSize::from_ty(ty);
@@ -1745,7 +1758,7 @@ impl Inst {
                     I16 => "h",
                     _ => "",
                 };
-                format!("{op}{ty_suffix} {rs}, {rt}, [{rn}]")
+                format!("{op}{ordering}{ty_suffix} {rs}, {rt}, [{rn}]")
             }
             &Inst::AtomicRMWLoop {
                 ty,
@@ -1824,12 +1837,21 @@ impl Inst {
                 )
             }
             &Inst::AtomicCAS {
-                rd, rs, rt, rn, ty, ..
+                rd,
+                rs,
+                rt,
+                rn,
+                ty,
+                flags,
             } => {
-                let op = match ty {
-                    I8 => "casalb",
-                    I16 => "casalh",
-                    I32 | I64 => "casal",
+                let acquire_only = flags.acquire() && !flags.release();
+                let op = match (ty, acquire_only) {
+                    (I8, false) => "casalb",
+                    (I16, false) => "casalh",
+                    (I32 | I64, false) => "casal",
+                    (I8, true) => "casab",
+                    (I16, true) => "casah",
+                    (I32 | I64, true) => "casa",
                     _ => panic!("Unsupported type: {ty}"),
                 };
                 let size = OperandSize::from_ty(ty);
@@ -2001,6 +2023,10 @@ impl Inst {
             }
             &Inst::Fence {} => {
                 format!("dmb ish")
+            }
+            &Inst::PrfmPstl1Keep { rn } => {
+                let rn = pretty_print_reg(rn);
+                format!("prfm pstl1keep, [{rn}]")
             }
             &Inst::Csdb {} => {
                 format!("csdb")

@@ -135,6 +135,9 @@
 
 (rule (lower (get_frame_pointer _)) (pulley_xmov_fp))
 
+;; `prefetch_store` is only a hint; nothing is emitted for it here.
+(rule (lower (prefetch_store _)) (output_none))
+
 ;;;; Rules for `get_return_address` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
 (rule (lower (get_return_address _)) (pulley_xmov_lr))

@@ -2168,6 +2168,12 @@
   (lower (debugtrap))
   (side_effect (SideEffectNoResult.Inst (MInst.EBreak))))
 
+;;;;;  Rules for `prefetch_store`;;;;;;;;;
+;; Only a hint; nothing is emitted for it here.
+(rule
+  (lower (prefetch_store _))
+  (output_none))
+
 ;;;;;  Rules for `fence`;;;;;;;;;
 (rule
   (lower (fence))

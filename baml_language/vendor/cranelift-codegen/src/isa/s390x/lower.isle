@@ -48,6 +48,10 @@
 
 ;;;; Rules for `nop` ;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;;
 
+;; `prefetch_store` is only a hint; nothing is emitted for it here.
+(rule (lower (prefetch_store _))
+      (output_none))
+
 (rule (lower (nop))
       (invalid_reg))
 
