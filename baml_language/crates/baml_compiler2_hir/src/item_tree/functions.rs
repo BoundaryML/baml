@@ -48,8 +48,6 @@ pub struct Function {
     /// Optional crate name from `rust "<crate>" function ...`. `None` when
     /// omitted (inherits from enclosing `rust class`, or defaults to `"default"`).
     pub rust_crate: Option<Name>,
-    /// The `//rust:` directives a rust function was declared with.
-    pub rust_directives: baml_base::RustDirectives,
     pub trace_hook: Option<ast::TraceHookDirective>,
     /// Full source span of the function.
     pub span: TextRange,

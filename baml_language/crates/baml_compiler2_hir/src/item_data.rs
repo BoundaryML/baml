@@ -25,6 +25,32 @@
 //!
 //! One submodule per item kind, mirroring `item_tree`.
 
+/// Declares one item kind's firewall pair: `$data_fn` keeps the semantic half
+/// of the module's `lower(db, item)` and `$map_fn` keeps the spans.
+///
+/// Each query calls `lower` and keeps one half, so `lower` runs once per query
+/// — not a single shared pass. It is deterministic, so the `TypeRefId`s the
+/// data half hands out validly index the source map's arena. The split into two
+/// queries is purely about what each one lets downstream depend on.
+macro_rules! firewall_queries {
+    ($what:literal: $loc:ident => $data_fn:ident -> $data:ty, $map_fn:ident -> $map:ty) => {
+        #[doc = concat!("Semantic data for ", $what, ". Span-free — see the module docs.")]
+        #[salsa::tracked(returns(ref))]
+        pub fn $data_fn<'db>(db: &'db dyn crate::Db, item: $loc<'db>) -> $data {
+            lower(db, item).0
+        }
+
+        #[doc = concat!(
+                    "Spans for ", $what, ". Kept separate from [`", stringify!($data_fn),
+                    "`] so that a whitespace-only edit invalidates this but not the semantic data."
+                )]
+        #[salsa::tracked(returns(ref))]
+        pub fn $map_fn<'db>(db: &'db dyn crate::Db, item: $loc<'db>) -> $map {
+            lower(db, item).1
+        }
+    };
+}
+
 mod classes;
 mod common;
 mod enumeration;

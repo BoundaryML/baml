@@ -32,6 +32,7 @@ use crate::{
     BcuLookup, BcuResolver, CallHeapOp, Constant, FallibleHeapOp, FuncId, HeapEscapeEffect,
     HeapEscapeReturn, IntrinsicOp, Local, MirFunction, MirFunctionBody, MirFunctionKind, Operand,
     OptLevel, Place, RuntimeTy, Rvalue, StatementKind, Terminator, TypeDefId,
+    builtin_escape_effect, builtin_escape_effects,
 };
 
 /// Locality mask of a node that is shared whatever the caller passes.
@@ -1181,7 +1182,7 @@ impl<'a, 'db, L: BcuLookup<'db> + ?Sized> Walker<'a, 'db, L> {
         // A key hashes and compares through `Hash` and `Equals`, which run
         // user code for anything but a primitive key.
         args.len() == effect.arity
-            && (!effect.compares_keys || self.types.primitive_map_keys(receiver))
+            && (!effect.effect.compares_keys || self.types.primitive_map_keys(receiver))
     }
 }
 
@@ -1199,364 +1200,22 @@ fn is_primitive(ty: &RuntimeTy) -> bool {
 }
 
 /// What a builtin does with its arguments (receiver at argument 0).
-#[derive(Debug)]
-pub struct Effect {
-    /// Value arguments, receiver included.
-    pub arity: usize,
-    /// Arguments that become elements or entries of the receiver.
-    pub keeps: &'static [usize],
-    pub returns: Returns,
-    /// It hashes or compares the receiver's keys.
-    compares_keys: bool,
-    /// Passes receiver elements to user code, which may retain them.
-    leaks_contents: bool,
+pub use baml_bcu::mir::BuiltinEscapeEffect as Effect;
+
+/// Every builtin this analysis models, by native key.
+pub fn effects() -> impl Iterator<Item = &'static (&'static str, Effect)> {
+    builtin_escape_effects(EXTRA_EFFECTS)
 }
 
-#[derive(Debug)]
-pub enum Returns {
-    Nothing,
-    /// An element or entry of the receiver.
-    Element,
-    /// A new container of the receiver's elements and those of these
-    /// arguments.
-    Fresh(&'static [usize]),
-}
+/// Builtins only this analysis models, beyond the shared table.
+const EXTRA_EFFECTS: &[(&str, Effect)] = &[(
+    "baml.Map._entry_at",
+    Effect {
+        arity: 2,
+        effect: HeapEscapeEffect::FRESH,
+    },
+)];
 
-impl Effect {
-    fn from_heap(arity: usize, effect: HeapEscapeEffect) -> Self {
-        Self {
-            arity,
-            keeps: effect.keeps,
-            returns: match effect.returns {
-                HeapEscapeReturn::Nothing => Returns::Nothing,
-                HeapEscapeReturn::Element => Returns::Element,
-                HeapEscapeReturn::Fresh(sources) => Returns::Fresh(sources),
-            },
-            compares_keys: effect.compares_keys,
-            leaks_contents: effect.leaks_contents,
-        }
-    }
-}
-
-/// Effects by native key, with argument 0 the receiver. `keeps` flows the
-/// listed arguments into its contents; `Element` returns those contents;
-/// `Fresh` returns a new container holding its contents and the listed
-/// arguments' contents. `compares_keys` allows user hash/equality calls on
-/// keys, which must be treated as escaping. Empty clauses only read values.
-/// An unlisted builtin is opaque, which is sound.
-pub const EFFECTS: &[(&str, Effect)] = &[
-    // Reads the cached character count and returns an int.
-    (
-        "baml.String.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Reads Vec length without retaining values.
-    (
-        "baml.Array.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Clones the selected element from the receiver.
-    (
-        "baml.Array.at",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Appends the argument to the receiver Vec.
-    (
-        "baml.Array.push",
-        Effect {
-            arity: 2,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Removes and returns the last receiver element.
-    (
-        "baml.Array.pop",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Removes and returns the indexed receiver element.
-    (
-        "baml.Array.remove_at",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies both input arrays into a fresh Vec.
-    (
-        "baml.Array.concat",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[1]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies receiver elements into a fresh reversed Vec.
-    (
-        "baml.Array.reverse",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Copies the selected receiver range into a fresh Vec.
-    (
-        "baml.Array.slice",
-        Effect {
-            arity: 3,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Drops receiver elements without retaining them.
-    (
-        "baml.Array.clear",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Removes and returns the first receiver element.
-    (
-        "baml.Array.shift",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Inserts the argument at the start of the receiver Vec.
-    (
-        "baml.Array.unshift",
-        Effect {
-            arity: 2,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Inserts the value argument at the given receiver index.
-    (
-        "baml.Array.insert",
-        Effect {
-            arity: 3,
-            keeps: &[1],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Reads IndexMap length without retaining values.
-    (
-        "baml.Map.length",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and reads receiver membership.
-    (
-        "baml.Map.has",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // A fresh pair holds the receiver's key and value, retaining their sharing.
-    (
-        "baml.Map._entry_at",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and stores key and value in the receiver.
-    (
-        "baml.Map.set",
-        Effect {
-            arity: 3,
-            keeps: &[1, 2],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and clones the matching receiver value.
-    (
-        "baml.Map.get",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and clones the indexed receiver value.
-    (
-        "baml.Map.index",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and removes its receiver entry.
-    (
-        "baml.Map.delete",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // Hashes the key and stores the default if absent, returning an entry.
-    (
-        "baml.Map.get_or_insert",
-        Effect {
-            arity: 3,
-            keeps: &[1, 2],
-            returns: Returns::Element,
-            compares_keys: true,
-            leaks_contents: false,
-        },
-    ),
-    // Drops receiver entries without retaining them.
-    (
-        "baml.Map.clear",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Allocates an array of immutable string pieces.
-    (
-        "baml.String.split",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Allocates an array of immutable character strings.
-    (
-        "baml.String.chars",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Allocates an array of immutable line strings.
-    (
-        "baml.String.lines",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Allocates an array of scalar UTF-8 bytes.
-    (
-        "baml.String.to_utf8",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // Allocates an array of scalar Unicode code points.
-    (
-        "baml.String.to_code_points",
-        Effect {
-            arity: 1,
-            keeps: &[],
-            returns: Returns::Fresh(&[]),
-            compares_keys: false,
-            leaks_contents: false,
-        },
-    ),
-    // ToString overrides receive elements, while join retains only a copied Vec.
-    (
-        "baml.Array.join",
-        Effect {
-            arity: 2,
-            keeps: &[],
-            returns: Returns::Nothing,
-            compares_keys: false,
-            leaks_contents: true,
-        },
-    ),
-];
-
-/// The builtins whose effect on their arguments is declared. Every other
-/// callee is opaque.
 struct Builtins<'db> {
     db: &'db dyn crate::Db,
     effects: std::cell::RefCell<FxHashMap<FunctionRef<'db>, Option<&'static Effect>>>,
@@ -1598,10 +1257,7 @@ impl<'db> Builtins<'db> {
                 // other external function has no declared effect.
                 DeclRef::External(_) => crate::function_display_name(self.db, func),
             };
-            EFFECTS
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, effect)| effect)
+            builtin_escape_effect(&key, EXTRA_EFFECTS)
         })
     }
 }
@@ -1888,10 +1544,10 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             | Rvalue::ConcatStrings(_)
             | Rvalue::SatisfiesBound { .. } => None,
             Rvalue::Heap { op, args } => {
-                if let Some(effect) = op
-                    .escape_effect()
-                    .map(|effect| Effect::from_heap(op.value_arity(), effect))
-                    && self.matches_heap_effect(&effect, args)
+                if let Some(effect) = op.escape_effect().map(|effect| Effect {
+                    arity: op.value_arity(),
+                    effect,
+                }) && self.matches_heap_effect(&effect, args)
                 {
                     self.apply_builtin(&effect, args)
                 } else {
@@ -1911,7 +1567,7 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         if args.len() != effect.arity || args.is_empty() {
             return false;
         }
-        if effect.compares_keys {
+        if effect.effect.compares_keys {
             let Some(Operand::Copy(receiver) | Operand::Move(receiver)) = args.first() else {
                 return false;
             };
@@ -1948,9 +1604,10 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
             return;
         }
         if type_args.is_empty()
-            && let Some(effect) = op
-                .escape_effect()
-                .map(|effect| Effect::from_heap(op.value_arity(), effect))
+            && let Some(effect) = op.escape_effect().map(|effect| Effect {
+                arity: op.value_arity(),
+                effect,
+            })
             && self.matches_heap_effect(&effect, args)
         {
             let result = self.apply_builtin(&effect, args);
@@ -1969,12 +1626,12 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
         // An immutable receiver (a string) holds no objects: no contents.
         let receiver = self.operand(&args[0]);
         let contents = receiver.map(|receiver| self.contents_of(Some(receiver)));
-        if effect.leaks_contents
+        if effect.effect.leaks_contents
             && let Some(contents) = contents
         {
             self.mark_shared(contents);
         }
-        for &kept in effect.keeps {
+        for &kept in effect.effect.keeps {
             if contents.is_some() {
                 let value = self.operand(&args[kept]);
                 self.flow(contents, value);
@@ -1983,14 +1640,14 @@ impl<'a, T: TypeInfo + ?Sized> Graph<'a, T> {
                 self.leak(&args[kept]);
             }
         }
-        match &effect.returns {
-            Returns::Nothing => None,
-            Returns::Element => contents,
-            Returns::Fresh(sources) => {
+        match effect.effect.returns {
+            HeapEscapeReturn::Nothing => None,
+            HeapEscapeReturn::Element => contents,
+            HeapEscapeReturn::Fresh(sources) => {
                 let copy = self.fresh();
                 let copy_contents = Some(self.contents_of(Some(copy)));
                 self.flow(copy_contents, contents);
-                for &source in *sources {
+                for &source in sources {
                     let source = self.operand(&args[source]);
                     let source_contents = Some(self.contents_of(source));
                     self.flow(copy_contents, source_contents);
@@ -2202,10 +1859,7 @@ pub trait EscapeOracle {
 
 /// Look up the declared escape effect for a VM builtin's `native_key`.
 pub fn lookup_effect(native_key: &str) -> Option<&'static Effect> {
-    EFFECTS
-        .iter()
-        .find(|(name, _)| *name == native_key)
-        .map(|(_, effect)| effect)
+    builtin_escape_effect(native_key, EXTRA_EFFECTS)
 }
 
 /// Whether a class field's lowered runtime type holds only immutable values
@@ -2413,7 +2067,7 @@ impl<O: EscapeOracle + ?Sized> OracleWalker<'_, O> {
             return false;
         };
         args.len() == effect.arity
-            && (!effect.compares_keys || self.types.primitive_map_keys(receiver))
+            && (!effect.effect.compares_keys || self.types.primitive_map_keys(receiver))
     }
 }
 
