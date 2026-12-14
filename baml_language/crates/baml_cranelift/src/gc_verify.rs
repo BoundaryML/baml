@@ -19,11 +19,11 @@
 //!
 //! 2. **No unrooted `ExplicitSlot` holding a tainted value is live across a
 //!    subsequent safepoint call.**
-//!    - Store-populated `ExplicitSlot`s (e.g. `alloc_value_array_slot` argument
+//!    - Store-populated `ExplicitSlot`s (e.g. `value_array_slot` argument
 //!      buffers) become live at their call/load consumer and are killed at offset-0
 //!      stores; any safepoint between a store into the slot and the consuming call
 //!      fails verification.
-//!    - Call-populated `ExplicitSlot`s (e.g. `call_rt_out` / `out_type_args`
+//!    - Call-populated `ExplicitSlot`s (e.g. an `Out` helper's / `out_type_args`
 //!      buffers) are defined by their writing call and consumed by their subsequent
 //!      load/call; any *intervening* safepoint between writer and reader fails
 //!      verification.
@@ -775,13 +775,31 @@ mod tests {
 
     fn make_sig(params: &[ir::Type], rets: &[ir::Type]) -> Signature {
         let mut sig = Signature::new(CallConv::SystemV);
-        for &p in params {
-            sig.params.push(AbiParam::new(p));
-        }
-        for &r in rets {
-            sig.returns.push(AbiParam::new(r));
-        }
+        sig.params.extend(params.iter().map(|&p| AbiParam::new(p)));
+        sig.returns.extend(rets.iter().map(|&r| AbiParam::new(r)));
         sig
+    }
+
+    /// `u0:index(params) -> rets` whose body `body` emits, starting in the
+    /// entry block that holds the parameters; every block is sealed afterwards.
+    fn build(
+        index: u32,
+        params: &[ir::Type],
+        rets: &[ir::Type],
+        body: impl FnOnce(&mut FunctionBuilder<'_>, &[Value]),
+    ) -> Function {
+        let mut func =
+            Function::with_name_signature(UserFuncName::user(0, index), make_sig(params, rets));
+        let mut fb_ctx = FunctionBuilderContext::new();
+        let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let params = builder.block_params(entry).to_vec();
+        body(&mut builder, &params);
+        builder.seal_all_blocks();
+        builder.finalize(TEST_CFG);
+        func
     }
 
     fn import_user_fn(builder: &mut FunctionBuilder<'_>, id: u32, sig: Signature) -> ir::FuncRef {
@@ -800,41 +818,64 @@ mod tests {
         })
     }
 
-    #[test]
-    fn catches_stale_isplit_payload_across_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 1),
-            make_sig(&[types::I128], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
+    /// Calls user function `id` of signature `(params) -> ()`.
+    fn call_user_fn(
+        builder: &mut FunctionBuilder<'_>,
+        id: u32,
+        params: &[ir::Type],
+        args: &[Value],
+    ) -> Inst {
+        let callee = import_user_fn(builder, id, make_sig(params, &[]));
+        builder.ins().call(callee, args)
+    }
 
-            let gc_val = builder.block_params(bb0)[0];
-            let (_hdr, raw_ptr) = builder.ins().isplit(gc_val);
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            // BUG: `raw_ptr` is used AFTER the safepoint call!
-            builder.ins().return_(&[raw_ptr]);
-            builder.finalize(TEST_CFG);
-        }
+    /// Calls the safepoint `id` with no arguments.
+    fn safepoint(builder: &mut FunctionBuilder<'_>, id: u32) {
+        call_user_fn(builder, id, &[], &[]);
+    }
 
-        let err = verify_gc_safepoints(
-            &func,
-            "bad_stale_ptr",
+    /// A 16-byte-aligned `size`-byte explicit stack slot's address.
+    fn explicit_slot(builder: &mut FunctionBuilder<'_>, size: u32) -> Value {
+        let slot = builder.create_sized_stack_slot(StackSlotData::new(
+            StackSlotKind::ExplicitSlot,
+            size,
+            4,
+        ));
+        builder.ins().stack_addr(types::I64, slot, 0)
+    }
+
+    /// Verifies `func` with every call a safepoint and no known scalar.
+    fn verify(func: &Function, name: &str) -> Result<(), GcSafepointViolation> {
+        verify_gc_safepoints(
+            func,
+            name,
             &FxHashSet::default(),
             &FxHashSet::default(),
             &FxHashSet::default(),
         )
-        .expect_err("verifier MUST reject stale raw pointer live across safepoint");
-        assert!(
-            err.detail
-                .contains("tainted GC value or raw payload/pointer"),
-            "{err}"
+    }
+
+    /// Asserts the verifier rejects `func` with a detail containing `detail`.
+    fn assert_rejected(func: &Function, name: &str, detail: &str, why: &str) {
+        let err = verify(func, name).expect_err(why);
+        assert!(err.detail.contains(detail), "{err}");
+    }
+
+    const TAINTED: &str = "tainted GC value or raw payload/pointer";
+
+    #[test]
+    fn catches_stale_isplit_payload_across_safepoint() {
+        let func = build(1, &[types::I128], &[types::I64], |b, params| {
+            let (_hdr, raw_ptr) = b.ins().isplit(params[0]);
+            safepoint(b, 10);
+            // BUG: `raw_ptr` is used AFTER the safepoint call!
+            b.ins().return_(&[raw_ptr]);
+        });
+        assert_rejected(
+            &func,
+            "bad_stale_ptr",
+            TAINTED,
+            "verifier MUST reject stale raw pointer live across safepoint",
         );
     }
 
@@ -842,39 +883,17 @@ mod tests {
     /// a register across a call which can move the object it points to.
     #[test]
     fn catches_gc_value_held_across_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 9),
-            make_sig(&[types::I128], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
-
-            // BUG: `gc_val` was never declared to need a stack map.
-            let gc_val = builder.block_params(bb0)[0];
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            let (_hdr, raw_ptr) = builder.ins().isplit(gc_val);
-            builder.ins().return_(&[raw_ptr]);
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+        let func = build(9, &[types::I128], &[types::I64], |b, params| {
+            // BUG: `params[0]` was never declared to need a stack map.
+            safepoint(b, 10);
+            let (_hdr, raw_ptr) = b.ins().isplit(params[0]);
+            b.ins().return_(&[raw_ptr]);
+        });
+        assert_rejected(
             &func,
             "bad_gc_value",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject a GC value live across a safepoint");
-        assert!(
-            err.detail
-                .contains("tainted GC value or raw payload/pointer"),
-            "{err}"
+            TAINTED,
+            "verifier MUST reject a GC value live across a safepoint",
         );
     }
 
@@ -882,162 +901,88 @@ mod tests {
     /// jumps to. The safepoint pass skips it, so it must not be rejected.
     #[test]
     fn accepts_unreachable_block_the_safepoint_pass_skipped() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 9),
-            make_sig(&[types::I128], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            let unreachable = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.append_block_param(unreachable, types::I128);
-            builder.switch_to_block(bb0);
-            let zero = builder.ins().iconst(types::I64, 0);
-            builder.ins().return_(&[zero]);
+        let func = build(9, &[types::I128], &[types::I64], |b, _| {
+            let unreachable = b.create_block();
+            b.append_block_param(unreachable, types::I128);
+            let zero = b.ins().iconst(types::I64, 0);
+            b.ins().return_(&[zero]);
 
-            builder.switch_to_block(unreachable);
-            let gc_val = builder.block_params(unreachable)[0];
-            builder.declare_value_needs_stack_map(gc_val);
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            let (_hdr, raw_ptr) = builder.ins().isplit(gc_val);
-            builder.ins().return_(&[raw_ptr]);
-            builder.seal_all_blocks();
-            builder.finalize(TEST_CFG);
-        }
-
-        verify_gc_safepoints(
-            &func,
-            "unreachable_landing_block",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect("a block that cannot run is not a violation");
+            b.switch_to_block(unreachable);
+            let gc_val = b.block_params(unreachable)[0];
+            b.declare_value_needs_stack_map(gc_val);
+            safepoint(b, 10);
+            let (_hdr, raw_ptr) = b.ins().isplit(gc_val);
+            b.ins().return_(&[raw_ptr]);
+        });
+        verify(&func, "unreachable_landing_block")
+            .expect("a block that cannot run is not a violation");
     }
 
     #[test]
     fn catches_derived_pointer_arithmetic_across_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 2),
-            make_sig(&[types::I128], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
-
-            let gc_val = builder.block_params(bb0)[0];
-            let (_hdr, raw_ptr) = builder.ins().isplit(gc_val);
-            let field_ptr = builder.ins().iadd_imm_s(raw_ptr, 32);
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            let loaded = builder
+        let func = build(2, &[types::I128], &[types::I64], |b, params| {
+            let (_hdr, raw_ptr) = b.ins().isplit(params[0]);
+            let field_ptr = b.ins().iadd_imm_s(raw_ptr, 32);
+            safepoint(b, 10);
+            let loaded = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), field_ptr, 0);
-            builder.ins().return_(&[loaded]);
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+            b.ins().return_(&[loaded]);
+        });
+        assert_rejected(
             &func,
             "bad_field_ptr",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject derived field pointer live across safepoint");
-        assert!(
-            err.detail
-                .contains("tainted GC value or raw payload/pointer"),
-            "{err}"
+            TAINTED,
+            "verifier MUST reject derived field pointer live across safepoint",
         );
     }
 
     #[test]
     fn catches_explicit_slot_spilled_before_safepoint() {
-        let mut func =
-            Function::with_name_signature(UserFuncName::user(0, 3), make_sig(&[types::I128], &[]));
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
-
-            let gc_val = builder.block_params(bb0)[0];
-            let slot = builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                32,
-                4,
-            ));
-            let addr = builder.ins().stack_addr(types::I64, slot, 0);
-            let (h, p) = builder.ins().isplit(gc_val);
-            builder.ins().store(MemFlagsData::trusted(), h, addr, 0);
-            builder.ins().store(MemFlagsData::trusted(), p, addr, 8);
+        let func = build(3, &[types::I128], &[], |b, params| {
+            let addr = explicit_slot(b, 32);
+            let (h, p) = b.ins().isplit(params[0]);
+            b.ins().store(MemFlagsData::trusted(), h, addr, 0);
+            b.ins().store(MemFlagsData::trusted(), p, addr, 8);
 
             // BUG: intervening safepoint while `slot` holds an unrooted GC pointer!
-            let alloc_other = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(alloc_other, &[]);
+            safepoint(b, 10);
 
-            let consume = import_user_fn(&mut builder, 11, make_sig(&[types::I64], &[]));
-            let _ = builder.ins().call(consume, &[addr]);
-            builder.ins().return_(&[]);
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+            call_user_fn(b, 11, &[types::I64], &[addr]);
+            b.ins().return_(&[]);
+        });
+        assert_rejected(
             &func,
             "bad_slot",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject unrooted ExplicitSlot live across safepoint");
-        assert!(err.detail.contains("ExplicitSlot"), "{err}");
+            "ExplicitSlot",
+            "verifier MUST reject unrooted ExplicitSlot live across safepoint",
+        );
     }
 
     #[test]
     fn allows_immediate_call_arg_known_scalar_and_non_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 4),
-            make_sig(&[types::I128, types::I128], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
         let mut known_scalars = FxHashSet::default();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
+        let func = build(
+            4,
+            &[types::I128, types::I128],
+            &[types::I64],
+            |b, params| {
+                let (obj_val, int_val) = (params[0], params[1]);
 
-            let obj_val = builder.block_params(bb0)[0];
-            let int_val = builder.block_params(bb0)[1];
+                // Known scalar unbox is allowed across safepoints.
+                let (_, scalar_i64) = b.ins().isplit(int_val);
+                known_scalars.insert(scalar_i64);
 
-            // Known scalar unbox is allowed across safepoints.
-            let (_, scalar_i64) = builder.ins().isplit(int_val);
-            known_scalars.insert(scalar_i64);
+                // Unpacking across a non-safepoint helper (id=20) is allowed.
+                let (h1, p1) = b.ins().isplit(obj_val);
+                call_user_fn(b, 20, &[types::I64, types::I64], &[h1, p1]);
 
-            // Unpacking across a non-safepoint helper (id=20) is allowed.
-            let (h1, p1) = builder.ins().isplit(obj_val);
-            let no_gc = import_user_fn(&mut builder, 20, make_sig(&[types::I64, types::I64], &[]));
-            let _ = builder.ins().call(no_gc, &[h1, p1]);
+                // Passing unpacked (h, p) directly to a safepoint call with NO later uses is allowed.
+                call_user_fn(b, 10, &[types::I64, types::I64], &[h1, p1]);
 
-            // Passing unpacked (h, p) directly to a safepoint call with NO later uses is allowed.
-            let rt_call =
-                import_user_fn(&mut builder, 10, make_sig(&[types::I64, types::I64], &[]));
-            let _ = builder.ins().call(rt_call, &[h1, p1]);
-
-            builder.ins().return_(&[scalar_i64]);
-            builder.finalize(TEST_CFG);
-        }
+                b.ins().return_(&[scalar_i64]);
+            },
+        );
 
         let non_safepoints: FxHashSet<u32> = [20].into_iter().collect();
         verify_gc_safepoints(
@@ -1052,206 +997,122 @@ mod tests {
 
     #[test]
     fn catches_stale_pointer_across_loop_backedge_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 5),
-            make_sig(&[types::I128, types::I64], &[types::I64]),
-        );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let entry = builder.create_block();
-            let loop_bb = builder.create_block();
-            let exit_bb = builder.create_block();
-            builder.append_block_params_for_function_params(entry);
-            builder.append_block_param(loop_bb, types::I64);
+        let func = build(5, &[types::I128, types::I64], &[types::I64], |b, params| {
+            let loop_bb = b.create_block();
+            let exit_bb = b.create_block();
+            b.append_block_param(loop_bb, types::I64);
 
-            builder.switch_to_block(entry);
-            let gc_val = builder.block_params(entry)[0];
-            let count = builder.block_params(entry)[1];
-            let (_hdr, raw_ptr) = builder.ins().isplit(gc_val);
-            builder.ins().jump(loop_bb, &[count.into()]);
+            let (gc_val, count) = (params[0], params[1]);
+            let (_hdr, raw_ptr) = b.ins().isplit(gc_val);
+            b.ins().jump(loop_bb, &[count.into()]);
 
-            builder.switch_to_block(loop_bb);
-            let i = builder.block_params(loop_bb)[0];
+            b.switch_to_block(loop_bb);
+            let i = b.block_params(loop_bb)[0];
             // BUG: `raw_ptr` is read on every iteration across a safepoint inside the loop!
-            let loaded = builder
+            let loaded = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), raw_ptr, 0);
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            let next_i = builder.ins().iadd_imm_s(i, -1);
-            let done = builder
-                .ins()
-                .icmp_imm_s(ir::condcodes::IntCC::Equal, next_i, 0);
-            builder
-                .ins()
-                .brif(done, exit_bb, &[], loop_bb, &[next_i.into()]);
+            safepoint(b, 10);
+            let next_i = b.ins().iadd_imm_s(i, -1);
+            let done = b.ins().icmp_imm_s(ir::condcodes::IntCC::Equal, next_i, 0);
+            b.ins().brif(done, exit_bb, &[], loop_bb, &[next_i.into()]);
 
-            builder.switch_to_block(exit_bb);
-            builder.ins().return_(&[loaded]);
-            builder.seal_all_blocks();
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+            b.switch_to_block(exit_bb);
+            b.ins().return_(&[loaded]);
+        });
+        assert_rejected(
             &func,
             "bad_loop_ptr",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject stale raw pointer live across loop safepoint");
-        assert!(
-            err.detail
-                .contains("tainted GC value or raw payload/pointer"),
-            "{err}"
+            TAINTED,
+            "verifier MUST reject stale raw pointer live across loop safepoint",
         );
     }
 
     #[test]
     fn catches_call_out_slot_across_intervening_safepoint() {
-        let mut func =
-            Function::with_name_signature(UserFuncName::user(0, 6), make_sig(&[], &[types::I64]));
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
-
-            let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                16,
-                4,
-            ));
-            let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-            let producer = import_user_fn(&mut builder, 10, make_sig(&[types::I64], &[]));
-            let _ = builder.ins().call(producer, &[out_addr]);
+        let func = build(6, &[], &[types::I64], |b, _| {
+            let out_addr = explicit_slot(b, 16);
+            call_user_fn(b, 10, &[types::I64], &[out_addr]);
 
             // BUG: another safepoint runs BEFORE loading the GC `Value` out of `out_slot`!
-            let intervening = import_user_fn(&mut builder, 11, make_sig(&[], &[]));
-            let _ = builder.ins().call(intervening, &[]);
+            safepoint(b, 11);
 
-            let pay = builder
+            let pay = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), out_addr, 8);
-            builder.ins().return_(&[pay]);
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+            b.ins().return_(&[pay]);
+        });
+        assert_rejected(
             &func,
             "bad_out_slot",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST reject call-out ExplicitSlot live across intervening safepoint");
-        assert!(err.detail.contains("ExplicitSlot"), "{err}");
+            "ExplicitSlot",
+            "verifier MUST reject call-out ExplicitSlot live across intervening safepoint",
+        );
     }
 
     #[test]
     fn catches_tainted_pointer_through_block_param_across_safepoint() {
-        let mut func = Function::with_name_signature(
-            UserFuncName::user(0, 7),
-            make_sig(&[types::I128, types::I128, types::I8], &[types::I64]),
+        let func = build(
+            7,
+            &[types::I128, types::I128, types::I8],
+            &[types::I64],
+            |b, params| {
+                let left_bb = b.create_block();
+                let right_bb = b.create_block();
+                let merge_bb = b.create_block();
+                b.append_block_param(merge_bb, types::I64);
+
+                let (a, bv, cond) = (params[0], params[1], params[2]);
+                b.ins().brif(cond, left_bb, &[], right_bb, &[]);
+
+                b.switch_to_block(left_bb);
+                let (_, pa) = b.ins().isplit(a);
+                b.ins().jump(merge_bb, &[pa.into()]);
+
+                b.switch_to_block(right_bb);
+                let (_, pb) = b.ins().isplit(bv);
+                b.ins().jump(merge_bb, &[pb.into()]);
+
+                b.switch_to_block(merge_bb);
+                let merged_ptr = b.block_params(merge_bb)[0];
+                safepoint(b, 10);
+                // BUG: `merged_ptr` (tainted via block-param phi) used after safepoint!
+                b.ins().return_(&[merged_ptr]);
+            },
         );
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            let left_bb = builder.create_block();
-            let right_bb = builder.create_block();
-            let merge_bb = builder.create_block();
-            builder.append_block_params_for_function_params(bb0);
-            builder.append_block_param(merge_bb, types::I64);
-
-            builder.switch_to_block(bb0);
-            let a = builder.block_params(bb0)[0];
-            let b = builder.block_params(bb0)[1];
-            let cond = builder.block_params(bb0)[2];
-            builder.ins().brif(cond, left_bb, &[], right_bb, &[]);
-
-            builder.switch_to_block(left_bb);
-            let (_, pa) = builder.ins().isplit(a);
-            builder.ins().jump(merge_bb, &[pa.into()]);
-
-            builder.switch_to_block(right_bb);
-            let (_, pb) = builder.ins().isplit(b);
-            builder.ins().jump(merge_bb, &[pb.into()]);
-
-            builder.switch_to_block(merge_bb);
-            let merged_ptr = builder.block_params(merge_bb)[0];
-            let safepoint = import_user_fn(&mut builder, 10, make_sig(&[], &[]));
-            let _ = builder.ins().call(safepoint, &[]);
-            // BUG: `merged_ptr` (tainted via block-param phi) used after safepoint!
-            builder.ins().return_(&[merged_ptr]);
-            builder.seal_all_blocks();
-            builder.finalize(TEST_CFG);
-        }
-
-        let err = verify_gc_safepoints(
+        assert_rejected(
             &func,
             "bad_phi_ptr",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect_err("verifier MUST track taint across block parameters");
-        assert!(
-            err.detail
-                .contains("tainted GC value or raw payload/pointer"),
-            "{err}"
+            TAINTED,
+            "verifier MUST track taint across block parameters",
         );
     }
 
     #[test]
     fn allows_call_out_slot_loaded_immediately_before_next_safepoint() {
-        let mut func =
-            Function::with_name_signature(UserFuncName::user(0, 8), make_sig(&[], &[types::I64]));
-        let mut fb_ctx = FunctionBuilderContext::new();
-        {
-            let mut builder = FunctionBuilder::new(&mut func, &mut fb_ctx);
-            let bb0 = builder.create_block();
-            builder.switch_to_block(bb0);
-            builder.seal_block(bb0);
-
-            let out_slot = builder.create_sized_stack_slot(StackSlotData::new(
-                StackSlotKind::ExplicitSlot,
-                16,
-                4,
-            ));
-            let out_addr = builder.ins().stack_addr(types::I64, out_slot, 0);
-            let producer = import_user_fn(&mut builder, 10, make_sig(&[types::I64], &[]));
-            let _ = builder.ins().call(producer, &[out_addr]);
+        let func = build(8, &[], &[types::I64], |b, _| {
+            let out_addr = explicit_slot(b, 16);
+            call_user_fn(b, 10, &[types::I64], &[out_addr]);
 
             // Immediately load into a GC-tracked I128 BEFORE the next safepoint!
-            let h = builder
+            let h = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), out_addr, 0);
-            let p = builder
+            let p = b
                 .ins()
                 .load(types::I64, MemFlagsData::trusted(), out_addr, 8);
-            let gc_val = builder.ins().iconcat(h, p);
-            builder.declare_value_needs_stack_map(gc_val);
+            let gc_val = b.ins().iconcat(h, p);
+            b.declare_value_needs_stack_map(gc_val);
 
-            let next_safepoint = import_user_fn(&mut builder, 11, make_sig(&[], &[]));
-            let _ = builder.ins().call(next_safepoint, &[]);
+            safepoint(b, 11);
 
             // Re-unpack fresh AFTER the safepoint — completely sound!
-            let (_h2, p2) = builder.ins().isplit(gc_val);
-            builder.ins().return_(&[p2]);
-            builder.finalize(TEST_CFG);
-        }
+            let (_h2, p2) = b.ins().isplit(gc_val);
+            b.ins().return_(&[p2]);
+        });
 
-        verify_gc_safepoints(
-            &func,
-            "ok_out_slot",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect("loading out_slot into GC-tracked I128 before next safepoint must pass");
+        verify(&func, "ok_out_slot")
+            .expect("loading out_slot into GC-tracked I128 before next safepoint must pass");
     }
 
     /// `baml_rt_virtual_resolve` in a loop: it writes the first type arguments
@@ -1386,14 +1247,7 @@ mod tests {
             ([entry, head, latch, exit], cold)
         };
 
-        verify_gc_safepoints(
-            &func,
-            "cold_safepoint",
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-            &FxHashSet::default(),
-        )
-        .expect("the value is reloaded after the cold safepoint");
+        verify(&func, "cold_safepoint").expect("the value is reloaded after the cold safepoint");
         let stack_addrs = |block| {
             func.layout
                 .block_insts(block)
