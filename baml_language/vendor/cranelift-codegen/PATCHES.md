@@ -117,6 +117,28 @@ workspace so upstream formatting and lints stay isolated.
 - `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
   - `brif (icmp slt x, 0)` on `i64` lowers to `tbnz x, #63` and `brif (icmp sge x, 0)` to `tbz x, #63`.
 
+## Patch 7: AArch64 `sdiv_unchecked`
+
+- `vendor/cranelift-codegen-meta/src/isa/arm64.rs`
+  - Added boolean ISA setting `sdiv_unchecked` (default `false`).
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`, `lower/isle.rs`
+  - Added the `use_sdiv_unchecked` extractor.
+- `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
+  - With the setting, `sdiv.i64` and `srem.i64` lower to the bare `sdiv` (and `msub`) with no zero-divisor trap and no `INT_MIN / -1` trap; the embedder checks the divisor for zero itself, and `INT_MIN / -1` returns the hardware result (`INT_MIN`). `sdiv_safe_divisor_i64` moves to priority 3 so a constant divisor still takes its rule first.
+
+## Patch 8: AArch64 shifted operands and narrow-load extension
+
+- `vendor/cranelift-codegen/src/isa/aarch64/lower.isle`
+  - `iadd.i64` with an `ushr`/`sshr`-by-constant operand folds the shift into the add (`add x, y, z, lsr #k` / `asr #k`); `isub.i64` likewise for its right operand. Only 64-bit, since a narrower value's register may hold junk above its width.
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`, `lower/isle.rs`
+  - Added `lshr_from_imm64` and `ashr_from_imm64`.
+  - `put_in_reg_zext32` of a little-endian `i8`/`i16` `load` returns the loaded register as is: `ldrb`/`ldrh` already zero the upper bits.
+
+## Patch 9: AArch64 equality against a product
+
+- `vendor/cranelift-codegen/src/isa/aarch64/inst.isle`
+  - Added priority-10 `emit_icmp` rules: `x == y * z` and `x != y * z` on `i64` lower to `msub t, y, z, x` tested against zero (`cbz`/`cbnz` under a branch) instead of `mul` and `cmp`. The mid-end rewrites `x % c == 0` for a constant `c` into `x == (x / c) * c`, so this is the shape every such test reaches the backend in.
+
 ## Hygiene
 
 - `vendor/cranelift-codegen/src/dominator_tree/simple.rs` (line 2): trimmed 3

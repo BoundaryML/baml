@@ -163,6 +163,12 @@ fn build_isa(
             "has_lse2",
             if enable_lse2 { "true" } else { "false" },
         )?;
+
+        // `int` division and remainder check for a zero divisor before the
+        // `sdiv`/`srem` (it panics), and wrap `i64::MIN / -1` to `i64::MIN`,
+        // which is exactly what AArch64 `sdiv` computes, so Cranelift adds no
+        // checks of its own.
+        set_flag(&mut isa_builder, "sdiv_unchecked", "true")?;
     }
 
     // Enable `cmpxchg16b` on x86_64 so Cranelift natively lowers 128-bit atomic
@@ -346,7 +352,7 @@ pub(crate) fn compile_program_with_isa_overrides(
                             spec,
                             options.profile,
                             fb_ctx,
-                            frontend_config,
+                            isa_ref,
                         )
                         .map_err(CompileError::UnsupportedMir)?;
                         #[cfg(any(debug_assertions, test))]

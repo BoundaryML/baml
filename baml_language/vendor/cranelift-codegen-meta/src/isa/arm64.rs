@@ -18,6 +18,14 @@ pub(crate) fn define() -> TargetIsa {
         false,
     );
     settings.add_bool(
+        "sdiv_unchecked",
+        "64-bit `sdiv` and `srem` emit no checks: the embedder guarantees the \
+         divisor is nonzero, and the minimum integer divided by -1 returns the \
+         minimum integer, which is what the hardware `sdiv` produces.",
+        "",
+        false,
+    );
+    settings.add_bool(
         "has_pauth",
         "Has Pointer authentication (FEAT_PAuth) support; enables the use of \
          non-HINT instructions, but does not have an effect on code generation \

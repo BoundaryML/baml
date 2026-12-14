@@ -53,7 +53,7 @@ use cranelift_codegen::{
         condcodes::{FloatCC, IntCC},
         types,
     },
-    isa::TargetFrontendConfig,
+    isa::TargetIsa,
 };
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataId, FuncId as CraneliftFuncId};
@@ -188,8 +188,13 @@ pub(crate) fn lower_mir_function(
     spec: &CompiledFuncSpec,
     profile: RuntimeProfile,
     fb_ctx: &mut FunctionBuilderContext,
-    frontend_config: TargetFrontendConfig,
+    isa: &dyn TargetIsa,
 ) -> Result<LoweredFunction, UnsupportedMir> {
+    let frontend_config = isa.frontend_config();
+    let sdiv_unchecked = isa
+        .isa_flags()
+        .iter()
+        .any(|flag| flag.name == "sdiv_unchecked" && flag.as_bool() == Some(true));
     let cl_id = symbols.internal_func_id(spec.id);
     let sig = internal_baml_sig(spec);
     let mut func =
@@ -206,6 +211,7 @@ pub(crate) fn lower_mir_function(
         spec,
         body,
         profile,
+        sdiv_unchecked,
         builder: &mut builder,
         closure_var: None,
         type_arg_vars: Vec::with_capacity(spec.type_arity),
@@ -1286,6 +1292,10 @@ struct FuncLowerer<'a, 'b> {
     spec: &'a CompiledFuncSpec,
     body: &'a MirFunctionBody,
     profile: RuntimeProfile,
+    /// The target's `sdiv`/`srem` emit no checks: the lowering checks the
+    /// divisor for zero, and `i64::MIN / -1` yields `i64::MIN` instead of
+    /// trapping, so `int` division needs no overflow guard of its own.
+    sdiv_unchecked: bool,
     builder: &'b mut FunctionBuilder<'a>,
 
     closure_var: Option<Variable>,
@@ -3571,28 +3581,38 @@ impl<'a> FuncLowerer<'a, '_> {
                         })
                     }
                     BinOp::Div | BinOp::Mod => {
-                        let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
-                        self.emit_trap_if(is_zero, RtTrap::DivisionByZero, l, unwind);
-                        // Guard against `i64::MIN / -1` trapping on x86_64.
-                        let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, l, i64::MIN);
-                        let is_neg1 = self.builder.ins().icmp_imm_s(IntCC::Equal, r, -1);
-                        let is_ovf = self.builder.ins().band(is_min, is_neg1);
-                        let div = op == BinOp::Div;
-                        self.no_safepoint(|ns| {
-                            ns.emit_if(
-                                is_ovf,
-                                true,
-                                types::I64,
-                                |ns| ns.ins().iconst(types::I64, if div { i64::MIN } else { 0 }),
-                                |ns| {
-                                    if div {
-                                        ns.ins().sdiv(l, r)
-                                    } else {
-                                        ns.ins().srem(l, r)
-                                    }
-                                },
-                            )
-                        })
+                        let divisor = match right {
+                            Operand::Constant(Constant::Int(k)) => Some(*k),
+                            _ => None,
+                        };
+                        if divisor.is_none_or(|k| k == 0) {
+                            let is_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, r, 0);
+                            self.emit_trap_if(is_zero, RtTrap::DivisionByZero, l, unwind);
+                        }
+                        // `srem` never traps on `i64::MIN % -1` (it is 0); `sdiv`
+                        // does not either with `sdiv_unchecked`, nor when the
+                        // divisor is a constant other than -1. The zero check
+                        // above must stay: with `sdiv_unchecked` Cranelift does
+                        // not repeat it.
+                        if op == BinOp::Mod {
+                            self.builder.ins().srem(l, r)
+                        } else if self.sdiv_unchecked || divisor.is_some_and(|k| k != -1) {
+                            self.builder.ins().sdiv(l, r)
+                        } else {
+                            // Guard against `i64::MIN / -1` trapping.
+                            let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, l, i64::MIN);
+                            let is_neg1 = self.builder.ins().icmp_imm_s(IntCC::Equal, r, -1);
+                            let is_ovf = self.builder.ins().band(is_min, is_neg1);
+                            self.no_safepoint(|ns| {
+                                ns.emit_if(
+                                    is_ovf,
+                                    true,
+                                    types::I64,
+                                    |ns| ns.ins().iconst(types::I64, i64::MIN),
+                                    |ns| ns.ins().sdiv(l, r),
+                                )
+                            })
+                        }
                     }
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let cmp = self.builder.ins().icmp(int_cc(op), l, r);
