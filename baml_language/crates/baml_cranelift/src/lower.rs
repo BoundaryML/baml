@@ -1185,6 +1185,15 @@ impl NoSafepoint<'_, '_> {
     /// `idx_i64` is non-negative and in bounds. Returns with the builder in the
     /// block where the address is valid, which it is until the next safepoint.
     ///
+    /// An element load or store at the returned address needs no fence after the
+    /// snapshot. Every writer stores the elements, then `(len, storage)` as one
+    /// 16-byte store that rewrites both halves behind a publication barrier
+    /// (`dmb ishst; stp`, `stlxp`, or a TSO store). The element address depends on
+    /// the storage half of the snapshot, so on `AArch64` the address dependency, and
+    /// on x86-64 TSO, orders the element access after the snapshot. When only the
+    /// length changed, the storage half still comes from the same single-copy-atomic
+    /// 16-byte write as the length half, which the bounds check already relies on.
+    ///
     /// The layout is checked even if `known_list`: MIR can still give a value a
     /// type it does not have (`retyping-copy` in the MIR contract is counted, not
     /// asserted), and the fast path would read such an object as an array.
@@ -2592,7 +2601,7 @@ impl<'a> FuncLowerer<'a, '_> {
 
     /// Inline wait-free fast path for `arr[idx]` on `ObjectLayout::Array` with
     /// non-negative in-bounds `idx`: checks `ObjectHeader::layout == Array`,
-    /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load + fence,
+    /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load,
     /// checks `idx < len` (unsigned), and loads `storage.data[idx]` atomically.
     ///
     /// Negative indices, OOB errors, `uint8array`, and any other layout fall
@@ -2614,8 +2623,8 @@ impl<'a> FuncLowerer<'a, '_> {
             let merge_val = ns.append_gc_block_param(merge_bb);
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
+            // No fence between the snapshot and this load: see `array_slot_addr`.
             let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, slow_bb);
-            ns.ins().fence();
             let fast_val = ns.load_value_atomic(elem_addr, 0);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
 
@@ -2638,7 +2647,7 @@ impl<'a> FuncLowerer<'a, '_> {
     }
 
     /// Inline wait-free lowering for `PureHeapOp::ArrayAt` (`heap.array_at(arr, idx)`):
-    /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load + fence, resolves
+    /// atomically snapshots `(len, storage_ptr)` via ONE 128-bit load, resolves
     /// negative indices against that same `len`, and returns `storage.data[resolved]` or
     /// `Value::NULL` on out-of-bounds (`NB-127`).
     fn emit_array_at_fast(&mut self, arr_val: GcVal, idx_i64: ir::Value) -> GcVal {
@@ -2658,8 +2667,8 @@ impl<'a> FuncLowerer<'a, '_> {
             ns.ins().brif(is_array, bounds_bb, &[], oob_bb, &[]);
 
             ns.switch_to_block(bounds_bb);
+            // No fence before the element load: see `array_slot_addr`.
             let (len_u64, storage_ptr) = ns.snapshot_array(ap);
-            ns.ins().fence();
 
             // Resolve negative index against the same snapshotted `len_u64`.
             // For `idx < -len` (including `i64::MIN`), `idx + len` remains negative so
