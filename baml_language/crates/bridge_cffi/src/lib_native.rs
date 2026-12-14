@@ -103,7 +103,10 @@ pub fn initialize_runtime(
         .map(|(k, v)| (bex_project::FsPath::from_str(k), v))
         .collect();
 
-    let rt: Arc<dyn Bex> = bex_project::new(vfs_path, bex_project::SysOps::native(), files)?;
+    let manifest = std::fs::read_to_string(std::path::Path::new(root_path).join("baml.toml")).ok();
+    let rt: Arc<dyn Bex> = bex_project::prepare(vfs_path, bex_project::SysOps::native(), files)?
+        .with_boundary_manifest_fallback(manifest.as_deref())
+        .build()?;
     crate::install_unhandled_spawn_error_handler(&rt);
     replace_runtime(rt.clone())?;
     Ok(rt)
