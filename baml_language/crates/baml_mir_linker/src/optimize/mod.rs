@@ -29,15 +29,16 @@ pub(crate) mod redundancy;
 pub(crate) mod scalar_replace;
 pub(crate) mod values;
 
-use std::cmp::Ordering;
+use std::{cmp::Ordering, convert::Infallible, ops::ControlFlow};
 
 use baml_base::Name;
 use baml_bcu::{
     FuncKey, LocalTypeDecl, LocalTypeDef,
     mir::{
-        AggregateKind, BlockId, BoundFrame, CellId, Local, MirFunction, MirFunctionBody,
-        MirFunctionKind, Operand, OptLevel, Place, RuntimeInterface, RuntimeTy, Rvalue, Statement,
-        StatementKind, Terminator, TyTemplate, TyTemplateInterface, TypeTest,
+        AggregateKind, BlockId, BlockUse, Local, LocalUse, MirFunction, MirFunctionBody,
+        MirFunctionKind, MirVisitor, MirVisitorMut, Operand, OptLevel, Place, PlaceUse,
+        RuntimeInterface, RuntimeTy, Rvalue, Statement, StatementKind, Terminator,
+        memory::{ClobberModel, IndexTraps},
     },
 };
 use baml_type::RuntimeFunctionParamTy;
@@ -79,12 +80,10 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
     // Precompute read-only program metadata and `ImplIndex` once before
     // split-borrowing `program.funcs` mutably across devirt, inlining, and
     // parallel O1/O2 passes.
-    let func_metas: Vec<devirtualize::FuncCallMeta> = program
+    let func_layouts = program
         .funcs
         .iter()
-        .map(|(_, lf)| devirtualize::FuncCallMeta {
-            layout: lf.body.layout.clone(),
-        })
+        .map(|(_, lf)| lf.body.layout.clone())
         .collect();
     let escape_meta =
         (opt >= OptLevel::Two).then(|| escape_local::EscapeProgramMeta::extract(program));
@@ -102,39 +101,35 @@ pub fn optimize_with_options(program: &mut LinkedMirProgram, opt: OptLevel, hots
         impl_rules,
         ..
     } = program;
-    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_metas);
+    let impl_index = devirtualize::ImplIndex::new(impl_rules, type_defs, func_layouts);
 
     devirtualize::devirtualize_funcs(&impl_index, funcs, None);
 
-    if opt == OptLevel::One {
-        funcs.par_iter_mut().for_each(|(_, lf)| {
-            if !matches!(lf.key, FuncKey::PackageInit) {
-                optimize_function_o1(type_defs, &mut lf.body);
-            }
-        });
-    } else {
+    let o2 = (opt >= OptLevel::Two).then(|| {
         let inlined = inline::inline_funcs(packages, &impl_index, funcs, hotswap);
         // Second devirtualization pass only revisits functions where inlining
         // actually spliced a callee body and could have exposed concrete receivers.
         if inlined.iter().any(|&changed| changed) {
             devirtualize::devirtualize_funcs(&impl_index, funcs, Some(&inlined));
         }
-
-        let type_env = scalar_replace::LinkedTypeEnv {
-            type_defs,
-            globals,
-            impl_index: &impl_index,
-            well_known,
-        };
-        let escape_meta = escape_meta.expect("computed for O2+");
-        let escape_env = escape_meta.env(type_defs);
-
-        funcs.par_iter_mut().for_each(|(_, lf)| {
-            if !matches!(lf.key, FuncKey::PackageInit) {
-                optimize_function_o2(&type_env, &escape_env, &mut lf.body);
-            }
-        });
-    }
+        O2Env {
+            types: scalar_replace::LinkedTypeEnv {
+                type_defs,
+                globals,
+                impl_index: &impl_index,
+                well_known,
+            },
+            escape: escape_meta
+                .as_ref()
+                .expect("computed for O2+")
+                .env(type_defs),
+        }
+    });
+    funcs.par_iter_mut().for_each(|(_, lf)| {
+        if !matches!(lf.key, FuncKey::PackageInit) {
+            optimize_function(type_defs, o2.as_ref(), &mut lf.body);
+        }
+    });
 
     if cfg!(debug_assertions)
         && let Err(err) = program.validate()
@@ -182,66 +177,36 @@ fn body_size(body: &MirFunctionBody) -> (usize, usize, usize, usize) {
     )
 }
 
-fn optimize_function_o1(type_defs: &[(PackageIdx, LocalTypeDef)], func: &mut MirFunction) {
-    if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-        refine_finalizable_flags(type_defs, body);
-        optimize_body_o1(body, func.arity);
-    }
-    for lambda in &mut func.lambdas {
-        optimize_function_o1(type_defs, lambda);
-    }
+/// The whole-program facts the O2-only passes read.
+struct O2Env<'a> {
+    types: scalar_replace::LinkedTypeEnv<'a>,
+    escape: escape_local::EscapeLocalEnv<'a>,
 }
 
-fn optimize_body_o1(body: &mut MirFunctionBody, arity: usize) {
-    if body.blocks.is_empty() {
-        return;
-    }
-
-    for _ in 0..MAX_FIXPOINT_ITERS {
-        let before = body_size(body);
-        cleanup::strip_nops(body);
-        cleanup::eliminate_dead_blocks(body);
-        cleanup::merge_passthrough_blocks(body);
-        cleanup::merge_linear_blocks(body);
-        effects::remove_trivial_drops(body);
-        values::eliminate_dead_stores(body, arity, OptLevel::One);
-        cleanup::propagate_copies(body, arity);
-        cleanup::release_body_cells(body);
-        cleanup::eliminate_dead_locals(body, arity);
-        cleanup::merge_passthrough_blocks(body);
-        if body_size(body) == before {
-            break;
-        }
-    }
-
-    values::materialize_operand_prefixes(body);
-    cleanup::eliminate_dead_blocks(body);
-    cleanup::reorder_blocks_rpo(body);
-}
-
-fn optimize_function_o2(
-    type_env: &scalar_replace::LinkedTypeEnv<'_>,
-    escape_env: &escape_local::EscapeLocalEnv<'_>,
+/// Optimize `func` and its lambdas at O1, or at O2 when `o2` is given.
+fn optimize_function(
+    type_defs: &[(PackageIdx, LocalTypeDef)],
+    o2: Option<&O2Env<'_>>,
     func: &mut MirFunction,
 ) {
     if let MirFunctionKind::Bytecode(body) = &mut func.kind {
-        refine_finalizable_flags(type_env.type_defs, body);
-        optimize_body_o2(type_env, escape_env, body, func.arity);
+        refine_finalizable_flags(type_defs, body);
+        optimize_body(o2, body, func.arity);
     }
     for lambda in &mut func.lambdas {
-        optimize_function_o2(type_env, escape_env, lambda);
+        optimize_function(type_defs, o2, lambda);
     }
 }
 
-fn optimize_body_o2(
-    type_env: &scalar_replace::LinkedTypeEnv<'_>,
-    escape_env: &escape_local::EscapeLocalEnv<'_>,
-    body: &mut MirFunctionBody,
-    arity: usize,
-) {
+fn optimize_body(o2: Option<&O2Env<'_>>, body: &mut MirFunctionBody, arity: usize) {
     if body.blocks.is_empty() {
         return;
     }
+    let opt = if o2.is_some() {
+        OptLevel::Two
+    } else {
+        OptLevel::One
+    };
 
     for _ in 0..MAX_FIXPOINT_ITERS {
         let before = body_size(body);
@@ -249,23 +214,30 @@ fn optimize_body_o2(
         cleanup::eliminate_dead_blocks(body);
         cleanup::merge_passthrough_blocks(body);
         cleanup::merge_linear_blocks(body);
-        let folded = values::fold_constants(body, arity);
-        cleanup::eliminate_dead_blocks(body);
-        let replaced = scalar_replace::run(type_env, body, arity);
+        let mut changed = false;
+        if let Some(o2) = o2 {
+            changed |= values::fold_constants(body, arity);
+            cleanup::eliminate_dead_blocks(body);
+            changed |= scalar_replace::run(&o2.types, body, arity);
+        }
         effects::remove_trivial_drops(body);
-        values::eliminate_dead_stores(body, arity, OptLevel::Two);
+        values::eliminate_dead_stores(body, arity, opt);
         cleanup::propagate_copies(body, arity);
-        let settled = scalar_replace::settle_type_changes(type_env, body);
+        if let Some(o2) = o2 {
+            changed |= scalar_replace::settle_type_changes(&o2.types, body);
+        }
         cleanup::release_body_cells(body);
         cleanup::eliminate_dead_locals(body, arity);
         cleanup::merge_passthrough_blocks(body);
-        if !folded && !replaced && !settled && body_size(body) == before {
+        if !changed && body_size(body) == before {
             break;
         }
     }
 
-    redundancy::optimize(body, arity, escape_env);
-    scalar_replace::settle_type_changes(type_env, body);
+    if let Some(o2) = o2 {
+        redundancy::optimize(body, arity, &o2.escape);
+        scalar_replace::settle_type_changes(&o2.types, body);
+    }
     values::materialize_operand_prefixes(body);
     cleanup::eliminate_dead_blocks(body);
     cleanup::reorder_blocks_rpo(body);
@@ -274,6 +246,12 @@ fn optimize_body_o2(
 // ============================================================================
 // Shared pure MIR walkers & rewriters
 // ============================================================================
+
+/// The clobber model of `body`: a read through an index projection in any
+/// operand can trap.
+pub(crate) fn clobber_model(body: &MirFunctionBody) -> ClobberModel {
+    ClobberModel::for_body(body).with_index_traps(IndexTraps::AnyOperand)
+}
 
 /// Each block's deduplicated predecessors. A block's `unwind` handler is a
 /// successor of it.
@@ -327,27 +305,37 @@ pub(crate) const fn terminator_unwind(term: &Terminator) -> Option<BlockId> {
     }
 }
 
-/// Whether `terminator` writes `local` or a projection rooted in `local`.
-pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
+/// The place a call-like terminator writes its result to (`Spawn`'s future).
+pub(crate) const fn call_destination(terminator: &Terminator) -> Option<&Place> {
     match terminator {
-        Terminator::NarrowBind { destination, .. } => *destination == local,
         Terminator::Call { destination, .. }
         | Terminator::CallValue { destination, .. }
         | Terminator::VirtualCall { destination, .. }
         | Terminator::Await { destination, .. }
-        | Terminator::HeapCall { destination, .. }
-        | Terminator::Spawn {
-            future: destination,
-            ..
-        } => destination.base_local() == Some(local),
+        | Terminator::HeapCall { destination, .. } => Some(destination),
+        Terminator::Spawn { future, .. } => Some(future),
         Terminator::Goto { .. }
         | Terminator::Branch { .. }
+        | Terminator::NarrowBind { .. }
         | Terminator::Switch { .. }
         | Terminator::Return
         | Terminator::Unreachable
         | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => false,
+        | Terminator::Rethrow { .. } => None,
     }
+}
+
+/// The local `terminator` writes, or whose projection it writes.
+pub(crate) fn terminator_defined_local(terminator: &Terminator) -> Option<Local> {
+    match terminator {
+        Terminator::NarrowBind { destination, .. } => Some(*destination),
+        _ => call_destination(terminator).and_then(Place::base_local),
+    }
+}
+
+/// Whether `terminator` writes `local` or a projection rooted in `local`.
+pub(crate) fn terminator_defines(terminator: &Terminator, local: Local) -> bool {
+    terminator_defined_local(terminator) == Some(local)
 }
 
 /// Count definition sites for each local across all blocks: assignments
@@ -375,204 +363,38 @@ pub(crate) fn count_local_defs(body: &MirFunctionBody) -> Vec<usize> {
                 | StatementKind::Nop => {}
             }
         }
-        if let Some(dest) = match &block.terminator {
-            Some(Terminator::NarrowBind { destination, .. }) => Some(*destination),
-            Some(
-                Terminator::Call { destination, .. }
-                | Terminator::CallValue { destination, .. }
-                | Terminator::VirtualCall { destination, .. }
-                | Terminator::Await { destination, .. }
-                | Terminator::HeapCall { destination, .. },
-            ) => destination.base_local(),
-            Some(Terminator::Spawn { future, .. }) => future.base_local(),
-            _ => None,
-        } {
+        if let Some(dest) = block.terminator.as_ref().and_then(terminator_defined_local) {
             defs[dest.0] += 1;
         }
     }
     defs
 }
 
-fn for_each_place_read_local(place: &Place, f: &mut impl FnMut(Local)) {
-    let mut cur = place;
-    loop {
-        match cur {
-            Place::Local(l) => {
-                f(*l);
-                break;
-            }
-            Place::Capture(_) => break,
-            Place::Deref(cell) => {
-                if let Some(l) = cell.local() {
-                    f(l);
-                }
-                break;
-            }
-            Place::Field { base, .. } => cur = base,
-            Place::Index { base, index, .. } => {
-                f(*index);
-                cur = base;
-            }
-        }
-    }
-}
+/// Reports every local a statement or terminator reads: every [`LocalUse`]
+/// except a bare-local write, a `NarrowBind` binding, and handler landing
+/// slots (which [`count_local_uses`] counts separately).
+struct ReadLocals<F>(F);
 
-fn for_each_destination_read_local(place: &Place, f: &mut impl FnMut(Local)) {
-    if !matches!(place, Place::Local(_) | Place::Capture(_)) {
-        for_each_place_read_local(place, f);
-    }
-}
-
-fn for_each_operand_read_local(op: &Operand, f: &mut impl FnMut(Local)) {
-    match op {
-        Operand::Copy(p) | Operand::Move(p) => for_each_place_read_local(p, f),
-        Operand::Constant(_) => {}
-    }
-}
-
-fn for_each_rvalue_read_local(rv: &Rvalue, f: &mut impl FnMut(Local)) {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Narrow(op)
-        | Rvalue::Widen(op)
-        | Rvalue::UnaryOp { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::IsType { operand: op, .. }
-        | Rvalue::IsTypeTag { operand: op, .. }
-        | Rvalue::SatisfiesBound { ty: op, .. }
-        | Rvalue::MakeBoundMethod { receiver: op, .. }
-        | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-        | Rvalue::VirtualFieldAccess { receiver: op, .. }
-        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
-            for_each_operand_read_local(op, f);
+impl<F: FnMut(Local)> MirVisitor<'_> for ReadLocals<F> {
+    fn visit_local(&mut self, local: &Local, use_: LocalUse) -> ControlFlow<Infallible> {
+        if !matches!(
+            use_,
+            LocalUse::Whole(PlaceUse::Write) | LocalUse::Bind | LocalUse::Landing
+        ) {
+            (self.0)(*local);
         }
-        Rvalue::BinaryOp { left, right, .. } => {
-            for_each_operand_read_local(left, f);
-            for_each_operand_read_local(right, f);
-        }
-        Rvalue::ConcatStrings(ops)
-        | Rvalue::Array(_, ops)
-        | Rvalue::Aggregate { fields: ops, .. }
-        | Rvalue::MakeClosure { captures: ops, .. }
-        | Rvalue::MakeVirtualFunction { type_args: ops, .. } => {
-            for op in ops {
-                for_each_operand_read_local(op, f);
-            }
-        }
-        Rvalue::Map(_, _, entries) => {
-            for (k, v) in entries {
-                for_each_operand_read_local(k, f);
-                for_each_operand_read_local(v, f);
-            }
-        }
-        Rvalue::Heap { args, .. } => {
-            for op in args {
-                for_each_operand_read_local(op, f);
-            }
-        }
-        Rvalue::IsOmitted(p)
-        | Rvalue::Take(p)
-        | Rvalue::Discriminant(p)
-        | Rvalue::TypeTag(p)
-        | Rvalue::Len(p) => for_each_place_read_local(p, f),
-        Rvalue::TraceHookSettings { .. }
-        | Rvalue::Uint8Array(_)
-        | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => {}
+        ControlFlow::Continue(())
     }
 }
 
 /// Visit every read local in a single statement without allocating.
 pub(crate) fn for_each_read_local_in_statement(stmt: &Statement, f: &mut impl FnMut(Local)) {
-    match &stmt.kind {
-        StatementKind::Assign { destination, value } => {
-            for_each_destination_read_local(destination, f);
-            for_each_rvalue_read_local(value, f);
-        }
-        StatementKind::Drop(p) => for_each_place_read_local(p, f),
-        StatementKind::FreshCell { local, .. } => f(*local),
-        StatementKind::Intrinsic { args, .. } => {
-            for a in args {
-                for_each_operand_read_local(a, f);
-            }
-        }
-        StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            for_each_operand_read_local(receiver, f);
-            for_each_operand_read_local(value, f);
-        }
-        StatementKind::StoreGlobal { value, .. } => for_each_operand_read_local(value, f),
-        StatementKind::Nop => {}
-    }
+    let ControlFlow::Continue(()) = ReadLocals(f).visit_statement_kind(&stmt.kind);
 }
 
 /// Visit every read local in a single terminator without allocating.
 pub(crate) fn for_each_read_local_in_terminator(term: &Terminator, f: &mut impl FnMut(Local)) {
-    match term {
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-        Terminator::Branch { condition, .. } => for_each_operand_read_local(condition, f),
-        Terminator::NarrowBind { source, .. } => for_each_operand_read_local(source, f),
-        Terminator::Switch { discriminant, .. } => for_each_operand_read_local(discriminant, f),
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            for_each_operand_read_local(callee, f);
-            for a in args {
-                for_each_operand_read_local(a, f);
-            }
-            for_each_destination_read_local(destination, f);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            for a in args {
-                for_each_operand_read_local(a, f);
-            }
-            for_each_destination_read_local(destination, f);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for a in type_args {
-                for_each_operand_read_local(a, f);
-            }
-            for a in args {
-                for_each_operand_read_local(a, f);
-            }
-            for_each_destination_read_local(destination, f);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            for_each_operand_read_local(plan, f);
-            for_each_destination_read_local(future, f);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            for_each_place_read_local(future, f);
-            for_each_destination_read_local(destination, f);
-        }
-        Terminator::Throw { value } => for_each_operand_read_local(value, f),
-        Terminator::Rethrow { value, context } => {
-            for_each_operand_read_local(value, f);
-            for_each_operand_read_local(context, f);
-        }
-    }
+    let ControlFlow::Continue(()) = ReadLocals(f).visit_terminator(term);
 }
 
 /// Count local read uses in a single statement.
@@ -660,67 +482,22 @@ fn apply_subst_to_place_locals(p: &mut Place, subst: &FxHashMap<Local, Operand>)
     }
 }
 
-fn apply_subst_to_rvalue(rv: &mut Rvalue, subst: &FxHashMap<Local, Operand>) -> bool {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Narrow(op)
-        | Rvalue::Widen(op)
-        | Rvalue::UnaryOp { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::IsType { operand: op, .. }
-        | Rvalue::IsTypeTag { operand: op, .. }
-        | Rvalue::SatisfiesBound { ty: op, .. }
-        | Rvalue::MakeBoundMethod { receiver: op, .. }
-        | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-        | Rvalue::VirtualFieldAccess { receiver: op, .. }
-        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
-            apply_subst_to_operand(op, subst)
+/// Substitutes read operands and the locals of read places; destinations and
+/// dropped places are left alone.
+struct ApplySubst<'a> {
+    subst: &'a FxHashMap<Local, Operand>,
+    changed: bool,
+}
+
+impl MirVisitorMut for ApplySubst<'_> {
+    fn visit_operand(&mut self, operand: &mut Operand) {
+        self.changed |= apply_subst_to_operand(operand, self.subst);
+    }
+
+    fn visit_place(&mut self, place: &mut Place, use_: PlaceUse) {
+        if matches!(use_, PlaceUse::Read) {
+            self.changed |= apply_subst_to_place_locals(place, self.subst);
         }
-        Rvalue::BinaryOp { left, right, .. } => {
-            let mut changed = apply_subst_to_operand(left, subst);
-            changed |= apply_subst_to_operand(right, subst);
-            changed
-        }
-        Rvalue::Array(_, elems)
-        | Rvalue::ConcatStrings(elems)
-        | Rvalue::Aggregate { fields: elems, .. }
-        | Rvalue::MakeClosure {
-            captures: elems, ..
-        }
-        | Rvalue::MakeVirtualFunction {
-            type_args: elems, ..
-        } => {
-            let mut changed = false;
-            for e in elems {
-                changed |= apply_subst_to_operand(e, subst);
-            }
-            changed
-        }
-        Rvalue::Map(_, _, entries) => {
-            let mut changed = false;
-            for (k, v) in entries {
-                changed |= apply_subst_to_operand(k, subst);
-                changed |= apply_subst_to_operand(v, subst);
-            }
-            changed
-        }
-        Rvalue::Heap { args, .. } => {
-            let mut changed = false;
-            for a in args {
-                changed |= apply_subst_to_operand(a, subst);
-            }
-            changed
-        }
-        Rvalue::Discriminant(p)
-        | Rvalue::TypeTag(p)
-        | Rvalue::Len(p)
-        | Rvalue::IsOmitted(p)
-        | Rvalue::Take(p) => apply_subst_to_place_locals(p, subst),
-        Rvalue::Uint8Array(_)
-        | Rvalue::LoadType { .. }
-        | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage
-        | Rvalue::MakeGenericFunction { .. } => false,
     }
 }
 
@@ -728,71 +505,24 @@ pub(crate) fn apply_subst_to_statement(
     stmt: &mut Statement,
     subst: &FxHashMap<Local, Operand>,
 ) -> bool {
-    match &mut stmt.kind {
-        StatementKind::Assign { value, .. } => apply_subst_to_rvalue(value, subst),
-        StatementKind::Intrinsic { args, .. } => {
-            let mut changed = false;
-            for arg in args {
-                changed |= apply_subst_to_operand(arg, subst);
-            }
-            changed
-        }
-        StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            let mut changed = apply_subst_to_operand(receiver, subst);
-            changed |= apply_subst_to_operand(value, subst);
-            changed
-        }
-        StatementKind::StoreGlobal { value, .. } => apply_subst_to_operand(value, subst),
-        StatementKind::Drop(_) | StatementKind::FreshCell { .. } | StatementKind::Nop => false,
-    }
+    let mut visitor = ApplySubst {
+        subst,
+        changed: false,
+    };
+    visitor.visit_statement_kind(&mut stmt.kind);
+    visitor.changed
 }
 
 pub(crate) fn apply_subst_to_terminator(
     term: &mut Terminator,
     subst: &FxHashMap<Local, Operand>,
 ) -> bool {
-    match term {
-        Terminator::Branch { condition, .. } => apply_subst_to_operand(condition, subst),
-        Terminator::NarrowBind { source, .. } => apply_subst_to_operand(source, subst),
-        Terminator::Switch { discriminant, .. } => apply_subst_to_operand(discriminant, subst),
-        Terminator::Call { callee, args, .. } | Terminator::CallValue { callee, args, .. } => {
-            let mut changed = apply_subst_to_operand(callee, subst);
-            for arg in args {
-                changed |= apply_subst_to_operand(arg, subst);
-            }
-            changed
-        }
-        Terminator::VirtualCall { args, .. } => {
-            let mut changed = false;
-            for arg in args {
-                changed |= apply_subst_to_operand(arg, subst);
-            }
-            changed
-        }
-        Terminator::HeapCall {
-            type_args, args, ..
-        } => {
-            let mut changed = false;
-            for arg in type_args {
-                changed |= apply_subst_to_operand(arg, subst);
-            }
-            for arg in args {
-                changed |= apply_subst_to_operand(arg, subst);
-            }
-            changed
-        }
-        Terminator::Spawn { plan, .. } => apply_subst_to_operand(plan, subst),
-        Terminator::Throw { value } => apply_subst_to_operand(value, subst),
-        Terminator::Rethrow { value, context } => {
-            let mut changed = apply_subst_to_operand(value, subst);
-            changed |= apply_subst_to_operand(context, subst);
-            changed
-        }
-        Terminator::Await { future, .. } => apply_subst_to_place_locals(future, subst),
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => false,
-    }
+    let mut visitor = ApplySubst {
+        subst,
+        changed: false,
+    };
+    visitor.visit_terminator(term);
+    visitor.changed
 }
 
 /// Normalize a union of `RuntimeTy` members: flatten nested unions, drop
@@ -899,236 +629,61 @@ pub(crate) fn canonicalize_runtime_ty(ty: RuntimeTy) -> RuntimeTy {
     }
 }
 
-fn for_each_place_in_operand(op: &mut Operand, f: &mut impl FnMut(&mut Place)) {
-    match op {
-        Operand::Copy(p) | Operand::Move(p) => f(p),
-        Operand::Constant(_) => {}
-    }
-}
+/// Reports every whole place (not the places nested in it).
+struct Places<F>(F);
 
-fn for_each_place_in_rvalue(rv: &mut Rvalue, f: &mut impl FnMut(&mut Place)) {
-    match rv {
-        Rvalue::Use(op)
-        | Rvalue::Narrow(op)
-        | Rvalue::Widen(op)
-        | Rvalue::UnaryOp { operand: op, .. }
-        | Rvalue::Convert { operand: op, .. }
-        | Rvalue::IsType { operand: op, .. }
-        | Rvalue::IsTypeTag { operand: op, .. }
-        | Rvalue::SatisfiesBound { ty: op, .. }
-        | Rvalue::MakeBoundMethod { receiver: op, .. }
-        | Rvalue::MakeVirtualBoundMethod { receiver: op, .. }
-        | Rvalue::VirtualFieldAccess { receiver: op, .. }
-        | Rvalue::MakeGenericFunctionFromValue { value: op, .. } => {
-            for_each_place_in_operand(op, f);
-        }
-        Rvalue::BinaryOp { left, right, .. } => {
-            for_each_place_in_operand(left, f);
-            for_each_place_in_operand(right, f);
-        }
-        Rvalue::ConcatStrings(ops)
-        | Rvalue::Array(_, ops)
-        | Rvalue::Aggregate { fields: ops, .. }
-        | Rvalue::MakeClosure { captures: ops, .. }
-        | Rvalue::MakeVirtualFunction { type_args: ops, .. } => {
-            for op in ops {
-                for_each_place_in_operand(op, f);
-            }
-        }
-        Rvalue::Map(_, _, entries) => {
-            for (k, v) in entries {
-                for_each_place_in_operand(k, f);
-                for_each_place_in_operand(v, f);
-            }
-        }
-        Rvalue::Heap { args, .. } => {
-            for op in args {
-                for_each_place_in_operand(op, f);
-            }
-        }
-        Rvalue::IsOmitted(p)
-        | Rvalue::Take(p)
-        | Rvalue::Discriminant(p)
-        | Rvalue::TypeTag(p)
-        | Rvalue::Len(p) => f(p),
-        Rvalue::TraceHookSettings { .. }
-        | Rvalue::Uint8Array(_)
-        | Rvalue::MakeGenericFunction { .. }
-        | Rvalue::LoadType { .. }
-        | Rvalue::CurrentPackage => {}
+impl<F: FnMut(&mut Place)> MirVisitorMut for Places<F> {
+    fn visit_place(&mut self, place: &mut Place, _use: PlaceUse) {
+        (self.0)(place);
     }
 }
 
 /// Visit every [`Place`] appearing in `stmt` mutably.
 pub(crate) fn for_each_place_in_statement(stmt: &mut Statement, f: &mut impl FnMut(&mut Place)) {
-    match &mut stmt.kind {
-        StatementKind::Assign { destination, value } => {
-            f(destination);
-            for_each_place_in_rvalue(value, f);
-        }
-        StatementKind::Drop(p) => f(p),
-        StatementKind::FreshCell { .. } | StatementKind::Nop => {}
-        StatementKind::Intrinsic { args, .. } => {
-            for a in args {
-                for_each_place_in_operand(a, f);
-            }
-        }
-        StatementKind::VirtualFieldStore {
-            receiver, value, ..
-        } => {
-            for_each_place_in_operand(receiver, f);
-            for_each_place_in_operand(value, f);
-        }
-        StatementKind::StoreGlobal { value, .. } => for_each_place_in_operand(value, f),
-    }
+    Places(f).visit_statement_kind(&mut stmt.kind);
 }
 
 /// Visit every [`Place`] appearing in `term` mutably.
 pub(crate) fn for_each_place_in_terminator(term: &mut Terminator, f: &mut impl FnMut(&mut Place)) {
-    match term {
-        Terminator::Goto { .. } | Terminator::Return | Terminator::Unreachable => {}
-        Terminator::Branch { condition, .. } => for_each_place_in_operand(condition, f),
-        Terminator::NarrowBind { source, .. } => for_each_place_in_operand(source, f),
-        Terminator::Switch { discriminant, .. } => for_each_place_in_operand(discriminant, f),
-        Terminator::Call {
-            callee,
-            args,
-            destination,
-            ..
-        }
-        | Terminator::CallValue {
-            callee,
-            args,
-            destination,
-            ..
-        } => {
-            for_each_place_in_operand(callee, f);
-            for a in args {
-                for_each_place_in_operand(a, f);
-            }
-            f(destination);
-        }
-        Terminator::VirtualCall {
-            args, destination, ..
-        } => {
-            for a in args {
-                for_each_place_in_operand(a, f);
-            }
-            f(destination);
-        }
-        Terminator::HeapCall {
-            type_args,
-            args,
-            destination,
-            ..
-        } => {
-            for a in type_args {
-                for_each_place_in_operand(a, f);
-            }
-            for a in args {
-                for_each_place_in_operand(a, f);
-            }
-            f(destination);
-        }
-        Terminator::Spawn { plan, future, .. } => {
-            for_each_place_in_operand(plan, f);
-            f(future);
-        }
-        Terminator::Await {
-            future,
-            destination,
-            ..
-        } => {
-            f(future);
-            f(destination);
-        }
-        Terminator::Throw { value } => for_each_place_in_operand(value, f),
-        Terminator::Rethrow { value, context } => {
-            for_each_place_in_operand(value, f);
-            for_each_place_in_operand(context, f);
-        }
-    }
+    Places(f).visit_terminator(term);
 }
 
-fn rewrite_local(local: &mut Local, map: &[Option<Local>]) {
-    if let Some(new_local) = map[local.0] {
-        *local = new_local;
-    }
-}
+/// Renames locals through a dense `old -> Some(new)` map.
+struct RewriteLocals<'a>(&'a [Option<Local>]);
 
-fn rewrite_place_locals(place: &mut Place, map: &[Option<Local>]) {
-    match place {
-        Place::Local(l) | Place::Deref(CellId::Local(l)) => rewrite_local(l, map),
-        Place::Field { base, .. } => rewrite_place_locals(base, map),
-        Place::Index { base, index, .. } => {
-            rewrite_place_locals(base, map);
-            rewrite_local(index, map);
+impl MirVisitorMut for RewriteLocals<'_> {
+    fn visit_local(&mut self, local: &mut Local, _use: LocalUse) {
+        if let Some(new_local) = self.0[local.0] {
+            *local = new_local;
         }
-        Place::Capture(_) | Place::Deref(CellId::Capture(_)) => {}
     }
 }
 
 /// Rewrite all [`Local`] references in `stmt` using `map`.
 pub(crate) fn rewrite_locals_in_statement(stmt: &mut Statement, map: &[Option<Local>]) {
-    if let StatementKind::FreshCell { local, .. } = &mut stmt.kind {
-        rewrite_local(local, map);
-        return;
-    }
-    for_each_place_in_statement(stmt, &mut |place| rewrite_place_locals(place, map));
+    RewriteLocals(map).visit_statement_kind(&mut stmt.kind);
 }
 
 /// Rewrite all [`Local`] references in `term` using `map`.
 pub(crate) fn rewrite_locals_in_terminator(term: &mut Terminator, map: &[Option<Local>]) {
-    if let Terminator::NarrowBind { destination, .. } = term {
-        rewrite_local(destination, map);
+    RewriteLocals(map).visit_terminator(term);
+}
+
+/// Reports every block a terminator can transfer to (successors and unwind).
+struct BlockRefs<F>(F);
+
+impl<F: FnMut(&mut BlockId)> MirVisitorMut for BlockRefs<F> {
+    fn visit_block_ref(&mut self, block: &mut BlockId, _use: BlockUse) {
+        (self.0)(block);
     }
-    for_each_place_in_terminator(term, &mut |place| rewrite_place_locals(place, map));
 }
 
 /// Rewrite all [`BlockId`] references in `term` using a dense slice map.
 pub(crate) fn rewrite_block_ids_in_terminator(term: &mut Terminator, map: &[Option<BlockId>]) {
-    let remap = |id: &mut BlockId| {
+    BlockRefs(|id: &mut BlockId| {
         *id = map[id.0].expect("successor block must be mapped");
-    };
-    match term {
-        Terminator::Goto { target } => remap(target),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            remap(then_block);
-            remap(else_block);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                remap(target);
-            }
-            remap(otherwise);
-        }
-        Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
-        Terminator::Spawn { resume, .. } => remap(resume),
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            remap(target);
-            if let Some(u) = unwind {
-                remap(u);
-            }
-        }
-    }
+    })
+    .visit_terminator(term);
 }
 
 /// Rewrite [`BlockId`] references in `term` using a sparse redirect map.
@@ -1136,275 +691,12 @@ pub(crate) fn rewrite_block_ids_in_terminator_with_map(
     term: &mut Terminator,
     map: &FxHashMap<BlockId, BlockId>,
 ) {
-    let remap = |id: &mut BlockId| {
+    BlockRefs(|id: &mut BlockId| {
         if let Some(&new_id) = map.get(id) {
             *id = new_id;
         }
-    };
-    match term {
-        Terminator::Goto { target } => remap(target),
-        Terminator::Branch {
-            then_block,
-            else_block,
-            ..
-        }
-        | Terminator::NarrowBind {
-            then_block,
-            else_block,
-            ..
-        } => {
-            remap(then_block);
-            remap(else_block);
-        }
-        Terminator::Switch {
-            arms, otherwise, ..
-        } => {
-            for (_, target) in arms {
-                remap(target);
-            }
-            remap(otherwise);
-        }
-        Terminator::Return
-        | Terminator::Unreachable
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. } => {}
-        Terminator::Spawn { resume, .. } => remap(resume),
-        Terminator::Call { target, unwind, .. }
-        | Terminator::CallValue { target, unwind, .. }
-        | Terminator::VirtualCall { target, unwind, .. }
-        | Terminator::Await { target, unwind, .. }
-        | Terminator::HeapCall { target, unwind, .. } => {
-            remap(target);
-            if let Some(u) = unwind {
-                remap(u);
-            }
-        }
-    }
-}
-
-/// Walk every frame type-arg slot referenced by `kind`.
-pub(crate) fn walk_statement_type_slots(kind: &StatementKind, f: &mut impl FnMut(u32)) {
-    match kind {
-        StatementKind::Assign { value, .. } => walk_rvalue_type_slots(value, f),
-        StatementKind::VirtualFieldStore { iface, .. } => iface.for_each_type_arg_ref(f),
-        StatementKind::Drop(_)
-        | StatementKind::FreshCell { .. }
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::StoreGlobal { .. }
-        | StatementKind::Nop => {}
-    }
-}
-
-fn walk_rvalue_type_slots(rvalue: &Rvalue, f: &mut impl FnMut(u32)) {
-    match rvalue {
-        Rvalue::Array(element, _) => element.for_each_type_arg_ref(f),
-        Rvalue::Map(key, value, _) => {
-            key.for_each_type_arg_ref(f);
-            value.for_each_type_arg_ref(f);
-        }
-        Rvalue::Aggregate { kind, .. } => match kind {
-            AggregateKind::Class {
-                type_arg_templates: templates,
-                ..
-            }
-            | AggregateKind::Tuple {
-                element_templates: templates,
-            } => {
-                for t in templates {
-                    t.for_each_type_arg_ref(f);
-                }
-            }
-            AggregateKind::Array => {}
-        },
-        Rvalue::IsType { test, .. } => test.for_each_type_arg_ref(f),
-        Rvalue::SatisfiesBound { bound, .. } => bound.for_each_type_arg_ref(f),
-        Rvalue::MakeClosure {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunction {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunctionFromValue {
-            type_arg_templates, ..
-        } => {
-            for t in type_arg_templates {
-                t.for_each_type_arg_ref(f);
-            }
-        }
-        Rvalue::MakeBoundMethod { frame, .. } => match frame {
-            BoundFrame::Receiver => {}
-            BoundFrame::Explicit(templates) => {
-                for t in templates {
-                    t.for_each_type_arg_ref(f);
-                }
-            }
-        },
-        Rvalue::MakeVirtualBoundMethod {
-            iface, type_args, ..
-        } => {
-            iface.for_each_type_arg_ref(f);
-            for t in type_args {
-                t.for_each_type_arg_ref(f);
-            }
-        }
-        Rvalue::MakeVirtualFunction { self_ty, iface, .. } => {
-            self_ty.for_each_type_arg_ref(f);
-            iface.for_each_type_arg_ref(f);
-        }
-        Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_type_arg_ref(f),
-        Rvalue::LoadType { template: t, .. } => t.for_each_type_arg_ref(f),
-        Rvalue::Use(_)
-        | Rvalue::Narrow(_)
-        | Rvalue::Widen(_)
-        | Rvalue::BinaryOp { .. }
-        | Rvalue::UnaryOp { .. }
-        | Rvalue::Convert { .. }
-        | Rvalue::ConcatStrings(_)
-        | Rvalue::Uint8Array(_)
-        | Rvalue::Len(_)
-        | Rvalue::Discriminant(_)
-        | Rvalue::TypeTag(_)
-        | Rvalue::IsTypeTag { .. }
-        | Rvalue::IsOmitted(_)
-        | Rvalue::Take(_)
-        | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage
-        | Rvalue::Heap { .. } => {}
-    }
-}
-
-/// Walk every frame type-arg slot referenced by `term`.
-pub(crate) fn walk_terminator_type_slots(term: &Terminator, f: &mut impl FnMut(u32)) {
-    match term {
-        Terminator::NarrowBind { test, .. } => test.for_each_type_arg_ref(f),
-        Terminator::VirtualCall { iface, .. } => iface.for_each_type_arg_ref(f),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Call { .. }
-        | Terminator::CallValue { .. }
-        | Terminator::Unreachable
-        | Terminator::Spawn { .. }
-        | Terminator::Await { .. }
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. }
-        | Terminator::HeapCall { .. } => {}
-    }
-}
-
-/// Immutably visit every [`TyTemplate`] inside `kind` (zero cloning).
-pub(crate) fn for_each_statement_template(kind: &StatementKind, f: &mut impl FnMut(&TyTemplate)) {
-    match kind {
-        StatementKind::Assign { value, .. } => for_each_rvalue_template(value, f),
-        StatementKind::VirtualFieldStore { iface, .. } => for_each_template_interface(iface, f),
-        StatementKind::Drop(_)
-        | StatementKind::FreshCell { .. }
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::StoreGlobal { .. }
-        | StatementKind::Nop => {}
-    }
-}
-
-fn for_each_template_interface(iface: &TyTemplateInterface, f: &mut impl FnMut(&TyTemplate)) {
-    for g in &iface.generics {
-        f(g);
-    }
-    for (_, a) in &iface.associated_types {
-        f(a);
-    }
-}
-
-fn for_each_type_test_template(test: &TypeTest, f: &mut impl FnMut(&TyTemplate)) {
-    match test {
-        TypeTest::Class { args, .. } => args.iter().for_each(f),
-        TypeTest::Enum(_) => {}
-        TypeTest::Template(t) => f(t),
-    }
-}
-
-fn for_each_rvalue_template(rvalue: &Rvalue, f: &mut impl FnMut(&TyTemplate)) {
-    match rvalue {
-        Rvalue::Array(element, _) => f(element),
-        Rvalue::Map(key, value, _) => {
-            f(key);
-            f(value);
-        }
-        Rvalue::Aggregate { kind, .. } => match kind {
-            AggregateKind::Class {
-                type_arg_templates: templates,
-                ..
-            }
-            | AggregateKind::Tuple {
-                element_templates: templates,
-            } => templates.iter().for_each(f),
-            AggregateKind::Array => {}
-        },
-        Rvalue::IsType { test, .. } => for_each_type_test_template(test, f),
-        Rvalue::SatisfiesBound { bound, .. } => for_each_template_interface(bound, f),
-        Rvalue::MakeClosure {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunction {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunctionFromValue {
-            type_arg_templates, ..
-        } => type_arg_templates.iter().for_each(f),
-        Rvalue::MakeBoundMethod { frame, .. } => match frame {
-            BoundFrame::Receiver => {}
-            BoundFrame::Explicit(templates) => templates.iter().for_each(f),
-        },
-        Rvalue::MakeVirtualBoundMethod {
-            iface, type_args, ..
-        } => {
-            for_each_template_interface(iface, f);
-            type_args.iter().for_each(f);
-        }
-        Rvalue::MakeVirtualFunction { self_ty, iface, .. } => {
-            f(self_ty);
-            for_each_template_interface(iface, f);
-        }
-        Rvalue::VirtualFieldAccess { iface, .. } => for_each_template_interface(iface, f),
-        Rvalue::LoadType { template: t, .. } => f(t),
-        Rvalue::Use(_)
-        | Rvalue::Narrow(_)
-        | Rvalue::Widen(_)
-        | Rvalue::BinaryOp { .. }
-        | Rvalue::UnaryOp { .. }
-        | Rvalue::Convert { .. }
-        | Rvalue::ConcatStrings(_)
-        | Rvalue::Uint8Array(_)
-        | Rvalue::Len(_)
-        | Rvalue::Discriminant(_)
-        | Rvalue::TypeTag(_)
-        | Rvalue::IsTypeTag { .. }
-        | Rvalue::IsOmitted(_)
-        | Rvalue::Take(_)
-        | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage
-        | Rvalue::Heap { .. } => {}
-    }
-}
-
-/// Immutably visit every [`TyTemplate`] inside `term` (zero cloning).
-pub(crate) fn for_each_terminator_template(term: &Terminator, f: &mut impl FnMut(&TyTemplate)) {
-    match term {
-        Terminator::NarrowBind { test, .. } => for_each_type_test_template(test, f),
-        Terminator::VirtualCall { iface, .. } => for_each_template_interface(iface, f),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Call { .. }
-        | Terminator::CallValue { .. }
-        | Terminator::Unreachable
-        | Terminator::Spawn { .. }
-        | Terminator::Await { .. }
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. }
-        | Terminator::HeapCall { .. } => {}
-    }
+    })
+    .visit_terminator(term);
 }
 
 fn runtime_ty_discriminant(t: &RuntimeTy) -> u8 {
@@ -1541,108 +833,5 @@ pub(crate) fn cmp_runtime_ty(a: &RuntimeTy, b: &RuntimeTy) -> Ordering {
             .then_with(|| cmp_runtime_interface(ia, ib))
             .then_with(|| ma.cmp(mb)),
         _ => Ordering::Equal,
-    }
-}
-
-/// Mutably visit every [`TyTemplate`] inside `kind`.
-pub(crate) fn for_each_statement_template_mut(
-    kind: &mut StatementKind,
-    f: &mut impl FnMut(&mut TyTemplate),
-) {
-    match kind {
-        StatementKind::Assign { value, .. } => for_each_rvalue_template_mut(value, f),
-        StatementKind::VirtualFieldStore { iface, .. } => iface.for_each_template_mut(f),
-        StatementKind::Drop(_)
-        | StatementKind::FreshCell { .. }
-        | StatementKind::Intrinsic { .. }
-        | StatementKind::StoreGlobal { .. }
-        | StatementKind::Nop => {}
-    }
-}
-
-fn for_each_rvalue_template_mut(rvalue: &mut Rvalue, f: &mut impl FnMut(&mut TyTemplate)) {
-    match rvalue {
-        Rvalue::Array(element, _) => f(element),
-        Rvalue::Map(key, value, _) => {
-            f(key);
-            f(value);
-        }
-        Rvalue::Aggregate { kind, .. } => match kind {
-            AggregateKind::Class {
-                type_arg_templates: templates,
-                ..
-            }
-            | AggregateKind::Tuple {
-                element_templates: templates,
-            } => templates.iter_mut().for_each(f),
-            AggregateKind::Array => {}
-        },
-        Rvalue::IsType { test, .. } => test.for_each_template_mut(f),
-        Rvalue::SatisfiesBound { bound, .. } => bound.for_each_template_mut(f),
-        Rvalue::MakeClosure {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunction {
-            type_arg_templates, ..
-        }
-        | Rvalue::MakeGenericFunctionFromValue {
-            type_arg_templates, ..
-        } => type_arg_templates.iter_mut().for_each(f),
-        Rvalue::MakeBoundMethod { frame, .. } => match frame {
-            BoundFrame::Receiver => {}
-            BoundFrame::Explicit(templates) => templates.iter_mut().for_each(f),
-        },
-        Rvalue::MakeVirtualBoundMethod {
-            iface, type_args, ..
-        } => {
-            iface.for_each_template_mut(f);
-            type_args.iter_mut().for_each(f);
-        }
-        Rvalue::MakeVirtualFunction { self_ty, iface, .. } => {
-            f(self_ty);
-            iface.for_each_template_mut(f);
-        }
-        Rvalue::VirtualFieldAccess { iface, .. } => iface.for_each_template_mut(f),
-        Rvalue::LoadType { template: t, .. } => f(t),
-        Rvalue::Use(_)
-        | Rvalue::Narrow(_)
-        | Rvalue::Widen(_)
-        | Rvalue::BinaryOp { .. }
-        | Rvalue::UnaryOp { .. }
-        | Rvalue::Convert { .. }
-        | Rvalue::ConcatStrings(_)
-        | Rvalue::Uint8Array(_)
-        | Rvalue::Len(_)
-        | Rvalue::Discriminant(_)
-        | Rvalue::TypeTag(_)
-        | Rvalue::IsTypeTag { .. }
-        | Rvalue::IsOmitted(_)
-        | Rvalue::Take(_)
-        | Rvalue::TraceHookSettings { .. }
-        | Rvalue::CurrentPackage
-        | Rvalue::Heap { .. } => {}
-    }
-}
-
-/// Mutably visit every [`TyTemplate`] inside `term`.
-pub(crate) fn for_each_terminator_template_mut(
-    term: &mut Terminator,
-    f: &mut impl FnMut(&mut TyTemplate),
-) {
-    match term {
-        Terminator::NarrowBind { test, .. } => test.for_each_template_mut(f),
-        Terminator::VirtualCall { iface, .. } => iface.for_each_template_mut(f),
-        Terminator::Goto { .. }
-        | Terminator::Branch { .. }
-        | Terminator::Switch { .. }
-        | Terminator::Return
-        | Terminator::Call { .. }
-        | Terminator::CallValue { .. }
-        | Terminator::Unreachable
-        | Terminator::Spawn { .. }
-        | Terminator::Await { .. }
-        | Terminator::Throw { .. }
-        | Terminator::Rethrow { .. }
-        | Terminator::HeapCall { .. } => {}
     }
 }

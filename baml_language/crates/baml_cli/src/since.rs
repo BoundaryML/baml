@@ -43,11 +43,7 @@ pub(crate) fn spawn(
     rev: &str,
     assumptions: Assumptions,
 ) -> std::thread::JoinHandle<Result<Impact>> {
-    let resolved = ResolvedProject {
-        root: resolved.root.clone(),
-        manifest: resolved.manifest.clone(),
-        files: resolved.files.clone(),
-    };
+    let resolved = resolved.clone();
     let rev = rev.to_string();
     std::thread::Builder::new()
         .name("baml-test-impact".into())

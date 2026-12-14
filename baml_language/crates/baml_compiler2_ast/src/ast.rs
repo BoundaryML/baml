@@ -34,7 +34,7 @@ pub struct RawAttributeArg {
 
 /// Full recursive type expression — all structural content in memory.
 ///
-/// Corresponds to `TypeRef` in `baml_compiler_hir/src/type_ref.rs` but lives
+/// The HIR lowers it into `TypeRef`s (`baml_compiler2_hir::type_ref`); this lives
 /// in the AST layer (before any name resolution). CST → `TypeExpr` conversion
 /// happens once during `lower_file` and is never repeated.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -158,6 +158,15 @@ impl TypeExprKind {
     pub fn at(self, span: TextRange) -> TypeExpr {
         TypeExpr { kind: self, span }
     }
+
+    /// A path type with no type arguments.
+    pub fn named(path: Path) -> Self {
+        TypeExprKind::Path {
+            path,
+            generic_args: Vec::new(),
+            associated_type_bindings: Vec::new(),
+        }
+    }
 }
 
 impl TypeExpr {
@@ -184,77 +193,89 @@ impl TypeExpr {
 
     fn collect_spans(&self, out: &mut Vec<TextRange>) {
         out.push(self.span);
-        match &self.kind {
-            TypeExprKind::Path {
-                generic_args,
-                associated_type_bindings,
-                ..
-            } => {
-                for arg in generic_args {
-                    arg.collect_spans(out);
-                }
-                for binding in associated_type_bindings {
-                    binding.ty.collect_spans(out);
-                }
-            }
-            TypeExprKind::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                base.collect_spans(out);
-                if let Some(interface) = interface {
-                    interface.collect_spans(out);
-                }
-            }
-            TypeExprKind::Optional { inner, .. } | TypeExprKind::List { inner, .. } => {
-                inner.collect_spans(out);
-            }
-            TypeExprKind::Map { key, value, .. } => {
-                key.collect_spans(out);
-                value.collect_spans(out);
-            }
-            TypeExprKind::Union { variants, .. } => {
-                for variant in variants {
-                    variant.collect_spans(out);
-                }
-            }
-            TypeExprKind::Tuple { elements } => {
-                for element in elements {
-                    element.collect_spans(out);
-                }
-            }
-            TypeExprKind::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                for param in params {
-                    param.ty.collect_spans(out);
-                }
-                ret.collect_spans(out);
-                if let Some(throws) = throws {
-                    throws.collect_spans(out);
-                }
-            }
-            TypeExprKind::Int
-            | TypeExprKind::Bigint
-            | TypeExprKind::Float
-            | TypeExprKind::String
-            | TypeExprKind::Bool
-            | TypeExprKind::Null
-            | TypeExprKind::Uint8Array
-            | TypeExprKind::Never
-            | TypeExprKind::Literal { .. }
-            | TypeExprKind::Unknown
-            | TypeExprKind::Type
-            | TypeExprKind::Error
-            | TypeExprKind::Missing
-            | TypeExprKind::Infer => {}
+        for child in self.kind.children() {
+            child.collect_spans(out);
         }
     }
 }
 
-impl TypeExprKind {}
+/// One body for [`TypeExprKind::children`] and [`TypeExprKind::children_mut`].
+macro_rules! type_expr_children {
+    ($(#[$doc:meta])* $name:ident $(, $mut:tt)?) => {
+        $(#[$doc])*
+        pub fn $name(&$($mut)? self) -> Vec<&$($mut)? TypeExpr> {
+            let mut out = Vec::new();
+            match self {
+                TypeExprKind::Path {
+                    generic_args,
+                    associated_type_bindings,
+                    ..
+                } => {
+                    out.extend(generic_args);
+                    for binding in associated_type_bindings {
+                        out.push(&$($mut)? *binding.ty);
+                    }
+                }
+                TypeExprKind::AssociatedTypeProjection {
+                    base, interface, ..
+                } => {
+                    out.push(&$($mut)? **base);
+                    if let Some(interface) = interface {
+                        out.push(&$($mut)? **interface);
+                    }
+                }
+                TypeExprKind::Optional { inner } | TypeExprKind::List { inner } => {
+                    out.push(&$($mut)? **inner);
+                }
+                TypeExprKind::Map { key, value } => {
+                    out.push(&$($mut)? **key);
+                    out.push(&$($mut)? **value);
+                }
+                TypeExprKind::Union { variants: children }
+                | TypeExprKind::Tuple { elements: children } => out.extend(children),
+                TypeExprKind::Function {
+                    params,
+                    ret,
+                    throws,
+                } => {
+                    for param in params {
+                        out.push(&$($mut)? param.ty);
+                    }
+                    out.push(&$($mut)? **ret);
+                    if let Some(throws) = throws {
+                        out.push(&$($mut)? **throws);
+                    }
+                }
+                TypeExprKind::Int
+                | TypeExprKind::Bigint
+                | TypeExprKind::Float
+                | TypeExprKind::String
+                | TypeExprKind::Bool
+                | TypeExprKind::Null
+                | TypeExprKind::Uint8Array
+                | TypeExprKind::Never
+                | TypeExprKind::Literal { .. }
+                | TypeExprKind::Unknown
+                | TypeExprKind::Type
+                | TypeExprKind::Error
+                | TypeExprKind::Missing
+                | TypeExprKind::Infer => {}
+            }
+            out
+        }
+    };
+}
+
+impl TypeExprKind {
+    type_expr_children!(
+        /// The direct child types, in source order.
+        children
+    );
+    type_expr_children!(
+        /// [`Self::children`], mutably.
+        children_mut, mut
+    );
+}
 
 impl std::fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -1827,7 +1848,6 @@ pub struct FunctionDef {
     pub body: Option<FunctionBodyDef>,
     pub declarative_meta: Option<DeclarativeMeta>,
     pub metadata: FunctionMetadata,
-    pub attributes: Vec<RawAttribute>,
     /// Joined `///` doc-comment lines preceding this declaration.
     pub docstring: Option<std::string::String>,
     /// The title of the `//#` header line directly above this declaration,
@@ -2070,10 +2090,8 @@ pub struct MethodSigDef {
     pub name: Name,
     pub generic_params: Vec<GenericParam>,
     pub params: Vec<Param>,
-    pub defaults: FunctionDefaults,
     pub return_type: Option<TypeExpr>,
     pub throws: Option<TypeExpr>,
-    pub attributes: Vec<RawAttribute>,
     pub docstring: Option<std::string::String>,
     pub span: TextRange,
     pub name_span: TextRange,
@@ -2178,14 +2196,7 @@ pub fn class_self_type(
         path: Path::bare(class_name.clone()),
         generic_args: generic_params
             .iter()
-            .map(|param| {
-                TypeExprKind::Path {
-                    path: Path::bare(param.name.clone()),
-                    generic_args: Vec::new(),
-                    associated_type_bindings: Vec::new(),
-                }
-                .at(param.name_span)
-            })
+            .map(|param| TypeExprKind::named(Path::bare(param.name.clone())).at(param.name_span))
             .collect(),
         associated_type_bindings: Vec::new(),
     }

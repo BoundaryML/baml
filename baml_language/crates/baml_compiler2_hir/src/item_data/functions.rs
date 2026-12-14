@@ -53,8 +53,6 @@ pub struct FunctionData {
     /// when omitted. `None` for bare `rust function` (default crate) and
     /// non-rust functions.
     pub rust_crate: Option<Name>,
-    /// The `//rust:` directives (`//rust:async`, `//rust:gc`) on a `rust function`.
-    pub rust_directives: baml_base::RustDirectives,
 }
 
 /// Spans for a `Function`, parallel to [`FunctionData`].
@@ -86,21 +84,7 @@ pub fn enclosing_type_generic_param_count<'db>(
         .len()
 }
 
-/// Semantic data for one function signature. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn function_data<'db>(db: &'db dyn crate::Db, function: FunctionLoc<'db>) -> FunctionData {
-    lower(db, function).0
-}
-
-/// Spans for one function signature. Kept separate from [`function_data`] so that
-/// a whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn function_source_map<'db>(
-    db: &'db dyn crate::Db,
-    function: FunctionLoc<'db>,
-) -> FunctionSourceMap {
-    lower(db, function).1
-}
+firewall_queries!("one function signature": FunctionLoc => function_data -> FunctionData, function_source_map -> FunctionSourceMap);
 
 /// The span-free facts a function's `declarative_meta` exposes for an LLM
 /// (`{ client …; prompt … }`) function: its declared client name (itself optional).
@@ -428,12 +412,6 @@ fn lower_interface_target<'db>(
     ))
 }
 
-/// The `*_data` and `*_source_map` queries each call this and keep one half, so
-/// `lower` runs once per query — not a single shared pass. It is deterministic,
-/// so the `TypeRefId`s the data half hands out validly index the source map's
-/// arena. The split into two queries is purely about what each one lets
-/// downstream depend on.
-///
 /// Type refs are allocated in a fixed order (bounds, params, return, throws) so
 /// that ids are a pure function of the signature's shape.
 fn lower<'db>(
@@ -501,7 +479,6 @@ fn lower<'db>(
             dispatches: data.dispatches,
             trust_me_bro: data.trust_me_bro,
             rust_crate,
-            rust_directives: data.rust_directives,
         },
         FunctionSourceMap {
             span: data.span,
