@@ -496,15 +496,23 @@ test "a throw inside with releases the slot" {
     assert.equal(sync_semaphore_throw(), 0)
 }
 
+class SyncPermitHolder {
+    permit: baml.sync.Permit?,
+}
+
 // A permit nobody releases keeps its slot past its task (any task could still
-// release it), until the garbage collector finds nobody can.
+// release it), until the garbage collector finds nobody can. The task leaves
+// the permit in `holder`, so a collection run by another test before the first
+// count cannot take it; dropping it from `holder` leaves nobody who can.
 function sync_forgotten_permit() -> int[] {
     let sem = sync_semaphore(1);
+    let holder = SyncPermitHolder { permit: null };
     let _ = await spawn {
-        let _permit = sem.acquire();
+        holder.permit = sem.acquire();
         1
     };
     let before = sem.active_count();
+    holder.permit = null;
     baml.sys.collect_garbage();
     [before, sem.active_count()]
 }
