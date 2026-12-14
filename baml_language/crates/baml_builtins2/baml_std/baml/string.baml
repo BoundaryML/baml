@@ -481,11 +481,15 @@ class String {
     ///
     /// Inside a `class String` body `self` is the class, not the primitive, so
     /// it cannot be handed to an API declared over `string` — `baml.regex`'s
-    /// methods, here. A whole-length `slice` is the cheap way across:
-    /// `substring` hands back a view of the same bytes, where interpolation
-    /// would route through `string.from`'s override-honoring walker and copy.
+    /// methods, here. The value is the same either way, so the body is a copy.
+    //baml:trust_me_bro
     function _as_string(self) -> string throws never {
-        self.slice(0, self.length())
+        `
+            bb0: {
+                _0 = copy _1;
+                return;
+            }
+        `
     }
 
     /// (internal) `replace` restricted to a literal search and a literal replacement.
