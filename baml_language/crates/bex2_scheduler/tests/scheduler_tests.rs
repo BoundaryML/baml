@@ -1727,12 +1727,7 @@ unsafe fn helper_wait_waiters(
     let ch = unsafe { (&*worker).get_global(ch_slot) };
     let ch_arc = extract_rust_handle_arc::<ChannelInner>(ch).expect("ChannelInner");
     let deadline = Instant::now() + Duration::from_secs(2);
-    while (if is_send {
-        ch_arc.send_waiter_count()
-    } else {
-        ch_arc.recv_waiter_count()
-    }) < min_count
-    {
+    while ch_arc.parked_waiter_count(is_send) < min_count {
         assert!(
             Instant::now() < deadline,
             "timed out waiting for {min_count} waiters to park"
@@ -2220,9 +2215,9 @@ fn channel_cancellation_race_stress_zero_lost_items() {
 
         let expected_sum = i64::try_from(TOTAL_ITEMS * (TOTAL_ITEMS + 1) / 2).unwrap();
         assert_eq!(RECEIVED_SEEN[0].load(Ordering::Acquire), 0);
-        for i in 1..=TOTAL_ITEMS {
+        for (i, slot) in RECEIVED_SEEN.iter().enumerate().skip(1) {
             assert_eq!(
-                RECEIVED_SEEN[i].load(Ordering::Acquire),
+                slot.load(Ordering::Acquire),
                 1,
                 "item {i} must be received exactly once"
             );

@@ -2188,6 +2188,33 @@ impl ChannelInner {
         self.state.lock().recv_waiters.len
     }
 
+    /// Counts queued waiters whose task has finished transitioning into `TASK_PARKED`.
+    #[inline]
+    pub fn parked_waiter_count(&self, is_send: bool) -> usize {
+        let st = self.state.lock();
+        let q = if is_send {
+            &st.send_waiters
+        } else {
+            &st.recv_waiters
+        };
+        let mut count = 0;
+        // SAFETY: Holding `self.state` grants exclusive access to the intrusive queue and its waiters.
+        unsafe {
+            q.for_each_stw(|w| {
+                let d = &*w.inner.get();
+                if d.status == ChannelWaitStatus::Waiting
+                    && let Some((tp, task_gen)) = d.task
+                    && !tp.is_null()
+                    && (*tp).state_and_gen(Ordering::Acquire)
+                        == (crate::task::TASK_PARKED, task_gen)
+                {
+                    count += 1;
+                }
+            });
+        }
+        count
+    }
+
     /// Pops the next live, non-expired, non-cancelled waiter from `queue`,
     /// transitioning skipped waiters to `Cancelled`/`TimedOut` and appending them to `skipped_wakes`.
     fn pop_live_waiter(
@@ -2350,8 +2377,14 @@ impl ChannelInner {
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
     ) -> Result<TrySendOutcome, Arc<ChannelWaiter>> {
         let mut st = self.state.lock();
+        if st.closed {
+            return Ok(TrySendOutcome::Closed);
+        }
+        if deadline_has_elapsed(deadline_ns, &mut None) {
+            return Ok(TrySendOutcome::Full);
+        }
         match self.try_send_locked(&mut st, val, skipped_wakes) {
-            TrySendOutcome::Full if !deadline_has_elapsed(deadline_ns, &mut None) => {
+            TrySendOutcome::Full => {
                 let waiter = ChannelWaiter::acquire_pooled(
                     cached_waiter,
                     ptr::from_ref(self) as usize,
@@ -2381,8 +2414,14 @@ impl ChannelInner {
         skipped_wakes: &mut Vec<(*mut BexTask, u32)>,
     ) -> Result<TryRecvOutcome, Arc<ChannelWaiter>> {
         let mut st = self.state.lock();
+        if st.closed && st.buf.is_empty() {
+            return Ok(TryRecvOutcome::Closed);
+        }
+        if deadline_has_elapsed(deadline_ns, &mut None) {
+            return Ok(TryRecvOutcome::Empty);
+        }
         match Self::try_recv_locked(&mut st, skipped_wakes) {
-            TryRecvOutcome::Empty if !deadline_has_elapsed(deadline_ns, &mut None) => {
+            TryRecvOutcome::Empty => {
                 let waiter = ChannelWaiter::acquire_pooled(
                     cached_waiter,
                     ptr::from_ref(self) as usize,
