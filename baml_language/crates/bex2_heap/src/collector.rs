@@ -1305,6 +1305,26 @@ fn collect_minor_stw(
         }
     }
 
+    // 2b. Scan remembered `TraceRustPayload` instances that may hold Nursery `Value`s
+    //     (works on both scheduled and standalone workers without a scheduler).
+    {
+        let mut dirty = heap
+            .dirty_traced_payloads
+            .try_lock()
+            .expect("STW GC: dirty_traced_payloads held across safepoint");
+        dirty.retain(|weak| {
+            let Some(payload) = weak.upgrade() else {
+                return false;
+            };
+            // SAFETY: STW GC holds exclusive world ownership.
+            unsafe { payload.visit_roots(&mut copier) };
+            let prev = payload.gc_nursery_dirty().load(Ordering::Relaxed);
+            let next = prev.saturating_sub(1);
+            payload.gc_nursery_dirty().store(next, Ordering::Relaxed);
+            next > 0
+        });
+    }
+
     // 3. Drain Cheney BFS & newly promoted Old-Gen objects.
     let mut nursery_scan_ptr = to_start;
     unsafe { copier.drain_queues(&mut nursery_scan_ptr) };
@@ -1727,6 +1747,20 @@ fn collect_major_stw(
     heap.large_object_space.lock().unwrap().clear_marks(stw);
 
     // 2. Mark all reachable objects (promoting any Nursery survivors straight to Old-Gen Immix!).
+    //    Clear Minor-GC remembered `TraceRustPayload` entries without tracing them directly:
+    //    live payloads are traced via `RustPayloadVTable::visit_roots`, and all surviving
+    //    Nursery objects are promoted to Old-Gen, so unreachable payloads collect cleanly.
+    {
+        let mut dirty = heap
+            .dirty_traced_payloads
+            .try_lock()
+            .expect("STW GC: dirty_traced_payloads held across safepoint");
+        for weak in dirty.drain(..) {
+            if let Some(payload) = weak.upgrade() {
+                payload.gc_nursery_dirty().store(0, Ordering::Relaxed);
+            }
+        }
+    }
     let mut marker = MajorMarker {
         heap,
         stw,

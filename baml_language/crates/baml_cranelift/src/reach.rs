@@ -294,8 +294,9 @@ named_types! {
     Semaphore = ["sync"] "Semaphore",
     Permit = ["sync"] "Permit",
     Channel = ["sync"] "Channel",
-    RecvEmpty = ["sync"] "_RecvEmpty",
-    RecvClosed = ["sync"] "_RecvClosed",
+    ChannelClosed = ["sync"] "ChannelClosed",
+    ChannelEmpty = ["sync"] "ChannelEmpty",
+    Timeout = ["errors"] "Timeout",
     Compare = ["ops"] "Compare",
     Equals = ["ops"] "Equals",
     Hasher = ["hash"] "Hasher",
@@ -1784,9 +1785,18 @@ impl<'a> ReachState<'a> {
         let (args, hint) = match lowering {
             Lowering::Rt { args, hint, .. } => (args, hint),
             Lowering::ArrayAtFast | Lowering::ChannelSend => return,
-            Lowering::ChannelTryRecv | Lowering::ChannelRecv => {
-                self.enqueue_types(self.lang.named(NamedType::RecvEmpty));
-                self.enqueue_types(self.lang.named(NamedType::RecvClosed));
+            Lowering::ChannelTryRecv => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                self.enqueue_types(self.lang.named(NamedType::ChannelEmpty));
+                return;
+            }
+            Lowering::ChannelRecv => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                return;
+            }
+            Lowering::ChannelRecvTimeout => {
+                self.enqueue_types(self.lang.named(NamedType::ChannelClosed));
+                self.enqueue_types(self.lang.named(NamedType::Timeout));
                 return;
             }
             Lowering::Unimplemented(name) => return self.register_raw_bytes(name.as_bytes()),

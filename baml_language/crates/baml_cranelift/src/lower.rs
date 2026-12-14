@@ -5403,9 +5403,9 @@ impl<'a> FuncLowerer<'a, '_> {
     ) -> Result<(), UnsupportedMir> {
         let required = match lowering {
             Lowering::Rt { args, .. } => Opnd::required_args(args),
-            Lowering::ArrayAtFast | Lowering::ChannelRecv => 2,
-            Lowering::ChannelTryRecv => 1,
-            Lowering::ChannelSend => 3,
+            Lowering::ArrayAtFast => 2,
+            Lowering::ChannelTryRecv | Lowering::ChannelRecv => 1,
+            Lowering::ChannelSend | Lowering::ChannelRecvTimeout => 3,
             Lowering::Unimplemented(_) => 0,
         };
         if args.len() < required {
@@ -5439,13 +5439,16 @@ impl<'a> FuncLowerer<'a, '_> {
                 return Ok(self.emit_array_at_fast(args[0], idx));
             }
             Lowering::ChannelTryRecv => {
-                return Ok(self.lower_channel_try_recv(args[0]));
+                return Ok(self.lower_channel_try_recv(args[0], unwind));
             }
             Lowering::ChannelSend => {
-                return Ok(self.lower_channel_wait_op(args[0], Some(args[1]), args[2], unwind));
+                return Ok(self.lower_channel_send(args[0], args[1], args[2], unwind));
             }
             Lowering::ChannelRecv => {
-                return Ok(self.lower_channel_wait_op(args[0], None, args[1], unwind));
+                return Ok(self.lower_channel_recv(args[0], None, unwind));
+            }
+            Lowering::ChannelRecvTimeout => {
+                return Ok(self.lower_channel_recv(args[0], Some((args[1], args[2])), unwind));
             }
             Lowering::Unimplemented(name) => {
                 return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
@@ -5551,24 +5554,40 @@ impl<'a> FuncLowerer<'a, '_> {
         Ok(val)
     }
 
-    /// Allocates `_RecvClosed` (`status == 2`) or `_RecvEmpty` (otherwise) on the cold
-    /// receive error path so the fast path stays zero-allocation with no side-channel state.
-    fn emit_channel_recv_sentinel(&mut self, status: ir::Value) -> GcVal {
+    /// Cold helper raising `ChannelClosed`, `ChannelEmpty`, or `baml.errors.Timeout`
+    /// so the receive hot path stays zero-allocation with zero payload-type collision.
+    fn emit_channel_throw_recv_err(
+        &mut self,
+        status: ir::Value,
+        err_ty: Option<NamedType>,
+        duration: Option<GcVal>,
+        unwind: Option<ValidUnwindTarget>,
+    ) {
         let closed_cls = self.load_optional_meta_ptr(
             MetaTable::Class,
-            self.reach.lang.named(NamedType::RecvClosed),
+            self.reach.lang.named(NamedType::ChannelClosed),
         );
-        let empty_cls = self.load_optional_meta_ptr(
-            MetaTable::Class,
-            self.reach.lang.named(NamedType::RecvEmpty),
+        let err_cls = match err_ty {
+            Some(ty) => self.load_optional_meta_ptr(MetaTable::Class, self.reach.lang.named(ty)),
+            None => self.builder.ins().iconst(types::I64, 0),
+        };
+        let dur_val = duration.unwrap_or_else(|| self.null_val());
+        self.call_rt_checked(
+            |r| &r.channel_throw_recv_err,
+            &[
+                RtArg::Mutator,
+                RtArg::Raw(status),
+                RtArg::Raw(closed_cls),
+                RtArg::Raw(err_cls),
+                RtArg::Val(dur_val),
+            ],
+            unwind,
         );
-        let is_closed = self.builder.ins().icmp_imm_s(IntCC::Equal, status, 2);
-        let cls = self.builder.ins().select(is_closed, closed_cls, empty_cls);
-        self.call_rt(|r| &r.alloc_instance, &[RtArg::Mutator, RtArg::Raw(cls)])
     }
 
-    /// Lowers non-blocking `channel_try_recv(ch)` returning `T | _RecvEmpty | _RecvClosed`.
-    fn lower_channel_try_recv(&mut self, ch: GcVal) -> GcVal {
+    /// Lowers non-blocking `channel_try_recv(ch)` returning `T` directly on success
+    /// or throwing `ChannelEmpty` / `ChannelClosed` on the cold error path.
+    fn lower_channel_try_recv(&mut self, ch: GcVal, unwind: Option<ValidUnwindTarget>) -> GcVal {
         let out_slot = explicit_slot(self.builder, VALUE_SIZE, 4);
         let out_ptr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
         let status = self.call_rt(
@@ -5589,22 +5608,23 @@ impl<'a> FuncLowerer<'a, '_> {
 
         self.builder.switch_to_block(err_bb);
         self.builder.seal_block(err_bb);
-        let sentinel = self.emit_channel_recv_sentinel(status);
+        self.emit_channel_throw_recv_err(status, Some(NamedType::ChannelEmpty), None, unwind);
+        let null_res = self.null_val();
         self.builder
             .ins()
-            .jump(merge_bb, &[sentinel.as_block_arg()]);
+            .jump(merge_bb, &[null_res.as_block_arg()]);
 
         self.builder.switch_to_block(merge_bb);
         self.builder.seal_block(merge_bb);
         merge_res
     }
 
-    /// Lowers `channel_send` (`val = Some(...)`) and `channel_recv` (`val = None`)
-    /// with a zero-switch fast path and cold `PARK_OP_CHANNEL_WAIT` slow path.
-    fn lower_channel_wait_op(
+    /// Lowers suspending `channel_send(ch, val, timeout_ns)` with a zero-switch fast
+    /// path and cold `PARK_OP_CHANNEL_WAIT` slow path.
+    fn lower_channel_send(
         &mut self,
         ch: GcVal,
-        val: Option<GcVal>,
+        v: GcVal,
         timeout_ns: GcVal,
         unwind: Option<ValidUnwindTarget>,
     ) -> GcVal {
@@ -5615,125 +5635,156 @@ impl<'a> FuncLowerer<'a, '_> {
         self.builder.set_cold_block(park_bb);
         let merge_res = self.append_gc_block_param(merge_bb);
 
-        if let Some(v) = val {
-            let fast_status = self.call_rt(
-                |r| &r.channel_try_send_fast,
-                &[RtArg::Mutator, RtArg::Val(ch), RtArg::Val(v)],
-            );
-            let fast_val = self.scalar_val(ScalarAbi::Int, fast_status);
-            let would_block = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 1);
-            self.builder.ins().brif(
-                would_block,
-                slow_bb,
-                &[],
-                merge_bb,
-                &[fast_val.as_block_arg()],
-            );
+        let fast_status = self.call_rt(
+            |r| &r.channel_try_send_fast,
+            &[RtArg::Mutator, RtArg::Val(ch), RtArg::Val(v)],
+        );
+        let fast_val = self.scalar_val(ScalarAbi::Int, fast_status);
+        let would_block = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 1);
+        self.builder.ins().brif(
+            would_block,
+            slow_bb,
+            &[],
+            merge_bb,
+            &[fast_val.as_block_arg()],
+        );
 
-            self.builder.switch_to_block(slow_bb);
-            self.builder.seal_block(slow_bb);
-            let deadline = self.call_rt(|r| &r.channel_deadline_ns, &[RtArg::Val(timeout_ns)]);
-            let is_non_pos = self.builder.ins().icmp_imm_s(IntCC::Equal, deadline, 0);
+        self.builder.switch_to_block(slow_bb);
+        self.builder.seal_block(slow_bb);
+        let deadline = self.call_rt(|r| &r.channel_deadline_ns, &[RtArg::Val(timeout_ns)]);
+        let is_non_pos = self.builder.ins().icmp_imm_s(IntCC::Equal, deadline, 0);
+        self.builder.ins().brif(
+            is_non_pos,
+            merge_bb,
+            &[fast_val.as_block_arg()],
+            park_bb,
+            &[],
+        );
+
+        self.builder.switch_to_block(park_bb);
+        self.builder.seal_block(park_bb);
+        let flags_val = 1i64 | (i64::from(self.current_block_shielded) << 1);
+        let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
+        let slow_res = self.call_rt_checked(
+            |r| &r.channel_wait,
+            &[
+                RtArg::Val(v),
+                RtArg::Payload(ch),
+                RtArg::Raw(flags_imm),
+                RtArg::Raw(deadline),
+            ],
+            unwind,
+        );
+        self.builder
+            .ins()
+            .jump(merge_bb, &[slow_res.as_block_arg()]);
+
+        self.builder.switch_to_block(merge_bb);
+        self.builder.seal_block(merge_bb);
+        merge_res
+    }
+
+    /// Lowers suspending `channel_recv(ch)` (`timeout = None`) and
+    /// `channel_recv_timeout(ch, timeout_ns, duration)` (`timeout = Some(...)`),
+    /// returning `T` directly on success or throwing `ChannelClosed` / `Timeout`
+    /// on the cold error path.
+    fn lower_channel_recv(
+        &mut self,
+        ch: GcVal,
+        timeout: Option<(GcVal, GcVal)>,
+        unwind: Option<ValidUnwindTarget>,
+    ) -> GcVal {
+        let not_ok_bb = self.builder.create_block();
+        let slow_bb = self.builder.create_block();
+        let park_bb = self.builder.create_block();
+        let err_bb = self.builder.create_block();
+        let merge_bb = self.builder.create_block();
+        self.builder.set_cold_block(not_ok_bb);
+        self.builder.set_cold_block(slow_bb);
+        self.builder.set_cold_block(park_bb);
+        self.builder.set_cold_block(err_bb);
+        let err_status_param = self.builder.append_block_param(err_bb, types::I64);
+        let merge_res = self.append_gc_block_param(merge_bb);
+
+        let out_slot = explicit_slot(self.builder, VALUE_SIZE, 4);
+        let out_ptr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
+        let fast_status = self.call_rt(
+            |r| &r.channel_try_recv_fast,
+            &[RtArg::Mutator, RtArg::Val(ch), RtArg::Raw(out_ptr)],
+        );
+        let fast_val = self.no_safepoint(|ns| ns.load_value_at(out_ptr, 0));
+
+        let is_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 0);
+        self.builder
+            .ins()
+            .brif(is_ok, merge_bb, &[fast_val.as_block_arg()], not_ok_bb, &[]);
+
+        self.builder.switch_to_block(not_ok_bb);
+        self.builder.seal_block(not_ok_bb);
+        let is_closed = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 2);
+        self.builder.ins().brif(
+            is_closed,
+            err_bb,
+            &[ir::BlockArg::Value(fast_status)],
+            slow_bb,
+            &[],
+        );
+
+        self.builder.switch_to_block(slow_bb);
+        self.builder.seal_block(slow_bb);
+        let deadline = if let Some((timeout_ns, _)) = timeout {
+            let dl = self.call_rt(|r| &r.channel_deadline_ns, &[RtArg::Val(timeout_ns)]);
+            let is_non_pos = self.builder.ins().icmp_imm_s(IntCC::Equal, dl, 0);
             self.builder.ins().brif(
                 is_non_pos,
-                merge_bb,
-                &[fast_val.as_block_arg()],
+                err_bb,
+                &[ir::BlockArg::Value(fast_status)],
                 park_bb,
                 &[],
             );
-
-            self.builder.switch_to_block(park_bb);
-            self.builder.seal_block(park_bb);
-            let flags_val = 1i64 | (i64::from(self.current_block_shielded) << 1);
-            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-            let slow_res = self.call_rt_checked(
-                |r| &r.channel_wait,
-                &[
-                    RtArg::Val(v),
-                    RtArg::Payload(ch),
-                    RtArg::Raw(flags_imm),
-                    RtArg::Raw(deadline),
-                ],
-                unwind,
-            );
-            self.builder
-                .ins()
-                .jump(merge_bb, &[slow_res.as_block_arg()]);
+            dl
         } else {
-            let out_slot = explicit_slot(self.builder, VALUE_SIZE, 4);
-            let out_ptr = self.builder.ins().stack_addr(types::I64, out_slot, 0);
-            let fast_status = self.call_rt(
-                |r| &r.channel_try_recv_fast,
-                &[RtArg::Mutator, RtArg::Val(ch), RtArg::Raw(out_ptr)],
-            );
-            let fast_val = self.no_safepoint(|ns| ns.load_value_at(out_ptr, 0));
+            let inf = self.builder.ins().iconst(types::I64, -1);
+            self.builder.ins().jump(park_bb, &[]);
+            inf
+        };
 
-            let not_ok_bb = self.builder.create_block();
-            let sentinel_bb = self.builder.create_block();
-            self.builder.set_cold_block(not_ok_bb);
-            self.builder.set_cold_block(sentinel_bb);
-            let err_status_param = self.builder.append_block_param(sentinel_bb, types::I64);
+        self.builder.switch_to_block(park_bb);
+        self.builder.seal_block(park_bb);
+        let null_v = self.null_val();
+        let flags_val = i64::from(self.current_block_shielded) << 1;
+        let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
+        let slow_recv = self.call_rt_checked(
+            |r| &r.channel_wait,
+            &[
+                RtArg::Val(null_v),
+                RtArg::Payload(ch),
+                RtArg::Raw(flags_imm),
+                RtArg::Raw(deadline),
+            ],
+            unwind,
+        );
+        let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
+        let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
+        self.builder.ins().brif(
+            wait_ok,
+            merge_bb,
+            &[slow_recv.as_block_arg()],
+            err_bb,
+            &[ir::BlockArg::Value(wait_status)],
+        );
 
-            let is_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 0);
-            self.builder
-                .ins()
-                .brif(is_ok, merge_bb, &[fast_val.as_block_arg()], not_ok_bb, &[]);
-
-            self.builder.switch_to_block(not_ok_bb);
-            self.builder.seal_block(not_ok_bb);
-            let is_closed = self.builder.ins().icmp_imm_s(IntCC::Equal, fast_status, 2);
-            self.builder.ins().brif(
-                is_closed,
-                sentinel_bb,
-                &[ir::BlockArg::Value(fast_status)],
-                slow_bb,
-                &[],
-            );
-
-            self.builder.switch_to_block(slow_bb);
-            self.builder.seal_block(slow_bb);
-            let deadline = self.call_rt(|r| &r.channel_deadline_ns, &[RtArg::Val(timeout_ns)]);
-            let is_non_pos = self.builder.ins().icmp_imm_s(IntCC::Equal, deadline, 0);
-            self.builder.ins().brif(
-                is_non_pos,
-                sentinel_bb,
-                &[ir::BlockArg::Value(fast_status)],
-                park_bb,
-                &[],
-            );
-
-            self.builder.switch_to_block(park_bb);
-            self.builder.seal_block(park_bb);
-            let null_v = self.null_val();
-            let flags_val = i64::from(self.current_block_shielded) << 1;
-            let flags_imm = self.builder.ins().iconst(types::I64, flags_val);
-            let slow_recv = self.call_rt_checked(
-                |r| &r.channel_wait,
-                &[
-                    RtArg::Val(null_v),
-                    RtArg::Payload(ch),
-                    RtArg::Raw(flags_imm),
-                    RtArg::Raw(deadline),
-                ],
-                unwind,
-            );
-            let wait_status = self.call_rt(|r| &r.channel_last_status, &[RtArg::Mutator]);
-            let wait_ok = self.builder.ins().icmp_imm_s(IntCC::Equal, wait_status, 0);
-            self.builder.ins().brif(
-                wait_ok,
-                merge_bb,
-                &[slow_recv.as_block_arg()],
-                sentinel_bb,
-                &[ir::BlockArg::Value(wait_status)],
-            );
-
-            self.builder.switch_to_block(sentinel_bb);
-            self.builder.seal_block(sentinel_bb);
-            let sentinel = self.emit_channel_recv_sentinel(err_status_param);
-            self.builder
-                .ins()
-                .jump(merge_bb, &[sentinel.as_block_arg()]);
-        }
+        self.builder.switch_to_block(err_bb);
+        self.builder.seal_block(err_bb);
+        let (err_ty, dur) = match timeout {
+            Some((_, d)) => (Some(NamedType::Timeout), Some(d)),
+            None => (None, None),
+        };
+        self.emit_channel_throw_recv_err(err_status_param, err_ty, dur, unwind);
+        let null_res = self.null_val();
+        self.builder
+            .ins()
+            .jump(merge_bb, &[null_res.as_block_arg()]);
 
         self.builder.switch_to_block(merge_bb);
         self.builder.seal_block(merge_bb);

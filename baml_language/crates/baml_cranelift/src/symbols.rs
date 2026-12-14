@@ -374,6 +374,7 @@ runtime_funcs! {
     channel_capacity: Leaf "baml_rt_channel_capacity" [P, P] -> Out;
     channel_deadline_ns: Leaf "baml_rt_channel_deadline_ns" [P, P] -> Int;
     channel_last_status: Leaf "baml_rt_channel_last_status" [P] -> Int;
+    channel_throw_recv_err: Anchored "baml_rt_channel_throw_recv_err" [P, P, P, P, P, P] -> Void;
     task_id_current: Anchored "baml_rt_task_id_current" [P, P] -> Out;
     task_id_eq: Leaf "baml_rt_task_id_eq" [P, P, P, P] -> Bool;
     task_id_hash: Anchored "baml_rt_task_id_hash" [P, P, P] -> Out;

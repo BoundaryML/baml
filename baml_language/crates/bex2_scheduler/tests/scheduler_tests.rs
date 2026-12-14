@@ -1964,7 +1964,19 @@ fn channel_close_wakes_parked_senders_and_drains_buffered_items() {
         while PARKED_SENDERS.load(Ordering::Acquire) < 2 {
             worker = unsafe { task_yield(worker) };
         }
-        worker = unsafe { task_sleep_ns(worker, 5_000_000, false) };
+        // Wait until both senders are actually enrolled in `send_waiters`.
+        {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let ch_arc = extract_rust_handle_arc::<ChannelInner>(ch).expect("ChannelInner");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while ch_arc.send_waiter_count() < 2 {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for 2 senders to enroll in send_waiters"
+                );
+                worker = unsafe { task_yield(worker) };
+            }
+        }
 
         // Close idempotently twice: wakes both parked senders with CHANNEL_WAIT_CLOSED.
         let ch = unsafe { (&*worker).get_global(0) };
@@ -2299,20 +2311,39 @@ fn channel_moving_gc_traces_buf_and_parked_waiter_slots_and_reclaims_unreachable
         while !RENDEZVOUS_PARKED.load(Ordering::Acquire) {
             worker = unsafe { task_yield(worker) };
         }
-        worker = unsafe { task_sleep_ns(worker, 5_000_000, false) };
+        // Wait until the rendezvous sender is actually queued in `send_waiters`.
+        {
+            let rch = unsafe { (&*worker).get_global(1) };
+            let rch_arc = extract_rust_handle_arc::<ChannelInner>(rch).expect("ChannelInner");
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while rch_arc.send_waiter_count() < 1 {
+                assert!(
+                    Instant::now() < deadline,
+                    "timed out waiting for rendezvous sender to enroll in send_waiters"
+                );
+                worker = unsafe { task_yield(worker) };
+            }
+        }
 
         // 3. Create an unreachable channel with a Weak observer to verify Major GC collects it!
+        //    Root `dead_ch` across `alloc_string_val` (which may trigger Minor GC under
+        //    `BAML_GC_STRESS=1`), then drop the root after taking the `Weak` reference so
+        //    the explicit Major GC still tests an unreachable channel.
         let weak_dead = {
+            let mark = unsafe { (&*worker).root_mark() };
             let mut dead_ch = Value::NULL;
             unsafe { baml_rt_channel_new(worker, cls_raw, 4, ty_h, ty_p, &raw mut dead_ch) };
+            let r_dead = unsafe { (&mut *worker).push_root(dead_ch) };
             let s = unsafe { (&mut *worker).alloc_string_val("garbage-string-in-dead-channel") };
-            let (dh, dp) = value_to_parts(dead_ch);
+            let dead_ch_live = unsafe { (&*worker).get_root(r_dead) };
+            let (dh, dp) = value_to_parts(dead_ch_live);
             let (sh, sp) = value_to_parts(s);
             assert_eq!(
                 unsafe { baml_rt_channel_try_send_fast(worker, dh, dp, sh, sp) },
                 i64::from(CHANNEL_WAIT_OK)
             );
-            let arc = extract_rust_handle_arc::<ChannelInner>(dead_ch).expect("ChannelInner");
+            let arc = extract_rust_handle_arc::<ChannelInner>(dead_ch_live).expect("ChannelInner");
+            unsafe { (&mut *worker).pop_roots_to(mark) };
             Arc::downgrade(&arc)
         };
 
@@ -2409,31 +2440,56 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
         worker = unsafe { task_yield(worker) };
         worker = unsafe { task_sleep_ns(worker, 2_000_000, false) };
 
+        let mark = unsafe { (&*worker).root_mark() };
         let mut id2 = Value::NULL;
         unsafe { baml_rt_task_id_current(worker, cls_raw, &raw mut id2) };
+        let r_id2 = unsafe { (&mut *worker).push_root(id2) };
         let id1_live = unsafe { (&*worker).get_global(0) };
         let (h1, p1) = value_to_parts(id1_live);
-        let (h2, p2) = value_to_parts(id2);
+        let (h2, p2) = value_to_parts(unsafe { (&*worker).get_root(r_id2) });
         assert_eq!(unsafe { baml_rt_task_id_eq(h1, p1, h2, p2) }, 1);
 
         let mut hash1 = Value::NULL;
+        let (h1, p1) = value_to_parts(unsafe { (&*worker).get_global(0) });
+        unsafe { baml_rt_task_id_hash(worker, h1, p1, &raw mut hash1) };
+        let r_hash1 = unsafe { (&mut *worker).push_root(hash1) };
+
         let mut hash2 = Value::NULL;
-        unsafe {
-            baml_rt_task_id_hash(worker, h1, p1, &raw mut hash1);
-            baml_rt_task_id_hash(worker, h2, p2, &raw mut hash2);
-        }
-        assert_eq!(unsafe { bex2_heap::read_string_bytes(hash1) }, unsafe {
-            bex2_heap::read_string_bytes(hash2)
-        });
+        let (h2, p2) = value_to_parts(unsafe { (&*worker).get_root(r_id2) });
+        unsafe { baml_rt_task_id_hash(worker, h2, p2, &raw mut hash2) };
+        let r_hash2 = unsafe { (&mut *worker).push_root(hash2) };
+
+        let read_bytes_vec = |val: Value| -> Option<Vec<u8>> {
+            if unsafe { bex2_abi::value_layout(val) } != Some(bex2_heap_types::ObjectLayout::Bytes)
+            {
+                return None;
+            }
+            let obj = val.as_ptr()?;
+            let bytes = unsafe { obj.cast::<bex2_heap_types::BytesObject>().as_ref() };
+            Some(
+                bytes
+                    .as_atomic_slice()
+                    .iter()
+                    .map(|b| b.load(Ordering::Relaxed))
+                    .collect(),
+            )
+        };
+        let b1 = read_bytes_vec(unsafe { (&*worker).get_root(r_hash1) }).expect("hash1 Bytes");
+        let b2 = read_bytes_vec(unsafe { (&*worker).get_root(r_hash2) }).expect("hash2 Bytes");
+        assert_ne!(b1, [] as [u8; 0]);
+        assert_eq!(b1, b2);
 
         let mut str_val = Value::NULL;
+        let (h1, p1) = value_to_parts(unsafe { (&*worker).get_global(0) });
         unsafe { baml_rt_task_id_to_string(worker, h1, p1, &raw mut str_val) };
         let s = unsafe { bex2_heap::read_string_str(str_val) }.expect("TaskId to_string");
         assert!(s.starts_with("TaskId(") && s.ends_with(')'), "got {s}");
 
-        let root_raw = extract_rust_handle_arc::<TaskIdInner>(id1_live)
+        let id1_reloaded = unsafe { (&*worker).get_global(0) };
+        let root_raw = extract_rust_handle_arc::<TaskIdInner>(id1_reloaded)
             .expect("TaskIdInner")
             .0;
+        unsafe { (&mut *worker).pop_roots_to(mark) };
 
         // 2. Spawn 1,500 short-lived tasks (recycles slab slots many times): every ID must be unique!
         let mut seen = HashSet::new();
@@ -2464,5 +2520,223 @@ fn task_id_monotonic_stable_across_yield_and_never_reused_across_slab_recycling(
     let result = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
     assert!(!worker.has_exception());
     assert_eq!(result.as_int(), Some(1501));
+    sched.shutdown_background_workers(&mut worker);
+}
+
+#[test]
+fn standalone_worker_promoted_channel_remembers_nursery_refs_across_minor_gc() {
+    // Regression test: a standalone OSWorker (no attached Scheduler) creates a Channel,
+    // promotes it to Old-Gen, sends a fresh Nursery string into it, runs Minor GCs, and
+    // receives the intact string at its updated address.
+    let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let mut worker = OSWorker::new_standalone(1, StackMaps::empty(), ptr::null());
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    let (ty_h, ty_p) = value_to_parts(Value::NULL);
+    let mut ch = Value::NULL;
+    unsafe { baml_rt_channel_new(w_ptr, cls_raw, 4, ty_h, ty_p, &raw mut ch) };
+    worker.set_global(0, ch);
+
+    // Promote the Channel wrapper itself to Old-Gen (2 Minor GCs).
+    worker.collect(0);
+    worker.collect(0);
+    let ch_old = worker.get_global(0);
+    let ch_addr = ch_old.as_ptr().expect("channel ptr").addr().as_ptr() as usize;
+    assert!(
+        !worker.heap().in_nursery(ch_addr),
+        "expected channel wrapper to be promoted to Old-Gen"
+    );
+
+    // Allocate a fresh Nursery string and send it via fast path (only reference is in `ch`).
+    let payload = "standalone-worker-old-channel-nursery-string-survives-minor-gc";
+    let s = worker.alloc_string_val(payload);
+    let ch_live = worker.get_global(0);
+    let (ch_h, ch_p) = value_to_parts(ch_live);
+    let (s_h, s_p) = value_to_parts(s);
+    assert_eq!(
+        unsafe { baml_rt_channel_try_send_fast(w_ptr, ch_h, ch_p, s_h, s_p) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+
+    // Run 2 Minor GCs so the Nursery string moves in `to_space` and then promotes to Old-Gen.
+    worker.collect(0);
+    worker.collect(0);
+
+    let ch_live = worker.get_global(0);
+    let (ch_h, ch_p) = value_to_parts(ch_live);
+    let mut got = Value::NULL;
+    assert_eq!(
+        unsafe { baml_rt_channel_try_recv_fast(w_ptr, ch_h, ch_p, &raw mut got) },
+        i64::from(CHANNEL_WAIT_OK)
+    );
+    assert_eq!(unsafe { bex2_heap::read_string_str(got) }, Some(payload));
+}
+
+#[test]
+fn direct_invocation_task_id_is_stable_and_unique_across_invocations_and_schedulers() {
+    let cls_box = TestClassBox::new("TaskId", 0, ClassKind::RUST);
+    let cls_raw = cls_box.ptr.as_ptr().cast_const();
+    let rt = Runtime::new(2, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let w_ptr = ptr::from_mut::<OSWorker>(worker.as_mut());
+
+    // 1. Direct invocation (current_task == null, even with a scheduler attached, matching
+    //    Windows x86-64 CLI entry): repeated `TaskId.current()` calls return equal IDs.
+    let sched1 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    let mark = worker.root_mark();
+    let mut a = Value::NULL;
+    let mut b = Value::NULL;
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut a) };
+    let ra = worker.push_root(a);
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut b) };
+    let rb = worker.push_root(b);
+    let (ah, ap) = value_to_parts(worker.get_root(ra));
+    let (bh, bp) = value_to_parts(worker.get_root(rb));
+    assert_eq!(unsafe { baml_rt_task_id_eq(ah, ap, bh, bp) }, 1);
+    let id_first = extract_rust_handle_arc::<TaskIdInner>(worker.get_root(ra))
+        .expect("TaskIdInner")
+        .0;
+
+    // 2. Starting a new direct invocation resets the worker's direct_task_id and mints a fresh one.
+    let prev = worker.replace_direct_task_id(0);
+    assert_eq!(prev, id_first);
+    let mut c = Value::NULL;
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut c) };
+    let rc = worker.push_root(c);
+    let id_second = extract_rust_handle_arc::<TaskIdInner>(worker.get_root(rc))
+        .expect("TaskIdInner")
+        .0;
+    assert!(id_second > id_first);
+    worker.pop_roots_to(mark);
+    sched1.shutdown_background_workers(&mut worker);
+    drop(sched1);
+
+    // 3. Replacing the scheduler on the same `Runtime` preserves monotonicity.
+    let sched2 = Scheduler::with_worker_count(Arc::clone(&rt), 1);
+    worker.replace_direct_task_id(0);
+    let mut d = Value::NULL;
+    unsafe { baml_rt_task_id_current(w_ptr, cls_raw, &raw mut d) };
+    let id_third = extract_rust_handle_arc::<TaskIdInner>(d)
+        .expect("TaskIdInner")
+        .0;
+    assert!(id_third > id_second);
+    sched2.shutdown_background_workers(&mut worker);
+}
+
+#[test]
+#[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
+fn channel_deadlines_at_commit_closed_finality_and_middle_waiter_fifo() {
+    static CH_CLS_ADDR: AtomicUsize = AtomicUsize::new(0);
+    static NEXT_ITEM: AtomicI64 = AtomicI64::new(0);
+
+    unsafe extern "C" fn sender_with_item(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let item = Value::int(NEXT_ITEM.load(Ordering::Acquire));
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st) = unsafe { helper_channel_send(worker, ch, item, 0) };
+        worker = w;
+        if unsafe { (&*worker).has_exception() } {
+            unsafe { (&mut *worker).clear_exception() };
+            unsafe { *out = Value::int(-1) };
+            return worker;
+        }
+        unsafe { *out = Value::int(i64::from(st)) };
+        worker
+    }
+
+    unsafe extern "C" fn root_body(
+        mut worker: *mut OSWorker,
+        _args: *const Value,
+        _arg_count: usize,
+        out: *mut Value,
+    ) -> *mut OSWorker {
+        let cls_raw = CH_CLS_ADDR.load(Ordering::Acquire) as *const u8;
+        let (ty_h, ty_p) = value_to_parts(Value::NULL);
+
+        // 1. Middle-waiter O(1) unlink preserves FIFO order of front and back waiters.
+        let mut ch = Value::NULL;
+        unsafe { baml_rt_channel_new(worker, cls_raw, 1, ty_h, ty_p, &raw mut ch) };
+        unsafe { (&mut *worker).set_global(0, ch) };
+        // Fill capacity-1 buffer with 100.
+        let (w, st) = unsafe { helper_channel_send(worker, ch, Value::int(100), 0) };
+        worker = w;
+        assert_eq!(st, CHANNEL_WAIT_OK);
+
+        // Spawn 3 senders [1, 2, 3] sequentially, waiting for each to enroll in `send_waiters`
+        // so queue order is deterministically [1, 2, 3].
+        let ch_arc = extract_rust_handle_arc::<ChannelInner>(unsafe { (&*worker).get_global(0) })
+            .expect("ChannelInner");
+        for (idx, val) in [(1usize, 1i64), (2, 2), (3, 3)] {
+            NEXT_ITEM.store(val, Ordering::Release);
+            let clo = alloc_rust_task_closure(unsafe { &mut *worker }, sender_with_item, &[]);
+            let (w, fut) = unsafe { task_spawn_simple(worker, clo) };
+            worker = w;
+            unsafe { (&mut *worker).set_global(idx, fut) };
+            let dl = Instant::now() + Duration::from_secs(2);
+            while ch_arc.send_waiter_count() < idx {
+                assert!(Instant::now() < dl, "sender {idx} failed to park");
+                worker = unsafe { task_yield(worker) };
+            }
+        }
+
+        // Cancel middle waiter (2) and await its cancellation.
+        let f2 = unsafe { (&*worker).get_global(2) };
+        let (fh2, fp2) = value_to_parts(f2);
+        let _ = unsafe { baml_rt_future_cancel(worker, fh2, fp2) };
+        let f2 = unsafe { (&*worker).get_global(2) };
+        let (w, _) = unsafe { task_await_future(worker, f2, false) };
+        worker = w;
+        if unsafe { (&*worker).has_exception() } {
+            unsafe { (&mut *worker).clear_exception() };
+        }
+        assert_eq!(ch_arc.send_waiter_count(), 2);
+
+        // Receive remaining items: must be [100, 1, 3] in strict FIFO order!
+        let mut got = Vec::new();
+        for _ in 0..3 {
+            let ch = unsafe { (&*worker).get_global(0) };
+            let (w, st, v) = unsafe { helper_channel_recv(worker, ch, 0) };
+            worker = w;
+            assert_eq!(st, CHANNEL_WAIT_OK);
+            got.push(v.as_int().unwrap());
+        }
+        assert_eq!(got, vec![100, 1, 3]);
+
+        for idx in [1usize, 3] {
+            let f = unsafe { (&*worker).get_global(idx) };
+            let (w, r) = unsafe { task_await_future(worker, f, false) };
+            worker = w;
+            assert_eq!(r.as_int(), Some(i64::from(CHANNEL_WAIT_OK)));
+        }
+
+        // 2. Closed + drained channel stays terminal.
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (ch_h, ch_p) = value_to_parts(ch);
+        unsafe { baml_rt_channel_close(worker, ch_h, ch_p) };
+        let (w, st_a, _) = unsafe { helper_channel_recv(worker, ch, 0) };
+        worker = w;
+        assert_eq!(st_a, CHANNEL_WAIT_CLOSED);
+        let ch = unsafe { (&*worker).get_global(0) };
+        let (w, st_b, _) = unsafe { helper_channel_recv(worker, ch, 0) };
+        worker = w;
+        assert_eq!(st_b, CHANNEL_WAIT_CLOSED);
+
+        unsafe { *out = Value::int(500) };
+        worker
+    }
+
+    let cls_box = TestClassBox::new("Channel", 0, ClassKind::RUST);
+    CH_CLS_ADDR.store(cls_box.ptr.as_ptr() as usize, Ordering::Release);
+    let rt = Runtime::new(4, StackMaps::empty(), ptr::null());
+    let mut worker = OSWorker::new(Arc::clone(&rt));
+    let sched = Scheduler::with_worker_count(Arc::clone(&rt), 4);
+    let result = unsafe { sched.run_rust_root_task(&mut worker, root_body, ptr::null(), 0) };
+    assert!(!worker.has_exception());
+    assert_eq!(result.as_int(), Some(500));
     sched.shutdown_background_workers(&mut worker);
 }

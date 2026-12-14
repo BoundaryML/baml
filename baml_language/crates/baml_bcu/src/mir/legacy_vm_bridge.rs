@@ -85,7 +85,6 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
             InPlaceMutAllocHeapOp::SemaphoreAdmit => {
                 (BuiltinKind::Vm, "baml.sync.Semaphore._admit")
             }
-            InPlaceMutAllocHeapOp::ChannelTryRecv => return None,
         },
     })
 }
@@ -95,6 +94,7 @@ pub const fn inline_op_legacy_vm_builtin(op: InlineHeapOp) -> Option<(BuiltinKin
 pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &'static str)> {
     Some(match op {
         CallHeapOp::Fallible(sub) => match sub {
+            FallibleHeapOp::ChannelTryRecv => return None,
             FallibleHeapOp::StringFromUtf8 => (BuiltinKind::Vm, "baml.String.from_utf8"),
             FallibleHeapOp::ArrayInsert => (BuiltinKind::Vm, "baml.Array.insert"),
             FallibleHeapOp::ArraySplice => (BuiltinKind::Vm, "baml.Array.splice"),
@@ -142,7 +142,9 @@ pub const fn call_op_legacy_vm_builtin(op: CallHeapOp) -> Option<(BuiltinKind, &
             SuspendHeapOp::AwaitAny => (BuiltinKind::Vm, "baml.future.__await_any"),
             SuspendHeapOp::SyncWait => (BuiltinKind::Io, "baml.sync._wait"),
             SuspendHeapOp::SyncWaitPermit => (BuiltinKind::Io, "baml.sync._wait_permit"),
-            SuspendHeapOp::ChannelSend | SuspendHeapOp::ChannelRecv => return None,
+            SuspendHeapOp::ChannelSend
+            | SuspendHeapOp::ChannelRecv
+            | SuspendHeapOp::ChannelRecvTimeout => return None,
             SuspendHeapOp::SysSleep => (BuiltinKind::Io, "baml.sys._sleep"),
             SuspendHeapOp::SysCollectGarbage => (BuiltinKind::Io, "baml.sys.collect_garbage"),
             SuspendHeapOp::CallHostValue => (BuiltinKind::Io, "baml.host._call_host_value"),

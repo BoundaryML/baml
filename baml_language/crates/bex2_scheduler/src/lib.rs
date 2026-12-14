@@ -97,11 +97,11 @@ pub use switch::{
     baml_rt_task_boot_trampoline, baml_rt_yield, enter_task, return_to_scheduler,
 };
 pub use sync::{
-    AtomicLockTable, AtomicWaitTicket, BeginRecvResult, BeginSendResult, CANCEL_INLINE_MAX,
-    CANCEL_SHARD_COUNT, CancelNode, CancelTokenInner, ChannelInner, ChannelWaitStatus,
-    ChannelWaiter, FinishCancelOutcome, PaddedChildShard, PermitDropGuard, PermitHandle,
-    PermitHold, SemaphoreCoordinator, SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome,
-    WaiterPollResult, extract_atomic_key_ids, instance_identity_id, snapshot_array_len_and_storage,
+    AtomicLockTable, AtomicWaitTicket, CANCEL_INLINE_MAX, CANCEL_SHARD_COUNT, CancelNode,
+    CancelTokenInner, ChannelInner, ChannelWaitStatus, ChannelWaiter, FinishCancelOutcome,
+    PaddedChildShard, PermitDropGuard, PermitHandle, PermitHold, SemaphoreCoordinator,
+    SemaphoreInner, TaskIdInner, TryRecvOutcome, TrySendOutcome, extract_atomic_key_ids,
+    instance_identity_id, snapshot_array_len_and_storage,
 };
 pub use task::{
     ActiveWait, BexTask, BexTaskHandle, BexTaskRef, BexTaskSlab, CHANNEL_WAIT_CLOSED,
@@ -860,24 +860,38 @@ pub unsafe extern "C" fn baml_rt_channel_try_send_fast(
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
     let val = value_from_parts(val_hdr, val_pay);
-    match ch.try_send(val) {
+    let mut skipped_wakes = Vec::new();
+    match ch.try_send(val, &mut skipped_wakes) {
         TrySendOutcome::Sent {
             wake,
             stored_in_channel,
         } => {
-            if (stored_in_channel && val.is_object()) || wake.is_some() {
+            if stored_in_channel && val.is_object() {
+                // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
+                unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, val) };
+            }
+            if wake.is_some() || !skipped_wakes.is_empty() {
                 if let Some(sched) = Scheduler::from_worker(w) {
-                    if stored_in_channel && val.is_object() {
-                        sched.mark_channel_dirty_if_nursery(ch, val);
-                    }
                     if let Some((wt, wg)) = wake {
+                        sched.wake_task(wt, wg);
+                    }
+                    for (wt, wg) in skipped_wakes {
                         sched.wake_task(wt, wg);
                     }
                 }
             }
             i64::from(CHANNEL_WAIT_OK)
         }
-        TrySendOutcome::Full => i64::from(CHANNEL_WAIT_TIMED_OUT),
+        TrySendOutcome::Full => {
+            if !skipped_wakes.is_empty()
+                && let Some(sched) = Scheduler::from_worker(w)
+            {
+                for (wt, wg) in skipped_wakes {
+                    sched.wake_task(wt, wg);
+                }
+            }
+            i64::from(CHANNEL_WAIT_TIMED_OUT)
+        }
         TrySendOutcome::Closed => i64::from(CHANNEL_WAIT_CLOSED),
     }
 }
@@ -898,28 +912,41 @@ pub unsafe extern "C" fn baml_rt_channel_try_recv_fast(
         }
         return i64::from(CHANNEL_WAIT_CLOSED);
     };
-    let (status, val) = match ch.try_recv() {
+    let mut skipped_wakes = Vec::new();
+    let (status, val) = match ch.try_recv(&mut skipped_wakes) {
         TryRecvOutcome::Received {
             value,
             wake,
             refilled_val,
         } => {
-            let needs_dirty = refilled_val.is_some_and(Value::is_object);
-            if (needs_dirty || wake.is_some())
+            if let Some(rv) = refilled_val
+                && rv.is_object()
+            {
+                // SAFETY: `ch` was borrowed from a live `Arc<ChannelInner>` via `borrow_channel`.
+                unsafe { w.heap().mark_traced_payload_ref_dirty_if_nursery(ch, rv) };
+            }
+            if (wake.is_some() || !skipped_wakes.is_empty())
                 && let Some(sched) = Scheduler::from_worker(w)
             {
-                if let Some(rv) = refilled_val
-                    && rv.is_object()
-                {
-                    sched.mark_channel_dirty_if_nursery(ch, rv);
-                }
                 if let Some((wt, wg)) = wake {
+                    sched.wake_task(wt, wg);
+                }
+                for (wt, wg) in skipped_wakes {
                     sched.wake_task(wt, wg);
                 }
             }
             (CHANNEL_WAIT_OK, value)
         }
-        TryRecvOutcome::Empty => (CHANNEL_WAIT_TIMED_OUT, Value::NULL),
+        TryRecvOutcome::Empty => {
+            if !skipped_wakes.is_empty()
+                && let Some(sched) = Scheduler::from_worker(w)
+            {
+                for (wt, wg) in skipped_wakes {
+                    sched.wake_task(wt, wg);
+                }
+            }
+            (CHANNEL_WAIT_TIMED_OUT, Value::NULL)
+        }
         TryRecvOutcome::Closed => (CHANNEL_WAIT_CLOSED, Value::NULL),
     };
     if !out.is_null() {
@@ -1005,6 +1032,66 @@ pub unsafe extern "C" fn baml_rt_channel_last_status(worker: *mut OSWorker) -> i
     status as i64
 }
 
+/// Cold error-raising helper for `channel_try_recv`, `channel_recv`, and
+/// `channel_recv_timeout`. Raises a typed `ChannelClosed`, `ChannelEmpty`, or
+/// `baml.errors.Timeout` exception without ever multiplexing status into the
+/// payload type `T`.
+#[cfg_attr(feature = "c_abi", unsafe(no_mangle))]
+pub unsafe extern "C" fn baml_rt_channel_throw_recv_err(
+    worker: *mut OSWorker,
+    status: i64,
+    closed_cls: *const u8,
+    err_cls: *const u8,
+    duration_hdr: usize,
+    duration_pay: usize,
+) {
+    let w = unsafe { &mut *worker };
+    let duration = value_from_parts(duration_hdr, duration_pay);
+    let mark = w.root_mark();
+    if status == i64::from(CHANNEL_WAIT_CLOSED) || err_cls.is_null() {
+        let Some(cls) = raw_class_ptr(closed_cls) else {
+            w.pop_roots_to(mark);
+            w.throw_panic(bex2_abi::RtPanic::Unreachable(
+                "missing baml.sync.ChannelClosed class metadata",
+            ));
+            return;
+        };
+        let msg = w.alloc_string_val("channel is closed");
+        let exc = w.alloc_instance_with_fields(cls, &[msg]);
+        w.pop_roots_to(mark);
+        w.raise_exception(exc);
+    } else if duration.is_null() {
+        let Some(cls) = raw_class_ptr(err_cls) else {
+            w.pop_roots_to(mark);
+            w.throw_panic(bex2_abi::RtPanic::Unreachable(
+                "missing baml.sync.ChannelEmpty class metadata",
+            ));
+            return;
+        };
+        let msg = w.alloc_string_val("channel is empty");
+        let exc = w.alloc_instance_with_fields(cls, &[msg]);
+        w.pop_roots_to(mark);
+        w.raise_exception(exc);
+    } else {
+        let Some(cls) = raw_class_ptr(err_cls) else {
+            w.pop_roots_to(mark);
+            w.throw_panic(bex2_abi::RtPanic::Unreachable(
+                "missing baml.errors.Timeout class metadata",
+            ));
+            return;
+        };
+        let r_dur = w.push_root(duration);
+        let msg = w.alloc_string_val("channel recv timed out");
+        let r_msg = w.push_root(msg);
+        let tt = w.alloc_string_val("channel_recv");
+        let msg_live = w.get_root(r_msg);
+        let dur_live = w.get_root(r_dur);
+        let exc = w.alloc_instance_with_fields(cls, &[msg_live, dur_live, tt]);
+        w.pop_roots_to(mark);
+        w.raise_exception(exc);
+    }
+}
+
 // ── baml.spawn.TaskId methods ───────────────────────────────────────────────
 
 /// `TaskId.current() -> TaskId throws never` (lazy monotonic `u64`, cloneable for `deep_copy`).
@@ -1016,11 +1103,13 @@ pub unsafe extern "C" fn baml_rt_task_id_current(
 ) {
     let w = unsafe { &mut *worker };
     let task_ptr = w.ext.current_task.cast::<BexTask>();
-    let id = if let Some(sched) = Scheduler::from_worker(w) {
+    let id = if !task_ptr.is_null()
+        && let Some(sched) = Scheduler::from_worker(w)
+    {
         // SAFETY: `task_ptr` is the currently executing `BexTask` on `worker`.
         unsafe { sched.current_task_id(task_ptr) }
     } else {
-        1
+        w.direct_task_id()
     };
     let inst = w.alloc_rust_handle_cloneable(raw_class_ptr(task_id_cls), TaskIdInner(id));
     if !out.is_null() {

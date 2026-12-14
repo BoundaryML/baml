@@ -7,7 +7,7 @@
 //! via `ClassKind::PANIC`) and a non-null `baml.errors.Context`.
 
 use baml_type::RealizedTy;
-use bex2_heap_types::{Object, ObjectLayout, TypeHead, Value};
+use bex2_heap_types::{ClassObject, Object, ObjectLayout, ThinPtr, TypeHead, Value};
 
 use crate::{
     abi::{instance_slots_ptr, value_as_raw_ptr, value_layout},
@@ -113,10 +113,13 @@ unsafe fn read_instance_field(val: Value, field_idx: usize) -> Option<Value> {
 }
 
 impl OSWorker {
-    /// Allocates a [`WellKnownClass`] instance and writes `fields` into its slots
-    /// with full GC rooting and write barriers.
-    fn alloc_well_known_with_fields(&mut self, kind: WellKnownClass, fields: &[Value]) -> Value {
-        let cls = self.runtime().resolve_or_synth_well_known(kind);
+    /// Allocates an instance of `cls` and writes `fields` into its slots with
+    /// full GC rooting and write barriers.
+    pub fn alloc_instance_with_fields(
+        &mut self,
+        cls: ThinPtr<ClassObject>,
+        fields: &[Value],
+    ) -> Value {
         let mark = self.root_mark();
         let mut rooted = [0usize; 3];
         debug_assert!(fields.len() <= rooted.len());
@@ -139,6 +142,13 @@ impl OSWorker {
         }
         self.pop_roots_to(mark);
         inst
+    }
+
+    /// Allocates a [`WellKnownClass`] instance and writes `fields` into its slots
+    /// with full GC rooting and write barriers.
+    fn alloc_well_known_with_fields(&mut self, kind: WellKnownClass, fields: &[Value]) -> Value {
+        let cls = self.runtime().resolve_or_synth_well_known(kind);
+        self.alloc_instance_with_fields(cls, fields)
     }
 
     /// Allocates string (or null) field values and constructs a [`WellKnownClass`] instance.

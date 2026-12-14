@@ -122,7 +122,6 @@ macro_rules! heap_op_table {
                 ArrayPush = array_push(arr, item) escape STORES_ARG1 => [array_push(M, V(0), V(1))];
                 SyncEnter = sync_enter(key) => [sync_enter(M, V(0))];
                 SemaphoreAdmit = semaphore_admit(sem) => [semaphore_admit(M, Class(Permit), V(0))];
-                ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
             }
         }
         /// Fallible or suspending heap operation required to live in [`super::Terminator::HeapCall`].
@@ -131,6 +130,7 @@ macro_rules! heap_op_table {
             ///
             /// Never suspends on the scheduler. Always lives in [`super::Terminator::HeapCall`].
             Fallible(FallibleHeapOp) {
+                ChannelTryRecv = channel_try_recv(ch) => [channel_try_recv];
                 StringFromUtf8 = string_from_utf8(bytes) => [string_from_utf8(M, V(0))];
                 ArrayInsert = array_insert(arr, item, idx) escape STORES_ARG1 => [array_insert(M, V(0), V(1), I(2))];
                 ArraySplice = array_splice(arr, start, count, replace) => [array_splice(M, V(0), I(1), I(2), V(3))];
@@ -170,7 +170,8 @@ macro_rules! heap_op_table {
                 SyncWait = sync_wait(ticket) => [sync_atomic_wait(V(0), Shielded)];
                 SyncWaitPermit = sync_wait_permit(permit) => [semaphore_wait_permit(V(0), Shielded)];
                 ChannelSend = channel_send(ch, val, timeout_ns) => [channel_send];
-                ChannelRecv = channel_recv(ch, timeout_ns) => [channel_recv];
+                ChannelRecv = channel_recv(ch) => [channel_recv];
+                ChannelRecvTimeout = channel_recv_timeout(ch, timeout_ns, duration) => [channel_recv_timeout];
                 SysSleep = sys_sleep(ms) => [sleep(V(0), Shielded)];
                 SysCollectGarbage = sys_collect_garbage() => [collect_garbage(Shielded)];
                 CallHostValue = call_host_value(handle, args) => [unimplemented];

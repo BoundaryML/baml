@@ -11,7 +11,7 @@ use std::{
     num::NonZeroU64,
     ptr::NonNull,
     sync::{
-        Mutex,
+        Arc, Mutex, Weak,
         atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
 };
@@ -20,8 +20,8 @@ use baml_type::RealizedTy;
 use bex2_heap_types::{
     ArrayObject, ArrayStorageObject, FutureObject, InstanceObject, MapEntriesObject,
     MapIndexObject, MapObject, Object, ObjectLayout, PackageArena, PackageObject,
-    RustInstanceObject, SharedValue, ThinArc, ThinPtr, TupleSlot, TypeHead, TypeObject, Value,
-    atomic_store_u128_pub,
+    RustInstanceObject, SharedValue, ThinArc, ThinPtr, TraceRustPayload, TupleSlot, TypeHead,
+    TypeObject, Value, atomic_store_u128_pub,
 };
 
 use crate::{
@@ -390,6 +390,12 @@ pub struct Heap {
     type_interner: Mutex<TypeInterner>,
     /// Registered `PackageArena`s (for GC root tracing and teardown release).
     pub(crate) arenas: Mutex<Vec<RegisteredArena>>,
+    /// Remembered set of `TraceRustPayload` instances that may hold Nursery `Value`
+    /// references after their owning `RustInstanceObject` promotes to Old-Gen.
+    /// Scanned during Minor GC (even on standalone workers without a scheduler)
+    /// and cleared on Major GC so unreachable payloads are reclaimed without
+    /// floating garbage.
+    pub(crate) dirty_traced_payloads: Mutex<Vec<Weak<dyn TraceRustPayload>>>,
     /// Permanently-live singleton objects (`EMPTY_ARRAY_STORAGE`, `EMPTY_MAP_ENTRIES`, `UNKNOWN_TYPE`).
     sentinels: Sentinels,
     /// Total completed STW GC cycles (minor + major).
@@ -481,6 +487,7 @@ impl Heap {
             external_bytes_live: AtomicUsize::new(0),
             type_interner: Mutex::new(TypeInterner::new()),
             arenas: Mutex::new(Vec::new()),
+            dirty_traced_payloads: Mutex::new(Vec::new()),
             sentinels: Sentinels::new(),
             collections: AtomicU64::new(0),
             minor_collections: AtomicU64::new(0),
@@ -1148,6 +1155,69 @@ impl Heap {
             }
         }
         self.finalizer_queue.enqueued_epoch()
+    }
+
+    /// Records an `Arc<T>` [`TraceRustPayload`] in this heap's Minor-GC remembered
+    /// set whenever `val` points into the Nursery. Lock-free fast path once dirty
+    /// (zero refcount or mutex traffic unless transitioning `0 -> 2`).
+    #[inline]
+    pub fn mark_traced_arc_dirty_if_nursery<T: TraceRustPayload>(
+        &self,
+        payload: &Arc<T>,
+        val: Value,
+    ) {
+        if let Some(obj) = val.as_ptr()
+            && self.in_nursery(obj.addr().as_ptr() as usize)
+            && payload
+                .gc_nursery_dirty()
+                .swap(NURSERY_PROMOTION_MINOR_CYCLES, Ordering::AcqRel)
+                == 0
+        {
+            self.register_dirty_traced_arc(payload);
+        }
+    }
+
+    /// Zero-refcount fast-path variant of [`Self::mark_traced_arc_dirty_if_nursery`]
+    /// for callers holding a borrowed `&T` extracted from a live `RustInstanceObject`.
+    ///
+    /// # Safety
+    /// `payload` must point to an allocation owned by a live `Arc<T>` (created via
+    /// `Arc::into_raw` / `alloc_rust_arc_traced`) that remains alive for the
+    /// duration of this call.
+    #[inline]
+    pub unsafe fn mark_traced_payload_ref_dirty_if_nursery<T: TraceRustPayload>(
+        &self,
+        payload: &T,
+        val: Value,
+    ) {
+        if let Some(obj) = val.as_ptr()
+            && self.in_nursery(obj.addr().as_ptr() as usize)
+            && payload
+                .gc_nursery_dirty()
+                .swap(NURSERY_PROMOTION_MINOR_CYCLES, Ordering::AcqRel)
+                == 0
+        {
+            // SAFETY: Caller guarantees `payload` lives inside a live `Arc<T>`.
+            unsafe { self.register_dirty_traced_ref(payload) };
+        }
+    }
+
+    #[cold]
+    fn register_dirty_traced_arc<T: TraceRustPayload>(&self, payload: &Arc<T>) {
+        let weak: Weak<dyn TraceRustPayload> =
+            Arc::downgrade(payload) as Weak<dyn TraceRustPayload>;
+        self.dirty_traced_payloads.lock().unwrap().push(weak);
+    }
+
+    #[cold]
+    unsafe fn register_dirty_traced_ref<T: TraceRustPayload>(&self, payload: &T) {
+        let raw: *const T = payload;
+        // SAFETY: Caller guarantees `raw` came from `Arc::<T>::into_raw` and stays live.
+        let arc: Arc<T> = unsafe {
+            Arc::increment_strong_count(raw);
+            Arc::from_raw(raw)
+        };
+        self.register_dirty_traced_arc(&arc);
     }
 
     /// Updates cached Nursery space bounds and bump cursor during Stop-The-World GC.

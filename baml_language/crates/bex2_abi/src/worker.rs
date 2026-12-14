@@ -10,7 +10,7 @@ use std::{
     ptr::{self, NonNull},
     sync::{
         Arc, Mutex, OnceLock, PoisonError, RwLock,
-        atomic::{AtomicBool, AtomicPtr, Ordering},
+        atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering},
     },
 };
 
@@ -233,6 +233,9 @@ pub struct Runtime {
     /// Optional per-runtime CLI `argv` override configured by embedders or
     /// `cli_entry`; falls back to `std::env::args()` when `None`.
     argv: RwLock<Option<Vec<String>>>,
+    /// Monotonic `baml.spawn.TaskId` allocator scoped to this [`Runtime`] so IDs
+    /// remain unique across slab recycling and scheduler replacement.
+    next_task_id: AtomicU64,
 }
 
 #[inline]
@@ -305,6 +308,7 @@ impl Runtime {
             anonymous_rust_class,
             synthetic_closure_fns: Mutex::new(HashMap::new()),
             argv: RwLock::new(None),
+            next_task_id: AtomicU64::new(1),
         });
 
         let rt_ptr = Arc::as_ptr(&rt).cast::<c_void>();
@@ -350,6 +354,13 @@ impl Runtime {
         } else {
             std::env::args().collect()
         }
+    }
+
+    /// Allocates the next unique, non-zero, monotonically increasing `TaskId`
+    /// for this [`Runtime`].
+    #[inline]
+    pub fn alloc_task_id(&self) -> u64 {
+        self.next_task_id.fetch_add(1, Ordering::Relaxed)
     }
 
     /// Returns `(globals_ptr, globals_len)` for caching in [`WorkerRuntimeHeader`].
@@ -570,6 +581,10 @@ pub struct WorkerRuntimeHeader {
     /// loads every argument before it can allocate, suspend, or make another call. Living
     /// outside the GC heap, it may hold `Value::OMITTED`.
     pub call_args: Vec<Value>,
+    /// Lazily assigned monotonic `TaskId` (`0` = unassigned) for direct invocations
+    /// running without a `BexTask` (e.g., Windows x86-64 CLI entry or standalone
+    /// worker tests). Scoped to one direct invocation and reset on entry/exit.
+    pub direct_task_id: u64,
 }
 
 unsafe impl Send for WorkerRuntimeHeader {}
@@ -700,6 +715,7 @@ impl OSWorker {
             runtime,
             active_async_op: ptr::null_mut(),
             call_args: Vec::new(),
+            direct_task_id: 0,
         };
         let mut mutator = Mutator::with_ext(heap, safepoint, ext);
         mutator.ext.worker_id = mutator.mutator_id();
@@ -738,6 +754,23 @@ impl OSWorker {
     #[inline]
     pub fn runtime(&self) -> &Arc<Runtime> {
         &self.ext.runtime
+    }
+
+    /// Returns a stable monotonic `TaskId` for the current direct (non-`BexTask`)
+    /// invocation on this worker, lazily allocating one from [`Runtime::alloc_task_id`].
+    #[inline]
+    pub fn direct_task_id(&mut self) -> u64 {
+        if self.ext.direct_task_id == 0 {
+            self.ext.direct_task_id = self.ext.runtime.alloc_task_id();
+        }
+        self.ext.direct_task_id
+    }
+
+    /// Replaces this worker's direct-invocation `TaskId` (returning the previous
+    /// value so nested direct invocations can save and restore cleanly).
+    #[inline]
+    pub fn replace_direct_task_id(&mut self, id: u64) -> u64 {
+        std::mem::replace(&mut self.ext.direct_task_id, id)
     }
 
     /// Updates the active task's stack-overflow limit without clobbering STW poison.

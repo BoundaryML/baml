@@ -530,3 +530,45 @@ test "channel survives GC, shares handle on deep_copy, and preserves reified T" 
         "heap-box-alpha-long-payload:1|heap-box-beta-long-payload:2|rendezvous-heap-box-gamma-payload:3|true/false/true",
     )
 }
+
+function channel_error_and_done_payload_types() -> string {
+    // Regression: Channel<ChannelClosed>, Channel<ChannelEmpty>, and Channel<Done>
+    // must deliver those values intact without misclassifying them as errors or Done.
+    let ch_closed: baml.sync.Channel<baml.sync.ChannelClosed> = baml.sync.Channel.bounded(3);
+    ch_closed.send(baml.sync.ChannelClosed {
+        message: "payload-a",
+    });
+    ch_closed.send(baml.sync.ChannelClosed {
+        message: "payload-b",
+    });
+    ch_closed.send(baml.sync.ChannelClosed {
+        message: "payload-c",
+    });
+    ch_closed.close();
+
+    let a = ch_closed.try_recv().message;
+    let b = ch_closed.recv_timeout(baml.time.Duration.from_milliseconds(10)).message;
+    let iter_msgs = "";
+    for (let item in ch_closed) {
+        iter_msgs = `${iter_msgs}${item.message}`;
+    }
+
+    let ch_empty: baml.sync.Channel<baml.sync.ChannelEmpty> = baml.sync.Channel.bounded(1);
+    ch_empty.send(baml.sync.ChannelEmpty {
+        message: "not-actually-empty",
+    });
+    let e = ch_empty.try_recv().message;
+
+    let ch_done: baml.sync.Channel<baml.iter.Done> = baml.sync.Channel.bounded(1);
+    ch_done.send(baml.iter.Done {});
+    let _d = ch_done.recv();
+
+    `${a}/${b}/${iter_msgs}/${e}`
+}
+
+test "channel delivers ChannelClosed, ChannelEmpty, and Done payloads intact" {
+    assert.equal(
+        channel_error_and_done_payload_types(),
+        "payload-a/payload-b/payload-c/not-actually-empty",
+    )
+}

@@ -717,8 +717,7 @@ pub mod spawn {
 }
 pub mod sync {
     pub use ::std_common_bindings::sync::{
-        _RecvClosed, _RecvEmpty, Channel, ChannelClosed, ChannelEmpty, ChannelFull, Permit,
-        Semaphore, Ticket,
+        Channel, ChannelClosed, ChannelEmpty, ChannelFull, Permit, Semaphore, Ticket,
     };
 }
 pub mod sys {

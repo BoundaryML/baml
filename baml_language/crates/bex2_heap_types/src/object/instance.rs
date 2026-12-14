@@ -5,7 +5,7 @@ use std::{
     ptr,
     sync::{
         Arc,
-        atomic::{AtomicU32, AtomicU64},
+        atomic::{AtomicU8, AtomicU32, AtomicU64},
     },
 };
 
@@ -179,6 +179,12 @@ impl<T: Clone + Send + Sync + 'static> ArcPayloadCloneableVTableStorage<T> {
 
 /// Trait implemented by `Arc<T>` payloads stored inside [`RustInstanceObject`]
 /// that own GC-managed [`crate::Value`] slots and must participate in STW GC.
+///
+/// Whenever mutator code stores a Nursery [`crate::Value`] into a promoted
+/// payload (even on a standalone worker without a scheduler), it must call
+/// `Heap::mark_traced_arc_dirty_if_nursery` or
+/// `Heap::mark_traced_payload_ref_dirty_if_nursery` so Minor GC traces the
+/// payload until the stored reference promotes to Old-Gen.
 pub trait TraceRustPayload: Send + Sync + 'static {
     /// Visits every GC-managed [`crate::Value`] slot owned by `self` during STW GC.
     ///
@@ -186,6 +192,10 @@ pub trait TraceRustPayload: Send + Sync + 'static {
     /// Called exclusively during Stop-The-World GC while all mutators are paused.
     #[expect(unsafe_code)]
     unsafe fn visit_roots(&self, visitor: &mut dyn RootVisitor);
+
+    /// Generational Minor-GC dirty countdown (`0` = clean, `1` = scanned once,
+    /// `2` = freshly stored Nursery reference).
+    fn gc_nursery_dirty(&self) -> &AtomicU8;
 }
 
 struct ArcPayloadTracedVTableStorage<T>(PhantomData<T>);
