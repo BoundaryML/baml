@@ -725,6 +725,15 @@ fn convert_tir_leaf(
             cg::Ty::EnumVariant(name_from_qtn(db, viewer, qtn), variant.clone())
         }
         TirTy::TypeAlias(qtn) => cg::Ty::TypeAlias(name_from_qtn(db, viewer, qtn)),
+        TirTy::GenericTypeAlias(qtn, args) => {
+            if let Some(expanded) =
+                baml_compiler2_hir_ty::facts::uncached_generic_alias_def(db, qtn, args)
+            {
+                convert(&expanded)
+            } else {
+                cg::Ty::Unknown
+            }
+        }
         TirTy::List(inner) => cg::Ty::List(Box::new(convert(inner))),
         TirTy::Map {
             key: k, value: v, ..

@@ -193,6 +193,7 @@ enum Node {
     Enum(NameId),
     EnumVariant(NameId, StrId),
     Class(NameId, Vec<StateId>),
+    OpaqueGenericAlias(NameId, Vec<StateId>),
     Interface(NameId, Vec<StateId>, Vec<(StrId, StateId)>),
     List(StateId),
     Map(StateId, StateId),
@@ -354,7 +355,7 @@ impl<'a, H: Head> Automaton<'a, H> {
 fn children(node: &Node) -> Vec<StateId> {
     match node {
         Node::Leaf(_) | Node::Enum(_) | Node::EnumVariant(..) => Vec::new(),
-        Node::Class(_, args) => args.clone(),
+        Node::Class(_, args) | Node::OpaqueGenericAlias(_, args) => args.clone(),
         Node::Interface(_, args, bindings) => args
             .iter()
             .chain(bindings.iter().map(|(_, s)| s))
@@ -449,6 +450,11 @@ impl Builder {
                 let qn = NameId(auto.names.intern(qn));
                 let args = args.iter().map(|a| self.intern_term(auto, a)).collect();
                 auto.alloc(Node::Class(qn, args))
+            }
+            NormalTy::OpaqueGenericAlias(qn, args) => {
+                let qn = NameId(auto.names.intern(qn));
+                let args = args.iter().map(|a| self.intern_term(auto, a)).collect();
+                auto.alloc(Node::OpaqueGenericAlias(qn, args))
             }
             NormalTy::Interface(qn, args, bindings) => {
                 let qn = NameId(auto.names.intern(qn));
@@ -835,6 +841,7 @@ enum LocalKey {
     Enum(NameId),
     EnumVariant(NameId, StrId),
     Class(NameId, usize),
+    OpaqueGenericAlias(NameId, usize),
     Interface(NameId, usize, Vec<StrId>),
     List,
     Map,
@@ -851,6 +858,7 @@ fn local_key<H: Head>(auto: &Automaton<'_, H>, s: StateId) -> LocalKey {
         Node::Enum(qn) => LocalKey::Enum(*qn),
         Node::EnumVariant(qn, v) => LocalKey::EnumVariant(*qn, *v),
         Node::Class(qn, args) => LocalKey::Class(*qn, args.len()),
+        Node::OpaqueGenericAlias(qn, args) => LocalKey::OpaqueGenericAlias(*qn, args.len()),
         Node::Interface(qn, args, bindings) => {
             LocalKey::Interface(*qn, args.len(), bindings.iter().map(|(n, _)| *n).collect())
         }
@@ -1075,6 +1083,7 @@ enum RbShape {
     Enum(NameId),
     EnumVariant(NameId, StrId),
     Class(NameId, Vec<Rb>),
+    OpaqueGenericAlias(NameId, Vec<Rb>),
     Interface(NameId, Vec<Rb>, Vec<(StrId, Rb)>),
     List(Box<Rb>),
     Map(Box<Rb>, Box<Rb>),
@@ -1172,6 +1181,15 @@ fn expand<H: Head>(
         Node::Class(qn, args) => {
             let (qn, args) = (*qn, args.clone());
             RbShape::Class(
+                qn,
+                args.into_iter()
+                    .map(|a| child(auto, a, path, &mut refs))
+                    .collect(),
+            )
+        }
+        Node::OpaqueGenericAlias(qn, args) => {
+            let (qn, args) = (*qn, args.clone());
+            RbShape::OpaqueGenericAlias(
                 qn,
                 args.into_iter()
                     .map(|a| child(auto, a, path, &mut refs))
@@ -1317,6 +1335,12 @@ fn convert<H: Head>(
                     NormalTy::EnumVariant(auto.names.get(qn.0).clone(), auto.strs.get(v.0).clone())
                 }
                 RbShape::Class(qn, args) => NormalTy::Class(
+                    auto.names.get(qn.0).clone(),
+                    args.iter()
+                        .map(|a| convert(auto, a, binders, displays, rec))
+                        .collect(),
+                ),
+                RbShape::OpaqueGenericAlias(qn, args) => NormalTy::OpaqueGenericAlias(
                     auto.names.get(qn.0).clone(),
                     args.iter()
                         .map(|a| convert(auto, a, binders, displays, rec))
@@ -1672,6 +1696,14 @@ impl<'x, 'a, H: Head> Renderer<'x, 'a, H> {
                     out.push(self.render(a, path)?);
                 }
                 Ty::Class(auto.names.get(qn.0).clone(), out.into())
+            }
+            Node::OpaqueGenericAlias(qn, args) => {
+                let (qn, args) = (*qn, args.clone());
+                let mut out = Vec::with_capacity(args.len());
+                for a in args {
+                    out.push(self.render(a, path)?);
+                }
+                Ty::GenericTypeAlias(auto.names.get(qn.0).clone(), out.into())
             }
             Node::Interface(qn, args, bindings) => {
                 let (qn, args, bindings) = (*qn, args.clone(), bindings.clone());

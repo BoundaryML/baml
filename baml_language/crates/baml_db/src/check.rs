@@ -2384,6 +2384,7 @@ fn tir_type_error_to_diagnostic_id(
         TirTypeError::TypeParamShadowed { .. }
         | TirTypeError::TypeParamShadowedImplParam { .. }
         | TirTypeError::DuplicateGenericParam { .. }
+        | TirTypeError::UnusedTypeAliasGenericParam { .. }
         | TirTypeError::DuplicateAssociatedType { .. }
         | TirTypeError::AssociatedTypeConflictsWithGenericParam { .. } => {
             DiagnosticId::DuplicateField

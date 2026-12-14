@@ -22,7 +22,7 @@ use baml_type::{
     normalize::TypeContext as _,
     unify::{
         AliasEquivCtx, EnumVariants, TupleElements, TypeBindings, chase_var,
-        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union,
+        contains_bound_typevar, nf, substitute_ty, unify_into, var_under_union_with_aliases,
     },
 };
 
@@ -213,7 +213,7 @@ fn impls_conflict<'db>(
     pkg_id: baml_base::SourceRoot,
     a: &PreparedImpl<'db>,
     b: &PreparedImpl<'db>,
-    aliases: &std::collections::HashMap<DeclName, Ty>,
+    aliases: &crate::interfaces::NormalizedAliasMap,
 ) -> Overlap {
     let (Some(a_qtn), Some(b_qtn)) = (&a.interface, &b.interface) else {
         return Overlap::No;
@@ -245,9 +245,14 @@ fn impls_conflict<'db>(
         &|qtn: &DeclName| enum_variant_names(db, qtn),
         |witness, bound, param_witnesses| {
             let bound = bound.map_tys(|t| substitute_ty(t, param_witnesses));
-            bound.tys().all(|t| RealizedTy::try_from(t).is_ok())
-                && crate::interfaces::get_implements_block(db, pkg_id, witness, &bound, aliases)
-                    .is_none()
+            if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
+                return Overlap::Yes;
+            }
+            match crate::interfaces::lookup_implements_block(db, pkg_id, witness, &bound, aliases) {
+                crate::interfaces::ImplLookup::Found(_) => Overlap::Yes,
+                crate::interfaces::ImplLookup::NotFound => Overlap::No,
+                crate::interfaces::ImplLookup::Exhausted => Overlap::Unknown,
+            }
         },
     )
 }
@@ -315,13 +320,18 @@ pub fn source_mounted_impl_conflict(
             let bound = bound
                 .to_plain()
                 .map_tys(|t| substitute_plain(t, param_witnesses));
-            bound.tys().all(|t| RealizedTy::try_from(t).is_ok())
-                && crate::impls::resolve_impl(
-                    db,
-                    &crate::impls::interned_ty(witness),
-                    &InferInterface::from_constraint(&bound),
-                )
-                .is_none()
+            if !bound.tys().all(|t| RealizedTy::try_from(t).is_ok()) {
+                return Overlap::Yes;
+            }
+            match crate::impls::resolve_impl_checked(
+                db,
+                &crate::impls::interned_ty(witness),
+                &InferInterface::from_constraint(&bound),
+            ) {
+                crate::impls::ImplResolution::Resolved(_) => Overlap::Yes,
+                crate::impls::ImplResolution::NotFound => Overlap::No,
+                crate::impls::ImplResolution::Exhausted => Overlap::Unknown,
+            }
         },
     )
 }
@@ -348,7 +358,7 @@ fn impls_overlap<B>(
     b: &ImplSubject<'_, B>,
     aliases: &AliasEquivCtx<'_>,
     enum_variants: EnumVariants,
-    bound_violated: impl Fn(&Ty, &B, &TypeBindings) -> bool,
+    check_bound: impl Fn(&Ty, &B, &TypeBindings) -> Overlap,
 ) -> Overlap {
     let (a_for, a_args) = renamed_subject(a, 'a', enum_variants);
     let (b_for, b_args) = renamed_subject(b, 'b', enum_variants);
@@ -377,30 +387,38 @@ fn impls_overlap<B>(
     }
 
     // The subjects share a common instance; the impls are still disjoint if either
-    // carries a bound the common instance provably violates.
+    // carries a bound the common instance provably violates, and indeterminate if
+    // bound checking hit alias/depth exhaustion without refuting any bound.
     let a_subject: Vec<&Ty> = std::iter::once(&a_for).chain(a_args.iter()).collect();
     let b_subject: Vec<&Ty> = std::iter::once(&b_for).chain(b_args.iter()).collect();
-    if !bounds_hold_at_common_instance(a, 'a', &vars, &bindings, &a_subject, &bound_violated)
-        || !bounds_hold_at_common_instance(b, 'b', &vars, &bindings, &b_subject, &bound_violated)
-    {
-        return Overlap::No;
+    for outcome in [
+        bounds_hold_at_common_instance(a, 'a', &vars, &bindings, &a_subject, aliases, &check_bound),
+        bounds_hold_at_common_instance(b, 'b', &vars, &bindings, &b_subject, aliases, &check_bound),
+    ] {
+        match outcome {
+            Overlap::No => return Overlap::No,
+            Overlap::Unknown => result = Overlap::Unknown,
+            Overlap::Yes => {}
+        }
     }
     result
 }
 
 /// Whether every bound of `side` could hold at the common instance the unifier
-/// produced. `false` only on a PROVABLE violation: the binding must be principal
-/// (not a union-cover witness) and the witness fully realized; then
-/// `bound_violated` judges each instantiated bound. A bound whose subject is
-/// still a variable is undecidable in an open world and is assumed satisfiable.
+/// produced. `Overlap::No` only on a PROVABLE violation: the binding must be
+/// principal (not a union-cover witness) and the witness fully realized; then
+/// `check_bound` judges each instantiated bound (`No` = violated, `Unknown` =
+/// exhausted, `Yes` = satisfied). An unpinned witness is undecidable in an open
+/// world and assumed satisfiable.
 fn bounds_hold_at_common_instance<B>(
     side: &ImplSubject<'_, B>,
     prefix: char,
     vars: &[ParamTy],
     bindings: &TypeBindings,
     subject: &[&Ty],
-    bound_violated: &impl Fn(&Ty, &B, &TypeBindings) -> bool,
-) -> bool {
+    aliases: &AliasEquivCtx<'_>,
+    check_bound: &impl Fn(&Ty, &B, &TypeBindings) -> Overlap,
+) -> Overlap {
     // Each of this impl's params, resolved to the ground type it takes at the
     // common instance (following the unifier's binding chains).
     let param_witnesses: TypeBindings = side
@@ -415,13 +433,17 @@ fn bounds_hold_at_common_instance<B>(
         })
         .collect();
 
+    let mut outcome = Overlap::Yes;
     for (i, (param, bounds)) in side.generic_params.iter().enumerate() {
         if bounds.is_empty() {
             continue;
         }
         let var_i = renamed_var(prefix, i);
         // Non-principal (union-cover) binding ⇒ the witness is arbitrary; don't disprove.
-        if subject.iter().any(|t| var_under_union(&var_i, t)) {
+        if subject
+            .iter()
+            .any(|t| var_under_union_with_aliases(&var_i, t, aliases))
+        {
             continue;
         }
         let witness = &param_witnesses[param];
@@ -430,14 +452,15 @@ fn bounds_hold_at_common_instance<B>(
         if contains_bound_typevar(witness, vars) || RealizedTy::try_from(witness).is_err() {
             continue;
         }
-        if bounds
-            .iter()
-            .any(|bound| bound_violated(witness, bound, &param_witnesses))
-        {
-            return false;
+        for bound in bounds {
+            match check_bound(witness, bound, &param_witnesses) {
+                Overlap::No => return Overlap::No,
+                Overlap::Unknown => outcome = Overlap::Unknown,
+                Overlap::Yes => {}
+            }
         }
     }
-    true
+    outcome
 }
 
 /// Fresh unification parameter for the `idx`-th generic param of the impl on
@@ -489,6 +512,10 @@ fn substitute_plain(ty: &Ty, bindings: &TypeBindings) -> Ty {
                 .collect(),
         ),
         Ty::Class(name, args) => Ty::Class(
+            name.clone(),
+            args.iter().map(|a| substitute_plain(a, bindings)).collect(),
+        ),
+        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
             name.clone(),
             args.iter().map(|a| substitute_plain(a, bindings)).collect(),
         ),

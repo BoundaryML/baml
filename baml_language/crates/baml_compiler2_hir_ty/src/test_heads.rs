@@ -19,7 +19,7 @@ use crate::render::Viewpoint;
 /// yields another handle on the same storage.
 #[salsa::db]
 #[derive(Clone)]
-struct TestDb {
+pub(crate) struct TestDb {
     storage: salsa::Storage<Self>,
     roots: Option<SourceRootTable>,
 }
@@ -174,4 +174,33 @@ pub(crate) fn no_aliases() -> AliasEquivCtx<'static> {
 /// workspace root (its own items bare, every other package spelled).
 pub(crate) fn viewpoint() -> Viewpoint<'static> {
     Viewpoint::user_facing(db(), root("user"))
+}
+
+/// Build a fresh single-file workspace [`TestDb`] containing `source`.
+pub(crate) fn make_test_db(source: &str) -> (TestDb, SourceRoot) {
+    use salsa::Setter as _;
+
+    let mut db = TestDb {
+        storage: salsa::Storage::default(),
+        roots: None,
+    };
+    let root = SourceRoot::new(
+        &db,
+        PathBuf::from("<test>/user"),
+        SourceRootKind::Workspace,
+        None,
+        Vec::new(),
+        None,
+        Vec::new(),
+    );
+    let file = baml_base::SourceFile::new(
+        &db,
+        source.to_string(),
+        PathBuf::from("<test>/user/test.baml"),
+        baml_base::FileId::new(0),
+        root,
+    );
+    root.set_files(&mut db).to(vec![file]);
+    db.roots = Some(SourceRootTable::new(&db, vec![root]));
+    (db, root)
 }

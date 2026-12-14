@@ -146,9 +146,9 @@ fn ty_head(db: &Db, viewer: SourceRoot, ty: &Ty) -> Option<TyHead> {
         Ty::Function { .. } => Some(TyHead::Function),
         Ty::Future(_, _) => Some(TyHead::Future),
         // Lossy by design: the alias head attaches without expansion.
-        Ty::TypeAlias(qtn) => Some(TyHead::Nominal(crate::render::labelled_head(
-            db, viewer, qtn,
-        ))),
+        Ty::TypeAlias(qtn) | Ty::GenericTypeAlias(qtn, _) => Some(TyHead::Nominal(
+            crate::render::labelled_head(db, viewer, qtn),
+        )),
         Ty::TypeVar(_) => Some(TyHead::Blanket),
         Ty::Union(_) => None,
         Ty::Tuple(_) => None,
@@ -438,7 +438,10 @@ impl TyRef {
             // `Error` sentinel and the `Infer` hole) while keeping symbolic
             // projections and type variables — the precise "is this a real
             // type" oracle.
-            unresolved: RuntimeTy::try_from(ty).is_err(),
+            unresolved: RuntimeTy::try_from(&baml_compiler2_hir_ty::facts::expand_generic_aliases(
+                db, ty,
+            ))
+            .is_err(),
         }
     }
 }

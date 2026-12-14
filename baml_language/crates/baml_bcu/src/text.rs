@@ -283,8 +283,15 @@ fn fmt_exported_type(
             }
             writeln!(f, "  }}")
         }
-        ExportedType::TypeAlias { resolved, .. } => {
-            writeln!(f, "  type {item_path} = {}", renderer.render_ty(resolved))
+        ExportedType::TypeAlias {
+            generic_params,
+            generic_param_bounds,
+            resolved,
+            ..
+        } => {
+            write!(f, "  type {item_path}")?;
+            fmt_generics(generic_params, generic_param_bounds, renderer, f)?;
+            writeln!(f, " = {}", renderer.render_ty(resolved))
         }
         ExportedType::Interface {
             generic_params,
@@ -573,6 +580,8 @@ mod tests {
             Name::new("UserId"),
             ExportedType::TypeAlias {
                 qtn: own_id,
+                generic_params: Vec::new(),
+                generic_param_bounds: Vec::new(),
                 resolved: Ty::Int,
             },
         );

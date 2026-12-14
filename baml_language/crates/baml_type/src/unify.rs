@@ -85,6 +85,10 @@ pub enum TupleElements {
 pub trait AliasMap {
     fn get(&self, name: &DeclName) -> Option<&Ty>;
 
+    fn get_generic(&self, _name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
+        None
+    }
+
     fn contains_key(&self, name: &DeclName) -> bool {
         self.get(name).is_some()
     }
@@ -103,6 +107,11 @@ impl crate::normalize::TypeContext for AliasEquivCtx<'_> {
 
     fn alias_def(&self, name: &DeclName) -> Option<Ty> {
         self.aliases.get(name).cloned()
+    }
+
+    fn generic_alias_template(&self, name: &DeclName) -> Option<(Vec<ParamTy>, Ty)> {
+        let (params, body) = self.aliases.get_generic(name)?;
+        Some((params.to_vec(), body.clone()))
     }
 
     fn implements_interface(&self, _concrete: &Ty, _interface: &crate::Interface) -> bool {
@@ -211,9 +220,10 @@ pub const MAX_UNIFY_DEPTH: usize = 256;
 pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => generic_params.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => args
-            .iter()
-            .any(|arg| contains_bound_typevar(arg, generic_params)),
+        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
+            args.iter()
+                .any(|arg| contains_bound_typevar(arg, generic_params))
+        }
         Ty::Interface(_, args, associated_bindings) => {
             args.iter()
                 .any(|arg| contains_bound_typevar(arg, generic_params))
@@ -252,7 +262,7 @@ pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
 pub fn all_typevars_within(ty: &Ty, vars: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => vars.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
+        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
             args.iter().all(|arg| all_typevars_within(arg, vars))
         }
         Ty::Interface(_, args, associated_bindings) => {
@@ -304,7 +314,9 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
         match ty {
             Ty::TypeVar(candidate) => in_union && candidate == param,
             Ty::Union(members) => members.iter().any(|m| occurs(param, m, true)),
-            Ty::Class(_, args) | Ty::Tuple(args) => args.iter().any(|a| occurs(param, a, in_union)),
+            Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Tuple(args) => {
+                args.iter().any(|a| occurs(param, a, in_union))
+            }
             Ty::Interface(_, args, assoc) => {
                 args.iter().any(|a| occurs(param, a, in_union))
                     || assoc.iter().any(|(_, t)| occurs(param, t, in_union))
@@ -356,6 +368,73 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
     occurs(param, ty, false)
 }
 
+/// Maximum number of generic-alias expansions [`var_under_union_with_aliases`]
+/// will perform before conservatively treating any remaining variable-bearing
+/// generic alias application as occurring under a union.
+const MAX_VAR_UNDER_UNION_GENERIC_EXPANSIONS: usize = 256;
+
+/// Like [`var_under_union`], but expands type aliases (including generic type
+/// aliases) via `aliases` so a variable hidden behind an alias whose body is a
+/// union (e.g. `type U<T> = Box<T> | Box<unknown>`) is still recognized as
+/// occurring under a union.
+pub fn var_under_union_with_aliases(param: &ParamTy, ty: &Ty, aliases: &AliasEquivCtx<'_>) -> bool {
+    fn occurs(
+        param: &ParamTy,
+        ty: &Ty,
+        in_union: bool,
+        aliases: &AliasEquivCtx<'_>,
+        visiting: &mut Vec<(DeclName, bool)>,
+        generic_fuel: &mut usize,
+    ) -> bool {
+        match ty {
+            Ty::TypeVar(candidate) => in_union && candidate == param,
+            Ty::Union(members) => members
+                .iter()
+                .any(|m| occurs(param, m, true, aliases, visiting, generic_fuel)),
+            Ty::TypeAlias(qn) => {
+                let key = (qn.clone(), in_union);
+                if visiting.contains(&key) {
+                    return false;
+                }
+                let Some(body) = aliases.aliases.get(qn) else {
+                    return false;
+                };
+                visiting.push(key);
+                let found = occurs(param, body, in_union, aliases, visiting, generic_fuel);
+                visiting.pop();
+                found
+            }
+            Ty::GenericTypeAlias(qn, args) if aliases.aliases.get_generic(qn).is_some() => {
+                if *generic_fuel == 0 {
+                    // Expansion budget exhausted (e.g. cyclic or deeply nested generic alias):
+                    // conservatively treat any variable inside `args` as potentially under a union.
+                    return args
+                        .iter()
+                        .any(|a| occurs(param, a, true, aliases, visiting, generic_fuel));
+                }
+                if let Some(expanded) = aliases.generic_alias_def(qn, args) {
+                    *generic_fuel -= 1;
+                    return occurs(param, &expanded, in_union, aliases, visiting, generic_fuel);
+                }
+                args.iter()
+                    .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel))
+            }
+            other => {
+                let mut found = false;
+                other.visit_children(&mut |child| {
+                    if !found {
+                        found = occurs(param, child, in_union, aliases, visiting, generic_fuel);
+                    }
+                });
+                found
+            }
+        }
+    }
+    let mut visiting = Vec::new();
+    let mut generic_fuel = MAX_VAR_UNDER_UNION_GENERIC_EXPANSIONS;
+    occurs(param, ty, false, aliases, &mut visiting, &mut generic_fuel)
+}
+
 /// Looks up an enum's full set of variant names (`None` if it can't be resolved).
 pub type EnumVariants<'a> = &'a dyn Fn(&DeclName) -> Option<Vec<Name>>;
 
@@ -383,6 +462,10 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             Box::new(nf(error, enum_variants)),
         ),
         Ty::Class(name, args) => Ty::Class(
+            name.clone(),
+            args.iter().map(|a| nf(a, enum_variants)).collect(),
+        ),
+        Ty::GenericTypeAlias(name, args) => Ty::GenericTypeAlias(
             name.clone(),
             args.iter().map(|a| nf(a, enum_variants)).collect(),
         ),
@@ -510,23 +593,46 @@ fn fold_finite_bases(flat: &mut Vec<Ty>, enum_variants: EnumVariants) {
     }
 }
 
+const MAX_ALIAS_HEAD_EXPANSIONS: usize = 64;
+
+fn expand_alias_head_bounded(ty: &Ty, env: &AliasEquivCtx<'_>) -> (Ty, bool) {
+    let mut current = ty.clone();
+    for _ in 0..MAX_ALIAS_HEAD_EXPANSIONS {
+        match &current {
+            Ty::TypeAlias(qtn) => match env.aliases.get(qtn) {
+                Some(next) => current = next.clone(),
+                None => return (current, false),
+            },
+            Ty::GenericTypeAlias(qtn, args) => match env.generic_alias_def(qtn, args) {
+                Some(next) => current = next,
+                None => return (current, false),
+            },
+            _ => return (current, false),
+        }
+    }
+    let exhausted = match &current {
+        Ty::TypeAlias(qtn) => env.aliases.get(qtn).is_some(),
+        Ty::GenericTypeAlias(qtn, _) => env.aliases.get_generic(qtn).is_some(),
+        _ => false,
+    };
+    (current, exhausted)
+}
+
 /// Resolve a chain of top-level type env to the underlying type via `env`,
 /// bounded against alias cycles (those are a separate diagnostic). Only the *head* is
 /// resolved — env nested under a constructor are handled by `is_same_normalized_type`.
 /// Mirrors `expand_type_alias` in the diagnostics layer so the coherence valid-subject
 /// gate sees through the same env the E0138 concreteness gate does.
 pub fn expand_alias_head(ty: &Ty, env: &AliasEquivCtx<'_>) -> Ty {
-    let mut current = ty.clone();
-    for _ in 0..64 {
-        let Ty::TypeAlias(qtn) = &current else {
-            break;
-        };
-        match env.aliases.get(qtn) {
-            Some(next) => current = next.clone(),
-            None => break,
-        }
-    }
-    current
+    expand_alias_head_bounded(ty, env).0
+}
+
+/// Resolve a chain of top-level type aliases to the underlying type via `env`,
+/// returning `None` if expansion exhausted its step budget while still on a
+/// resolvable alias.
+pub fn try_expand_alias_head(ty: &Ty, env: &AliasEquivCtx<'_>) -> Option<Ty> {
+    let (expanded, exhausted) = expand_alias_head_bounded(ty, env);
+    (!exhausted).then_some(expanded)
 }
 
 /// Symmetric first-order **equality** unification: is there a substitution of the
@@ -578,8 +684,8 @@ fn unify_into_at(
     // `type BI = Box<int>` must unify `T = int`. (`is_same_normalized_type` below also
     // resolves env, but only for the exact-equality fast path; the var-binding
     // structural match needs the alias gone too, or it falls to the disjoint arm.)
-    let x = expand_alias_head(&x, env);
-    let y = expand_alias_head(&y, env);
+    let x_expanded = try_expand_alias_head(&x, env);
+    let y_expanded = try_expand_alias_head(&y, env);
 
     // The error sentinels never unify: an unresolved for-type or arg (`Unknown`)
     // or a type that already errored (`Error`) carries its own diagnostic, so
@@ -590,9 +696,16 @@ fn unify_into_at(
     // variable (below), and is otherwise a distinct atomic type compared by
     // equality — `Box<unknown>` is disjoint from `Box<int>`, exactly how the
     // runtime resolver matches it.
-    if matches!(x, Ty::Error) || matches!(y, Ty::Error) {
+    if matches!(x_expanded, Some(Ty::Error)) || matches!(y_expanded, Some(Ty::Error)) {
         return Overlap::No;
     }
+
+    // If either head chain exhausted the expansion budget while still on a
+    // resolvable alias (e.g. a 65-deep generic alias chain), fail closed to
+    // `Unknown` rather than falling through to `Overlap::No`.
+    let (Some(x), Some(y)) = (x_expanded, y_expanded) else {
+        return Overlap::Unknown;
+    };
 
     if let Ty::TypeVar(n) = &x
         && vars.contains(n)
@@ -752,6 +865,7 @@ fn unify_into_at(
             | Ty::Resource
             | Ty::PromptAst
             | Ty::TypeAlias(..)
+            | Ty::GenericTypeAlias(..)
             | Ty::TypeVar(..)
             | Ty::Unknown
             | Ty::Never
@@ -1010,6 +1124,11 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
                 type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
             Ty::Class(name.clone(), rebuilt_args)
         }
+        Ty::GenericTypeAlias(name, type_args) => {
+            let rebuilt_args: Box<[Ty<N>]> =
+                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
+            Ty::GenericTypeAlias(name.clone(), rebuilt_args)
+        }
         Ty::Interface(name, type_args, associated_bindings) => {
             let rebuilt_args: Box<[Ty<N>]> =
                 type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
@@ -1247,8 +1366,46 @@ pub fn chase_var(ty: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> Ty {
     current
 }
 
+/// Per-path depth bound on generic-alias expansions when normalizing a candidate
+/// RHS before the occurs check in [`bind_unify_var`].
+const MAX_BIND_ALIAS_DEPTH: usize = MAX_ALIAS_HEAD_EXPANSIONS;
+
+/// Total expansion cap across one [`normalize_for_binding`] walk so invalid
+/// branching recursive aliases cannot blow up exponentially.
+const MAX_BIND_ALIAS_EXPANSIONS: usize = MAX_OVERLAP_SEARCH_STEPS;
+
+/// Three-valued result of [`occurs_in`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Occurs {
+    /// The variable definitely does not occur in the normalized type.
+    No,
+    /// The variable definitely occurs, so binding it would create a cycle.
+    Yes,
+    /// Alias expansion exhausted its budget in a position that could eliminate
+    /// an apparent occurrence (e.g. inside an unexpanded alias or alongside an
+    /// unexpanded union member).
+    Unknown,
+}
+
+impl Occurs {
+    fn or(self, other: Occurs) -> Occurs {
+        match (self, other) {
+            (Occurs::Yes, _) | (_, Occurs::Yes) => Occurs::Yes,
+            (Occurs::Unknown, _) | (_, Occurs::Unknown) => Occurs::Unknown,
+            (Occurs::No, Occurs::No) => Occurs::No,
+        }
+    }
+}
+
 /// Bind unification variable `n` to (already-chased) `t`, unifying with any
 /// existing binding and rejecting cyclic bindings (the occurs check).
+///
+/// Nested aliases and unions in `t` are expanded and normalized before the
+/// occurs check and before recording the binding so an alias whose expansion
+/// eliminates `n` (e.g. `type A<X> = X | unknown`, where `A<U>[]` normalizes
+/// to `unknown[]`) is not falsely rejected as cyclic. If alias expansion
+/// exhausts its budget while `n` still appears in an unexpanded alias, this
+/// fails closed to `Overlap::Unknown`.
 fn bind_unify_var(
     n: &ParamTy,
     t: &Ty,
@@ -1265,70 +1422,193 @@ fn bind_unify_var(
     if let Some(existing) = bindings.get(n).cloned() {
         return unify_into_at(&existing, t, vars, env, bindings, depth);
     }
-    if occurs_in(n, t, vars, bindings) {
+    let normalized = normalize_for_binding(t, vars, env, bindings);
+    if matches!(normalized, Ty::Error) {
         return Overlap::No;
     }
-    bindings.insert(n.clone(), t.clone());
-    Overlap::Yes
+    if let Ty::TypeVar(tn) = &normalized
+        && tn == n
+    {
+        return Overlap::Yes;
+    }
+    match occurs_in(n, &normalized, vars, env, bindings) {
+        Occurs::Yes => Overlap::No,
+        Occurs::Unknown => Overlap::Unknown,
+        Occurs::No => {
+            bindings.insert(n.clone(), normalized);
+            Overlap::Yes
+        }
+    }
 }
 
-/// Occurs check: does unification variable `n` appear anywhere in `t` (chasing
-/// bound vars)? A positive answer means binding `n := t` would build an
-/// infinite type, so the two subjects have no finite common instance.
-fn occurs_in(n: &ParamTy, t: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> bool {
-    let t = chase_var(t, vars, bindings);
-    match &t {
-        Ty::TypeVar(m) => m == n,
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter().any(|a| occurs_in(n, a, vars, bindings))
+struct BindNormalizer<'a> {
+    vars: &'a [ParamTy],
+    env: &'a AliasEquivCtx<'a>,
+    bindings: &'a TypeBindings,
+    visiting_aliases: Vec<DeclName>,
+    chasing_vars: Vec<ParamTy>,
+    total_budget: usize,
+}
+
+impl BindNormalizer<'_> {
+    fn normalize(&mut self, ty: &Ty, remaining_depth: usize) -> Ty {
+        match ty {
+            Ty::TypeVar(param) if self.vars.contains(param) => {
+                match chase_var(ty, self.vars, self.bindings) {
+                    chased @ Ty::TypeVar(_) => chased,
+                    other
+                        if !self.chasing_vars.contains(param)
+                            && remaining_depth > 0
+                            && self.total_budget > 0 =>
+                    {
+                        self.total_budget -= 1;
+                        self.chasing_vars.push(param.clone());
+                        let normalized = self.normalize(&other, remaining_depth - 1);
+                        self.chasing_vars.pop();
+                        normalized
+                    }
+                    _ => ty.clone(),
+                }
+            }
+            Ty::TypeAlias(qn) => {
+                if self.visiting_aliases.contains(qn) {
+                    return ty.clone();
+                }
+                let Some(body) = self.env.aliases.get(qn) else {
+                    return ty.clone();
+                };
+                self.visiting_aliases.push(qn.clone());
+                let expanded = self.normalize(body, remaining_depth);
+                self.visiting_aliases.pop();
+                if crate::contains_ty_where(
+                    &expanded,
+                    &|t| matches!(t, Ty::TypeAlias(name) if name == qn),
+                ) {
+                    ty.clone()
+                } else {
+                    expanded
+                }
+            }
+            Ty::GenericTypeAlias(qn, args)
+                if self.env.aliases.get_generic(qn).is_some()
+                    && remaining_depth > 0
+                    && self.total_budget > 0 =>
+            {
+                if let Some(expanded) = self.env.generic_alias_def(qn, args) {
+                    self.total_budget -= 1;
+                    return self.normalize(&expanded, remaining_depth - 1);
+                }
+                ty.map_children(&mut |child| self.normalize(child, remaining_depth))
+            }
+            Ty::Union(members) => normalize_union(
+                members
+                    .iter()
+                    .map(|m| self.normalize(m, remaining_depth))
+                    .collect(),
+                &|_| None,
+            ),
+            other => other.map_children(&mut |child| self.normalize(child, remaining_depth)),
         }
-        Ty::Interface(_, args, assoc) => {
-            args.iter().any(|a| occurs_in(n, a, vars, bindings))
-                || assoc.iter().any(|(_, ty)| occurs_in(n, ty, vars, bindings))
-        }
-        Ty::List(inner) => occurs_in(n, inner, vars, bindings),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => occurs_in(n, k, vars, bindings) || occurs_in(n, v, vars, bindings),
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            occurs_in(n, base, vars, bindings)
-                || interface.tys().any(|t| occurs_in(n, t, vars, bindings))
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|FunctionParamTy { ty, .. }| occurs_in(n, ty, vars, bindings))
-                || occurs_in(n, ret, vars, bindings)
-                || occurs_in(n, throws, vars, bindings)
-        }
-        // Leaf types hold no nested type, so a variable cannot occur in them. Listed
-        // explicitly (no total wildcard) so a new `Ty` variant must be classified here.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::TypeAlias(..)
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => false,
     }
+}
+
+/// Expand nested type aliases (including generic aliases) and normalize unions
+/// in `ty` under a bounded expansion budget prior to running the occurs check.
+fn normalize_for_binding(
+    ty: &Ty,
+    vars: &[ParamTy],
+    env: &AliasEquivCtx<'_>,
+    bindings: &TypeBindings,
+) -> Ty {
+    BindNormalizer {
+        vars,
+        env,
+        bindings,
+        visiting_aliases: Vec::new(),
+        chasing_vars: Vec::new(),
+        total_budget: MAX_BIND_ALIAS_EXPANSIONS,
+    }
+    .normalize(ty, MAX_BIND_ALIAS_DEPTH)
+}
+
+/// Occurs check on a binding-normalized type: does unification variable `n`
+/// appear anywhere in `t`? A definite `Occurs::Yes` means binding `n := t`
+/// would build an infinite type, so the two subjects have no finite common
+/// instance. `Occurs::Unknown` indicates that alias expansion hit its budget in
+/// a position that could eliminate an occurrence of `n`.
+fn occurs_in(
+    n: &ParamTy,
+    t: &Ty,
+    vars: &[ParamTy],
+    env: &AliasEquivCtx<'_>,
+    bindings: &TypeBindings,
+) -> Occurs {
+    fn walk(
+        n: &ParamTy,
+        t: &Ty,
+        vars: &[ParamTy],
+        env: &AliasEquivCtx<'_>,
+        bindings: &TypeBindings,
+        visited_vars: &mut Vec<ParamTy>,
+    ) -> Occurs {
+        match t {
+            Ty::TypeVar(m) if m == n => Occurs::Yes,
+            Ty::TypeVar(m) if vars.contains(m) => {
+                let Some(bound) = bindings.get(m) else {
+                    return Occurs::No;
+                };
+                if visited_vars.contains(m) {
+                    return Occurs::Unknown;
+                }
+                visited_vars.push(m.clone());
+                let res = walk(n, bound, vars, env, bindings, visited_vars);
+                visited_vars.pop();
+                // A bound variable only remains unexpanded in `t` if normalization
+                // exhausted its budget, so an occurrence inside it cannot prove disjointness.
+                if res == Occurs::No {
+                    Occurs::No
+                } else {
+                    Occurs::Unknown
+                }
+            }
+            Ty::GenericTypeAlias(qn, args) if env.aliases.get_generic(qn).is_some() => {
+                // Resolvable generic alias survived only because normalization hit its budget.
+                let args_occurs = args.iter().fold(Occurs::No, |acc, a| {
+                    acc.or(walk(n, a, vars, env, bindings, visited_vars))
+                });
+                if args_occurs == Occurs::No {
+                    Occurs::No
+                } else {
+                    Occurs::Unknown
+                }
+            }
+            Ty::Union(members) => {
+                let combined = members.iter().fold(Occurs::No, |acc, m| {
+                    acc.or(walk(n, m, vars, env, bindings, visited_vars))
+                });
+                let has_unexpanded = members.iter().any(|m| match m {
+                    Ty::GenericTypeAlias(qn, _) => env.aliases.get_generic(qn).is_some(),
+                    Ty::TypeVar(p) => vars.contains(p) && bindings.contains_key(p),
+                    _ => false,
+                });
+                if has_unexpanded && combined == Occurs::Yes {
+                    Occurs::Unknown
+                } else {
+                    combined
+                }
+            }
+            other => {
+                let mut acc = Occurs::No;
+                other.visit_children(&mut |child| {
+                    if acc != Occurs::Yes {
+                        acc = acc.or(walk(n, child, vars, env, bindings, visited_vars));
+                    }
+                });
+                acc
+            }
+        }
+    }
+    walk(n, t, vars, env, bindings, &mut Vec::new())
 }
 
 #[cfg(test)]
@@ -2275,5 +2555,143 @@ mod tests {
         // problem exponential.
         let clauses = unsat_exclusion_clauses(3);
         assert_eq!(three_sat_overlap(3, &clauses), Overlap::No);
+    }
+
+    #[derive(Default)]
+    struct TestGenericAliasMap {
+        aliases: HashMap<DeclName, Ty>,
+        generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)>,
+    }
+
+    impl TestGenericAliasMap {
+        fn add_g1(&mut self, name: &str, p: &ParamTy, body: Ty) {
+            self.generic_aliases.insert(
+                crate::test_roots::local(Name::new(name)),
+                (vec![p.clone()], body),
+            );
+        }
+
+        fn ctx(&self) -> AliasEquivCtx<'_> {
+            AliasEquivCtx {
+                aliases: self,
+                lang: crate::test_roots::lang(),
+                tuple_elements: TupleElements::StopAtDisjoint,
+            }
+        }
+    }
+
+    impl AliasMap for TestGenericAliasMap {
+        fn get(&self, name: &DeclName) -> Option<&Ty> {
+            self.aliases.get(name)
+        }
+
+        fn get_generic(&self, name: &DeclName) -> Option<(&[ParamTy], &Ty)> {
+            self.generic_aliases
+                .get(name)
+                .map(|(params, body)| (params.as_slice(), body))
+        }
+    }
+
+    fn g1(name: &str, arg: Ty) -> Ty {
+        Ty::GenericTypeAlias(crate::test_roots::local(Name::new(name)), Box::new([arg]))
+    }
+
+    #[test]
+    fn var_under_union_with_aliases_inspects_generic_alias_body() {
+        let t = param("T");
+        let tv = Ty::TypeVar(t.clone());
+        let box_of = |arg| crate::test_roots::class_with_args("Box", vec![arg]);
+        let mut map = TestGenericAliasMap::default();
+        map.add_g1(
+            "U",
+            &t,
+            Ty::union(vec![box_of(tv.clone()), box_of(Ty::Unknown)]),
+        );
+        map.add_g1("Wrap", &t, box_of(tv.clone()));
+        let ctx = map.ctx();
+
+        let (u_t, w_t) = (g1("U", tv.clone()), g1("Wrap", tv));
+        assert!(var_under_union_with_aliases(&t, &u_t, &ctx));
+        // Distinct sibling applications must both expand (cycle guard pops on exit).
+        let siblings = Ty::Tuple(Box::new([g1("U", Ty::int()), u_t]));
+        assert!(var_under_union_with_aliases(&t, &siblings, &ctx));
+        assert!(!var_under_union_with_aliases(&t, &w_t, &ctx));
+        assert!(var_under_union_with_aliases(
+            &t,
+            &Ty::union(vec![w_t, Ty::int()]),
+            &ctx
+        ));
+    }
+
+    #[test]
+    fn generic_alias_head_expansion_exhaustion_returns_unknown() {
+        let t = param("T");
+        let vars = [t.clone()];
+        let mut map = TestGenericAliasMap::default();
+        map.add_g1("Id", &t, Ty::TypeVar(t.clone()));
+        let ctx = map.ctx();
+        let nest = |n| (0..n).fold(Ty::TypeVar(t.clone()), |acc, _| g1("Id", acc));
+
+        let mut b = TypeBindings::default();
+        let deep = nest(MAX_ALIAS_HEAD_EXPANSIONS + 1);
+        assert_eq!(
+            unify_into(&deep, &Ty::int(), &vars, &ctx, &mut b),
+            Overlap::Unknown
+        );
+        assert_eq!(
+            cover(&deep, &Ty::int(), &vars, &ctx, &mut b),
+            Overlap::Unknown
+        );
+        let ok = nest(MAX_ALIAS_HEAD_EXPANSIONS);
+        assert_eq!(
+            unify_into(&ok, &Ty::int(), &vars, &ctx, &mut b),
+            Overlap::Yes
+        );
+        assert_eq!(b.get(&t), Some(&Ty::int()));
+    }
+
+    #[test]
+    fn occurs_check_normalizes_nested_generic_aliases_before_rejecting() {
+        let (x, t, u) = (param("X"), param("T"), param("U"));
+        let (xv, uv) = (Ty::TypeVar(x.clone()), Ty::TypeVar(u.clone()));
+        let mut map = TestGenericAliasMap::default();
+        map.add_g1("A", &x, Ty::union(vec![xv.clone(), Ty::Unknown]));
+        map.add_g1("Id", &x, xv.clone());
+        map.add_g1("Const", &x, Ty::Int);
+        map.add_g1("Loop", &x, g1("Loop", xv.clone()));
+        let boom = g1("Boom", xv);
+        map.add_g1("Boom", &x, Ty::Tuple(Box::new([boom.clone(), boom])));
+        let ctx = map.ctx();
+
+        let vars = [t.clone(), u.clone()];
+        let pair = |a, b| crate::test_roots::class_with_args("Pair", vec![a, b]);
+        let lhs = pair(Ty::TypeVar(t.clone()), Ty::TypeVar(t));
+        let run = |elem: Ty| {
+            let mut b = TypeBindings::default();
+            let rhs = pair(uv.clone(), Ty::list(elem));
+            (unify_into(&lhs, &rhs, &vars, &ctx, &mut b), b)
+        };
+
+        // Absorbing (`A<U> = U | unknown`) & phantom (`Const<U> = int`) eliminate `U`.
+        let (res, b) = run(g1("A", uv.clone()));
+        assert_eq!(
+            (res, b.get(&u)),
+            (Overlap::Yes, Some(&Ty::list(Ty::unknown())))
+        );
+        let (res, b) = run(g1("Const", uv.clone()));
+        assert_eq!((res, b.get(&u)), (Overlap::Yes, Some(&Ty::list(Ty::int()))));
+        // Genuine cyclic alias (`Id<U> = U`) is rejected.
+        assert_eq!(run(g1("Id", uv.clone())).0, Overlap::No);
+        // Budget exhaustion (`Id^64<A<U>>`) and self-recursive `Loop<U>` fail closed to `Unknown`.
+        let deep = (0..MAX_BIND_ALIAS_DEPTH).fold(g1("A", uv.clone()), |acc, _| g1("Id", acc));
+        assert_eq!(run(deep).0, Overlap::Unknown);
+        assert_eq!(run(g1("Loop", uv.clone())).0, Overlap::Unknown);
+        // Branching recursive alias terminates via `MAX_BIND_ALIAS_EXPANSIONS` and yields `Unknown`.
+        let mut b = TypeBindings::default();
+        let boom_list = Ty::list(g1("Boom", uv));
+        assert_eq!(
+            bind_unify_var(&u, &boom_list, &vars, &ctx, &mut b, 0),
+            Overlap::Unknown
+        );
     }
 }

@@ -957,6 +957,11 @@ pub enum TirTypeError {
     DuplicateGenericParam {
         name: Name,
     },
+    /// A generic type parameter on a type alias never appears in its RHS.
+    UnusedTypeAliasGenericParam {
+        alias: Name,
+        param: Name,
+    },
     /// An associated type declared more than once on the same interface.
     DuplicateAssociatedType {
         name: Name,
@@ -2593,6 +2598,12 @@ impl TirTypeError {
                     write!(
                         f,
                         "generic type parameter `{name}` is declared more than once"
+                    )
+                }
+                TirTypeError::UnusedTypeAliasGenericParam { alias, param } => {
+                    write!(
+                        f,
+                        "unused generic type parameter `{param}` on type alias `{alias}`"
                     )
                 }
                 TirTypeError::DuplicateAssociatedType { name } => {

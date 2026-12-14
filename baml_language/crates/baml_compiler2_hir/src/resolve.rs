@@ -261,7 +261,10 @@ pub fn type_names_in_scope_at<'db>(
         let scope = &index.scopes[ancestor_id.index() as usize];
         // Generic parameters come from the DECLARING items, exactly the
         // frames the resolver's lexical overlay reads.
-        if matches!(scope.kind, ScopeKind::Function | ScopeKind::Class) {
+        if matches!(
+            scope.kind,
+            ScopeKind::Function | ScopeKind::Class | ScopeKind::TypeAlias
+        ) {
             let owner_scope_id = index.scope_ids[ancestor_id.index() as usize];
             match crate::item_data::scope_owner(db, owner_scope_id) {
                 Some(crate::item_data::ScopeOwner::Function(function)) => {
@@ -276,6 +279,16 @@ pub fn type_names_in_scope_at<'db>(
                 }
                 Some(crate::item_data::ScopeOwner::Class(class)) => {
                     let data = crate::item_data::class_data(db, class);
+                    for param in &data.generic_params {
+                        push(
+                            param.name.clone(),
+                            TypeScopeNameKind::GenericParam,
+                            &mut out,
+                        );
+                    }
+                }
+                Some(crate::item_data::ScopeOwner::TypeAlias(alias)) => {
+                    let data = crate::item_data::type_alias_data(db, alias);
                     for param in &data.generic_params {
                         push(
                             param.name.clone(),

@@ -184,19 +184,42 @@ fn rest_attribute(attrs: &ClassFieldAttrs) -> &'static str {
 
 /// `ty`, or the type an alias of it resolves to.
 fn resolved(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> Ty {
-    let mut seen = Vec::new();
-    let mut current = ty.clone();
-    while let Ty::TypeAlias(head) = &current {
-        if crate::impls::is_json_alias(db, head) || seen.contains(head) {
-            break;
+    fn go(db: &dyn baml_compiler2_hir::Db, ty: &Ty, active: &mut Vec<DeclName>) -> Ty {
+        match ty {
+            Ty::TypeAlias(head) => {
+                if crate::impls::is_json_alias(db, head) || active.contains(head) {
+                    return ty.clone();
+                }
+                let Some(alias) = crate::layout::alias_ref_of(db, head) else {
+                    return ty.clone();
+                };
+                active.push(head.clone());
+                let result = go(db, &crate::layout::alias_value(db, alias), active);
+                active.pop();
+                result
+            }
+            Ty::GenericTypeAlias(head, args) => {
+                if active.contains(head) {
+                    return ty.clone();
+                }
+                // Resolve arguments before entering `head` so nested applications
+                // like `Id<Id<"TAG">>` unwrap both layers without tripping the
+                // cycle guard on `head`.
+                let resolved_args: Vec<Ty> = args.iter().map(|arg| go(db, arg, active)).collect();
+                let Some(expanded) =
+                    crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
+                else {
+                    return ty.clone();
+                };
+                active.push(head.clone());
+                let result = go(db, &expanded, active);
+                active.pop();
+                result
+            }
+            _ => ty.clone(),
         }
-        let Some(alias) = crate::layout::alias_ref_of(db, head) else {
-            break;
-        };
-        seen.push(head.clone());
-        current = crate::layout::alias_value(db, alias);
     }
-    current
+    go(db, ty, &mut Vec::new())
 }
 
 /// Whether `ty` is `map<string, json>`, through any aliases.
@@ -267,7 +290,38 @@ fn members_of(
                 unfolding.pop();
             }
         }
-        _ => out.push(ty.clone()),
+        Ty::GenericTypeAlias(head, args) => {
+            if unfolding.contains(head) {
+                return;
+            }
+            // Flatten alias applications inside arguments before pushing `head`
+            // so nested applications like `Id<Id<Fallback>>` or
+            // `Id<Id<Fallback> | Other>` do not trip `head`'s cycle guard.
+            let resolved_args: Vec<Ty> = args
+                .iter()
+                .map(|arg| {
+                    let mut flat_arg = Vec::new();
+                    members_of(db, arg, unfolding, &mut flat_arg);
+                    match flat_arg.len() {
+                        0 => arg.clone(),
+                        1 => flat_arg.pop().expect("len == 1"),
+                        _ => Ty::Union(flat_arg.into_boxed_slice()),
+                    }
+                })
+                .collect();
+            if let Some(expanded) =
+                crate::facts::uncached_generic_alias_def(db, head, &resolved_args)
+            {
+                unfolding.push(head.clone());
+                members_of(db, &expanded, unfolding, out);
+                unfolding.pop();
+            }
+        }
+        _ => {
+            if !out.contains(ty) {
+                out.push(ty.clone());
+            }
+        }
     }
 }
 

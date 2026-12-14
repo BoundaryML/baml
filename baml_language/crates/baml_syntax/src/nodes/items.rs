@@ -320,6 +320,7 @@ pub struct TypeAliasDef {
     pub docs: List<AnyDoc>,
     pub kw: Token!["type"],
     pub name: Result<Id<Name>, Missing>,
+    pub generics: Option<Id<GenericParamList>>,
     pub eq: Result<Token!["="], Missing>,
     pub ty: Result<AnyType, Missing>,
     pub semi: Option<Token![";"]>,
