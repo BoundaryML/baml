@@ -33,23 +33,23 @@ use bex2_heap_types::{
     TombstoneObject, TypeTag, Value, write_header,
 };
 use bex2_scheduler::{
-    AwaitAnyGroup, BexTask, BexTaskStack, CancelTokenInner, ChaseLevDeque, DEQUE_CAPACITY,
-    MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, WAITER_KIND_AWAIT_ANY,
-    WAITER_KIND_SINGLE, WaiterPool, baml_rt_future_id, extract_atomic_key_ids, extract_delay_nanos,
-    future_read_settled, future_settle, future_status, future_try_push_waiter,
-    instance_identity_id,
+    AwaitAnyGroup, BexTask, BexTaskStack, CHANNEL_WAIT_OK, CancelTokenInner, ChaseLevDeque,
+    DEQUE_CAPACITY, MAX_POOLED_STACKS, RUNTIME_STACK_RESERVE, Scheduler, StackPool, TaskIdInner,
+    WAITER_KIND_AWAIT_ANY, WAITER_KIND_SINGLE, WaiterPool, baml_rt_channel_new,
+    baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast, baml_rt_future_id,
+    baml_rt_task_id_current, baml_rt_task_id_eq, extract_atomic_key_ids, extract_delay_nanos,
+    extract_rust_handle_arc, future_read_settled, future_settle, future_status,
+    future_try_push_waiter, instance_identity_id,
 };
 #[cfg(any(target_arch = "aarch64", all(target_arch = "x86_64", not(windows))))]
 use bex2_scheduler::{
-    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_OK, CHANNEL_WAIT_TIMED_OUT, ChannelInner, TaskIdInner,
-    TelemetryHooks, alloc_rust_task_closure, baml_rt_channel_capacity, baml_rt_channel_close,
+    CHANNEL_WAIT_CLOSED, CHANNEL_WAIT_TIMED_OUT, ChannelInner, TelemetryHooks,
+    alloc_rust_task_closure, baml_rt_channel_capacity, baml_rt_channel_close,
     baml_rt_channel_is_closed, baml_rt_channel_last_status, baml_rt_channel_len,
-    baml_rt_channel_new, baml_rt_channel_try_recv_fast, baml_rt_channel_try_send_fast,
     baml_rt_channel_wait, baml_rt_future_cancel, baml_rt_semaphore_admit, baml_rt_semaphore_new,
-    baml_rt_semaphore_wait_permit, baml_rt_task_id_current, baml_rt_task_id_eq,
-    baml_rt_task_id_hash, baml_rt_task_id_to_string, extract_rust_handle_arc, monotonic_now_ns,
-    semaphore_permit, task_await_future, task_io_wait, task_sleep_ns, task_spawn_simple,
-    task_yield, wake_task_from_io,
+    baml_rt_semaphore_wait_permit, baml_rt_task_id_hash, baml_rt_task_id_to_string,
+    monotonic_now_ns, semaphore_permit, task_await_future, task_io_wait, task_sleep_ns,
+    task_spawn_simple, task_yield, wake_task_from_io,
 };
 
 struct TestClassBox {
