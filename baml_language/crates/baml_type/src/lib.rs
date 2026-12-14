@@ -223,18 +223,23 @@ pub fn flat_union<T: PartialEq>(
 
 /// Does `pred` hold for `ty` or any type nested inside it?
 pub fn contains_ty_where<N: Clone>(ty: &Ty<N>, pred: &dyn Fn(&Ty<N>) -> bool) -> bool {
-    if pred(ty) {
-        return true;
-    }
-    let mut found = false;
-    ty.visit_children(&mut |child| found = found || contains_ty_where(child, pred));
-    found
+    pred(ty) || ty.any_child(|child| contains_ty_where(child, pred))
 }
 
 /// Does `ty` carry the error-recovery sentinel `Ty::Error` anywhere in its
 /// structure?
 pub fn contains_error<N: Clone>(ty: &Ty<N>) -> bool {
     contains_ty_where(ty, &|t| matches!(t, Ty::Error))
+}
+
+impl<N: Clone> Ty<N> {
+    /// Whether `pred` holds for a direct child type: asked in
+    /// [`Self::visit_children`] order, stopping at the first that answers yes.
+    pub fn any_child(&self, mut pred: impl FnMut(&Ty<N>) -> bool) -> bool {
+        let mut found = false;
+        self.visit_children(&mut |child| found = found || pred(child));
+        found
+    }
 }
 
 impl<N: Clone + PartialEq> Ty<N> {
@@ -632,67 +637,16 @@ impl<N: Clone> LoweringTy<N> {
         matches!(self, LoweringTy::Null)
     }
 
-    /// Deep node predicate: does any node in this tree satisfy `pred`?
-    ///
-    /// The plain members carry no intern-time flags, so containment
-    /// questions walk. A hand-written traversal until the `ty_family!`
-    /// macro generates per-member child visitors.
+    /// Deep node predicate: does any node in this tree satisfy `pred`? Asked
+    /// pre-order, children in [`Self::visit_children`] order, stopping at the
+    /// first node that answers yes.
     pub fn any_node(&self, pred: &mut impl FnMut(&LoweringTy<N>) -> bool) -> bool {
         if pred(self) {
             return true;
         }
-        match self {
-            LoweringTy::List(inner) => inner.any_node(pred),
-            LoweringTy::Map { key, value, .. } => key.any_node(pred) || value.any_node(pred),
-            LoweringTy::Union(members) | LoweringTy::Tuple(members) => {
-                members.iter().any(|member| member.any_node(pred))
-            }
-            LoweringTy::Class(_, args) => args.iter().any(|arg| arg.any_node(pred)),
-            LoweringTy::Interface(_, args, pins) => {
-                args.iter().any(|arg| arg.any_node(pred))
-                    || pins.iter().any(|(_, ty)| ty.any_node(pred))
-            }
-            LoweringTy::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params.iter().any(|param| param.ty.any_node(pred))
-                    || ret.any_node(pred)
-                    || throws.any_node(pred)
-            }
-            LoweringTy::Future(value, error) => value.any_node(pred) || error.any_node(pred),
-            LoweringTy::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                base.any_node(pred)
-                    || interface.generics.iter().any(|arg| arg.any_node(pred))
-                    || interface
-                        .associated_types
-                        .iter()
-                        .any(|(_, ty)| ty.any_node(pred))
-            }
-            LoweringTy::Int
-            | LoweringTy::Bigint
-            | LoweringTy::Float
-            | LoweringTy::String
-            | LoweringTy::Bool
-            | LoweringTy::Null
-            | LoweringTy::Uint8Array
-            | LoweringTy::Literal(..)
-            | LoweringTy::Enum(..)
-            | LoweringTy::EnumVariant(..)
-            | LoweringTy::Type
-            | LoweringTy::Resource
-            | LoweringTy::PromptAst
-            | LoweringTy::TypeAlias(..)
-            | LoweringTy::TypeVar(..)
-            | LoweringTy::Unknown
-            | LoweringTy::Never
-            | LoweringTy::Error
-            | LoweringTy::Infer => false,
-        }
+        let mut found = false;
+        self.visit_children(&mut |child| found = found || child.any_node(pred));
+        found
     }
 
     /// Whether any node is the `_` inference hole.

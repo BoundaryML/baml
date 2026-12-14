@@ -107,59 +107,15 @@ fn extract_type_alias_deps(
                     unguarded.insert(qn.clone());
                 }
             }
-            Ty::List(inner) => {
-                visit(inner, aliases, unguarded, guarded, true);
+            // A future's components are not followed.
+            Ty::Future(..) => {}
+            _ => {
+                // A list, map or tuple element sits behind a value constructor;
+                // union members and nominal type arguments inherit the context.
+                let in_guard =
+                    in_guard || matches!(ty, Ty::List(_) | Ty::Map { .. } | Ty::Tuple(_));
+                ty.visit_children(&mut |child| visit(child, aliases, unguarded, guarded, in_guard));
             }
-            Ty::Map { key, value, .. } => {
-                visit(key, aliases, unguarded, guarded, true);
-                visit(value, aliases, unguarded, guarded, true);
-            }
-            Ty::Union(members) => {
-                for m in members {
-                    visit(m, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Tuple(elements) => {
-                for e in elements {
-                    visit(e, aliases, unguarded, guarded, true);
-                }
-            }
-            Ty::Class(_, type_args) => {
-                // Nominal type_args are pass-through for cycle classification.
-                // so their generic arguments inherit the surrounding context.
-                for t in type_args {
-                    visit(t, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Interface(_, type_args, associated_bindings) => {
-                for t in type_args {
-                    visit(t, aliases, unguarded, guarded, in_guard);
-                }
-                for (_, ty) in associated_bindings {
-                    visit(ty, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                visit(base, aliases, unguarded, guarded, in_guard);
-                for ty in interface.tys() {
-                    visit(ty, aliases, unguarded, guarded, in_guard);
-                }
-            }
-            Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                for param in params {
-                    visit(&param.ty, aliases, unguarded, guarded, in_guard);
-                }
-                visit(ret, aliases, unguarded, guarded, in_guard);
-                visit(throws, aliases, unguarded, guarded, in_guard);
-            }
-            _ => {}
         }
     }
 

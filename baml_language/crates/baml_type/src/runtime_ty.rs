@@ -533,67 +533,7 @@ fn ty_has_cycle<N: Head>(
 ) -> bool {
     match ty {
         Ty::TypeAlias(qn) if aliases.contains_key(qn) => has_cycle(qn, aliases, visited, stack),
-        Ty::List(inner) => ty_has_cycle(inner, aliases, visited, stack),
-        Ty::Map { key, value, .. } => {
-            ty_has_cycle(key, aliases, visited, stack)
-                || ty_has_cycle(value, aliases, visited, stack)
-        }
-        Ty::Union(types) | Ty::Tuple(types) => types
-            .iter()
-            .any(|t| ty_has_cycle(t, aliases, visited, stack)),
-        Ty::Future(value, error) => {
-            ty_has_cycle(value, aliases, visited, stack)
-                || ty_has_cycle(error, aliases, visited, stack)
-        }
-        Ty::Class(_, type_args) => type_args
-            .iter()
-            .any(|t| ty_has_cycle(t, aliases, visited, stack)),
-        Ty::Interface(_, type_args, associated_bindings) => {
-            type_args
-                .iter()
-                .any(|t| ty_has_cycle(t, aliases, visited, stack))
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| ty_has_cycle(ty, aliases, visited, stack))
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            ty_has_cycle(base, aliases, visited, stack)
-                || interface
-                    .tys()
-                    .any(|t| ty_has_cycle(t, aliases, visited, stack))
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|param| ty_has_cycle(&param.ty, aliases, visited, stack))
-                || ty_has_cycle(ret, aliases, visited, stack)
-                || ty_has_cycle(throws, aliases, visited, stack)
-        }
-        Ty::TypeAlias(_)
-        | Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::TypeVar(..)
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => false,
+        _ => ty.any_child(|child| ty_has_cycle(child, aliases, visited, stack)),
     }
 }
 

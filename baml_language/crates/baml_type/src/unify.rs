@@ -21,7 +21,7 @@ use baml_base::{LangRoots, Literal, Name};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    DeclName, FunctionParamTy, Head, ParamTy, Ty,
+    DeclName, Head, ParamTy, Ty,
     normalize::{TypeContext as _, WellKnownHead, well_known_decl},
 };
 
@@ -204,43 +204,14 @@ pub const MAX_UNIFY_DEPTH: usize = 256;
 /// structure (constructor args, union members, interface args and associated
 /// bindings, function components).
 ///
-/// NOTE: the total wildcard predates the per-item-arm convention; in particular an
-/// `AssociatedTypeProjection` falls through it and is treated as variable-free even
-/// when its base mentions a param — callers that need realized inputs guard with
-/// `RealizedTy::try_from` as well.
+/// NOTE: an `AssociatedTypeProjection` is not descended into, so it is treated as
+/// variable-free even when its base mentions a param — callers that need realized
+/// inputs guard with `RealizedTy::try_from` as well.
 pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => generic_params.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => args
-            .iter()
-            .any(|arg| contains_bound_typevar(arg, generic_params)),
-        Ty::Interface(_, args, associated_bindings) => {
-            args.iter()
-                .any(|arg| contains_bound_typevar(arg, generic_params))
-                || associated_bindings
-                    .iter()
-                    .any(|(_, ty)| contains_bound_typevar(ty, generic_params))
-        }
-        Ty::List(inner) => contains_bound_typevar(inner, generic_params),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => {
-            contains_bound_typevar(k, generic_params) || contains_bound_typevar(v, generic_params)
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|FunctionParamTy { ty, .. }| contains_bound_typevar(ty, generic_params))
-                || contains_bound_typevar(ret, generic_params)
-                || contains_bound_typevar(throws, generic_params)
-        }
-        _ => false,
+        Ty::AssociatedTypeProjection { .. } => false,
+        _ => ty.any_child(|child| contains_bound_typevar(child, generic_params)),
     }
 }
 
@@ -252,46 +223,7 @@ pub fn contains_bound_typevar(ty: &Ty, generic_params: &[ParamTy]) -> bool {
 pub fn all_typevars_within(ty: &Ty, vars: &[ParamTy]) -> bool {
     match ty {
         Ty::TypeVar(name) => vars.contains(name),
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter().all(|arg| all_typevars_within(arg, vars))
-        }
-        Ty::Interface(_, args, associated_bindings) => {
-            args.iter().all(|arg| all_typevars_within(arg, vars))
-                && associated_bindings
-                    .iter()
-                    .all(|(_, ty)| all_typevars_within(ty, vars))
-        }
-        Ty::List(inner) => all_typevars_within(inner, vars),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => all_typevars_within(k, vars) && all_typevars_within(v, vars),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .all(|FunctionParamTy { ty, .. }| all_typevars_within(ty, vars))
-                && all_typevars_within(ret, vars)
-                && all_typevars_within(throws, vars)
-        }
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            all_typevars_within(base, vars)
-                && interface
-                    .generics
-                    .iter()
-                    .all(|arg| all_typevars_within(arg, vars))
-                && interface
-                    .associated_types
-                    .iter()
-                    .all(|(_, ty)| all_typevars_within(ty, vars))
-        }
-        _ => true,
+        _ => !ty.any_child(|child| !all_typevars_within(child, vars)),
     }
 }
 
@@ -303,54 +235,10 @@ pub fn var_under_union(param: &ParamTy, ty: &Ty) -> bool {
     fn occurs(param: &ParamTy, ty: &Ty, in_union: bool) -> bool {
         match ty {
             Ty::TypeVar(candidate) => in_union && candidate == param,
-            Ty::Union(members) => members.iter().any(|m| occurs(param, m, true)),
-            Ty::Class(_, args) | Ty::Tuple(args) => args.iter().any(|a| occurs(param, a, in_union)),
-            Ty::Interface(_, args, assoc) => {
-                args.iter().any(|a| occurs(param, a, in_union))
-                    || assoc.iter().any(|(_, t)| occurs(param, t, in_union))
+            _ => {
+                let in_union = in_union || matches!(ty, Ty::Union(_));
+                ty.any_child(|child| occurs(param, child, in_union))
             }
-            Ty::List(inner) => occurs(param, inner, in_union),
-            Ty::Map {
-                key: k, value: v, ..
-            }
-            | Ty::Future(k, v) => occurs(param, k, in_union) || occurs(param, v, in_union),
-            Ty::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                occurs(param, base, in_union)
-                    || interface.tys().any(|ty| occurs(param, ty, in_union))
-            }
-            Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params
-                    .iter()
-                    .any(|FunctionParamTy { ty, .. }| occurs(param, ty, in_union))
-                    || occurs(param, ret, in_union)
-                    || occurs(param, throws, in_union)
-            }
-            // Leaf types hold no nested type, so no variable occurs in them. Listed
-            // explicitly (no total wildcard) so a new `Ty` variant must be classified.
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::Literal(..)
-            | Ty::Enum(..)
-            | Ty::EnumVariant(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-            | Ty::TypeAlias(..)
-            | Ty::Unknown
-            | Ty::Never
-            | Ty::Error => false,
         }
     }
     occurs(param, ty, false)
@@ -372,28 +260,8 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             members.iter().map(|m| nf(m, enum_variants)).collect(),
             enum_variants,
         ),
-        Ty::List(inner) => Ty::List(Box::new(nf(inner, enum_variants))),
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| nf(e, enum_variants)).collect()),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(nf(key, enum_variants)),
-            value: Box::new(nf(value, enum_variants)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(nf(value, enum_variants)),
-            Box::new(nf(error, enum_variants)),
-        ),
-        Ty::Class(name, args) => Ty::Class(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-        ),
-        Ty::Interface(name, args, bindings) => Ty::Interface(
-            name.clone(),
-            args.iter().map(|a| nf(a, enum_variants)).collect(),
-            bindings
-                .iter()
-                .map(|(n, t)| (n.clone(), nf(t, enum_variants)))
-                .collect(),
-        ),
+        // The qualifier is rebuilt through `Interface::map_tys`, which re-sorts
+        // its bindings by name.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -403,23 +271,7 @@ pub fn nf(ty: &Ty, enum_variants: EnumVariants) -> Ty {
             interface: Box::new(interface.map_tys(|t| nf(t, enum_variants))),
             member: member.clone(),
         },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: nf(&p.ty, enum_variants),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(nf(ret, enum_variants)),
-            throws: Box::new(nf(throws, enum_variants)),
-        },
-        _ => ty.clone(),
+        _ => ty.map_children(&mut |child| nf(child, enum_variants)),
     }
 }
 
@@ -962,15 +814,8 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
         return replacement;
     }
     match ty {
-        Ty::List(inner) => Ty::List(Box::new(rewrite_ty(inner, rewrite))),
-        Ty::Map { key: k, value: v } => Ty::Map {
-            key: Box::new(rewrite_ty(k, rewrite)),
-            value: Box::new(rewrite_ty(v, rewrite)),
-        },
-        Ty::Future(value, error) => Ty::Future(
-            Box::new(rewrite_ty(value, rewrite)),
-            Box::new(rewrite_ty(error, rewrite)),
-        ),
+        // The qualifier is rebuilt through `Interface::map_tys`, which re-sorts
+        // its bindings by name.
         Ty::AssociatedTypeProjection {
             base,
             interface,
@@ -983,44 +828,10 @@ pub fn rewrite_ty<N: Head>(ty: &Ty<N>, rewrite: &mut dyn FnMut(&Ty<N>) -> Option
         Ty::Union(members) => {
             normalize_union_members(members.iter().map(|m| rewrite_ty(m, rewrite)))
         }
-        Ty::Tuple(elements) => Ty::Tuple(elements.iter().map(|e| rewrite_ty(e, rewrite)).collect()),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => {
-            // Function values are realized: a function type carries no generics of
-            // its own, only free typevars from the enclosing context — so there is
-            // nothing to shadow and the rewrite recurses uniformly.
-            Ty::Function {
-                params: params
-                    .iter()
-                    .map(|param| FunctionParamTy {
-                        name: param.name.clone(),
-                        ty: rewrite_ty(&param.ty, rewrite),
-                        mode: param.mode,
-                    })
-                    .collect(),
-                ret: Box::new(rewrite_ty(ret, rewrite)),
-                throws: Box::new(rewrite_ty(throws, rewrite)),
-            }
-        }
-        Ty::Class(name, type_args) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            Ty::Class(name.clone(), rebuilt_args)
-        }
-        Ty::Interface(name, type_args, associated_bindings) => {
-            let rebuilt_args: Box<[Ty<N>]> =
-                type_args.iter().map(|t| rewrite_ty(t, rewrite)).collect();
-            let rebuilt_bindings = associated_bindings
-                .iter()
-                .map(|(name, ty)| (name.clone(), rewrite_ty(ty, rewrite)))
-                .collect();
-            Ty::Interface(name.clone(), rebuilt_args, rebuilt_bindings)
-        }
-        // All other types are leaves (primitives, enums, etc.) — pass through.
-        _ => ty.clone(),
+        // Function values are realized: a function type carries no generics of
+        // its own, only free typevars from the enclosing context — so there is
+        // nothing to shadow and the rewrite recurses uniformly.
+        _ => ty.map_children(&mut |child| rewrite_ty(child, rewrite)),
     }
 }
 
@@ -1279,55 +1090,7 @@ fn occurs_in(n: &ParamTy, t: &Ty, vars: &[ParamTy], bindings: &TypeBindings) -> 
     let t = chase_var(t, vars, bindings);
     match &t {
         Ty::TypeVar(m) => m == n,
-        Ty::Class(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter().any(|a| occurs_in(n, a, vars, bindings))
-        }
-        Ty::Interface(_, args, assoc) => {
-            args.iter().any(|a| occurs_in(n, a, vars, bindings))
-                || assoc.iter().any(|(_, ty)| occurs_in(n, ty, vars, bindings))
-        }
-        Ty::List(inner) => occurs_in(n, inner, vars, bindings),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => occurs_in(n, k, vars, bindings) || occurs_in(n, v, vars, bindings),
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            occurs_in(n, base, vars, bindings)
-                || interface.tys().any(|t| occurs_in(n, t, vars, bindings))
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|FunctionParamTy { ty, .. }| occurs_in(n, ty, vars, bindings))
-                || occurs_in(n, ret, vars, bindings)
-                || occurs_in(n, throws, vars, bindings)
-        }
-        // Leaf types hold no nested type, so a variable cannot occur in them. Listed
-        // explicitly (no total wildcard) so a new `Ty` variant must be classified here.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::TypeAlias(..)
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => false,
+        _ => t.any_child(|child| occurs_in(n, child, vars, bindings)),
     }
 }
 
