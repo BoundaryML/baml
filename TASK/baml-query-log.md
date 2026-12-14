@@ -413,7 +413,7 @@ canonical-cid shortcut + typed unavailability). Clippy warning-free.
 - Docs per the agent-native rule: clap doc comments + examples in
   `after_long_help`, and a `query` topic in
   `baml_builtins2/keyword_docs/baml_keywords.yaml` (`baml describe
-  query`). Nothing under `fern/`.
+  query`).
 - Gates: `crates/baml_cli/tests/query_e2e.rs` — a real `baml run` then:
   executions idiom returns `succeeded`/`user.main` with
   `result=complete` on stderr, exit 0; jsonl = 2 rows + outcome frame;

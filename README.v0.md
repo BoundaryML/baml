@@ -1,8 +1,8 @@
 <div align="center">
 <a href="https://boundaryml.com?utm_source=github" target="_blank" rel="noopener noreferrer">
   <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="fern/assets/baml-lamb-white.png">
-    <img src="fern/assets/baml-lamb-white.png" height="64" id="top">
+    <source media="(prefers-color-scheme: dark)" srcset=".github/assets/baml-lamb-white.png">
+    <img src=".github/assets/baml-lamb-white.png" height="64" id="top">
   </picture>
 </a>
 
@@ -15,7 +15,7 @@
 ## BAML v0: Basically a Made-up Language
 <h4>
 
-[Homepage](https://www.boundaryml.com/) | [Docs](https://docs.boundaryml.com) | [BAML AI Chat](https://www.boundaryml.com/chat) | [Discord](https://discord.gg/BTNBeXGuaS)
+[Homepage](https://www.boundaryml.com/) | [BAML v1 docs](https://developer.boundaryml.com) | [BAML AI Chat](https://www.boundaryml.com/chat) | [Discord](https://discord.gg/BTNBeXGuaS)
 
 
 
@@ -27,7 +27,7 @@
 BAML v0 is a simple prompting language for building reliable **AI workflows and agents**.
 
 BAML makes prompt engineering easy by turning it into _schema engineering_ — where you mostly focus on the models of your prompt — to get more reliable outputs. 
-You don't need to write your whole app in BAML, only the prompts! You can wire-up your LLM Functions in any language of your choice! See our quickstarts for [Python](https://docs.boundaryml.com/guide/installation-language/python), [TypeScript](https://docs.boundaryml.com/guide/installation-language/typescript), [Ruby](https://docs.boundaryml.com/guide/installation-language/ruby) and [Go, and more](https://docs.boundaryml.com/guide/installation-language/rest-api-other-languages).
+You don't need to write your whole app in BAML, only the prompts! You can wire-up your LLM Functions in any language of your choice!
 
 BAML comes with all batteries included — with full typesafety, streaming, retries, wide model support, even when they don't support native [tool-calling APIs](#enable-reliable-tool-calling-with-any-model)
 
@@ -111,7 +111,7 @@ final = stream.get_final_response()
 And get fully type-safe outputs for each chunk in the stream.
 
 ## Test prompts 10x faster, right in your IDE
-BAML comes with native tooling for [VS Code](https://docs.boundaryml.com/guide/installation-editors/vs-code-extension) and [JetBrains IDEs](https://docs.boundaryml.com/guide/installation-editors/jetbrains), with support for [other editors](https://docs.boundaryml.com/guide/installation-editors/others) continuing to expand.
+BAML comes with native tooling for VS Code and JetBrains IDEs, with support for other editors continuing to expand.
 
 **Visualize full prompt (including any multi-modal assets), and the API request**. BAML gives you full transparency and control of the prompt.
 
@@ -146,17 +146,17 @@ function Extract() -> Resume {
   "#
 }
 ```
-[Retry policies](https://docs.boundaryml.com/ref/llm-client-strategies/retry-policy) • [fallbacks](https://docs.boundaryml.com/ref/llm-client-strategies/fallback) • [model rotations](https://docs.boundaryml.com/ref/llm-client-strategies/round-robin). All statically defined.
+Retry policies • fallbacks • model rotations. All statically defined.
 ![Fallback Retry](https://www.boundaryml.com/blog/2025-01-24-ai-agents-need-a-new-syntax/06-fallback-retry.gif)
-Want to do pick models at runtime? Check out the [Client Registry](https://docs.boundaryml.com/guide/baml-advanced/llm-client-registry).
+Use the Client Registry to pick models at runtime.
 
-We support: [OpenAI](https://docs.boundaryml.com/ref/llm-client-providers/open-ai) • [Anthropic](https://docs.boundaryml.com/ref/llm-client-providers/anthropic) • [Gemini](https://docs.boundaryml.com/ref/llm-client-providers/google-ai-gemini) • [Vertex](https://docs.boundaryml.com/ref/llm-client-providers/google-vertex) • [Bedrock](https://docs.boundaryml.com/ref/llm-client-providers/aws-bedrock) • [Azure OpenAI](https://docs.boundaryml.com/ref/llm-client-providers/open-ai-from-azure) • [Anything OpenAI Compatible](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic) ([Ollama](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic-ollama), [OpenRouter](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic-open-router), [VLLM](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic-v-llm), [LMStudio](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic-lm-studio), [TogetherAI](https://docs.boundaryml.com/ref/llm-client-providers/openai-generic-together-ai), and more)
+We support: OpenAI • Anthropic • Gemini • Vertex • Bedrock • Azure OpenAI • Anything OpenAI Compatible (Ollama, OpenRouter, VLLM, LMStudio, TogetherAI, and more)
 
 ## Build beautiful streaming UIs
 BAML generates a ton of utilities for NextJS, Python (and any language) to make streaming UIs easy.
 ![recipe-generator](https://github.com/user-attachments/assets/cf82495b-21fc-40bf-ae98-93eef923d620)
 
-BAML's streaming interfaces are fully type-safe. Check out the [Streaming Docs](https://docs.boundaryml.com/guide/baml-basics/streaming), and our [React hooks](https://docs.boundaryml.com/guide/framework-integration/react-next-js/quick-start)
+BAML's streaming interfaces are fully type-safe.
 
 ## Fully Open-Source, and offline
 - 100% open-source (Apache 2)
@@ -210,7 +210,7 @@ As models get better, we'll continue expecting even more out of them. But what w
 ## FAQ
 |   |   |
 | - | - |
-| Do I need to write my whole app in BAML? | Nope, only the prompts! BAML translates definitions into the language of your choice! [Python](https://docs.boundaryml.com/guide/installation-language/python), [TypeScript](https://docs.boundaryml.com/guide/installation-language/typescript), [Ruby](https://docs.boundaryml.com/guide/installation-language/ruby) and [more](https://docs.boundaryml.com/guide/installation-language/rest-api-other-languages). |
+| Do I need to write my whole app in BAML? | Nope, only the prompts! BAML translates definitions into the language of your choice! Python, TypeScript, Ruby and more. |
 | Is BAML stable? | Yes, many companies use it in production! We ship updates weekly! |
 | Why a new language? | [Jump to section](#why-a-new-programming-language) |
 

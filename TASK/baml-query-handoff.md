@@ -82,7 +82,7 @@ Porting sources (read with `git show`, never check out):
 
 Untouchable: the legacy history/playground plane (`bex_events/src/{run,
 run_wire,history,value}/`, `baml_lsp_server/src/playground_*`, `bridge_wasm`)
-except the one LSP ignore-pattern string (streams §8); `fern/`; `engine/`.
+except the one LSP ignore-pattern string (streams §8); `engine/`.
 
 ## 4. Implementation order
 
@@ -115,7 +115,7 @@ decoder (B4). Done = e2e goldens, determinism gate, perf gates (scope §8
 Phase 2).
 
 **Step 4 — Phase 3, CLI** (scope §6): `baml query` verb, `--schema`,
-formats, exit codes 0-5, describe topic (agent-native docs — never `fern/`),
+formats, exit codes 0-5, describe topic (agent-native docs),
 help snapshots, size-gate measurement. Done = scope §8 Phase 3 gates +
 `exit_code_e2e` additions.
 

@@ -536,8 +536,7 @@ Three equivalent doors, all rendering the same profile: `baml query --schema
 calls`, `DESCRIBE threads` (DataFusion information_schema; column docs are
 exposed through a `baml_columns` internal view so agents can `SELECT` docs);
 and a `baml describe` topic (`baml describe query`) per the agent-native docs
-rule (clap doc comments + insta snapshot + `describe` YAML topic; nothing
-under `fern/`).
+rule (clap doc comments + insta snapshot + `describe` YAML topic).
 
 ---
 
