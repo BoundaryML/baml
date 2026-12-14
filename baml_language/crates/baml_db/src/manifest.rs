@@ -234,18 +234,12 @@ pub enum ManifestError {
 }
 
 /// Refuse the manifest tables only the standard library's own manifests may
-/// carry. Package imports are not user surface area until they get a design
-/// pass, so a project manifest with `[dependencies]` (or the stdlib-only
-/// `[package].prelude`) is an error, not a silently ignored table.
+/// carry (`[package].prelude`). Path `[dependencies]` are allowed so user
+/// packages can compose local BAML libraries.
 pub fn reject_stdlib_only_tables(
     manifest: &BamlToml,
     toml_path: &std::path::Path,
 ) -> Result<(), ManifestError> {
-    if !manifest.dependencies.is_empty() {
-        return Err(ManifestError::DependenciesUnsupported {
-            path: toml_path.to_path_buf(),
-        });
-    }
     if manifest
         .package
         .as_ref()
@@ -519,19 +513,14 @@ mod tests {
     }
 
     #[test]
-    fn project_manifests_may_not_declare_dependencies_or_prelude() {
+    fn project_manifests_allow_dependencies_and_reject_prelude() {
         let path = std::path::Path::new("baml.toml");
         let ok = parse("[package]\nname = \"app\"\n").unwrap();
         assert_eq!(reject_stdlib_only_tables(&ok, path), Ok(()));
         let deps =
             parse("[package]\nname = \"app\"\n[dependencies]\nutil = { path = \"../util\" }\n")
                 .unwrap();
-        assert_eq!(
-            reject_stdlib_only_tables(&deps, path),
-            Err(ManifestError::DependenciesUnsupported {
-                path: path.to_path_buf()
-            })
-        );
+        assert_eq!(reject_stdlib_only_tables(&deps, path), Ok(()));
         let prelude = parse("[package]\nname = \"app\"\nprelude = true\n").unwrap();
         assert_eq!(
             reject_stdlib_only_tables(&prelude, path),

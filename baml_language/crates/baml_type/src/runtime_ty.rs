@@ -34,11 +34,6 @@ impl<N: Clone> RuntimeTy<N> {
         RuntimeTy::Int
     }
 
-    /// `bigint` with default attributes.
-    pub fn bigint() -> Self {
-        RuntimeTy::Bigint
-    }
-
     /// `float` with default attributes.
     pub fn float() -> Self {
         RuntimeTy::Float
@@ -201,6 +196,25 @@ impl<N: Clone> RuntimeTy<N> {
     /// True if this is a union that includes `null` — i.e. an optional type.
     pub fn is_nullable_union(&self) -> bool {
         matches!(self, RuntimeTy::Union(members) if members.iter().any(RuntimeTy::is_null))
+    }
+
+    /// The members of this type: a union's, with nested unions spliced in
+    /// place, and any other type as its own one member. Nothing is dropped
+    /// or reordered.
+    pub fn union_members(&self) -> Vec<&RuntimeTy<N>> {
+        fn splice<'t, N: Clone>(ty: &'t RuntimeTy<N>, out: &mut Vec<&'t RuntimeTy<N>>) {
+            match ty {
+                RuntimeTy::Union(members) => {
+                    for member in members {
+                        splice(member, out);
+                    }
+                }
+                _ => out.push(ty),
+            }
+        }
+        let mut out = Vec::new();
+        splice(self, &mut out);
+        out
     }
 
     // --- Transforms ---
