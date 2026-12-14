@@ -250,7 +250,6 @@ runtime_funcs! {
     init_static_metadata: Leaf "baml_rt_init_static_metadata" [P, P, P, P, P, P] -> Void;
     alloc: Anchored "baml_rt_alloc" [P, P] -> Int;
     alloc_instance: Anchored "baml_rt_alloc_instance" [P, P] -> Out;
-    alloc_string: Anchored "baml_rt_alloc_string" [P, P, P] -> Out;
     alloc_array: Anchored "baml_rt_alloc_array" [P, P, P] -> Out;
     alloc_map: Anchored "baml_rt_alloc_map" [P, P, P, P] -> Out;
     alloc_tuple: Anchored "baml_rt_alloc_tuple" [P, P, P, P] -> Out;
