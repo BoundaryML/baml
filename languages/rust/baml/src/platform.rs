@@ -33,7 +33,6 @@ CFFI runtime. WebAssembly does not support loading native code dynamically.
 Workaround:
   Run BAML on a backend server and call it via HTTP.
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#
@@ -67,7 +66,6 @@ If you need iOS support, please open an issue at:
 Workaround:
   Run BAML on a backend server and call it via HTTP from your mobile app.
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#
@@ -94,7 +92,6 @@ If you need Android support, please open an issue at:
 Workaround:
   Run BAML on a backend server and call it via HTTP from your mobile app.
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#
@@ -119,7 +116,6 @@ BAML does not provide prebuilt binaries for BSD operating systems.
 If you need BSD support, please open an issue at:
   https://github.com/BoundaryML/baml/issues
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#
@@ -136,7 +132,6 @@ compile_error!(
 ================================================================================
 BAML does not provide prebuilt binaries for Solaris or illumos.
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#
@@ -158,7 +153,6 @@ BAML only supports 64-bit architectures (x86_64, aarch64).
 
 32-bit architectures like i686, armv7, etc. are not supported.
 
-For more information: https://developer.boundaryml.com
 ================================================================================
 
 "#

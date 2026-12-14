@@ -15,7 +15,7 @@
 ## BAML v0: Basically a Made-up Language
 <h4>
 
-[Homepage](https://www.boundaryml.com/) | [BAML v1 docs](https://developer.boundaryml.com) | [BAML AI Chat](https://www.boundaryml.com/chat) | [Discord](https://discord.gg/BTNBeXGuaS)
+[Homepage](https://www.boundaryml.com/) | [BAML AI Chat](https://www.boundaryml.com/chat) | [Discord](https://discord.gg/BTNBeXGuaS)
 
 
 

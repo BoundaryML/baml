@@ -37,8 +37,7 @@ pub enum BamlError {
         message: String,
         status_code: u16,
     },
-    /// This is the only variant not documented at the aforementioned link:
-    /// this is the catch-all for unclassified errors.
+    /// Catch-all for unclassified errors.
     #[serde(rename_all = "snake_case")]
     InternalError { message: String },
 }
@@ -150,7 +149,7 @@ impl IntoResponse for BamlError {
                 Ok(serde_json::Value::Object(mut v)) => {
                     v.insert(
                         "documentation_url".into(),
-                        "https://developer.boundaryml.com/baml/book/errors".into(),
+                        "https://github.com/BoundaryML/baml/blob/canary/engine/baml-runtime/src/cli/serve/error.rs".into(),
                     );
                     serde_json::Value::Object(v)
                 }

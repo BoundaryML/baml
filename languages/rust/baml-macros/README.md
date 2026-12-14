@@ -20,7 +20,7 @@ struct Person {
 }
 ```
 
-This crate is a dependency of the `baml` runtime crate. End users typically interact with these macros through re-exports, not directly. For more information, see the [BAML documentation](https://developer.boundaryml.com).
+This crate is a dependency of the `baml` runtime crate. End users typically interact with these macros through re-exports, not directly. For more information, see the [BAML v0 overview](https://github.com/BoundaryML/baml/blob/canary/README.v0.md).
 
 ## License
 
