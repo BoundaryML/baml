@@ -404,80 +404,30 @@ pub fn var_under_union_with_aliases(param: &ParamTy, ty: &Ty, aliases: &AliasEqu
                 visiting.pop();
                 found
             }
-            Ty::GenericTypeAlias(qn, args) => {
-                if aliases.aliases.get_generic(qn).is_some() {
-                    if *generic_fuel == 0 {
-                        // Expansion budget exhausted (e.g. cyclic or deeply
-                        // nested generic alias): conservatively treat any
-                        // variable inside `args` as potentially under a union
-                        // so bound refutation stays sound.
-                        return args
-                            .iter()
-                            .any(|a| occurs(param, a, true, aliases, visiting, generic_fuel));
-                    }
-                    if let Some(expanded) = aliases.generic_alias_def(qn, args) {
-                        *generic_fuel -= 1;
-                        return occurs(param, &expanded, in_union, aliases, visiting, generic_fuel);
-                    }
+            Ty::GenericTypeAlias(qn, args) if aliases.aliases.get_generic(qn).is_some() => {
+                if *generic_fuel == 0 {
+                    // Expansion budget exhausted (e.g. cyclic or deeply nested generic alias):
+                    // conservatively treat any variable inside `args` as potentially under a union.
+                    return args
+                        .iter()
+                        .any(|a| occurs(param, a, true, aliases, visiting, generic_fuel));
+                }
+                if let Some(expanded) = aliases.generic_alias_def(qn, args) {
+                    *generic_fuel -= 1;
+                    return occurs(param, &expanded, in_union, aliases, visiting, generic_fuel);
                 }
                 args.iter()
                     .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel))
             }
-            Ty::Class(_, args) | Ty::Tuple(args) => args
-                .iter()
-                .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel)),
-            Ty::Interface(_, args, assoc) => {
-                args.iter()
-                    .any(|a| occurs(param, a, in_union, aliases, visiting, generic_fuel))
-                    || assoc
-                        .iter()
-                        .any(|(_, t)| occurs(param, t, in_union, aliases, visiting, generic_fuel))
+            other => {
+                let mut found = false;
+                other.visit_children(&mut |child| {
+                    if !found {
+                        found = occurs(param, child, in_union, aliases, visiting, generic_fuel);
+                    }
+                });
+                found
             }
-            Ty::List(inner) => occurs(param, inner, in_union, aliases, visiting, generic_fuel),
-            Ty::Map {
-                key: k, value: v, ..
-            }
-            | Ty::Future(k, v) => {
-                occurs(param, k, in_union, aliases, visiting, generic_fuel)
-                    || occurs(param, v, in_union, aliases, visiting, generic_fuel)
-            }
-            Ty::AssociatedTypeProjection {
-                base, interface, ..
-            } => {
-                occurs(param, base, in_union, aliases, visiting, generic_fuel)
-                    || interface
-                        .tys()
-                        .any(|ty| occurs(param, ty, in_union, aliases, visiting, generic_fuel))
-            }
-            Ty::Function {
-                params,
-                ret,
-                throws,
-                ..
-            } => {
-                params.iter().any(|FunctionParamTy { ty, .. }| {
-                    occurs(param, ty, in_union, aliases, visiting, generic_fuel)
-                }) || occurs(param, ret, in_union, aliases, visiting, generic_fuel)
-                    || occurs(param, throws, in_union, aliases, visiting, generic_fuel)
-            }
-            // Leaf types hold no nested type, so no variable occurs in them. Listed
-            // explicitly (no total wildcard) so a new `Ty` variant must be classified.
-            Ty::Int
-            | Ty::Bigint
-            | Ty::Float
-            | Ty::String
-            | Ty::Bool
-            | Ty::Null
-            | Ty::Uint8Array
-            | Ty::Literal(..)
-            | Ty::Enum(..)
-            | Ty::EnumVariant(..)
-            | Ty::Type
-            | Ty::Resource
-            | Ty::PromptAst
-            | Ty::Unknown
-            | Ty::Never
-            | Ty::Error => false,
         }
     }
     let mut visiting = Vec::new();
@@ -1491,6 +1441,77 @@ fn bind_unify_var(
     }
 }
 
+struct BindNormalizer<'a> {
+    vars: &'a [ParamTy],
+    env: &'a AliasEquivCtx<'a>,
+    bindings: &'a TypeBindings,
+    visiting_aliases: Vec<DeclName>,
+    chasing_vars: Vec<ParamTy>,
+    total_budget: usize,
+}
+
+impl BindNormalizer<'_> {
+    fn normalize(&mut self, ty: &Ty, remaining_depth: usize) -> Ty {
+        match ty {
+            Ty::TypeVar(param) if self.vars.contains(param) => {
+                match chase_var(ty, self.vars, self.bindings) {
+                    chased @ Ty::TypeVar(_) => chased,
+                    other
+                        if !self.chasing_vars.contains(param)
+                            && remaining_depth > 0
+                            && self.total_budget > 0 =>
+                    {
+                        self.total_budget -= 1;
+                        self.chasing_vars.push(param.clone());
+                        let normalized = self.normalize(&other, remaining_depth - 1);
+                        self.chasing_vars.pop();
+                        normalized
+                    }
+                    _ => ty.clone(),
+                }
+            }
+            Ty::TypeAlias(qn) => {
+                if self.visiting_aliases.contains(qn) {
+                    return ty.clone();
+                }
+                let Some(body) = self.env.aliases.get(qn) else {
+                    return ty.clone();
+                };
+                self.visiting_aliases.push(qn.clone());
+                let expanded = self.normalize(body, remaining_depth);
+                self.visiting_aliases.pop();
+                if crate::contains_ty_where(
+                    &expanded,
+                    &|t| matches!(t, Ty::TypeAlias(name) if name == qn),
+                ) {
+                    ty.clone()
+                } else {
+                    expanded
+                }
+            }
+            Ty::GenericTypeAlias(qn, args)
+                if self.env.aliases.get_generic(qn).is_some()
+                    && remaining_depth > 0
+                    && self.total_budget > 0 =>
+            {
+                if let Some(expanded) = self.env.generic_alias_def(qn, args) {
+                    self.total_budget -= 1;
+                    return self.normalize(&expanded, remaining_depth - 1);
+                }
+                ty.map_children(&mut |child| self.normalize(child, remaining_depth))
+            }
+            Ty::Union(members) => normalize_union(
+                members
+                    .iter()
+                    .map(|m| self.normalize(m, remaining_depth))
+                    .collect(),
+                &|_| None,
+            ),
+            other => other.map_children(&mut |child| self.normalize(child, remaining_depth)),
+        }
+    }
+}
+
 /// Expand nested type aliases (including generic aliases) and normalize unions
 /// in `ty` under a bounded expansion budget prior to running the occurs check.
 fn normalize_for_binding(
@@ -1499,407 +1520,15 @@ fn normalize_for_binding(
     env: &AliasEquivCtx<'_>,
     bindings: &TypeBindings,
 ) -> Ty {
-    let mut visiting_aliases = Vec::new();
-    let mut chasing_vars = Vec::new();
-    let mut total_budget = MAX_BIND_ALIAS_EXPANSIONS;
-    normalize_for_binding_inner(
-        ty,
+    BindNormalizer {
         vars,
         env,
         bindings,
-        &mut visiting_aliases,
-        &mut chasing_vars,
-        MAX_BIND_ALIAS_DEPTH,
-        &mut total_budget,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn normalize_for_binding_inner(
-    ty: &Ty,
-    vars: &[ParamTy],
-    env: &AliasEquivCtx<'_>,
-    bindings: &TypeBindings,
-    visiting_aliases: &mut Vec<DeclName>,
-    chasing_vars: &mut Vec<ParamTy>,
-    remaining_depth: usize,
-    total_budget: &mut usize,
-) -> Ty {
-    match ty {
-        Ty::TypeVar(param) if vars.contains(param) => {
-            let chased = chase_var(ty, vars, bindings);
-            match chased {
-                Ty::TypeVar(_) => chased,
-                other => {
-                    if !chasing_vars.contains(param) && remaining_depth > 0 && *total_budget > 0 {
-                        *total_budget -= 1;
-                        chasing_vars.push(param.clone());
-                        let normalized = normalize_for_binding_inner(
-                            &other,
-                            vars,
-                            env,
-                            bindings,
-                            visiting_aliases,
-                            chasing_vars,
-                            remaining_depth - 1,
-                            total_budget,
-                        );
-                        chasing_vars.pop();
-                        normalized
-                    } else {
-                        ty.clone()
-                    }
-                }
-            }
-        }
-        Ty::TypeAlias(qn) => {
-            if visiting_aliases.contains(qn) {
-                return Ty::TypeAlias(qn.clone());
-            }
-            let Some(body) = env.aliases.get(qn) else {
-                return Ty::TypeAlias(qn.clone());
-            };
-            visiting_aliases.push(qn.clone());
-            let expanded = normalize_for_binding_inner(
-                body,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            );
-            visiting_aliases.pop();
-            if contains_type_alias(&expanded, qn) {
-                Ty::TypeAlias(qn.clone())
-            } else {
-                expanded
-            }
-        }
-        Ty::GenericTypeAlias(qn, args) => {
-            if env.aliases.get_generic(qn).is_some()
-                && remaining_depth > 0
-                && *total_budget > 0
-                && let Some(expanded) = env.generic_alias_def(qn, args)
-            {
-                *total_budget -= 1;
-                return normalize_for_binding_inner(
-                    &expanded,
-                    vars,
-                    env,
-                    bindings,
-                    visiting_aliases,
-                    chasing_vars,
-                    remaining_depth - 1,
-                    total_budget,
-                );
-            }
-            Ty::GenericTypeAlias(
-                qn.clone(),
-                args.iter()
-                    .map(|a| {
-                        normalize_for_binding_inner(
-                            a,
-                            vars,
-                            env,
-                            bindings,
-                            visiting_aliases,
-                            chasing_vars,
-                            remaining_depth,
-                            total_budget,
-                        )
-                    })
-                    .collect(),
-            )
-        }
-        Ty::Union(members) => {
-            let normalized_members: Vec<Ty> = members
-                .iter()
-                .map(|m| {
-                    normalize_for_binding_inner(
-                        m,
-                        vars,
-                        env,
-                        bindings,
-                        visiting_aliases,
-                        chasing_vars,
-                        remaining_depth,
-                        total_budget,
-                    )
-                })
-                .collect();
-            normalize_union(normalized_members, &|_| None)
-        }
-        Ty::Class(qn, args) => Ty::Class(
-            qn.clone(),
-            args.iter()
-                .map(|a| {
-                    normalize_for_binding_inner(
-                        a,
-                        vars,
-                        env,
-                        bindings,
-                        visiting_aliases,
-                        chasing_vars,
-                        remaining_depth,
-                        total_budget,
-                    )
-                })
-                .collect(),
-        ),
-        Ty::Tuple(elements) => Ty::Tuple(
-            elements
-                .iter()
-                .map(|e| {
-                    normalize_for_binding_inner(
-                        e,
-                        vars,
-                        env,
-                        bindings,
-                        visiting_aliases,
-                        chasing_vars,
-                        remaining_depth,
-                        total_budget,
-                    )
-                })
-                .collect(),
-        ),
-        Ty::Interface(qn, args, assoc) => Ty::Interface(
-            qn.clone(),
-            args.iter()
-                .map(|a| {
-                    normalize_for_binding_inner(
-                        a,
-                        vars,
-                        env,
-                        bindings,
-                        visiting_aliases,
-                        chasing_vars,
-                        remaining_depth,
-                        total_budget,
-                    )
-                })
-                .collect(),
-            assoc
-                .iter()
-                .map(|(name, ty)| {
-                    (
-                        name.clone(),
-                        normalize_for_binding_inner(
-                            ty,
-                            vars,
-                            env,
-                            bindings,
-                            visiting_aliases,
-                            chasing_vars,
-                            remaining_depth,
-                            total_budget,
-                        ),
-                    )
-                })
-                .collect(),
-        ),
-        Ty::List(inner) => Ty::List(Box::new(normalize_for_binding_inner(
-            inner,
-            vars,
-            env,
-            bindings,
-            visiting_aliases,
-            chasing_vars,
-            remaining_depth,
-            total_budget,
-        ))),
-        Ty::Map { key, value } => Ty::Map {
-            key: Box::new(normalize_for_binding_inner(
-                key,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-            value: Box::new(normalize_for_binding_inner(
-                value,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-        },
-        Ty::Future(v, e) => Ty::Future(
-            Box::new(normalize_for_binding_inner(
-                v,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-            Box::new(normalize_for_binding_inner(
-                e,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-        ),
-        Ty::AssociatedTypeProjection {
-            base,
-            interface,
-            member,
-        } => Ty::AssociatedTypeProjection {
-            base: Box::new(normalize_for_binding_inner(
-                base,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-            interface: Box::new(interface.map_tys(|t| {
-                normalize_for_binding_inner(
-                    t,
-                    vars,
-                    env,
-                    bindings,
-                    visiting_aliases,
-                    chasing_vars,
-                    remaining_depth,
-                    total_budget,
-                )
-            })),
-            member: member.clone(),
-        },
-        Ty::Function {
-            params,
-            ret,
-            throws,
-        } => Ty::Function {
-            params: params
-                .iter()
-                .map(|p| FunctionParamTy {
-                    name: p.name.clone(),
-                    ty: normalize_for_binding_inner(
-                        &p.ty,
-                        vars,
-                        env,
-                        bindings,
-                        visiting_aliases,
-                        chasing_vars,
-                        remaining_depth,
-                        total_budget,
-                    ),
-                    mode: p.mode,
-                })
-                .collect(),
-            ret: Box::new(normalize_for_binding_inner(
-                ret,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-            throws: Box::new(normalize_for_binding_inner(
-                throws,
-                vars,
-                env,
-                bindings,
-                visiting_aliases,
-                chasing_vars,
-                remaining_depth,
-                total_budget,
-            )),
-        },
-        // Leaf types (and non-bindable TypeVars): unchanged. Listed explicitly
-        // so any new `Ty` variant must be classified here.
-        Ty::TypeVar(..)
-        | Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => ty.clone(),
+        visiting_aliases: Vec::new(),
+        chasing_vars: Vec::new(),
+        total_budget: MAX_BIND_ALIAS_EXPANSIONS,
     }
-}
-
-/// Whether `ty` contains a reference to the non-generic alias `target`.
-fn contains_type_alias(ty: &Ty, target: &DeclName) -> bool {
-    match ty {
-        Ty::TypeAlias(qn) => qn == target,
-        Ty::Class(_, args) | Ty::GenericTypeAlias(_, args) | Ty::Union(args) | Ty::Tuple(args) => {
-            args.iter().any(|a| contains_type_alias(a, target))
-        }
-        Ty::Interface(_, args, assoc) => {
-            args.iter().any(|a| contains_type_alias(a, target))
-                || assoc.iter().any(|(_, ty)| contains_type_alias(ty, target))
-        }
-        Ty::List(inner) => contains_type_alias(inner, target),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => contains_type_alias(k, target) || contains_type_alias(v, target),
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => {
-            contains_type_alias(base, target)
-                || interface.tys().any(|t| contains_type_alias(t, target))
-        }
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => {
-            params
-                .iter()
-                .any(|FunctionParamTy { ty, .. }| contains_type_alias(ty, target))
-                || contains_type_alias(ret, target)
-                || contains_type_alias(throws, target)
-        }
-        Ty::TypeVar(..)
-        | Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => false,
-    }
+    .normalize(ty, MAX_BIND_ALIAS_DEPTH)
 }
 
 /// Occurs check on a binding-normalized type: does unification variable `n`
@@ -1914,136 +1543,72 @@ fn occurs_in(
     env: &AliasEquivCtx<'_>,
     bindings: &TypeBindings,
 ) -> Occurs {
-    let mut visited_vars = Vec::new();
-    occurs_in_inner(n, t, vars, env, bindings, &mut visited_vars)
-}
-
-fn occurs_in_inner(
-    n: &ParamTy,
-    t: &Ty,
-    vars: &[ParamTy],
-    env: &AliasEquivCtx<'_>,
-    bindings: &TypeBindings,
-    visited_vars: &mut Vec<ParamTy>,
-) -> Occurs {
-    match t {
-        Ty::TypeVar(m) => {
-            if m == n {
-                return Occurs::Yes;
-            }
-            if vars.contains(m)
-                && let Some(bound) = bindings.get(m)
-            {
+    fn walk(
+        n: &ParamTy,
+        t: &Ty,
+        vars: &[ParamTy],
+        env: &AliasEquivCtx<'_>,
+        bindings: &TypeBindings,
+        visited_vars: &mut Vec<ParamTy>,
+    ) -> Occurs {
+        match t {
+            Ty::TypeVar(m) if m == n => Occurs::Yes,
+            Ty::TypeVar(m) if vars.contains(m) => {
+                let Some(bound) = bindings.get(m) else {
+                    return Occurs::No;
+                };
                 if visited_vars.contains(m) {
                     return Occurs::Unknown;
                 }
                 visited_vars.push(m.clone());
-                let res = occurs_in_inner(n, bound, vars, env, bindings, visited_vars);
+                let res = walk(n, bound, vars, env, bindings, visited_vars);
                 visited_vars.pop();
-                // A bound variable only remains unexpanded in `t` if
-                // normalization exhausted its expansion budget, so an apparent
-                // occurrence inside it cannot prove disjointness.
-                return match res {
-                    Occurs::No => Occurs::No,
-                    Occurs::Yes | Occurs::Unknown => Occurs::Unknown,
-                };
-            }
-            Occurs::No
-        }
-        Ty::GenericTypeAlias(qn, args) => {
-            let args_occurs = args.iter().fold(Occurs::No, |acc, a| {
-                acc.or(occurs_in_inner(n, a, vars, env, bindings, visited_vars))
-            });
-            if env.aliases.get_generic(qn).is_some() {
-                // This generic alias is resolvable and only remained unexpanded
-                // because normalization hit its budget; expanding it could
-                // eliminate or absorb `n`.
-                match args_occurs {
-                    Occurs::No => Occurs::No,
-                    Occurs::Yes | Occurs::Unknown => Occurs::Unknown,
+                // A bound variable only remains unexpanded in `t` if normalization
+                // exhausted its budget, so an occurrence inside it cannot prove disjointness.
+                if res == Occurs::No {
+                    Occurs::No
+                } else {
+                    Occurs::Unknown
                 }
-            } else {
-                args_occurs
+            }
+            Ty::GenericTypeAlias(qn, args) if env.aliases.get_generic(qn).is_some() => {
+                // Resolvable generic alias survived only because normalization hit its budget.
+                let args_occurs = args.iter().fold(Occurs::No, |acc, a| {
+                    acc.or(walk(n, a, vars, env, bindings, visited_vars))
+                });
+                if args_occurs == Occurs::No {
+                    Occurs::No
+                } else {
+                    Occurs::Unknown
+                }
+            }
+            Ty::Union(members) => {
+                let combined = members.iter().fold(Occurs::No, |acc, m| {
+                    acc.or(walk(n, m, vars, env, bindings, visited_vars))
+                });
+                let has_unexpanded = members.iter().any(|m| match m {
+                    Ty::GenericTypeAlias(qn, _) => env.aliases.get_generic(qn).is_some(),
+                    Ty::TypeVar(p) => vars.contains(p) && bindings.contains_key(p),
+                    _ => false,
+                });
+                if has_unexpanded && combined == Occurs::Yes {
+                    Occurs::Unknown
+                } else {
+                    combined
+                }
+            }
+            other => {
+                let mut acc = Occurs::No;
+                other.visit_children(&mut |child| {
+                    if acc != Occurs::Yes {
+                        acc = acc.or(walk(n, child, vars, env, bindings, visited_vars));
+                    }
+                });
+                acc
             }
         }
-        Ty::Union(members) => {
-            let combined = members.iter().fold(Occurs::No, |acc, m| {
-                acc.or(occurs_in_inner(n, m, vars, env, bindings, visited_vars))
-            });
-            let has_unexpanded_member = members.iter().any(|m| match m {
-                Ty::GenericTypeAlias(qn, _) => env.aliases.get_generic(qn).is_some(),
-                Ty::TypeVar(param) => vars.contains(param) && bindings.contains_key(param),
-                _ => false,
-            });
-            if has_unexpanded_member && combined == Occurs::Yes {
-                Occurs::Unknown
-            } else {
-                combined
-            }
-        }
-        Ty::Class(_, args) | Ty::Tuple(args) => args.iter().fold(Occurs::No, |acc, a| {
-            acc.or(occurs_in_inner(n, a, vars, env, bindings, visited_vars))
-        }),
-        Ty::Interface(_, args, assoc) => args
-            .iter()
-            .fold(Occurs::No, |acc, a| {
-                acc.or(occurs_in_inner(n, a, vars, env, bindings, visited_vars))
-            })
-            .or(assoc.iter().fold(Occurs::No, |acc, (_, ty)| {
-                acc.or(occurs_in_inner(n, ty, vars, env, bindings, visited_vars))
-            })),
-        Ty::List(inner) => occurs_in_inner(n, inner, vars, env, bindings, visited_vars),
-        Ty::Map {
-            key: k, value: v, ..
-        }
-        | Ty::Future(k, v) => occurs_in_inner(n, k, vars, env, bindings, visited_vars)
-            .or(occurs_in_inner(n, v, vars, env, bindings, visited_vars)),
-        Ty::AssociatedTypeProjection {
-            base, interface, ..
-        } => occurs_in_inner(n, base, vars, env, bindings, visited_vars).or(interface
-            .tys()
-            .fold(Occurs::No, |acc, t| {
-                acc.or(occurs_in_inner(n, t, vars, env, bindings, visited_vars))
-            })),
-        Ty::Function {
-            params,
-            ret,
-            throws,
-            ..
-        } => params
-            .iter()
-            .fold(Occurs::No, |acc, FunctionParamTy { ty, .. }| {
-                acc.or(occurs_in_inner(n, ty, vars, env, bindings, visited_vars))
-            })
-            .or(occurs_in_inner(n, ret, vars, env, bindings, visited_vars))
-            .or(occurs_in_inner(
-                n,
-                throws,
-                vars,
-                env,
-                bindings,
-                visited_vars,
-            )),
-        // Leaf types hold no nested type, so a variable cannot occur in them. Listed
-        // explicitly (no total wildcard) so a new `Ty` variant must be classified here.
-        Ty::Int
-        | Ty::Bigint
-        | Ty::Float
-        | Ty::String
-        | Ty::Bool
-        | Ty::Null
-        | Ty::Uint8Array
-        | Ty::Literal(..)
-        | Ty::Enum(..)
-        | Ty::EnumVariant(..)
-        | Ty::Type
-        | Ty::Resource
-        | Ty::PromptAst
-        | Ty::TypeAlias(..)
-        | Ty::Unknown
-        | Ty::Never
-        | Ty::Error => Occurs::No,
     }
+    walk(n, t, vars, env, bindings, &mut Vec::new())
 }
 
 #[cfg(test)]
@@ -2998,6 +2563,23 @@ mod tests {
         generic_aliases: HashMap<DeclName, (Vec<ParamTy>, Ty)>,
     }
 
+    impl TestGenericAliasMap {
+        fn add_g1(&mut self, name: &str, p: &ParamTy, body: Ty) {
+            self.generic_aliases.insert(
+                crate::test_roots::local(Name::new(name)),
+                (vec![p.clone()], body),
+            );
+        }
+
+        fn ctx(&self) -> AliasEquivCtx<'_> {
+            AliasEquivCtx {
+                aliases: self,
+                lang: crate::test_roots::lang(),
+                tuple_elements: TupleElements::StopAtDisjoint,
+            }
+        }
+    }
+
     impl AliasMap for TestGenericAliasMap {
         fn get(&self, name: &DeclName) -> Option<&Ty> {
             self.aliases.get(name)
@@ -3010,252 +2592,105 @@ mod tests {
         }
     }
 
+    fn g1(name: &str, arg: Ty) -> Ty {
+        Ty::GenericTypeAlias(crate::test_roots::local(Name::new(name)), Box::new([arg]))
+    }
+
     #[test]
     fn var_under_union_with_aliases_inspects_generic_alias_body() {
-        // `type U<T> = Box<T> | Box<unknown>` hides the union inside `U`'s body,
-        // so `var_under_union_with_aliases` must expand `U<T>` and report `true`,
-        // while a non-union alias `type Wrap<T> = Box<T>` reports `false`.
         let t = param("T");
-        let u_name = crate::test_roots::local(Name::new("U"));
-        let wrap_name = crate::test_roots::local(Name::new("Wrap"));
+        let tv = Ty::TypeVar(t.clone());
+        let box_of = |arg| crate::test_roots::class_with_args("Box", vec![arg]);
         let mut map = TestGenericAliasMap::default();
-        map.generic_aliases.insert(
-            u_name.clone(),
-            (
-                vec![t.clone()],
-                Ty::Union(Box::new([
-                    crate::test_roots::class_with_args("Box", vec![Ty::TypeVar(t.clone())]),
-                    crate::test_roots::class_with_args("Box", vec![Ty::Unknown]),
-                ])),
-            ),
+        map.add_g1(
+            "U",
+            &t,
+            Ty::union(vec![box_of(tv.clone()), box_of(Ty::Unknown)]),
         );
-        map.generic_aliases.insert(
-            wrap_name.clone(),
-            (
-                vec![t.clone()],
-                crate::test_roots::class_with_args("Box", vec![Ty::TypeVar(t.clone())]),
-            ),
-        );
-        let ctx = AliasEquivCtx {
-            aliases: &map,
-            lang: crate::test_roots::lang(),
-            tuple_elements: TupleElements::StopAtDisjoint,
-        };
+        map.add_g1("Wrap", &t, box_of(tv.clone()));
+        let ctx = map.ctx();
 
-        let u_of_t = Ty::GenericTypeAlias(u_name.clone(), Box::new([Ty::TypeVar(t.clone())]));
-        assert!(var_under_union_with_aliases(&t, &u_of_t, &ctx));
-
+        let (u_t, w_t) = (g1("U", tv.clone()), g1("Wrap", tv));
+        assert!(var_under_union_with_aliases(&t, &u_t, &ctx));
         // Distinct sibling applications must both expand (cycle guard pops on exit).
-        let siblings = Ty::Tuple(Box::new([
-            Ty::GenericTypeAlias(u_name, Box::new([Ty::int()])),
-            u_of_t,
-        ]));
+        let siblings = Ty::Tuple(Box::new([g1("U", Ty::int()), u_t]));
         assert!(var_under_union_with_aliases(&t, &siblings, &ctx));
-
-        let wrap_of_t = Ty::GenericTypeAlias(wrap_name, Box::new([Ty::TypeVar(t.clone())]));
-        assert!(!var_under_union_with_aliases(&t, &wrap_of_t, &ctx));
+        assert!(!var_under_union_with_aliases(&t, &w_t, &ctx));
         assert!(var_under_union_with_aliases(
             &t,
-            &Ty::Union(Box::new([wrap_of_t, Ty::int()])),
+            &Ty::union(vec![w_t, Ty::int()]),
             &ctx
         ));
     }
 
     #[test]
     fn generic_alias_head_expansion_exhaustion_returns_unknown() {
-        // `type Id<T> = T`: a 65-deep chain `Id<...Id<T>...>` exceeds the 64-step
-        // head-expansion limit and must return `Overlap::Unknown` (not `Overlap::No`),
-        // whereas a 64-deep chain still expands cleanly and unifies (`Overlap::Yes`).
         let t = param("T");
-        let id_name = crate::test_roots::local(Name::new("Id"));
+        let vars = [t.clone()];
         let mut map = TestGenericAliasMap::default();
-        map.generic_aliases
-            .insert(id_name.clone(), (vec![t.clone()], Ty::TypeVar(t.clone())));
-        let ctx = AliasEquivCtx {
-            aliases: &map,
-            lang: crate::test_roots::lang(),
-            tuple_elements: TupleElements::StopAtDisjoint,
-        };
+        map.add_g1("Id", &t, Ty::TypeVar(t.clone()));
+        let ctx = map.ctx();
+        let nest = |n| (0..n).fold(Ty::TypeVar(t.clone()), |acc, _| g1("Id", acc));
 
-        let nest = |depth: usize| {
-            let mut ty = Ty::TypeVar(t.clone());
-            for _ in 0..depth {
-                ty = Ty::GenericTypeAlias(id_name.clone(), Box::new([ty]));
-            }
-            ty
-        };
-
-        let mut bindings = TypeBindings::default();
+        let mut b = TypeBindings::default();
+        let deep = nest(MAX_ALIAS_HEAD_EXPANSIONS + 1);
         assert_eq!(
-            unify_into(
-                &nest(MAX_ALIAS_HEAD_EXPANSIONS + 1),
-                &Ty::int(),
-                std::slice::from_ref(&t),
-                &ctx,
-                &mut bindings,
-            ),
+            unify_into(&deep, &Ty::int(), &vars, &ctx, &mut b),
             Overlap::Unknown
         );
         assert_eq!(
-            cover(
-                &nest(MAX_ALIAS_HEAD_EXPANSIONS + 1),
-                &Ty::int(),
-                std::slice::from_ref(&t),
-                &ctx,
-                &mut bindings,
-            ),
+            cover(&deep, &Ty::int(), &vars, &ctx, &mut b),
             Overlap::Unknown
         );
+        let ok = nest(MAX_ALIAS_HEAD_EXPANSIONS);
         assert_eq!(
-            unify_into(
-                &nest(MAX_ALIAS_HEAD_EXPANSIONS),
-                &Ty::int(),
-                std::slice::from_ref(&t),
-                &ctx,
-                &mut bindings,
-            ),
+            unify_into(&ok, &Ty::int(), &vars, &ctx, &mut b),
             Overlap::Yes
         );
-        assert_eq!(bindings.get(&t), Some(&Ty::int()));
+        assert_eq!(b.get(&t), Some(&Ty::int()));
     }
 
     #[test]
     fn occurs_check_normalizes_nested_generic_aliases_before_rejecting() {
-        // `type A<X> = X | unknown`: unifying `Pair<T, T>` with `Pair<U, A<U>[]>`
-        // binds `T := U` and then attempts `U := A<U>[]`. Expanding and normalizing
-        // `A<U>[]` yields `unknown[]`, which does not mention `U`, so both subjects
-        // share `Pair<unknown[], unknown[]>` (`Overlap::Yes`).
-        let x = param("X");
-        let t = param("T");
-        let u = param("U");
-        let a_name = crate::test_roots::local(Name::new("A"));
-        let id_name = crate::test_roots::local(Name::new("Id"));
-        let const_name = crate::test_roots::local(Name::new("Const"));
-        let loop_name = crate::test_roots::local(Name::new("Loop"));
-        let boom_name = crate::test_roots::local(Name::new("Boom"));
-
+        let (x, t, u) = (param("X"), param("T"), param("U"));
+        let (xv, uv) = (Ty::TypeVar(x.clone()), Ty::TypeVar(u.clone()));
         let mut map = TestGenericAliasMap::default();
-        map.generic_aliases.insert(
-            a_name.clone(),
-            (
-                vec![x.clone()],
-                Ty::Union(Box::new([Ty::TypeVar(x.clone()), Ty::Unknown])),
-            ),
-        );
-        map.generic_aliases
-            .insert(id_name.clone(), (vec![x.clone()], Ty::TypeVar(x.clone())));
-        map.generic_aliases
-            .insert(const_name.clone(), (vec![x.clone()], Ty::Int));
-        map.generic_aliases.insert(
-            loop_name.clone(),
-            (
-                vec![x.clone()],
-                Ty::GenericTypeAlias(loop_name.clone(), Box::new([Ty::TypeVar(x.clone())])),
-            ),
-        );
-        let boom_app = Ty::GenericTypeAlias(boom_name.clone(), Box::new([Ty::TypeVar(x.clone())]));
-        map.generic_aliases.insert(
-            boom_name.clone(),
-            (vec![x], Ty::Tuple(Box::new([boom_app.clone(), boom_app]))),
-        );
+        map.add_g1("A", &x, Ty::union(vec![xv.clone(), Ty::Unknown]));
+        map.add_g1("Id", &x, xv.clone());
+        map.add_g1("Const", &x, Ty::Int);
+        map.add_g1("Loop", &x, g1("Loop", xv.clone()));
+        let boom = g1("Boom", xv);
+        map.add_g1("Boom", &x, Ty::Tuple(Box::new([boom.clone(), boom])));
+        let ctx = map.ctx();
 
-        let ctx = AliasEquivCtx {
-            aliases: &map,
-            lang: crate::test_roots::lang(),
-            tuple_elements: TupleElements::StopAtDisjoint,
+        let vars = [t.clone(), u.clone()];
+        let pair = |a, b| crate::test_roots::class_with_args("Pair", vec![a, b]);
+        let lhs = pair(Ty::TypeVar(t.clone()), Ty::TypeVar(t));
+        let run = |elem: Ty| {
+            let mut b = TypeBindings::default();
+            let rhs = pair(uv.clone(), Ty::list(elem));
+            (unify_into(&lhs, &rhs, &vars, &ctx, &mut b), b)
         };
-        let vars = vec![t.clone(), u.clone()];
-        let pair = |lhs: Ty, rhs: Ty| crate::test_roots::class_with_args("Pair", vec![lhs, rhs]);
 
-        // Absorbing alias: `Pair<T, T>` vs `Pair<U, A<U>[]>` -> `Overlap::Yes`.
-        let mut bindings = TypeBindings::default();
-        let lhs = pair(Ty::TypeVar(t.clone()), Ty::TypeVar(t.clone()));
-        let rhs_absorbing = pair(
-            Ty::TypeVar(u.clone()),
-            Ty::list(Ty::GenericTypeAlias(
-                a_name.clone(),
-                Box::new([Ty::TypeVar(u.clone())]),
-            )),
-        );
+        // Absorbing (`A<U> = U | unknown`) & phantom (`Const<U> = int`) eliminate `U`.
+        let (res, b) = run(g1("A", uv.clone()));
         assert_eq!(
-            unify_into(&lhs, &rhs_absorbing, &vars, &ctx, &mut bindings),
-            Overlap::Yes
+            (res, b.get(&u)),
+            (Overlap::Yes, Some(&Ty::list(Ty::unknown())))
         );
-        assert_eq!(bindings.get(&u), Some(&Ty::list(Ty::unknown())));
-
-        // Phantom alias: `Pair<T, T>` vs `Pair<U, Const<U>[]>` -> `Overlap::Yes`.
-        let mut bindings = TypeBindings::default();
-        let rhs_phantom = pair(
-            Ty::TypeVar(u.clone()),
-            Ty::list(Ty::GenericTypeAlias(
-                const_name,
-                Box::new([Ty::TypeVar(u.clone())]),
-            )),
-        );
+        let (res, b) = run(g1("Const", uv.clone()));
+        assert_eq!((res, b.get(&u)), (Overlap::Yes, Some(&Ty::list(Ty::int()))));
+        // Genuine cyclic alias (`Id<U> = U`) is rejected.
+        assert_eq!(run(g1("Id", uv.clone())).0, Overlap::No);
+        // Budget exhaustion (`Id^64<A<U>>`) and self-recursive `Loop<U>` fail closed to `Unknown`.
+        let deep = (0..MAX_BIND_ALIAS_DEPTH).fold(g1("A", uv.clone()), |acc, _| g1("Id", acc));
+        assert_eq!(run(deep).0, Overlap::Unknown);
+        assert_eq!(run(g1("Loop", uv.clone())).0, Overlap::Unknown);
+        // Branching recursive alias terminates via `MAX_BIND_ALIAS_EXPANSIONS` and yields `Unknown`.
+        let mut b = TypeBindings::default();
+        let boom_list = Ty::list(g1("Boom", uv));
         assert_eq!(
-            unify_into(&lhs, &rhs_phantom, &vars, &ctx, &mut bindings),
-            Overlap::Yes
-        );
-        assert_eq!(bindings.get(&u), Some(&Ty::list(Ty::int())));
-
-        // Genuine cyclic alias: `Pair<T, T>` vs `Pair<U, Id<U>[]>` -> `Overlap::No`.
-        let mut bindings = TypeBindings::default();
-        let rhs_cyclic = pair(
-            Ty::TypeVar(u.clone()),
-            Ty::list(Ty::GenericTypeAlias(
-                id_name.clone(),
-                Box::new([Ty::TypeVar(u.clone())]),
-            )),
-        );
-        assert_eq!(
-            unify_into(&lhs, &rhs_cyclic, &vars, &ctx, &mut bindings),
-            Overlap::No
-        );
-
-        // Budget exhaustion while `U` remains inside an unexpanded alias must
-        // return `Overlap::Unknown`, not `Overlap::No`.
-        let mut deep_id = Ty::GenericTypeAlias(a_name, Box::new([Ty::TypeVar(u.clone())]));
-        for _ in 0..MAX_BIND_ALIAS_DEPTH {
-            deep_id = Ty::GenericTypeAlias(id_name.clone(), Box::new([deep_id]));
-        }
-        let mut bindings = TypeBindings::default();
-        let rhs_exhausted = pair(Ty::TypeVar(u.clone()), Ty::list(deep_id));
-        assert_eq!(
-            unify_into(&lhs, &rhs_exhausted, &vars, &ctx, &mut bindings),
-            Overlap::Unknown
-        );
-
-        // Invalid self-recursive generic alias `type Loop<X> = Loop<X>`
-        // exhausts the binding expansion budget and fails closed to `Unknown`.
-        let mut bindings = TypeBindings::default();
-        let rhs_loop = pair(
-            Ty::TypeVar(u.clone()),
-            Ty::list(Ty::GenericTypeAlias(
-                loop_name,
-                Box::new([Ty::TypeVar(u.clone())]),
-            )),
-        );
-        assert_eq!(
-            unify_into(&lhs, &rhs_loop, &vars, &ctx, &mut bindings),
-            Overlap::Unknown
-        );
-
-        // Invalid branching recursive generic alias terminates cleanly inside
-        // `bind_unify_var` (via `MAX_BIND_ALIAS_EXPANSIONS`) and fails closed
-        // to `Overlap::Unknown`.
-        let mut bindings = TypeBindings::default();
-        assert_eq!(
-            bind_unify_var(
-                &u,
-                &Ty::list(Ty::GenericTypeAlias(
-                    boom_name,
-                    Box::new([Ty::TypeVar(u.clone())]),
-                )),
-                &vars,
-                &ctx,
-                &mut bindings,
-                0,
-            ),
+            bind_unify_var(&u, &boom_list, &vars, &ctx, &mut b, 0),
             Overlap::Unknown
         );
     }

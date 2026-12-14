@@ -195,6 +195,12 @@ pub struct LowerCtx<'db> {
     /// Whether `_` may appear in the types this context lowers. See
     /// [`HolePolicy`].
     holes: HolePolicy,
+    /// Whether existential bounded generic interface aliases carrying both `_`
+    /// holes and explicit associated-type bindings (`A<_, Item = string>`) are
+    /// kept as transient `LoweringTy::Interface(alias_qtn, args, bindings)`
+    /// nodes for body-annotation inference to instantiate holes once, defer
+    /// `A`'s bound check, and then unfold/validate `I`'s pins.
+    preserve_pinned_hole_aliases: bool,
 }
 
 /// A lowering context for type syntax written in `file`, with an empty
@@ -216,6 +222,7 @@ pub fn lower_ctx_for_file(
         self_impl_target: None,
         bounds: FxHashMap::default(),
         holes: HolePolicy::Allowed,
+        preserve_pinned_hole_aliases: false,
     }
 }
 
@@ -239,6 +246,7 @@ pub fn lower_ctx_for_package<'db>(
         self_impl_target: None,
         bounds: FxHashMap::default(),
         holes: HolePolicy::Allowed,
+        preserve_pinned_hole_aliases: false,
     }
 }
 
@@ -422,6 +430,23 @@ impl<'db> LowerCtx<'db> {
         (ty, fork.take_diagnostics())
     }
 
+    /// Lower a body-position annotation through the overlay, also preserving
+    /// bounded generic interface aliases that carry both `_` holes and written
+    /// associated-type pins (`A<_, Item = string>`) so inference can keep the
+    /// alias head for deferred bound checking before completing the interface.
+    pub(crate) fn lower_body_annotation_type_ref(
+        &self,
+        store: &TypeRefStore,
+        id: TypeRefId,
+        overlay: &[ParamTy],
+    ) -> (LoweringTy, Vec<LoweringDiag>) {
+        let mut fork = self.fork_with_overlay_and_diagnostics(overlay);
+        fork.holes = HolePolicy::Allowed;
+        fork.preserve_pinned_hole_aliases = true;
+        let ty = fork.lower_type_ref_at(store, id, TypePosition::Existential);
+        (ty, fork.take_diagnostics())
+    }
+
     /// [`Self::lower_type_path`] through the same body-local overlay.
     pub fn lower_type_path_with_overlay(
         &self,
@@ -455,6 +480,7 @@ impl<'db> LowerCtx<'db> {
             self_impl_target: self.self_impl_target.clone(),
             bounds: self.bounds.clone(),
             holes: self.holes,
+            preserve_pinned_hole_aliases: self.preserve_pinned_hole_aliases,
         }
     }
 
@@ -1166,111 +1192,33 @@ impl<'db> LowerCtx<'db> {
                 self.record_arity(short, args.len(), data.generic_params.len());
                 enforce_arity(&mut args, data.generic_params.len());
                 let qtn = self.qualify(def, short);
-                // A binding naming an undeclared member, or re-binding an
-                // already-bound one, is diagnosed and dropped - the lowered
-                // instantiation carries only the interface's declared shape.
-                let mut checked: Vec<(Name, LoweringTy)> = Vec::with_capacity(bindings.len());
-                for (name, value) in bindings {
-                    if !data.associated_types.iter().any(|assoc| assoc.name == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::UnresolvedType {
-                                name: name.clone(),
-                                suggestions: data
-                                    .associated_types
-                                    .iter()
-                                    .map(|assoc| assoc.name.clone())
-                                    .collect(),
-                            },
-                        ]);
-                        continue;
-                    }
-                    if checked.iter().any(|(seen, _)| *seen == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
-                                interface: qtn.clone(),
-                                name,
-                            },
-                        ]);
-                        continue;
-                    }
-                    checked.push((name, value));
-                }
-                let mut bindings = checked;
-                // An existential denotes one complete instantiation
-                // (BEP-048 1.7(a)): each omitted defaulted member fills
-                // eagerly - `Self` is the existential itself, so a
-                // Self-referencing default reduces against the pins so
-                // far - and a member with neither a written pin nor a
-                // default is an error (E0191-analog), its slot recovering
-                // as `Ty::Error` so the instantiation keeps the declared
-                // shape. A constraint head pins only what it writes.
-                // Written pins stay VERBATIM: their values live in the
-                // REFERENCING scope's vocabulary, and re-deriving them
-                // through the interface's own frame (whose `Self`/slot
-                // `ParamTy`s collide with any other frame's) would capture
-                // foreign variables. Only the omitted defaults - lowered
-                // once in the interface's frame - realize here.
-                if position == InnerPosition::Existential && !data.associated_types.is_empty() {
-                    let iface_params = interface_declared_params(self.db, interface_loc);
-                    let self_param = interface_frame(self.db, interface_loc)
-                        .first()
-                        .cloned()
-                        .expect("interface frame starts with Self");
-                    // Default realization speaks the finalized vocabulary; a
-                    // hole inside an argument degrades to `Error` within the
-                    // realized default only (the argument itself stays a hole
-                    // in the built node, so inference still fills it).
-                    let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
-                    for assoc in &data.associated_types {
-                        if bindings.iter().any(|(name, _)| name == &assoc.name) {
-                            continue;
-                        }
-                        let Some((default, _diags)) =
-                            crate::interfaces::interface_associated_type_default(
-                                self.db,
-                                interface_loc,
-                                assoc.name.clone(),
-                            )
-                        else {
-                            continue;
-                        };
-                        let self_ty = baml_type::Ty::Interface(
-                            qtn.clone(),
-                            plain_args.clone().into(),
-                            bindings
-                                .iter()
-                                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                                .collect(),
-                        );
-                        let realized = crate::interfaces::realize_associated_default(
-                            &default,
-                            &iface_params,
-                            &plain_args,
-                            &self_param,
-                            &self_ty,
-                        );
-                        bindings.push((assoc.name.clone(), realized.into()));
-                    }
-                    let missing: Vec<Name> = data
-                        .associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .filter(|name| !bindings.iter().any(|(bound, _)| bound == name))
-                        .collect();
-                    if !missing.is_empty() {
-                        for name in &missing {
-                            bindings.push((name.clone(), LoweringTy::error()));
-                        }
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
-                                interface: qtn.clone(),
-                                missing,
-                            },
-                        ]);
-                    }
-                }
-                // Sorted for order-insensitive identity.
-                bindings.sort_by(|(a, _), (b, _)| a.cmp(b));
+                let declared: Vec<Name> = data
+                    .associated_types
+                    .iter()
+                    .map(|assoc| assoc.name.clone())
+                    .collect();
+                let bindings =
+                    self.lower_interface_pins(&qtn, &args, &declared, bindings, position, || {
+                        let iface_params = interface_declared_params(self.db, interface_loc);
+                        let self_param = interface_frame(self.db, interface_loc)
+                            .into_iter()
+                            .next()
+                            .expect("interface frame starts with Self");
+                        let assocs = data
+                            .associated_types
+                            .iter()
+                            .map(|assoc| {
+                                let default = crate::interfaces::interface_associated_type_default(
+                                    self.db,
+                                    interface_loc,
+                                    assoc.name.clone(),
+                                )
+                                .map(|(d, _)| d);
+                                (assoc.name.clone(), default)
+                            })
+                            .collect();
+                        (self_param, iface_params, assocs)
+                    });
                 LoweringTy::Interface(qtn, args.into(), bindings.into())
             }
             Definition::Enum(_) => LoweringTy::Enum(self.qualify(def, short)),
@@ -1329,83 +1277,74 @@ impl<'db> LowerCtx<'db> {
             } => {
                 self.record_arity(short, args.len(), generic_params.len());
                 enforce_arity(&mut args, generic_params.len());
-
-                let mut checked = Vec::with_capacity(bindings.len());
-                for (name, value) in bindings {
-                    if !associated_types.iter().any(|assoc| assoc.name == name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::UnresolvedType {
-                                name,
-                                suggestions: associated_types
-                                    .iter()
-                                    .map(|assoc| assoc.name.clone())
-                                    .collect(),
-                            },
-                        ]);
-                        continue;
-                    }
-                    if checked.iter().any(|(seen, _)| seen == &name) {
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
-                                interface: qtn.clone(),
-                                name,
-                            },
-                        ]);
-                        continue;
-                    }
-                    checked.push((name, value));
-                }
-
-                if position == InnerPosition::Existential {
-                    let plain_args: Vec<_> = args.iter().map(reject_holes).collect();
-                    for assoc in &associated_types {
-                        if checked.iter().any(|(name, _)| name == &assoc.name) {
-                            continue;
-                        }
-                        let Some(default) = &assoc.default else {
-                            continue;
-                        };
-                        let self_ty = baml_type::Ty::Interface(
-                            qtn.clone(),
-                            plain_args.clone().into(),
-                            checked
-                                .iter()
-                                .map(|(name, ty)| (name.clone(), reject_holes(ty)))
-                                .collect(),
-                        );
-                        let realized = crate::interfaces::realize_associated_default(
-                            default,
-                            &generic_params,
-                            &plain_args,
-                            &self_param,
-                            &self_ty,
-                        );
-                        checked.push((assoc.name.clone(), realized.into()));
-                    }
-                    let missing: Vec<Name> = associated_types
-                        .iter()
-                        .map(|assoc| assoc.name.clone())
-                        .filter(|name| !checked.iter().any(|(bound, _)| bound == name))
-                        .collect();
-                    if !missing.is_empty() {
-                        checked.extend(
-                            missing
-                                .iter()
-                                .cloned()
-                                .map(|name| (name, LoweringTy::error())),
-                        );
-                        self.record_type_errors(vec![
-                            crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
-                                interface: qtn.clone(),
-                                missing,
-                            },
-                        ]);
-                    }
-                }
-                checked.sort_by(|(a, _), (b, _)| a.cmp(b));
+                let declared: Vec<Name> = associated_types
+                    .iter()
+                    .map(|assoc| assoc.name.clone())
+                    .collect();
+                let checked =
+                    self.lower_interface_pins(&qtn, &args, &declared, bindings, position, || {
+                        let assocs = associated_types
+                            .iter()
+                            .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
+                            .collect();
+                        (self_param.clone(), generic_params.clone(), assocs)
+                    });
                 LoweringTy::Interface(qtn, args.into_boxed_slice(), checked.into_boxed_slice())
             }
         }
+    }
+
+    /// Validates written associated-type pins and, in existential position,
+    /// fills defaulted members and diagnoses missing required ones.
+    /// `load_existential_meta` is only called when existential completion runs.
+    fn lower_interface_pins(
+        &self,
+        qtn: &DeclName,
+        args: &[LoweringTy],
+        declared: &[Name],
+        bindings: Vec<(Name, LoweringTy)>,
+        position: InnerPosition,
+        load_existential_meta: impl FnOnce() -> (
+            ParamTy,
+            Vec<ParamTy>,
+            Vec<(Name, Option<baml_type::Ty>)>,
+        ),
+    ) -> Vec<(Name, LoweringTy)> {
+        let mut errors = Vec::new();
+        let mut pins = validate_interface_pins(qtn, declared, bindings, &mut errors);
+        if position == InnerPosition::Existential && !declared.is_empty() {
+            let (self_param, generic_params, assocs) = load_existential_meta();
+            let plain_args: Vec<baml_type::Ty> = args.iter().map(reject_holes).collect();
+            complete_existential_pins(
+                qtn,
+                &assocs,
+                &mut pins,
+                LoweringTy::error,
+                |default, so_far| {
+                    let self_ty = baml_type::Ty::Interface(
+                        qtn.clone(),
+                        plain_args.clone().into(),
+                        so_far
+                            .iter()
+                            .map(|(name, ty)| (name.clone(), reject_holes(ty)))
+                            .collect(),
+                    );
+                    crate::interfaces::realize_associated_default(
+                        default,
+                        &generic_params,
+                        &plain_args,
+                        &self_param,
+                        &self_ty,
+                    )
+                    .into()
+                },
+                &mut errors,
+            );
+        } else {
+            pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+        }
+        self.record_type_errors(errors);
+        pins
     }
 
     fn lower_type_alias_use(
@@ -1433,28 +1372,36 @@ impl<'db> LowerCtx<'db> {
         }
 
         // When an existential bounded generic alias carries `_` holes (e.g.
-        // `let x: A<_> = v` where `type A<T extends Marker> = ...`) and no
-        // extra associated-type bindings, keep the `GenericTypeAlias` head
-        // intact so inference can solve the holes and then enforce `A`'s
-        // declared generic bounds rather than losing the alias head at
-        // lowering time. Unbounded aliases (`type A<T> = I<T>`) can unfold
-        // immediately so existential completion (defaulted/missing associated
-        // types) still applies.
+        // `let x: A<_> = v` or `let x: A<_, Item = string> = v` where
+        // `type A<T extends Marker> = I<T>`), keep the alias head intact so
+        // inference can solve the holes and then enforce `A`'s declared generic
+        // bounds rather than losing the alias head at lowering time. When
+        // explicit associated-type bindings are present in a body annotation,
+        // carry them on a transient `LoweringTy::Interface(alias_qtn, args,
+        // bindings)` node that body-annotation completion unfolds and validates
+        // immediately after hole instantiation. Unbounded aliases (`type A<T> =
+        // I<T>`) can unfold immediately so existential completion (defaulted /
+        // missing associated types) still applies.
         let preserve_hole_alias = position == InnerPosition::Existential
             && !alias_params.is_empty()
-            && bindings.is_empty()
             && args.iter().any(LoweringTy::contains_hole)
             && alias_has_generic_bounds(self.db, &qtn);
+        let preserve_unpinned_hole_alias = preserve_hole_alias && bindings.is_empty();
+        let preserve_pinned_hole_alias =
+            preserve_hole_alias && !bindings.is_empty() && self.preserve_pinned_hole_aliases;
 
         let bare_existential = position == InnerPosition::Existential
             && alias_params.is_empty()
             && bindings.is_empty();
 
-        if !preserve_hole_alias
+        if !preserve_unpinned_hole_alias
             && let Some((iface_qtn, iface_args, mut existing_pins)) =
                 unfold_alias_to_interface(self.db, &qtn, &args)
             && (!bare_existential || interface_has_associated_types(self.db, &iface_qtn))
         {
+            if preserve_pinned_hole_alias {
+                return LoweringTy::Interface(qtn, args.into(), bindings.into());
+            }
             // An interface alias unfolds here (so `implements`, `extends`,
             // `Iter<Item = int>`, and bare existential aliases to interfaces
             // with associated types see the target interface). Check the
@@ -2685,64 +2632,7 @@ fn extend_lowering_diagnostics(
 pub(crate) fn is_open_throws_contract(db: &dyn baml_compiler2_hir::Db, ty: &Ty) -> bool {
     const MAX_DEPTH: usize = 64;
 
-    fn expand_arg(
-        facts: &crate::facts::Facts<'_>,
-        ty: &Ty,
-        active: &mut Vec<DeclName>,
-        depth: usize,
-    ) -> Ty {
-        if depth >= MAX_DEPTH {
-            return ty.clone();
-        }
-        match ty.kind() {
-            InferTy::Union(members) => Ty::union(
-                members
-                    .iter()
-                    .map(|member| expand_arg(facts, member, active, depth + 1)),
-            ),
-            InferTy::TypeAlias(name) => {
-                if active.contains(name) {
-                    return ty.clone();
-                }
-                let Some(target) = baml_type::normalize::TypeContext::alias_def(facts, name) else {
-                    return ty.clone();
-                };
-                active.push(name.clone());
-                let res = expand_arg(facts, &Ty::from_plain(&target), active, depth + 1);
-                active.pop();
-                res
-            }
-            InferTy::GenericTypeAlias(name, args) => {
-                if active.contains(name) {
-                    return ty.clone();
-                }
-                let expanded_args: Vec<Ty> = args
-                    .iter()
-                    .map(|arg| expand_arg(facts, arg, active, depth + 1))
-                    .collect();
-                let Some((params, body)) =
-                    baml_type::normalize::TypeContext::generic_alias_template(facts, name)
-                else {
-                    return ty.clone();
-                };
-                let bindings: FxHashMap<ParamTy, Ty> =
-                    params.into_iter().zip(expanded_args).collect();
-                let expanded = Ty::from_plain(&body).substitute_bindings(&bindings);
-                active.push(name.clone());
-                let res = expand_arg(facts, &expanded, active, depth + 1);
-                active.pop();
-                res
-            }
-            _ => ty.clone(),
-        }
-    }
-
-    fn visit(
-        facts: &crate::facts::Facts<'_>,
-        ty: &Ty,
-        active: &mut Vec<DeclName>,
-        depth: usize,
-    ) -> bool {
+    fn visit(facts: &crate::facts::Facts<'_>, ty: &Ty, active: &mut Vec<Ty>, depth: usize) -> bool {
         if depth >= MAX_DEPTH {
             return false;
         }
@@ -2752,37 +2642,30 @@ pub(crate) fn is_open_throws_contract(db: &dyn baml_compiler2_hir::Db, ty: &Ty) 
                 .iter()
                 .any(|member| visit(facts, member, active, depth + 1)),
             InferTy::TypeAlias(name) => {
-                if active.contains(name) {
+                if active.contains(ty) {
                     return false;
                 }
                 let Some(target) = baml_type::normalize::TypeContext::alias_def(facts, name) else {
                     return false;
                 };
-                active.push(name.clone());
+                active.push(ty.clone());
                 let res = visit(facts, &Ty::from_plain(&target), active, depth + 1);
                 active.pop();
                 res
             }
             InferTy::GenericTypeAlias(name, args) => {
-                if active.contains(name) {
+                if active.contains(ty) {
                     return false;
                 }
-                // Expand arguments before pushing `name` onto `active` so nested
-                // applications (`Id<Id<unknown>>`) and sibling union members
-                // (`Id<int> | Id<unknown>`) are both inspected.
-                let expanded_args: Vec<Ty> = args
-                    .iter()
-                    .map(|arg| expand_arg(facts, arg, active, depth + 1))
-                    .collect();
                 let Some((params, body)) =
                     baml_type::normalize::TypeContext::generic_alias_template(facts, name)
                 else {
                     return false;
                 };
                 let bindings: FxHashMap<ParamTy, Ty> =
-                    params.into_iter().zip(expanded_args).collect();
+                    params.into_iter().zip(args.iter().cloned()).collect();
                 let expanded = Ty::from_plain(&body).substitute_bindings(&bindings);
-                active.push(name.clone());
+                active.push(ty.clone());
                 let res = visit(facts, &expanded, active, depth + 1);
                 active.pop();
                 res
@@ -3141,7 +3024,6 @@ pub fn package_decl_cycles(
 ) -> DeclCycles {
     let mut aliases = std::collections::HashMap::new();
     let mut alias_cycle_inputs = std::collections::HashMap::new();
-    let mut generic_aliases = std::collections::HashSet::new();
     let mut generic_alias_templates = std::collections::HashMap::new();
     let mut class_fields = std::collections::HashMap::new();
     for ns in baml_compiler2_hir::package::package_items(db, root)
@@ -3157,7 +3039,6 @@ pub fn package_decl_cycles(
                         .generic_params
                         .is_empty()
                     {
-                        generic_aliases.insert(head.clone());
                         generic_alias_templates.insert(
                             head.clone(),
                             (type_alias_generic_frame(db, *loc), rhs.clone()),
@@ -3196,9 +3077,9 @@ pub fn package_decl_cycles(
         }
     }
     let mut invalid_aliases: Vec<DeclName> =
-        baml_type::decl_cycles::find_invalid_alias_cycles_with_generics(
+        baml_type::decl_cycles::find_invalid_alias_cycles_with_generic_templates(
             &alias_cycle_inputs,
-            &generic_aliases,
+            &generic_alias_templates,
         )
         .into_iter()
         .collect();
@@ -3869,6 +3750,134 @@ fn is_active_alias_lowering(head: &DeclName) -> bool {
     ACTIVE_ALIAS_LOWERING.with(|active| active.borrow().contains(head))
 }
 
+pub(crate) struct InterfaceAssocMeta {
+    pub self_param: ParamTy,
+    pub generic_params: Vec<ParamTy>,
+    pub associated_types: Vec<(Name, Option<baml_type::Ty>)>,
+}
+
+pub(crate) fn is_type_alias_qtn(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
+    matches!(
+        crate::facts::definition_of(db, qtn),
+        Some(Definition::TypeAlias(_))
+    ) || matches!(
+        crate::package_interface::mounted_type_row(db, qtn),
+        Some(crate::package_interface::ExportedType::TypeAlias { .. })
+    )
+}
+
+pub(crate) fn interface_assoc_meta(
+    db: &dyn baml_compiler2_hir::Db,
+    qtn: &DeclName,
+) -> Option<InterfaceAssocMeta> {
+    if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
+        let data = baml_compiler2_hir::item_data::interface_data(db, iface_loc);
+        let generic_params = interface_declared_params(db, iface_loc);
+        let self_param = interface_frame(db, iface_loc)
+            .into_iter()
+            .next()
+            .expect("interface frame starts with Self");
+        let associated_types = data
+            .associated_types
+            .iter()
+            .map(|assoc| {
+                let default = crate::interfaces::interface_associated_type_default(
+                    db,
+                    iface_loc,
+                    assoc.name.clone(),
+                )
+                .map(|(d, _)| d);
+                (assoc.name.clone(), default)
+            })
+            .collect();
+        return Some(InterfaceAssocMeta {
+            self_param,
+            generic_params,
+            associated_types,
+        });
+    }
+    let crate::package_interface::ExportedType::Interface {
+        self_param,
+        generic_params,
+        associated_types,
+        ..
+    } = crate::package_interface::mounted_type_row(db, qtn)?
+    else {
+        return None;
+    };
+    Some(InterfaceAssocMeta {
+        self_param: self_param.clone(),
+        generic_params: generic_params.clone(),
+        associated_types: associated_types
+            .iter()
+            .map(|assoc| (assoc.name.clone(), assoc.default.clone()))
+            .collect(),
+    })
+}
+
+pub(crate) fn validate_interface_pins<T>(
+    interface: &DeclName,
+    declared: &[Name],
+    raw_pins: Vec<(Name, T)>,
+    errors: &mut Vec<crate::diagnostics::TirTypeError>,
+) -> Vec<(Name, T)> {
+    let mut checked: Vec<(Name, T)> = Vec::with_capacity(raw_pins.len());
+    for (name, value) in raw_pins {
+        if !declared.contains(&name) {
+            errors.push(crate::diagnostics::TirTypeError::UnresolvedType {
+                name,
+                suggestions: declared.to_vec().into_boxed_slice(),
+            });
+            continue;
+        }
+        if checked.iter().any(|(seen, _)| seen == &name) {
+            errors.push(
+                crate::diagnostics::TirTypeError::DuplicateAssociatedTypeBinding {
+                    interface: interface.clone(),
+                    name,
+                },
+            );
+            continue;
+        }
+        checked.push((name, value));
+    }
+    checked
+}
+
+pub(crate) fn complete_existential_pins<T>(
+    interface: &DeclName,
+    assocs: &[(Name, Option<baml_type::Ty>)],
+    pins: &mut Vec<(Name, T)>,
+    error_ty: impl Fn() -> T,
+    realize_default: impl Fn(&baml_type::Ty, &[(Name, T)]) -> T,
+    errors: &mut Vec<crate::diagnostics::TirTypeError>,
+) {
+    let mut missing = Vec::new();
+    for (assoc_name, default) in assocs {
+        if pins.iter().any(|(n, _)| n == assoc_name) {
+            continue;
+        }
+        if let Some(default) = default {
+            let realized = realize_default(default, pins);
+            pins.push((assoc_name.clone(), realized));
+        } else {
+            missing.push(assoc_name.clone());
+        }
+    }
+    if !missing.is_empty() {
+        for name in &missing {
+            pins.push((name.clone(), error_ty()));
+        }
+        errors.push(
+            crate::diagnostics::TirTypeError::MissingAssociatedTypeBindings {
+                interface: interface.clone(),
+                missing,
+            },
+        );
+    }
+    pins.sort_by(|(a, _), (b, _)| a.cmp(b));
+}
+
 fn interface_has_associated_types(db: &dyn baml_compiler2_hir::Db, qtn: &DeclName) -> bool {
     if let Some(Definition::Interface(iface_loc)) = crate::facts::definition_of(db, qtn) {
         return !baml_compiler2_hir::item_data::interface_data(db, iface_loc)
@@ -3976,35 +3985,30 @@ fn unfold_alias_to_interface(
     }
     let mut cur_qtn = qtn.clone();
     let mut cur_args: Vec<LoweringTy> = args.to_vec();
-    let mut seen: Vec<DeclName> = Vec::new();
+    let mut seen: Vec<(DeclName, Vec<LoweringTy>)> = Vec::new();
     for _ in 0..64 {
-        if seen.contains(&cur_qtn) || is_active_alias_lowering(&cur_qtn) {
+        if is_active_alias_lowering(&cur_qtn)
+            || seen.iter().any(|(q, a)| q == &cur_qtn && a == &cur_args)
+        {
             return None;
         }
-        seen.push(cur_qtn.clone());
+        seen.push((cur_qtn.clone(), cur_args.clone()));
         let (params, body) = crate::facts::uncached_generic_alias_template(db, &cur_qtn)?;
         let from_type_var = matches!(body, baml_type::Ty::TypeVar(_));
         let expanded = substitute_plain_ty_with_lowering(&body, &params, &cur_args);
-        match expanded {
+        let (next_qtn, next_args) = match expanded {
             LoweringTy::Interface(iface_qtn, iface_args, iface_pins) => {
                 return Some((iface_qtn, iface_args.into_vec(), iface_pins.into_vec()));
             }
-            LoweringTy::TypeAlias(next) => {
-                if from_type_var && !alias_head_may_be_interface(db, &next) {
-                    return None;
-                }
-                cur_qtn = next;
-                cur_args = Vec::new();
-            }
-            LoweringTy::GenericTypeAlias(next, next_args) => {
-                if from_type_var && !alias_head_may_be_interface(db, &next) {
-                    return None;
-                }
-                cur_qtn = next;
-                cur_args = next_args.into_vec();
-            }
+            LoweringTy::TypeAlias(next) => (next, Vec::new()),
+            LoweringTy::GenericTypeAlias(next, next_args) => (next, next_args.into_vec()),
             _ => return None,
+        };
+        if from_type_var && !alias_head_may_be_interface(db, &next_qtn) {
+            return None;
         }
+        cur_qtn = next_qtn;
+        cur_args = next_args;
     }
     None
 }
@@ -4015,6 +4019,14 @@ fn substitute_plain_ty_with_lowering(
     args: &[LoweringTy],
 ) -> LoweringTy {
     fn walk(ty: &baml_type::Ty, params: &[ParamTy], args: &[LoweringTy]) -> LoweringTy {
+        let map_all = |tys: &[baml_type::Ty]| -> Box<[LoweringTy]> {
+            tys.iter().map(|t| walk(t, params, args)).collect()
+        };
+        let map_pins = |pins: &[(Name, baml_type::Ty)]| -> Box<[(Name, LoweringTy)]> {
+            pins.iter()
+                .map(|(n, t)| (n.clone(), walk(t, params, args)))
+                .collect()
+        };
         match ty {
             baml_type::Ty::TypeVar(param) => params
                 .iter()
@@ -4022,32 +4034,20 @@ fn substitute_plain_ty_with_lowering(
                 .and_then(|idx| args.get(idx))
                 .cloned()
                 .unwrap_or_else(|| LoweringTy::TypeVar(param.clone())),
-            baml_type::Ty::Class(qtn, inner) => LoweringTy::Class(
-                qtn.clone(),
-                inner.iter().map(|t| walk(t, params, args)).collect(),
-            ),
-            baml_type::Ty::GenericTypeAlias(qtn, inner) => LoweringTy::GenericTypeAlias(
-                qtn.clone(),
-                inner.iter().map(|t| walk(t, params, args)).collect(),
-            ),
-            baml_type::Ty::Interface(qtn, inner, pins) => LoweringTy::Interface(
-                qtn.clone(),
-                inner.iter().map(|t| walk(t, params, args)).collect(),
-                pins.iter()
-                    .map(|(n, t)| (n.clone(), walk(t, params, args)))
-                    .collect(),
-            ),
+            baml_type::Ty::Class(qtn, inner) => LoweringTy::Class(qtn.clone(), map_all(inner)),
+            baml_type::Ty::GenericTypeAlias(qtn, inner) => {
+                LoweringTy::GenericTypeAlias(qtn.clone(), map_all(inner))
+            }
+            baml_type::Ty::Interface(qtn, inner, pins) => {
+                LoweringTy::Interface(qtn.clone(), map_all(inner), map_pins(pins))
+            }
             baml_type::Ty::List(inner) => LoweringTy::List(Box::new(walk(inner, params, args))),
             baml_type::Ty::Map { key, value } => LoweringTy::Map {
                 key: Box::new(walk(key, params, args)),
                 value: Box::new(walk(value, params, args)),
             },
-            baml_type::Ty::Union(members) => {
-                LoweringTy::Union(members.iter().map(|t| walk(t, params, args)).collect())
-            }
-            baml_type::Ty::Tuple(elements) => {
-                LoweringTy::Tuple(elements.iter().map(|t| walk(t, params, args)).collect())
-            }
+            baml_type::Ty::Union(members) => LoweringTy::Union(map_all(members)),
+            baml_type::Ty::Tuple(elements) => LoweringTy::Tuple(map_all(elements)),
             baml_type::Ty::Function {
                 params: fparams,
                 ret,
@@ -4076,16 +4076,8 @@ fn substitute_plain_ty_with_lowering(
                 base: Box::new(walk(base, params, args)),
                 interface: Box::new(LoweringInterface::new(
                     interface.name.clone(),
-                    interface
-                        .generics
-                        .iter()
-                        .map(|t| walk(t, params, args))
-                        .collect(),
-                    interface
-                        .associated_types
-                        .iter()
-                        .map(|(n, t)| (n.clone(), walk(t, params, args)))
-                        .collect(),
+                    map_all(&interface.generics),
+                    map_pins(&interface.associated_types),
                 )),
                 member: member.clone(),
             },
@@ -4199,6 +4191,23 @@ fn throws_clause_parts(ty: &LoweringTy) -> (baml_type::Ty, bool) {
 }
 
 #[cfg(test)]
+pub(crate) fn test_find_function<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    root: baml_base::SourceRoot,
+    fn_name: &str,
+) -> FunctionLoc<'db> {
+    baml_compiler2_hir::package::package_items(db, root)
+        .namespaces
+        .values()
+        .flat_map(|ns| ns.values.iter())
+        .find_map(|(name, def)| match def {
+            Definition::Function(f) if name.as_str() == fn_name => Some(*f),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("function `{fn_name}` not found"))
+}
+
+#[cfg(test)]
 mod compiler_alias_tests {
     use super::*;
     use crate::test_heads;
@@ -4307,6 +4316,37 @@ mod compiler_alias_tests {
             found, allowed,
             "a class type is minted outside `class_ty`; build it with `class_ty` so the \
              compiler alias table decides whether it is a builtin"
+        );
+    }
+
+    #[test]
+    fn unfold_alias_to_interface_visits_nested_same_alias_with_different_args() {
+        let source = "\
+interface Marker {}
+type Id<T> = T
+type ApplyTwice<T> = Id<Id<T>>
+function f<X extends ApplyTwice<Marker>>(x: X) -> X { x }
+";
+        let (db, root) = crate::test_heads::make_test_db(source);
+        let func = test_find_function(&db, root, "f");
+        let diags = signature_lowering_diagnostics(&db, func);
+        assert!(diags.is_empty(), "expected clean unfolding, got {diags:?}");
+        let bounds = function_generic_bounds(&db, func);
+        let x_bounds: Vec<&baml_type::Interface> = bounds.values().flatten().collect();
+        assert_eq!(x_bounds.len(), 1);
+        assert_eq!(x_bounds[0].name.name().as_str(), "Marker");
+    }
+
+    #[test]
+    fn package_decl_cycles_rejects_identity_alias_cycle() {
+        let (db, root) = crate::test_heads::make_test_db("type Id<T> = T\ntype Bad = Id<Bad>\n");
+        let cycles = package_decl_cycles(&db, root);
+        assert!(
+            cycles
+                .invalid_aliases
+                .iter()
+                .any(|n| n.name().as_str() == "Bad"),
+            "expected `Bad = Id<Bad>` to be flagged as cyclic, got {cycles:?}"
         );
     }
 }

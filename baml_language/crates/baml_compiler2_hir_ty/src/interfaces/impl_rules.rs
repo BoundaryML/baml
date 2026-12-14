@@ -11,9 +11,9 @@ use baml_type::{
 use baml_type_runtime::contains_typevar;
 
 use super::{
-    InterfaceImplOrigin, LowerScope, interface_declared_param_bounds,
+    InterfaceImplOrigin, LowerScope, PatternMatchResult, interface_declared_param_bounds,
     lower_interface_associated_bindings, lower_ref_in, lower_ref_in_at, match_ty_patterns,
-    normalized_arg_implements_bound, resolve_ref_to_interface,
+    match_ty_patterns_checked, normalized_arg_implements_bound, resolve_ref_to_interface,
 };
 use crate::{diagnostics::TirTypeError, impls::package_impl_locs, lower::qualify_def};
 
@@ -1684,6 +1684,7 @@ impl<'db> OverrideCheck<'_, 'db> {
 
 /// One `implements` block resolved for a specific *realized* `(interface, type)`
 /// pair, returned by [`get_implements_block`].
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResolvedImpl<'db> {
     /// The unique impl block — coherence guarantees at most one per realized
     /// `(interface, type)`.
@@ -1741,6 +1742,42 @@ pub fn substitute_interface(
     }
 }
 
+/// Three-valued outcome of looking up an `implements` block for a realized
+/// `(interface, concrete implementor)` pair.
+///
+/// Distinguishes a proved absence (`NotFound`) from alias-expansion exhaustion
+/// (`Exhausted`) so coherence checks never refute an overlap on an exhausted
+/// match.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ImplLookup<'db> {
+    /// A unique matching `implements` block was found.
+    Found(ResolvedImpl<'db>),
+    /// Every candidate `implements` block was provably refuted.
+    NotFound,
+    /// At least one candidate could neither be matched nor refuted because
+    /// alias expansion or blanket-bound recursion hit its limit.
+    Exhausted,
+}
+
+/// Three-valued [`get_implements_block`] distinguishing proved non-existence
+/// from alias-expansion exhaustion.
+pub fn lookup_implements_block<'db>(
+    db: &'db dyn baml_compiler2_hir::Db,
+    pkg_id: baml_base::SourceRoot,
+    concrete_ty: &Ty,
+    requested_iface: &baml_type::Interface,
+    aliases: &dyn baml_type::unify::AliasMap,
+) -> ImplLookup<'db> {
+    lookup_implements_block_within_depth(
+        db,
+        pkg_id,
+        concrete_ty,
+        requested_iface,
+        aliases,
+        BLANKET_IMPL_BOUND_DEPTH,
+    )
+}
+
 /// The unique `implements` block by which a fully *realized* concrete type
 /// implements a fully *realized* interface — the canonical
 /// `(interface, concrete implementor)` → impl lookup.
@@ -1751,14 +1788,10 @@ pub fn get_implements_block<'db>(
     requested_iface: &baml_type::Interface,
     aliases: &dyn baml_type::unify::AliasMap,
 ) -> Option<ResolvedImpl<'db>> {
-    get_implements_block_within_depth(
-        db,
-        pkg_id,
-        concrete_ty,
-        requested_iface,
-        aliases,
-        BLANKET_IMPL_BOUND_DEPTH,
-    )
+    match lookup_implements_block(db, pkg_id, concrete_ty, requested_iface, aliases) {
+        ImplLookup::Found(resolved) => Some(resolved),
+        ImplLookup::NotFound | ImplLookup::Exhausted => None,
+    }
 }
 
 /// Collect the package of every qualified type name occurring in `ty`.
@@ -1908,7 +1941,9 @@ pub fn type_implements_interface(
             let Ok(data) = impl_data(db, impl_loc).as_ref() else {
                 continue;
             };
-            let Some(bindings) = match_impl_head(db, data, concrete, interface, aliases) else {
+            let ImplHeadMatch::Matched(bindings) =
+                match_impl_head(db, data, concrete, interface, aliases)
+            else {
                 continue;
             };
             if impl_bounds_hold_symbolic(data, &bindings, &mut is_subtype) {
@@ -1919,15 +1954,15 @@ pub fn type_implements_interface(
     false
 }
 
-/// [`get_implements_block`] with an explicit recursion budget.
-fn get_implements_block_within_depth<'db>(
+/// [`lookup_implements_block`] with an explicit recursion budget.
+fn lookup_implements_block_within_depth<'db>(
     db: &'db dyn baml_compiler2_hir::Db,
     pkg_id: baml_base::SourceRoot,
     concrete_ty: &Ty,
     requested_iface: &baml_type::Interface,
     aliases: &dyn baml_type::unify::AliasMap,
     depth: u32,
-) -> Option<ResolvedImpl<'db>> {
+) -> ImplLookup<'db> {
     debug_assert!(
         !contains_typevar(concrete_ty)
             && requested_iface
@@ -1947,6 +1982,7 @@ fn get_implements_block_within_depth<'db>(
         db, pkg_id,
     ));
 
+    let mut saw_exhausted = false;
     for pkg in packages {
         for &impl_loc in package_impl_locs(db, pkg) {
             let Ok(data) = impl_data(db, impl_loc).as_ref() else {
@@ -1954,19 +1990,25 @@ fn get_implements_block_within_depth<'db>(
             };
             // Structural match: exact interface head, the bare-blanket guard,
             // joint for-type + interface-arg unification, and associated pins.
-            let Some(bindings) = match_impl_head(db, data, concrete_ty, requested_iface, aliases)
-            else {
-                continue;
+            let bindings = match match_impl_head(db, data, concrete_ty, requested_iface, aliases) {
+                ImplHeadMatch::Matched(bindings) => bindings,
+                ImplHeadMatch::Mismatch => continue,
+                ImplHeadMatch::Exhausted => {
+                    saw_exhausted = true;
+                    continue;
+                }
             };
 
             // Generic bounds must hold: a bound `T extends I` is satisfied iff
             // the bound type itself implements `I` — possibly via another
             // blanket impl, hence the bounded re-entry.
-            let bounds_satisfied = data.generic_params.iter().all(|(name, bounds)| {
+            let mut bound_failed = false;
+            let mut bound_exhausted = false;
+            'bounds: for (name, bounds) in &data.generic_params {
                 let Some(actual) = bindings.get(name) else {
-                    return true;
+                    continue;
                 };
-                bounds.iter().all(|bound| {
+                for bound in bounds {
                     let bound = substitute_interface(bound, &bindings);
                     // A bound still mentioning an unbound param can't be checked
                     // statically here; treat it as vacuously satisfied.
@@ -1976,29 +2018,54 @@ fn get_implements_block_within_depth<'db>(
                             .iter()
                             .any(|(_, ty)| contains_typevar(ty))
                     {
-                        return true;
+                        continue;
                     }
-                    depth > 0
-                        && get_implements_block_within_depth(
-                            db,
-                            pkg_id,
-                            actual,
-                            &bound,
-                            aliases,
-                            depth - 1,
-                        )
-                        .is_some()
-                })
-            });
-            if !bounds_satisfied {
+                    if depth == 0 {
+                        bound_exhausted = true;
+                        continue;
+                    }
+                    match lookup_implements_block_within_depth(
+                        db,
+                        pkg_id,
+                        actual,
+                        &bound,
+                        aliases,
+                        depth - 1,
+                    ) {
+                        ImplLookup::Found(_) => {}
+                        ImplLookup::NotFound => {
+                            bound_failed = true;
+                            break 'bounds;
+                        }
+                        ImplLookup::Exhausted => {
+                            bound_exhausted = true;
+                        }
+                    }
+                }
+            }
+            if bound_failed {
+                continue;
+            }
+            if bound_exhausted {
+                saw_exhausted = true;
                 continue;
             }
 
             // Unique by coherence — the first full match is the only match.
-            return Some(ResolvedImpl { impl_loc, bindings });
+            return ImplLookup::Found(ResolvedImpl { impl_loc, bindings });
         }
     }
-    None
+    if saw_exhausted {
+        ImplLookup::Exhausted
+    } else {
+        ImplLookup::NotFound
+    }
+}
+
+enum ImplHeadMatch {
+    Matched(TypeBindings),
+    Mismatch,
+    Exhausted,
 }
 
 /// Structurally match one impl against a requested `(concrete, interface)`.
@@ -2009,11 +2076,11 @@ fn match_impl_head<'db>(
     concrete: &Ty,
     requested_iface: &baml_type::Interface,
     aliases: &dyn baml_type::unify::AliasMap,
-) -> Option<TypeBindings> {
+) -> ImplHeadMatch {
     if interface_loc_qtn(db, data.interface).as_ref() != Some(&requested_iface.name)
         || data.interface_args.len() != requested_iface.generics.len()
     {
-        return None;
+        return ImplHeadMatch::Mismatch;
     }
     let alias_ctx = baml_type::unify::AliasEquivCtx {
         aliases,
@@ -2025,18 +2092,30 @@ fn match_impl_head<'db>(
         .iter()
         .map(|(name, _)| name.clone())
         .collect();
-    let for_ty_pattern = baml_type::unify::expand_alias_head(&data.for_ty_pattern, &alias_ctx);
-    let concrete = baml_type::unify::expand_alias_head(concrete, &alias_ctx);
-    if let Ty::TypeVar(name) = &for_ty_pattern
+    let mut steps = super::MAX_ALIAS_STEPS;
+    let Some(for_ty_pattern) =
+        super::expand_alias_head_for_match(&data.for_ty_pattern, &alias_ctx, &mut steps)
+    else {
+        return ImplHeadMatch::Exhausted;
+    };
+    let Some(concrete) = super::expand_alias_head_for_match(concrete, &alias_ctx, &mut steps)
+    else {
+        return ImplHeadMatch::Exhausted;
+    };
+    if let Ty::TypeVar(name) = for_ty_pattern.as_ref()
         && param_names.contains(name)
-        && !is_concrete_receiver(&concrete)
+        && !is_concrete_receiver(concrete.as_ref())
     {
-        return None;
+        return ImplHeadMatch::Mismatch;
     }
     let mut pairs: Vec<(&Ty, &Ty)> = Vec::with_capacity(1 + requested_iface.generics.len());
-    pairs.push((&for_ty_pattern, &concrete));
+    pairs.push((for_ty_pattern.as_ref(), concrete.as_ref()));
     pairs.extend(data.interface_args.iter().zip(&requested_iface.generics));
-    let bindings = match_ty_patterns(&pairs, &param_names, &alias_ctx)?;
+    let bindings = match match_ty_patterns_checked(&pairs, &param_names, &alias_ctx) {
+        PatternMatchResult::Matched(bindings) => bindings,
+        PatternMatchResult::Mismatch => return ImplHeadMatch::Mismatch,
+        PatternMatchResult::Exhausted => return ImplHeadMatch::Exhausted,
+    };
 
     let associated_types_agree =
         requested_iface
@@ -2050,7 +2129,11 @@ fn match_impl_head<'db>(
                     None => true,
                 }
             });
-    associated_types_agree.then_some(bindings)
+    if associated_types_agree {
+        ImplHeadMatch::Matched(bindings)
+    } else {
+        ImplHeadMatch::Mismatch
+    }
 }
 
 /// Whether every declared bound the match *pinned* holds, discharged through
@@ -2271,72 +2354,73 @@ mod tests {
 
     #[test]
     fn coherence_detects_overlap_through_nested_generic_alias_in_impl_pattern() {
-        use salsa::Setter as _;
-
-        #[salsa::db]
-        #[derive(Clone)]
-        struct CoherenceTestDb {
-            storage: salsa::Storage<Self>,
-            roots: Option<baml_base::SourceRootTable>,
-        }
-
-        #[salsa::db]
-        impl salsa::Database for CoherenceTestDb {}
-
-        #[salsa::db]
-        impl baml_compiler2_hir::Db for CoherenceTestDb {
-            fn source_roots(&self) -> baml_base::SourceRootTable {
-                self.roots.expect("roots initialized")
-            }
-        }
-
-        let mut db = CoherenceTestDb {
-            storage: salsa::Storage::default(),
-            roots: None,
-        };
-        let source = r#"
+        let (db, root) = crate::test_heads::make_test_db(
+            r#"
 type Id<T> = T
-
-class Box<T> {
-    value T
-}
-
+class Box<T> { value T }
 interface Ready {}
 interface Marker {}
-
 implement<T> Ready for Box<Id<T>> {}
 implement<T extends Ready> Marker for T {}
 implement Marker for Box<int> {}
-"#;
-        let root = baml_base::SourceRoot::new(
-            &db,
-            std::path::PathBuf::from("<test>/user"),
-            baml_base::SourceRootKind::Workspace,
-            None,
-            Vec::new(),
-            None,
-            Vec::new(),
+"#,
         );
-        let file = baml_base::SourceFile::new(
-            &db,
-            source.to_string(),
-            std::path::PathBuf::from("<test>/user/test.baml"),
-            baml_base::FileId::new(0),
-            root,
-        );
-        root.set_files(&mut db).to(vec![file]);
-        db.roots = Some(baml_base::SourceRootTable::new(&db, vec![root]));
+        let violations = crate::coherence::package_coherence_diagnostics(&db, root);
+        assert_eq!(violations.len(), 1, "expected overlap, got {violations:?}");
+        assert!(!violations[0].indeterminate);
+    }
 
+    #[test]
+    fn coherence_detects_overlap_through_65_nested_wrap_aliases_and_lookup_reports_exhausted() {
+        let mut wrap65_t = String::from("T");
+        let mut int_lists65 = String::from("int");
+        for _ in 0..65 {
+            wrap65_t = format!("Wrap<{wrap65_t}>");
+            int_lists65.push_str("[]");
+        }
+        let source = format!(
+            r#"
+type Wrap<T> = T[]
+type Loop<T> = Loop<T>[]
+type Bad<T> = Bad<T[]>
+class Box<T> {{ value T }}
+interface Ready {{}}
+interface Marker {{}}
+interface CyclicIface {{}}
+interface BadIface {{}}
+interface CyclicMarker {{}}
+implement<T> Ready for Box<{wrap65_t}> {{}}
+implement<T extends Ready> Marker for T {{}}
+implement Marker for Box<{int_lists65}> {{}}
+implement<T> CyclicIface for Loop<T> {{}}
+implement<T> BadIface for Bad<T> {{}}
+implement<T extends BadIface> CyclicMarker for T {{}}
+implement CyclicMarker for int {{}}
+"#
+        );
+        let (db, root) = crate::test_heads::make_test_db(&source);
         let violations = crate::coherence::package_coherence_diagnostics(&db, root);
         assert_eq!(
             violations.len(),
-            1,
-            "expected overlap between `implement<T extends Ready> Marker for T` and `implement Marker for Box<int>` when `Ready` is implemented for `Box<Id<T>>`, got {violations:?}"
+            2,
+            "expected Wrap^65 definite overlap + Bad<T> exhausted-bound indeterminate overlap, got {violations:?}"
         );
-        assert!(
-            !violations[0].indeterminate,
-            "expected definite overlap violation, got {:?}",
-            violations[0]
+        assert!(!violations[0].indeterminate);
+        assert!(violations[1].indeterminate);
+
+        let aliases = crate::interfaces::normalized_alias_map(&db, root);
+        let loop_int = Ty::GenericTypeAlias(
+            DeclName::in_root(root, Vec::new(), Name::new("Loop")),
+            Box::new([Ty::Int]),
+        );
+        let cyclic_iface = baml_type::Interface::new(
+            DeclName::in_root(root, Vec::new(), Name::new("CyclicIface")),
+            Box::new([]),
+            Box::new([]),
+        );
+        assert_eq!(
+            lookup_implements_block(&db, root, &loop_int, &cyclic_iface, aliases),
+            ImplLookup::Exhausted
         );
     }
 }

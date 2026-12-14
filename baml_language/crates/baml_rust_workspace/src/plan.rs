@@ -462,9 +462,6 @@ pub fn build_plan(
 /// which dependency's slot table authored it.
 type ResolvedWireName = QualifiedTypeName<Option<usize>>;
 
-/// Maximum nesting depth when expanding imported generic type aliases.
-const MAX_GENERIC_ALIAS_EXPAND_DEPTH: usize = 32;
-
 // ── Internal Planner ─────────────────────────────────────────────────────────
 
 #[derive(Debug, Clone)]
@@ -867,86 +864,101 @@ impl<'a> Planner<'a> {
     }
 
     fn expand_wire_ty(&self, owner_dep_idx: usize, ty: &Ty<WireName>) -> Ty<ResolvedWireName> {
+        fn expand_alias(
+            planner: &Planner<'_>,
+            head: &ResolvedWireName,
+            expanded_args: &[Ty<ResolvedWireName>],
+            active: &mut Vec<(ResolvedWireName, bool)>,
+        ) -> Option<Ty<ResolvedWireName>> {
+            if expanded_args.is_empty() && planner.is_baml_json_resolved_name(head) {
+                return None;
+            }
+            if let Some((_, hit_cycle)) = active.iter_mut().find(|(h, _)| h == head) {
+                *hit_cycle = true;
+                return None;
+            }
+            let target_dep = (*head.key())?;
+            let ExportedType::TypeAlias {
+                generic_params,
+                resolved,
+                ..
+            } = planner
+                .dep_metas
+                .get(target_dep)?
+                .rows
+                .types
+                .get(head.namespace())?
+                .get(head.name())?
+            else {
+                return None;
+            };
+            if generic_params.len() != expanded_args.len() {
+                return None;
+            }
+            let body = planner.resolve_wire_ty(target_dep, resolved);
+            let instantiated = if expanded_args.is_empty() {
+                body
+            } else {
+                baml_type::substitute_params(&body, generic_params, expanded_args)
+            };
+            active.push((head.clone(), false));
+            let out = expand(planner, &instantiated, active);
+            let (_, hit_cycle) = active.pop().expect("active stack balanced");
+            if hit_cycle {
+                let mut still_references_head = false;
+                out.visit_heads(&mut |h| still_references_head |= h == head);
+                if still_references_head {
+                    return None;
+                }
+            }
+            Some(out)
+        }
+
         fn expand(
             planner: &Planner<'_>,
             ty: &Ty<ResolvedWireName>,
-            active: &mut Vec<ResolvedWireName>,
-            remaining_alias_expansions: usize,
+            active: &mut Vec<(ResolvedWireName, bool)>,
         ) -> Ty<ResolvedWireName> {
             match ty {
+                Ty::TypeAlias(head) => expand_alias(planner, head, &[], active)
+                    .unwrap_or_else(|| Ty::TypeAlias(head.clone())),
                 Ty::GenericTypeAlias(head, args) => {
-                    let expanded_args: Box<[Ty<ResolvedWireName>]> = args
+                    let expanded_args: Box<[_]> = args
                         .iter()
-                        .map(|arg| expand(planner, arg, active, remaining_alias_expansions))
+                        .map(|arg| expand(planner, arg, active))
                         .collect();
-                    if remaining_alias_expansions == 0 || active.contains(head) {
-                        return Ty::GenericTypeAlias(head.clone(), expanded_args);
-                    }
-                    let Some(target_dep) = *head.key() else {
-                        return Ty::GenericTypeAlias(head.clone(), expanded_args);
-                    };
-                    let Some(ExportedType::TypeAlias {
-                        generic_params,
-                        resolved,
-                        ..
-                    }) = planner
-                        .dep_metas
-                        .get(target_dep)
-                        .and_then(|meta| meta.rows.types.get(head.namespace()))
-                        .and_then(|ns_types| ns_types.get(head.name()))
-                    else {
-                        return Ty::GenericTypeAlias(head.clone(), expanded_args);
-                    };
-                    if generic_params.len() != expanded_args.len() {
-                        return Ty::GenericTypeAlias(head.clone(), expanded_args);
-                    }
-                    let body = planner.resolve_wire_ty(target_dep, resolved);
-                    let instantiated =
-                        baml_type::substitute_params(&body, generic_params, &expanded_args);
-                    active.push(head.clone());
-                    let out = expand(
-                        planner,
-                        &instantiated,
-                        active,
-                        remaining_alias_expansions - 1,
-                    );
-                    active.pop();
-                    out
+                    expand_alias(planner, head, &expanded_args, active)
+                        .unwrap_or_else(|| Ty::GenericTypeAlias(head.clone(), expanded_args))
                 }
                 Ty::Union(members) => {
-                    let mut flat: Vec<Ty<ResolvedWireName>> = Vec::with_capacity(members.len());
+                    let mut flat = Vec::with_capacity(members.len());
+                    let mut push = |ty| {
+                        if !matches!(ty, Ty::Never) && !flat.contains(&ty) {
+                            flat.push(ty);
+                        }
+                    };
                     for member in members {
-                        let expanded = expand(planner, member, active, remaining_alias_expansions);
-                        match expanded {
+                        match expand(planner, member, active) {
                             Ty::Union(inner) => {
                                 for m in inner {
-                                    if !matches!(m, Ty::Never) && !flat.contains(&m) {
-                                        flat.push(m);
-                                    }
+                                    push(m);
                                 }
                             }
-                            Ty::Never => {}
-                            other => {
-                                if !flat.contains(&other) {
-                                    flat.push(other);
-                                }
-                            }
+                            other => push(other),
                         }
                     }
-                    match flat.as_slice() {
-                        [] => Ty::Never,
-                        [_] => flat.swap_remove(0),
+                    match flat.len() {
+                        0 => Ty::Never,
+                        1 => flat.swap_remove(0),
                         _ => Ty::Union(flat.into_boxed_slice()),
                     }
                 }
-                _ => ty.map_children(&mut |child| {
-                    expand(planner, child, active, remaining_alias_expansions)
-                }),
+                _ => ty.map_children(&mut |child| expand(planner, child, active)),
             }
         }
+
         let resolved = self.resolve_wire_ty(owner_dep_idx, ty);
-        let mut active = Vec::new();
-        expand(self, &resolved, &mut active, MAX_GENERIC_ALIAS_EXPAND_DEPTH)
+        expand(self, &resolved, &mut Vec::new())
     }
 
     /// Compute owned eligibility for every class (preventing infinite recursion on
@@ -2830,12 +2842,17 @@ fn _assert_local_class_decl_used(_: &LocalClassDecl) {}
 
 #[cfg(test)]
 mod tests {
-    use baml_base::ClaimedIdentity;
-    use baml_bcu::{ExportedFieldAttrs, FunctionThrowSets, PackageInterface, SymbolTable};
+    use baml_base::{ClaimedIdentity, RustDirectives};
+    use baml_bcu::{
+        ExportedFieldAttrs, FunctionThrowSets, LocalFunc, PackageInterface, SymbolTable,
+        mir::{BuiltinKind, CallLayout, FunctionOrigin, MirFunction},
+    };
     use baml_type::ParamTy;
     use indexmap::IndexMap;
 
-    use super::*;
+    use super::{PlannedTy as P, *};
+
+    type WireExport = (Name, ExportedType<WireName>);
 
     fn test_opts() -> CodegenOptions {
         CodegenOptions {
@@ -2847,7 +2864,7 @@ mod tests {
         }
     }
 
-    fn make_empty_bcu(dependencies: Vec<Locator>) -> BcuModule {
+    fn empty_bcu(dependencies: Vec<Locator>) -> BcuModule {
         BcuModule {
             meta_digest: Digest::default(),
             compiler_version: "0.0.0-test".to_string(),
@@ -2866,312 +2883,109 @@ mod tests {
         }
     }
 
-    #[test]
-    fn imported_generic_type_alias_expands_same_dep_cross_dep_and_cycles() {
-        let param_t = ParamTy::new(0, Name::new("T"));
-
-        // Dep B (`lib_b`): defines `class Tag { label: string }`,
-        // `type Pair<T> = (T, Tag)`, and cyclic `type Tree<T> = T | Tree<T>[]`.
-        let mut b_root = IndexMap::new();
-        b_root.insert(
-            Name::new("Tag"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("Tag")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("label"),
-                    Ty::String,
-                    ExportedFieldAttrs::default(),
-                )]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
-            },
-        );
-        b_root.insert(
-            Name::new("Pair"),
-            ExportedType::TypeAlias {
-                qtn: WireName::own(vec![], Name::new("Pair")),
-                generic_params: vec![param_t.clone()],
-                generic_param_bounds: vec![Vec::new()],
-                resolved: Ty::Tuple(Box::new([
-                    Ty::TypeVar(param_t.clone()),
-                    Ty::Class(WireName::own(vec![], Name::new("Tag")), Box::new([])),
-                ])),
-            },
-        );
-        b_root.insert(
-            Name::new("Tree"),
-            ExportedType::TypeAlias {
-                qtn: WireName::own(vec![], Name::new("Tree")),
-                generic_params: vec![param_t.clone()],
-                generic_param_bounds: vec![Vec::new()],
-                resolved: Ty::Union(Box::new([
-                    Ty::TypeVar(param_t.clone()),
-                    Ty::List(Box::new(Ty::GenericTypeAlias(
-                        WireName::own(vec![], Name::new("Tree")),
-                        Box::new([Ty::TypeVar(param_t.clone())]),
-                    ))),
-                ])),
-            },
-        );
-        let mut b_types = IndexMap::new();
-        b_types.insert(vec![], b_root);
-        let meta_b = BcuMeta {
-            claimed: ClaimedIdentity {
-                name: Some("lib_b".to_string()),
-                ..ClaimedIdentity::default()
-            },
-            compiler_version: "0.0.0-test".to_string(),
-            dependencies: Vec::new(),
-            rows: PackageInterface {
-                types: b_types,
-                functions: IndexMap::new(),
-                values: IndexMap::new(),
-                throw_sets: FunctionThrowSets::default(),
-                namespaces: BTreeSet::new(),
-                impls: Vec::new(),
-                reexports: IndexMap::new(),
-            },
-        };
-        let digest_b = meta_b.payload_digest();
-
-        // Dep A (`lib_a`, depends on `lib_b` at DepSlot(1)):
-        // defines `type Items<T> = T[]`, `class Inner { n: int }`,
-        // `class Holder { values: Items<int>, pair: lib_b.Pair<Inner> }`,
-        // `class CyclicHolder { tree: lib_b.Tree<int> }`.
-        let mut a_root = IndexMap::new();
-        a_root.insert(
-            Name::new("Items"),
-            ExportedType::TypeAlias {
-                qtn: WireName::own(vec![], Name::new("Items")),
-                generic_params: vec![param_t.clone()],
-                generic_param_bounds: vec![Vec::new()],
-                resolved: Ty::List(Box::new(Ty::TypeVar(param_t))),
-            },
-        );
-        a_root.insert(
-            Name::new("Inner"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("Inner")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("n"),
-                    Ty::Int,
-                    ExportedFieldAttrs::default(),
-                )]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
-            },
-        );
-        a_root.insert(
-            Name::new("Holder"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("Holder")),
-                body: ExportedClassBody::Fields(vec![
-                    (
-                        Name::new("values"),
-                        Ty::GenericTypeAlias(
-                            WireName::own(vec![], Name::new("Items")),
-                            Box::new([Ty::Int]),
-                        ),
-                        ExportedFieldAttrs::default(),
-                    ),
-                    (
-                        Name::new("pair"),
-                        Ty::GenericTypeAlias(
-                            WireName::qualified(DepSlot(1), vec![], Name::new("Pair")),
-                            Box::new([Ty::Class(
-                                WireName::own(vec![], Name::new("Inner")),
-                                Box::new([]),
-                            )]),
-                        ),
-                        ExportedFieldAttrs::default(),
-                    ),
-                ]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
-            },
-        );
-        a_root.insert(
-            Name::new("CyclicHolder"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("CyclicHolder")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("tree"),
-                    Ty::GenericTypeAlias(
-                        WireName::qualified(DepSlot(1), vec![], Name::new("Tree")),
-                        Box::new([Ty::Int]),
-                    ),
-                    ExportedFieldAttrs::default(),
-                )]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
-            },
-        );
-        let mut a_types = IndexMap::new();
-        a_types.insert(vec![], a_root);
-        let meta_a = BcuMeta {
-            claimed: ClaimedIdentity {
-                name: Some("lib_a".to_string()),
-                ..ClaimedIdentity::default()
-            },
-            compiler_version: "0.0.0-test".to_string(),
-            dependencies: vec![Locator::Direct {
-                edge: Name::new("lib_b"),
-                digest: digest_b,
-            }],
-            rows: PackageInterface {
-                types: a_types,
-                functions: IndexMap::new(),
-                values: IndexMap::new(),
-                throw_sets: FunctionThrowSets::default(),
-                namespaces: BTreeSet::new(),
-                impls: Vec::new(),
-                reexports: IndexMap::new(),
-            },
-        };
-        let digest_a = meta_a.payload_digest();
-
-        let bcu = make_empty_bcu(vec![
-            Locator::Direct {
-                edge: Name::new("lib_a"),
-                digest: digest_a,
-            },
-            Locator::Direct {
-                edge: Name::new("lib_b"),
-                digest: digest_b,
-            },
-        ]);
-        let opts = test_opts();
-        let dep_metas = [&meta_a, &meta_b];
-        let mut planner = Planner::new("app", &bcu, &dep_metas, &opts);
-        planner.collect_all_types();
-        planner.compute_owned_eligibility();
-        let plan = planner.finish();
-
-        let holder_path = TypePath::new(
-            vec!["vendor".to_string(), "lib_a".to_string()],
-            "Holder".to_string(),
-        );
-        let PlannedTypeDef::Class {
-            owned_fields: Some(owned_fields),
-            ..
-        } = plan.common_types.get(&holder_path).expect("Holder planned")
-        else {
-            panic!("Holder should be owned-eligible");
-        };
-        assert_eq!(owned_fields.len(), 2);
-        assert_eq!(owned_fields[0].0, "values");
-        assert_eq!(owned_fields[0].1, PlannedTy::List(Box::new(PlannedTy::Int)));
-        assert_eq!(owned_fields[1].0, "pair");
-        let PlannedTy::Tuple(elems) = &owned_fields[1].1 else {
-            panic!("pair should lower to Tuple, got {:?}", owned_fields[1].1);
-        };
-        assert_eq!(elems.len(), 2);
-        assert!(matches!(
-            &elems[0],
-            PlannedTy::Class { path, has_owned: true, .. }
-                if path == &TypePath::new(vec!["vendor".to_string(), "lib_a".to_string()], "Inner".to_string())
-        ));
-        assert!(matches!(
-            &elems[1],
-            PlannedTy::Class { path, has_owned: true, .. }
-                if path == &TypePath::new(vec!["vendor".to_string(), "lib_b".to_string()], "Tag".to_string())
-        ));
-
-        let cyclic_path = TypePath::new(
-            vec!["vendor".to_string(), "lib_a".to_string()],
-            "CyclicHolder".to_string(),
-        );
-        let PlannedTypeDef::Class {
-            owned_fields,
-            alloc_fields: Some(alloc_fields),
-            ..
-        } = plan
-            .common_types
-            .get(&cyclic_path)
-            .expect("CyclicHolder planned")
-        else {
-            panic!("CyclicHolder should be planned");
-        };
-        assert!(
-            owned_fields.is_none(),
-            "recursive generic alias must not be owned-eligible"
-        );
-        assert_eq!(alloc_fields[0].1, PlannedTy::Any);
+    fn own(name: &str) -> WireName {
+        WireName::own(vec![], Name::new(name))
     }
 
-    #[test]
-    fn imported_generic_type_alias_deduplicates_union_members_and_preserves_ambiguity() {
-        let param_t = ParamTy::new(0, Name::new("T"));
+    fn dep_ref(slot: u32, name: &str) -> WireName {
+        WireName::qualified(DepSlot(slot), vec![], Name::new(name))
+    }
 
-        let mut root = IndexMap::new();
-        root.insert(
-            Name::new("Id"),
+    fn t_var() -> Ty<WireName> {
+        Ty::TypeVar(ParamTy::new(0, Name::new("T")))
+    }
+
+    fn list(inner: Ty<WireName>) -> Ty<WireName> {
+        Ty::List(Box::new(inner))
+    }
+
+    fn tuple(elems: impl Into<Box<[Ty<WireName>]>>) -> Ty<WireName> {
+        Ty::Tuple(elems.into())
+    }
+
+    fn union(members: impl Into<Box<[Ty<WireName>]>>) -> Ty<WireName> {
+        Ty::Union(members.into())
+    }
+
+    fn alias(wire: WireName) -> Ty<WireName> {
+        Ty::TypeAlias(wire)
+    }
+
+    fn app(wire: WireName, arg: Ty<WireName>) -> Ty<WireName> {
+        Ty::GenericTypeAlias(wire, Box::new([arg]))
+    }
+
+    fn dep_alias_qtn(qtn: WireName, params: Vec<ParamTy>, resolved: Ty<WireName>) -> WireExport {
+        let generic_param_bounds = vec![Vec::new(); params.len()];
+        (
+            qtn.name().clone(),
             ExportedType::TypeAlias {
-                qtn: WireName::own(vec![], Name::new("Id")),
-                generic_params: vec![param_t.clone()],
-                generic_param_bounds: vec![Vec::new()],
-                resolved: Ty::TypeVar(param_t),
+                qtn,
+                generic_params: params,
+                generic_param_bounds,
+                resolved,
             },
-        );
-        root.insert(
-            Name::new("DedupHolder"),
+        )
+    }
+
+    fn dep_alias(name: &str, resolved: Ty<WireName>) -> WireExport {
+        dep_alias_qtn(own(name), Vec::new(), resolved)
+    }
+
+    fn dep_gen(name: &str, resolved: Ty<WireName>) -> WireExport {
+        dep_alias_qtn(own(name), vec![ParamTy::new(0, Name::new("T"))], resolved)
+    }
+
+    fn dep_class(
+        name: &str,
+        fields: impl IntoIterator<Item = (&'static str, Ty<WireName>)>,
+    ) -> WireExport {
+        let fields = fields
+            .into_iter()
+            .map(|(f, ty)| (Name::new(f), ty, ExportedFieldAttrs::default()))
+            .collect();
+        (
+            Name::new(name),
             ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("DedupHolder")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("same"),
-                    Ty::Union(Box::new([
-                        Ty::GenericTypeAlias(
-                            WireName::own(vec![], Name::new("Id")),
-                            Box::new([Ty::Int]),
-                        ),
-                        Ty::Int,
-                    ])),
-                    ExportedFieldAttrs::default(),
-                )]),
+                qtn: own(name),
+                body: ExportedClassBody::Fields(fields),
                 methods: Vec::new(),
                 generic_params: Vec::new(),
                 generic_param_bounds: Vec::new(),
                 is_panic: false,
             },
-        );
-        root.insert(
-            Name::new("AmbiguousHolder"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("AmbiguousHolder")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("lists"),
-                    Ty::Union(Box::new([
-                        Ty::GenericTypeAlias(
-                            WireName::own(vec![], Name::new("Id")),
-                            Box::new([Ty::List(Box::new(Ty::Int))]),
-                        ),
-                        Ty::List(Box::new(Ty::String)),
-                    ])),
-                    ExportedFieldAttrs::default(),
-                )]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
+        )
+    }
+
+    fn loc_for(meta: &BcuMeta) -> Locator {
+        match meta.claimed.name.as_deref() {
+            Some("baml") => Locator::Prelude(LangPackage::Baml),
+            Some(edge) => Locator::Direct {
+                edge: Name::new(edge),
+                digest: meta.payload_digest(),
             },
-        );
+            None => panic!("test dep meta must have claimed.name"),
+        }
+    }
+
+    fn dep_meta(
+        name: &str,
+        ns: &[&str],
+        deps: &[&BcuMeta],
+        items: impl IntoIterator<Item = WireExport>,
+    ) -> BcuMeta {
         let mut types = IndexMap::new();
-        types.insert(vec![], root);
-        let meta = BcuMeta {
+        types.insert(
+            ns.iter().map(|s| Name::new(*s)).collect(),
+            items.into_iter().collect(),
+        );
+        BcuMeta {
             claimed: ClaimedIdentity {
-                name: Some("lib_u".to_string()),
+                name: Some(name.to_string()),
                 ..ClaimedIdentity::default()
             },
             compiler_version: "0.0.0-test".to_string(),
-            dependencies: Vec::new(),
+            dependencies: deps.iter().map(|m| loc_for(m)).collect(),
             rows: PackageInterface {
                 types,
                 functions: IndexMap::new(),
@@ -3181,141 +2995,369 @@ mod tests {
                 impls: Vec::new(),
                 reexports: IndexMap::new(),
             },
-        };
-        let digest = meta.payload_digest();
-        let bcu = make_empty_bcu(vec![Locator::Direct {
-            edge: Name::new("lib_u"),
-            digest,
-        }]);
+        }
+    }
+
+    fn plan_from_deps(pkg_name: &str, metas: &[&BcuMeta]) -> RustWorkspacePlan {
+        let bcu = empty_bcu(metas.iter().map(|m| loc_for(m)).collect());
         let opts = test_opts();
-        let dep_metas = [&meta];
-        let mut planner = Planner::new("app", &bcu, &dep_metas, &opts);
+        let mut planner = Planner::new(pkg_name, &bcu, metas, &opts);
         planner.collect_all_types();
         planner.compute_owned_eligibility();
-        let plan = planner.finish();
+        planner.finish()
+    }
 
-        let dedup_path = TypePath::new(
-            vec!["vendor".to_string(), "lib_u".to_string()],
-            "DedupHolder".to_string(),
-        );
-        let PlannedTypeDef::Class {
-            owned_fields: Some(owned_fields),
-            ..
-        } = plan
-            .common_types
-            .get(&dedup_path)
-            .expect("DedupHolder planned")
-        else {
-            panic!("DedupHolder should be owned-eligible");
-        };
-        assert_eq!(owned_fields.len(), 1);
-        assert_eq!(owned_fields[0].1, PlannedTy::Int);
+    fn vendor_path(dep: &str, name: &str) -> TypePath {
+        TypePath::new(vec!["vendor".into(), dep.into()], name.into())
+    }
 
-        let ambig_path = TypePath::new(
-            vec!["vendor".to_string(), "lib_u".to_string()],
-            "AmbiguousHolder".to_string(),
-        );
+    fn class_fields<'a>(
+        plan: &'a RustWorkspacePlan,
+        dep: &str,
+        cls: &str,
+        expect_owned: bool,
+    ) -> &'a [(String, P)] {
         let PlannedTypeDef::Class {
             owned_fields,
-            alloc_fields: Some(alloc_fields),
+            alloc_fields,
             ..
         } = plan
             .common_types
-            .get(&ambig_path)
-            .expect("AmbiguousHolder planned")
+            .get(&vendor_path(dep, cls))
+            .unwrap_or_else(|| panic!("{dep}.{cls} planned"))
         else {
-            panic!("AmbiguousHolder should be planned");
+            panic!("{dep}.{cls} should be a class");
         };
-        assert!(
-            owned_fields.is_none(),
-            "int[] | string[] must remain ambiguous and non-owned"
-        );
-        assert_eq!(alloc_fields[0].1, PlannedTy::Any);
+        if expect_owned {
+            owned_fields
+                .as_deref()
+                .unwrap_or_else(|| panic!("{dep}.{cls} should be owned-eligible"))
+        } else {
+            assert!(
+                owned_fields.is_none(),
+                "{dep}.{cls} must not be owned-eligible"
+            );
+            alloc_fields.as_deref().expect("alloc_fields")
+        }
+    }
+
+    fn assert_field_slice(actual: &[(String, P)], expected: &[(&str, P)]) {
+        let exp: Vec<_> = expected
+            .iter()
+            .map(|(n, ty)| ((*n).into(), ty.clone()))
+            .collect();
+        assert_eq!(actual, exp);
+    }
+
+    fn assert_fields(
+        plan: &RustWorkspacePlan,
+        dep: &str,
+        cls: &str,
+        expect_owned: bool,
+        expected: &[(&str, P)],
+    ) {
+        assert_field_slice(class_fields(plan, dep, cls, expect_owned), expected);
     }
 
     #[test]
-    fn imported_generic_type_alias_expands_under_deep_list_nesting() {
-        let param_t = ParamTy::new(0, Name::new("T"));
-
-        let mut nested_wire: Ty<WireName> =
-            Ty::GenericTypeAlias(WireName::own(vec![], Name::new("Id")), Box::new([Ty::Int]));
-        let mut expected_planned = PlannedTy::Int;
+    fn imported_generic_and_ordinary_alias_expansion() {
+        let (mut deep_wire, mut deep_planned) = (app(own("Id"), Ty::Int), P::Int);
         for _ in 0..40 {
-            nested_wire = Ty::List(Box::new(nested_wire));
-            expected_planned = PlannedTy::List(Box::new(expected_planned));
+            deep_wire = list(deep_wire);
+            deep_planned = P::List(Box::new(deep_planned));
         }
 
-        let mut root = IndexMap::new();
-        root.insert(
-            Name::new("Id"),
-            ExportedType::TypeAlias {
-                qtn: WireName::own(vec![], Name::new("Id")),
-                generic_params: vec![param_t.clone()],
-                generic_param_bounds: vec![Vec::new()],
-                resolved: Ty::TypeVar(param_t),
-            },
+        // Dep B (`lib_b`): class `Tag`, ordinary `RemoteNum`, generic `Pair<T>`, cyclic `Tree<T>`.
+        let meta_b = dep_meta(
+            "lib_b",
+            &[],
+            &[],
+            [
+                dep_class("Tag", [("label", Ty::String)]),
+                dep_alias("RemoteNum", Ty::Int),
+                dep_gen(
+                    "Pair",
+                    tuple([t_var(), Ty::Class(own("Tag"), Box::new([]))]),
+                ),
+                dep_gen("Tree", union([t_var(), list(app(own("Tree"), t_var()))])),
+            ],
         );
-        root.insert(
-            Name::new("DeepHolder"),
-            ExportedType::Class {
-                qtn: WireName::own(vec![], Name::new("DeepHolder")),
-                body: ExportedClassBody::Fields(vec![(
-                    Name::new("deep"),
-                    nested_wire,
-                    ExportedFieldAttrs::default(),
-                )]),
-                methods: Vec::new(),
-                generic_params: Vec::new(),
-                generic_param_bounds: Vec::new(),
-                is_panic: false,
-            },
-        );
-        let mut types = IndexMap::new();
-        types.insert(vec![], root);
-        let meta = BcuMeta {
-            claimed: ClaimedIdentity {
-                name: Some("lib_d".to_string()),
-                ..ClaimedIdentity::default()
-            },
-            compiler_version: "0.0.0-test".to_string(),
-            dependencies: Vec::new(),
-            rows: PackageInterface {
-                types,
-                functions: IndexMap::new(),
-                values: IndexMap::new(),
-                throw_sets: FunctionThrowSets::default(),
-                namespaces: BTreeSet::new(),
-                impls: Vec::new(),
-                reexports: IndexMap::new(),
-            },
-        };
-        let digest = meta.payload_digest();
-        let bcu = make_empty_bcu(vec![Locator::Direct {
-            edge: Name::new("lib_d"),
-            digest,
-        }]);
-        let opts = test_opts();
-        let dep_metas = [&meta];
-        let mut planner = Planner::new("app", &bcu, &dep_metas, &opts);
-        planner.collect_all_types();
-        planner.compute_owned_eligibility();
-        let plan = planner.finish();
 
-        let deep_path = TypePath::new(
-            vec!["vendor".to_string(), "lib_d".to_string()],
-            "DeepHolder".to_string(),
+        // Dep A (`lib_a`, depends on `lib_b` at DepSlot(1)): covers same-dep & cross-dep generic
+        // aliases, ordinary aliases inside generic bodies, union dedup & ambiguity, finite nested
+        // `Opt<Opt<int>>` / `Box<Box<string>>`, 40-level list nesting, and cyclic generic alias.
+        let meta_a = dep_meta(
+            "lib_a",
+            &[],
+            &[&meta_b],
+            [
+                dep_alias("Num", Ty::Int),
+                dep_gen("Id", t_var()),
+                dep_gen("Items", list(t_var())),
+                dep_gen("Opt", union([t_var(), Ty::Null])),
+                dep_gen("Box", list(t_var())),
+                dep_gen("LocalPair", tuple([alias(own("Num")), t_var()])),
+                dep_gen(
+                    "CrossPair",
+                    tuple([alias(dep_ref(1, "RemoteNum")), t_var()]),
+                ),
+                dep_class("Inner", [("n", Ty::Int)]),
+                dep_class(
+                    "Holder",
+                    [
+                        ("values", app(own("Items"), Ty::Int)),
+                        (
+                            "pair",
+                            app(dep_ref(1, "Pair"), Ty::Class(own("Inner"), Box::new([]))),
+                        ),
+                        ("local_pair", app(own("LocalPair"), Ty::String)),
+                        ("cross_pair", app(own("CrossPair"), Ty::Bool)),
+                        ("direct_num", alias(own("Num"))),
+                        ("same", union([app(own("Id"), Ty::Int), Ty::Int])),
+                        ("opt_opt", app(own("Opt"), app(own("Opt"), Ty::Int))),
+                        ("box_box", app(own("Box"), app(own("Box"), Ty::String))),
+                        ("deep", deep_wire),
+                    ],
+                ),
+                dep_class(
+                    "AmbiguousHolder",
+                    [(
+                        "lists",
+                        union([app(own("Id"), list(Ty::Int)), list(Ty::String)]),
+                    )],
+                ),
+                dep_class("CyclicHolder", [("tree", app(dep_ref(1, "Tree"), Ty::Int))]),
+            ],
         );
-        let PlannedTypeDef::Class {
-            owned_fields: Some(owned_fields),
-            ..
-        } = plan
-            .common_types
-            .get(&deep_path)
-            .expect("DeepHolder planned")
-        else {
-            panic!("DeepHolder should be owned-eligible");
+
+        let plan = plan_from_deps("app", &[&meta_a, &meta_b]);
+        let owned = class_fields(&plan, "lib_a", "Holder", true);
+        assert_eq!(owned.len(), 9);
+        assert_eq!(owned[0], ("values".into(), P::List(Box::new(P::Int))));
+        assert_eq!(owned[1].0, "pair");
+        let P::Tuple(pair_elems) = &owned[1].1 else {
+            panic!("pair should lower to Tuple, got {:?}", owned[1].1);
         };
-        assert_eq!(owned_fields.len(), 1);
-        assert_eq!(owned_fields[0].1, expected_planned);
+        assert_eq!(pair_elems.len(), 2);
+        assert!(matches!(
+            &pair_elems[0],
+            P::Class { path, has_owned: true, .. } if path == &vendor_path("lib_a", "Inner")
+        ));
+        assert!(matches!(
+            &pair_elems[1],
+            P::Class { path, has_owned: true, .. } if path == &vendor_path("lib_b", "Tag")
+        ));
+        assert_field_slice(
+            &owned[2..],
+            &[
+                ("local_pair", P::Tuple(vec![P::Int, P::String])),
+                ("cross_pair", P::Tuple(vec![P::Int, P::Bool])),
+                ("direct_num", P::Int),
+                ("same", P::Int),
+                ("opt_opt", P::Option(Box::new(P::Int))),
+                ("box_box", P::List(Box::new(P::List(Box::new(P::String))))),
+                ("deep", deep_planned),
+            ],
+        );
+
+        assert_fields(
+            &plan,
+            "lib_a",
+            "AmbiguousHolder",
+            false,
+            &[("lists", P::Any)],
+        );
+        assert_fields(&plan, "lib_a", "CyclicHolder", false, &[("tree", P::Any)]);
+    }
+
+    #[test]
+    fn imported_acyclic_alias_chain_longer_than_32_resolves_to_owned() {
+        let mut items = Vec::with_capacity(81);
+        for i in 0..40 {
+            let g = if i == 39 {
+                t_var()
+            } else {
+                app(own(&format!("G{}", i + 1)), t_var())
+            };
+            items.push(dep_gen(&format!("G{i}"), g));
+            let a = if i == 39 {
+                Ty::Int
+            } else {
+                alias(own(&format!("A{}", i + 1)))
+            };
+            items.push(dep_alias(&format!("A{i}"), a));
+        }
+        items.push(dep_class(
+            "ChainHolder",
+            [
+                ("generic_chain", app(own("G0"), Ty::Int)),
+                ("ordinary_chain", alias(own("A0"))),
+            ],
+        ));
+        let meta = dep_meta("lib_chain", &[], &[], items);
+
+        // Local `rust function` taking `lib_chain.ChainHolder` with `implicit_gc_fallback = false`:
+        // must succeed in owned mode, not `RequiresGcDirective`.
+        let mut bcu = empty_bcu(vec![loc_for(&meta)]);
+        bcu.type_defs =
+            SymbolTable::from_parts(Vec::new(), vec![TypeDefRef::new(dep_ref(1, "ChainHolder"))]);
+        bcu.funcs = SymbolTable::from_parts(
+            vec![LocalFunc {
+                key: FuncKey::Free(own("take_chain")),
+                file: None,
+                body: MirFunction {
+                    arity: 1,
+                    span: None,
+                    kind: MirFunctionKind::Builtin {
+                        kind: BuiltinKind::Vm,
+                        native_key__vm_only: None,
+                        rust: Some(RustFnMeta {
+                            crate_name: None,
+                            directives: RustDirectives::NONE,
+                        }),
+                    },
+                    lambdas: Vec::new(),
+                    synthetic: None,
+                    scoped_type_params: Vec::new(),
+                    layout: CallLayout::default(),
+                    signature: Some(RuntimeSignature {
+                        param_names: vec!["h".to_string()],
+                        param_types: vec![TyTemplate::Class(TypeDefId::new(0), Box::new([]))],
+                        param_has_default: vec![false],
+                        return_type: TyTemplate::Int,
+                        throws_type: TyTemplate::Never,
+                        docstring: None,
+                        display_type_params: Vec::new(),
+                        type_param_names: Vec::new(),
+                        generic_param_bounds: Vec::new(),
+                        display_param_types: Vec::new(),
+                        display_return_type: String::new(),
+                    }),
+                    origin: FunctionOrigin::default(),
+                    body_meta: None,
+                    trace_passthrough: false,
+                    has_trace_hook: false,
+                    inline_scopes: Vec::new(),
+                },
+            }],
+            Vec::new(),
+        );
+
+        let plan = build_plan("app", &bcu, &[&meta], &test_opts())
+            .expect("40-alias chain must plan in owned mode without RequiresGcDirective");
+        assert_fields(
+            &plan,
+            "lib_chain",
+            "ChainHolder",
+            true,
+            &[("generic_chain", P::Int), ("ordinary_chain", P::Int)],
+        );
+        assert_eq!(
+            plan.crates[DEFAULT_CRATE_NAME].traits[0].methods[0].mode,
+            CallMode::OwnedSync { bare_scalar: false }
+        );
+    }
+
+    #[test]
+    fn imported_builtin_json_and_recursive_ordinary_aliases_handled_safely() {
+        let json_qtn =
+            WireName::qualified(DepSlot::SELF, vec![Name::new("json")], Name::new("json"));
+        let baml_meta = dep_meta(
+            "baml",
+            &["json"],
+            &[],
+            [dep_alias_qtn(
+                json_qtn.clone(),
+                vec![],
+                union([
+                    Ty::Int,
+                    Ty::Float,
+                    Ty::String,
+                    Ty::Bool,
+                    Ty::Null,
+                    list(alias(json_qtn.clone())),
+                    Ty::Map {
+                        key: Box::new(Ty::String),
+                        value: Box::new(alias(json_qtn)),
+                    },
+                ]),
+            )],
+        );
+        let baml_json = WireName::qualified(DepSlot(1), vec![Name::new("json")], Name::new("json"));
+        let meta_r = dep_meta(
+            "lib_r",
+            &[],
+            &[&baml_meta],
+            [
+                dep_alias("MyJson", alias(baml_json.clone())),
+                dep_gen("JsonPair", tuple([alias(baml_json.clone()), t_var()])),
+                dep_alias("RecTree", union([Ty::Int, list(alias(own("RecTree")))])),
+                dep_alias(
+                    "NullableRecTree",
+                    union([Ty::Int, Ty::Null, list(alias(own("NullableRecTree")))]),
+                ),
+                dep_alias("MutA", tuple([Ty::Int, alias(own("MutB"))])),
+                dep_alias("MutB", tuple([Ty::String, alias(own("MutA"))])),
+                dep_gen("NonRegular", app(own("NonRegular"), list(t_var()))),
+                dep_class(
+                    "JsonHolder",
+                    [
+                        ("raw", alias(baml_json)),
+                        ("aliased", alias(own("MyJson"))),
+                        ("pair", app(own("JsonPair"), Ty::String)),
+                    ],
+                ),
+                dep_class(
+                    "RecHolder",
+                    [
+                        ("tree", alias(own("RecTree"))),
+                        ("nullable_tree", alias(own("NullableRecTree"))),
+                        ("mutual", alias(own("MutA"))),
+                        ("non_regular", app(own("NonRegular"), Ty::Int)),
+                    ],
+                ),
+            ],
+        );
+
+        // User package (`!is_stdlib`): built-in JSON stays owned `P::Json`;
+        // recursive ordinary and non-regular generic aliases stay non-owned `P::Any`.
+        let plan = plan_from_deps("app", &[&baml_meta, &meta_r]);
+        assert_fields(
+            &plan,
+            "lib_r",
+            "JsonHolder",
+            true,
+            &[
+                ("raw", P::Json),
+                ("aliased", P::Json),
+                ("pair", P::Tuple(vec![P::Json, P::String])),
+            ],
+        );
+        assert_fields(
+            &plan,
+            "lib_r",
+            "RecHolder",
+            false,
+            &[
+                ("tree", P::Any),
+                ("nullable_tree", P::Any),
+                ("mutual", P::Any),
+                ("non_regular", P::Any),
+            ],
+        );
+
+        // Stdlib package (`is_stdlib == true`): built-in JSON must not expand into `Option<Any>`.
+        let stdlib_plan = plan_from_deps("ai", &[&baml_meta, &meta_r]);
+        assert_fields(
+            &stdlib_plan,
+            "lib_r",
+            "JsonHolder",
+            false,
+            &[
+                ("raw", P::Any),
+                ("aliased", P::Any),
+                ("pair", P::Tuple(vec![P::Any, P::String])),
+            ],
+        );
     }
 }
