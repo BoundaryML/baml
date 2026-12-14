@@ -171,8 +171,14 @@ pub fn file_ast(db: &dyn Db, file: SourceFile) -> FileAst {
                 .join(".")
         )
     };
+    let is_stdlib = package.root.kind(db) == baml_base::SourceRootKind::Stdlib;
     let (mut items, diagnostics, env_var_refs) =
-        baml_compiler2_ast::lower_tree::lower_file(&tree, Some(path.as_path()), Some(&test_owner));
+        baml_compiler2_ast::lower_tree::lower_file_with_stdlib(
+            &tree,
+            Some(path.as_path()),
+            Some(&test_owner),
+            is_stdlib,
+        );
     if package.root.exclude_tests(db) {
         // Both test forms lower into a per-file registrar and the global that
         // holds it. Remove them before
@@ -254,7 +260,6 @@ pub fn file_semantic_index(db: &dyn Db, file: SourceFile) -> FileSemanticIndex<'
     let builder = SemanticIndexBuilder::new(db, file);
     builder
         .with_lowering_diagnostics(ast.diagnostics.clone())
-        .with_env_var_refs(ast.env_var_refs.clone())
         .build(&ast.items, file_range)
 }
 
@@ -316,5 +321,5 @@ pub fn scope_bindings_query<'db>(
 
 /// Returns the env var references found in a file's expression bodies.
 pub fn file_env_var_refs(db: &dyn Db, file: SourceFile) -> &[baml_compiler2_ast::EnvVarRef] {
-    &file_semantic_index(db, file).env_var_refs
+    &file_ast(db, file).env_var_refs
 }

@@ -1,6 +1,6 @@
 //! Collect environment variable references across a BAML project.
 //!
-//! Uses the `env_var_refs` stored in `FileSemanticIndex` — populated during
+//! Uses the `env_var_refs` of each file's `file_ast` — populated during
 //! CST → AST lowering when `env.X` expressions are desugared.
 
 /// Collect all unique env var names referenced across all project files.
