@@ -663,6 +663,7 @@ fn convert_tir_to_codegen_ty(
     let unit = UnitCtx(baml_type::unify::AliasEquivCtx {
         aliases: alias_map,
         lang: baml_compiler2_hir::package::lang_roots(db),
+        tuple_elements: baml_type::unify::TupleElements::StopAtDisjoint,
     });
     convert_tir_leaf(db, viewer, ty, &unit).canonicalize()
 }

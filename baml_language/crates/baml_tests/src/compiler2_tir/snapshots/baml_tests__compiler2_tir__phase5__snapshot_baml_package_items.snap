@@ -260,9 +260,9 @@ namespace baml.media:
   function mime_for
 namespace baml.net:
   class Datagram { methods: [] }
-  class TcpListener { methods: [bind, accept, close] }
+  class TcpListener { methods: [bind, accept, local_addr, close] }
   class TcpStream { methods: [connect, _connect, _read, _write_some, close] }
-  class UdpSocket { methods: [bind, send_to, _send_to, recv_from, _recv_from, close] }
+  class UdpSocket { methods: [bind, local_addr, send_to, _send_to, recv_from, _recv_from, close] }
 namespace baml.ops:
   type Add
   type BitAnd

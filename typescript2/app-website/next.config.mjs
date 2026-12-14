@@ -49,6 +49,11 @@ const nextConfig = {
   async redirects() {
     return [
       {
+        source: '/docs',
+        destination: 'https://developer.boundaryml.com/',
+        permanent: true,
+      },
+      {
         source: '/changelog',
         destination: '/blog?tags=release#blog-all',
         permanent: true,
