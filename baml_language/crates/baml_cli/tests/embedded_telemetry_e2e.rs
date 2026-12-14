@@ -86,6 +86,29 @@ fn recorded_builds(requests: &[Request]) -> Vec<Vec<u8>> {
     builds
 }
 
+/// What `server` received from a `baml pack` or `baml generate`: the key
+/// verification and the build registration.
+///
+/// Tests count these exactly, so they leave out everything else. A mock
+/// server listens on a port the OS picks, and the OS hands a port back out
+/// once the server that had it stops. A program another test started can
+/// still be sending to it then. CI has seen one such request arrive where the
+/// CLI sends none (`malformed_publisher_settings_fail_before_writing_an_artifact`
+/// fails on its manifest before any HTTP) and one as a third where two were
+/// due (`generate_embeds_named_api_key_and_plain_generate_omits_it`).
+async fn cli_requests(server: &MockServer) -> Vec<Request> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|request| {
+            request.method == "POST"
+                && matches!(request.url.path(), "/v1/auth/verify" | "/v1/builds")
+        })
+        .collect()
+}
+
 /// The one build `requests` registered, sent with `key`.
 fn registered_build(requests: &[Request], key: &str) -> Value {
     let [build] = requests
@@ -215,7 +238,7 @@ async fn boolean_env_var_mappings_are_rejected_before_pack_or_generate_output() 
                 );
                 assert!(!temp.path().join("out").exists());
                 assert!(!temp.path().join("generated").exists());
-                assert!(server.received_requests().await.unwrap().is_empty());
+                assert!(cli_requests(&server).await.is_empty());
             }
         }
     }
@@ -244,7 +267,7 @@ async fn embedding_rejects_cli_variable_names_before_contacting_bcs() {
                 stderr.contains("unexpected") || stderr.contains("unrecognized subcommand"),
                 "{stderr}"
             );
-            assert!(server.received_requests().await.unwrap().is_empty());
+            assert!(cli_requests(&server).await.is_empty());
             assert!(!temp.path().join("out").exists());
             assert!(!temp.path().join("generated").exists());
         }
@@ -293,7 +316,7 @@ async fn embedding_rejects_unverified_keys_and_legacy_or_malformed_responses() {
             let stderr = String::from_utf8_lossy(&output.stderr);
             assert!(stderr.contains("API-key verification failed"), "{stderr}");
             assert!(!stderr.contains("bdry_secret_embedded"));
-            let requests = server.received_requests().await.unwrap();
+            let requests = cli_requests(&server).await;
             assert_eq!(requests.len(), 1);
             assert_eq!(
                 serde_json::from_slice::<Value>(&requests[0].body).unwrap(),
@@ -448,7 +471,7 @@ async fn embedding_requires_project_and_expected_environment_before_any_http() {
             assert!(!temp.path().join("generated").exists());
         }
     }
-    assert!(server.received_requests().await.unwrap().is_empty());
+    assert!(cli_requests(&server).await.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -464,8 +487,8 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
         &build_server.uri(),
         &["pack", "main", "--embed-telemetry", "-o", "out"],
     ));
-    assert_eq!(build_server.received_requests().await.unwrap().len(), 2);
-    let requests = build_server.received_requests().await.unwrap();
+    assert_eq!(cli_requests(&build_server).await.len(), 2);
+    let requests = cli_requests(&build_server).await;
     // The build registers with the key the artifact records with, never
     // the builder's own, and the binary carries its ID.
     let build = registered_build(&requests, "bdry_secret_embedded");
@@ -527,7 +550,7 @@ async fn packed_api_key_is_verified_and_fixed_with_endpoint_override() {
         assert_eq!(body.get("buildId"), None);
         assert_eq!(body["target"], json!({}));
     }
-    assert_eq!(build_server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(cli_requests(&build_server).await.len(), 2);
 
     run_server.reset().await;
     Mock::given(method("POST"))
@@ -642,7 +665,7 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
         policy.embedded.as_ref().unwrap().api_key.expose(),
         "bdry_secret_embedded"
     );
-    let requests = server.received_requests().await.unwrap();
+    let requests = cli_requests(&server).await;
     assert_eq!(requests.len(), 2);
     let build = registered_build(&requests, "bdry_secret_embedded");
     assert_eq!(build["build"]["origin"], "generate");
@@ -656,7 +679,7 @@ async fn generate_embeds_named_api_key_and_plain_generate_omits_it() {
     assert!(!inlined.contains("bdry_secret_embedded"));
     // A client that embeds no credential registers its build where the
     // project's own runs record: with the builder's key.
-    let requests = server.received_requests().await.unwrap();
+    let requests = cli_requests(&server).await;
     assert_eq!(requests.len(), 3);
     let build = registered_build(&requests[2..], "bdry_secret_builder_do_not_embed");
     assert_eq!(build["build"]["origin"], "generate");
@@ -764,7 +787,7 @@ async fn malformed_publisher_settings_fail_before_writing_an_artifact() {
                 .find("error: ")
                 .unwrap_or_else(|| panic!("missing diagnostic: {stderr}"));
             assert_eq!(stderr[error..].trim(), expected);
-            assert_eq!(server.received_requests().await.unwrap().len(), 0);
+            assert_eq!(cli_requests(&server).await.len(), 0);
             assert!(!temp.path().join("out").exists());
             assert!(!temp.path().join("generated").exists());
         }
@@ -914,9 +937,9 @@ async fn wrapper_build_embeds_named_api_key_for_both_release_variants() {
         succeeded(&output);
         assert!(String::from_utf8_lossy(&output.stdout).contains("Usage: baml"));
     }
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(cli_requests(&server).await.len(), 2);
     succeeded(&build(&temp.path().join("offline-wrapper"), false, false));
-    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    assert_eq!(cli_requests(&server).await.len(), 2);
 
     // All three identity bindings are runtime controls: use the caller's key,
     // project, and recording level instead of the embedded defaults.

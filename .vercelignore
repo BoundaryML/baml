@@ -31,7 +31,6 @@
 /jetbrains
 /languages
 /integ-tests
-/fern
 /docs
 /examples
 # NOTE: typescript2/pkg-playground/wasm is intentionally NOT ignored here. It is

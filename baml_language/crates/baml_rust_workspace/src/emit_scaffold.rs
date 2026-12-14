@@ -7,9 +7,10 @@ use proc_macro2::TokenStream;
 use quote::quote;
 
 use crate::{
+    emit_bindings::compute_root_claimed,
     ident::{format_rust, rust_ident},
     plan::{CratePlan, RustWorkspacePlan, TraitOwner, TypePath},
-    ty_render::{RustClassRender, render_trait_method_signature, render_type_path},
+    ty_render::{RenderStyle, RustClassRender, render_trait_method_signature},
 };
 
 #[derive(Default)]
@@ -72,46 +73,41 @@ pub(crate) fn emit_scaffold_cargo_toml(crate_plan: &CratePlan) -> String {
 }
 
 /// Emit `baml_native/crates/<crate>/src/lib.rs` with panicking `todo!()` stubs.
-pub(crate) fn emit_scaffold_lib_rs(crate_plan: &CratePlan) -> String {
-    emit_scaffold_lib_rs_with_roots(crate_plan, &quote! { ::baml_bindings }, false)
+pub(crate) fn emit_scaffold_lib_rs(plan: &RustWorkspacePlan, crate_plan: &CratePlan) -> String {
+    emit_scaffold_lib_rs_with_roots(plan, crate_plan, &quote! { ::baml_bindings }, false)
 }
 
 /// Emit a scaffold `src/lib.rs` with explicit `bindings_root` (e.g.
 /// `crate::bindings`) and optional inline `pub mod bindings; mod glue;`.
 pub(crate) fn emit_scaffold_lib_rs_with_roots(
+    plan: &RustWorkspacePlan,
     crate_plan: &CratePlan,
     bindings_root: &TokenStream,
     include_mod_decls: bool,
 ) -> String {
+    let shadowed = compute_root_claimed(plan, crate_plan);
+    let style = RenderStyle {
+        is_stdlib: plan.is_stdlib,
+        shadowed: &shadowed,
+    };
+
+    let natives_ident = rust_ident(if plan.is_stdlib {
+        "Natives"
+    } else {
+        "Functions"
+    });
+    let ns_trait_ident = rust_ident(if plan.is_stdlib { "Rust" } else { "Functions" });
+    let cls_trait_ident = rust_ident(if plan.is_stdlib { "Rust" } else { "Methods" });
+
     let natives_struct = crate_plan
         .needs_natives_struct
-        .then(|| quote! { pub struct Natives; });
+        .then(|| quote! { pub struct #natives_ident; });
 
     let mut class_tree = RustClassTree::default();
     for path in &crate_plan.rust_classes {
         class_tree.insert(&path.modules, &path.name);
     }
     let class_defs = class_tree.render();
-
-    // In multi-crate mode (`!include_mod_decls`), `glue_<crate>` is a separate crate
-    // from `crates/<crate>`, so `impl RustClassBacking` must live in the owning crate.
-    let backing_impls: Vec<TokenStream> = if include_mod_decls {
-        Vec::new()
-    } else {
-        crate_plan
-            .rust_classes
-            .iter()
-            .map(|path| {
-                let local_cls = render_local_class_path(path);
-                let bindings_cls = render_type_path(bindings_root, path);
-                quote! {
-                    impl #bindings_root::__rt::RustClassBacking for #local_cls {
-                        type Marker = #bindings_cls::Instance;
-                    }
-                }
-            })
-            .collect()
-    };
 
     let crate_user_root = quote! { crate };
     let mut impl_blocks = Vec::new();
@@ -121,8 +117,8 @@ pub(crate) fn emit_scaffold_lib_rs_with_roots(
                 let mods = ns.iter().map(|m| rust_ident(m));
                 let mods2 = ns.iter().map(|m| rust_ident(m));
                 (
-                    quote! { Natives },
-                    quote! { #bindings_root #(::#mods)* ::Rust },
+                    quote! { #natives_ident },
+                    quote! { #bindings_root #(::#mods)* ::#ns_trait_ident },
                     quote! { #bindings_root #(::#mods2)* },
                 )
             }
@@ -136,11 +132,11 @@ pub(crate) fn emit_scaffold_lib_rs_with_roots(
                 let target = if *is_rust_class {
                     render_local_class_path(path)
                 } else {
-                    quote! { Natives }
+                    quote! { #natives_ident }
                 };
                 (
                     target,
-                    quote! { #bindings_root #(::#mods)* ::#cls_ident::Rust },
+                    quote! { #bindings_root #(::#mods)* ::#cls_ident::#cls_trait_ident },
                     quote! { #bindings_root #(::#mods2)* ::#cls_ident },
                 )
             }
@@ -162,6 +158,7 @@ pub(crate) fn emit_scaffold_lib_rs_with_roots(
         let methods = tp.methods.iter().map(|func| {
             let sig = render_trait_method_signature(
                 bindings_root,
+                style,
                 RustClassRender::DirectCrate(&crate_user_root),
                 Some(&err_prefix),
                 func,
@@ -197,7 +194,6 @@ pub(crate) fn emit_scaffold_lib_rs_with_roots(
         #mod_decls
         #natives_struct
         #class_defs
-        #(#backing_impls)*
         #(#impl_blocks)*
     };
 

@@ -1,5 +1,5 @@
-//! Backtick templates. The text goes through the BEP-049 pipeline the rowan
-//! lowering applies — whole-literal dedent (§12) with the non-text parts held
+//! Backtick templates. The text goes through the BEP-049 pipeline —
+//! whole-literal dedent (§12) with the non-text parts held
 //! out, block-tag whitespace control (§13), then escape decoding — and the
 //! structural parts become [`TemplateSegment`]s; the two desugarings
 //! (`elaborate_default_segments`, `elaborate_tagged_body`) are
@@ -204,7 +204,7 @@ fn template_for(
 }
 
 /// The iterator form, `${for let p in c}`. The collection is lowered before
-/// the pattern, as the rowan lowering orders them.
+/// the pattern.
 fn iterator_for(
     ctx: &mut LoweringContext,
     v: View<'_>,
