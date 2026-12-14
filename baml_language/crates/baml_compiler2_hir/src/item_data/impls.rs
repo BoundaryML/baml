@@ -45,12 +45,6 @@ pub struct ImplBlockSourceMap {
     pub associated_type_bindings: Vec<AssociatedTypeBindingSourceMap>,
 }
 
-/// Semantic data for one `implements` block. Span-free — see the module docs.
-#[salsa::tracked(returns(ref))]
-pub fn impl_block_data<'db>(db: &'db dyn crate::Db, block: ImplLoc<'db>) -> ImplBlockData<'db> {
-    lower(db, block).0
-}
-
 /// The class an `implements` block is written for, when it is for a class of
 /// its own file: the class whose declared fields satisfy the interface's
 /// field obligations (E0126 keeps out-of-body impls field-less) and whose
@@ -72,15 +66,7 @@ pub fn impl_declared_generics<'db>(
     (&data.generics, &data.type_refs)
 }
 
-/// Spans for one `implements` block. Kept separate from [`impl_block_data`] so
-/// that a whitespace-only edit invalidates this but not the semantic data.
-#[salsa::tracked(returns(ref))]
-pub fn impl_block_source_map<'db>(
-    db: &'db dyn crate::Db,
-    block: ImplLoc<'db>,
-) -> ImplBlockSourceMap {
-    lower(db, block).1
-}
+firewall_queries!("one `implements` block": ImplLoc => impl_block_data -> ImplBlockData<'db>, impl_block_source_map -> ImplBlockSourceMap);
 
 /// Type refs are allocated in a fixed order (for-target and its bounds, then the
 /// interface target, then associated-type bindings) so that ids are a pure
