@@ -47,6 +47,7 @@ Canary and nightly releases ship the language toolchain and SDKs under the selec
 
 - Toolchain: `baml toolchain use 0.18.0 -g`
   - CLI itself (per-architecture, packaged in the GitHub release).
+  - Native build support in each toolchain archive: runtime and stdlib static archives (`lib/<target>/`) and the standalone Rust SDK (`rust/`). Before publishing, `verify-native-toolchain` installs the candidate with the official installer and checks, tests, runs and packs `examples/rust_ext` with `--native`; see [docs/native-toolchain.md](docs/native-toolchain.md).
   - `pkg.boundaryml.com` release manifests: `/manifest/v1/canary.json`, `/manifest/v1/nightly.json`, and `/manifest/v1/version/<version>.json`.
 - VS Code extension: `.vsix` (platform independent, packaged in the GitHub release and toolchain archives).
 - BAML bridges
