@@ -17,10 +17,10 @@ use std::{convert::Infallible, ops::ControlFlow};
 use baml_bcu::{
     FuncId, LocalTypeDecl, TypeDefId, WellKnownType,
     mir::{
-        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, IndexKind, IntrinsicOp,
-        Landing, Local, LocalUse, MirFunctionBody, MirFunctionKind, MirVisitor, Operand,
-        OperandKind, Place, PlaceUse, RuntimeTy, Rvalue, StatementKind, SwitchKey, Terminator,
-        TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
+        AggregateKind, BinOp, BlockId, CallHeapOp, CellId, Constant, InPlaceMutAllocHeapOp,
+        IndexKind, InlineHeapOp, IntrinsicOp, Landing, Local, LocalUse, MirFunctionBody,
+        MirFunctionKind, MirVisitor, Operand, OperandKind, Place, PlaceUse, RuntimeTy, Rvalue,
+        StatementKind, SwitchKey, Terminator, TyTemplate, TyTemplateInterface, TypeTest, UnaryOp,
     },
 };
 use baml_mir_linker::LinkedMirProgram;
@@ -2981,9 +2981,15 @@ impl<'a> FuncLowerer<'a, '_> {
     /// array's cards, unlike the runtime's: a card must be dirty when an
     /// object on it points into the nursery, and the publication stores the
     /// storage pointer the array already holds, so it adds no such pointer.
-    fn emit_array_push(&mut self, arr_val: GcVal, val: GcVal) -> GcVal {
+    /// An unboxed `int`, `float` or `bool` is stored without the publication
+    /// barrier and the card mark: it points to nothing, so there is no earlier
+    /// write to publish before it and no pointer for a card to record.
+    fn emit_array_push(&mut self, arr_val: GcVal, val: LoweredVal) -> GcVal {
         const _: () = assert!(VALUE_SIZE == 16);
         const LOCKED: u8 = ObjectHeaderFlags::LOCKED.bits();
+
+        let may_be_object = matches!(val, LoweredVal::Boxed(_));
+        let val = self.box_lowered_val(val);
 
         let (slow_bb, merge_bb, merge_len) = self.no_safepoint(|ns| {
             let mem = MemFlagsData::trusted();
@@ -3024,7 +3030,11 @@ impl<'a> FuncLowerer<'a, '_> {
 
             ns.switch_to_block(store_bb);
             let slot = ns.array_elem_addr(storage, len);
-            ns.store_value_atomic(slot, 0, val);
+            if may_be_object {
+                ns.store_value_atomic(slot, 0, val);
+            } else {
+                ns.store_scalar_atomic(slot, val);
+            }
             let new_len = ns.ins().iadd_imm_s(len, 1);
             let published = ns.ins().iconcat(new_len, storage);
             ns.ins()
@@ -3481,6 +3491,15 @@ impl<'a> FuncLowerer<'a, '_> {
                     &[RtArg::Mutator, RtArg::Raw(idx_val)],
                     unwind,
                 )
+            }
+            // `push` sees the pushed value unboxed, to know when it is a scalar.
+            Rvalue::Heap {
+                op: InlineHeapOp::InPlaceMutAlloc(InPlaceMutAllocHeapOp::ArrayPush),
+                args,
+            } if args.len() == 2 => {
+                let arr = self.lower_operand(&args[0], unwind)?;
+                let val = self.lower_operand_val(&args[1], unwind)?;
+                self.emit_array_push(arr, val)
             }
             Rvalue::Heap { op, args } => {
                 let eval_args = self.lower_operands(args, unwind)?;
@@ -5973,7 +5992,9 @@ impl<'a> FuncLowerer<'a, '_> {
                 let idx = self.unpack_known_scalar(args[1]);
                 return Ok(self.emit_array_at_fast(args[0], idx));
             }
-            Lowering::ArrayPushFast => return Ok(self.emit_array_push(args[0], args[1])),
+            Lowering::ArrayPushFast => {
+                return Ok(self.emit_array_push(args[0], LoweredVal::Boxed(args[1])));
+            }
             Lowering::ArrayPopFast => return Ok(self.emit_array_pop(args[0])),
             Lowering::Unimplemented(name) => {
                 return Ok(self.emit_unimplemented_native_stdlib(name, unwind));
