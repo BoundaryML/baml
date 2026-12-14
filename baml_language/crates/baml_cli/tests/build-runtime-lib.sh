@@ -43,6 +43,7 @@ pkgs=(
   -p std_crypto
   -p std_csv
   -p std_toml
+  -p std_url
   -p std_yaml
   -p std_glob
   -p std_archive

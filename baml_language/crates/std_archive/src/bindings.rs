@@ -184,6 +184,9 @@ pub mod time {
 pub mod toml {
     pub use ::std_common_bindings::toml::{ParseError, Table};
 }
+pub mod url {
+    pub use ::std_common_bindings::url::{Domain, Error, ErrorKind, Ipv4, Ipv6, Origin, Url};
+}
 pub mod ws {
     pub use ::std_common_bindings::ws::{CloseEvent, WebSocket};
 }

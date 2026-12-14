@@ -2410,7 +2410,13 @@ pub(crate) unsafe fn value_to_json_node_depth_fast(
             let inst = unsafe {
                 ThinPtr::<RustInstanceObject>::from_addr(NonNull::new_unchecked(raw.cast()))
             };
-            let cname = unsafe { inst.as_ref().class().as_ref().name().to_string() };
+            let cls_ref = unsafe { inst.as_ref().class().as_ref() };
+            if !opts.skip_top_custom_hook
+                && lookup_class_hook(worker, cls_ref, HookKind::ToJson).is_some()
+            {
+                return Err(FastSerializeErr::NeedsResumable);
+            }
+            let cname = cls_ref.name().to_string();
             Err(SerializeErr::new(
                 "unserializable",
                 format!("cannot serialize native class `{cname}` to JSON"),

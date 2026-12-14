@@ -55,6 +55,27 @@ class CloseEvent {
     reason: string,
 }
 
+/// (internal) Renders `string | baml.url.Url` to its canonical string via
+/// `array_join([url], "")` (which dispatches `baml.ToString`) without
+/// referencing `baml.url.Url` in MIR instructions. Its parameter type is
+/// restricted to `string | root.url.Url`, so `//baml:dispatches none` is sound
+/// at this function's own boundary (both `string` and `baml.url.Url` have pure
+/// `ToString` implementations).
+//baml:dispatches none
+//baml:trust_me_bro
+function _render_url_single(url: string | root.url.Url) -> string throws never {
+    `
+        let _2: unknown[];
+        bb0: {
+            _2 = array { copy _1 };
+            _0 = do_not_use_heap_call array_join(copy _2, const "") -> [bb1];
+        }
+        bb1: {
+            return;
+        }
+    `
+}
+
 /// Open a WebSocket connection with additional request headers.
 ///
 /// # Throws
@@ -62,11 +83,15 @@ class CloseEvent {
 /// - `baml.errors.Io` if the connection or the opening handshake fails.
 /// - `baml.errors.Timeout` if neither completes within `timeout`.
 function connect(
-    url: string,
+    url: string | root.url.Url,
     headers: map<string, string>,
     timeout: root.time.Duration = root.time.Duration.from_seconds(30),
 ) -> WebSocket throws root.errors.Io | root.errors.Timeout {
-    _connect(url, headers, timeout.to_nanoseconds())
+    let raw_url = match (url) {
+        let s: string => s,
+        _ => _render_url_single(url),
+    };
+    _connect(raw_url, headers, timeout.to_nanoseconds())
 }
 
 //baml:effects Net

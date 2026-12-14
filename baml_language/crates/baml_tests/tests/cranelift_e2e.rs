@@ -8496,3 +8496,361 @@ function main_test() -> string throws never {
     let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
     assert_eq!(out, "int|float|string::bool|string");
 }
+
+#[test]
+fn e2e_std_url_tree_shaken_for_plain_string_http_ws() {
+    let src = r#"
+function make_req() -> string throws never {
+    let req = baml.http.Request.from_url("https://example.com/a");
+    req.url
+}
+function do_fetch() -> int throws baml.errors.Io | baml.errors.Timeout {
+    let resp = baml.http.fetch("https://example.com/b");
+    resp.status_code
+}
+function do_ws() -> bool throws baml.errors.Io | baml.errors.Timeout {
+    let _ws = baml.ws.connect("wss://example.com/ws", {});
+    true
+}
+"#;
+    let options = CompileOptions::default();
+    let program = link_single_package(src, options.opt_level);
+    let roots = CompileRoots::root_package(&program);
+    let obj = baml_cranelift::compile(&program, &roots, None, &TargetTriple::host(), &options)
+        .expect("baml_cranelift::compile succeeds");
+    assert!(
+        !obj.needed_rust_crates.contains("std_url"),
+        "plain-string callers of baml.http / baml.ws must NOT pull in std_url; got needed_rust_crates = {:?}",
+        obj.needed_rust_crates
+    );
+}
+
+#[test]
+fn e2e_baml_url_parsing_hosts_origins_and_codecs() {
+    let src = r#"
+function must_url(s: string) -> baml.url.Url throws never {
+    baml.url.parse(s) catch (_) {
+        baml.url.Error => baml.sys.panic(`parse failed: ${s}`),
+    }
+}
+
+function test_parsing_and_hosts() -> string throws never {
+    let base = must_url("HTTPS://EXAMPLE.COM:443/docs/v1/guide.html");
+    let api = (base.join("../v2/items") catch (_) {
+        baml.url.Error => baml.sys.panic("join failed"),
+    })
+        .append_query_pair("tag", "a&b")
+        .append_query_pair("limit", "25");
+
+    let idn = must_url("https://MÜNCHEN.de");
+    let v4 = must_url("http://127.1:80/a");
+    let v6 = must_url("http://[2001:0db8:0000:0000::1]:8080/");
+    let v6_lo = must_url("http://[::1]/");
+
+    let host_idn = match (idn.host()) {
+        let d: baml.url.Domain => d.name,
+        _ => "bad",
+    };
+    let host_v4 = match (v4.host()) {
+        let ip: baml.url.Ipv4 => ip.to_string(),
+        _ => "bad",
+    };
+    let host_v6 = match (v6.host()) {
+        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+        _ => "bad",
+    };
+    let host_lo = match (v6_lo.host()) {
+        let ip: baml.url.Ipv6 => `${ip.address()}/${ip.to_string()}`,
+        _ => "bad",
+    };
+
+    // Host Equals + Compare
+    let d1 = baml.url.Domain { name: "a.com" };
+    let d2 = baml.url.Domain { name: "b.com" };
+    let ip1 = baml.url.Ipv4 { octets: (10, 0, 0, 1) };
+    let ip2 = baml.url.Ipv4 { octets: (127, 0, 0, 1) };
+    let host_cmp_ok = d1 < d2 && ip1 < ip2 && d1 == baml.url.Domain { name: "a.com" };
+
+    // parse(..., base = ...), try_parse, is_valid, parse_host
+    let rel = baml.url.parse("../other", base = base) catch (_) {
+        baml.url.Error => baml.sys.panic("parse with base failed"),
+    };
+    let tp_ok = baml.url.try_parse("https://ok.test") != null
+        && baml.url.try_parse("not a url") == null
+        && baml.url.try_parse("/x", base = base)?.as_str() == "https://example.com/x";
+    let valid_ok = baml.url.is_valid("https://ok.test")
+        && !baml.url.is_valid("/rel")
+        && baml.url.is_valid("/rel", base = base);
+    let ph_ok = match (baml.url.parse_host("127.1") catch (_) {
+        baml.url.Error => baml.sys.panic("parse_host failed"),
+    }) {
+        let ip: baml.url.Ipv4 => ip.to_string() == "127.0.0.1",
+        _ => false,
+    };
+
+    let rel_err_kind = {
+        let _ = baml.url.parse("/no-base");
+        "none"
+    } catch (e) {
+        baml.url.Error => `${e.kind}|${e.to_string().length() > 0}|${e.input}`,
+    };
+
+    `${base.to_string()}|${api.to_string()}|${idn.as_str()}|${host_idn}|${host_v4}|${host_v6}|${host_lo}|${host_cmp_ok}|${rel.as_str()}|${tp_ok}|${valid_ok}|${ph_ok}|${rel_err_kind}`
+}
+
+function test_origins() -> string throws never {
+    let a = must_url("HTTPS://EXAMPLE.COM:443/a");
+    let b = must_url("https://example.com/b?x=1");
+    let c = must_url("https://example.com:8443/b");
+    let blob = must_url("blob:https://example.com/uuid-1");
+    let f1 = must_url("file:///tmp/a");
+    let f2 = must_url("file:///tmp/a");
+    let d = must_url("data:text/plain,hi");
+    let m = must_url("mailto:a@example.com");
+
+    let oa = a.origin();
+    let ob = b.origin();
+    let oc = c.origin();
+    let oblob = blob.origin();
+    let of1 = f1.origin();
+    let of2 = f2.origin();
+    let od = d.origin();
+    let om = m.origin();
+
+    let tuple_ok = oa.is_tuple() && !oa.is_opaque()
+        && oa == ob && oa == oblob && oa != oc
+        && oa.scheme() == "https"
+        && oa.host_str() == "example.com"
+        && oa.port() == 443
+        && oa.to_string() == "https://example.com"
+        && oc.to_string() == "https://example.com:8443";
+
+    let opaque_ok = of1.is_opaque() && !of1.is_tuple()
+        && of1.scheme() == null && of1.host() == null && of1.host_str() == null && of1.port() == null
+        && of1.to_string() == "null"
+        && of1 == of1
+        && of1 != of2
+        && of1 != od
+        && od != om;
+
+    let omap: map<baml.url.Origin, string> = {};
+    omap[oa] = "example";
+    omap[of1] = "file1";
+    let map_ok = omap.get(ob) == "example" && omap.get(of1) == "file1" && omap.get(of2) == null;
+
+    `${tuple_ok}|${opaque_ok}|${map_ok}`
+}
+
+function test_paths_queries_and_codecs() -> string throws never {
+    let u = must_url("https://user:pass@example.com/a/b%2Fc/d?tag=x+y&tag=z&empty=#frag");
+    let segs = u.path_segments() ?? [];
+    let pairs = u.query_pairs();
+    let q_absent = must_url("https://example.com/").query();
+    let q_empty = must_url("https://example.com/?").query();
+    let mailto = must_url("mailto:a@example.com");
+
+    let pe = baml.url.percent_encode("AZaz09-._~ /?&+#é");
+    let pd = baml.url.percent_decode("b%2Fc%20%C3%A9");
+    let pb = baml.url.percent_decode_bytes("%FF%00a");
+    let fe = baml.url.form_urlencode([("a", "1 2"), ("tag", "a&b"), ("a", "3")]);
+    let fd = baml.url.form_urldecode(fe);
+
+    let ok = u.username() == "user"
+        && u.password() == "pass"
+        && u.fragment() == "frag"
+        && segs.length() == 3
+        && segs[1] == "b%2Fc"
+        && mailto.cannot_be_a_base()
+        && mailto.path_segments() == null
+        && q_absent == null
+        && q_empty == ""
+        && pairs.length() == 3
+        && pairs[0] == ("tag", "x y")
+        && pairs[1] == ("tag", "z")
+        && pairs[2] == ("empty", "")
+        && u.query_param("tag") == "x y"
+        && u.query_param("missing") == null
+        && pe == "AZaz09-._~%20%2F%3F%26%2B%23%C3%A9"
+        && pd == "b/c é"
+        && pb.length() == 3 && pb[0] == 255 && pb[1] == 0 && pb[2] == 97
+        && fe == "a=1+2&tag=a%26b&a=3"
+        && fd.length() == 3 && fd[0] == ("a", "1 2") && fd[1] == ("tag", "a&b") && fd[2] == ("a", "3");
+    `${ok}`
+}
+
+function test_setters_and_file_paths() -> string throws never {
+    let orig = must_url("https://example.com/old?a=1#oldf");
+    let u1 = (orig.with_scheme("http") catch (_) { _ => baml.sys.panic("ws") })
+        .with_username("alice") catch (_) { _ => baml.sys.panic("wu") };
+    let u2 = (u1.with_password("s3cr3t") catch (_) { _ => baml.sys.panic("wp") })
+        .with_host("api.example.com") catch (_) { _ => baml.sys.panic("wh") };
+    let u3 = (u2.with_port(8080) catch (_) { _ => baml.sys.panic("wport") })
+        .with_path("/v2/users") catch (_) { _ => baml.sys.panic("wpath") };
+    let u4 = u3.with_query_pairs([("k", "v 1")]).with_fragment("top");
+    let u_cleared = u4.with_query_pairs([]).with_fragment(null);
+    let u_def_port = orig.with_port(443) catch (_) { _ => baml.sys.panic("defport") };
+
+    let mailto = must_url("mailto:a@example.com");
+    let err_path = { let _ = mailto.with_path("/x"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_port_neg = { let _ = orig.with_port(-1); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_port_hi = { let _ = orig.with_port(65536); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_scheme = { let _ = orig.with_scheme("mailto"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+
+    let fp = baml.url.from_file_path("/tmp/hello world/test.txt") catch (_) { _ => baml.sys.panic("ffp") };
+    let back = fp.to_file_path() catch (_) { _ => baml.sys.panic("tfp") };
+    let err_rel_fp = { let _ = baml.url.from_file_path("relative/a.txt"); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+    let err_http_fp = { let _ = orig.to_file_path(); "ok" } catch (e) { baml.url.Error => `${e.kind}` };
+
+    let ok = orig.as_str() == "https://example.com/old?a=1#oldf"
+        && u4.as_str() == "http://alice:s3cr3t@api.example.com:8080/v2/users?k=v+1#top"
+        && u_cleared.query() == null
+        && u_cleared.fragment() == null
+        && u_def_port.port() == null
+        && err_path == "CannotBeABase"
+        && err_port_neg == "InvalidPort"
+        && err_port_hi == "InvalidPort"
+        && err_scheme == "InvalidScheme"
+        && fp.as_str() == "file:///tmp/hello%20world/test.txt"
+        && back == "/tmp/hello world/test.txt"
+        && err_rel_fp == "InvalidFilePath"
+        && err_http_fp == "InvalidFilePath";
+    `${ok}`
+}
+
+function main_test() -> string throws never {
+    `${test_parsing_and_hosts()}##${test_origins()}##${test_paths_queries_and_codecs()}##${test_setters_and_file_paths()}`
+}
+"#;
+    let out = compile_and_run_single(src, "main_test", &[], &[], CompileOptions::default());
+    assert_eq!(
+        out,
+        "https://example.com/docs/v1/guide.html|https://example.com/docs/v2/items?tag=a%26b&limit=25|https://xn--mnchen-3ya.de/|xn--mnchen-3ya.de|127.0.0.1|2001:db8::1/[2001:db8::1]|::1/[::1]|true|https://example.com/docs/other|true|true|true|RelativeWithoutBase|true|/no-base##true|true|true##true##true"
+    );
+}
+
+#[test]
+fn e2e_baml_url_collections_json_sap_and_http_ws() {
+    use std::io::{Read as _, Write as _};
+
+    // Tiny loopback HTTP/1.1 server so we exercise a real live `baml.http.fetch(url)`
+    // with a `baml.url.Url` value.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind loopback");
+    let addr = listener.local_addr().expect("local_addr");
+    let server_thread = std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut req_bytes = Vec::with_capacity(1024);
+            let mut chunk = [0u8; 512];
+            while req_bytes.len() < 8192 {
+                match stream.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        req_bytes.extend_from_slice(&chunk[..n]);
+                        if req_bytes.windows(4).any(|w| w == b"\r\n\r\n") {
+                            break;
+                        }
+                    }
+                }
+            }
+            let req_line = String::from_utf8_lossy(&req_bytes)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_owned();
+            let body = format!("req={req_line}");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let src = format!(
+        r#"
+class Link {{
+    url: baml.url.Url,
+}}
+
+function decode_via_llm_output<T extends baml.FromLlmOutput>(shape: T.Shape) -> T throws baml.json.DecodeError {{
+    T.from_llm_output(shape)
+}}
+
+function main_test() -> string throws never {{
+    // 1. map<baml.url.Url, string> + sorting
+    let u_b = baml.url.parse("https://b.example.com/") catch (_) {{ _ => baml.sys.panic("ub") }};
+    let u_a = baml.url.parse("HTTPS://A.EXAMPLE.COM:443/") catch (_) {{ _ => baml.sys.panic("ua") }};
+    let u_a2 = baml.url.parse("https://a.example.com/") catch (_) {{ _ => baml.sys.panic("ua2") }};
+
+    let m: map<baml.url.Url, string> = {{}};
+    m[u_a] = "alpha";
+    m[u_b] = "beta";
+    let map_ok = m.get(u_a2) == "alpha" && m.get(u_b) == "beta";
+
+    let arr: baml.url.Url[] = [u_b, u_a];
+    arr.sort();
+    let sort_ok = arr[0] == u_a && arr[1] == u_b;
+
+    // 2. ToJson / FromJson
+    let link = Link {{ url: u_a }};
+    let encoded = baml.json.stringify(link) catch (_) {{ _ => baml.sys.panic("stringify") }};
+    let decoded = baml.json.decode<Link>(encoded) catch (_) {{ _ => baml.sys.panic("decode") }};
+    let bad_json = {{
+        let _ = baml.json.decode<baml.url.Url>("\"not a url\"");
+        false
+    }} catch (_) {{
+        baml.json.DecodeError => true,
+        _ => false,
+    }};
+    let json_ok = encoded == "{{\"url\":\"https://a.example.com/\"}}"
+        && decoded.url == u_a
+        && bad_json;
+
+    // 3. FromLlmOutput (direct + generic bound + fallback)
+    let llm_url = decode_via_llm_output<baml.url.Url>("HTTPS://EXAMPLE.COM:443/path") catch (_) {{
+        _ => baml.sys.panic("from_llm_output url"),
+    }};
+    let llm_fallback: baml.url.Url | string = decode_via_llm_output<baml.url.Url>("not a valid url") catch (_) {{
+        baml.json.DecodeError => "not a valid url",
+    }};
+    let llm_fallback_ok = match (llm_fallback) {{
+        let s: string => s == "not a valid url",
+        _ => false,
+    }};
+    let sap_ok = llm_url.as_str() == "https://example.com/path" && llm_fallback_ok;
+
+    // 4. baml.http.Request.from_url + live baml.http.fetch with baml.url.Url
+    let req = baml.http.Request.from_url(u_a);
+    let srv_url = baml.url.parse("HTTP://{addr}/hello?q=1") catch (_) {{ _ => baml.sys.panic("srv_url") }};
+    let resp = baml.http.fetch(srv_url) catch (_) {{ _ => baml.sys.panic("fetch") }};
+    let body = resp.text() catch (_) {{ _ => baml.sys.panic("text") }};
+    let http_ok = req.url == "https://a.example.com/"
+        && resp.status_code == 200
+        && body.starts_with("req=GET /hello?q=1 HTTP/");
+
+    // 5. baml.ws.connect accepts baml.url.Url (verify type-checking + URL-to-string conversion)
+    let ws_url = baml.url.parse("ws://127.0.0.1:1/ws") catch (_) {{ _ => baml.sys.panic("ws_url") }};
+    let ws_ok = {{
+        let _ = baml.ws.connect(ws_url, {{}}, timeout = baml.time.Duration.from_milliseconds(200));
+        false
+    }} catch (_) {{
+        baml.errors.Io => true,
+        baml.errors.Timeout => true,
+    }};
+
+    // 6. reflect._render_cause preserves resumable ToString for Url, Origin, and structs holding Url
+    let rendered_url = reflect._render_cause(u_a);
+    let rendered_origin = reflect._render_cause(u_a.origin());
+    let rendered_link = reflect._render_cause(link);
+    let render_cause_ok = rendered_url == "https://a.example.com/"
+        && rendered_origin == "https://a.example.com"
+        && rendered_link.includes("https://a.example.com/");
+
+    `${{map_ok}}|${{sort_ok}}|${{json_ok}}|${{sap_ok}}|${{http_ok}}|${{ws_ok}}|${{render_cause_ok}}`
+}}
+"#
+    );
+    let out = compile_and_run_single(&src, "main_test", &[], &[], CompileOptions::default());
+    server_thread.join().expect("server thread");
+    assert_eq!(out, "true|true|true|true|true|true|true");
+}

@@ -166,6 +166,7 @@ std_sap = { path = "crates/std_sap" }
 std_sys = { path = "crates/std_sys" }
 std_time = { path = "crates/std_time" }
 std_toml = { path = "crates/std_toml" }
+std_url = { path = "crates/std_url" }
 std_ws = { path = "crates/std_ws" }
 std_yaml = { path = "crates/std_yaml" }
 baml_tests = { path = "crates/baml_tests" }
