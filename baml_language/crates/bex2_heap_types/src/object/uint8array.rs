@@ -28,6 +28,9 @@ const _: () = assert!(::core::mem::align_of::<BytesObject>() == 16);
 const _: () = assert!(::core::mem::needs_drop::<BytesObject>());
 
 impl BytesObject {
+    /// Byte offset of the atomic backing-arc pointer field (`text`).
+    pub const TEXT_OFFSET: usize = ::core::mem::offset_of!(Self, text);
+
     pub const fn empty() -> Self {
         Self {
             header: ObjectHeader::new(ObjectLayout::Bytes),

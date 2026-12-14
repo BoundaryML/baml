@@ -27,10 +27,10 @@ use baml_mir_linker::LinkedMirProgram;
 use baml_type::{Literal, typetag};
 use bex2_abi::{
     ARRAY_LEN_OFFSET, ARRAY_PTR_OFFSET, ARRAY_STORAGE_DATA_OFFSET, BOUND_METHOD_ENTRY_OFFSET,
-    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BigintOp, CARD_SHIFT, CELL_VALUE_OFFSET,
-    CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET, FUTURE_STATE_OFFSET,
-    FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET, HOOK_STEP_DONE,
-    HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
+    BOUND_METHOD_RECEIVER_OFFSET, BYTES_LEN_OFFSET, BYTES_TEXT_OFFSET, BigintOp, CARD_SHIFT,
+    CELL_VALUE_OFFSET, CLOSURE_CAPTURES_OFFSET, CLOSURE_ENTRY_OFFSET, ENUM_VARIANT_INDEX_OFFSET,
+    FUTURE_STATE_OFFSET, FUTURE_VALUE_OFFSET, HOOK_STEP_ARGC_OFFSET, HOOK_STEP_ARGS_OFFSET,
+    HOOK_STEP_DONE, HOOK_STEP_FN_PTR_OFFSET, HOOK_STEP_OUT_SIZE, HOOK_STEP_ROOTS_OFFSET,
     HOOK_STEP_STATE_OR_RESULT_OFFSET, HOOK_STEP_TAIL_CALL, HOOK_STEP_TYPE_ARG_COUNT_OFFSET,
     HOOK_STEP_TYPE_ARGS_ARR_OFFSET, INSTANCE_CLASS_OFFSET, INSTANCE_IDENTITY_ID_OFFSET,
     INSTANCE_SLOTS_OFFSET, INSTANCE_TYPE_ARGS_OFFSET, INSTANCE_TYPE_TAG_OFFSET,
@@ -47,7 +47,9 @@ use bex2_abi::{
     VALUE_PAYLOAD_OFFSET, VALUE_SIZE, WORD_SIZE, instance_alloc_size, truncate_class_tag,
     truncate_enum_tag,
 };
-use bex2_heap_types::{FUTURE_READY, ObjectLayout, TruncatedTypeTag, TypeTag};
+use bex2_heap_types::{
+    FUTURE_READY, ObjectLayout, THIN_ARC_BYTES_DATA_OFFSET, TruncatedTypeTag, TypeTag,
+};
 use cranelift_codegen::{
     ir::{
         self, InstBuilder, MemFlagsData, StackSlotData, StackSlotKind,
@@ -2604,8 +2606,9 @@ impl<'a> FuncLowerer<'a, '_> {
     /// snapshots `(len, storage_ptr)` via a single 128-bit atomic load,
     /// checks `idx < len` (unsigned), and loads `storage.data[idx]` atomically.
     ///
-    /// Negative indices, OOB errors, `uint8array`, and any other layout fall
-    /// back to the cold `baml_rt_array_get` helper.
+    /// A `uint8array` in bounds reads its byte inline too. Negative indices,
+    /// OOB errors, and any other layout fall back to the cold
+    /// `baml_rt_array_get` helper.
     fn emit_array_get_fast(
         &mut self,
         base: &Place,
@@ -2624,14 +2627,60 @@ impl<'a> FuncLowerer<'a, '_> {
 
             // Fast wait-free element load (zero locks, zero calls, zero safepoints).
             // No fence between the snapshot and this load: see `array_slot_addr`.
-            let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, slow_bb);
+            let miss_bb = ns.create_block();
+            let elem_addr = ns.array_slot_addr(base_val, known_list, idx_i64, miss_bb);
             let fast_val = ns.load_value_atomic(elem_addr, 0);
             ns.ins().jump(merge_bb, &[fast_val.as_block_arg()]);
+
+            // Not an array, or an array index out of bounds. A `uint8array`
+            // byte is read as the runtime reads it: the backing bytes (acquire;
+            // none when null), then the length, then the byte (acquire).
+            // Replaced bytes are freed only after a stop-the-world collection,
+            // which cannot finish while this thread is between safepoints.
+            ns.switch_to_block(miss_bb);
+            if known_list {
+                ns.ins().jump(slow_bb, &[]);
+            } else {
+                let (ah, ap) = ns.unpack_val(base_val);
+                let bytes_bb = ns.create_block();
+                let byte_bb = ns.create_block();
+                let is_bytes = ns.emit_is_object_with_layout(ah, ap, ObjectLayout::Bytes);
+                ns.ins().brif(is_bytes, bytes_bb, &[], slow_bb, &[]);
+
+                ns.switch_to_block(bytes_bb);
+                let text_addr = ns.ins().iadd_imm_s(ap, imm(BYTES_TEXT_OFFSET));
+                let text = ns
+                    .ins()
+                    .atomic_load(types::I64, MemFlagsData::trusted(), text_addr);
+                let len = ns.ins().load(
+                    types::I64,
+                    MemFlagsData::trusted(),
+                    ap,
+                    off(BYTES_LEN_OFFSET),
+                );
+                let below_len = ns.ins().icmp(IntCC::UnsignedLessThan, idx_i64, len);
+                let has_bytes = ns.ins().icmp_imm_s(IntCC::NotEqual, text, 0);
+                let in_bounds = ns.ins().band(below_len, has_bytes);
+                ns.ins().brif(in_bounds, byte_bb, &[], slow_bb, &[]);
+
+                ns.switch_to_block(byte_bb);
+                let data = ns.ins().iadd_imm_s(text, imm(THIN_ARC_BYTES_DATA_OFFSET));
+                let byte_addr = ns.ins().iadd(data, idx_i64);
+                let byte = ns
+                    .ins()
+                    .atomic_load(types::I8, MemFlagsData::trusted(), byte_addr);
+                let int = ns.ins().uextend(types::I64, byte);
+                let tag = ns
+                    .ins()
+                    .iconst(types::I64, i64::from(TruncatedTypeTag::INT.raw()));
+                let byte_val = ns.pack_val(tag, int);
+                ns.ins().jump(merge_bb, &[byte_val.as_block_arg()]);
+            }
 
             (slow_bb, merge_bb, merge_val)
         });
 
-        // Cold fallback: negative indices, OOB panics, `uint8array`, non-array layouts.
+        // Cold fallback: negative indices, OOB panics, other layouts.
         self.builder.switch_to_block(slow_bb);
         let slow_val = self.call_rt_checked(
             |r| &r.array_get,
