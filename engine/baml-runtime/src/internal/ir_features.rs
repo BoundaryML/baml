@@ -26,22 +26,16 @@ impl IrFeatures {
 
         // if !self.v1_functions.is_empty() {
         //     return Err(anyhow::anyhow!(
-        //         "Legacy functions are not supported.\n{} legacy functions found.\n  {}\nPlease migrate to the new function format. See https://docs.boundaryml.com", self.v1_functions.len(), self.v1_functions.join(", ")
+        //         "Legacy functions are not supported.\n{} legacy functions found.\n  {}\nPlease migrate to the new function format.", self.v1_functions.len(), self.v1_functions.join(", ")
         //     ));
         // }
 
         if !self.class_getters.is_empty() {
             return Err(anyhow::anyhow!(
-                "Legacy @get is not supported.\n{}\nPlease remove them from your code. See https://docs.boundaryml.com",
+                "Legacy @get is not supported.\n{}\nPlease remove them from your code.",
                 self.class_getters
                     .iter()
-                    .map(|(class, fields)| {
-                        format!(
-                            "  {}: {}",
-                            class,
-                            fields.join(", ")
-                        )
-                    })
+                    .map(|(class, fields)| { format!("  {}: {}", class, fields.join(", ")) })
                     .collect::<Vec<_>>()
                     .join("\n")
             ));

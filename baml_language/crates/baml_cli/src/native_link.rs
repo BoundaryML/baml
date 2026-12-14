@@ -4,6 +4,7 @@
 //! `baml_cranelift` stays strictly pure and compile-only.
 
 use std::{
+    collections::HashSet,
     ffi::{OsStr, OsString},
     fs,
     io::ErrorKind,
@@ -16,8 +17,225 @@ use baml_cranelift::NativeObject;
 
 const RUNTIME_LIB_ENV: &str = "BAML_RUNTIME_LIB";
 const STD_LIB_DIR_ENV: &str = "BAML_NATIVE_STD_LIB_DIR";
+const BAML_TOOLCHAIN_DIR_ENV: &str = "BAML_TOOLCHAIN_DIR";
+const BAML_LLD_ENV: &str = "BAML_LLD";
+const BAML_SYSROOT_ENV: &str = "BAML_SYSROOT";
+const BAML_RUSTC_ENV: &str = "BAML_RUSTC";
 const BAML_CC_ENV: &str = "BAML_CC";
 const CC_ENV: &str = "CC";
+
+/// Output artifact kind for native AOT linking (`baml pack --native [--shared]`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum NativeOutputKind {
+    #[default]
+    Executable,
+    SharedLibrary,
+}
+
+/// Additional linker inputs produced by a BEP-092 Option A Cargo umbrella build.
+#[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
+pub struct ExtraLinkInputs {
+    /// Additional static archives (e.g. `libbaml_native_umbrella.a`).
+    #[serde(default)]
+    pub archives: Vec<PathBuf>,
+    /// Native library search directories (`-L <dir>` / `/LIBPATH:<dir>`), from
+    /// Cargo JSON `build-script-executed` `linked_paths`.
+    #[serde(default)]
+    pub lib_dirs: Vec<PathBuf>,
+    /// macOS framework search directories (`-F <dir>`), from `framework=<dir>`
+    /// entries in Cargo JSON `linked_paths`.
+    #[serde(default)]
+    pub framework_dirs: Vec<PathBuf>,
+    /// Extra native link arguments parsed (quote-aware) from
+    /// `rustc --print=native-static-libs`.
+    #[serde(default)]
+    pub native_static_libs: Vec<String>,
+}
+
+/// Ambient toolchain discovery context shared across runtime, stdlib, LLD,
+/// sysroot, and Rust SDK resolvers.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ToolchainEnv {
+    pub toolchain_dir: Option<PathBuf>,
+    pub exe_dir: Option<PathBuf>,
+    pub baml_home: Option<PathBuf>,
+    pub rustc_sysroot: Option<PathBuf>,
+    pub host_triple: String,
+    pub include_dev_fallback: bool,
+}
+
+impl ToolchainEnv {
+    /// Capture toolchain discovery paths from the running process environment
+    /// without spawning `rustc`.
+    pub(crate) fn from_process() -> Self {
+        Self {
+            toolchain_dir: non_empty_os_var(BAML_TOOLCHAIN_DIR_ENV).map(PathBuf::from),
+            exe_dir: std::env::current_exe()
+                .ok()
+                .and_then(|exe| exe.parent().map(Path::to_path_buf)),
+            baml_home: Some(baml_release::baml_home()),
+            rustc_sysroot: None,
+            host_triple: host_target_triple(),
+            include_dev_fallback: true,
+        }
+    }
+
+    fn with_rustc_sysroot(mut self) -> Self {
+        if self.rustc_sysroot.is_none() {
+            self.rustc_sysroot = query_rustc_sysroot();
+        }
+        self
+    }
+
+    /// Candidate BAML toolchain root directories in priority order:
+    /// 1. `$BAML_TOOLCHAIN_DIR`
+    /// 2. `<exe_dir>/..` (installed toolchain sibling)
+    /// 3. `$BAML_HOME/toolchains/<VER>`
+    /// 4. `$BAML_HOME/toolchains/dev`
+    pub(crate) fn toolchain_roots(&self) -> Vec<(String, PathBuf)> {
+        let mut roots = Vec::new();
+        let mut push_unique = |label: String, dir: PathBuf| {
+            if !roots.iter().any(|(_, existing)| existing == &dir) {
+                roots.push((label, dir));
+            }
+        };
+
+        if let Some(dir) = &self.toolchain_dir {
+            push_unique(format!("{BAML_TOOLCHAIN_DIR_ENV} toolchain"), dir.clone());
+        }
+        if let Some(parent) = self.exe_dir.as_deref().and_then(Path::parent) {
+            push_unique(
+                "toolchain beside executable".to_string(),
+                parent.to_path_buf(),
+            );
+        }
+        if let Some(home) = &self.baml_home {
+            let ver = baml_version::CANONICAL_VERSION;
+            push_unique(
+                format!("BAML_HOME toolchain ({ver})"),
+                home.join("toolchains").join(ver),
+            );
+            push_unique(
+                "BAML_HOME dev toolchain".to_string(),
+                home.join("toolchains").join("dev"),
+            );
+        }
+        roots
+    }
+
+    /// Candidate toolchain library directories for `target_triple`, in priority order:
+    /// `<toolchain_root>/lib/<target_triple>`, plus local dev `target/{debug,release}`
+    /// fallbacks when `include_dev_fallback && target_triple == host_triple`.
+    fn toolchain_lib_dirs(
+        &self,
+        target_triple: &str,
+        include_dev_fallback: bool,
+    ) -> Vec<(String, PathBuf)> {
+        let mut dirs = Vec::new();
+        let mut push_unique = |label: String, dir: PathBuf| {
+            if !dirs.iter().any(|(_, existing)| existing == &dir) {
+                dirs.push((label, dir));
+            }
+        };
+
+        for (label, root) in self.toolchain_roots() {
+            push_unique(label, root.join("lib").join(target_triple));
+        }
+
+        if include_dev_fallback && target_triple == self.host_triple {
+            if let Some(dir) = self.exe_dir.as_deref() {
+                if dir.file_name().is_some_and(|n| n == "deps")
+                    && let Some(profile_dir) = dir.parent()
+                {
+                    push_unique("dev target dir".to_string(), profile_dir.to_path_buf());
+                    if let Some(target_root) = profile_dir.parent() {
+                        for alt in ["debug", "release"] {
+                            push_unique(format!("dev target/{alt}"), target_root.join(alt));
+                        }
+                    }
+                } else if let Some(target_root) = dir.parent()
+                    && target_root.file_name().is_some_and(|n| n == "target")
+                {
+                    for alt in ["debug", "release"] {
+                        push_unique(format!("dev target/{alt}"), target_root.join(alt));
+                    }
+                }
+            }
+            if let Some(manifest_dir) = option_env!("CARGO_MANIFEST_DIR")
+                && let Some(workspace_root) =
+                    Path::new(manifest_dir).parent().and_then(Path::parent)
+            {
+                for alt in ["debug", "release"] {
+                    let candidate = workspace_root.join("target").join(alt);
+                    if candidate.is_dir() {
+                        push_unique(format!("workspace dev target/{alt}"), candidate);
+                    }
+                }
+            }
+        }
+
+        dirs
+    }
+
+    fn find_target_lib(
+        &self,
+        filename: &str,
+        target_triple: &str,
+        env_var: &str,
+        runtime_lib_dir: Option<&Path>,
+        fallback_dirs: &[(String, PathBuf)],
+    ) -> std::result::Result<PathBuf, Vec<String>> {
+        let mut searched = vec![format!("environment variable `{env_var}` (not set)")];
+
+        if let Some(dir) = runtime_lib_dir {
+            let sibling = dir.join(filename);
+            if sibling.is_file() {
+                return Ok(sibling);
+            }
+            searched.push(format!(
+                "sibling of runtime library (`{}`)",
+                sibling.display()
+            ));
+        }
+
+        if target_triple == self.host_triple {
+            if let Some(dir) = &self.exe_dir {
+                let sibling = dir.join(filename);
+                if sibling.is_file() {
+                    return Ok(sibling);
+                }
+                searched.push(format!(
+                    "sibling of current executable (`{}`)",
+                    sibling.display()
+                ));
+            }
+        } else {
+            searched.push(format!(
+                "skipped host executable sibling because target `{target_triple}` differs from host `{}`",
+                self.host_triple
+            ));
+        }
+
+        for (label, dir) in fallback_dirs {
+            let candidate = dir.join(filename);
+            if candidate.is_file() {
+                return Ok(candidate);
+            }
+            searched.push(format!("{label} (`{}`)", candidate.display()));
+        }
+
+        Err(searched)
+    }
+}
+
+/// Format a list of searched filesystem locations as indented bullet points.
+pub(crate) fn format_searched(entries: &[String]) -> String {
+    entries
+        .iter()
+        .map(|entry| format!("  - {entry}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 
 /// Full Windows MSVC static library list required by `std` + `bex2_runtime`
 /// (matching `rustc --print=native-static-libs` on `*-pc-windows-msvc`).
@@ -48,7 +266,7 @@ pub(crate) fn runtime_lib_filename(target_triple: &str) -> &'static str {
     }
 }
 
-/// Static library filename for a native Rust stdlib crate (e.g. `std_fs`) on
+/// Static library filename for a native Rust staticlib crate (e.g. `std_fs`) on
 /// `target_triple`.
 pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String {
     if is_windows_msvc(target_triple) {
@@ -60,7 +278,7 @@ pub(crate) fn std_lib_filename(crate_name: &str, target_triple: &str) -> String 
 
 /// Host target triple in canonical BAML release format, falling back to
 /// Cranelift's `TargetTriple::host()` on non-release host platforms.
-pub(crate) fn host_target_triple() -> String {
+pub fn host_target_triple() -> String {
     baml_release::release_host_target_triple()
         .map(str::to_string)
         .unwrap_or_else(|_| baml_cranelift::TargetTriple::host().0)
@@ -68,107 +286,61 @@ pub(crate) fn host_target_triple() -> String {
 
 /// Discover the prebuilt `bex2_runtime` static library (`libbex2_runtime.a` /
 /// `bex2_runtime.lib`) for `target_triple`.
-///
-/// Resolution order:
-/// 1. Explicit `--runtime-lib <PATH>`.
-/// 2. `BAML_RUNTIME_LIB` environment variable (if non-empty).
-/// 3. Sibling of the current executable (`<exe_dir>/<runtime_lib_filename>`),
-///    when linking for the host target.
 pub(crate) fn resolve_runtime_lib(explicit: Option<&Path>, target_triple: &str) -> Result<PathBuf> {
     let env_val = non_empty_os_var(RUNTIME_LIB_ENV);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let host = host_target_triple();
-    resolve_runtime_lib_with(
-        explicit,
-        env_val.as_deref(),
-        exe_dir.as_deref(),
-        target_triple,
-        &host,
-    )
+    let env = ToolchainEnv::from_process();
+    resolve_runtime_lib_in(&env, explicit, env_val.as_deref(), target_triple)
 }
 
-fn resolve_runtime_lib_with(
+fn resolve_runtime_lib_in(
+    env: &ToolchainEnv,
     explicit: Option<&Path>,
     env_val: Option<&OsStr>,
-    exe_dir: Option<&Path>,
     target_triple: &str,
-    host_triple: &str,
 ) -> Result<PathBuf> {
     if let Some(path) = explicit {
-        return validate_runtime_lib_file(path, "--runtime-lib");
+        return validate_static_lib_file(
+            path,
+            "runtime library",
+            "--runtime-lib",
+            "cargo build -p bex2_runtime --features entry",
+        );
     }
-
     if let Some(raw) = env_val {
         let path = PathBuf::from(raw);
-        return validate_runtime_lib_file(&path, RUNTIME_LIB_ENV);
+        return validate_static_lib_file(
+            &path,
+            "runtime library",
+            RUNTIME_LIB_ENV,
+            "cargo build -p bex2_runtime --features entry",
+        );
     }
 
     let filename = runtime_lib_filename(target_triple);
-    let is_host = target_triple == host_triple;
-    let mut searched = vec![format!(
-        "environment variable `{RUNTIME_LIB_ENV}` (not set)"
-    )];
-
-    if is_host {
-        if let Some(dir) = exe_dir {
-            let sibling = dir.join(filename);
-            if sibling.is_file() {
-                return Ok(sibling);
-            }
-            searched.push(format!(
-                "sibling of current executable (`{}`)",
-                sibling.display()
-            ));
+    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
+    match env.find_target_lib(
+        filename,
+        target_triple,
+        RUNTIME_LIB_ENV,
+        None,
+        &fallback_dirs,
+    ) {
+        Ok(path) => Ok(path),
+        Err(searched) => {
+            let searched_list = format_searched(&searched);
+            anyhow::bail!(
+                "could not locate `{filename}` for target `{target_triple}`.\n\
+                 Searched:\n\
+                 {searched_list}\n\
+                 Build the static runtime with `cargo build -p bex2_runtime --features entry`, \
+                 or pass its path via `--runtime-lib <PATH>` or `{RUNTIME_LIB_ENV}=<PATH>`."
+            )
         }
-    } else {
-        searched.push(format!(
-            "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
-        ));
     }
-
-    let searched_list = searched
-        .into_iter()
-        .map(|entry| format!("  - {entry}"))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    anyhow::bail!(
-        "could not locate `{filename}` for target `{target_triple}`.\n\
-         Searched:\n\
-         {searched_list}\n\
-         Build the static runtime with `cargo build -p bex2_runtime --features entry`, \
-         or pass its path via `--runtime-lib <PATH>` or `{RUNTIME_LIB_ENV}=<PATH>`."
-    )
-}
-
-fn validate_runtime_lib_file(path: &Path, source: &str) -> Result<PathBuf> {
-    if path.is_file() {
-        return Ok(path.to_path_buf());
-    }
-    if path.is_dir() {
-        anyhow::bail!(
-            "runtime library path `{}` (from `{source}`) is a directory, not a static library file",
-            path.display()
-        );
-    }
-    anyhow::bail!(
-        "runtime library not found at `{}` (from `{source}`). \
-         Build it with `cargo build -p bex2_runtime --features entry` or verify the path.",
-        path.display()
-    )
 }
 
 /// Discover the prebuilt static archives for every required native Rust stdlib
 /// crate in `needed_crates` (`lib<crate>.a` / `<crate>.lib`).
-///
-/// Resolution order per crate:
-/// 1. Explicit `--std-lib-dir <DIR>` (`<dir>/<filename>`).
-/// 2. `BAML_NATIVE_STD_LIB_DIR` environment variable (if non-empty).
-/// 3. Sibling of `runtime_lib` (`<runtime_lib_dir>/<filename>`).
-/// 4. Sibling of the current executable (`<exe_dir>/<filename>`), when linking
-///    for the host target.
 pub(crate) fn resolve_std_libs<'a>(
     needed_crates: impl IntoIterator<Item = &'a str>,
     explicit_dir: Option<&Path>,
@@ -180,110 +352,71 @@ pub(crate) fn resolve_std_libs<'a>(
         return Ok(Vec::new());
     }
     let env_dir = non_empty_os_var(STD_LIB_DIR_ENV);
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    let host = host_target_triple();
-    resolve_std_libs_with(
+    let env = ToolchainEnv::from_process();
+    resolve_std_libs_in(
+        &env,
         &crates,
         explicit_dir,
         env_dir.as_deref(),
         runtime_lib.parent(),
-        exe_dir.as_deref(),
         target_triple,
-        &host,
     )
 }
 
-fn resolve_std_libs_with(
+fn resolve_std_libs_in(
+    env: &ToolchainEnv,
     needed_crates: &[&str],
     explicit_dir: Option<&Path>,
     env_dir: Option<&OsStr>,
     runtime_lib_dir: Option<&Path>,
-    exe_dir: Option<&Path>,
     target_triple: &str,
-    host_triple: &str,
 ) -> Result<Vec<PathBuf>> {
     if needed_crates.is_empty() {
         return Ok(Vec::new());
     }
 
-    if let Some(dir) = explicit_dir {
-        validate_std_lib_dir(dir, "--std-lib-dir")?;
+    let override_dir = explicit_dir
+        .map(|d| (d.to_path_buf(), "--std-lib-dir"))
+        .or_else(|| env_dir.map(|raw| (PathBuf::from(raw), STD_LIB_DIR_ENV)));
+    if let Some((dir, source)) = override_dir {
+        validate_std_lib_dir(&dir, source)?;
         return needed_crates
             .iter()
             .map(|crate_name| {
-                let filename = std_lib_filename(crate_name, target_triple);
-                let path = dir.join(&filename);
-                validate_std_lib_file(&path, crate_name, "--std-lib-dir")
+                let path = dir.join(std_lib_filename(crate_name, target_triple));
+                validate_static_lib_file(
+                    &path,
+                    &format!("stdlib archive for `{crate_name}`"),
+                    source,
+                    &format!("cargo build -p {crate_name}"),
+                )
             })
             .collect();
     }
 
-    if let Some(raw) = env_dir {
-        let dir = PathBuf::from(raw);
-        validate_std_lib_dir(&dir, STD_LIB_DIR_ENV)?;
-        return needed_crates
-            .iter()
-            .map(|crate_name| {
-                let filename = std_lib_filename(crate_name, target_triple);
-                let path = dir.join(&filename);
-                validate_std_lib_file(&path, crate_name, STD_LIB_DIR_ENV)
-            })
-            .collect();
-    }
-
-    let is_host = target_triple == host_triple;
+    let fallback_dirs = env.toolchain_lib_dirs(target_triple, env.include_dev_fallback);
     let mut resolved = Vec::with_capacity(needed_crates.len());
     for crate_name in needed_crates {
         let filename = std_lib_filename(crate_name, target_triple);
-        let mut searched = vec![format!(
-            "environment variable `{STD_LIB_DIR_ENV}` (not set)"
-        )];
-
-        if let Some(dir) = runtime_lib_dir {
-            let sibling = dir.join(&filename);
-            if sibling.is_file() {
-                resolved.push(sibling);
-                continue;
+        match env.find_target_lib(
+            &filename,
+            target_triple,
+            STD_LIB_DIR_ENV,
+            runtime_lib_dir,
+            &fallback_dirs,
+        ) {
+            Ok(path) => resolved.push(path),
+            Err(searched) => {
+                let searched_list = format_searched(&searched);
+                anyhow::bail!(
+                    "program requires native stdlib crate `{crate_name}`, but could not locate `{filename}` for target `{target_triple}`.\n\
+                     Searched:\n\
+                     {searched_list}\n\
+                     Build the static archive with `cargo build -p {crate_name}`, \
+                     or pass its directory via `--std-lib-dir <DIR>` or `{STD_LIB_DIR_ENV}=<DIR>`."
+                );
             }
-            searched.push(format!(
-                "sibling of runtime library (`{}`)",
-                sibling.display()
-            ));
         }
-
-        if is_host {
-            if let Some(dir) = exe_dir {
-                let sibling = dir.join(&filename);
-                if sibling.is_file() {
-                    resolved.push(sibling);
-                    continue;
-                }
-                searched.push(format!(
-                    "sibling of current executable (`{}`)",
-                    sibling.display()
-                ));
-            }
-        } else {
-            searched.push(format!(
-                "skipped host executable sibling because target `{target_triple}` differs from host `{host_triple}`"
-            ));
-        }
-
-        let searched_list = searched
-            .into_iter()
-            .map(|entry| format!("  - {entry}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-
-        anyhow::bail!(
-            "program requires native stdlib crate `{crate_name}`, but could not locate `{filename}` for target `{target_triple}`.\n\
-             Searched:\n\
-             {searched_list}\n\
-             Build the static archive with `cargo build -p {crate_name}`, \
-             or pass its directory via `--std-lib-dir <DIR>` or `{STD_LIB_DIR_ENV}=<DIR>`."
-        );
     }
 
     Ok(resolved)
@@ -305,35 +438,305 @@ fn validate_std_lib_dir(dir: &Path, source: &str) -> Result<()> {
     )
 }
 
-fn validate_std_lib_file(path: &Path, crate_name: &str, source: &str) -> Result<PathBuf> {
+fn validate_static_lib_file(
+    path: &Path,
+    kind: &str,
+    source: &str,
+    build_cmd: &str,
+) -> Result<PathBuf> {
     if path.is_file() {
         return Ok(path.to_path_buf());
     }
     if path.is_dir() {
         anyhow::bail!(
-            "stdlib archive path `{}` for `{crate_name}` (from `{source}`) is a directory, not a static library file",
+            "{kind} path `{}` (from `{source}`) is a directory, not a static library file",
             path.display()
         );
     }
     anyhow::bail!(
-        "stdlib archive for `{crate_name}` not found at `{}` (from `{source}`). \
-         Build it with `cargo build -p {crate_name}` or verify the directory.",
+        "{kind} not found at `{}` (from `{source}`). \
+         Build it with `{build_cmd}` or verify the path.",
         path.display()
     )
 }
 
-/// Link an in-memory Cranelift [`NativeObject`] against its required `std_libs`
-/// and `runtime_lib` and atomically install the resulting standalone executable
-/// at `output_path`.
-pub(crate) fn link_executable(
+/// Resolve the bundled or rustup `baml-lld` (`rust-lld`) linker executable.
+pub(crate) fn resolve_baml_lld() -> Result<PathBuf> {
+    let env_val = non_empty_os_var(BAML_LLD_ENV);
+    let mut env = ToolchainEnv::from_process();
+    if env_val.is_none() {
+        env = env.with_rustc_sysroot();
+    }
+    resolve_baml_lld_in(&env, env_val.as_deref())
+}
+
+fn resolve_baml_lld_in(env: &ToolchainEnv, env_val: Option<&OsStr>) -> Result<PathBuf> {
+    if let Some(raw) = env_val {
+        let path = PathBuf::from(raw);
+        if path.is_file() {
+            return Ok(path);
+        }
+        if path.components().count() == 1
+            && let Some(name) = path.to_str()
+            && let Some(found) = find_executable_in_path(name)
+        {
+            return Ok(found);
+        }
+        anyhow::bail!(
+            "linker `{}` (from `{BAML_LLD_ENV}`) was not found.",
+            path.display()
+        );
+    }
+
+    let baml_lld_name = format!("baml-lld{}", std::env::consts::EXE_SUFFIX);
+    let rust_lld_name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
+    let mut searched = vec![format!("environment variable `{BAML_LLD_ENV}` (not set)")];
+    let mut checked = HashSet::new();
+
+    let mut try_candidate = |label: String, candidate: PathBuf| -> Option<PathBuf> {
+        if !checked.insert(candidate.clone()) {
+            return None;
+        }
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        searched.push(format!("{label} (`{}`)", candidate.display()));
+        None
+    };
+
+    if let Some(tc) = &env.toolchain_dir
+        && let Some(found) = try_candidate(
+            format!("{BAML_TOOLCHAIN_DIR_ENV} bin"),
+            tc.join("bin").join(&baml_lld_name),
+        )
+    {
+        return Ok(found);
+    }
+    if let Some(dir) = &env.exe_dir
+        && let Some(found) =
+            try_candidate("beside executable".to_string(), dir.join(&baml_lld_name))
+    {
+        return Ok(found);
+    }
+    for (label, root) in env.toolchain_roots() {
+        if let Some(found) = try_candidate(label, root.join("bin").join(&baml_lld_name)) {
+            return Ok(found);
+        }
+    }
+
+    if let Some(sysroot) = &env.rustc_sysroot {
+        let host_candidate = sysroot
+            .join("lib")
+            .join("rustlib")
+            .join(&env.host_triple)
+            .join("bin")
+            .join(&rust_lld_name);
+        if host_candidate.is_file() {
+            return Ok(host_candidate);
+        }
+        searched.push(format!(
+            "rustup sysroot `rust-lld` (`{}`)",
+            host_candidate.display()
+        ));
+
+        let rustlib_dir = sysroot.join("lib").join("rustlib");
+        if let Ok(entries) = fs::read_dir(&rustlib_dir) {
+            let mut extra_candidates: Vec<PathBuf> = entries
+                .flatten()
+                .map(|e| e.path().join("bin").join(&rust_lld_name))
+                .filter(|p| p != &host_candidate && p.is_file())
+                .collect();
+            extra_candidates.sort();
+            if let Some(found) = extra_candidates.into_iter().next() {
+                return Ok(found);
+            }
+        }
+    }
+
+    if let Some(found) = find_executable_in_path("baml-lld") {
+        return Ok(found);
+    }
+
+    let searched_list = format_searched(&searched);
+    anyhow::bail!(
+        "could not locate `baml-lld` (or rustup's `rust-lld`) for native cross-linking.\n\
+         Searched:\n\
+         {searched_list}\n\
+         Install a BAML toolchain with `baml-lld`, ensure `rustc` is on PATH, \
+         or set `{BAML_LLD_ENV}=<PATH>`."
+    )
+}
+
+fn query_rustc_sysroot() -> Option<PathBuf> {
+    let rustc_bin = non_empty_os_var(BAML_RUSTC_ENV).unwrap_or_else(|| OsString::from("rustc"));
+    let output = Command::new(rustc_bin)
+        .args(["--print", "sysroot"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&output.stdout);
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(trimmed))
+    }
+}
+
+pub(crate) fn find_executable_in_path(name: &str) -> Option<PathBuf> {
+    let path_var = non_empty_os_var("PATH")?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+        if !std::env::consts::EXE_SUFFIX.is_empty() {
+            let exe = dir.join(format!("{name}{}", std::env::consts::EXE_SUFFIX));
+            if exe.is_file() {
+                return Some(exe);
+            }
+        }
+    }
+    None
+}
+
+/// Resolve the target sysroot directory containing CRT objects and C libraries
+/// (`crt1.o`/`libc.a` for musl, stub `.so`s / linker scripts for glibc).
+pub(crate) fn resolve_sysroot(target_triple: &str, runtime_lib: &Path) -> Result<PathBuf> {
+    let env_val = non_empty_os_var(BAML_SYSROOT_ENV);
+    let mut env = ToolchainEnv::from_process();
+    if env_val.is_none() && is_linux_musl(target_triple) {
+        env = env.with_rustc_sysroot();
+    }
+    resolve_sysroot_in(
+        &env,
+        env_val.as_deref(),
+        runtime_lib.parent(),
+        target_triple,
+    )
+}
+
+fn dir_looks_like_flat_sysroot(dir: &Path) -> bool {
+    ["crt1.o", "Scrt1.o", "libc.a", "libc.so"]
+        .iter()
+        .any(|f| dir.join(f).exists())
+}
+
+fn resolve_sysroot_in(
+    env: &ToolchainEnv,
+    env_val: Option<&OsStr>,
+    runtime_lib_dir: Option<&Path>,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    if let Some(raw) = env_val {
+        let dir = PathBuf::from(raw);
+        if dir.is_dir() {
+            return Ok(dir);
+        }
+        anyhow::bail!(
+            "sysroot directory `{}` (from `{BAML_SYSROOT_ENV}`) does not exist.",
+            dir.display()
+        );
+    }
+
+    let mut searched = vec![format!(
+        "environment variable `{BAML_SYSROOT_ENV}` (not set)"
+    )];
+
+    let candidate_dirs = runtime_lib_dir
+        .map(|d| {
+            (
+                "sysroot beside runtime library".to_string(),
+                d.to_path_buf(),
+            )
+        })
+        .into_iter()
+        .chain(
+            env.toolchain_lib_dirs(target_triple, false)
+                .into_iter()
+                .map(|(label, dir)| (format!("{label} sysroot"), dir)),
+        );
+    for (label, base_dir) in candidate_dirs {
+        let candidate = base_dir.join("sysroot");
+        if candidate.is_dir() {
+            return Ok(candidate);
+        }
+        searched.push(format!("{label} (`{}`)", candidate.display()));
+        if dir_looks_like_flat_sysroot(&base_dir) {
+            return Ok(base_dir);
+        }
+    }
+
+    if is_linux_musl(target_triple)
+        && let Some(rsys) = &env.rustc_sysroot
+    {
+        let self_contained = rsys
+            .join("lib")
+            .join("rustlib")
+            .join(target_triple)
+            .join("lib")
+            .join("self-contained");
+        if self_contained.join("libc.a").is_file() {
+            return Ok(self_contained);
+        }
+        searched.push(format!(
+            "rustup musl self-contained sysroot (`{}`)",
+            self_contained.display()
+        ));
+    }
+
+    let searched_list = format_searched(&searched);
+    anyhow::bail!(
+        "could not locate target sysroot for `{target_triple}`.\n\
+         Searched:\n\
+         {searched_list}\n\
+         Place target CRT/libc files in `<toolchain>/lib/{target_triple}/sysroot/` \
+         or set `{BAML_SYSROOT_ENV}=<DIR>`."
+    )
+}
+
+/// What [`link_native_artifact`] keeps of the artifact's symbols when it links
+/// with the `cc` driver (Darwin, and Linux host executables).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LinkSymbols {
+    /// Drop unreferenced sections, and debug info on Linux (`baml pack --native`).
+    Strip,
+    /// Keep every section, and on Linux export every symbol to the dynamic
+    /// symbol table (`-rdynamic`).
+    Export,
+}
+
+/// Link an in-memory Cranelift [`NativeObject`] into either a standalone
+/// executable or a shared library (`.so` / `.dylib` / `.dll`), using pure
+/// `baml-lld` (`rust-lld`) for Linux cross-linking / shared libraries and
+/// platform-native linkers for host / Darwin / MSVC builds.
+///
+/// When `release_mode` is `true`, Linux `baml-lld` links pass `--strip-debug`
+/// to keep release artifacts compact.
+#[allow(clippy::too_many_arguments)]
+pub fn link_native_artifact(
     obj: &NativeObject,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
+    extras: &ExtraLinkInputs,
     output_path: &Path,
     target_triple: &str,
+    output_kind: NativeOutputKind,
+    release_mode: bool,
+    symbols: LinkSymbols,
 ) -> Result<()> {
-    let linker_override = resolve_linker_override(target_triple);
     let host = host_target_triple();
+    let is_host = target_triple == host;
+    let baml_cc = non_empty_os_var(BAML_CC_ENV);
+    let linker_override = if is_linux(target_triple) && !is_host {
+        // When cross-linking Linux targets from a non-Linux host (e.g. macOS),
+        // do not let a host `CC=clang` hijack pure `baml-lld` cross-linking.
+        baml_cc.clone()
+    } else {
+        resolve_linker_override(target_triple)
+    };
     validate_linker_target(target_triple, &host, linker_override.is_some())?;
 
     let output_dir = match output_path.parent() {
@@ -346,7 +749,7 @@ pub(crate) fn link_executable(
         _ => Path::new("."),
     };
 
-    // Stage both the `.o`/`.obj` and the linked executable inside a temporary
+    // Stage both the `.o`/`.obj` and the linked artifact inside a temporary
     // directory in `output_dir`. That guarantees:
     //   1. Failed links never leave a half-written binary at `output_path`.
     //   2. Final `rename` stays on the same filesystem (atomic on Unix).
@@ -368,15 +771,33 @@ pub(crate) fn link_executable(
     fs::write(&obj_path, &obj.object)
         .with_context(|| format!("failed to write object file {}", obj_path.display()))?;
 
-    let staged_out = staging.path().join(if is_msvc { "out.exe" } else { "out" });
+    let staged_name = match (output_kind, is_msvc, is_apple_darwin(target_triple)) {
+        (NativeOutputKind::Executable, true, _) => "out.exe",
+        (NativeOutputKind::Executable, false, _) => "out",
+        (NativeOutputKind::SharedLibrary, true, _) => "out.dll",
+        (NativeOutputKind::SharedLibrary, false, true) => "out.dylib",
+        (NativeOutputKind::SharedLibrary, false, false) => "out.so",
+    };
+    let staged_out = staging.path().join(staged_name);
+    let soname = output_path
+        .file_name()
+        .map(OsStr::to_os_string)
+        .unwrap_or_else(|| OsString::from(staged_name));
 
     let (linker_label, output) = invoke_linker(
         target_triple,
+        &host,
+        output_kind,
+        release_mode,
+        &soname,
+        baml_cc.as_deref(),
         linker_override.as_deref(),
         &obj_path,
         runtime_lib,
         std_libs,
+        extras,
         obj.needs_io_runtime,
+        symbols,
         &staged_out,
     )?;
 
@@ -425,7 +846,7 @@ fn install_linked_executable(
         let _ = staging_dir;
         fs::rename(staged_out, output_path).with_context(|| {
             format!(
-                "failed to install linked executable at {}",
+                "failed to install linked artifact at {}",
                 output_path.display()
             )
         })
@@ -462,7 +883,7 @@ fn replace_file_with_backup(
         }
         return Err(error).with_context(|| {
             format!(
-                "failed to install linked executable at {}",
+                "failed to install linked artifact at {}",
                 output_path.display()
             )
         });
@@ -568,6 +989,26 @@ fn darwin_arch_flag(target_triple: &str) -> Option<&'static str> {
     }
 }
 
+fn linux_lld_emulation(target_triple: &str) -> Result<&'static str> {
+    if target_triple.starts_with("x86_64-") {
+        Ok("elf_x86_64")
+    } else if target_triple.starts_with("aarch64-") {
+        Ok("aarch64linux")
+    } else {
+        anyhow::bail!("unsupported Linux architecture in target `{target_triple}`")
+    }
+}
+
+fn linux_dynamic_linker(target_triple: &str) -> Result<&'static str> {
+    if target_triple.starts_with("x86_64-") {
+        Ok("/lib64/ld-linux-x86-64.so.2")
+    } else if target_triple.starts_with("aarch64-") {
+        Ok("/lib/ld-linux-aarch64.so.1")
+    } else {
+        anyhow::bail!("unsupported Linux dynamic-linker architecture in target `{target_triple}`")
+    }
+}
+
 fn validate_linker_target(
     target_triple: &str,
     host_triple: &str,
@@ -579,33 +1020,430 @@ fn validate_linker_target(
     {
         anyhow::bail!("unsupported native link target `{target_triple}`");
     }
-    if target_triple != host_triple && !has_linker_override {
-        let env_hint = if is_windows_msvc(target_triple) {
-            format!("`{BAML_CC_ENV}`")
-        } else {
-            format!("`{BAML_CC_ENV}` or `{CC_ENV}`")
-        };
-        anyhow::bail!(
-            "cannot cross-link `--native` executable for `{target_triple}` on host `{host_triple}` \
-             without a cross-linker. Set {env_hint} to a linker targeting \
-             `{target_triple}` (along with a matching `--runtime-lib`)."
-        );
+    if target_triple == host_triple || has_linker_override {
+        return Ok(());
     }
-    Ok(())
+    // Pure `baml-lld` (`rust-lld`) cross-links Linux targets from any host.
+    if is_linux(target_triple) {
+        return Ok(());
+    }
+    // Apple `cc -arch` cross-links between arm64 and x86_64 Darwin targets on macOS.
+    if is_apple_darwin(target_triple) && is_apple_darwin(host_triple) {
+        return Ok(());
+    }
+    let env_hint = if is_windows_msvc(target_triple) {
+        format!("`{BAML_CC_ENV}`")
+    } else {
+        format!("`{BAML_CC_ENV}` or `{CC_ENV}`")
+    };
+    anyhow::bail!(
+        "cannot cross-link `--native` artifact for `{target_triple}` on host `{host_triple}` \
+         without a cross-linker. Set {env_hint} to a linker targeting \
+         `{target_triple}` (along with a matching `--runtime-lib`)."
+    );
 }
 
+/// Parse the argument list after `native-static-libs:` using quote-aware
+/// tokenization so paths containing spaces (such as Windows `.lib` paths or
+/// quoted Unix library paths) are never split.
+///
+/// Inside double quotes, `\"` unescapes to `"`, while other backslashes are
+/// preserved literally so Windows paths like `"C:\Program Files\foo.lib"` stay
+/// intact. Single quotes preserve every character literally until the closing `'`.
+pub(crate) fn parse_native_static_libs(raw: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_token = false;
+    let mut quote: Option<char> = None;
+    let mut chars = raw.chars().peekable();
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some('"') => {
+                if ch == '"' {
+                    quote = None;
+                } else if ch == '\\' && chars.peek() == Some(&'"') {
+                    current.push(chars.next().expect("peeked quote"));
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some('\'') => {
+                if ch == '\'' {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            Some(_) => unreachable!(),
+            None => {
+                if ch.is_ascii_whitespace() {
+                    if in_token {
+                        tokens.push(std::mem::take(&mut current));
+                        in_token = false;
+                    }
+                } else if ch == '"' || ch == '\'' {
+                    quote = Some(ch);
+                    in_token = true;
+                } else {
+                    current.push(ch);
+                    in_token = true;
+                }
+            }
+        }
+    }
+
+    if in_token {
+        tokens.push(current);
+    }
+
+    tokens
+}
+
+fn lld_needs_flavor_gnu(lld_path: &Path) -> bool {
+    let name = lld_path
+        .file_name()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default();
+    !name.eq_ignore_ascii_case("ld.lld") && !name.eq_ignore_ascii_case("ld.lld.exe")
+}
+
+fn push_lld_gnu_prefix(args: &mut Vec<OsString>, lld_path: &Path) {
+    if lld_needs_flavor_gnu(lld_path) {
+        args.push(OsString::from("-flavor"));
+        args.push(OsString::from("gnu"));
+    }
+}
+
+fn sysroot_search_dirs(sysroot: &Path) -> Vec<PathBuf> {
+    let mut dirs = vec![sysroot.to_path_buf()];
+    for sub in ["lib", "lib64", "usr/lib", "usr/lib64"] {
+        let candidate = sysroot.join(sub);
+        if candidate.is_dir() && !dirs.contains(&candidate) {
+            dirs.push(candidate);
+        }
+    }
+    dirs
+}
+
+fn find_sysroot_file(search_dirs: &[PathBuf], filename: &str) -> Option<PathBuf> {
+    search_dirs
+        .iter()
+        .map(|d| d.join(filename))
+        .find(|p| p.is_file())
+}
+
+fn find_any_sysroot_file(search_dirs: &[PathBuf], filenames: &[&str]) -> Option<PathBuf> {
+    filenames
+        .iter()
+        .find_map(|name| find_sysroot_file(search_dirs, name))
+}
+
+fn require_sysroot_file(
+    search_dirs: &[PathBuf],
+    sysroot: &Path,
+    filename: &str,
+    target_triple: &str,
+) -> Result<PathBuf> {
+    find_sysroot_file(search_dirs, filename).ok_or_else(|| {
+        anyhow!(
+            "sysroot `{}` is missing required `{filename}` for `{target_triple}`",
+            sysroot.display()
+        )
+    })
+}
+
+fn resolve_sysroot_lib_flag(search_dirs: &[PathBuf], name: &str) -> Option<String> {
+    for dir in search_dirs {
+        if dir.join(format!("lib{name}.so")).exists() || dir.join(format!("lib{name}.a")).exists() {
+            return Some(format!("-l{name}"));
+        }
+    }
+    let prefix = format!("lib{name}.so.");
+    for dir in search_dirs {
+        if let Ok(entries) = fs::read_dir(dir) {
+            let mut matches: Vec<String> = entries
+                .flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|fname| fname.starts_with(&prefix))
+                .collect();
+            matches.sort();
+            if let Some(first) = matches.into_iter().next() {
+                return Some(format!("-l:{first}"));
+            }
+        }
+    }
+    None
+}
+
+fn is_linux_standard_syslib(name: &str) -> bool {
+    matches!(
+        name,
+        "c" | "m" | "pthread" | "dl" | "rt" | "util" | "gcc_s" | "unwind"
+    )
+}
+
+fn unwrap_wl_tokens(raw_args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(raw_args.len());
+    for arg in raw_args {
+        if let Some(rest) = arg.strip_prefix("-Wl,") {
+            for part in rest.split(',') {
+                if !part.is_empty() {
+                    out.push(part.to_string());
+                }
+            }
+        } else {
+            out.push(arg.clone());
+        }
+    }
+    out
+}
+
+/// Filter `native-static-libs` tokens for static musl `baml-lld` links:
+/// strips standard system/unwind libs already satisfied by `<sysroot>/libc.a`
+/// (and optional `<sysroot>/libunwind.a`), while keeping any custom user C
+/// libraries (e.g. `-lz`, `/path/to/libfoo.a`).
+fn filter_musl_static_libs(raw_args: &[String]) -> Vec<String> {
+    unwrap_wl_tokens(raw_args)
+        .into_iter()
+        .filter(|arg| !arg.strip_prefix("-l").is_some_and(is_linux_standard_syslib))
+        .collect()
+}
+
+/// Collect standard glibc system libraries and filtered `native-static-libs`
+/// against the target `<sysroot>` search directories without duplicating or
+/// emitting missing glibc>=2.34 split libs (`-lpthread`, `-ldl`, `-lrt`, `-lutil`).
+fn collect_glibc_sysroot_libs(
+    sysroot_dirs: &[PathBuf],
+    raw_native_static_libs: &[String],
+) -> Vec<String> {
+    let mut libs = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for std_lib in ["c", "m", "pthread", "dl", "rt", "gcc_s"] {
+        if let Some(flag) = resolve_sysroot_lib_flag(sysroot_dirs, std_lib)
+            && seen.insert(flag.clone())
+        {
+            libs.push(flag);
+        }
+    }
+
+    for arg in unwrap_wl_tokens(raw_native_static_libs) {
+        if let Some(lib_name) = arg.strip_prefix("-l")
+            && is_linux_standard_syslib(lib_name)
+        {
+            if let Some(flag) = resolve_sysroot_lib_flag(sysroot_dirs, lib_name)
+                && seen.insert(flag.clone())
+            {
+                libs.push(flag);
+            }
+            continue;
+        }
+        libs.push(arg);
+    }
+
+    libs
+}
+
+/// Build GNU-flavor `baml-lld` / `rust-lld` arguments for all four Linux
+/// link combinations (`{musl, gnu}` × `{Executable, SharedLibrary}`).
+#[allow(clippy::too_many_arguments)]
+fn build_lld_linux_args(
+    lld_path: &Path,
+    target_triple: &str,
+    output_kind: NativeOutputKind,
+    sysroot: &Path,
+    soname: &OsStr,
+    obj_path: &Path,
+    extra_archives: &[PathBuf],
+    std_libs: &[PathBuf],
+    runtime_lib: &Path,
+    extras: &ExtraLinkInputs,
+    staged_out: &Path,
+    release_mode: bool,
+) -> Result<Vec<OsString>> {
+    let is_musl = is_linux_musl(target_triple);
+    let is_shared = output_kind == NativeOutputKind::SharedLibrary;
+    let emul = linux_lld_emulation(target_triple)?;
+    let search_dirs = sysroot_search_dirs(sysroot);
+
+    let (crt_start, crt_end, is_pie, musl_libc_a) = if is_shared {
+        (Vec::new(), Vec::new(), false, None)
+    } else if is_musl {
+        let mut start = vec![
+            require_sysroot_file(&search_dirs, sysroot, "crt1.o", target_triple)?,
+            require_sysroot_file(&search_dirs, sysroot, "crti.o", target_triple)?,
+        ];
+        start.extend(find_any_sysroot_file(
+            &search_dirs,
+            &["crtbeginT.o", "crtbegin.o"],
+        ));
+        let libc_a = require_sysroot_file(&search_dirs, sysroot, "libc.a", target_triple)?;
+        let mut end: Vec<PathBuf> = find_sysroot_file(&search_dirs, "crtend.o")
+            .into_iter()
+            .collect();
+        end.push(require_sysroot_file(
+            &search_dirs,
+            sysroot,
+            "crtn.o",
+            target_triple,
+        )?);
+        (start, end, false, Some(libc_a))
+    } else {
+        let (pie, crt1) = if let Some(scrt1) = find_sysroot_file(&search_dirs, "Scrt1.o") {
+            (true, scrt1)
+        } else if let Some(crt1) = find_sysroot_file(&search_dirs, "crt1.o") {
+            (false, crt1)
+        } else {
+            anyhow::bail!(
+                "glibc sysroot `{}` is missing `Scrt1.o` / `crt1.o` required to link a dynamic \
+                 `{target_triple}` executable. Provide CRT startup objects in the sysroot, \
+                 use `--shared` for a `.so`, or target `*-unknown-linux-musl` for a static executable.",
+                sysroot.display()
+            );
+        };
+        let begin_names: &[&str] = if pie {
+            &["crtbeginS.o", "crtbegin.o"]
+        } else {
+            &["crtbegin.o"]
+        };
+        let end_names: &[&str] = if pie {
+            &["crtendS.o", "crtend.o"]
+        } else {
+            &["crtend.o"]
+        };
+        let mut start = vec![crt1];
+        start.extend(find_sysroot_file(&search_dirs, "crti.o"));
+        start.extend(find_any_sysroot_file(&search_dirs, begin_names));
+        let mut end = Vec::new();
+        end.extend(find_any_sysroot_file(&search_dirs, end_names));
+        end.extend(find_sysroot_file(&search_dirs, "crtn.o"));
+        (start, end, pie, None)
+    };
+
+    let mut args = Vec::new();
+    push_lld_gnu_prefix(&mut args, lld_path);
+    args.extend(["-m", emul].map(OsString::from));
+    if is_shared {
+        args.push(OsString::from("-shared"));
+    } else if is_musl {
+        args.push(OsString::from("--static"));
+    } else {
+        if is_pie {
+            args.push(OsString::from("-pie"));
+        }
+        args.extend(["--dynamic-linker", linux_dynamic_linker(target_triple)?].map(OsString::from));
+    }
+    args.push(OsString::from("--gc-sections"));
+    if release_mode {
+        args.push(OsString::from("--strip-debug"));
+    }
+    if is_shared || !is_musl {
+        args.push(OsString::from("--eh-frame-hdr"));
+    }
+    args.extend(["-z", "noexecstack"].map(OsString::from));
+    if is_shared {
+        for flag in ["defs", "text", "relro", "now"] {
+            args.extend(["-z", flag].map(OsString::from));
+        }
+    }
+    if !is_musl {
+        let mut sysroot_arg = OsString::from("--sysroot=");
+        sysroot_arg.push(sysroot.as_os_str());
+        args.push(sysroot_arg);
+    }
+    if is_shared {
+        args.extend([OsString::from("-soname"), soname.to_os_string()]);
+    }
+    args.extend([OsString::from("-o"), staged_out.as_os_str().to_os_string()]);
+
+    for dir in extras.lib_dirs.iter().chain(&search_dirs) {
+        args.extend([OsString::from("-L"), dir.as_os_str().to_os_string()]);
+    }
+
+    args.extend(crt_start.into_iter().map(PathBuf::into_os_string));
+    args.push(obj_path.as_os_str().to_os_string());
+
+    args.push(OsString::from("--start-group"));
+    args.extend(
+        extra_archives
+            .iter()
+            .chain(std_libs)
+            .map(|p| p.as_os_str().to_os_string()),
+    );
+    args.push(runtime_lib.as_os_str().to_os_string());
+    if is_musl {
+        args.extend(
+            filter_musl_static_libs(&extras.native_static_libs)
+                .into_iter()
+                .map(OsString::from),
+        );
+        if let Some(libc_a) = musl_libc_a {
+            args.push(libc_a.into_os_string());
+        } else if find_sysroot_file(&search_dirs, "libc.so").is_some() {
+            args.push(OsString::from("-lc"));
+        } else if let Some(libc_a) = find_sysroot_file(&search_dirs, "libc.a") {
+            args.push(libc_a.into_os_string());
+        }
+        if let Some(unwind) = find_sysroot_file(&search_dirs, "libunwind.a") {
+            args.push(unwind.into_os_string());
+        }
+        args.push(OsString::from("--end-group"));
+    } else {
+        args.push(OsString::from("--end-group"));
+        args.extend(
+            collect_glibc_sysroot_libs(&search_dirs, &extras.native_static_libs)
+                .into_iter()
+                .map(OsString::from),
+        );
+    }
+
+    args.extend(crt_end.into_iter().map(PathBuf::into_os_string));
+    Ok(args)
+}
+
+fn cc_driver_command(linker_override: Option<&OsStr>) -> (Command, String) {
+    let (program, extra_args) = linker_override
+        .map(parse_linker_command)
+        .unwrap_or_else(|| (OsString::from("cc"), Vec::new()));
+    let label = format_linker_label(&program, &extra_args);
+    let mut cmd = Command::new(program);
+    cmd.args(extra_args);
+    (cmd, label)
+}
+
+fn run_linker_cmd(mut cmd: Command, label: String) -> Result<(String, Output)> {
+    let output = cmd
+        .output()
+        .with_context(|| format!("failed to invoke linker `{label}`"))?;
+    Ok((label, output))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn invoke_linker(
     target_triple: &str,
+    host_triple: &str,
+    output_kind: NativeOutputKind,
+    release_mode: bool,
+    soname: &OsStr,
+    baml_cc: Option<&OsStr>,
     linker_override: Option<&OsStr>,
     obj_path: &Path,
     runtime_lib: &Path,
     std_libs: &[PathBuf],
+    extras: &ExtraLinkInputs,
     needs_io_runtime: bool,
+    symbols: LinkSymbols,
     staged_out: &Path,
 ) -> Result<(String, Output)> {
     let is_msvc = is_windows_msvc(target_triple);
     let safe_obj = safe_linker_path(obj_path, is_msvc);
     let safe_runtime = safe_linker_path(runtime_lib, is_msvc);
+    let safe_extra_archives: Vec<PathBuf> = extras
+        .archives
+        .iter()
+        .map(|p| safe_linker_path(p, is_msvc))
+        .collect();
     let safe_std_libs: Vec<PathBuf> = std_libs
         .iter()
         .map(|p| safe_linker_path(p, is_msvc))
@@ -613,22 +1451,32 @@ fn invoke_linker(
     let safe_out = safe_linker_path(staged_out, is_msvc);
 
     if is_apple_darwin(target_triple) {
-        let (program, extra_args) = linker_override
-            .map(parse_linker_command)
-            .unwrap_or_else(|| (OsString::from("cc"), Vec::new()));
-        let mut cmd = Command::new(&program);
-        cmd.args(&extra_args);
+        let (mut cmd, label) = cc_driver_command(linker_override);
         if let Some(arch) = darwin_arch_flag(target_triple) {
             cmd.args(["-arch", arch]);
         }
-        cmd.arg(&safe_obj);
-        for lib in &safe_std_libs {
-            cmd.arg(lib);
+        if output_kind == NativeOutputKind::SharedLibrary {
+            cmd.arg("-dynamiclib");
+            let mut install_name = OsString::from("-Wl,-install_name,@rpath/");
+            install_name.push(soname);
+            cmd.arg(install_name);
         }
-        cmd.arg(&safe_runtime)
+        cmd.arg(&safe_obj)
+            .args(&safe_extra_archives)
+            .args(&safe_std_libs)
+            .arg(&safe_runtime);
+        for dir in &extras.lib_dirs {
+            cmd.arg("-L").arg(dir);
+        }
+        for dir in &extras.framework_dirs {
+            cmd.arg("-F").arg(dir);
+        }
+        cmd.args(&extras.native_static_libs)
             .arg("-o")
-            .arg(&safe_out)
-            .arg("-Wl,-dead_strip");
+            .arg(&safe_out);
+        if symbols == LinkSymbols::Strip {
+            cmd.arg("-Wl,-dead_strip");
+        }
         if needs_io_runtime {
             cmd.args([
                 "-framework",
@@ -639,64 +1487,114 @@ fn invoke_linker(
                 "SystemConfiguration",
             ]);
         }
-        let label = format_linker_label(&program, &extra_args);
-        let output = cmd
-            .output()
-            .with_context(|| format!("failed to invoke linker `{label}`"))?;
-        Ok((label, output))
+        run_linker_cmd(cmd, label)
     } else if is_linux(target_triple) {
-        let (program, extra_args) = linker_override
-            .map(parse_linker_command)
-            .unwrap_or_else(|| (OsString::from("cc"), Vec::new()));
-        let mut cmd = Command::new(&program);
-        cmd.args(&extra_args).arg(&safe_obj);
-        if !safe_std_libs.is_empty() {
-            cmd.arg("-Wl,--start-group");
-            for lib in &safe_std_libs {
-                cmd.arg(lib);
+        let is_host = target_triple == host_triple;
+        let explicit_lld = non_empty_os_var(BAML_LLD_ENV).is_some();
+
+        // Keep existing host `cc` linking untouched when `target == host` and
+        // building an `Executable` (unless `BAML_LLD` explicitly opted into lld),
+        // or when the user explicitly passed `BAML_CC`.
+        let use_cc_driver = baml_cc.is_some()
+            || (is_host && output_kind == NativeOutputKind::Executable && !explicit_lld)
+            || (is_host
+                && output_kind == NativeOutputKind::SharedLibrary
+                && !explicit_lld
+                && resolve_sysroot(target_triple, runtime_lib).is_err());
+
+        if use_cc_driver {
+            let (mut cmd, label) = cc_driver_command(linker_override);
+            if output_kind == NativeOutputKind::SharedLibrary {
+                cmd.arg("-shared")
+                    .arg("-Xlinker")
+                    .arg("-soname")
+                    .arg("-Xlinker")
+                    .arg(soname);
             }
-            cmd.arg(&safe_runtime).arg("-Wl,--end-group");
+            cmd.arg(&safe_obj);
+            if !safe_extra_archives.is_empty() || !safe_std_libs.is_empty() {
+                cmd.arg("-Wl,--start-group")
+                    .args(&safe_extra_archives)
+                    .args(&safe_std_libs)
+                    .arg(&safe_runtime)
+                    .arg("-Wl,--end-group");
+            } else {
+                cmd.arg(&safe_runtime);
+            }
+            for dir in &extras.lib_dirs {
+                cmd.arg("-L").arg(dir);
+            }
+            cmd.args(&extras.native_static_libs)
+                .arg("-o")
+                .arg(&safe_out);
+            match symbols {
+                LinkSymbols::Strip => cmd.args(["-Wl,--gc-sections", "-Wl,--strip-debug"]),
+                LinkSymbols::Export => cmd.arg("-rdynamic"),
+            };
+            cmd.args(["-lm", "-lpthread", "-ldl"]);
+            run_linker_cmd(cmd, label)
         } else {
-            cmd.arg(&safe_runtime);
+            // Pure `baml-lld` (`rust-lld`) ELF linking: zero `gcc`, zero `zig`.
+            let lld_path = resolve_baml_lld()?;
+            let sysroot = resolve_sysroot(target_triple, runtime_lib)?;
+            let args = build_lld_linux_args(
+                &lld_path,
+                target_triple,
+                output_kind,
+                &sysroot,
+                soname,
+                &safe_obj,
+                &safe_extra_archives,
+                &safe_std_libs,
+                &safe_runtime,
+                extras,
+                &safe_out,
+                release_mode,
+            )?;
+            let label = format!("{} -flavor gnu", lld_path.display());
+            let mut cmd = Command::new(lld_path);
+            cmd.args(args);
+            run_linker_cmd(cmd, label)
         }
-        cmd.arg("-o").arg(&safe_out).args([
-            "-Wl,--gc-sections",
-            "-Wl,--strip-debug",
-            "-lm",
-            "-lpthread",
-            "-ldl",
-        ]);
-        let label = format_linker_label(&program, &extra_args);
-        let output = cmd
-            .output()
-            .with_context(|| format!("failed to invoke linker `{label}`"))?;
-        Ok((label, output))
     } else if is_msvc {
         let mut out_arg = OsString::from("/OUT:");
         out_arg.push(safe_out.as_os_str());
+        let libpath_args: Vec<OsString> = extras
+            .lib_dirs
+            .iter()
+            .map(|dir| {
+                let mut flag = OsString::from("/LIBPATH:");
+                flag.push(dir.as_os_str());
+                flag
+            })
+            .collect();
         let build_msvc_cmd = |program: &OsStr, extra_args: &[OsString]| {
             let mut cmd = Command::new(program);
-            cmd.args(extra_args).arg(&safe_obj);
-            for lib in &safe_std_libs {
-                cmd.arg(lib);
-            }
-            cmd.arg(&safe_runtime)
+            cmd.args(extra_args)
+                .arg(&safe_obj)
+                .args(&safe_extra_archives)
+                .args(&safe_std_libs)
+                .arg(&safe_runtime)
+                .args(&libpath_args)
                 .arg(&out_arg)
-                .args(["/OPT:REF", "/SUBSYSTEM:CONSOLE"])
+                .arg("/OPT:REF")
+                .arg(if output_kind == NativeOutputKind::SharedLibrary {
+                    "/DLL"
+                } else {
+                    "/SUBSYSTEM:CONSOLE"
+                })
                 .args(MSVC_SYSTEM_LIBS);
             if needs_io_runtime {
                 cmd.args(MSVC_IO_SYSTEM_LIBS);
             }
+            cmd.args(&extras.native_static_libs);
             cmd
         };
 
         if let Some(raw_override) = linker_override {
             let (program, extra_args) = parse_linker_command(raw_override);
             let label = format_linker_label(&program, &extra_args);
-            let output = build_msvc_cmd(&program, &extra_args)
-                .output()
-                .with_context(|| format!("failed to invoke linker `{label}`"))?;
-            return Ok((label, output));
+            return run_linker_cmd(build_msvc_cmd(&program, &extra_args), label);
         }
 
         match build_msvc_cmd(OsStr::new("lld-link"), &[]).output() {
@@ -729,28 +1627,77 @@ fn format_linker_label(program: &OsStr, extra_args: &[OsString]) -> String {
     }
 }
 
-fn non_empty_os_var(name: &str) -> Option<OsString> {
+pub(crate) fn non_empty_os_var(name: &str) -> Option<OsString> {
     baml_env::os_var(name).filter(|value| match value.to_str() {
         Some(s) => !s.trim().is_empty(),
         None => !value.is_empty(),
     })
 }
 
-fn is_apple_darwin(target_triple: &str) -> bool {
+pub(crate) fn is_apple_darwin(target_triple: &str) -> bool {
     target_triple.contains("apple-darwin")
 }
 
-fn is_linux(target_triple: &str) -> bool {
+pub(crate) fn is_linux(target_triple: &str) -> bool {
     target_triple.contains("-linux-")
 }
 
-fn is_windows_msvc(target_triple: &str) -> bool {
+pub(crate) fn is_linux_musl(target_triple: &str) -> bool {
+    target_triple.contains("-linux-musl")
+}
+
+pub(crate) fn is_windows_msvc(target_triple: &str) -> bool {
     target_triple.contains("windows-msvc")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn make_sysroot(files: &[&str]) -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let sysroot = tmp.path().join("sysroot");
+        fs::create_dir_all(&sysroot).unwrap();
+        for f in files {
+            fs::write(sysroot.join(f), b"stub").unwrap();
+        }
+        (tmp, sysroot)
+    }
+
+    fn lld_args_strings(
+        lld: &Path,
+        target: &str,
+        kind: NativeOutputKind,
+        sysroot: &Path,
+        std_libs: &[PathBuf],
+        extras: &ExtraLinkInputs,
+        release: bool,
+    ) -> Result<Vec<String>> {
+        let out = if kind == NativeOutputKind::SharedLibrary {
+            Path::new("/tmp/out.so")
+        } else {
+            Path::new("/tmp/out")
+        };
+        build_lld_linux_args(
+            lld,
+            target,
+            kind,
+            sysroot,
+            OsStr::new("libdemo.so"),
+            Path::new("/tmp/module.o"),
+            &extras.archives,
+            std_libs,
+            Path::new("/tmp/libbex2_runtime.a"),
+            extras,
+            out,
+            release,
+        )
+        .map(|args| {
+            args.into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect()
+        })
+    }
 
     #[test]
     fn runtime_lib_filename_matches_platform() {
@@ -797,58 +1744,50 @@ mod tests {
         }
 
         let host = "aarch64-apple-darwin";
+        let env = ToolchainEnv {
+            exe_dir: Some(exe_dir.clone()),
+            host_triple: host.to_string(),
+            ..Default::default()
+        };
         assert_eq!(
-            resolve_std_libs_with(
+            resolve_std_libs_in(
+                &env,
                 &["std_fs"],
                 Some(&explicit_dir),
                 Some(env_dir.as_os_str()),
                 Some(&rt_dir),
-                Some(&exe_dir),
                 host,
-                host
             )
             .unwrap(),
             vec![explicit_dir.join("libstd_fs.a")]
         );
         assert_eq!(
-            resolve_std_libs_with(
+            resolve_std_libs_in(
+                &env,
                 &["std_fs"],
                 None,
                 Some(env_dir.as_os_str()),
                 Some(&rt_dir),
-                Some(&exe_dir),
                 host,
-                host
             )
             .unwrap(),
             vec![env_dir.join("libstd_fs.a")]
         );
         assert_eq!(
-            resolve_std_libs_with(
-                &["std_fs"],
-                None,
-                None,
-                Some(&rt_dir),
-                Some(&exe_dir),
-                host,
-                host
-            )
-            .unwrap(),
+            resolve_std_libs_in(&env, &["std_fs"], None, None, Some(&rt_dir), host).unwrap(),
             vec![rt_dir.join("libstd_fs.a")]
         );
         assert_eq!(
-            resolve_std_libs_with(&["std_fs"], None, None, None, Some(&exe_dir), host, host)
-                .unwrap(),
+            resolve_std_libs_in(&env, &["std_fs"], None, None, None, host).unwrap(),
             vec![exe_dir.join("libstd_fs.a")]
         );
-        let err = resolve_std_libs_with(
+        let err = resolve_std_libs_in(
+            &env,
             &["std_fs"],
             None,
             None,
             None,
-            Some(&exe_dir),
             "x86_64-unknown-linux-gnu",
-            host,
         )
         .unwrap_err();
         let msg = format!("{err}");
@@ -870,42 +1809,30 @@ mod tests {
         fs::write(&sibling, b"sibling").unwrap();
 
         let host = "aarch64-apple-darwin";
+        let env = ToolchainEnv {
+            exe_dir: Some(sibling_dir),
+            host_triple: host.to_string(),
+            ..Default::default()
+        };
 
         // 1. Explicit wins over env and sibling.
-        let found = resolve_runtime_lib_with(
-            Some(&explicit),
-            Some(env_lib.as_os_str()),
-            Some(&sibling_dir),
-            host,
-            host,
-        )
-        .unwrap();
-        assert_eq!(found, explicit);
-
+        assert_eq!(
+            resolve_runtime_lib_in(&env, Some(&explicit), Some(env_lib.as_os_str()), host).unwrap(),
+            explicit
+        );
         // 2. Env wins over sibling.
-        let found = resolve_runtime_lib_with(
-            None,
-            Some(env_lib.as_os_str()),
-            Some(&sibling_dir),
-            host,
-            host,
-        )
-        .unwrap();
-        assert_eq!(found, env_lib);
-
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, Some(env_lib.as_os_str()), host).unwrap(),
+            env_lib
+        );
         // 3. Sibling used when target matches host.
-        let found = resolve_runtime_lib_with(None, None, Some(&sibling_dir), host, host).unwrap();
-        assert_eq!(found, sibling);
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, None, host).unwrap(),
+            sibling
+        );
 
         // 4. Sibling is NOT used for cross-target builds.
-        let err = resolve_runtime_lib_with(
-            None,
-            None,
-            Some(&sibling_dir),
-            "x86_64-unknown-linux-gnu",
-            host,
-        )
-        .unwrap_err();
+        let err = resolve_runtime_lib_in(&env, None, None, "x86_64-unknown-linux-gnu").unwrap_err();
         let msg = format!("{err}");
         assert!(
             msg.contains("cargo build -p bex2_runtime --features entry"),
@@ -915,14 +1842,24 @@ mod tests {
 
         // 5. Missing explicit path fails cleanly.
         let missing = tmp.path().join("does-not-exist.a");
-        let err = resolve_runtime_lib_with(Some(&missing), None, Some(&sibling_dir), host, host)
-            .unwrap_err();
+        let err = resolve_runtime_lib_in(&env, Some(&missing), None, host).unwrap_err();
         assert!(format!("{err}").contains("--runtime-lib"));
     }
 
     #[test]
     fn cross_link_without_override_is_rejected() {
-        let err = validate_linker_target("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", false)
+        // Pure `baml-lld` cross-links Linux musl/gnu targets from any host without BAML_CC.
+        validate_linker_target("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", false).unwrap();
+        validate_linker_target("x86_64-unknown-linux-musl", "aarch64-apple-darwin", false).unwrap();
+        validate_linker_target("aarch64-unknown-linux-musl", "aarch64-apple-darwin", false)
+            .unwrap();
+
+        // macOS `cc -arch` cross-links Darwin arches on macOS hosts without BAML_CC.
+        validate_linker_target("x86_64-apple-darwin", "aarch64-apple-darwin", false).unwrap();
+        validate_linker_target("aarch64-apple-darwin", "x86_64-apple-darwin", false).unwrap();
+
+        // Darwin target from Linux host without override is still rejected.
+        let err = validate_linker_target("aarch64-apple-darwin", "x86_64-unknown-linux-gnu", false)
             .unwrap_err();
         let msg = format!("{err}");
         assert!(msg.contains("cross-link"), "{msg}");
@@ -937,7 +1874,7 @@ mod tests {
         assert!(!msvc_msg.contains("or `CC`"), "{msvc_msg}");
 
         // With override, cross-target is permitted.
-        validate_linker_target("x86_64-unknown-linux-gnu", "aarch64-apple-darwin", true).unwrap();
+        validate_linker_target("x86_64-pc-windows-msvc", "aarch64-apple-darwin", true).unwrap();
 
         // Host target without override is permitted.
         validate_linker_target("aarch64-apple-darwin", "aarch64-apple-darwin", false).unwrap();
@@ -1070,5 +2007,378 @@ mod tests {
         let missing_staged = staging.path().join("does-not-exist");
         assert!(replace_file_with_backup(&missing_staged, &target, staging.path()).is_err());
         assert_eq!(fs::read(&target).unwrap(), b"new-binary");
+    }
+
+    #[test]
+    fn parse_native_static_libs_preserves_quoted_paths_with_spaces() {
+        let parsed = parse_native_static_libs(
+            r#"-framework Security -liconv "C:\Program Files (x86)\Windows Kits\10\um\x64\crypt32.lib" '/opt/my lib/libfoo.a' -lSystem"#,
+        );
+        assert_eq!(
+            parsed,
+            vec![
+                "-framework",
+                "Security",
+                "-liconv",
+                r"C:\Program Files (x86)\Windows Kits\10\um\x64\crypt32.lib",
+                "/opt/my lib/libfoo.a",
+                "-lSystem",
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_runtime_lib_finds_toolchain_and_baml_home_layouts() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = "x86_64-unknown-linux-gnu";
+        let exe_dir = tmp.path().join("toolchain/bin");
+        let rel_lib_dir = tmp.path().join("toolchain/lib").join(target);
+        let baml_home = tmp.path().join("baml_home");
+        let home_lib_dir = baml_home
+            .join("toolchains")
+            .join(baml_version::CANONICAL_VERSION)
+            .join("lib")
+            .join(target);
+        fs::create_dir_all(&exe_dir).unwrap();
+        fs::create_dir_all(&home_lib_dir).unwrap();
+        fs::write(home_lib_dir.join("libbex2_runtime.a"), b"home").unwrap();
+
+        let env = ToolchainEnv {
+            exe_dir: Some(exe_dir),
+            baml_home: Some(baml_home),
+            host_triple: "aarch64-apple-darwin".to_string(),
+            ..Default::default()
+        };
+
+        // Falls back to `$BAML_HOME/toolchains/<VER>/lib/<target>/`.
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, None, target).unwrap(),
+            home_lib_dir.join("libbex2_runtime.a")
+        );
+
+        // `<exe_dir>/../lib/<target>/` takes precedence over `$BAML_HOME`.
+        fs::create_dir_all(&rel_lib_dir).unwrap();
+        fs::write(rel_lib_dir.join("libbex2_runtime.a"), b"rel").unwrap();
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, None, target).unwrap(),
+            rel_lib_dir.join("libbex2_runtime.a")
+        );
+    }
+
+    #[test]
+    fn resolve_runtime_lib_prefers_baml_toolchain_dir_and_supports_dev_home() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = "x86_64-unknown-linux-musl";
+        let baml_home = tmp.path().join("baml_home");
+        let dev_lib_dir = baml_home.join("toolchains/dev/lib").join(target);
+        fs::create_dir_all(&dev_lib_dir).unwrap();
+        fs::write(dev_lib_dir.join("libbex2_runtime.a"), b"dev").unwrap();
+
+        let mut env = ToolchainEnv {
+            baml_home: Some(baml_home),
+            host_triple: "aarch64-apple-darwin".to_string(),
+            ..Default::default()
+        };
+
+        // `$BAML_HOME/toolchains/dev/lib/<TRIPLE>/` works as a fallback.
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, None, target).unwrap(),
+            dev_lib_dir.join("libbex2_runtime.a")
+        );
+
+        // Explicit `BAML_TOOLCHAIN_DIR` takes precedence over `$BAML_HOME` and `<exe_dir>/../lib`.
+        let tc_dir = tmp.path().join("custom_tc");
+        let tc_lib = tc_dir.join("lib").join(target);
+        fs::create_dir_all(&tc_lib).unwrap();
+        fs::write(tc_lib.join("libbex2_runtime.a"), b"tc").unwrap();
+        env.toolchain_dir = Some(tc_dir);
+        assert_eq!(
+            resolve_runtime_lib_in(&env, None, None, target).unwrap(),
+            tc_lib.join("libbex2_runtime.a")
+        );
+    }
+
+    #[test]
+    fn resolve_baml_lld_precedence() {
+        let tmp = tempfile::tempdir().unwrap();
+        let host = "aarch64-apple-darwin";
+        let lld_name = format!("baml-lld{}", std::env::consts::EXE_SUFFIX);
+        let rust_lld_name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
+
+        let env_lld = tmp.path().join("env_lld");
+        let tc_dir = tmp.path().join("tc");
+        let tc_lld = tc_dir.join("bin").join(&lld_name);
+        let exe_dir = tmp.path().join("exe_bin");
+        let exe_lld = exe_dir.join(&lld_name);
+        let rust_sysroot = tmp.path().join("rust_sysroot");
+        let rust_lld = rust_sysroot
+            .join("lib/rustlib")
+            .join(host)
+            .join("bin")
+            .join(&rust_lld_name);
+
+        for p in [&env_lld, &tc_lld, &exe_lld, &rust_lld] {
+            fs::create_dir_all(p.parent().unwrap()).unwrap();
+            fs::write(p, b"fake-lld").unwrap();
+        }
+
+        let mut env = ToolchainEnv {
+            toolchain_dir: Some(tc_dir),
+            exe_dir: Some(exe_dir),
+            rustc_sysroot: Some(rust_sysroot),
+            host_triple: host.to_string(),
+            ..Default::default()
+        };
+
+        // 1. BAML_LLD wins over everything.
+        assert_eq!(
+            resolve_baml_lld_in(&env, Some(env_lld.as_os_str())).unwrap(),
+            env_lld
+        );
+        // 2. BAML_TOOLCHAIN_DIR/bin/baml-lld wins over exe_dir and rustup.
+        assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), tc_lld);
+        // 3. <exe_dir>/baml-lld wins over rustup.
+        env.toolchain_dir = None;
+        assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), exe_lld);
+        // 4. Rustup rust-lld fallback.
+        env.exe_dir = None;
+        assert_eq!(resolve_baml_lld_in(&env, None).unwrap(), rust_lld);
+    }
+
+    #[test]
+    fn resolve_sysroot_prefers_env_then_runtime_sibling_then_rustup_musl() {
+        let tmp = tempfile::tempdir().unwrap();
+        let target = "x86_64-unknown-linux-musl";
+        let env_sys = tmp.path().join("env_sysroot");
+        let rt_dir = tmp.path().join("rt");
+        let rt_sys = rt_dir.join("sysroot");
+        let rust_sys = tmp.path().join("rust_sys");
+        let self_contained = rust_sys
+            .join("lib/rustlib")
+            .join(target)
+            .join("lib/self-contained");
+        fs::create_dir_all(&env_sys).unwrap();
+        fs::create_dir_all(&rt_sys).unwrap();
+        fs::create_dir_all(&self_contained).unwrap();
+        fs::write(self_contained.join("libc.a"), b"musl").unwrap();
+
+        let env = ToolchainEnv {
+            rustc_sysroot: Some(rust_sys),
+            host_triple: "aarch64-apple-darwin".to_string(),
+            ..Default::default()
+        };
+
+        assert_eq!(
+            resolve_sysroot_in(&env, Some(env_sys.as_os_str()), Some(&rt_dir), target).unwrap(),
+            env_sys
+        );
+        assert_eq!(
+            resolve_sysroot_in(&env, None, Some(&rt_dir), target).unwrap(),
+            rt_sys
+        );
+        assert_eq!(
+            resolve_sysroot_in(&env, None, None, target).unwrap(),
+            self_contained
+        );
+    }
+
+    #[test]
+    fn build_lld_linux_musl_executable_args_orders_crt_and_filters_builtin_libs() {
+        let (_tmp, sysroot) = make_sysroot(&[
+            "crt1.o",
+            "crti.o",
+            "crtbeginT.o",
+            "libc.a",
+            "libunwind.a",
+            "crtend.o",
+            "crtn.o",
+        ]);
+        let lld = Path::new("/opt/bin/baml-lld");
+        let extras = ExtraLinkInputs {
+            archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
+            lib_dirs: vec![PathBuf::from("/tmp/custom_libs")],
+            framework_dirs: Vec::new(),
+            native_static_libs: vec!["-lunwind".into(), "-lc".into(), "-lm".into(), "-lz".into()],
+        };
+        let strs = lld_args_strings(
+            lld,
+            "x86_64-unknown-linux-musl",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[PathBuf::from("/tmp/libstd_fs.a")],
+            &extras,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(&strs[0..2], &["-flavor", "gnu"]);
+        assert!(strs.windows(2).any(|w| w == ["-m", "elf_x86_64"]));
+        assert!(strs.contains(&"--static".to_string()));
+        assert!(strs.contains(&"--gc-sections".to_string()));
+        assert!(strs.contains(&"--strip-debug".to_string()));
+        assert!(strs.windows(2).any(|w| w == ["-z", "noexecstack"]));
+        // Built-in musl libs stripped; custom `-lz` preserved inside group.
+        assert!(!strs.contains(&"-lc".to_string()));
+        assert!(!strs.contains(&"-lunwind".to_string()));
+        assert!(!strs.contains(&"-lm".to_string()));
+        assert!(strs.contains(&"-lz".to_string()));
+
+        // Verify CRT bookend ordering: crt1 -> crti -> crtbeginT -> module.o -> --start-group -> libc.a -> libunwind.a -> --end-group -> crtend -> crtn
+        let pos = |needle: &str| {
+            strs.iter()
+                .position(|s| s.ends_with(needle))
+                .unwrap_or_else(|| panic!("missing `{needle}` in {strs:?}"))
+        };
+        assert!(pos("crt1.o") < pos("crti.o"));
+        assert!(pos("crti.o") < pos("crtbeginT.o"));
+        assert!(pos("crtbeginT.o") < pos("module.o"));
+        assert!(pos("module.o") < pos("--start-group"));
+        assert!(pos("--start-group") < pos("libbex2_runtime.a"));
+        assert!(pos("libbex2_runtime.a") < pos("libc.a"));
+        assert!(pos("libc.a") < pos("libunwind.a"));
+        assert!(pos("libunwind.a") < pos("--end-group"));
+        assert!(pos("--end-group") < pos("crtend.o"));
+        assert!(pos("crtend.o") < pos("crtn.o"));
+
+        // Verify aarch64 emulation flag and dev mode omitting `--strip-debug`.
+        let aarch64_strs = lld_args_strings(
+            lld,
+            "aarch64-unknown-linux-musl",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[],
+            &ExtraLinkInputs::default(),
+            false,
+        )
+        .unwrap();
+        assert!(aarch64_strs.windows(2).any(|w| w == ["-m", "aarch64linux"]));
+        assert!(!aarch64_strs.contains(&"--strip-debug".to_string()));
+    }
+
+    #[test]
+    fn build_lld_linux_gnu_shared_args_filters_to_sysroot_libs() {
+        // Simulate modern glibc >= 2.34 stub sysroot: libc.so, libm.so, versioned libgcc_s.so.1;
+        // no separate libpthread.so / libdl.so / librt.so / libutil.so.
+        let (_tmp, sysroot) = make_sysroot(&["libc.so", "libm.so", "libgcc_s.so.1"]);
+        let lld = Path::new("/opt/bin/rust-lld");
+        let extras = ExtraLinkInputs {
+            archives: vec![PathBuf::from("/tmp/libbaml_native_umbrella.a")],
+            lib_dirs: Vec::new(),
+            framework_dirs: Vec::new(),
+            native_static_libs: vec![
+                "-lgcc_s".into(),
+                "-lutil".into(),
+                "-lrt".into(),
+                "-lpthread".into(),
+                "-lm".into(),
+                "-ldl".into(),
+                "-lc".into(),
+                "-lcustom".into(),
+            ],
+        };
+        let strs = lld_args_strings(
+            lld,
+            "x86_64-unknown-linux-gnu",
+            NativeOutputKind::SharedLibrary,
+            &sysroot,
+            &[],
+            &extras,
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(&strs[0..2], &["-flavor", "gnu"]);
+        assert!(strs.contains(&"-shared".to_string()));
+        assert!(strs.contains(&"--strip-debug".to_string()));
+        for z in ["noexecstack", "defs", "text", "relro", "now"] {
+            assert!(strs.windows(2).any(|w| w == ["-z", z]), "missing -z {z}");
+        }
+        assert!(strs.windows(2).any(|w| w == ["-soname", "libdemo.so"]));
+        assert!(strs.contains(&"-lc".to_string()));
+        assert!(strs.contains(&"-lm".to_string()));
+        assert!(strs.contains(&"-l:libgcc_s.so.1".to_string()));
+        assert!(strs.contains(&"-lcustom".to_string()));
+        // Absent split glibc libs are omitted cleanly.
+        for absent in ["-lpthread", "-lutil", "-ldl", "-lrt"] {
+            assert!(!strs.contains(&absent.to_string()), "unexpected {absent}");
+        }
+
+        // Verify musl shared args also emit hardening `-z` flags and respect `release_mode`.
+        let musl_strs = lld_args_strings(
+            lld,
+            "x86_64-unknown-linux-musl",
+            NativeOutputKind::SharedLibrary,
+            &sysroot,
+            &[],
+            &ExtraLinkInputs::default(),
+            false,
+        )
+        .unwrap();
+        assert!(!musl_strs.contains(&"--strip-debug".to_string()));
+        for z in ["defs", "text", "relro", "now"] {
+            assert!(
+                musl_strs.windows(2).any(|w| w == ["-z", z]),
+                "missing -z {z}"
+            );
+        }
+    }
+
+    #[test]
+    fn build_lld_linux_gnu_executable_args_sets_dynamic_linker_and_pie() {
+        let (_tmp, sysroot) = make_sysroot(&["libc.so"]);
+        let lld = Path::new("/opt/bin/baml-lld");
+        let empty = ExtraLinkInputs::default();
+
+        // Missing Scrt1.o / crt1.o yields a clear error.
+        let err = lld_args_strings(
+            lld,
+            "x86_64-unknown-linux-gnu",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[],
+            &empty,
+            true,
+        )
+        .unwrap_err();
+        assert!(format!("{err}").contains("Scrt1.o"), "{err}");
+
+        // With Scrt1.o, emits `-pie`, `--strip-debug` in release mode, and `--dynamic-linker`.
+        for crt in ["Scrt1.o", "crti.o", "crtn.o"] {
+            fs::write(sysroot.join(crt), b"crt").unwrap();
+        }
+
+        let strs = lld_args_strings(
+            lld,
+            "x86_64-unknown-linux-gnu",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[],
+            &empty,
+            true,
+        )
+        .unwrap();
+        assert!(strs.contains(&"-pie".to_string()));
+        assert!(strs.contains(&"--strip-debug".to_string()));
+        assert!(
+            strs.windows(2)
+                .any(|w| w == ["--dynamic-linker", "/lib64/ld-linux-x86-64.so.2"])
+        );
+
+        let aarch64_strs = lld_args_strings(
+            lld,
+            "aarch64-unknown-linux-gnu",
+            NativeOutputKind::Executable,
+            &sysroot,
+            &[],
+            &empty,
+            false,
+        )
+        .unwrap();
+        assert!(!aarch64_strs.contains(&"--strip-debug".to_string()));
+        assert!(
+            aarch64_strs
+                .windows(2)
+                .any(|w| w == ["--dynamic-linker", "/lib/ld-linux-aarch64.so.1"])
+        );
     }
 }

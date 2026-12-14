@@ -65,35 +65,18 @@ pub trait BcuLookup<'db> {
         }
     }
 
-    fn resolve_runtime_ty(&self, ty: &bcu_mir::RuntimeTy) -> baml_type::RuntimeTy<DeclName> {
-        ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id)
-                .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
-        })
+    /// The declaration `id` names; panics when it is unresolved.
+    fn resolve_head(&self, id: &TypeDefId) -> DeclName {
+        self.resolve_type_def(*id)
+            .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
     }
 
-    fn resolve_realized_ty(&self, ty: &bcu_mir::RealizedTy) -> baml_type::RealizedTy<DeclName> {
-        ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id)
-                .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
-        })
+    fn resolve_runtime_ty(&self, ty: &bcu_mir::RuntimeTy) -> baml_type::RuntimeTy<DeclName> {
+        ty.map_heads(&mut |id| self.resolve_head(id))
     }
 
     fn resolve_template(&self, ty: &bcu_mir::TyTemplate) -> baml_type::TyTemplate<DeclName> {
-        ty.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id)
-                .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
-        })
-    }
-
-    fn resolve_template_interface(
-        &self,
-        iface: &bcu_mir::TyTemplateInterface,
-    ) -> baml_type::TyTemplateInterface<DeclName> {
-        iface.map_heads(&mut |id: &TypeDefId| {
-            self.resolve_type_def(*id)
-                .unwrap_or_else(|| panic!("unresolved TypeDefId({})", id.raw()))
-        })
+        ty.map_heads(&mut |id| self.resolve_head(id))
     }
 
     /// Canonical display name of a [`FuncId`].
